@@ -1,0 +1,78 @@
+# Build contract (parallel agents, 2026-12-19)
+
+Several agents build Sokmo v0.1 at the same time. This file says who owns what, so nobody breaks anybody else's build. Read `docs/prd/sokmo-v0.1.md`, `docs/architecture.md`, `docs/mcp.md` and `docs/decisions/README.md` first.
+
+## Ground rules
+
+- **Only touch the paths you own** (table below). If you need something from another area, write it down under "Requests" in your final report. Do not edit their files.
+- The repo is a Cargo **workspace**: the root crate `sokmo` (lib name `app`) plus independent crates in `crates/*`. Each crate in `crates/` must build and test **on its own**, with no dependency on the root crate.
+- To avoid waiting on another agent's build lock, set your own target dir: `CARGO_TARGET_DIR=target/<your-area>` (for example `target/engine`). Cargo lives at `~/.cargo/bin/cargo`.
+- Database: local PostgreSQL 18, `postgres://asyraf@127.0.0.1/<db>`, no password. **Only create or drop databases whose names start with `sokmo_`.** Never MySQL or MariaDB.
+- Laravel for Rust **0.4.0** is the framework. Its docs are in `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/laravel-rust-0.4.0/docs/`, and the official app skills are in `.agents/skills/`. Read the relevant ones before writing code. Do not guess APIs: check the docs or the crate source.
+- No git commits, no pushes. Leave your work in the working tree.
+- Keep code minimal and real: no placeholder TODO functions that pretend to work. If something cannot be finished, say so in your report.
+- Write user-facing copy in English with Oyen's voice where it fits (see `design/oyen/` and `docs/research/design.md`).
+
+## Ownership
+
+| Area | Owner | Paths |
+|---|---|---|
+| Backend core | agent **backend** | `src/**`, `database/**`, `tests/**`, `Cargo.toml` (root `[dependencies]` only), `.env.example`, `build.rs` |
+| Frontend | agent **frontend** | `resources/js/**`, `resources/css/**`, `resources/views/**`, `public/images/**`, `package.json`, `package-lock.json`, `vite.config.ts`, `tsconfig.json` |
+| Deploy engine | agent **engine** | `crates/sokmo-engine/**` |
+| MCP server | agent **mcp** | `crates/sokmo-mcp/**` |
+| GitHub App | agent **github** | `crates/sokmo-github/**` |
+| Server scripts and templates | agent **ops** | `ops/**` (provision scripts, systemd and Caddy templates, the panel installer, the GitHub Actions template for apps) |
+| Marketing site | agent **site** | `site/**` (static sokmo.io landing page) |
+
+The workspace `[workspace]` table in the root `Cargo.toml` is already set (`members = ["crates/*"]`). The backend agent alone wires the crates into the root crate later. Crate agents must not edit the root `Cargo.toml`.
+
+## Data model (backend owns; others read)
+
+Every row belongs to a team (decision 0010).
+
+- `teams`: id, name, created_at
+- `users`: as the starter, plus `current_team_id`
+- `team_user`: team_id, user_id, role (`owner` | `admin` | `deployer` | `viewer`)
+- `servers`: id, team_id, name, ip_address, ssh_port, provider (`digitalocean` | `custom`), size_label, status (`provisioning` | `ready` | `failed`), provision_step (0–7), ssh_private_key (encrypted), created_at
+- `sites`: id, team_id, server_id, domain, repository (`owner/name`), branch, runtime (`rust` | `go` | `php`), binary_name, port, current_release_id (nullable), health_path (default `/up`), status (`up` | `down` | `deploying` | `waiting`), created_at
+- `releases`: id, site_id, sha, message, artifact_size_bytes, path, created_at
+- `deployments`: id, team_id, site_id, release_id, trigger (`push` | `manual` | `mcp`), actor (text: user name, `GitHub`, or agent name), status (`queued` | `running` | `succeeded` | `failed` | `rolled_back`), started_at, finished_at
+- `deployment_steps`: id, deployment_id, position, key, label, command, status (`pending` | `running` | `ok` | `failed` | `skipped`), output (text), duration_ms
+- `site_databases`: id, site_id, name, username, created_at
+- `daemons`: id, site_id, kind (`web` | `worker` | `scheduler`), unit_name, status
+- `access_tokens`: id, team_id, user_id, name, scope (`read` | `deploy` | `admin`), token_hash, last_used_at, created_at
+- `audit_logs`: id, team_id, actor_type (`user` | `agent` | `github` | `sokmo`), actor_name, action, target, result, meta (json), created_at
+- `health_checks`: id, site_id, status_code, response_ms, checked_at (the last 60 per site drive the pulse)
+
+## Inertia pages and props (backend sends, frontend renders)
+
+Shared props on every page: `auth.user {id, name, email}`, `team {id, name}`, `flash {success?, error?}`, `oyen {mood: "sleepy"|"focused"|"shocked"|"smug"}` (the overall state: sleepy = all up, focused = a deploy is running, shocked = something failed now, smug = rolled back in the last 30 min).
+
+| Page component | Route | Props |
+|---|---|---|
+| `Auth/Login` | GET /login | `errors?` |
+| `Overview` | GET / | `summary {sites_up, sites_total, servers_total, servers_provisioning, deploys_today, rollbacks_today, last_check_seconds}`, `servers[] {id, name, ip_address, size_label, status, provision_step, cpu_percent?, sites[] {id, domain, runtime, status, release_sha?, response_ms?, note}}`, `diary[] {id, actor_type, actor_name, text, time, meta?}` |
+| `Servers/Index` | GET /servers | `servers[]` (as above) |
+| `Servers/Create` | GET /servers/create | none |
+| `Servers/Show` | GET /servers/{server} | `server`, `steps[] {position, label, status, duration_ms?}`, `sites[]` |
+| `Sites/Index` | GET /sites | `sites[] {id, domain, runtime, server_name, status, release_sha?, last_deploy_at?, response_ms?}` |
+| `Sites/Create` | GET /sites/create | `servers[] {id, name}` |
+| `Sites/Show` | GET /sites/{site} | `site`, `deployments[] {id, sha, message, trigger, actor, status, duration_ms?, created_at}`, `daemons[] {kind, unit_name, status}`, `pulse[] {status_code, response_ms, checked_at}` (last 60), `releases_kept` |
+| `Sites/Environment` | GET /sites/{site}/environment | `site`, `keys[] {key, masked}` (values never sent) |
+| `Deployments/Show` | GET /deployments/{deployment} | `deployment`, `site`, `steps[]`, `log[] {t, msg, kind: "info"|"warn"|"err"|"ok"}`, `cause?` |
+| `Agents/Index` | GET /agents | `tokens[] {id, name, scope, last_used_at?, created_at}`, `mcp_url`, `tools[] {name, scope, description}` |
+| `Audit/Index` | GET /audit | `entries[] {id, actor_type, actor_name, action, target, result, created_at}` |
+| `Error` | errors | `status` |
+
+Form posts: `POST /login`, `POST /logout`, `POST /servers`, `POST /sites`, `POST /sites/{site}/deploy`, `POST /sites/{site}/rollback`, `POST /sites/{site}/environment`, `POST /agents/tokens`, `DELETE /agents/tokens/{token}`.
+
+## Crate interfaces (crate agents own; backend wires later)
+
+- **sokmo-engine** exposes:
+  - `ProvisionPlan` (7 steps: connect, packages, sokmo user, SSH keys only, PostgreSQL 17, firewall, Caddy) and `DeployPlan` (8 steps: download, link shared, migrate, switch current, restart, schedule:interrupt, health check, rollback-if-failed). Both are built from plain structs: `ServerTarget {host, port, user, key_path}` and `SiteTarget {domain, runtime, binary_name, base_dir, port, health_path}`.
+  - A `Runner` trait: run a remote command over SSH and stream its output lines.
+  - `run_deploy(plan, runner, observer) -> DeployOutcome`, where the `observer` callback receives step updates.
+- **sokmo-mcp** exposes an `rmcp` server built over a `PanelApi` trait (async methods: list_servers, list_sites, site_status, deploy_log, app_log, deploy_site, rollback_site, restart_daemon), plus `authorize(token_scope, tool) -> bool`. It ships an in-memory `PanelApi` for tests and returns a hyper/tower service that can be mounted at `/mcp`.
+- **sokmo-github** exposes webhook signature verification (`X-Hub-Signature-256`), push-event parsing, the GitHub App manifest JSON builder, app JWT creation (RS256), the installation-token exchange (HTTP client behind a trait), and the Actions-artifact download URL lookup.
+- **ops** provides the scripts that the engine's provision steps run (`ops/provision/NN-name.sh`, idempotent, Ubuntu 24.04) and the templates (`ops/templates/{site-web.service, site-worker.service, Caddyfile.site, cron.scheduler}`, with `{{placeholders}}` the engine fills).

@@ -1,0 +1,193 @@
+use laravel::container::Inject;
+use laravel::db;
+use laravel::model::{create, update};
+use laravel::queue::{Queueable, job};
+use serde_json::json;
+use sokmo_engine::{SitePlan, SiteSetupOutcome, SiteTemplates, StepEvent, run_site_setup};
+
+use crate::actions::environments::{self, baseline, with_key, with_missing};
+use crate::models::{
+    ActorType, AuditLog, Deployment, DeploymentStatus, Server, ServerStatus, SetupStatus, Site, SiteDatabase,
+};
+use crate::services::commands;
+use crate::services::remote::{Connection, Remote};
+use crate::support::redact::Redactor;
+
+/// Seconds systemd gives the queue worker to finish its jobs (`ops/templates/README.md`).
+const WORKER_STOP_TIMEOUT: u32 = 150;
+
+/// Puts a new site on its server: a PostgreSQL role and database, the systemd units, the Caddy
+/// site block, the scheduler's cron entry, and the first `shared/.env`.
+///
+/// It shares the site's lock with deploys: it does not start while a deploy is queued or running,
+/// and no deploy starts while it runs.
+#[derive(Queueable)]
+pub struct SetUpSite {
+    pub site: Site,
+}
+
+#[job(name = "sites.set_up", tries = 1, timeout = 20.minutes(), unique_for = 30.minutes())]
+impl SetUpSite {
+    fn unique_id(&self) -> u64 {
+        self.site.id
+    }
+
+    async fn handle(self, remote: Inject<dyn Remote>) -> laravel::Result<()> {
+        // A site on a server that is still provisioning waits: provisioning sets it up when it ends.
+        let server = Server::find_or_fail(self.site.server_id).await?;
+        if server.status != ServerStatus::Ready {
+            return Ok(());
+        }
+
+        let Some(mut site) = claim(self.site.id).await? else {
+            return Ok(());
+        };
+
+        let result = set_up(&*remote, &mut site).await;
+        let mut site = Site::find_or_fail(site.id).await?;
+
+        let (result, meta) = match result {
+            Ok(()) => {
+                update!(site {
+                    setup_status: SetupStatus::Ok,
+                    setup_error: None::<String>,
+                })
+                .await?;
+                ("succeeded", json!({}))
+            }
+            Err(error) => {
+                let reason = Redactor::for_site(&site).redact(&error.to_string());
+                update!(site {
+                    setup_status: SetupStatus::Failed,
+                    setup_error: Some(reason.as_str()),
+                })
+                .await?;
+                ("failed", json!({ "reason": reason }))
+            }
+        };
+
+        create!(AuditLog {
+            team_id: site.team_id,
+            actor_type: ActorType::Sokmo,
+            actor_name: "Oyen",
+            action: "site.setup",
+            target: &site.domain,
+            result,
+            meta,
+        })
+        .await?;
+
+        Ok(())
+    }
+}
+
+/// Marks the setup as running, unless a deploy of the site is queued or running.
+async fn claim(site_id: u64) -> laravel::Result<Option<Site>> {
+    db::transaction(async |_| {
+        let mut site = Site::query()
+            .filter(Site::id.eq(site_id))
+            .lock_for_update()
+            .first_or_fail()
+            .await?;
+
+        let deploying = Deployment::query()
+            .filter(Deployment::site_id.eq(site_id))
+            .filter(Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running]))
+            .exists()
+            .await?;
+        if deploying || site.setup_status == SetupStatus::Running {
+            return Ok(None);
+        }
+
+        update!(site {
+            setup_status: SetupStatus::Running,
+            setup_error: None::<String>,
+        })
+        .await?;
+
+        Ok(Some(site))
+    })
+    .await
+}
+
+async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
+    let server = Server::find_or_fail(site.server_id).await?;
+    if server.status != ServerStatus::Ready {
+        return Err(laravel::Error::msg(format!(
+            "{} is not provisioned yet. Sokmo sets the site up once it is.",
+            server.name
+        )));
+    }
+
+    let target = site.target()?;
+    let connection = remote.connect(&server).await?;
+
+    create_database(&connection, site).await?;
+
+    let environment = with_missing(
+        site.environment.as_deref().map(String::as_str).unwrap_or_default(),
+        &baseline(site, None),
+    );
+    update!(site {
+        environment: environment.as_str()
+    })
+    .await?;
+
+    let templates = SiteTemplates::from_dir(&laravel::config().app.base_path.join("ops/templates"))
+        .map_err(|error| laravel::Error::msg(format!("Sokmo could not read its site templates: {error}")))?;
+    let files = templates.render(&target, WORKER_STOP_TIMEOUT)?;
+    let plan = SitePlan::new(&connection.target, &target, &files, Some(environment))?;
+
+    let mut output = Vec::new();
+    let outcome = run_site_setup(&plan, &*connection.runner, &mut |event: StepEvent| {
+        if let StepEvent::Output { line, .. } = event {
+            output.push(line.text);
+        }
+    })
+    .await;
+    if let SiteSetupOutcome::Failed { reason, .. } = outcome {
+        return Err(laravel::Error::msg(reason));
+    }
+
+    // The plan writes `.env` only when the server has none; writing it again keeps the server in
+    // step with the panel when the setup runs a second time.
+    environments::push(&connection, site).await
+}
+
+/// The site's role and database, once. The password goes into `DATABASE_URL` and nowhere else.
+async fn create_database(connection: &Connection, site: &mut Site) -> laravel::Result<()> {
+    if site.databases().exists().await? {
+        return Ok(());
+    }
+
+    let name = commands::database_name(&site.slug());
+    let password = laravel::str::random(32);
+    let created = commands::capture(&*connection.runner, &commands::create_database(&name, &password)?).await?;
+    if !created.succeeded {
+        let reason = created.last_line().replace(&password, "[redacted]");
+        return Err(laravel::Error::msg(format!(
+            "Creating the database {name} failed with {}: {reason}",
+            created.exit
+        )));
+    }
+
+    create!(SiteDatabase {
+        site: &*site,
+        name: &name,
+        username: &name,
+    })
+    .await?;
+
+    let url = format!("postgres://{name}:{password}@127.0.0.1:5432/{name}");
+    let environment = with_key(
+        site.environment.as_deref().map(String::as_str).unwrap_or_default(),
+        "DATABASE_URL",
+        &url,
+    );
+    update!(site {
+        environment: environment.as_str()
+    })
+    .await?;
+
+    Ok(())
+}

@@ -1,0 +1,46 @@
+use laravel::config::Section;
+use laravel::time::ExactDuration;
+use sokmo_engine::DeployOptions;
+
+/// Sokmo's own settings.
+#[derive(Debug, Clone, Section)]
+pub struct Sokmo {
+    /// The email address Caddy gives Let's Encrypt on new servers (`SOKMO_ACME_EMAIL`)...
+    #[env("SOKMO_ACME_EMAIL")]
+    pub acme_email: Option<String>,
+
+    /// How long a deploy's health check may keep trying for a `200` before it rolls back...
+    #[env("SOKMO_HEALTH_TIMEOUT", seconds, default = 30)]
+    pub health_timeout: ExactDuration,
+
+    /// The pause between health check requests, in milliseconds...
+    #[env("SOKMO_HEALTH_INTERVAL_MS", default = 2000)]
+    pub health_interval_ms: u64,
+
+    /// The panel's public address or addresses (`SOKMO_PANEL_IP`), comma- or space-separated, such
+    /// as `198.51.100.7` or `198.51.100.7,2001:db8::/64`. Provisioning passes it to step 6 so
+    /// fail2ban never bans the panel. Sokmo does not guess it: the address a server sees can
+    /// differ from any address the panel can read about itself.
+    #[env("SOKMO_PANEL_IP")]
+    pub panel_ip: Option<String>,
+
+    /// Alert when `/` or `/home` is at least this full, in percent (`SOKMO_DISK_ALERT_PERCENT`).
+    /// Less than 2 GB free alerts too.
+    #[env("SOKMO_DISK_ALERT_PERCENT", default = 85)]
+    pub disk_alert_percent: u8,
+}
+
+impl Sokmo {
+    /// `SOKMO_PANEL_IP`, or `None` when it is unset or blank.
+    pub fn panel_ip(&self) -> Option<&str> {
+        self.panel_ip.as_deref().map(str::trim).filter(|ip| !ip.is_empty())
+    }
+
+    pub fn deploy_options(&self) -> DeployOptions {
+        DeployOptions {
+            health_timeout: self.health_timeout.into(),
+            health_interval: std::time::Duration::from_millis(self.health_interval_ms),
+            ..DeployOptions::default()
+        }
+    }
+}

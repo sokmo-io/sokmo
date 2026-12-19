@@ -1,0 +1,57 @@
+# Managed by Sokmo: {{domain}} web server. Edits are overwritten when the site changes.
+# Installed as /etc/systemd/system/{{site}}-web.service
+[Unit]
+Description={{domain}} web server (Sokmo)
+After=network-online.target postgresql.service
+Wants=network-online.target
+# Keep restarting a crashing app instead of giving up after five tries.
+StartLimitIntervalSec=0
+
+[Service]
+# exec, not simple: `systemctl start` and `restart` fail at once when the binary
+# cannot be run (missing, not executable, wrong architecture).
+Type=exec
+User=sokmo
+Group=sokmo
+# systemd resolves the `current` symlink when the service starts, so each
+# restart runs the release that `current` points to at that moment.
+WorkingDirectory={{base_dir}}/current
+# Production defaults. The site's .env overrides them.
+Environment=APP_ENV=production APP_DEBUG=false SERVER_SHUTDOWN_TIMEOUT=20
+EnvironmentFile={{base_dir}}/shared/.env
+# Set on the command line, not in Environment=, because the .env file would
+# override them there: Caddy proxies to exactly this address.
+ExecStart=/usr/bin/env SERVER_HOST=127.0.0.1 SERVER_PORT={{port}} {{base_dir}}/current/{{binary}}
+Restart=always
+RestartSec=5
+# On SIGTERM the server finishes in-flight requests for up to
+# SERVER_SHUTDOWN_TIMEOUT (20 s); systemd waits longer before it kills.
+KillSignal=SIGTERM
+TimeoutStopSec=30
+SyslogIdentifier={{site}}-web
+
+# Hardening. The app may write only to its shared storage directory.
+NoNewPrivileges=yes
+UMask=0027
+ProtectSystem=strict
+ReadWritePaths={{base_dir}}/shared/storage
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

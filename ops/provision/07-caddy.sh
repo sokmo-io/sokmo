@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+# Sokmo provision step 7/7: Caddy.
+# Installs Caddy from its official apt repository (checking the signing key's
+# fingerprint) and points the main Caddyfile at /etc/caddy/sites/*.caddy,
+# where Sokmo writes one file per site. Checks that Caddy's log files are
+# rotated once (by Caddy) and not also by logrotate. Safe to rerun.
+#
+# Input:  SOKMO_ACME_EMAIL  optional; the address Let's Encrypt writes to about certificates
+# Run as root: ssh root@<ip> "SOKMO_ACME_EMAIL=you@example.com bash -s" < 07-caddy.sh
+# Exit codes: 0 ok · 1 unexpected failure · 2 bad input or server not supported
+#             3 check failed (a Caddyfile that was replaced is restored)
+set -Eeuo pipefail
+
+info() { printf '[info] %s\n' "$*"; }
+ok() { printf '[ok] %s\n' "$*"; }
+warn() { printf '[warn] %s\n' "$*"; }
+fail() {
+    local code=$1
+    shift
+    printf '[err] %s\n' "$*" >&2
+    exit "$code"
+}
+on_error() { printf '[err] 07-caddy: line %s: "%s" exited with %s\n' "$1" "$2" "$3" >&2; }
+trap 'on_error "$LINENO" "$BASH_COMMAND" "$?"' ERR
+
+os_field() {
+    # shellcheck source=/dev/null
+    (. /etc/os-release && printf '%s' "${!1:-}")
+}
+
+caddyfile=/etc/caddy/Caddyfile
+sites_dir=/etc/caddy/sites
+marker='# Managed by Sokmo.'
+key_url=https://dl.cloudsmith.io/public/caddy/stable/gpg.key
+# The Caddy project's signing key, as `gpg --show-keys` prints it for the key above.
+key_fingerprint=65760C51EDEA2017CEA2CA15155B6D79CA56EA34
+keyring=/usr/share/keyrings/caddy-stable-archive-keyring.gpg
+source_list=/etc/apt/sources.list.d/caddy-stable.list
+
+[[ $EUID -eq 0 ]] || fail 2 "This step must run as root."
+[[ $(os_field ID) == ubuntu && $(os_field VERSION_ID) == 24.04 ]] || fail 2 "Sokmo supports Ubuntu 24.04 only."
+
+email=${SOKMO_ACME_EMAIL:-}
+# No spaces, quotes or braces: the address goes into the Caddyfile as one token.
+# shellcheck disable=SC2016 # the backtick is a literal character here
+email_re='^[^[:space:]@{}"`]+@[^[:space:]@{}"`]+\.[^[:space:]@{}"`]+$'
+if [[ -n $email && ! $email =~ $email_re ]]; then
+    fail 2 "SOKMO_ACME_EMAIL is not an email address: $email"
+fi
+
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l UCF_FORCE_CONFFOLD=1
+apt_get() {
+    apt-get -q -o DPkg::Lock::Timeout=600 \
+        -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@"
+}
+# A run that was cut off (the engine stops a step after 20 minutes, or the SSH
+# connection dropped) can leave packages half-configured; finish that first.
+# dpkg does not wait for its lock by itself, so retry while another apt holds it.
+recover_dpkg() {
+    local i out
+    for ((i = 0; i < 30; i++)); do
+        if out=$(dpkg --force-confdef --force-confold --configure -a 2>&1); then
+            if [[ -n $out ]]; then printf '%s\n' "$out"; fi
+            apt_get -y -f install
+            return 0
+        fi
+        if [[ $out != *lock* ]]; then
+            printf '%s\n' "$out" >&2
+            fail 1 "dpkg --configure -a failed, so the package database needs a look by hand."
+        fi
+        ((i > 0)) || info "Waiting for another package manager to release the dpkg lock"
+        sleep 10
+    done
+    fail 1 "The dpkg lock was held for 5 minutes. See: ps aux | grep -E 'apt|dpkg|unattended'"
+}
+apt_update() {
+    local attempt
+    for attempt in 1 2 3; do
+        if apt_get update; then return 0; fi
+        warn "apt-get update failed (attempt $attempt of 3)."
+        ((attempt == 3)) || sleep 15
+    done
+    fail 1 "apt-get update kept failing. Check the server's network and /etc/apt/sources.list.d/."
+}
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# apt trusts every key in a Signed-By file, so the file must hold exactly one
+# primary key, and it must be the published one.
+check_key() {
+    local file=$1 expected=$2 name=$3 listing primaries fingerprint
+    listing=$(GNUPGHOME=$work/gnupg gpg --batch --show-keys --with-colons "$file" 2>/dev/null) ||
+        fail 3 "The $name repository key could not be read. Not trusting it."
+    primaries=$(grep -c '^pub:' <<<"$listing" || true)
+    fingerprint=$(awk -F: '$1 == "pub" { p = 1; next } p && $1 == "fpr" { print $10; exit }' <<<"$listing")
+    [[ $primaries == 1 && $fingerprint == "$expected" ]] ||
+        fail 3 "The $name repository key has $primaries primary key(s), fingerprint '$fingerprint'; expected one, $expected. Not trusting it."
+}
+
+if ! command -v caddy >/dev/null; then
+    # The repository from https://caddyserver.com/docs/install (stable releases),
+    # with its key checked and the source line written here rather than downloaded.
+    info "Adding the Caddy apt repository"
+    recover_dpkg
+    apt_get -y install ca-certificates curl gpg
+    install -d -m 700 "$work/gnupg"
+    curl -fsSL --retry 3 -o "$work/caddy.key" "$key_url"
+    check_key "$work/caddy.key" "$key_fingerprint" Caddy
+    GNUPGHOME=$work/gnupg gpg --batch --yes --dearmor -o "$work/caddy.gpg" "$work/caddy.key"
+    install -m 644 "$work/caddy.gpg" "$keyring"
+    printf '# Managed by Sokmo.\ndeb [signed-by=%s] https://dl.cloudsmith.io/public/caddy/stable/deb/debian any-version main\n' \
+        "$keyring" >"$source_list"
+    chmod 644 "$source_list"
+
+    apt_update
+    info "Installing Caddy"
+    apt_get -y install caddy
+else
+    info "Caddy is installed"
+fi
+info "$(caddy version)"
+
+install -d -m 755 "$sites_dir"
+
+desired=$(
+    printf '%s Edits are overwritten on the next provision.\n' "$marker"
+    if [[ -n $email ]]; then
+        printf '{\n\temail %s\n}\n\n' "$email"
+    fi
+    printf '# One file per site, written by Sokmo when a site is created.\n'
+    printf 'import %s/*.caddy\n' "$sites_dir"
+)
+
+previous=
+if [[ -f $caddyfile && $(<"$caddyfile") == "$desired" ]]; then
+    info "Caddyfile is up to date"
+else
+    if [[ -f $caddyfile ]]; then
+        # Keep the first file that Sokmo did not write, such as the package's welcome page.
+        if ! grep -qF "$marker" "$caddyfile" && [[ ! -e $caddyfile.before-sokmo ]]; then
+            cp -p "$caddyfile" "$caddyfile.before-sokmo"
+            info "Saved the previous Caddyfile as $caddyfile.before-sokmo"
+        fi
+        previous=$caddyfile.sokmo-prev
+        cp -p "$caddyfile" "$previous"
+    fi
+    printf '%s\n' "$desired" >"$caddyfile.sokmo-new"
+    chmod 644 "$caddyfile.sokmo-new"
+    mv -f "$caddyfile.sokmo-new" "$caddyfile"
+    info "Wrote $caddyfile"
+fi
+
+if ! check=$(caddy validate --config "$caddyfile" --adapter caddyfile 2>&1); then
+    if [[ -n $previous ]]; then
+        mv -f "$previous" "$caddyfile"
+        fail 3 "Caddy rejected the new Caddyfile, so the previous one is back: ${check##*$'\n'}"
+    fi
+    fail 3 "Caddy rejects the current config; a file in $sites_dir may be broken: ${check##*$'\n'}"
+fi
+if [[ -n $previous ]]; then rm -f "$previous"; fi
+
+systemctl enable caddy.service >/dev/null
+if systemctl is-active --quiet caddy.service; then
+    systemctl reload caddy.service
+else
+    systemctl start caddy.service
+fi
+systemctl is-active --quiet caddy.service || fail 3 "Caddy is not running. See: journalctl -u caddy -n 50"
+
+# Caddy's logs. By default they go to stderr, so to the journal, which step 2
+# caps at 500 MB. A site that logs to a file (`output file /var/log/caddy/...`)
+# gets Caddy's own rolling: 100 MiB per file, 10 files, 90 days, compressed.
+# logrotate must not rotate the same files: it would rename the file under
+# Caddy, and a *.log glob also matches Caddy's rolled backups.
+log_dir=/var/log/caddy
+if id caddy >/dev/null 2>&1; then
+    [[ ! -L $log_dir ]] || fail 3 "$log_dir is a symlink. Remove it and run this step again."
+    install -d -m 755 -o caddy -g caddy "$log_dir"
+fi
+if rotating=$(grep -lsF "$log_dir" /etc/logrotate.conf /etc/logrotate.d/* 2>/dev/null) && [[ -n $rotating ]]; then
+    warn "logrotate also rotates $log_dir (${rotating//$'\n'/, }), and Caddy rolls its own log files."
+    warn "  Remove that logrotate rule, or use roll_disabled in the Caddy log blocks, so only one of them does it."
+fi
+if unbounded=$(grep -lsw roll_disabled "$caddyfile" "$sites_dir"/*.caddy 2>/dev/null) && [[ -n $unbounded ]]; then
+    if [[ -z ${rotating:-} ]]; then
+        warn "roll_disabled is set in ${unbounded//$'\n'/, } and no logrotate rule covers $log_dir, so those log files grow without limit."
+    fi
+fi
+if [[ -d $log_dir ]]; then
+    info "Caddy log files: $(du -sh "$log_dir" 2>/dev/null | cut -f1) in $log_dir (most logs go to the journal)"
+fi
+
+site_count=$(find "$sites_dir" -maxdepth 1 -name '*.caddy' | wc -l)
+ok "Caddy ready ($site_count site file(s) in $sites_dir)"

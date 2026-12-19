@@ -1,0 +1,540 @@
+mod support;
+
+use app::jobs::CollectServerMetrics;
+use app::models::{Server, ServerMetric, ServerStatus, Team};
+use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, EventType};
+use app::services::health_report::{Disk, Memory, Reboot, ReportError};
+use laravel::http::client::{self, HttpFake};
+use laravel::model::create;
+use laravel::queue;
+use laravel::testing::prelude::*;
+use sokmo_engine::{FakeResponse, FakeRunner};
+
+const GB: i64 = 1_000_000_000;
+
+/// What `disk.sh` prints for a 50 GB `/` that is `root_percent` full with `root_free` bytes free,
+/// and `/home` on the same file system unless `home` gives its own percent and free bytes.
+fn disk(root_percent: i16, root_free: i64, home: Option<(i16, i64)>) -> String {
+    let (home_percent, home_free, same) = match home {
+        Some((percent, free)) => (percent, free, 0),
+        None => (root_percent, root_free, 1),
+    };
+    let home_mount = if same == 1 { "/" } else { "/home" };
+    format!(
+        "schema=1\n\
+         root_mount=/\nroot_total_bytes={total}\nroot_used_bytes={root_used}\nroot_free_bytes={root_free}\n\
+         root_used_percent={root_percent}\nroot_inodes_total=3276800\nroot_inodes_used=163840\n\
+         root_inodes_free=3112960\nroot_inodes_used_percent=5\n\
+         home_mount={home_mount}\nhome_total_bytes={total}\nhome_used_bytes={home_used}\nhome_free_bytes={home_free}\n\
+         home_used_percent={home_percent}\nhome_inodes_total=3276800\nhome_inodes_used=163840\n\
+         home_inodes_free=3112960\nhome_inodes_used_percent=5\nhome_same_fs={same}\n",
+        total = 50 * GB,
+        root_used = 50 * GB - root_free,
+        home_used = 50 * GB - home_free,
+    )
+}
+
+const MEMORY: &str = "schema=1\nmem_total_bytes=2000000000\nmem_available_bytes=500000000\n\
+    mem_used_bytes=1500000000\nmem_used_percent=75\nswap_total_bytes=1000000000\nswap_free_bytes=900000000\n\
+    swap_used_bytes=100000000\nswap_used_percent=10\nswappiness=10\nload_1m=1.50\nload_5m=0.75\nload_15m=0.30\ncpus=2\n";
+
+const REBOOT: &str = "schema=1\nreboot_required=1\nreboot_required_packages=linux-image-6.8.0-50-generic,linux-base\n\
+    reboot_required_since=1766140000\nkernel_running=6.8.0-49-generic\nupdates_pending=12\n\
+    security_updates_pending=3\nservices_need_restart=-1\nuptime_seconds=1209600\n";
+
+/// Answers the health check `key` with `stdout`, one `FakeResponse` line per line.
+fn answer(runner: &FakeRunner, key: &str, stdout: &str) {
+    let response = stdout.lines().fold(FakeResponse::ok(), FakeResponse::stdout);
+    runner.on_key(key, response);
+}
+
+fn healthy(runner: &FakeRunner, disk_output: &str) {
+    answer(runner, "health.disk", disk_output);
+    answer(runner, "health.memory", MEMORY);
+    answer(runner, "health.reboot_required", REBOOT);
+}
+
+async fn metrics(server: &Server) -> laravel::Result<Vec<ServerMetric>> {
+    ServerMetric::query()
+        .filter(ServerMetric::server_id.eq(server.id))
+        .order_by(ServerMetric::id)
+        .get()
+        .await
+}
+
+async fn disk_channel(team: &Team) -> laravel::Result<Channel> {
+    let secrets = ChannelSecrets::Slack {
+        url: "https://hooks.slack.com/services/T0/B0/disk".to_owned(),
+    };
+    create!(Channel {
+        team_id: team.id,
+        kind: ChannelKind::Slack,
+        name: "disk",
+        target: "hooks.slack.com/…",
+        secrets,
+        events: vec![EventType::DiskLow],
+    })
+    .await
+}
+
+fn slack_fake() -> HttpFake {
+    client::fake()
+        .with("https://hooks.slack.com/services/T0/B0/*", "ok")
+        .with("*", 500)
+}
+
+async fn deliveries(channel: &Channel) -> laravel::Result<Vec<Delivery>> {
+    Delivery::query()
+        .filter(Delivery::channel_id.eq(channel.id))
+        .order_by(Delivery::id)
+        .get()
+        .await
+}
+
+#[laravel::test]
+async fn the_three_scripts_run_on_stdin_and_fill_one_snapshot(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    healthy(&runner, &disk(42, 29 * GB, None));
+    let server = Server::factory().create().await?;
+
+    app.job(CollectServerMetrics { server: server.clone() })
+        .await
+        .assert_succeeded();
+
+    assert_eq!(
+        runner.keys(),
+        ["health.disk", "health.memory", "health.reboot_required"]
+    );
+    let base = laravel::config().app.base_path.join("ops/provision/health");
+    for (command, file) in runner
+        .history()
+        .iter()
+        .zip(["disk.sh", "memory.sh", "reboot-required.sh"])
+    {
+        assert_eq!(command.script, "exec bash -s\n");
+        assert_eq!(
+            command.stdin.as_deref(),
+            Some(std::fs::read(base.join(file))?.as_slice())
+        );
+    }
+
+    let stored = metrics(&server).await?;
+    assert_eq!(stored.len(), 1);
+    let metric = &stored[0];
+    assert_eq!(metric.root_used_percent, Some(42));
+    assert_eq!(metric.root_free_bytes, Some(29 * GB));
+    assert_eq!(metric.root_total_bytes, Some(50 * GB));
+    assert_eq!(metric.home_same_fs, Some(true));
+    assert_eq!(metric.mem_used_percent, Some(75));
+    assert_eq!(metric.swap_used_percent, Some(10));
+    assert_eq!(metric.load_1m, Some(1.5));
+    assert_eq!(metric.cpus, Some(2));
+    assert_eq!(metric.cpu_percent(), Some(75.0));
+    assert_eq!(metric.reboot_required, Some(true));
+    assert_eq!(
+        metric.reboot_required_packages.as_deref(),
+        Some("linux-image-6.8.0-50-generic,linux-base")
+    );
+    assert_eq!(metric.updates_pending, Some(12));
+    assert_eq!(metric.security_updates_pending, Some(3));
+    assert_eq!(metric.services_need_restart, None, "-1 means unknown");
+    assert_eq!(metric.uptime_seconds, Some(1_209_600));
+    assert_eq!(metric.errors, None);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_script_that_breaks_the_contract_leaves_only_its_part_empty(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    answer(&runner, "health.disk", &disk(42, 29 * GB, None));
+    // A future schema the panel cannot read.
+    answer(&runner, "health.memory", &MEMORY.replace("schema=1", "schema=2"));
+    runner.on_key(
+        "health.reboot_required",
+        FakeResponse::exit(2).stderr("[err] /proc/uptime is not readable (this is not Linux)."),
+    );
+    let server = Server::factory().create().await?;
+
+    app.job(CollectServerMetrics { server: server.clone() })
+        .await
+        .assert_succeeded();
+
+    let stored = metrics(&server).await?;
+    assert_eq!(stored.len(), 1);
+    let metric = &stored[0];
+    assert_eq!(metric.root_used_percent, Some(42));
+    assert_eq!(metric.mem_used_percent, None);
+    assert_eq!(metric.load_1m, None);
+    assert_eq!(metric.reboot_required, None);
+    assert_eq!(
+        metric.errors.as_deref(),
+        Some(
+            "memory.sh: the first line is not schema=1\n\
+             reboot-required.sh: exit status 2: [err] /proc/uptime is not readable (this is not Linux)."
+        )
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn nothing_is_stored_when_no_script_reports(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    answer(&runner, "health.disk", "schema=1\nroot_used_percent=abc");
+    answer(&runner, "health.memory", "");
+    runner.on_key("health.reboot_required", FakeResponse::exit(1));
+    let server = Server::factory().create().await?;
+
+    app.job(CollectServerMetrics { server: server.clone() })
+        .await
+        .assert_succeeded();
+    app.assert_database_count("server_metrics", 0).await;
+
+    support::FakeRemote::new()
+        .refusing("ssh: connect to host 203.0.113.10 port 22: Connection timed out")
+        .install(&app);
+    app.job(CollectServerMetrics { server }).await.assert_succeeded();
+    app.assert_database_count("server_metrics", 0).await;
+
+    Ok(())
+}
+
+#[test]
+fn malformed_reports_are_refused() {
+    let good = disk(42, 29 * GB, None);
+    assert!(Disk::parse(&good).is_ok());
+    assert!(Memory::parse(MEMORY).is_ok());
+    assert!(Reboot::parse(REBOOT).is_ok());
+
+    let cases: [(String, ReportError); 10] = [
+        (String::new(), ReportError::Empty),
+        (good.replacen("schema=1\n", "", 1), ReportError::Schema),
+        (format!("root_mount=/\n{good}"), ReportError::Schema),
+        (good.replace("root_mount=/", "root mount=/"), ReportError::Malformed(2)),
+        (good.replace("root_mount=/", "ROOT_MOUNT=/"), ReportError::Malformed(2)),
+        (
+            good.replace("root_mount=/", "[info] checking /"),
+            ReportError::Malformed(2),
+        ),
+        (
+            format!("{good}root_used_percent=10\n"),
+            ReportError::Repeated("root_used_percent".to_owned()),
+        ),
+        (
+            good.replace("home_same_fs=1\n", ""),
+            ReportError::Missing("home_same_fs"),
+        ),
+        (
+            good.replace("root_used_percent=42", "root_used_percent=142"),
+            ReportError::Invalid("root_used_percent"),
+        ),
+        (
+            good.replace("root_free_bytes=29000000000", "root_free_bytes=-5"),
+            ReportError::Invalid("root_free_bytes"),
+        ),
+    ];
+    for (output, error) in cases {
+        assert_eq!(Disk::parse(&output).unwrap_err(), error, "{output:?}");
+    }
+
+    assert_eq!(
+        Disk::parse(&good.replace("home_same_fs=1", "home_same_fs=yes")).unwrap_err(),
+        ReportError::Invalid("home_same_fs")
+    );
+    assert_eq!(
+        Memory::parse(&MEMORY.replace("load_1m=1.50", "load_1m=1,50")).unwrap_err(),
+        ReportError::Invalid("load_1m")
+    );
+    assert_eq!(
+        Memory::parse(&MEMORY.replace("cpus=2", "cpus=0")).unwrap_err(),
+        ReportError::Invalid("cpus")
+    );
+    assert_eq!(
+        Reboot::parse(&REBOOT.replace("updates_pending=12", "updates_pending=-2")).unwrap_err(),
+        ReportError::Invalid("updates_pending")
+    );
+    assert_eq!(
+        Reboot::parse(&REBOOT.replace("kernel_running=6.8.0-49-generic", "kernel_running=6.8\u{1b}[2J")).unwrap_err(),
+        ReportError::Invalid("kernel_running")
+    );
+}
+
+#[test]
+fn unknown_keys_are_ignored() {
+    let output = format!("{MEMORY}psi_some_avg10=0.00\nnew_key=with = signs\n");
+
+    assert_eq!(Memory::parse(&output), Memory::parse(MEMORY));
+}
+
+#[laravel::test]
+async fn a_full_disk_alerts_the_team(app: Application) -> laravel::Result<()> {
+    let _http = slack_fake();
+    let (_, team) = support::owner().await?;
+    let channel = disk_channel(&team).await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    let runner = support::FakeRemote::new().install(&app);
+    healthy(&runner, &disk(91, 4 * GB, None));
+
+    app.job(CollectServerMetrics { server }).await.assert_succeeded();
+
+    let sent = deliveries(&channel).await?;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].event, EventType::DiskLow);
+    assert!(sent[0].message.text.contains("91% full, with 4.0 GB left"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn little_free_space_alerts_whatever_the_percent(app: Application) -> laravel::Result<()> {
+    let _http = slack_fake();
+    let (_, team) = support::owner().await?;
+    let channel = disk_channel(&team).await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    let runner = support::FakeRemote::new().install(&app);
+    healthy(&runner, &disk(60, GB * 3 / 2, None));
+
+    app.job(CollectServerMetrics { server }).await.assert_succeeded();
+
+    let sent = deliveries(&channel).await?;
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].message.text.contains("60% full, with 1.5 GB left"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_separate_home_is_checked_too(app: Application) -> laravel::Result<()> {
+    let _http = slack_fake();
+    let (_, team) = support::owner().await?;
+    let channel = disk_channel(&team).await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    let runner = support::FakeRemote::new().install(&app);
+    healthy(&runner, &disk(40, 30 * GB, Some((88, 6 * GB))));
+
+    app.job(CollectServerMetrics { server }).await.assert_succeeded();
+
+    let sent = deliveries(&channel).await?;
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].message.text.contains("88% full, with 6.0 GB left"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_healthy_disk_stays_quiet(app: Application) -> laravel::Result<()> {
+    let _http = slack_fake();
+    let (_, team) = support::owner().await?;
+    let channel = disk_channel(&team).await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    let runner = support::FakeRemote::new().install(&app);
+    healthy(&runner, &disk(84, 8 * GB, None));
+
+    app.job(CollectServerMetrics { server }).await.assert_succeeded();
+
+    assert!(deliveries(&channel).await?.is_empty());
+
+    Ok(())
+}
+
+fn alert_at_95() -> Application {
+    app::testing::configure()
+        .with_env("SOKMO_DISK_ALERT_PERCENT", "95")
+        .create()
+}
+
+#[laravel::test(app = alert_at_95)]
+async fn the_alert_threshold_comes_from_config(app: Application) -> laravel::Result<()> {
+    let _http = slack_fake();
+    let (_, team) = support::owner().await?;
+    let channel = disk_channel(&team).await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    let runner = support::FakeRemote::new().install(&app);
+    healthy(&runner, &disk(91, 4 * GB, None));
+
+    app.job(CollectServerMetrics { server }).await.assert_succeeded();
+
+    assert!(deliveries(&channel).await?.is_empty());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_schedule_queues_ready_servers_and_prunes_old_snapshots(app: Application) -> laravel::Result<()> {
+    let ready = Server::factory().create().await?;
+    let provisioning = Server::factory().provisioning(3).create().await?;
+    let old = create!(ServerMetric {
+        server_id: ready.id,
+        captured_at: laravel::now(),
+    })
+    .await?;
+    app.travel(2.days());
+    let recent = create!(ServerMetric {
+        server_id: ready.id,
+        captured_at: laravel::now(),
+    })
+    .await?;
+    app.travel(6.days());
+    let queue = queue::fake();
+
+    app::console::collect_server_metrics().await?;
+
+    queue.assert_pushed_where::<CollectServerMetrics>(|job| job.server.id == ready.id);
+    queue.assert_not_pushed_where::<CollectServerMetrics>(|job| job.server.id == provisioning.id);
+    app.assert_model_missing(&old).await;
+    app.assert_model_exists(&recent).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_server_that_is_no_longer_ready_is_skipped(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let server = Server::factory().create().await?;
+    let mut reset = server.clone();
+    laravel::model::update!(reset {
+        status: ServerStatus::Failed
+    })
+    .await?;
+
+    app.job(CollectServerMetrics { server }).await.assert_succeeded();
+
+    assert!(runner.keys().is_empty());
+
+    Ok(())
+}
+
+async fn snapshot(server: &Server, root_used_percent: i16) -> laravel::Result<ServerMetric> {
+    create!(ServerMetric {
+        server_id: server.id,
+        captured_at: laravel::now(),
+        root_used_percent: Some(root_used_percent),
+        root_free_bytes: Some(20 * GB),
+        home_same_fs: Some(true),
+        mem_used_percent: Some(64i16),
+        swap_used_percent: Some(0i16),
+        load_1m: Some(0.5),
+        cpus: Some(2),
+        reboot_required: Some(true),
+        reboot_required_packages: Some("linux-base"),
+        updates_pending: None::<i32>,
+    })
+    .await
+}
+
+#[laravel::test]
+async fn the_server_page_shows_the_latest_snapshot_and_a_day_of_history(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    snapshot(&server, 30).await?;
+    app.travel(20.hours());
+    snapshot(&server, 40).await?;
+    app.travel(5.hours());
+    snapshot(&server, 50).await?;
+
+    app.get(format!("/servers/{}", server.id))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Servers/Show")
+        .equals("panel_ip_missing", true)
+        .equals("metrics.latest.root_used_percent", 50)
+        .equals("metrics.latest.disk_used_percent", 50)
+        .equals("metrics.latest.mem_used_percent", 64)
+        .equals("metrics.latest.cpu_percent", 25.0)
+        .equals("metrics.latest.reboot_required", true)
+        .equals("metrics.latest.reboot_required_packages", json!(["linux-base"]))
+        .equals("metrics.latest.updates_pending", json!(null))
+        .equals("metrics.latest.errors", json!([]))
+        .has("metrics.latest.captured_at")
+        .has_count("metrics.series", 2)
+        .scope("metrics.series.0", |point| {
+            point
+                .has("captured_at")
+                .equals("disk_used_percent", 40)
+                .equals("mem_used_percent", 64)
+                .equals("swap_used_percent", 0)
+                .equals("load_1m", 0.5)
+                .equals("cpu_percent", 25.0)
+        });
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_server_without_snapshots_has_no_metrics_prop(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+
+    app.get(format!("/servers/{}", server.id))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Servers/Show")
+        .missing("metrics")
+        .equals("panel_ip_missing", true);
+
+    Ok(())
+}
+
+fn with_panel_ip() -> Application {
+    app::testing::configure()
+        .with_env("SOKMO_PANEL_IP", "198.51.100.7")
+        .create()
+}
+
+#[laravel::test(app = with_panel_ip)]
+async fn the_panel_ip_warning_goes_away_once_it_is_set(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+
+    app.get(format!("/servers/{}", server.id))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Servers/Show")
+        .equals("panel_ip_missing", false);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn server_cards_summarise_a_fresh_snapshot_only(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    snapshot(&server, 71).await?;
+
+    app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Overview")
+        .has_count("servers", 1)
+        .equals("servers.0.cpu_percent", 25.0)
+        .equals("servers.0.disk_used_percent", 71)
+        .equals("servers.0.mem_used_percent", 64)
+        .equals("servers.0.reboot_required", true)
+        .has("servers.0.metrics_at");
+
+    app.travel(21.minutes());
+
+    app.get("/servers")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Servers/Index")
+        .has_count("servers", 1)
+        .missing("servers.0.cpu_percent")
+        .missing("servers.0.disk_used_percent")
+        .missing("servers.0.mem_used_percent")
+        .missing("servers.0.reboot_required")
+        .missing("servers.0.metrics_at");
+
+    Ok(())
+}

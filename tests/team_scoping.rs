@@ -1,0 +1,145 @@
+mod support;
+
+use app::models::{AccessToken, Deployment, Server, Site, Team, TeamRole, TokenScope, User};
+use laravel::testing::prelude::*;
+
+#[laravel::test]
+async fn another_teams_records_are_not_found(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    let (_, other_team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&other_team, 2).await?;
+    let server = Server::find_or_fail(site.server_id).await?;
+    let deployment = Deployment::factory()
+        .recycle(&other_team)
+        .recycle(&site)
+        .recycle(&releases[0])
+        .create()
+        .await?;
+    let other_owner = User::factory()
+        .recycle(&other_team)
+        .with_role(TeamRole::Owner)
+        .create()
+        .await?;
+    let token = AccessToken::issue(&other_owner, "Their agent", TokenScope::Admin)
+        .await?
+        .token;
+
+    for path in [
+        format!("/servers/{}", server.id),
+        format!("/sites/{}", site.id),
+        format!("/sites/{}/environment", site.id),
+        format!("/deployments/{}", deployment.id),
+    ] {
+        app.get(&path).acting_as(&user).await.assert_not_found();
+    }
+
+    app.post(format!("/sites/{}/deploy", site.id))
+        .acting_as(&user)
+        .await
+        .assert_not_found();
+    app.post(format!("/sites/{}/rollback", site.id))
+        .acting_as(&user)
+        .await
+        .assert_not_found();
+    app.post(format!("/sites/{}/environment", site.id))
+        .acting_as(&user)
+        .form([("key", "APP_DEBUG"), ("value", "true")])
+        .await
+        .assert_not_found();
+    app.delete(format!("/agents/tokens/{}", token.id))
+        .acting_as(&user)
+        .await
+        .assert_not_found();
+
+    app.assert_database_count("deployments", 1).await;
+    app.assert_model_exists(&token).await;
+    assert!(Site::find_or_fail(site.id).await?.environment.is_none());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn lists_show_only_the_current_teams_records(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let (_, other_team) = support::owner().await?;
+    let mine = Site::factory().recycle(&team).create().await?;
+    Site::factory().recycle(&other_team).create().await?;
+
+    app.get("/sites")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Sites/Index")
+        .has_count("sites", 1)
+        .equals("sites.0.domain", mine.domain.as_str());
+
+    app.get("/servers")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Servers/Index")
+        .has_count("servers", 1)
+        .equals("servers.0.id", mine.server_id);
+
+    app.get("/sites/create")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .has_count("servers", 1)
+        .equals("servers.0.id", mine.server_id);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_user_who_left_the_team_sees_nothing(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let team = Team::find_or_fail(user.current_team_id).await?;
+    let site = Site::factory().recycle(&team).create().await?;
+
+    app.get("/sites").acting_as(&user).await.assert_forbidden();
+    app.get(format!("/sites/{}", site.id))
+        .acting_as(&user)
+        .await
+        .assert_not_found();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn viewers_can_look_but_not_deploy(app: Application) -> laravel::Result<()> {
+    let (viewer, team) = support::member(TeamRole::Viewer).await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+
+    app.get(format!("/sites/{}", site.id))
+        .acting_as(&viewer)
+        .await
+        .assert_ok();
+    app.post(format!("/sites/{}/deploy", site.id))
+        .acting_as(&viewer)
+        .await
+        .assert_forbidden();
+    app.post("/servers")
+        .acting_as(&viewer)
+        .form([
+            ("name", "sg-prod-3"),
+            ("ip_address", "203.0.113.30"),
+            ("provider", "custom"),
+        ])
+        .await
+        .assert_forbidden();
+    app.post("/agents/tokens")
+        .acting_as(&viewer)
+        .form([("name", "Claude Code"), ("scope", "admin")])
+        .await
+        .assert_forbidden();
+
+    app.assert_database_empty("deployments").await;
+    app.assert_database_count("servers", 1).await;
+    app.assert_database_empty("access_tokens").await;
+
+    Ok(())
+}

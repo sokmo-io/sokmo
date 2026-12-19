@@ -1,0 +1,25 @@
+[package]
+name = "sokmo-engine"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Sokmo's server engine: provision plans, deploy and rollback plans, and the SSH runner that carries them out."
+
+[dependencies]
+async-trait = "0.1"
+futures-core = "0.3"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+thiserror = "2"
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "sync", "time"] }
+url = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "sync", "test-util", "time"] }
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"

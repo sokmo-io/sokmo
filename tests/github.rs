@@ -1,0 +1,342 @@
+mod support;
+
+use std::sync::Arc;
+
+use app::jobs::{DeployWorkflowRun, RunDeployment};
+use app::models::{Deployment, GitHubApp, Release, Site, Trigger};
+use app::services::github::GitHub;
+use laravel::model::update;
+use laravel::queue;
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+use serde_json::Value;
+use sokmo_github::FakeHttpClient;
+use sokmo_github::webhook::sign;
+
+const SHA: &str = "4f2a9c1e0b7d3a5f6e8c9b0a1d2e3f4a5b6c7d8e";
+
+fn workflow_run(site: &Site, branch: &str, run_id: u64) -> String {
+    json!({
+        "action": "completed",
+        "workflow_run": {
+            "id": run_id,
+            "name": "Sokmo",
+            "head_branch": branch,
+            "head_sha": SHA,
+            "event": "push",
+            "status": "completed",
+            "conclusion": "success",
+            "head_repository": { "id": 1296269, "full_name": site.repository },
+            "artifacts_url": "https://api.github.com/repos/x/y/actions/runs/1/artifacts",
+            "html_url": "https://github.com/x/y/actions/runs/1",
+            "run_number": 42,
+            "run_attempt": 1,
+        },
+        "repository": { "id": 1296269, "name": "y", "full_name": site.repository },
+        "installation": { "id": 77 },
+    })
+    .to_string()
+}
+
+async fn deliver(app: &Application, event: &str, delivery: &str, body: &str, secret: &str) -> TestResponse {
+    app.post("/webhooks/github")
+        .header("content-type", "application/json")
+        .header("x-github-event", event)
+        .header("x-github-delivery", delivery)
+        .header("x-hub-signature-256", sign(secret.as_bytes(), body.as_bytes()))
+        .body(body.to_owned())
+        .await
+}
+
+#[laravel::test]
+async fn a_successful_build_on_the_sites_branch_queues_its_deploy(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let site = Site::factory().recycle(&team).create().await?;
+    let body = workflow_run(&site, &site.branch, 555);
+
+    deliver(&app, "workflow_run", "d-1", &body, support::WEBHOOK_SECRET)
+        .await
+        .assert_status(202);
+    queue.assert_pushed_where::<DeployWorkflowRun>(|job| job.site.id == site.id && job.sha == SHA && job.run_id == 555);
+
+    // The same delivery, or the same run under a new delivery id, is not deployed twice.
+    deliver(&app, "workflow_run", "d-1", &body, support::WEBHOOK_SECRET)
+        .await
+        .assert_ok();
+    deliver(&app, "workflow_run", "d-2", &body, support::WEBHOOK_SECRET)
+        .await
+        .assert_ok();
+    queue.assert_pushed_times::<DeployWorkflowRun>(1);
+
+    // Another branch deploys nothing.
+    deliver(
+        &app,
+        "workflow_run",
+        "d-3",
+        &workflow_run(&site, "feature", 556),
+        support::WEBHOOK_SECRET,
+    )
+    .await
+    .assert_status(202);
+    queue.assert_pushed_times::<DeployWorkflowRun>(1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn deliveries_without_a_valid_signature_are_rejected(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let site = Site::factory().recycle(&team).create().await?;
+    let body = workflow_run(&site, &site.branch, 555);
+
+    deliver(&app, "workflow_run", "d-1", &body, "not-the-secret")
+        .await
+        .assert_status(401);
+    app.post("/webhooks/github")
+        .header("x-github-event", "workflow_run")
+        .header("x-github-delivery", "d-2")
+        .body(body)
+        .await
+        .assert_status(401);
+    queue.assert_nothing_pushed();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_installation_webhook_records_the_installation(app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let github_app = support::github_app(&team).await?;
+    let body = json!({
+        "action": "created",
+        "installation": { "id": 9090, "account": { "login": "acme", "id": 1 }, "repository_selection": "selected", "app_id": 4242 },
+    })
+    .to_string();
+
+    deliver(&app, "installation", "d-9", &body, support::WEBHOOK_SECRET)
+        .await
+        .assert_ok();
+
+    assert_eq!(
+        GitHubApp::find_or_fail(github_app.id).await?.installation_id,
+        Some(9090)
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_run_job_records_the_release_and_starts_the_deploy(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let site = Site::factory().recycle(&team).create().await?;
+    let http = Arc::new(FakeHttpClient::new());
+    http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
+    http.respond(200, support::artifacts_json(SHA));
+    app.swap(GitHub::fake(Arc::clone(&http)));
+
+    app.job(DeployWorkflowRun {
+        site: site.clone(),
+        sha: SHA.to_owned(),
+        run_id: 555,
+        installation_id: 77,
+        message: "Sokmo #42 on main".to_owned(),
+    })
+    .await
+    .assert_succeeded();
+
+    let release = Release::first_where(Release::site_id.eq(site.id) & Release::sha.eq(SHA))
+        .await?
+        .or_abort(404)?;
+    assert_eq!(release.github_run_id, Some(555));
+    assert_eq!(release.github_artifact_id, Some(9001));
+    let deployment = Deployment::first_where(Deployment::site_id.eq(site.id))
+        .await?
+        .or_abort(404)?;
+    assert_eq!(deployment.trigger, Trigger::Push);
+    assert_eq!(deployment.actor, "GitHub");
+    queue.assert_pushed_times::<RunDeployment>(1);
+    // The signed download URL is fetched later, right before the download, not here.
+    assert_eq!(http.requests().len(), 2);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_run_without_the_sites_artifact_is_not_a_build(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let site = Site::factory().recycle(&team).create().await?;
+    let http = Arc::new(FakeHttpClient::new());
+    http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
+    http.respond(200, r#"{"total_count":0,"artifacts":[]}"#);
+    app.swap(GitHub::fake(http));
+
+    app.job(DeployWorkflowRun {
+        site: site.clone(),
+        sha: SHA.to_owned(),
+        run_id: 556,
+        installation_id: 77,
+        message: "Lint #7 on main".to_owned(),
+    })
+    .await
+    .assert_succeeded();
+
+    assert_eq!(Deployment::query().count().await?, 0);
+    assert_eq!(Release::query().filter(Release::site_id.eq(site.id)).count().await?, 0);
+    queue.assert_nothing_pushed();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn registering_the_app_checks_the_state_and_stores_secrets_encrypted(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let http = Arc::new(FakeHttpClient::new());
+    http.respond(
+        201,
+        json!({
+            "id": 4242,
+            "slug": "sokmo-panel",
+            "name": "Sokmo panel",
+            "client_id": "Iv1.abc",
+            "client_secret": "client-secret-value",
+            "webhook_secret": "webhook-secret-value",
+            "pem": include_str!("fixtures/github-app-key.pem"),
+            "html_url": "https://github.com/apps/sokmo-panel",
+        })
+        .to_string(),
+    );
+    app.swap(GitHub::fake(Arc::clone(&http)));
+
+    app.get("/settings/github")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_session_present("github.manifest_state")
+        // `Settings/GitHub` has no page file yet (the frontend owns it), so the component is not asserted.
+        .assert_inertia()
+        .has("register_url")
+        .has("manifest")
+        .has("webhook_url")
+        .equals("can_manage", true)
+        .equals("app", Value::Null);
+
+    let state = json!({ "github": { "manifest_state": { "value": "the-right-state", "expires_at": u64::MAX } } });
+    app.get("/settings/github/callback?code=abc123&state=wrong-state")
+        .acting_as(&user)
+        .with_session(state.clone())
+        .await
+        .assert_redirect_to("/settings/github");
+    assert_eq!(GitHubApp::query().count().await?, 0);
+    assert!(http.requests().is_empty());
+
+    app.get("/settings/github/callback?code=abc123&state=the-right-state")
+        .acting_as(&user)
+        .with_session(state)
+        .await
+        .assert_redirect_to("https://github.com/apps/sokmo-panel/installations/new")
+        .assert_session_missing("github.manifest_state");
+
+    let stored = GitHubApp::first_where(GitHubApp::team_id.eq(team.id))
+        .await?
+        .or_abort(404)?;
+    assert_eq!(stored.app_id, 4242);
+    assert_eq!(stored.webhook_secret.as_str(), "webhook-secret-value");
+    let raw: Option<String> = laravel::db::table("github_apps")
+        .filter(laravel::db::col("id").eq(stored.id))
+        .value("private_key")
+        .await?;
+    assert!(!raw.unwrap_or_default().contains("PRIVATE KEY"));
+
+    app.get("/settings/github/installed?installation_id=9191&setup_action=install")
+        .acting_as(&user)
+        .await
+        .assert_redirect_to("/settings/github");
+    let mut stored = GitHubApp::find_or_fail(stored.id).await?;
+    assert_eq!(stored.installation_id, Some(9191));
+    update!(stored {
+        installation_id: None::<u64>
+    })
+    .await?;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_manifest_state_survives_a_refresh(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+
+    let first = app.get("/settings/github").acting_as(&user).await;
+    let first_url = first.assert_ok().assert_inertia().page().props["register_url"].clone();
+    let second = app
+        .get("/settings/github")
+        .acting_as(&user)
+        .with_cookies_from(&first)
+        .await;
+    let second_url = second.assert_ok().assert_inertia().page().props["register_url"].clone();
+
+    assert!(first_url.as_str().is_some_and(|url| url.contains("state=")));
+    assert_eq!(
+        first_url, second_url,
+        "a refresh should keep the form that is already open valid"
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_expired_manifest_state_is_replaced_and_rejected(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    let expired = json!({ "github": { "manifest_state": { "value": "old-state", "expires_at": 1 } } });
+
+    let page = app
+        .get("/settings/github")
+        .acting_as(&user)
+        .with_session(expired.clone())
+        .await;
+    let url = page.assert_ok().assert_inertia().page().props["register_url"].clone();
+    assert!(!url.as_str().unwrap_or_default().contains("old-state"));
+
+    let callback = app
+        .get("/settings/github/callback?code=abc123&state=old-state")
+        .acting_as(&user)
+        .with_session(expired)
+        .await;
+    callback.assert_redirect_to("/settings/github");
+    app.get("/settings/github")
+        .acting_as(&user)
+        .with_cookies_from(&callback)
+        .await
+        .assert_inertia()
+        .has_flash("error");
+    assert_eq!(GitHubApp::query().count().await?, 0);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn installing_before_registering_goes_back_to_the_settings_page(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+
+    let response = app
+        .get("/settings/github/installed?installation_id=9191&setup_action=install")
+        .acting_as(&user)
+        .from("/somewhere-else")
+        .await;
+    response.assert_redirect_to("/settings/github");
+    app.get("/settings/github")
+        .acting_as(&user)
+        .with_cookies_from(&response)
+        .await
+        .assert_inertia()
+        .flash("error", "Register the GitHub App first.");
+
+    Ok(())
+}

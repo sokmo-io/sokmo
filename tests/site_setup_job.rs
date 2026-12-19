@@ -1,0 +1,183 @@
+mod support;
+
+use app::jobs::{PushEnvironment, SetUpSite};
+use app::models::{AuditLog, Server, ServerStatus, SetupStatus, Site, SiteDatabase};
+use laravel::model::update;
+use laravel::testing::prelude::*;
+use sokmo_engine::{FakeResponse, RemoteCommand};
+
+fn stdin(command: &RemoteCommand) -> String {
+    String::from_utf8(command.stdin.clone().unwrap_or_default()).unwrap_or_default()
+}
+
+#[laravel::test]
+async fn setting_up_a_site_creates_its_database_units_caddy_block_and_env(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let site = Site::factory().create().await?;
+
+    app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+
+    let site = Site::find_or_fail(site.id).await?;
+    assert_eq!(site.setup_status, SetupStatus::Ok, "{:?}", site.setup_error);
+    assert_eq!(
+        runner.keys(),
+        [
+            "site.database",
+            "site.directories",
+            "site.units",
+            "site.caddy",
+            "site.scheduler",
+            "site.app_key",
+            "site.env",
+        ]
+    );
+
+    let history = runner.history();
+    let slug = site.slug();
+    let name = slug.replace('-', "_");
+    let sql = stdin(&history[0]);
+    assert!(sql.contains(&format!("ALTER ROLE \"{name}\" WITH LOGIN PASSWORD '")));
+    assert!(history[0].script.contains("runuser -u postgres -- psql"));
+    assert!(
+        history[2]
+            .script
+            .contains(&format!("/etc/systemd/system/{slug}-web.service"))
+    );
+    assert!(history[3].script.contains(&format!("/etc/caddy/sites/{slug}.caddy")));
+    assert!(history[3].script.contains(&site.domain));
+
+    // The password is in DATABASE_URL, which reaches the server on stdin only.
+    let database = SiteDatabase::first_where(SiteDatabase::site_id.eq(site.id))
+        .await?
+        .or_abort(404)?;
+    assert_eq!(database.name, name);
+    let environment = site.environment.as_deref().or_abort(500)?.clone();
+    let url = environment
+        .lines()
+        .find_map(|line| line.strip_prefix("DATABASE_URL="))
+        .or_abort(500)?;
+    assert!(url.starts_with(&format!("postgres://{name}:")) && url.ends_with(&format!("@127.0.0.1:5432/{name}")));
+    let password = url
+        .split(':')
+        .nth(2)
+        .and_then(|rest| rest.split('@').next())
+        .or_abort(500)?;
+    assert!(sql.contains(password));
+    assert!(
+        history
+            .iter()
+            .all(|command| !command.script.contains(password) && !command.display.contains(password))
+    );
+    assert!(
+        environment.contains("APP_ENV=production\n")
+            && environment.contains(&format!("APP_URL=https://{}\n", site.domain))
+    );
+    assert_eq!(stdin(&history[6]), environment);
+    assert_eq!(stdin(&history[1]), environment);
+
+    app.assert_database_has("audit_logs", json!({ "action": "site.setup", "result": "succeeded" }))
+        .await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_rejected_caddy_block_fails_the_setup_with_the_reason(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key(
+        "site.caddy",
+        FakeResponse::exit(3).stderr("Caddy rejected the site file, so the previous one was put back."),
+    );
+    let site = Site::factory().create().await?;
+
+    app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+
+    let site = Site::find_or_fail(site.id).await?;
+    assert_eq!(site.setup_status, SetupStatus::Failed);
+    assert!(
+        site.setup_error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Caddy rejected")
+    );
+    assert!(!runner.keys().contains(&"site.scheduler".to_owned()));
+    assert!(
+        AuditLog::query()
+            .filter(AuditLog::action.eq("site.setup") & AuditLog::result.eq("failed"))
+            .exists()
+            .await?
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_site_on_a_provisioning_server_waits(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let site = Site::factory().create().await?;
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    update!(server {
+        status: ServerStatus::Provisioning
+    })
+    .await?;
+
+    app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+
+    assert!(runner.keys().is_empty());
+    assert_eq!(Site::find_or_fail(site.id).await?.setup_status, SetupStatus::Pending);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn saving_the_environment_keeps_the_servers_app_key(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key(
+        "site.app_key",
+        FakeResponse::ok().stdout("APP_KEY=base64:c2VydmVyLWdlbmVyYXRlZC1rZXk="),
+    );
+    let (user, team) = support::owner().await?;
+    let mut site = Site::factory().recycle(&team).create().await?;
+    update!(site {
+        setup_status: SetupStatus::Ok,
+        environment: "APP_ENV=production\n",
+    })
+    .await?;
+
+    app.post(format!("/sites/{}/environment", site.id))
+        .acting_as(&user)
+        .form([("key", "MAIL_FROM_NAME"), ("value", "Oyen")])
+        .await
+        .assert_redirect();
+
+    let site = Site::find_or_fail(site.id).await?;
+    let environment = site.environment.as_deref().or_abort(500)?.clone();
+    assert!(environment.contains("APP_KEY=base64:c2VydmVyLWdlbmVyYXRlZC1rZXk=\n"));
+    let written = runner
+        .history()
+        .into_iter()
+        .find(|command| command.key == "site.env")
+        .or_abort(500)?;
+    assert_eq!(stdin(&written), environment);
+    assert!(environment.contains("MAIL_FROM_NAME=Oyen"));
+
+    // The key is not shown anywhere.
+    app.get(format!("/sites/{}/environment", site.id))
+        .acting_as(&user)
+        .await
+        .assert_dont_see("c2VydmVyLWdlbmVyYXRlZC1rZXk");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_site_that_is_not_set_up_gets_its_env_from_the_setup(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let site = Site::factory().create().await?;
+
+    app.job(PushEnvironment { site }).await.assert_succeeded();
+
+    assert!(runner.keys().is_empty());
+
+    Ok(())
+}

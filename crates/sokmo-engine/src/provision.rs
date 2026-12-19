@@ -1,0 +1,441 @@
+//! Provisioning a fresh Ubuntu 24.04 server (US-1).
+//!
+//! The 7 steps each run one script from `ops/provision/`, found by its number:
+//!
+//! | # | Key | Script |
+//! |---|---|---|
+//! | 1 | `connect` | `01-*.sh` |
+//! | 2 | `packages` | `02-*.sh` |
+//! | 3 | `sokmo_user` | `03-*.sh` |
+//! | 4 | `ssh_keys_only` | `04-*.sh` |
+//! | 5 | `postgresql` | `05-*.sh` |
+//! | 6 | `firewall` | `06-*.sh` |
+//! | 7 | `caddy` | `07-*.sh` |
+//!
+//! Each script runs with `bash -c`, as the SSH user (through `sudo -n` when that user is not
+//! root), with the plan's `SOKMO_*` variables set. Re-running provision skips the steps that
+//! finished in an earlier run.
+
+use std::path::Path;
+use std::time::Duration;
+
+use crate::error::{PlanError, ScriptsError, ValidationError};
+use crate::runner::{RemoteCommand, Runner};
+use crate::shell::quote;
+use crate::step::{self, Observer, PlannedStep};
+use crate::target::ServerTarget;
+
+/// The keys and labels of the 7 steps, in order.
+pub const PROVISION_STEPS: [(&str, &str); 7] = [
+    ("connect", "Connect to the server"),
+    ("packages", "Install base packages"),
+    ("sokmo_user", "Create the sokmo user"),
+    ("ssh_keys_only", "Allow SSH keys only"),
+    ("postgresql", "Install PostgreSQL 17"),
+    ("firewall", "Open ports 22, 80 and 443"),
+    ("caddy", "Install Caddy"),
+];
+
+/// One provision script.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProvisionScript {
+    /// The file name, such as `03-sokmo-user.sh`.
+    pub name: String,
+    /// The bash script.
+    pub contents: String,
+}
+
+/// The 7 provision scripts, in step order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProvisionScripts {
+    scripts: Vec<ProvisionScript>,
+}
+
+impl ProvisionScripts {
+    /// Takes the 7 scripts in order. Their names must start with `01-` to `07-` and end in `.sh`.
+    pub fn new(scripts: Vec<ProvisionScript>) -> Result<Self, ScriptsError> {
+        if scripts.len() != PROVISION_STEPS.len() {
+            return Err(ScriptsError::Count(scripts.len()));
+        }
+        for (index, script) in scripts.iter().enumerate() {
+            let prefix = format!("{:02}-", index + 1);
+            if !is_script_name(&script.name) || !script.name.starts_with(&prefix) {
+                return Err(ScriptsError::Name(script.name.clone()));
+            }
+            if script.contents.trim().is_empty() || script.contents.contains('\0') {
+                return Err(ScriptsError::Content(script.name.clone()));
+            }
+        }
+        Ok(Self { scripts })
+    }
+
+    /// Reads `01-*.sh` to `07-*.sh` from `dir`, such as the repository's `ops/provision/`.
+    pub fn from_dir(dir: &Path) -> Result<Self, ScriptsError> {
+        let read_error = |path: &Path, source| ScriptsError::Read {
+            path: path.to_owned(),
+            source,
+        };
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(dir).map_err(|e| read_error(dir, e))? {
+            let entry = entry.map_err(|e| read_error(dir, e))?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if is_script_name(&name) {
+                names.push(name);
+            }
+        }
+        let mut scripts = Vec::with_capacity(PROVISION_STEPS.len());
+        for number in 1..=PROVISION_STEPS.len() {
+            let prefix = format!("{number:02}-");
+            let mut matching = names.iter().filter(|name| name.starts_with(&prefix));
+            let Some(name) = matching.next() else {
+                return Err(ScriptsError::Missing {
+                    dir: dir.to_owned(),
+                    prefix,
+                });
+            };
+            if matching.next().is_some() {
+                return Err(ScriptsError::Duplicate {
+                    dir: dir.to_owned(),
+                    prefix,
+                });
+            }
+            let path = dir.join(name);
+            let contents = std::fs::read_to_string(&path).map_err(|e| read_error(&path, e))?;
+            scripts.push(ProvisionScript {
+                name: name.clone(),
+                contents,
+            });
+        }
+        Self::new(scripts)
+    }
+
+    /// The scripts, in step order.
+    pub fn scripts(&self) -> &[ProvisionScript] {
+        &self.scripts
+    }
+}
+
+/// `NN-name.sh`, with a plain name.
+fn is_script_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    name.len() > 6
+        && name.len() <= 128
+        && bytes[0].is_ascii_digit()
+        && bytes[1].is_ascii_digit()
+        && bytes[2] == b'-'
+        && name.ends_with(".sh")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// How a provision run ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProvisionOutcome {
+    /// Every step has finished, now or in an earlier run. The server is ready.
+    Succeeded,
+    /// A step failed. Run provision again with `completed_steps = position - 1` to continue.
+    Failed {
+        /// The failed step's place, from 1.
+        position: u8,
+        /// The failed step's key.
+        step: &'static str,
+        /// What went wrong.
+        reason: String,
+    },
+}
+
+/// The 7 steps that prepare a fresh server.
+#[derive(Debug, Clone)]
+pub struct ProvisionPlan {
+    steps: Vec<PlannedStep>,
+    commands: Vec<RemoteCommand>,
+}
+
+impl ProvisionPlan {
+    /// How long each step may run by default. Installing packages on a small droplet is slow.
+    pub const DEFAULT_STEP_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+
+    /// Builds the plan. `env` holds the variables every script gets, such as
+    /// `SOKMO_PUBLIC_KEY`; names must look like `SOKMO_PUBLIC_KEY`.
+    pub fn new(server: &ServerTarget, scripts: ProvisionScripts, env: &[(String, String)]) -> Result<Self, PlanError> {
+        server.validate()?;
+        let mut assignments = String::new();
+        for (name, value) in env {
+            validate_env(name, value)?;
+            assignments.push_str(&format!(" {name}={}", quote(value)));
+        }
+        let sudo = if server.needs_sudo() { "sudo -n " } else { "" };
+        let mut steps = Vec::with_capacity(PROVISION_STEPS.len());
+        let mut commands = Vec::with_capacity(PROVISION_STEPS.len());
+        for ((position, (key, label)), script) in (1u8..).zip(PROVISION_STEPS).zip(&scripts.scripts) {
+            let display = format!("bash ops/provision/{}", script.name);
+            let line = format!(
+                "set -eu\n{sudo}env{assignments} bash -c {} {}\n",
+                quote(&script.contents),
+                quote(&script.name)
+            );
+            commands.push(RemoteCommand {
+                key: format!("provision.{key}"),
+                script: line,
+                display: display.clone(),
+                stdin: None,
+                timeout: Self::DEFAULT_STEP_TIMEOUT,
+            });
+            steps.push(PlannedStep {
+                position,
+                key,
+                label,
+                command: display,
+            });
+        }
+        Ok(Self { steps, commands })
+    }
+
+    /// Gives every step `timeout` instead of the default.
+    pub fn with_step_timeout(mut self, timeout: Duration) -> Self {
+        for command in &mut self.commands {
+            command.timeout = timeout;
+        }
+        self
+    }
+
+    /// The 7 steps.
+    pub fn steps(&self) -> &[PlannedStep] {
+        &self.steps
+    }
+
+    /// The command for each step, in order.
+    pub fn commands(&self) -> &[RemoteCommand] {
+        &self.commands
+    }
+}
+
+fn validate_env(name: &str, value: &str) -> Result<(), ValidationError> {
+    let mut bytes = name.bytes();
+    let ok = matches!(bytes.next(), Some(b'A'..=b'Z' | b'_'))
+        && bytes.all(|b| matches!(b, b'A'..=b'Z' | b'0'..=b'9' | b'_'))
+        && name.len() <= 64;
+    if !ok {
+        return Err(ValidationError::EnvName(name.to_owned()));
+    }
+    if value.contains('\0') {
+        return Err(ValidationError::EnvValue(name.to_owned()));
+    }
+    Ok(())
+}
+
+/// Runs the plan, skipping the first `completed_steps` steps (the `servers.provision_step`
+/// column), and stops at the first failure.
+pub async fn run_provision<R, O>(
+    plan: &ProvisionPlan,
+    runner: &R,
+    observer: &mut O,
+    completed_steps: u8,
+) -> ProvisionOutcome
+where
+    R: Runner + ?Sized,
+    O: Observer + ?Sized,
+{
+    match step::run_sequence(runner, observer, &plan.steps, &plan.commands, completed_steps).await {
+        None => ProvisionOutcome::Succeeded,
+        Some((position, step, reason)) => ProvisionOutcome::Failed { position, step, reason },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::runner::{FakeResponse, FakeRunner, LocalRunner};
+    use crate::step::{StepEvent, StepStatus};
+
+    fn server(user: &str) -> ServerTarget {
+        ServerTarget {
+            host: "203.0.113.10".into(),
+            port: 22,
+            user: user.into(),
+            key_path: "/tmp/key".into(),
+        }
+    }
+
+    fn scripts() -> ProvisionScripts {
+        let names = [
+            "connect",
+            "packages",
+            "sokmo-user",
+            "ssh-keys-only",
+            "postgresql",
+            "firewall",
+            "caddy",
+        ];
+        ProvisionScripts::new(
+            names
+                .iter()
+                .enumerate()
+                .map(|(i, name)| ProvisionScript {
+                    name: format!("{:02}-{name}.sh", i + 1),
+                    contents: format!("echo step {}", i + 1),
+                })
+                .collect(),
+        )
+        .unwrap()
+    }
+
+    fn statuses(events: &[StepEvent]) -> Vec<StepStatus> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                StepEvent::Finished { status, .. } => Some(*status),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn runs_all_7_steps_in_order() {
+        let plan = ProvisionPlan::new(&server("root"), scripts(), &[]).unwrap();
+        let runner = FakeRunner::new();
+        let mut events = Vec::new();
+        let outcome = run_provision(&plan, &runner, &mut |e| events.push(e), 0).await;
+        assert_eq!(outcome, ProvisionOutcome::Succeeded);
+        assert_eq!(
+            runner.keys(),
+            [
+                "provision.connect",
+                "provision.packages",
+                "provision.sokmo_user",
+                "provision.ssh_keys_only",
+                "provision.postgresql",
+                "provision.firewall",
+                "provision.caddy"
+            ]
+        );
+        assert_eq!(statuses(&events), [StepStatus::Ok; 7]);
+        assert_eq!(plan.steps()[2].command, "bash ops/provision/03-sokmo-user.sh");
+    }
+
+    #[tokio::test]
+    async fn stops_at_a_failure_and_resumes_from_it() {
+        let plan = ProvisionPlan::new(&server("root"), scripts(), &[]).unwrap();
+        let runner = FakeRunner::new();
+        runner.on_key(
+            "provision.postgresql",
+            FakeResponse::exit(100).stderr("E: Unable to locate package"),
+        );
+        let mut events = Vec::new();
+        let outcome = run_provision(&plan, &runner, &mut |e| events.push(e), 0).await;
+        let ProvisionOutcome::Failed { position, step, reason } = outcome else {
+            panic!("expected a failure")
+        };
+        assert_eq!((position, step), (5, "postgresql"));
+        assert!(reason.contains("Unable to locate package"), "{reason}");
+        assert_eq!(runner.keys().len(), 5);
+        use StepStatus::{Failed, Ok, Skipped};
+        assert_eq!(statuses(&events), [Ok, Ok, Ok, Ok, Failed, Skipped, Skipped]);
+
+        // The next run continues from the failed step and does not redo the others.
+        let retry = FakeRunner::new();
+        let mut events = Vec::new();
+        let outcome = run_provision(&plan, &retry, &mut |e| events.push(e), position - 1).await;
+        assert_eq!(outcome, ProvisionOutcome::Succeeded);
+        assert_eq!(
+            retry.keys(),
+            ["provision.postgresql", "provision.firewall", "provision.caddy"]
+        );
+        assert_eq!(statuses(&events), [Skipped, Skipped, Skipped, Skipped, Ok, Ok, Ok]);
+    }
+
+    #[test]
+    fn quotes_variables_and_uses_sudo_for_other_users() {
+        let env = [(
+            "SOKMO_PUBLIC_KEY".to_owned(),
+            "ssh-ed25519 AAAA panel@sokmo'; reboot; '".to_owned(),
+        )];
+        let plan = ProvisionPlan::new(&server("ubuntu"), scripts(), &env).unwrap();
+        let script = &plan.commands()[0].script;
+        assert!(script.starts_with(
+            "set -eu\nsudo -n env SOKMO_PUBLIC_KEY='ssh-ed25519 AAAA panel@sokmo'\\''; reboot; '\\''' bash -c "
+        ));
+        let root = ProvisionPlan::new(&server("root"), scripts(), &env).unwrap();
+        assert!(!root.commands()[0].script.contains("sudo"));
+
+        for name in ["lower", "A-B", "1ABC", "A B", "PATH=x", ""] {
+            let env = [(name.to_owned(), "v".to_owned())];
+            assert!(
+                ProvisionPlan::new(&server("root"), scripts(), &env).is_err(),
+                "{name:?} passed"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn scripts_run_verbatim_in_bash() {
+        let mut list = scripts().scripts().to_vec();
+        list[0].contents = "set -eu\necho \"key=$SOKMO_PUBLIC_KEY\"\necho 'it'\"'\"'s $HOME' \"$0\"\n".into();
+        let scripts = ProvisionScripts::new(list).unwrap();
+        let env = [("SOKMO_PUBLIC_KEY".to_owned(), "ssh-ed25519 AAAA x'y $(id)".to_owned())];
+        let plan = ProvisionPlan::new(&server("root"), scripts, &env)
+            .unwrap()
+            .with_step_timeout(Duration::from_secs(10));
+        let mut output = Vec::new();
+        let observer = &mut |event| {
+            if let StepEvent::Output { position: 1, line, .. } = event {
+                output.push(line.text);
+            }
+        };
+        let outcome = run_provision(&plan, &LocalRunner::new(), observer, 0).await;
+        assert_eq!(outcome, ProvisionOutcome::Succeeded);
+        assert_eq!(output, ["key=ssh-ed25519 AAAA x'y $(id)", "it's $HOME 01-connect.sh"]);
+    }
+
+    #[test]
+    fn loads_the_real_ops_scripts() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/provision");
+        if !dir.is_dir() {
+            eprintln!("ops/provision is not there; skipping");
+            return;
+        }
+        let scripts = ProvisionScripts::from_dir(&dir).unwrap();
+        assert_eq!(scripts.scripts().len(), 7);
+        let env = [("SOKMO_PUBLIC_KEY".to_owned(), "ssh-ed25519 AAAA sokmo".to_owned())];
+        let plan = ProvisionPlan::new(&server("root"), scripts, &env).unwrap();
+        assert_eq!(plan.steps()[0].command, "bash ops/provision/01-connect.sh");
+    }
+
+    #[test]
+    fn loads_scripts_by_number_from_a_directory() {
+        let dir = std::env::temp_dir().join(format!("sokmo-engine-provision-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (i, name) in ["connect", "packages", "user", "ssh", "pg", "ufw", "caddy"]
+            .iter()
+            .enumerate()
+        {
+            std::fs::write(dir.join(format!("{:02}-{name}.sh", i + 1)), format!("echo {name}\n")).unwrap();
+        }
+        std::fs::write(dir.join("README.md"), "not a script").unwrap();
+        let loaded = ProvisionScripts::from_dir(&dir).unwrap();
+        assert_eq!(loaded.scripts()[4].name, "05-pg.sh");
+        assert_eq!(loaded.scripts()[4].contents, "echo pg\n");
+
+        std::fs::write(dir.join("05-postgres.sh"), "echo again").unwrap();
+        assert!(matches!(
+            ProvisionScripts::from_dir(&dir),
+            Err(ScriptsError::Duplicate { .. })
+        ));
+        std::fs::remove_file(dir.join("05-postgres.sh")).unwrap();
+        std::fs::remove_file(dir.join("07-caddy.sh")).unwrap();
+        let missing = ProvisionScripts::from_dir(&dir).unwrap_err();
+        assert!(missing.to_string().contains("07-"), "{missing}");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut bad = scripts().scripts().to_vec();
+        bad.swap(0, 1);
+        assert!(matches!(ProvisionScripts::new(bad), Err(ScriptsError::Name(_))));
+        let mut empty = scripts().scripts().to_vec();
+        empty[3].contents = "  \n".into();
+        assert!(matches!(ProvisionScripts::new(empty), Err(ScriptsError::Content(_))));
+    }
+}

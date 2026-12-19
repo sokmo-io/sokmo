@@ -1,0 +1,11 @@
+# Managed by Sokmo: {{domain}} scheduler. Edits are overwritten when the site changes.
+# Installed as /etc/cron.d/sokmo-{{site}} (root-owned, mode 644, no dot in the name).
+# Runs `schedule:run` every minute from the current release, as the Laravel for
+# Rust and Go deployment guides show, and does nothing until the first deploy
+# creates `current`. Output goes to the journal instead of /dev/null or mail:
+# journalctl -t {{site}}-scheduler
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+MAILTO=""
+
+* * * * * sokmo [ ! -d {{base_dir}}/current ] || { cd {{base_dir}}/current && ./{{binary}} schedule:run; } 2>&1 | systemd-cat -t {{site}}-scheduler

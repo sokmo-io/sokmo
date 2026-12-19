@@ -1,0 +1,283 @@
+mod support;
+
+use app::models::{Daemon, DaemonKind, Server, ServerStatus, Site, Team, TeamRole};
+use laravel::testing::prelude::*;
+
+#[laravel::test]
+async fn owners_can_add_a_server(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+
+    let response = app
+        .post("/servers")
+        .acting_as(&user)
+        .form([
+            ("name", "sg-prod-3"),
+            ("ip_address", "203.0.113.30"),
+            ("ssh_port", "2222"),
+            ("provider", "digitalocean"),
+            ("size_label", ""),
+        ])
+        .await;
+
+    let server = Server::first_where(Server::name.eq("sg-prod-3")).await?.or_abort(404)?;
+    response.assert_redirect_to(format!("/servers/{}", server.id));
+    assert_eq!(server.team_id, team.id);
+    assert_eq!(server.ssh_port, 2222);
+    assert_eq!(server.status, ServerStatus::Provisioning);
+    assert_eq!(server.provision_step, 0);
+    assert_eq!(server.size_label, "");
+    let private_key = server.ssh_private_key.as_deref().or_abort(500)?;
+    assert!(private_key.starts_with("-----BEGIN OPENSSH PRIVATE KEY-----"));
+    let public_key = server.ssh_public_key.as_deref().or_abort(500)?;
+    assert!(public_key.starts_with("ssh-ed25519 ") && public_key.ends_with(" sokmo@sg-prod-3"));
+    let stored: Option<String> = laravel::db::table("servers")
+        .filter(laravel::db::col("id").eq(server.id))
+        .value("ssh_private_key")
+        .await?;
+    assert!(
+        !stored.unwrap_or_default().contains("OPENSSH"),
+        "the key is stored encrypted"
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_server_needs_a_real_ip_address(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+
+    app.post("/servers")
+        .acting_as(&user)
+        .from("/servers/create")
+        .form([
+            ("name", "sg-prod-3"),
+            ("ip_address", "not-an-ip"),
+            ("provider", "custom"),
+        ])
+        .await
+        .assert_redirect_back_with_errors(&["ip_address"]);
+
+    app.assert_database_empty("servers").await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn format_errors_say_what_to_type(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+
+    app.post("/servers")
+        .acting_as(&user)
+        .from("/servers/create")
+        .form([
+            ("name", "Bad Name!"),
+            ("ip_address", "203.0.113.30"),
+            ("provider", "custom"),
+        ])
+        .await
+        .assert_redirect_back_with_errors(&["name"])
+        .assert_invalid_messages(&[("name", "like sg-prod-1")]);
+
+    app.post("/sites")
+        .acting_as(&user)
+        .from("/sites/create")
+        .form([
+            ("server_id", "1"),
+            ("domain", "https://shop.example.com/"),
+            ("repository", "shop"),
+            ("branch", "main"),
+            ("runtime", "rust"),
+            ("binary_name", "shop app"),
+            ("health_path", "up"),
+        ])
+        .await
+        .assert_invalid_messages(&[
+            ("domain", "like shop.example.com"),
+            ("repository", "owner/name"),
+            ("binary_name", "letters, digits"),
+            ("health_path", "starts with /"),
+        ]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn owners_can_create_a_site_with_its_units(app: Application) -> laravel::Result<()> {
+    let queue = laravel::queue::fake();
+    let (user, team) = support::owner().await?;
+    let existing = Site::factory()
+        .recycle(&team)
+        .state(|site, _| site.port(8001))
+        .create()
+        .await?;
+
+    let response = app
+        .post("/sites")
+        .acting_as(&user)
+        .form([
+            ("server_id", existing.server_id.to_string().as_str()),
+            ("domain", "Shop.Example.com"),
+            ("repository", "asyraf/shop"),
+            ("branch", "main"),
+            ("runtime", "go"),
+            ("binary_name", "shop"),
+        ])
+        .await;
+
+    let site = Site::first_where(Site::domain.eq("shop.example.com"))
+        .await?
+        .or_abort(404)?;
+    response.assert_redirect_to(format!("/sites/{}", site.id));
+    assert_eq!(site.team_id, team.id);
+    assert_eq!(site.port, 8002);
+    assert_eq!(site.health_path, "/up");
+
+    let units = site.daemons().order_by(Daemon::id).get().await?;
+    let kinds: Vec<DaemonKind> = units.iter().map(|daemon| daemon.kind).collect();
+    assert_eq!(kinds, DaemonKind::ALL);
+    assert_eq!(units[0].unit_name, "shop-example-com-web.service");
+    assert_eq!(units[2].unit_name, "/etc/cron.d/sokmo-shop-example-com");
+    queue.assert_pushed_where::<app::jobs::SetUpSite>(|job| job.site.id == site.id);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_site_on_a_server_still_provisioning_says_it_waits(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let (user, team) = support::owner().await?;
+    let server = Server::factory()
+        .recycle(&team)
+        .state(|server, _| server.status(ServerStatus::Provisioning))
+        .create()
+        .await?;
+
+    let response = app
+        .post("/sites")
+        .acting_as(&user)
+        .form([
+            ("server_id", server.id.to_string().as_str()),
+            ("domain", "blog.example.com"),
+            ("repository", "acme/blog"),
+            ("branch", "main"),
+            ("runtime", "rust"),
+            ("binary_name", "blog"),
+        ])
+        .await;
+    let site = Site::first_where(Site::domain.eq("blog.example.com"))
+        .await?
+        .or_abort(404)?;
+    response.assert_redirect_to(format!("/sites/{}", site.id));
+
+    let message = format!(
+        "blog.example.com is saved. Oyen sets it up once {} is ready.",
+        server.name
+    );
+    app.get(format!("/sites/{}", site.id))
+        .acting_as(&user)
+        .with_cookies_from(&response)
+        .await
+        .assert_inertia()
+        .flash("success", message);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_site_cannot_use_another_teams_server_or_a_taken_port(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let mine = Site::factory().recycle(&team).create().await?;
+    let theirs = Server::factory()
+        .recycle(&Team::factory().create().await?)
+        .create()
+        .await?;
+
+    app.post("/sites")
+        .acting_as(&user)
+        .from("/sites/create")
+        .form([
+            ("server_id", theirs.id.to_string().as_str()),
+            ("domain", "shop.example.com"),
+            ("repository", "asyraf/shop"),
+            ("branch", "main"),
+            ("runtime", "rust"),
+            ("binary_name", "shop"),
+        ])
+        .await
+        .assert_redirect_back_with_errors(&["server_id"]);
+
+    app.post("/sites")
+        .acting_as(&user)
+        .from("/sites/create")
+        .form([
+            ("server_id", mine.server_id.to_string().as_str()),
+            ("domain", "shop.example.com"),
+            ("repository", "asyraf/shop"),
+            ("branch", "main"),
+            ("runtime", "php"),
+            ("binary_name", "shop"),
+            ("port", mine.port.to_string().as_str()),
+        ])
+        .await
+        .assert_redirect_back_with_errors(&["runtime", "port"]);
+
+    app.assert_database_count("sites", 1).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn environment_values_are_stored_encrypted_and_never_shown(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::member(TeamRole::Admin).await?;
+    let site = Site::factory().recycle(&team).create().await?;
+    let path = format!("/sites/{}/environment", site.id);
+
+    app.post(&path)
+        .acting_as(&user)
+        .from(&path)
+        .form([("key", "STRIPE_SECRET"), ("value", "sk_live_do_not_leak")])
+        .await
+        .assert_redirect_to(&path);
+    app.post(&path)
+        .acting_as(&user)
+        .from(&path)
+        .form([("key", "MAIL_FROM_NAME"), ("value", "Oyen the cat")])
+        .await
+        .assert_redirect_to(&path);
+
+    let stored = Site::find_or_fail(site.id).await?;
+    let environment = stored.environment.as_deref().map(String::as_str).unwrap_or_default();
+    assert_eq!(
+        environment,
+        "STRIPE_SECRET=sk_live_do_not_leak\nMAIL_FROM_NAME=\"Oyen the cat\"\n"
+    );
+    app.assert_database_missing("sites", json!({ "id": site.id, "environment": environment }))
+        .await;
+
+    app.get(&path)
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_dont_see("sk_live_do_not_leak")
+        .assert_inertia()
+        .has_count("keys", 2)
+        .equals("keys.0.key", "STRIPE_SECRET");
+
+    app.post(&path)
+        .acting_as(&user)
+        .from(&path)
+        .form([("key", "STRIPE_SECRET"), ("remove", "1")])
+        .await
+        .assert_redirect_to(&path);
+    let stored = Site::find_or_fail(site.id).await?;
+    assert_eq!(stored.environment_keys(), ["MAIL_FROM_NAME"]);
+
+    app.post(&path)
+        .acting_as(&user)
+        .from(&path)
+        .form([("key", "lower case"), ("value", "x")])
+        .await
+        .assert_redirect_back_with_errors(&["key"]);
+
+    Ok(())
+}

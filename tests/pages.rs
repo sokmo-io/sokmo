@@ -1,0 +1,471 @@
+//! Each page's props, checked against the demo data the seeder writes.
+
+mod support;
+
+use app::models::{Deployment, DeploymentStatus, Server, Site, TeamRole, User};
+use app::seeders;
+use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
+
+/// Seeds the demo team at a fixed noon (UTC), so "today" holds the same deploys on every run...
+async fn demo_owner(app: &Application) -> laravel::Result<User> {
+    let noon: Timestamp = "2026-12-19T12:00:00Z".parse()?;
+    app.travel_to(noon);
+    app.seed(seeders::demo).await;
+
+    User::first_where(User::email.eq("asyraf@example.com"))
+        .await?
+        .or_abort(404)
+}
+
+async fn site(domain: &str) -> laravel::Result<Site> {
+    Site::first_where(Site::domain.eq(domain)).await?.or_abort(404)
+}
+
+#[laravel::test]
+async fn the_overview_shows_the_fleet_and_the_diary(app: Application) -> laravel::Result<()> {
+    let owner = demo_owner(&app).await?;
+
+    app.get("/")
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Overview")
+        .scope("auth", |auth| {
+            auth.scope("user", |user| {
+                user.has("id")
+                    .equals("name", "Asyraf")
+                    .equals("email", "asyraf@example.com")
+            })
+        })
+        .scope("team", |team| team.has("id").equals("name", "Personal"))
+        .equals("oyen.mood", "smug")
+        .scope("summary", |summary| {
+            summary
+                .equals("sites_up", 3)
+                .equals("sites_total", 3)
+                .equals("servers_total", 2)
+                .equals("servers_provisioning", 1)
+                .equals("deploys_today", 4)
+                .equals("rollbacks_today", 1)
+                .equals("last_check_seconds", 60)
+        })
+        .has_count("servers", 2)
+        .first("servers", |server| {
+            server
+                .has("id")
+                .equals("name", "sg-prod-1")
+                .equals("ip_address", "203.0.113.10")
+                .equals("size_label", "2 GB · 1 vCPU · SGP1")
+                .equals("status", "ready")
+                .equals("provision_step", 7)
+                .has_count("sites", 3)
+                .first("sites", |site| {
+                    site.has("id")
+                        .equals("domain", "admin.example.com")
+                        .equals("runtime", "rust")
+                        .equals("status", "up")
+                        .equals("release_sha", "2f8e6c1")
+                        .has("response_ms")
+                        .has("note")
+                })
+        })
+        .has_count("diary", 15)
+        .first("diary", |entry| {
+            entry
+                .has("id")
+                .has("actor_type")
+                .has("actor_name")
+                .has("text")
+                .has("time")
+                .etc()
+        });
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_shop_card_says_it_was_rolled_back(app: Application) -> laravel::Result<()> {
+    let owner = demo_owner(&app).await?;
+
+    app.get("/servers")
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Servers/Index")
+        .has_count("servers", 2)
+        .equals("servers.0.sites.2.domain", "shop.example.com")
+        .equals("servers.0.sites.2.release_sha", "b7e21d0")
+        .equals(
+            "servers.0.sites.2.note",
+            "e19c3f4 failed its health check; rolled back to b7e21d0",
+        )
+        .equals("servers.1.name", "sg-prod-2")
+        .equals("servers.1.status", "provisioning")
+        .has_count("servers.1.sites", 0);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_provisioning_server_shows_its_steps(app: Application) -> laravel::Result<()> {
+    let owner = demo_owner(&app).await?;
+    let server = Server::first_where(Server::name.eq("sg-prod-2")).await?.or_abort(404)?;
+
+    app.get(format!("/servers/{}", server.id))
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Servers/Show")
+        .scope("server", |server| {
+            server
+                .has("id")
+                .equals("name", "sg-prod-2")
+                .equals("ip_address", "203.0.113.24")
+                .equals("ssh_port", 22)
+                .equals("provider", "digitalocean")
+                .equals("size_label", "4 GB · 2 vCPU · SGP1")
+                .equals("status", "provisioning")
+                .equals("provision_step", 4)
+                .has("public_key")
+                .equals("provision_started", true)
+                .has("created_at")
+        })
+        .has_count("steps", 7)
+        .equals(
+            "steps.3",
+            json!({ "position": 4, "label": "Allow SSH keys only", "status": "ok", "duration_ms": 2100, "output": "[ok] Allow SSH keys only\n" }),
+        )
+        .equals("steps.4.label", "Install PostgreSQL 17")
+        .equals("steps.4.status", "running")
+        .equals("steps.5.status", "pending")
+        .has_count("sites", 0)
+        .equals("can_manage", true);
+
+    app.get("/servers/create")
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Servers/Create");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Result<()> {
+    let owner = demo_owner(&app).await?;
+    let shop = site("shop.example.com").await?;
+
+    app.get("/sites")
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Sites/Index")
+        .has_count("sites", 3)
+        .first("sites", |site| {
+            site.has("id")
+                .equals("domain", "admin.example.com")
+                .equals("runtime", "rust")
+                .equals("server_name", "sg-prod-1")
+                .equals("status", "up")
+                .equals("release_sha", "2f8e6c1")
+                .has("last_deploy_at")
+                .has("response_ms")
+        });
+
+    app.get("/sites/create")
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Sites/Create")
+        .has_count("servers", 2)
+        .first("servers", |server| {
+            server.has("id").equals("name", "sg-prod-1").equals("status", "ready")
+        });
+
+    app.get(format!("/sites/{}", shop.id))
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Sites/Show")
+        .scope("site", |site| {
+            site.equals("id", shop.id)
+                .equals("domain", "shop.example.com")
+                .equals("repository", "asyraf/shop")
+                .equals("branch", "main")
+                .equals("runtime", "rust")
+                .equals("binary_name", "shop")
+                .equals("port", 8001)
+                .equals("health_path", "/up")
+                .equals("status", "up")
+                .has("server_id")
+                .equals("server_name", "sg-prod-1")
+                .equals("server_ip", "203.0.113.10")
+                .equals("setup_status", "ok")
+                .equals("release_sha", "b7e21d0")
+                .has("response_ms")
+                .equals("aliases", json!([]))
+                .equals("www_redirect", false)
+                .equals("workers", 1)
+                .equals("queues", json!([]))
+        })
+        .has_count("deployments", 3)
+        .first("deployments", |deployment| {
+            deployment
+                .has("id")
+                .equals("sha", "e19c3f4")
+                .equals("message", "Cache the cart in Redis")
+                .equals("trigger", "push")
+                .equals("actor", "GitHub")
+                .equals("status", "rolled_back")
+                .equals("duration_ms", 7970)
+                .has("created_at")
+        })
+        .has_count("daemons", 3)
+        .equals(
+            "daemons.0",
+            json!({ "kind": "web", "unit_name": "shop-example-com-web.service", "status": "active" }),
+        )
+        .has_count("pulse", 60)
+        .scope("pulse.0", |check| {
+            check.equals("status_code", 200).has("response_ms").has("checked_at")
+        })
+        .equals("pulse.47.status_code", 500)
+        .equals("releases_kept", 3)
+        .equals("can_manage", true)
+        .equals("can_deploy", true);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_environment_page_shows_keys_but_never_values(app: Application) -> laravel::Result<()> {
+    let owner = demo_owner(&app).await?;
+    let shop = site("shop.example.com").await?;
+
+    let response = app
+        .get(format!("/sites/{}/environment", shop.id))
+        .acting_as(&owner)
+        .await;
+
+    response
+        .assert_ok()
+        .assert_dont_see("base64:")
+        .assert_dont_see("postgres://")
+        .assert_inertia()
+        .component("Sites/Environment")
+        .scope("site", |site| {
+            site.equals("id", shop.id)
+                .equals("domain", "shop.example.com")
+                .equals("port", 8001)
+                .etc()
+        })
+        .has_count("keys", 8)
+        .equals("keys.0", json!({ "key": "APP_NAME", "masked": "••••••••" }))
+        .equals("keys.5.key", "DATABASE_URL")
+        .equals("can_manage", true);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_rolled_back_deployment_explains_the_cause(app: Application) -> laravel::Result<()> {
+    let owner = demo_owner(&app).await?;
+    let deployment = Deployment::first_where(Deployment::status.eq(DeploymentStatus::RolledBack))
+        .await?
+        .or_abort(404)?;
+
+    app.get(format!("/deployments/{}", deployment.id))
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Deployments/Show")
+        .scope("deployment", |detail| {
+            detail
+                .equals("id", deployment.id)
+                .equals("status", "rolled_back")
+                .equals("trigger", "push")
+                .equals("actor", "GitHub")
+                .equals("sha", "e19c3f4")
+                .equals("message", "Cache the cart in Redis")
+                .has("started_at")
+                .has("finished_at")
+                .equals("duration_ms", 7970)
+                .equals("previous_sha", "b7e21d0")
+                .has("created_at")
+        })
+        .scope("site", |site| {
+            site.equals("id", deployment.site_id)
+                .equals("domain", "shop.example.com")
+                .etc()
+        })
+        .has_count("steps", 8)
+        .scope("steps.6", |step| {
+            step.equals("position", 7)
+                .equals("key", "health_check")
+                .equals("label", "Check the site is up")
+                .has("command")
+                .equals("status", "failed")
+                .has("output")
+                .equals("duration_ms", 1150)
+        })
+        .equals("steps.7.key", "rollback")
+        .equals("steps.7.status", "ok")
+        .equals("can_deploy", true)
+        .scope("log.0", |line| {
+            line.equals("t", "2026-12-19T11:46:00Z")
+                .has("msg")
+                .equals("kind", "info")
+        })
+        .scope("cause", |cause| {
+            cause
+                .equals("summary", "Check the site is up failed")
+                .equals("detail", "No 200 from https://shop.example.com/up within 30 seconds")
+        });
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_agents_and_audit_pages_render(app: Application) -> laravel::Result<()> {
+    let owner = demo_owner(&app).await?;
+
+    app.get("/agents")
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Agents/Index")
+        .has_count("tokens", 1)
+        .first("tokens", |token| {
+            token.has("id").equals("name", "Claude Code").equals("scope", "deploy").has("last_used_at").has("created_at")
+        })
+        .equals("mcp_url", format!("{}/mcp", laravel::config().app.url.trim_end_matches('/')))
+        .has_count("tools", 8)
+        .equals("tools.5", json!({ "name": "deploy_site", "scope": "deploy", "description": "Start a deploy of a given or latest artifact" }))
+        .equals("can_manage", true);
+
+    app.get("/audit")
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Audit/Index")
+        .has_count("entries", 20)
+        .first("entries", |entry| {
+            entry
+                .has("id")
+                .equals("actor_type", "sokmo")
+                .equals("actor_name", "Oyen")
+                .equals("action", "server.provision")
+                .equals("target", "sg-prod-2")
+                .equals("result", "running")
+                .has("created_at")
+        });
+
+    Ok(())
+}
+
+/// `can_manage` (owner or admin) and `can_deploy` (deployer and up) follow the member's role. The
+/// environment and GitHub pages are for managers only, so the others never see them.
+#[laravel::test]
+async fn the_pages_say_what_the_members_role_allows(app: Application) -> laravel::Result<()> {
+    for (role, can_manage, can_deploy) in [
+        (TeamRole::Viewer, false, false),
+        (TeamRole::Deployer, false, true),
+        (TeamRole::Admin, true, true),
+    ] {
+        let (user, team) = support::member(role).await?;
+        let site = Site::factory().recycle(&team).create().await?;
+        let deployment = Deployment::factory().recycle(&team).recycle(&site).create().await?;
+
+        app.get(format!("/sites/{}", site.id))
+            .acting_as(&user)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals("can_manage", can_manage)
+            .equals("can_deploy", can_deploy);
+        app.get(format!("/deployments/{}", deployment.id))
+            .acting_as(&user)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals("can_deploy", can_deploy)
+            .missing("can_manage");
+        app.get(format!("/servers/{}", site.server_id))
+            .acting_as(&user)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals("can_manage", can_manage)
+            .missing("can_deploy");
+        app.get("/agents")
+            .acting_as(&user)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals("can_manage", can_manage)
+            .missing("can_deploy");
+
+        for path in [format!("/sites/{}/environment", site.id), "/settings/github".to_owned()] {
+            let response = app.get(path).acting_as(&user).await;
+            if can_manage {
+                response.assert_ok().assert_inertia().equals("can_manage", true);
+            } else {
+                response.assert_forbidden();
+            }
+        }
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_diary_reads_every_kind_of_entry_as_a_sentence(app: Application) -> laravel::Result<()> {
+    use app::models::{ActorType, AuditLog};
+    use laravel::model::create;
+
+    let owner = demo_owner(&app).await?;
+    app.travel_to("2026-12-19T12:30:00Z".parse::<Timestamp>()?);
+    AuditLog::user(&owner, "two_factor.enable", &owner.email, "succeeded", None).await?;
+    create!(AuditLog {
+        team_id: owner.current_team_id,
+        actor_type: ActorType::Agent,
+        actor_name: "qa read",
+        action: "deploy_site",
+        target: "shop.example.com",
+        result: "denied",
+        meta: json!({ "via": "mcp" }),
+    })
+    .await?;
+
+    let page = app.get("/").acting_as(&owner).await;
+    let diary = page.assert_ok().assert_inertia().page().props["diary"].clone();
+    let texts: Vec<&str> = diary
+        .as_array()
+        .or_abort(500)?
+        .iter()
+        .filter_map(|entry| entry["text"].as_str())
+        .collect();
+
+    assert!(
+        texts.contains(&"tried to change shop.example.com over MCP, but its token may only read."),
+        "{texts:?}"
+    );
+    assert!(texts.contains(&"turned on two-factor sign-in."), "{texts:?}");
+    assert!(
+        texts.iter().all(|text| !text.contains('(')),
+        "raw action keys leaked: {texts:?}"
+    );
+
+    Ok(())
+}

@@ -1,0 +1,137 @@
+name: CI
+
+on:
+    push:
+        branches: [main]
+    pull_request:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+    rust:
+        name: Rust
+        runs-on: ubuntu-24.04
+        timeout-minutes: 45
+        services:
+            postgres:
+                image: postgres:18-alpine
+                env:
+                    POSTGRES_PASSWORD: password
+                    POSTGRES_DB: sokmo_test
+                ports:
+                    - 5432:5432
+                options: >-
+                    --health-cmd "pg_isready -U postgres"
+                    --health-interval 5s
+                    --health-timeout 5s
+                    --health-retries 10
+        env:
+            CARGO_TERM_COLOR: always
+            CARGO_INCREMENTAL: 0
+            # Keep Cargo's build-dir in target/ (a local config may point it elsewhere) so rust-cache finds it.
+            CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
+            # Wins over .env.testing. Tests run on copies of this database (sokmo_test_1, ...).
+            DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/sokmo_test
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+
+            - uses: dtolnay/rust-toolchain@stable
+              with:
+                  components: rustfmt, clippy
+
+            - name: Check formatting
+              run: cargo fmt --all --check
+
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  cache-on-failure: true
+
+            # The root crate (the panel) and every crate in crates/.
+            - name: Lint
+              run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+            - name: Test
+              run: cargo test --workspace --locked
+
+    frontend:
+        name: Frontend
+        runs-on: ubuntu-24.04
+        timeout-minutes: 20
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+                  cache: npm
+
+            - name: Install dependencies
+              run: npm ci
+
+            - name: Typecheck
+              run: npm run types:check
+
+            - name: Lint and format
+              run: npm run check
+
+            - name: Build assets
+              run: npm run build
+
+    ops:
+        name: Server scripts and templates
+        runs-on: ubuntu-24.04
+        timeout-minutes: 10
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+
+            - name: bash -n
+              run: |
+                  for script in ops/install.sh ops/provision/*.sh ops/provision/health/*.sh; do
+                      bash -n "$script"
+                  done
+
+            - name: ShellCheck
+              run: |
+                  command -v shellcheck >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q shellcheck; }
+                  shellcheck --version
+                  shellcheck ops/install.sh ops/provision/*.sh ops/provision/health/*.sh
+
+            # Render the units as the deploy engine does, then let systemd check them.
+            - name: systemd-analyze verify
+              run: |
+                  base=$RUNNER_TEMP/sokmo/app-example-com
+                  mkdir -p "$base/releases/abc/public" "$base/shared/storage/app" "$base/shared/storage/logs" "$RUNNER_TEMP/units"
+                  printf '#!/bin/sh\nexit 0\n' > "$base/releases/abc/app"
+                  chmod 755 "$base/releases/abc/app"
+                  ln -sfn "$base/releases/abc" "$base/current"
+                  printf 'APP_KEY=base64:test\n' > "$base/shared/.env"
+                  render() {
+                      sed -e "s|{{site}}|app-example-com|g" -e "s|{{domain}}|app.example.com|g" \
+                          -e "s|{{base_dir}}|$base|g" -e "s|{{binary}}|app|g" -e "s|{{port}}|8001|g" \
+                          -e "s|{{worker_stop_timeout}}|150|g" "$1"
+                  }
+                  render ops/templates/site-web.service > "$RUNNER_TEMP/units/app-example-com-web.service"
+                  render ops/templates/site-worker.service > "$RUNNER_TEMP/units/app-example-com-worker.service"
+                  render ops/templates/cron.scheduler > "$RUNNER_TEMP/units/sokmo-app-example-com"
+                  if grep -n '{{' "$RUNNER_TEMP"/units/*; then
+                      echo "::error::A template still holds a placeholder after rendering."
+                      exit 1
+                  fi
+                  [ "$(tail -c 1 "$RUNNER_TEMP/units/sokmo-app-example-com" | wc -l)" -eq 1 ] ||
+                      { echo "::error::cron.scheduler must end with a newline (cron skips a last line without one)."; exit 1; }
+                  # The units run as sokmo, which the provision scripts create.
+                  id sokmo >/dev/null 2>&1 || sudo useradd --system --user-group --no-create-home sokmo
+                  systemd-analyze --version | head -n 1
+                  systemd-analyze verify "$RUNNER_TEMP"/units/*.service
+                  systemd-analyze security --offline=yes "$RUNNER_TEMP/units/app-example-com-web.service" || true

@@ -1,0 +1,368 @@
+//! The health scripts in `ops/provision/health` and a strict reader for what they print.
+//!
+//! The contract is in `ops/README.md` ("Health scripts"): stdout is only `key=value` lines, the
+//! first is `schema=1`, every documented key is printed, and keys this version does not know are
+//! ignored. Anything else (a line without `=`, a key with other characters, a repeated key, a
+//! number that does not parse or a percent above 100) rejects the whole report, so a confused or
+//! hostile server cannot slip a wrong value into the panel.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::Duration;
+
+use sokmo_engine::{OutputStream, RemoteCommand, Runner};
+
+/// The only schema this reader understands.
+pub const SCHEMA: &str = "1";
+
+/// The most lines a report may have. The scripts print under 30.
+const MAX_LINES: usize = 200;
+
+/// The three scripts, as `(key, file name, timeout)`. `reboot-required.sh` may wait up to 60
+/// seconds each for `apt-check` and `needrestart`.
+pub const SCRIPTS: [(&str, &str, Duration); 3] = [
+    ("health.disk", "disk.sh", Duration::from_secs(30)),
+    ("health.memory", "memory.sh", Duration::from_secs(30)),
+    ("health.reboot_required", "reboot-required.sh", Duration::from_secs(150)),
+];
+
+/// Why a report was not used.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ReportError {
+    #[error("{exit}: {reason}")]
+    Failed { exit: String, reason: String },
+    #[error("printed nothing")]
+    Empty,
+    #[error("printed more than {MAX_LINES} lines")]
+    TooLong,
+    #[error("the first line is not schema=1")]
+    Schema,
+    #[error("line {0} is not key=value")]
+    Malformed(usize),
+    #[error("the key {0} appears twice")]
+    Repeated(String),
+    #[error("the key {0} is missing")]
+    Missing(&'static str),
+    #[error("the value of {0} is not valid")]
+    Invalid(&'static str),
+}
+
+/// The checked lines of one report.
+#[derive(Debug)]
+pub struct Report {
+    values: HashMap<String, String>,
+}
+
+impl Report {
+    /// Reads a report from the script's standard output.
+    pub fn parse(stdout: &str) -> Result<Self, ReportError> {
+        let text = stdout.strip_suffix('\n').unwrap_or(stdout);
+        if text.is_empty() {
+            return Err(ReportError::Empty);
+        }
+
+        let mut values = HashMap::new();
+        for (index, line) in text.split('\n').enumerate() {
+            if index >= MAX_LINES {
+                return Err(ReportError::TooLong);
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                return Err(ReportError::Malformed(index + 1));
+            };
+            if key.is_empty()
+                || !key
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            {
+                return Err(ReportError::Malformed(index + 1));
+            }
+            if index == 0 && (key, value) != ("schema", SCHEMA) {
+                return Err(ReportError::Schema);
+            }
+            if values.insert(key.to_owned(), value.to_owned()).is_some() {
+                return Err(ReportError::Repeated(key.to_owned()));
+            }
+        }
+
+        Ok(Self { values })
+    }
+
+    fn raw(&self, key: &'static str) -> Result<&str, ReportError> {
+        self.values
+            .get(key)
+            .map(String::as_str)
+            .ok_or(ReportError::Missing(key))
+    }
+
+    /// Free text, such as a mount point. Control characters are refused.
+    pub fn text(&self, key: &'static str) -> Result<String, ReportError> {
+        let value = self.raw(key)?;
+        if value.chars().any(char::is_control) || value.len() > 1000 {
+            return Err(ReportError::Invalid(key));
+        }
+
+        Ok(value.to_owned())
+    }
+
+    /// A whole number of bytes or seconds: digits only, no sign.
+    pub fn count(&self, key: &'static str) -> Result<i64, ReportError> {
+        let value = self.raw(key)?;
+        if value.is_empty() || value.len() > 19 || !value.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(ReportError::Invalid(key));
+        }
+
+        value.parse().map_err(|_| ReportError::Invalid(key))
+    }
+
+    /// A whole percent, 0 to 100.
+    pub fn percent(&self, key: &'static str) -> Result<i16, ReportError> {
+        let value = self.count(key)?;
+        if value > 100 {
+            return Err(ReportError::Invalid(key));
+        }
+
+        Ok(value as i16)
+    }
+
+    /// `0` or `1`.
+    pub fn flag(&self, key: &'static str) -> Result<bool, ReportError> {
+        match self.raw(key)? {
+            "0" => Ok(false),
+            "1" => Ok(true),
+            _ => Err(ReportError::Invalid(key)),
+        }
+    }
+
+    /// A count that is `-1` when the server could not tell.
+    pub fn maybe_count(&self, key: &'static str) -> Result<Option<i32>, ReportError> {
+        if self.raw(key)? == "-1" {
+            return Ok(None);
+        }
+
+        i32::try_from(self.count(key)?)
+            .map(Some)
+            .map_err(|_| ReportError::Invalid(key))
+    }
+
+    /// A load average as the kernel prints it, such as `0.52`.
+    pub fn load(&self, key: &'static str) -> Result<f64, ReportError> {
+        let value = self.raw(key)?;
+        let (whole, fraction) = value.split_once('.').unwrap_or((value, "0"));
+        let digits = |part: &str| !part.is_empty() && part.len() <= 6 && part.bytes().all(|b| b.is_ascii_digit());
+        if !digits(whole) || !digits(fraction) {
+            return Err(ReportError::Invalid(key));
+        }
+
+        value.parse().map_err(|_| ReportError::Invalid(key))
+    }
+}
+
+/// One file system from `disk.sh`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileSystem {
+    pub total_bytes: i64,
+    pub used_bytes: i64,
+    pub free_bytes: i64,
+    pub used_percent: i16,
+    pub inodes_used_percent: i16,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Disk {
+    pub root: FileSystem,
+    pub home: FileSystem,
+    pub home_same_fs: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Memory {
+    pub mem_total_bytes: i64,
+    pub mem_used_bytes: i64,
+    pub mem_available_bytes: i64,
+    pub mem_used_percent: i16,
+    pub swap_total_bytes: i64,
+    pub swap_used_bytes: i64,
+    pub swap_used_percent: i16,
+    pub load_1m: f64,
+    pub load_5m: f64,
+    pub load_15m: f64,
+    pub cpus: i32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reboot {
+    pub reboot_required: bool,
+    pub reboot_required_packages: String,
+    pub kernel_running: String,
+    pub updates_pending: Option<i32>,
+    pub security_updates_pending: Option<i32>,
+    pub services_need_restart: Option<i32>,
+    pub uptime_seconds: i64,
+}
+
+/// The keys of one file system: total, used, free, used percent, inodes used percent.
+const ROOT_KEYS: [&str; 5] = [
+    "root_total_bytes",
+    "root_used_bytes",
+    "root_free_bytes",
+    "root_used_percent",
+    "root_inodes_used_percent",
+];
+const HOME_KEYS: [&str; 5] = [
+    "home_total_bytes",
+    "home_used_bytes",
+    "home_free_bytes",
+    "home_used_percent",
+    "home_inodes_used_percent",
+];
+
+impl FileSystem {
+    fn read(report: &Report, [total, used, free, percent, inodes]: [&'static str; 5]) -> Result<Self, ReportError> {
+        Ok(Self {
+            total_bytes: report.count(total)?,
+            used_bytes: report.count(used)?,
+            free_bytes: report.count(free)?,
+            used_percent: report.percent(percent)?,
+            inodes_used_percent: report.percent(inodes)?,
+        })
+    }
+}
+
+impl Disk {
+    pub fn parse(stdout: &str) -> Result<Self, ReportError> {
+        let report = Report::parse(stdout)?;
+
+        Ok(Self {
+            root: FileSystem::read(&report, ROOT_KEYS)?,
+            home: FileSystem::read(&report, HOME_KEYS)?,
+            home_same_fs: report.flag("home_same_fs")?,
+        })
+    }
+}
+
+impl Memory {
+    pub fn parse(stdout: &str) -> Result<Self, ReportError> {
+        let report = Report::parse(stdout)?;
+        let cpus = report.count("cpus")?;
+        if !(1..=4096).contains(&cpus) {
+            return Err(ReportError::Invalid("cpus"));
+        }
+
+        Ok(Self {
+            mem_total_bytes: report.count("mem_total_bytes")?,
+            mem_used_bytes: report.count("mem_used_bytes")?,
+            mem_available_bytes: report.count("mem_available_bytes")?,
+            mem_used_percent: report.percent("mem_used_percent")?,
+            swap_total_bytes: report.count("swap_total_bytes")?,
+            swap_used_bytes: report.count("swap_used_bytes")?,
+            swap_used_percent: report.percent("swap_used_percent")?,
+            load_1m: report.load("load_1m")?,
+            load_5m: report.load("load_5m")?,
+            load_15m: report.load("load_15m")?,
+            cpus: cpus as i32,
+        })
+    }
+}
+
+impl Reboot {
+    pub fn parse(stdout: &str) -> Result<Self, ReportError> {
+        let report = Report::parse(stdout)?;
+
+        Ok(Self {
+            reboot_required: report.flag("reboot_required")?,
+            reboot_required_packages: report.text("reboot_required_packages")?,
+            kernel_running: report.text("kernel_running")?.chars().take(100).collect(),
+            updates_pending: report.maybe_count("updates_pending")?,
+            security_updates_pending: report.maybe_count("security_updates_pending")?,
+            services_need_restart: report.maybe_count("services_need_restart")?,
+            uptime_seconds: report.count("uptime_seconds")?,
+        })
+    }
+}
+
+/// Reads one health script from `dir` (`ops/provision/health`).
+pub async fn read_script(dir: &Path, file: &str) -> laravel::Result<String> {
+    Ok(tokio::fs::read_to_string(dir.join(file)).await?)
+}
+
+/// The command that runs `script` with `bash -s`, the script on standard input, as the README
+/// shows.
+pub fn command(key: &str, file: &str, script: String, timeout: Duration) -> RemoteCommand {
+    RemoteCommand {
+        key: key.to_owned(),
+        script: "exec bash -s\n".to_owned(),
+        display: format!("bash -s < ops/provision/health/{file}"),
+        stdin: Some(script.into_bytes()),
+        timeout,
+    }
+}
+
+/// Runs a health script and returns its standard output, or why it failed: the exit status and
+/// the last `[err]` line from standard error.
+pub async fn run(runner: &dyn Runner, command: &RemoteCommand) -> Result<String, ReportError> {
+    let failed = |exit: String, reason: String| ReportError::Failed { exit, reason };
+    let mut running = runner
+        .run(command)
+        .await
+        .map_err(|error| failed("no exit status".to_owned(), error.to_string()))?;
+
+    let mut stdout = String::new();
+    let mut lines = 0usize;
+    let mut last_error = String::new();
+    while let Some(line) = running.next_line().await {
+        match line.stream {
+            OutputStream::Stdout => {
+                lines += 1;
+                // Keep reading so the command can finish, but stop storing a flood.
+                if lines <= MAX_LINES + 1 {
+                    stdout.push_str(&line.text);
+                    stdout.push('\n');
+                }
+            }
+            OutputStream::Stderr if !line.text.trim().is_empty() => last_error = line.text,
+            OutputStream::Stderr => {}
+        }
+    }
+    let exit = running
+        .wait()
+        .await
+        .map_err(|error| failed("no exit status".to_owned(), error.to_string()))?;
+
+    if !exit.success() {
+        let reason = if last_error.is_empty() {
+            "no error was printed".to_owned()
+        } else {
+            last_error.chars().take(300).collect()
+        };
+        return Err(failed(exit.describe(), reason));
+    }
+
+    Ok(stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_keys_are_ignored_and_minus_one_is_unknown() {
+        let report = Report::parse("schema=1\nupdates_pending=-1\nnew_key_from_v1_1=whatever\n").unwrap();
+        assert_eq!(report.maybe_count("updates_pending").unwrap(), None);
+    }
+
+    #[test]
+    fn values_keep_spaces_and_equals_signs() {
+        let report = Report::parse("schema=1\nroot_mount=/mnt/my disk=x").unwrap();
+        assert_eq!(report.text("root_mount").unwrap(), "/mnt/my disk=x");
+    }
+
+    #[test]
+    fn loads_are_plain_decimals() {
+        let report = Report::parse("schema=1\na=0.52\nb=12\nc=-1.0\nd=1e3\ne=.5\nf=NaN").unwrap();
+        assert_eq!(report.load("a"), Ok(0.52));
+        assert_eq!(report.load("b"), Ok(12.0));
+        for key in ["c", "d", "e", "f"] {
+            assert!(report.load(key).is_err(), "{key}");
+        }
+    }
+}

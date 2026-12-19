@@ -1,0 +1,213 @@
+//! Telling the team what Oyen saw: a site went down or came back, a deploy ended, a server finished
+//! provisioning.
+//!
+//! Each team adds channels (a signed webhook, Slack, Discord, Telegram or email) and picks the
+//! events each one hears about. [`notify`] writes one [`Delivery`] per subscribed channel and
+//! queues a [`DeliverNotification`] job for it, so a slow or broken channel never holds up a
+//! deploy. The job retries with backoff and keeps the outcome of its last attempt on the delivery.
+
+mod channel;
+mod config;
+mod delivery;
+mod events;
+mod monitor;
+mod transport;
+
+use laravel::model::create;
+use laravel::prelude::*;
+use serde::{Deserialize, Serialize};
+
+pub use channel::{Channel, ChannelKind, ChannelPolicy, ChannelSecrets, ChannelSettings};
+pub use config::NotificationSettings;
+pub use delivery::{DeliverNotification, Delivery, DeliveryStatus, MAX_ATTEMPTS, backoff};
+pub use events::{deploy_finished, provision_finished, server_disk_low, site_down, site_recovered, test_message};
+pub use monitor::{SiteMonitor, observe};
+pub use transport::{AlertEmail, is_public_ip, signature};
+
+/// What a channel can subscribe to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum EventType {
+    SiteDown,
+    SiteRecovered,
+    DeploySucceeded,
+    DeployFailed,
+    DeployRolledBack,
+    ProvisionSucceeded,
+    ProvisionFailed,
+    DiskLow,
+    /// A deploy or rollback an AI agent started through MCP, whatever its outcome.
+    AgentDeploy,
+    /// A message sent from the settings page to check a channel. Nothing subscribes to it.
+    Test,
+}
+
+impl EventType {
+    /// The events a channel may subscribe to, in the order the settings page lists them.
+    pub const SUBSCRIBABLE: [EventType; 9] = [
+        Self::SiteDown,
+        Self::SiteRecovered,
+        Self::DeploySucceeded,
+        Self::DeployFailed,
+        Self::DeployRolledBack,
+        Self::ProvisionSucceeded,
+        Self::ProvisionFailed,
+        Self::DiskLow,
+        Self::AgentDeploy,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SiteDown => "Site down",
+            Self::SiteRecovered => "Site recovered",
+            Self::DeploySucceeded => "Deploy succeeded",
+            Self::DeployFailed => "Deploy failed",
+            Self::DeployRolledBack => "Deploy rolled back",
+            Self::ProvisionSucceeded => "Server ready",
+            Self::ProvisionFailed => "Provisioning failed",
+            Self::DiskLow => "Disk low",
+            Self::AgentDeploy => "Agent deploy",
+            Self::Test => "Test message",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::SiteDown => "A site failed its /up check several minutes in a row. One alert per incident.",
+            Self::SiteRecovered => "A site that was down answers /up with 200 again.",
+            Self::DeploySucceeded => "A deploy or rollback finished and passed its health check.",
+            Self::DeployFailed => "A deploy or rollback stopped with an error.",
+            Self::DeployRolledBack => "A new release failed its health check and Oyen put the previous one back.",
+            Self::ProvisionSucceeded => "A server finished provisioning and is ready for sites.",
+            Self::ProvisionFailed => "Provisioning a server stopped at a step.",
+            Self::DiskLow => "A server is running out of disk space.",
+            Self::AgentDeploy => "An AI agent deployed or rolled back a site through MCP.",
+            Self::Test => "A test message from the settings page.",
+        }
+    }
+
+    /// Whether a new channel subscribes to this event unless the owner picks otherwise.
+    pub fn is_default(self) -> bool {
+        !matches!(self, Self::DeploySucceeded | Self::AgentDeploy | Self::Test)
+    }
+}
+
+/// How bad the news is, for the colour of a Discord embed or an email subject.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Info,
+    Success,
+    Warning,
+    Danger,
+}
+
+/// The message every channel renders in its own format. It never holds a secret: no `.env`
+/// values, tokens or webhook URLs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Message {
+    pub title: String,
+    pub text: String,
+    pub severity: Severity,
+    /// Where in the panel to look, such as the deployment's log.
+    pub url: Option<String>,
+    /// Short labelled values, such as the site and the release.
+    pub facts: Vec<Fact>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Fact {
+    pub label: String,
+    pub value: String,
+}
+
+impl Fact {
+    pub fn new(label: &str, value: impl Into<String>) -> Self {
+        Self {
+            label: label.to_owned(),
+            value: value.into(),
+        }
+    }
+}
+
+/// Something that happened to one team, ready to send.
+#[derive(Clone, Debug)]
+pub struct Notice {
+    pub team_id: u64,
+    pub event: EventType,
+    /// A second event that also reaches its subscribers, such as [`EventType::AgentDeploy`] for a
+    /// deploy an agent started. A channel subscribed to both still gets one message.
+    pub also: Option<EventType>,
+    pub message: Message,
+}
+
+impl Notice {
+    fn reaches(&self, channel: &Channel) -> bool {
+        channel.subscribes_to(self.event) || self.also.is_some_and(|also| channel.subscribes_to(also))
+    }
+}
+
+/// Queues the notice for every channel of the team that subscribes to it, and returns how many
+/// deliveries were queued.
+pub async fn notify(notice: Notice) -> laravel::Result<usize> {
+    let channels = Channel::query()
+        .filter(Channel::team_id.eq(notice.team_id))
+        .order_by(Channel::id)
+        .get()
+        .await?;
+    let mut queued = 0;
+
+    for channel in channels.iter().filter(|channel| notice.reaches(channel)) {
+        deliver(channel, notice.event, &notice.message).await?;
+        queued += 1;
+    }
+
+    Ok(queued)
+}
+
+/// [`notify`] for code that must carry on whatever happens, such as a deploy: a failure is
+/// logged, never returned.
+pub async fn notify_quietly(notice: Notice) {
+    let event = notice.event;
+    let team_id = notice.team_id;
+
+    if let Err(error) = notify(notice).await {
+        tracing::error!(%error, ?event, team_id, "could not queue notifications");
+    }
+}
+
+/// Writes the delivery and queues the job that sends it.
+pub async fn deliver(channel: &Channel, event: EventType, message: &Message) -> laravel::Result<Delivery> {
+    let delivery = create!(Delivery {
+        team_id: channel.team_id,
+        channel,
+        event,
+        title: truncate(&message.title, 250),
+        message,
+    })
+    .await?;
+
+    DeliverNotification {
+        delivery: delivery.clone(),
+    }
+    .dispatch()
+    .await?;
+
+    Ok(delivery)
+}
+
+/// The panel's address for a path such as `/sites/4`.
+pub(crate) fn panel_url(path: &str) -> String {
+    format!("{}{path}", laravel::config().app.url.trim_end_matches('/'))
+}
+
+/// Cuts `text` to at most `max` characters, ending with an ellipsis when it had to cut.
+pub(crate) fn truncate(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+
+    let mut cut: String = text.chars().take(max.saturating_sub(1)).collect();
+    cut.push('…');
+    cut
+}

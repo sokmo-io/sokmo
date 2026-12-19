@@ -1,0 +1,147 @@
+# Builds the panel for Linux x86_64 when a version tag is pushed, and publishes the GitHub
+# Release that ops/install.sh downloads:
+#
+#   sokmo-linux-x86_64.tar.gz   sokmo (the binary), public/ (with public/build/), resources/views/, ops/
+#   SHA256SUMS                  `sha256sum` format, one line for the archive
+#
+# Push a tag that matches the version in Cargo.toml: `git tag v0.1.0 && git push origin v0.1.0`.
+# A tag with a hyphen (v0.2.0-rc.1) becomes a prerelease, which `install.sh` skips unless it is
+# asked for with --version.
+name: Release
+
+on:
+    push:
+        tags: ['v*']
+
+permissions:
+    contents: read
+
+concurrency:
+    group: release-${{ github.ref }}
+    cancel-in-progress: false
+
+jobs:
+    build:
+        name: Build sokmo-linux-x86_64
+        # The same Ubuntu release as the servers, so the binary links against the same glibc.
+        runs-on: ubuntu-24.04
+        timeout-minutes: 60
+        permissions:
+            contents: read
+            # Build provenance: `gh attestation verify sokmo-linux-x86_64.tar.gz --repo <owner>/sokmo`.
+            id-token: write
+            attestations: write
+        env:
+            CARGO_TERM_COLOR: always
+            CARGO_INCREMENTAL: 0
+            CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
+            ASSET: sokmo-linux-x86_64.tar.gz
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+
+            - uses: dtolnay/rust-toolchain@stable
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+
+            # No build caches here: a release is built from the tagged sources alone.
+            - name: Check the tag matches Cargo.toml
+              run: |
+                  version=$(cargo metadata --no-deps --format-version 1 --locked |
+                      jq -r '.packages[] | select(.name == "sokmo") | .version')
+                  if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+                      echo "::error::Tag $GITHUB_REF_NAME does not match the version in Cargo.toml (v$version)."
+                      exit 1
+                  fi
+
+            - name: Build frontend
+              run: |
+                  npm ci
+                  npm run build
+
+            - name: Build binary
+              run: cargo build --release --locked --package sokmo --bin sokmo
+
+            - name: Check the build
+              run: |
+                  kind=$(file -b target/release/sokmo)
+                  echo "$kind"
+                  grep -Eq '^ELF 64-bit LSB (pie )?executable, x86-64' <<<"$kind" ||
+                      { echo "::error::target/release/sokmo is not a Linux x86-64 binary."; exit 1; }
+                  test -f public/build/manifest.json || test -f public/build/.vite/manifest.json ||
+                      { echo "::error::No Vite manifest in public/build/."; exit 1; }
+                  test -d resources/views || { echo "::error::resources/views/ not found."; exit 1; }
+                  for script in ops/provision/0{1,2,3,4,5,6,7}-*.sh ops/install.sh; do
+                      test -f "$script" || { echo "::error::$script is missing."; exit 1; }
+                  done
+
+            - name: Package
+              run: |
+                  stage=dist/stage
+                  mkdir -p "$stage/resources"
+                  install -m 755 target/release/sokmo "$stage/sokmo"
+                  cp -a public "$stage/public"
+                  # A hot file points every page at a Vite dev server.
+                  rm -f "$stage/public/hot"
+                  cp -a resources/views "$stage/resources/views"
+                  cp -a ops "$stage/ops"
+                  # Reproducible: fixed order, owner and times (the tagged commit's time).
+                  mtime=$(git log -1 --format=%ct)
+                  tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$mtime" \
+                      -C "$stage" -cf - sokmo public resources ops | gzip -n -9 > "dist/$ASSET"
+                  (cd dist && sha256sum "$ASSET" > SHA256SUMS)
+                  cat dist/SHA256SUMS
+                  tar -tzf "dist/$ASSET" | head -n 20
+
+            - uses: actions/attest-build-provenance@v4
+              with:
+                  subject-path: dist/${{ env.ASSET }}
+
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: release
+                  path: |
+                      dist/${{ env.ASSET }}
+                      dist/SHA256SUMS
+                  if-no-files-found: error
+                  compression-level: 0
+                  retention-days: 7
+
+    publish:
+        name: Publish the GitHub Release
+        needs: build
+        runs-on: ubuntu-24.04
+        timeout-minutes: 10
+        permissions:
+            contents: write
+        steps:
+            - uses: actions/download-artifact@v8
+              with:
+                  name: release
+                  path: dist
+
+            - name: Check the checksum
+              run: cd dist && sha256sum --check --strict SHA256SUMS
+
+            # Created as a draft with both files, then published, so `releases/latest` never
+            # points at a release whose files are still uploading. Rerunning the job replaces them.
+            - name: Publish
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  TAG: ${{ github.ref_name }}
+              run: |
+                  flags=()
+                  case "$TAG" in *-*) flags+=(--prerelease) ;; esac
+                  if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+                      gh release upload "$TAG" dist/sokmo-linux-x86_64.tar.gz dist/SHA256SUMS \
+                          --repo "$GITHUB_REPOSITORY" --clobber
+                  else
+                      gh release create "$TAG" dist/sokmo-linux-x86_64.tar.gz dist/SHA256SUMS \
+                          --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Sokmo $TAG" \
+                          --generate-notes "${flags[@]}"
+                  fi
+                  # Also finishes a draft left by an earlier run that stopped halfway.
+                  gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false

@@ -1,0 +1,141 @@
+use laravel::config::Section;
+use laravel::db::Json;
+use laravel::model::{BelongsTo, model, update};
+use laravel::prelude::*;
+use laravel::queue::{Attempt, Queueable, job};
+use laravel::time::{Span, Timestamp};
+use serde::{Deserialize, Serialize};
+
+use crate::notifications::{Channel, EventType, Message, NotificationSettings, transport};
+
+/// How many times a delivery is tried before it counts as failed.
+pub const MAX_ATTEMPTS: u32 = 5;
+
+/// How many deliveries each channel keeps; older ones are pruned as new ones finish.
+const KEPT_PER_CHANNEL: u64 = 100;
+
+/// One message on its way to one channel, with how its latest attempt went.
+#[model(table = "notification_deliveries")]
+pub struct Delivery {
+    pub id: u64,
+    pub team_id: u64,
+    pub channel_id: u64,
+    pub event: EventType,
+    pub title: String,
+    pub message: Json<Message>,
+    #[default]
+    pub status: DeliveryStatus,
+    #[default]
+    pub attempts: i16,
+    pub response_code: Option<i32>,
+    pub error: Option<String>,
+    pub sent_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+
+    #[belongs_to]
+    pub channel: BelongsTo<Channel>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryStatus {
+    #[default]
+    Pending,
+    Sent,
+    /// The last attempt failed and another one is queued.
+    Retrying,
+    Failed,
+}
+
+/// The wait before attempt `attempt + 1`: 30 seconds, 2 minutes, 10 minutes, then 30 minutes.
+pub fn backoff(attempt: u32) -> Span {
+    match attempt {
+        0 | 1 => 30.seconds(),
+        2 => 2.minutes(),
+        3 => 10.minutes(),
+        _ => 30.minutes(),
+    }
+}
+
+/// Sends one delivery. A failed attempt that may work later releases the job with [`backoff`]
+/// instead of returning an error, so the attempt is logged on the delivery and a sync queue never
+/// turns a channel's outage into an error for the code that sent the notice.
+#[derive(Queueable)]
+pub struct DeliverNotification {
+    pub delivery: Delivery,
+}
+
+#[job(name = "notifications.deliver", tries = 5, timeout = 1.minutes())]
+impl DeliverNotification {
+    async fn handle(self, attempt: &Attempt, settings: Section<NotificationSettings>) -> laravel::Result<()> {
+        let mut delivery = self.delivery;
+        if matches!(delivery.status, DeliveryStatus::Sent | DeliveryStatus::Failed) {
+            return Ok(());
+        }
+        let Some(channel) = Channel::find(delivery.channel_id).await? else {
+            return Ok(());
+        };
+
+        let number = attempt.number();
+        let attempts = i16::try_from(number).unwrap_or(i16::MAX);
+
+        match transport::send(&channel, &delivery, &settings).await {
+            Ok(response_code) => {
+                update!(delivery {
+                    status: DeliveryStatus::Sent,
+                    attempts,
+                    response_code: response_code.map(i32::from),
+                    error: None::<String>,
+                    sent_at: laravel::now(),
+                })
+                .await?;
+                prune(channel.id).await?;
+            }
+            Err(failure) => {
+                let retry = failure.retryable && number < MAX_ATTEMPTS;
+                update!(delivery {
+                    status: if retry {
+                        DeliveryStatus::Retrying
+                    } else {
+                        DeliveryStatus::Failed
+                    },
+                    attempts,
+                    response_code: failure.status.map(i32::from),
+                    error: Some(failure.message),
+                })
+                .await?;
+
+                if retry {
+                    attempt.release(backoff(number));
+                } else {
+                    tracing::warn!(
+                        delivery.id = delivery.id,
+                        channel.id = channel.id,
+                        "notification delivery failed"
+                    );
+                }
+            }
+        }
+
+        Ok(())
+    }
+}
+
+async fn prune(channel_id: u64) -> laravel::Result<()> {
+    let oldest_kept: Option<u64> = Delivery::query()
+        .filter(Delivery::channel_id.eq(channel_id))
+        .order_by(Delivery::id.desc())
+        .offset(KEPT_PER_CHANNEL - 1)
+        .value(Delivery::id)
+        .await?;
+
+    if let Some(oldest_kept) = oldest_kept {
+        Delivery::query()
+            .filter(Delivery::channel_id.eq(channel_id) & Delivery::id.lt(oldest_kept))
+            .delete()
+            .await?;
+    }
+
+    Ok(())
+}

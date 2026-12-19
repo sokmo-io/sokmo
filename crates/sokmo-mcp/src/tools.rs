@@ -1,0 +1,349 @@
+//! The v0.1 tool set: names, required scopes, descriptions, and input and output schemas.
+
+use std::fmt;
+use std::str::FromStr;
+
+use rmcp::model::{Tool, ToolAnnotations};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::panel::{
+    AppLog, DaemonKind, DaemonRestarted, DeployLog, DeploymentStarted, ServerList, SiteList, SiteStatus,
+};
+use crate::scope::Scope;
+
+/// One of Sokmo's MCP tools.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ToolName {
+    /// `list_servers`
+    ListServers,
+    /// `list_sites`
+    ListSites,
+    /// `site_status`
+    SiteStatus,
+    /// `deploy_log`
+    DeployLog,
+    /// `app_log`
+    AppLog,
+    /// `deploy_site`
+    DeploySite,
+    /// `rollback_site`
+    RollbackSite,
+    /// `restart_daemon`
+    RestartDaemon,
+}
+
+impl ToolName {
+    /// Every tool, in the order of `docs/mcp.md`.
+    pub const ALL: [Self; 8] = [
+        Self::ListServers,
+        Self::ListSites,
+        Self::SiteStatus,
+        Self::DeployLog,
+        Self::AppLog,
+        Self::DeploySite,
+        Self::RollbackSite,
+        Self::RestartDaemon,
+    ];
+
+    /// The name agents call.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ListServers => "list_servers",
+            Self::ListSites => "list_sites",
+            Self::SiteStatus => "site_status",
+            Self::DeployLog => "deploy_log",
+            Self::AppLog => "app_log",
+            Self::DeploySite => "deploy_site",
+            Self::RollbackSite => "rollback_site",
+            Self::RestartDaemon => "restart_daemon",
+        }
+    }
+
+    /// The lowest token scope that may call the tool.
+    #[must_use]
+    pub const fn required_scope(self) -> Scope {
+        match self {
+            Self::ListServers | Self::ListSites | Self::SiteStatus | Self::DeployLog | Self::AppLog => Scope::Read,
+            Self::DeploySite | Self::RollbackSite | Self::RestartDaemon => Scope::Deploy,
+        }
+    }
+
+    /// What the tool does, written for coding agents.
+    #[must_use]
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::ListServers => {
+                "List the team's servers with their id, IP address, size and provisioning \
+                 status (provisioning, ready or failed). Use a server id with list_sites. \
+                 Read-only."
+            }
+            Self::ListSites => {
+                "List the team's sites with their id, domain, server, runtime, live release \
+                 SHA and the latest /up health check. Pass server_id to list one server's \
+                 sites. Every other site tool takes the site id from here. Read-only."
+            }
+            Self::SiteStatus => {
+                "Show one site in detail: the live release, the latest deployment and its \
+                 status, the state of each systemd unit (web, worker, scheduler), the latest \
+                 /up check, and the releases kept on disk that rollback_site can switch to. \
+                 Read-only."
+            }
+            Self::DeployLog => {
+                "Show a deployment's steps (download, migrate, switch, restart, health check, \
+                 ...) with each step's status, duration and output. Defaults to the site's \
+                 latest deployment; pass deployment_id for another one. Use it to follow a \
+                 deploy you started or to find why one failed. Read-only."
+            }
+            Self::AppLog => {
+                "Read the last lines of one of the site's systemd units from the journal. \
+                 daemon defaults to web and lines to 100 (at most 500). Use it when a health \
+                 check fails or a unit keeps restarting. Read-only."
+            }
+            Self::DeploySite => {
+                "Start a deploy of the site. Without sha, Sokmo deploys the latest build \
+                 artifact of the site's branch; with sha, the artifact built for that commit. \
+                 Returns the deployment_id at once while the deploy runs in the background: \
+                 poll deploy_log until its status is succeeded, failed or rolled_back. A deploy \
+                 whose health check fails rolls back by itself. Needs a token with the deploy \
+                 scope."
+            }
+            Self::RollbackSite => {
+                "Switch the site back to a release kept on disk and restart its units. Without \
+                 release_id, rolls back to the release before the live one; site_status lists \
+                 the kept releases. Returns a deployment_id to follow with deploy_log. Needs a \
+                 token with the deploy scope."
+            }
+            Self::RestartDaemon => {
+                "Restart one of the site's systemd units: web (the app server), worker (the \
+                 queue worker) or scheduler. Returns the unit's state after the restart; check \
+                 app_log if it is not active. Needs a token with the deploy scope."
+            }
+        }
+    }
+
+    /// The tool's MCP definition: name, description, schemas and hints.
+    #[must_use]
+    pub fn definition(self) -> Tool {
+        let tool = Tool::new(self.as_str(), self.description(), rmcp::model::JsonObject::new());
+        let tool = match self {
+            Self::ListServers => tool
+                .with_input_schema::<NoArguments>()
+                .with_output_schema::<ServerList>(),
+            Self::ListSites => tool
+                .with_input_schema::<ListSitesArguments>()
+                .with_output_schema::<SiteList>(),
+            Self::SiteStatus => tool
+                .with_input_schema::<SiteArguments>()
+                .with_output_schema::<SiteStatus>(),
+            Self::DeployLog => tool
+                .with_input_schema::<DeployLogArguments>()
+                .with_output_schema::<DeployLog>(),
+            Self::AppLog => tool
+                .with_input_schema::<AppLogArguments>()
+                .with_output_schema::<AppLog>(),
+            Self::DeploySite => tool
+                .with_input_schema::<DeploySiteArguments>()
+                .with_output_schema::<DeploymentStarted>(),
+            Self::RollbackSite => tool
+                .with_input_schema::<RollbackSiteArguments>()
+                .with_output_schema::<DeploymentStarted>(),
+            Self::RestartDaemon => tool
+                .with_input_schema::<RestartDaemonArguments>()
+                .with_output_schema::<DaemonRestarted>(),
+        };
+        tool.with_annotations(self.annotations())
+    }
+
+    fn annotations(self) -> ToolAnnotations {
+        let hints = ToolAnnotations::new().open_world(false);
+        match self.required_scope() {
+            Scope::Read => hints.read_only(true),
+            Scope::Deploy | Scope::Admin => hints.read_only(false).destructive(true).idempotent(false),
+        }
+    }
+}
+
+impl fmt::Display for ToolName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The name is not one of Sokmo's tools.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown tool")]
+pub struct UnknownTool;
+
+impl FromStr for ToolName {
+    type Err = UnknownTool;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|tool| tool.as_str() == value)
+            .ok_or(UnknownTool)
+    }
+}
+
+/// A tool as the panel's Agents page shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ToolInfo {
+    /// The tool's name.
+    pub name: &'static str,
+    /// The lowest scope that may call it.
+    pub scope: Scope,
+    /// What it does.
+    pub description: &'static str,
+}
+
+/// Every tool with its scope and description, for the `Agents/Index` page's `tools` prop.
+#[must_use]
+pub fn tool_catalog() -> Vec<ToolInfo> {
+    ToolName::ALL
+        .into_iter()
+        .map(|tool| ToolInfo {
+            name: tool.as_str(),
+            scope: tool.required_scope(),
+            description: tool.description(),
+        })
+        .collect()
+}
+
+/// `list_servers` takes no arguments.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NoArguments {}
+
+/// Arguments of `list_sites`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ListSitesArguments {
+    /// Only list the sites on this server (an id from `list_servers`).
+    #[serde(default)]
+    pub server_id: Option<i64>,
+}
+
+/// Arguments of `site_status`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SiteArguments {
+    /// The site's id, from `list_sites`.
+    pub site_id: i64,
+}
+
+/// Arguments of `deploy_log`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DeployLogArguments {
+    /// The site's id, from `list_sites`.
+    pub site_id: i64,
+    /// A deployment of this site. Leave it out for the latest one.
+    #[serde(default)]
+    pub deployment_id: Option<i64>,
+}
+
+/// Arguments of `app_log`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AppLogArguments {
+    /// The site's id, from `list_sites`.
+    pub site_id: i64,
+    /// Which unit to read: web (default), worker or scheduler.
+    #[serde(default)]
+    pub daemon: Option<DaemonKind>,
+    /// How many of the latest lines to return: 1 to 500, default 100.
+    #[serde(default)]
+    #[schemars(range(min = 1, max = 500))]
+    pub lines: Option<u32>,
+}
+
+/// Arguments of `deploy_site`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DeploySiteArguments {
+    /// The site's id, from `list_sites`.
+    pub site_id: i64,
+    /// The commit to deploy, a full or short (at least 7 characters) hex SHA. Leave it out to
+    /// deploy the latest artifact of the site's branch.
+    #[serde(default)]
+    #[schemars(length(min = 7, max = 40), regex(pattern = r"^[0-9a-fA-F]{7,40}$"))]
+    pub sha: Option<String>,
+}
+
+/// Arguments of `rollback_site`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RollbackSiteArguments {
+    /// The site's id, from `list_sites`.
+    pub site_id: i64,
+    /// A kept release from `site_status`. Leave it out for the release before the live one.
+    #[serde(default)]
+    pub release_id: Option<i64>,
+}
+
+/// Arguments of `restart_daemon`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RestartDaemonArguments {
+    /// The site's id, from `list_sites`.
+    pub site_id: i64,
+    /// Which unit to restart: web, worker or scheduler.
+    pub daemon: DaemonKind,
+}
+
+/// The `lines` of `app_log` when the agent leaves it out.
+pub(crate) const DEFAULT_APP_LOG_LINES: u32 = 100;
+
+/// Whether `sha` looks like a git commit SHA. Checked before it reaches the engine, so no other
+/// text ends up in a download URL or a shell command.
+pub(crate) fn is_commit_sha(sha: &str) -> bool {
+    (7..=40).contains(&sha.len()) && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_round_trip() {
+        for tool in ToolName::ALL {
+            assert_eq!(tool.as_str().parse::<ToolName>(), Ok(tool));
+        }
+        assert_eq!("set_env".parse::<ToolName>(), Err(UnknownTool));
+    }
+
+    #[test]
+    fn every_definition_has_object_schemas_and_a_description() {
+        for tool in ToolName::ALL {
+            let definition = tool.definition();
+            assert_eq!(definition.name, tool.as_str());
+            assert_eq!(
+                definition.input_schema.get("type"),
+                Some(&serde_json::json!("object")),
+                "{tool}"
+            );
+            assert!(definition.output_schema.is_some(), "{tool}");
+            assert!(definition.description.is_some(), "{tool}");
+        }
+    }
+
+    #[test]
+    fn catalog_lists_every_tool_with_its_scope() {
+        let catalog = tool_catalog();
+        assert_eq!(catalog.len(), ToolName::ALL.len());
+        let deploy = catalog.iter().find(|tool| tool.name == "deploy_site");
+        assert_eq!(deploy.map(|tool| tool.scope), Some(Scope::Deploy));
+    }
+
+    #[test]
+    fn only_hex_shas_pass() {
+        assert!(is_commit_sha("a1b2c3d"));
+        assert!(is_commit_sha(&"f".repeat(40)));
+        assert!(!is_commit_sha("a1b2c3"));
+        assert!(!is_commit_sha("main"));
+        assert!(!is_commit_sha("a1b2c3d; rm -rf /"));
+        assert!(!is_commit_sha(&"f".repeat(41)));
+    }
+}

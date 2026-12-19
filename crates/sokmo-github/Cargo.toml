@@ -1,0 +1,28 @@
+[package]
+name = "sokmo-github"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Sokmo's GitHub App: webhook verification, the manifest flow, app JWTs, installation tokens and Actions artifacts."
+
+[dependencies]
+hex = "0.4"
+hmac = "0.12"
+jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+url = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"

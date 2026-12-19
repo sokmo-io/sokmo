@@ -1,0 +1,604 @@
+//! Settings → Notifications: the page, and adding, changing, removing and testing channels.
+
+mod support;
+
+use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, DeliveryStatus, EventType};
+use laravel::http::client;
+use laravel::model::create;
+use laravel::testing::prelude::*;
+
+const SLACK_URL: &str = "https://hooks.slack.com/services/T000/B000/slack-token-xyz";
+const WEBHOOK_URL: &str = "https://203.0.113.50/hooks/sokmo";
+
+async fn slack_channel(team_id: u64, events: Vec<EventType>) -> laravel::Result<Channel> {
+    let secrets = ChannelSecrets::Slack {
+        url: SLACK_URL.to_owned(),
+    };
+    create!(Channel {
+        team_id,
+        kind: ChannelKind::Slack,
+        name: "Ops room",
+        target: "hooks.slack.com/…",
+        secrets,
+        events,
+    })
+    .await
+}
+
+fn stored_secrets(channel_id: u64) -> impl Future<Output = laravel::Result<Option<String>>> {
+    laravel::db::table("notification_channels")
+        .filter(laravel::db::col("id").eq(channel_id))
+        .value("secrets")
+}
+
+#[laravel::test]
+async fn the_page_lists_channels_event_types_and_recent_deliveries(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let channel = slack_channel(team.id, vec![EventType::SiteDown, EventType::DeployFailed]).await?;
+    let delivery = create!(Delivery {
+        team_id: team.id,
+        channel: &channel,
+        event: EventType::SiteDown,
+        title: "Oyen spotted trouble: shop.example.com is down",
+        message: app::notifications::test_message("Ops room"),
+        status: DeliveryStatus::Failed,
+        attempts: 5i16,
+        response_code: Some(500),
+        error: Some("The channel answered 500."),
+    })
+    .await?;
+    let (_, other_team) = support::owner().await?;
+    slack_channel(other_team.id, vec![EventType::SiteDown]).await?;
+
+    let response = app.get("/settings/notifications").acting_as(&user).await;
+
+    let page = response.assert_ok().assert_dont_see("slack-token-xyz").assert_inertia();
+    // `.component(..)` also requires the page file, and the React page comes later.
+    assert_eq!(page.page().component, "Settings/Notifications");
+    page.equals("can_manage", true)
+        .has_count("channels", 1)
+        .first("channels", |row| {
+            row.equals("id", channel.id)
+                .equals("type", "slack")
+                .equals("name", "Ops room")
+                .equals("target", "hooks.slack.com/…")
+                .equals("events", json!(["site_down", "deploy_failed"]))
+                .missing("secrets")
+                .missing("url")
+                .has("created_at")
+                .scope("last_delivery", |last| {
+                    last.equals("id", delivery.id)
+                        .equals("event", "site_down")
+                        .equals("status", "failed")
+                        .equals("attempts", 5)
+                        .equals("response_code", 500)
+                        .equals("error", "The channel answered 500.")
+                        .has("created_at")
+                })
+        })
+        .has_count("event_types", 9)
+        .first("event_types", |event| {
+            event
+                .equals("value", "site_down")
+                .equals("label", "Site down")
+                .has("description")
+                .equals("default", true)
+        })
+        .has_count("channel_types", 5)
+        .has_count("deliveries", 1)
+        .first("deliveries", |row| {
+            row.equals("id", delivery.id)
+                .equals("channel_id", channel.id)
+                .equals("channel_name", "Ops room")
+                .equals("channel_type", "slack")
+                .equals("event", "site_down")
+                .equals("title", "Oyen spotted trouble: shop.example.com is down")
+                .equals("status", "failed")
+                .equals("attempts", 5)
+                .equals("response_code", 500)
+                .has("error")
+                .missing("sent_at")
+                .has("created_at")
+        });
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn viewers_see_the_page_but_cannot_change_channels(app: Application) -> laravel::Result<()> {
+    let (viewer, team) = support::member(app::models::TeamRole::Viewer).await?;
+    let channel = slack_channel(team.id, vec![EventType::SiteDown]).await?;
+
+    app.get("/settings/notifications")
+        .acting_as(&viewer)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("can_manage", false)
+        .has_count("channels", 1);
+
+    app.post("/settings/notifications/channels")
+        .acting_as(&viewer)
+        .form([
+            ("type", "email"),
+            ("name", "Me"),
+            ("events[]", "site_down"),
+            ("email", "me@example.com"),
+        ])
+        .await
+        .assert_forbidden();
+    app.patch(format!("/settings/notifications/channels/{}", channel.id))
+        .acting_as(&viewer)
+        .form([("name", "Renamed")])
+        .await
+        .assert_forbidden();
+    app.delete(format!("/settings/notifications/channels/{}", channel.id))
+        .acting_as(&viewer)
+        .await
+        .assert_forbidden();
+    app.post(format!("/settings/notifications/channels/{}/test", channel.id))
+        .acting_as(&viewer)
+        .await
+        .assert_forbidden();
+
+    app.assert_database_count("notification_channels", 1).await;
+    app.assert_database_empty("notification_deliveries").await;
+    assert_eq!(Channel::find_or_fail(channel.id).await?.name, "Ops room");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn another_teams_channel_is_not_found(app: Application) -> laravel::Result<()> {
+    let (owner, _) = support::owner().await?;
+    let (_, other_team) = support::owner().await?;
+    let theirs = slack_channel(other_team.id, vec![EventType::SiteDown]).await?;
+
+    app.patch(format!("/settings/notifications/channels/{}", theirs.id))
+        .acting_as(&owner)
+        .form([("name", "Mine now")])
+        .await
+        .assert_not_found();
+    app.delete(format!("/settings/notifications/channels/{}", theirs.id))
+        .acting_as(&owner)
+        .await
+        .assert_not_found();
+    app.post(format!("/settings/notifications/channels/{}/test", theirs.id))
+        .acting_as(&owner)
+        .await
+        .assert_not_found();
+
+    app.assert_model_exists(&theirs).await;
+    app.assert_database_empty("notification_deliveries").await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_slack_channel_is_stored_encrypted(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+
+    app.post("/settings/notifications/channels")
+        .acting_as(&user)
+        .form([
+            ("type", "slack"),
+            ("name", "Ops room"),
+            ("events[]", "site_down"),
+            ("events[]", "deploy_rolled_back"),
+            ("url", SLACK_URL),
+        ])
+        .await
+        .assert_redirect_to("/settings/notifications");
+
+    let channel = Channel::first_where(Channel::team_id.eq(team.id))
+        .await?
+        .or_abort(404)?;
+    assert_eq!(channel.kind, ChannelKind::Slack);
+    assert_eq!(channel.name, "Ops room");
+    assert_eq!(channel.target, "hooks.slack.com/…");
+    assert_eq!(*channel.events, [EventType::SiteDown, EventType::DeployRolledBack]);
+    assert!(
+        *channel.secrets
+            == ChannelSecrets::Slack {
+                url: SLACK_URL.to_owned()
+            }
+    );
+    let stored = stored_secrets(channel.id).await?.unwrap_or_default();
+    assert!(!stored.is_empty() && !stored.contains("slack-token-xyz") && !stored.contains("hooks.slack.com"));
+    app.assert_database_has(
+        "audit_logs",
+        json!({ "action": "notification_channel.create", "target": "Ops room", "actor_name": user.name }),
+    )
+    .await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_webhook_gets_a_signing_secret_shown_once(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+
+    let created = app
+        .post("/settings/notifications/channels")
+        .acting_as(&user)
+        .form([
+            ("type", "webhook"),
+            ("name", "Pager"),
+            ("events[]", "site_down"),
+            ("url", WEBHOOK_URL),
+        ])
+        .await;
+    created.assert_redirect_to("/settings/notifications");
+
+    let channel = Channel::first_where(Channel::team_id.eq(team.id))
+        .await?
+        .or_abort(404)?;
+    let signing_secret = channel.secrets.signing_secret().unwrap_or_default().to_owned();
+    assert!(signing_secret.starts_with("whsec_") && signing_secret.len() > 40);
+    assert_eq!(channel.target, "https://203.0.113.50/…");
+
+    let shown = app
+        .get("/settings/notifications")
+        .acting_as(&user)
+        .with_cookies_from(&created)
+        .await;
+    let page = shown.assert_ok().assert_inertia();
+    let flashed = page
+        .page()
+        .flash
+        .get("secret")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default()
+        .to_owned();
+    assert_eq!(flashed, signing_secret);
+    page.has_flash("success");
+
+    app.get("/settings/notifications")
+        .acting_as(&user)
+        .with_cookies_from(&shown)
+        .await
+        .assert_ok()
+        .assert_dont_see(&signing_secret)
+        .assert_inertia()
+        .missing_flash("secret");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn webhooks_to_private_and_local_addresses_are_refused(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+
+    for url in [
+        "http://127.0.0.1:8080/hook",
+        "http://10.0.0.5/hook",
+        "http://169.254.169.254/latest/meta-data",
+        "http://[::1]/hook",
+        "http://[::ffff:192.168.1.1]/hook",
+        "http://localhost/hook",
+        "http://metadata.google.internal/hook",
+        "http://redis:6379/",
+        "ftp://example.com/hook",
+        "https://user:pass@example.com/hook",
+    ] {
+        app.post("/settings/notifications/channels")
+            .acting_as(&user)
+            .from("/settings/notifications")
+            .form([
+                ("type", "webhook"),
+                ("name", "Sneaky"),
+                ("events[]", "site_down"),
+                ("url", url),
+            ])
+            .await
+            .assert_redirect_back_with_errors(&["url"]);
+    }
+
+    app.assert_database_empty("notification_channels").await;
+
+    Ok(())
+}
+
+fn private_urls_allowed() -> Application {
+    app::testing::configure()
+        .with_env("SOKMO_NOTIFY_ALLOW_PRIVATE_URLS", "true")
+        .create()
+}
+
+#[laravel::test(app = private_urls_allowed)]
+async fn the_config_flag_allows_private_webhooks(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+
+    app.post("/settings/notifications/channels")
+        .acting_as(&user)
+        .form([
+            ("type", "webhook"),
+            ("name", "LAN"),
+            ("events[]", "site_down"),
+            ("url", "http://10.0.0.5/hook"),
+        ])
+        .await
+        .assert_redirect_to("/settings/notifications");
+
+    let channel = Channel::first_where(Channel::team_id.eq(team.id))
+        .await?
+        .or_abort(404)?;
+    assert_eq!(channel.target, "http://10.0.0.5/…");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn each_type_checks_its_own_fields(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    let post = |fields: Vec<(&'static str, &'static str)>| {
+        let mut form = vec![("name", "Alerts"), ("events[]", "site_down")];
+        form.extend(fields);
+        app.post("/settings/notifications/channels")
+            .acting_as(&user)
+            .from("/settings/notifications")
+            .form(form)
+    };
+
+    post(vec![
+        ("type", "slack"),
+        ("url", "https://hooks.slack.com.evil.example/services/x"),
+    ])
+    .await
+    .assert_redirect_back_with_errors(&["url"]);
+    post(vec![
+        ("type", "slack"),
+        ("url", "http://hooks.slack.com/services/T0/B0/x"),
+    ])
+    .await
+    .assert_redirect_back_with_errors(&["url"]);
+    post(vec![("type", "discord"), ("url", "https://discord.com/channels/1/2")])
+        .await
+        .assert_redirect_back_with_errors(&["url"]);
+    post(vec![("type", "telegram")])
+        .await
+        .assert_redirect_back_with_errors(&["bot_token", "chat_id"]);
+    post(vec![
+        ("type", "telegram"),
+        ("bot_token", "not-a-token"),
+        ("chat_id", "../../etc"),
+    ])
+    .await
+    .assert_redirect_back_with_errors(&["bot_token", "chat_id"]);
+    post(vec![("type", "email"), ("email", "not-an-address")])
+        .await
+        .assert_redirect_back_with_errors(&["email"]);
+    post(vec![("type", "pigeon"), ("url", SLACK_URL)])
+        .await
+        .assert_redirect_back_with_errors(&["type"]);
+
+    app.post("/settings/notifications/channels")
+        .acting_as(&user)
+        .from("/settings/notifications")
+        .form([
+            ("type", "email"),
+            ("name", "Me"),
+            ("events[]", "test"),
+            ("email", "me@example.com"),
+        ])
+        .await
+        .assert_redirect_back_with_errors(&["events"]);
+    app.post("/settings/notifications/channels")
+        .acting_as(&user)
+        .from("/settings/notifications")
+        .form([("type", "email"), ("name", "Me"), ("email", "me@example.com")])
+        .await
+        .assert_redirect_back_with_errors(&["events"]);
+
+    app.assert_database_empty("notification_channels").await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn telegram_and_email_channels_are_saved(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let token = "123456789:AAH-telegram_token_with_enough_chars_00";
+
+    app.post("/settings/notifications/channels")
+        .acting_as(&user)
+        .form([
+            ("type", "telegram"),
+            ("name", "Phone"),
+            ("events[]", "site_down"),
+            ("bot_token", token),
+            ("chat_id", "-1001234567890"),
+        ])
+        .await
+        .assert_redirect_to("/settings/notifications");
+    app.post("/settings/notifications/channels")
+        .acting_as(&user)
+        .form([
+            ("type", "email"),
+            ("name", "Inbox"),
+            ("events[]", "deploy_failed"),
+            ("email", "ops@example.com"),
+        ])
+        .await
+        .assert_redirect_to("/settings/notifications");
+
+    let channels = Channel::query()
+        .filter(Channel::team_id.eq(team.id))
+        .order_by(Channel::id)
+        .get()
+        .await?;
+    assert_eq!(channels.len(), 2);
+    assert_eq!(channels[0].target, "Telegram chat -1001234567890");
+    assert!(
+        *channels[0].secrets
+            == ChannelSecrets::Telegram {
+                bot_token: token.to_owned(),
+                chat_id: "-1001234567890".to_owned()
+            }
+    );
+    assert_eq!(channels[1].target, "ops@example.com");
+    assert!(
+        !stored_secrets(channels[0].id)
+            .await?
+            .unwrap_or_default()
+            .contains("AAH-telegram")
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn renaming_and_resubscribing_keeps_the_destination(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let channel = slack_channel(team.id, vec![EventType::SiteDown]).await?;
+
+    app.patch(format!("/settings/notifications/channels/{}", channel.id))
+        .acting_as(&user)
+        .form([
+            ("name", "Night shift"),
+            ("events[]", "deploy_failed"),
+            ("events[]", "agent_deploy"),
+        ])
+        .await
+        .assert_redirect_to("/settings/notifications");
+
+    let channel = Channel::find_or_fail(channel.id).await?;
+    assert_eq!(channel.name, "Night shift");
+    assert_eq!(*channel.events, [EventType::DeployFailed, EventType::AgentDeploy]);
+    assert!(
+        *channel.secrets
+            == ChannelSecrets::Slack {
+                url: SLACK_URL.to_owned()
+            }
+    );
+
+    app.patch(format!("/settings/notifications/channels/{}", channel.id))
+        .acting_as(&user)
+        .form([("url", "https://hooks.slack.com/services/T111/B222/new-token")])
+        .await
+        .assert_redirect_to("/settings/notifications");
+
+    let channel = Channel::find_or_fail(channel.id).await?;
+    assert_eq!(channel.name, "Night shift");
+    assert!(
+        *channel.secrets
+            == ChannelSecrets::Slack {
+                url: "https://hooks.slack.com/services/T111/B222/new-token".to_owned()
+            }
+    );
+
+    app.patch(format!("/settings/notifications/channels/{}", channel.id))
+        .acting_as(&user)
+        .from("/settings/notifications")
+        .form([("url", "https://evil.example/services/x")])
+        .await
+        .assert_redirect_back_with_errors(&["url"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn rotating_a_webhook_secret_replaces_it(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let secrets = ChannelSecrets::Webhook {
+        url: WEBHOOK_URL.to_owned(),
+        signing_secret: "whsec_old".to_owned(),
+    };
+    let channel = create!(Channel {
+        team_id: team.id,
+        kind: ChannelKind::Webhook,
+        name: "Pager",
+        target: "https://203.0.113.50/…",
+        secrets,
+        events: vec![EventType::SiteDown],
+    })
+    .await?;
+
+    app.patch(format!("/settings/notifications/channels/{}", channel.id))
+        .acting_as(&user)
+        .form([("name", "Pager 2")])
+        .await
+        .assert_redirect_to("/settings/notifications");
+    let kept = Channel::find_or_fail(channel.id).await?;
+    assert_eq!(kept.secrets.signing_secret(), Some("whsec_old"));
+
+    let rotated = app
+        .patch(format!("/settings/notifications/channels/{}", channel.id))
+        .acting_as(&user)
+        .form([("rotate_secret", "1")])
+        .await;
+    rotated.assert_redirect_to("/settings/notifications");
+
+    let channel = Channel::find_or_fail(channel.id).await?;
+    let secret = channel.secrets.signing_secret().unwrap_or_default().to_owned();
+    assert!(secret.starts_with("whsec_") && secret != "whsec_old");
+    let page = app
+        .get("/settings/notifications")
+        .acting_as(&user)
+        .with_cookies_from(&rotated)
+        .await;
+    let flashed = page
+        .assert_inertia()
+        .page()
+        .flash
+        .get("secret")
+        .and_then(|value| value.as_str())
+        .map(str::to_owned);
+    assert_eq!(flashed.as_deref(), Some(secret.as_str()));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn removing_a_channel_removes_its_deliveries(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let channel = slack_channel(team.id, vec![EventType::SiteDown]).await?;
+    let _http = client::fake().with(SLACK_URL, "ok").with("*", 500);
+    app::notifications::deliver(&channel, EventType::Test, &app::notifications::test_message("Ops room")).await?;
+    app.assert_database_count("notification_deliveries", 1).await;
+
+    app.delete(format!("/settings/notifications/channels/{}", channel.id))
+        .acting_as(&user)
+        .await
+        .assert_redirect_to("/settings/notifications");
+
+    app.assert_model_missing(&channel).await;
+    app.assert_database_empty("notification_deliveries").await;
+    app.assert_database_has(
+        "audit_logs",
+        json!({ "action": "notification_channel.delete", "target": "Ops room" }),
+    )
+    .await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_test_button_sends_a_test_message(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let channel = slack_channel(team.id, vec![EventType::SiteDown]).await?;
+    let http = client::fake().with(SLACK_URL, "ok").with("*", 500);
+
+    app.post(format!("/settings/notifications/channels/{}/test", channel.id))
+        .acting_as(&user)
+        .await
+        .assert_redirect_to("/settings/notifications");
+
+    http.assert_sent_count(1);
+    http.assert_sent(|request| {
+        request.method() == "POST"
+            && request.url() == SLACK_URL
+            && request.data()["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("Oyen says hello"))
+    });
+    let delivery = Delivery::first_where(Delivery::channel_id.eq(channel.id))
+        .await?
+        .or_abort(404)?;
+    assert_eq!(delivery.event, EventType::Test);
+    assert_eq!(delivery.status, DeliveryStatus::Sent);
+    assert_eq!(delivery.attempts, 1);
+    assert_eq!(delivery.response_code, Some(200));
+
+    Ok(())
+}

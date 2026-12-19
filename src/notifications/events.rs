@@ -1,0 +1,260 @@
+//! The notices for each event, in Oyen's voice. Reasons quoted from logs pass through the site's
+//! [`Redactor`] first, so a `.env` value never reaches a channel.
+
+use std::time::Duration;
+
+use laravel::cache;
+use laravel::prelude::*;
+use sokmo_engine::ProvisionOutcome;
+
+use crate::actions::deployments::{DEPLOY_STEPS, ROLLBACK_STEPS};
+use crate::models::{Deployment, DeploymentStatus, PROVISION_STEPS, Release, Server, Site, SiteStatus, Trigger};
+use crate::notifications::{EventType, Fact, Message, Notice, Severity, notify, notify_quietly, panel_url, truncate};
+use crate::support::redact::Redactor;
+
+/// Tells the team how a deploy or rollback ended. `site` is the site as the run left it.
+pub async fn deploy_finished(
+    deployment: &Deployment,
+    site: &Site,
+    release: &Release,
+    is_rollback: bool,
+    failed_step: Option<&str>,
+    reason: Option<&str>,
+) {
+    let domain = &site.domain;
+    let sha = release.short_sha();
+    let by = started_by(deployment);
+    let step = failed_step.map(step_label).unwrap_or_else(|| "a step".to_owned());
+    let reason = reason
+        .map(|reason| truncate(Redactor::for_site(site).redact(reason).trim(), 300))
+        .unwrap_or_else(|| "no reason was given".to_owned());
+    let site_up = site.status == SiteStatus::Up;
+
+    let (event, title, text, severity) = match (deployment.status, is_rollback) {
+        (DeploymentStatus::Succeeded, false) => (
+            EventType::DeploySucceeded,
+            format!("Deployed {sha} to {domain}"),
+            format!("Oyen watched /up answer 200. {by}."),
+            Severity::Success,
+        ),
+        (DeploymentStatus::Succeeded, true) => (
+            EventType::DeployRolledBack,
+            format!("{domain} is back on {sha}"),
+            format!("The rollback finished and /up answers 200. {by}."),
+            Severity::Info,
+        ),
+        (DeploymentStatus::RolledBack, _) => (
+            EventType::DeployRolledBack,
+            format!("Oyen rolled back {domain}"),
+            if site_up {
+                format!(
+                    "{sha} failed at {step}: {reason}. Oyen put the previous release back, and it answers /up again. {by}."
+                )
+            } else {
+                format!(
+                    "{sha} failed at {step}: {reason}. Oyen put the previous release back, but it isn't answering /up either. {by}."
+                )
+            },
+            if site_up { Severity::Warning } else { Severity::Danger },
+        ),
+        (_, rollback) => (
+            EventType::DeployFailed,
+            if rollback {
+                format!("Rolling {domain} back to {sha} failed")
+            } else {
+                format!("Deploy of {sha} to {domain} failed")
+            },
+            if site_up {
+                format!("It stopped at {step}: {reason}. The release that was live still is. {by}.")
+            } else {
+                format!("It stopped at {step}: {reason}. Oyen spotted trouble: the site isn't answering /up. {by}.")
+            },
+            Severity::Danger,
+        ),
+    };
+
+    let mut facts = vec![Fact::new("Site", domain.as_str()), Fact::new("Release", sha)];
+    if let Some(step) = failed_step {
+        facts.push(Fact::new("Step", step_label(step)));
+    }
+
+    notify_quietly(Notice {
+        team_id: deployment.team_id,
+        event,
+        also: (deployment.trigger == Trigger::Mcp).then_some(EventType::AgentDeploy),
+        message: Message {
+            title,
+            text,
+            severity,
+            url: Some(panel_url(&format!("/deployments/{}", deployment.id))),
+            facts,
+        },
+    })
+    .await;
+}
+
+/// Tells the team a server finished provisioning, or where it stopped.
+pub async fn provision_finished(server: &Server, outcome: &ProvisionOutcome) {
+    let name = &server.name;
+    let facts = vec![
+        Fact::new("Server", name.as_str()),
+        Fact::new("IP", server.ip_address.to_string()),
+    ];
+
+    let (event, title, text, severity) = match outcome {
+        ProvisionOutcome::Succeeded => (
+            EventType::ProvisionSucceeded,
+            format!("{name} is ready"),
+            format!(
+                "Oyen finished provisioning {name} ({}). Sites waiting for it are being set up now.",
+                server.ip_address
+            ),
+            Severity::Success,
+        ),
+        ProvisionOutcome::Failed { position, step, reason } => (
+            EventType::ProvisionFailed,
+            format!("Provisioning {name} failed"),
+            format!(
+                "Step {position} ({}) stopped: {}. Fix it and press Provision again; Oyen picks up at that step.",
+                step_label(step),
+                truncate(reason.trim(), 300),
+            ),
+            Severity::Danger,
+        ),
+    };
+
+    notify_quietly(Notice {
+        team_id: server.team_id,
+        event,
+        also: None,
+        message: Message {
+            title,
+            text,
+            severity,
+            url: Some(panel_url(&format!("/servers/{}", server.id))),
+            facts,
+        },
+    })
+    .await;
+}
+
+/// The alert when a site has failed `failures` checks in a row. `status_code` is the last answer,
+/// 0 when there was none.
+pub fn site_down(site: &Site, failures: u32, status_code: i32) -> Notice {
+    let last = if status_code == 0 {
+        "no answer at all".to_owned()
+    } else {
+        format!("answered {status_code}")
+    };
+
+    Notice {
+        team_id: site.team_id,
+        event: EventType::SiteDown,
+        also: None,
+        message: Message {
+            title: format!("Oyen spotted trouble: {} is down", site.domain),
+            text: format!(
+                "GET {} failed {failures} checks in a row; the last one got {last}. Oyen keeps checking every minute and will say when it's back.",
+                site.health_path
+            ),
+            severity: Severity::Danger,
+            url: Some(panel_url(&format!("/sites/{}", site.id))),
+            facts: vec![Fact::new("Site", site.domain.as_str()), Fact::new("Last answer", last)],
+        },
+    }
+}
+
+/// The message when a site that was down answers `200` again.
+pub fn site_recovered(site: &Site, down_for: Option<Duration>) -> Notice {
+    let text = match down_for {
+        Some(down_for) => format!(
+            "/up answers 200 again after {}. Oyen is going back to sleep.",
+            minutes(down_for)
+        ),
+        None => "/up answers 200 again. Oyen is going back to sleep.".to_owned(),
+    };
+
+    Notice {
+        team_id: site.team_id,
+        event: EventType::SiteRecovered,
+        also: None,
+        message: Message {
+            title: format!("{} is back up", site.domain),
+            text,
+            severity: Severity::Success,
+            url: Some(panel_url(&format!("/sites/{}", site.id))),
+            facts: vec![Fact::new("Site", site.domain.as_str())],
+        },
+    }
+}
+
+/// Tells the team a server is running out of disk. One alert per server every 6 hours at most,
+/// so a check that runs every few minutes can call this each time it sees the disk low. Returns
+/// how many deliveries were queued.
+pub async fn server_disk_low(server: &Server, used_percent: u8, free_bytes: u64) -> laravel::Result<usize> {
+    let key = format!("notifications:disk-low:{}", server.id);
+    if !cache::add(&key, true, 6.hours()).await? {
+        return Ok(0);
+    }
+
+    let free_gb = free_bytes as f64 / 1_000_000_000.0;
+    notify(Notice {
+        team_id: server.team_id,
+        event: EventType::DiskLow,
+        also: None,
+        message: Message {
+            title: format!("{} is running out of disk", server.name),
+            text: format!(
+                "The disk is {used_percent}% full, with {free_gb:.1} GB left. Oyen suggests clearing old logs before deploys start failing."
+            ),
+            severity: Severity::Warning,
+            url: Some(panel_url(&format!("/servers/{}", server.id))),
+            facts: vec![
+                Fact::new("Server", server.name.as_str()),
+                Fact::new("Used", format!("{used_percent}%")),
+                Fact::new("Free", format!("{free_gb:.1} GB")),
+            ],
+        },
+    })
+    .await
+}
+
+/// The message the settings page's "Send test" button sends.
+pub fn test_message(channel_name: &str) -> Message {
+    Message {
+        title: "Oyen says hello".to_owned(),
+        text: format!(
+            "This is a test from Sokmo for the channel \"{channel_name}\". If you can read it, alerts will reach you here."
+        ),
+        severity: Severity::Info,
+        url: Some(panel_url("/settings/notifications")),
+        facts: Vec::new(),
+    }
+}
+
+fn started_by(deployment: &Deployment) -> String {
+    match deployment.trigger {
+        Trigger::Push => format!("Started by a push from {}", deployment.actor),
+        Trigger::Manual => format!("Started by {} in the panel", deployment.actor),
+        Trigger::Mcp => format!("Started by the agent {} through MCP", deployment.actor),
+    }
+}
+
+/// A provisioning, deploy or rollback step's label.
+fn step_label(key: &str) -> String {
+    PROVISION_STEPS
+        .iter()
+        .chain(DEPLOY_STEPS.iter())
+        .chain(ROLLBACK_STEPS.iter())
+        .find(|(step, _)| *step == key)
+        .map(|(_, label)| (*label).to_owned())
+        .unwrap_or_else(|| key.replace(['_', '-'], " "))
+}
+
+fn minutes(duration: Duration) -> String {
+    match duration.as_secs() / 60 {
+        0 | 1 => "about a minute".to_owned(),
+        minutes if minutes < 120 => format!("{minutes} minutes"),
+        minutes => format!("{} hours {} minutes", minutes / 60, minutes % 60),
+    }
+}

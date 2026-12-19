@@ -1,0 +1,432 @@
+//! GitHub REST calls: manifest code exchange, installation tokens and Actions artifacts.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use url::Url;
+
+use crate::error::Error;
+use crate::http::{HttpClient, HttpRequest, HttpResponse, Method};
+use crate::jwt::AppAuth;
+use crate::manifest::AppCredentials;
+use crate::secret::Secret;
+
+/// The REST API base URL.
+pub const API_BASE: &str = "https://api.github.com";
+/// The REST API version sent in `X-GitHub-Api-Version`.
+pub const API_VERSION: &str = "2026-03-10";
+/// The media type sent in `Accept`.
+pub const ACCEPT: &str = "application/vnd.github+json";
+
+const PER_PAGE: usize = 100;
+const MAX_PAGES: u32 = 10;
+const MAX_ERROR_MESSAGE: usize = 200;
+
+/// A validated `owner/name` repository, safe to put in a URL path.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RepoName {
+    owner: String,
+    name: String,
+}
+
+impl RepoName {
+    /// Parses `owner/name`, as stored in `sites.repository` and sent in `repository.full_name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidRepository`] unless both parts are 1 to 100 characters of letters, digits, `-`, `_`
+    /// or `.`, and neither is `.` or `..`.
+    pub fn parse(full_name: &str) -> Result<Self, Error> {
+        let invalid = || Error::InvalidRepository(full_name.to_owned());
+        let (owner, name) = full_name.split_once('/').ok_or_else(invalid)?;
+        if !is_valid_part(owner) || !is_valid_part(name) {
+            return Err(invalid());
+        }
+
+        Ok(Self {
+            owner: owner.to_owned(),
+            name: name.to_owned(),
+        })
+    }
+
+    /// The owner login.
+    pub fn owner(&self) -> &str {
+        &self.owner
+    }
+
+    /// The repository name without the owner.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl fmt::Display for RepoName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.owner, self.name)
+    }
+}
+
+/// The manifest flow's code: GitHub issues a short hex token. Anything else is refused before it becomes a path
+/// segment.
+fn is_valid_manifest_code(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= 100
+        && code
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+}
+
+fn is_valid_part(part: &str) -> bool {
+    !part.is_empty()
+        && part.len() <= 100
+        && part != "."
+        && part != ".."
+        && part
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// What an installation token may access. The default is everything the installation allows.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct TokenRequest {
+    /// Repository names (without the owner) the token is limited to.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub repositories: Vec<String>,
+    /// Permission name to level, at most what the app was granted.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub permissions: BTreeMap<String, String>,
+}
+
+impl TokenRequest {
+    /// A token that can only read Actions artifacts of one repository: the least a deploy needs.
+    pub fn artifacts_for(repo: &RepoName) -> Self {
+        Self {
+            repositories: vec![repo.name().to_owned()],
+            permissions: BTreeMap::from([("actions".to_owned(), "read".to_owned())]),
+        }
+    }
+}
+
+/// An installation access token. It expires one hour after creation; create one per deploy instead of storing it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct InstallationToken {
+    /// The token, sent as `Authorization: Bearer`.
+    pub token: Secret,
+    /// When it expires (ISO 8601).
+    pub expires_at: String,
+    /// `all` or `selected`.
+    #[serde(default)]
+    pub repository_selection: Option<String>,
+}
+
+/// The workflow run an artifact came from.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ArtifactRun {
+    /// The run ID.
+    pub id: u64,
+    /// The branch the run built.
+    #[serde(default)]
+    pub head_branch: Option<String>,
+    /// The commit the run built.
+    #[serde(default)]
+    pub head_sha: Option<String>,
+}
+
+/// An Actions artifact.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Artifact {
+    /// The artifact ID.
+    pub id: u64,
+    /// The name the workflow gave it in `actions/upload-artifact`.
+    pub name: String,
+    /// The zip size in bytes; becomes `releases.artifact_size_bytes`.
+    pub size_in_bytes: u64,
+    /// Whether GitHub has deleted its contents.
+    pub expired: bool,
+    /// The REST URL that redirects to the zip.
+    pub archive_download_url: String,
+    /// When it was created.
+    #[serde(default)]
+    pub created_at: Option<String>,
+    /// When it expires.
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    /// The run that uploaded it.
+    #[serde(default)]
+    pub workflow_run: Option<ArtifactRun>,
+}
+
+#[derive(Deserialize)]
+struct ArtifactPage {
+    total_count: usize,
+    artifacts: Vec<Artifact>,
+}
+
+#[derive(Deserialize)]
+struct ApiMessage {
+    message: Option<String>,
+}
+
+/// GitHub REST client over an [`HttpClient`].
+#[derive(Debug, Clone)]
+pub struct GitHubClient<C> {
+    http: C,
+    api_base: String,
+    user_agent: String,
+}
+
+impl<C: HttpClient> GitHubClient<C> {
+    /// A client for `api.github.com`.
+    pub fn new(http: C) -> Self {
+        Self {
+            http,
+            api_base: API_BASE.to_owned(),
+            user_agent: "sokmo".to_owned(),
+        }
+    }
+
+    /// Points the client at another base URL (GitHub Enterprise Server, or a test server).
+    #[must_use]
+    pub fn with_api_base(mut self, api_base: impl Into<String>) -> Self {
+        self.api_base = api_base.into().trim_end_matches('/').to_owned();
+        self
+    }
+
+    /// Sets the `User-Agent` header, which GitHub requires. The default is `sokmo`.
+    #[must_use]
+    pub fn with_user_agent(mut self, user_agent: impl Into<String>) -> Self {
+        self.user_agent = user_agent.into();
+        self
+    }
+
+    /// The underlying HTTP client.
+    pub fn http(&self) -> &C {
+        &self.http
+    }
+
+    /// Exchanges the manifest flow's temporary `code` for the new app's credentials
+    /// (`POST /app-manifests/{code}/conversions`). The code works once and expires after one hour.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidManifestCode`] before sending anything when `code` is not 1 to 100 letters, digits,
+    /// `-` or `_` (it comes from the redirect's query string), [`Error::Api`] on a non-`201` answer,
+    /// [`Error::Decode`] on an unexpected body, or [`Error::Transport`].
+    pub async fn exchange_manifest_code(&self, code: &str) -> Result<AppCredentials, Error> {
+        if !is_valid_manifest_code(code) {
+            return Err(Error::InvalidManifestCode);
+        }
+        let url = self.url(&["app-manifests", code, "conversions"], &[])?;
+        let mut request = self.request(Method::Post, url, None);
+        request.url_is_secret = true;
+
+        let response = self.http.send(request).await?;
+        decode(&expect_status(response, 201)?)
+    }
+
+    /// Creates an installation access token (`POST /app/installations/{installation_id}/access_tokens`), signing a
+    /// fresh app JWT for the call.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Api`] on a non-`201` answer (for example `404` when the app was uninstalled),
+    /// [`Error::Decode`], [`Error::Jwt`] or [`Error::Transport`].
+    pub async fn installation_token(
+        &self,
+        app: &AppAuth,
+        installation_id: u64,
+        scope: &TokenRequest,
+    ) -> Result<InstallationToken, Error> {
+        let jwt = app.jwt()?;
+        let id = installation_id.to_string();
+        let url = self.url(&["app", "installations", &id, "access_tokens"], &[])?;
+        let body = serde_json::to_vec(scope).map_err(Error::Encode)?;
+
+        let mut request = self.request(Method::Post, url, Some(jwt));
+        request.headers.push(("content-type", "application/json".to_owned()));
+        request.body = Some(body);
+
+        let response = self.http.send(request).await?;
+        decode(&expect_status(response, 201)?)
+    }
+
+    /// Lists a workflow run's artifacts (`GET /repos/{owner}/{repo}/actions/runs/{run_id}/artifacts`), following
+    /// pages. `name` filters on GitHub's side.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Api`], [`Error::Decode`] or [`Error::Transport`].
+    pub async fn list_run_artifacts(
+        &self,
+        token: &Secret,
+        repo: &RepoName,
+        run_id: u64,
+        name: Option<&str>,
+    ) -> Result<Vec<Artifact>, Error> {
+        let run = run_id.to_string();
+        let per_page = PER_PAGE.to_string();
+        let mut artifacts = Vec::new();
+
+        for page in 1..=MAX_PAGES {
+            let page = page.to_string();
+            let mut query = vec![("per_page", per_page.as_str()), ("page", page.as_str())];
+            if let Some(name) = name {
+                query.push(("name", name));
+            }
+            let url = self.url(
+                &["repos", repo.owner(), repo.name(), "actions", "runs", &run, "artifacts"],
+                &query,
+            )?;
+
+            let response = self
+                .http
+                .send(self.request(Method::Get, url, Some(token.clone())))
+                .await?;
+            let batch: ArtifactPage = decode(&expect_status(response, 200)?)?;
+            let last = batch.artifacts.len() < PER_PAGE;
+            artifacts.extend(batch.artifacts);
+
+            if last || artifacts.len() >= batch.total_count {
+                break;
+            }
+        }
+
+        Ok(artifacts)
+    }
+
+    /// Finds the artifact named `name` in a workflow run, such as the one named for a site.
+    ///
+    /// When several match (a re-run uploads again), the newest unexpired one wins.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::ArtifactNotFound`], [`Error::ArtifactExpired`] when every match has expired, or the errors
+    /// of [`GitHubClient::list_run_artifacts`].
+    pub async fn find_run_artifact(
+        &self,
+        token: &Secret,
+        repo: &RepoName,
+        run_id: u64,
+        name: &str,
+    ) -> Result<Artifact, Error> {
+        let artifacts = self.list_run_artifacts(token, repo, run_id, Some(name)).await?;
+        pick_artifact(artifacts, name)
+    }
+
+    /// Resolves an artifact's zip download URL (`GET /repos/{owner}/{repo}/actions/artifacts/{id}/zip`).
+    ///
+    /// GitHub answers `302` with a signed URL in `Location` that expires after one minute and needs no
+    /// `Authorization` header. Start the download right away, and do not log the URL.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::ArtifactExpired`] on `410`, [`Error::MissingLocation`] when a redirect has no `Location`,
+    /// [`Error::InvalidLocation`] when it is not an absolute `https` URL, [`Error::Api`] on any other status
+    /// (including `304`), or [`Error::Transport`].
+    pub async fn artifact_download_url(
+        &self,
+        token: &Secret,
+        repo: &RepoName,
+        artifact_id: u64,
+    ) -> Result<Secret, Error> {
+        let id = artifact_id.to_string();
+        let url = self.url(
+            &["repos", repo.owner(), repo.name(), "actions", "artifacts", &id, "zip"],
+            &[],
+        )?;
+
+        let response = self
+            .http
+            .send(self.request(Method::Get, url, Some(token.clone())))
+            .await?;
+        match response.status {
+            301 | 302 | 303 | 307 | 308 => {
+                let location = response.location.ok_or(Error::MissingLocation)?;
+                let is_https = Url::parse(&location).is_ok_and(|url| url.scheme() == "https" && url.has_host());
+                if is_https {
+                    Ok(Secret::from(location))
+                } else {
+                    Err(Error::InvalidLocation)
+                }
+            }
+            410 => Err(Error::ArtifactExpired(id)),
+            _ => Err(api_error(&response)),
+        }
+    }
+
+    fn url(&self, segments: &[&str], query: &[(&str, &str)]) -> Result<String, Error> {
+        let bad_base = || Error::InvalidBaseUrl(self.api_base.clone());
+        let mut url = Url::parse(&self.api_base).map_err(|_| bad_base())?;
+        url.path_segments_mut()
+            .map_err(|()| bad_base())?
+            .pop_if_empty()
+            .extend(segments);
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
+
+        Ok(url.into())
+    }
+
+    fn request(&self, method: Method, url: String, bearer: Option<Secret>) -> HttpRequest {
+        HttpRequest {
+            method,
+            url,
+            url_is_secret: false,
+            headers: vec![
+                ("accept", ACCEPT.to_owned()),
+                ("x-github-api-version", API_VERSION.to_owned()),
+                ("user-agent", self.user_agent.clone()),
+            ],
+            bearer,
+            body: None,
+        }
+    }
+}
+
+/// Picks the artifact named `name`: the newest (highest ID) unexpired one.
+fn pick_artifact(artifacts: Vec<Artifact>, name: &str) -> Result<Artifact, Error> {
+    let mut matches = artifacts
+        .into_iter()
+        .filter(|artifact| artifact.name == name)
+        .peekable();
+    if matches.peek().is_none() {
+        return Err(Error::ArtifactNotFound(name.to_owned()));
+    }
+
+    matches
+        .filter(|artifact| !artifact.expired)
+        .max_by_key(|artifact| artifact.id)
+        .ok_or_else(|| Error::ArtifactExpired(name.to_owned()))
+}
+
+fn expect_status(response: HttpResponse, expected: u16) -> Result<HttpResponse, Error> {
+    if response.status == expected {
+        Ok(response)
+    } else {
+        Err(api_error(&response))
+    }
+}
+
+fn decode<T: DeserializeOwned>(response: &HttpResponse) -> Result<T, Error> {
+    serde_json::from_slice(&response.body).map_err(Error::Decode)
+}
+
+/// Builds [`Error::Api`] from GitHub's `message` field. Error bodies never carry credentials, but the message is
+/// still cut short so a surprising body cannot flood the logs.
+fn api_error(response: &HttpResponse) -> Error {
+    let message = serde_json::from_slice::<ApiMessage>(&response.body)
+        .ok()
+        .and_then(|body| body.message)
+        .map_or_else(
+            || "no message".to_owned(),
+            |message| message.chars().take(MAX_ERROR_MESSAGE).collect(),
+        );
+
+    Error::Api {
+        status: response.status,
+        message,
+    }
+}

@@ -1,0 +1,251 @@
+//! Steps, their statuses, and the events a plan reports while it runs.
+
+use std::collections::VecDeque;
+use std::time::Duration;
+
+use tokio::time::Instant;
+
+use crate::runner::{OutputLine, OutputStream, RemoteCommand, Runner};
+
+/// A step's status, as stored in `deployment_steps.status`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StepStatus {
+    /// Not started.
+    Pending,
+    /// Running now.
+    Running,
+    /// Finished without an error.
+    Ok,
+    /// Finished with an error.
+    Failed,
+    /// Not needed in this run.
+    Skipped,
+}
+
+impl StepStatus {
+    /// The stored name: `pending`, `running`, `ok`, `failed` or `skipped`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StepStatus::Pending => "pending",
+            StepStatus::Running => "running",
+            StepStatus::Ok => "ok",
+            StepStatus::Failed => "failed",
+            StepStatus::Skipped => "skipped",
+        }
+    }
+}
+
+/// A step as planned, before it runs. The panel can store these as `pending` rows up front.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedStep {
+    /// The step's place, from 1.
+    pub position: u8,
+    /// A stable key, such as `migrate`.
+    pub key: &'static str,
+    /// A label for people, such as `Run migrations`.
+    pub label: &'static str,
+    /// The command to show, with secrets left out.
+    pub command: String,
+}
+
+/// What happened to a step. Positions and keys match [`PlannedStep`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StepEvent {
+    /// The step started.
+    Started {
+        /// The step's place, from 1.
+        position: u8,
+        /// The step's key.
+        key: &'static str,
+        /// The step's label.
+        label: &'static str,
+        /// The command to show.
+        command: String,
+    },
+    /// The step printed a line.
+    Output {
+        /// The step's place, from 1.
+        position: u8,
+        /// The step's key.
+        key: &'static str,
+        /// The line.
+        line: OutputLine,
+    },
+    /// The step ended, or was skipped.
+    Finished {
+        /// The step's place, from 1.
+        position: u8,
+        /// The step's key.
+        key: &'static str,
+        /// `Ok`, `Failed` or `Skipped`.
+        status: StepStatus,
+        /// How long the step ran. Zero for a skipped step.
+        duration: Duration,
+        /// Why the step failed, or why it was skipped.
+        message: Option<String>,
+    },
+}
+
+/// Receives [`StepEvent`]s while a plan runs.
+///
+/// Any `FnMut(StepEvent) + Send` closure is an observer. The callback runs inline, so keep it
+/// quick: to store events in the database, send them into a channel and write from another task.
+pub trait Observer: Send {
+    /// Called for every event, in order.
+    fn on_event(&mut self, event: StepEvent);
+}
+
+impl<F: FnMut(StepEvent) + Send> Observer for F {
+    fn on_event(&mut self, event: StepEvent) {
+        self(event);
+    }
+}
+
+/// Standard output lines starting with this are messages from Sokmo's own scripts to the engine.
+/// They are read, not shown. The engine only acts on them for steps whose script it wrote.
+pub(crate) const CONTROL_PREFIX: &str = "sokmo:";
+
+/// How many of the last output lines a failure message quotes from.
+const TAIL_LINES: usize = 20;
+
+/// What running one command step produced.
+pub(crate) struct StepRun {
+    /// `Ok` when the command exited with 0; otherwise the reason it failed.
+    pub result: Result<(), String>,
+    /// Control lines (`sokmo:...`), without the prefix.
+    pub control: Vec<String>,
+}
+
+/// Runs `command` as the step at `position`, reporting `Started`, each output line and
+/// `Finished` to the observer.
+pub(crate) async fn run_command_step<R, O>(
+    runner: &R,
+    observer: &mut O,
+    step: &PlannedStep,
+    command: &RemoteCommand,
+) -> StepRun
+where
+    R: Runner + ?Sized,
+    O: Observer + ?Sized,
+{
+    let started = start(observer, step);
+    let mut tail = VecDeque::with_capacity(TAIL_LINES);
+    let mut control = Vec::new();
+
+    let result = match runner.run(command).await {
+        Err(error) => Err(error.to_string()),
+        Ok(mut running) => {
+            while let Some(line) = running.next_line().await {
+                if line.stream == OutputStream::Stdout
+                    && let Some(message) = line.text.strip_prefix(CONTROL_PREFIX)
+                {
+                    control.push(message.to_owned());
+                    continue;
+                }
+                if !line.text.trim().is_empty() {
+                    if tail.len() == TAIL_LINES {
+                        tail.pop_front();
+                    }
+                    tail.push_back(line.text.clone());
+                }
+                observer.on_event(StepEvent::Output {
+                    position: step.position,
+                    key: step.key,
+                    line,
+                });
+            }
+            match running.wait().await {
+                Ok(exit) if exit.success() => Ok(()),
+                Ok(exit) => Err(failure_reason(&command.display, &exit.describe(), &tail)),
+                Err(error) => Err(failure_reason(&command.display, &error.to_string(), &tail)),
+            }
+        }
+    };
+
+    finish(observer, step, started, &result);
+    StepRun { result, control }
+}
+
+fn failure_reason(display: &str, how: &str, tail: &VecDeque<String>) -> String {
+    match tail.back() {
+        Some(last) => format!("`{display}` failed with {how}: {last}"),
+        None => format!("`{display}` failed with {how}"),
+    }
+}
+
+/// Reports `Started` and returns the start time.
+pub(crate) fn start<O: Observer + ?Sized>(observer: &mut O, step: &PlannedStep) -> Instant {
+    observer.on_event(StepEvent::Started {
+        position: step.position,
+        key: step.key,
+        label: step.label,
+        command: step.command.clone(),
+    });
+    Instant::now()
+}
+
+/// Reports `Finished` with `Ok` or `Failed`.
+pub(crate) fn finish<O: Observer + ?Sized>(
+    observer: &mut O,
+    step: &PlannedStep,
+    started: Instant,
+    result: &Result<(), String>,
+) {
+    let (status, message) = match result {
+        Ok(()) => (StepStatus::Ok, None),
+        Err(reason) => (StepStatus::Failed, Some(reason.clone())),
+    };
+    observer.on_event(StepEvent::Finished {
+        position: step.position,
+        key: step.key,
+        status,
+        duration: started.elapsed(),
+        message,
+    });
+}
+
+/// Reports a step that did not run.
+pub(crate) fn skip<O: Observer + ?Sized>(observer: &mut O, step: &PlannedStep, why: &str) {
+    observer.on_event(StepEvent::Finished {
+        position: step.position,
+        key: step.key,
+        status: StepStatus::Skipped,
+        duration: Duration::ZERO,
+        message: Some(why.to_owned()),
+    });
+}
+
+/// Reports a line of the engine's own output for a step.
+pub(crate) fn say<O: Observer + ?Sized>(observer: &mut O, step: &PlannedStep, text: String) {
+    observer.on_event(StepEvent::Output {
+        position: step.position,
+        key: step.key,
+        line: OutputLine::stdout(text),
+    });
+}
+
+/// Runs command steps in order, skipping the first `completed` positions, and stops at the first
+/// failure. Returns the failed step's position, key and reason.
+pub(crate) async fn run_sequence<R, O>(
+    runner: &R,
+    observer: &mut O,
+    steps: &[PlannedStep],
+    commands: &[RemoteCommand],
+    completed: u8,
+) -> Option<(u8, &'static str, String)>
+where
+    R: Runner + ?Sized,
+    O: Observer + ?Sized,
+{
+    let mut failed = None;
+    for (planned, command) in steps.iter().zip(commands) {
+        if planned.position <= completed {
+            skip(observer, planned, "Done in an earlier run.");
+        } else if failed.is_some() {
+            skip(observer, planned, "An earlier step failed.");
+        } else if let Err(reason) = run_command_step(runner, observer, planned, command).await.result {
+            failed = Some((planned.position, planned.key, reason));
+        }
+    }
+    failed
+}

@@ -1,0 +1,79 @@
+use laravel::auth::{Access, policy};
+use laravel::model::{BelongsTo, create, model};
+use laravel::prelude::*;
+use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::models::{Team, TeamRole, User, team_access};
+
+/// A personal access token for the MCP endpoint. Only the SHA-256 hash is stored...
+#[model]
+pub struct AccessToken {
+    pub id: u64,
+    pub team_id: u64,
+    pub user_id: u64,
+    pub name: String,
+    pub scope: TokenScope,
+    #[serde(skip)]
+    pub token_hash: String,
+    pub last_used_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+
+    #[belongs_to]
+    pub team: BelongsTo<Team>,
+    #[belongs_to]
+    pub user: BelongsTo<User>,
+}
+
+/// Each scope includes the ones before it: `admin` can do what `deploy` can, and `deploy` what `read` can...
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenScope {
+    Read,
+    Deploy,
+    Admin,
+}
+
+/// What a new token looks like before it is stored: the plain text is shown once and then dropped...
+pub struct NewToken {
+    pub token: AccessToken,
+    pub plain_text: String,
+}
+
+impl AccessToken {
+    const PREFIX: &str = "sokmo_";
+
+    pub async fn issue(user: &User, name: &str, scope: TokenScope) -> laravel::Result<NewToken> {
+        let plain_text = format!("{}{}", Self::PREFIX, laravel::str::random(40));
+
+        let token = create!(AccessToken {
+            team_id: user.current_team_id,
+            user,
+            name,
+            scope,
+            token_hash: Self::hash(&plain_text),
+        })
+        .await?;
+
+        Ok(NewToken { token, plain_text })
+    }
+
+    pub fn hash(plain_text: &str) -> String {
+        hex::encode(Sha256::digest(plain_text.as_bytes()))
+    }
+}
+
+pub struct AccessTokenPolicy;
+
+#[policy]
+impl AccessTokenPolicy {
+    pub async fn create(user: &User) -> laravel::Result<Access> {
+        team_access(user, user.current_team_id, TeamRole::can_manage).await
+    }
+
+    pub async fn delete(user: &User, token: &AccessToken) -> laravel::Result<Access> {
+        team_access(user, token.team_id, TeamRole::can_manage).await
+    }
+}

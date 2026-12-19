@@ -1,0 +1,332 @@
+mod support;
+
+use std::sync::Arc;
+
+use app::actions;
+use app::actions::deployments::Actor;
+use app::jobs::RunDeployment;
+use app::models::{
+    AuditLog, Deployment, DeploymentStatus, DeploymentStep, Release, Site, SiteStatus, StepStatus, TeamRole, Trigger,
+};
+use app::services::github::GitHub;
+use laravel::queue;
+use laravel::testing::prelude::*;
+use sokmo_engine::{FakeHealthChecker, FakeResponse, FakeRunner};
+use sokmo_github::FakeHttpClient;
+
+/// A queued deploy of a new release, built by a GitHub run, to a site that serves an older one.
+async fn queued_deploy(app: &Application) -> laravel::Result<(Site, Vec<Release>, Deployment, Arc<FakeHttpClient>)> {
+    let _queue = queue::fake();
+    let (user, team) = support::member(TeamRole::Owner).await?;
+    support::github_app(&team).await?;
+    let (mut site, mut releases) = support::site_with_releases(&team, 2).await?;
+    laravel::model::update!(site {
+        current_release: &releases[0]
+    })
+    .await?;
+    support::built_by_run(&mut releases[1], 555).await?;
+
+    let http = Arc::new(FakeHttpClient::new());
+    support::github_answers_for_deploy(&http, &releases[1].sha);
+    app.swap(GitHub::fake(Arc::clone(&http)));
+
+    let deployment = actions::deployments::deploy(&site, &releases[1], Trigger::Manual, Actor::User(&user)).await?;
+
+    Ok((site, releases, deployment, http))
+}
+
+/// The switch step's report, as the engine's script prints it.
+fn switch_from(runner: &FakeRunner, previous: &str) {
+    runner.on_key(
+        "deploy.switch",
+        FakeResponse::ok()
+            .stdout(format!("sokmo:previous={previous}"))
+            .stdout("sokmo:switched")
+            .stdout("current now points at releases/x"),
+    );
+}
+
+async fn steps(deployment: &Deployment) -> laravel::Result<Vec<DeploymentStep>> {
+    deployment.steps().order_by(DeploymentStep::position).get().await
+}
+
+#[laravel::test]
+async fn a_passing_deploy_switches_the_site_to_the_release(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (site, releases, deployment, http) = queued_deploy(&app).await?;
+    switch_from(&runner, &releases[0].sha);
+    runner.on_key("deploy.migrate", FakeResponse::ok().stdout("Migrated 2 migrations"));
+
+    app.job(RunDeployment {
+        deployment: deployment.clone(),
+    })
+    .await
+    .assert_succeeded();
+
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    let steps = steps(&deployment).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Succeeded);
+
+    let statuses: Vec<StepStatus> = steps.iter().map(|step| step.status).collect();
+    let mut expected = vec![StepStatus::Ok; 7];
+    expected.push(StepStatus::Skipped);
+    assert_eq!(statuses, expected);
+    assert!(steps[2].output.contains("Migrated 2 migrations"));
+    assert!(steps[6].output.contains("answered 200"));
+    assert!(steps.iter().all(|step| step.duration_ms.is_some()));
+
+    // The signed URL reaches the server's script, but never the stored command.
+    assert!(steps[0].command.contains("?…"), "{}", steps[0].command);
+    assert!(
+        steps
+            .iter()
+            .all(|step| !step.command.contains("very-secret") && !step.output.contains("very-secret"))
+    );
+    let history = runner.history();
+    let download_input = String::from_utf8(history[0].stdin.clone().unwrap_or_default()).unwrap_or_default();
+    assert!(download_input.contains("very-secret"));
+    assert!(!history[0].script.contains("very-secret"));
+    assert_eq!(
+        runner.keys(),
+        [
+            "deploy.download",
+            "deploy.link_shared",
+            "deploy.migrate",
+            "deploy.switch",
+            "deploy.restart",
+            "deploy.schedule_interrupt",
+        ]
+    );
+    assert!(history[0].script.contains(&format!("/home/sokmo/{}", site.slug())));
+
+    // The installation token was scoped to the site's repository and reading artifacts.
+    let requests = http.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[0].url.ends_with("/app/installations/77/access_tokens"));
+    assert!(requests[1].url.contains("/actions/runs/555/artifacts"));
+
+    let after = Site::find_or_fail(site.id).await?;
+    assert_eq!(after.current_release_id, Some(deployment.release_id));
+    assert_eq!(after.status, SiteStatus::Up);
+    let release = Release::find_or_fail(deployment.release_id).await?;
+    assert_eq!(release.github_artifact_id, Some(9001));
+    app.assert_database_has(
+        "audit_logs",
+        json!({ "actor_type": "sokmo", "actor_name": "Oyen", "action": "deploy", "result": "succeeded" }),
+    )
+    .await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_failed_health_check_rolls_the_site_back(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new()
+        .with_health(FakeHealthChecker::always(500))
+        .install(&app);
+    let (site, releases, deployment, _) = queued_deploy(&app).await?;
+    switch_from(&runner, &releases[0].sha);
+
+    app.job(RunDeployment {
+        deployment: deployment.clone(),
+    })
+    .await
+    .assert_succeeded();
+
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(deployment.status, DeploymentStatus::RolledBack);
+
+    let steps = steps(&deployment).await?;
+    let statuses: Vec<StepStatus> = steps.iter().map(|step| step.status).collect();
+    let mut expected = vec![StepStatus::Ok; 6];
+    expected.extend([StepStatus::Failed, StepStatus::Ok]);
+    assert_eq!(statuses, expected);
+    assert!(steps[6].output.contains("answered 500"));
+    // The restored release answers 500 too, so the site is down, and the log says so.
+    assert!(
+        steps[7].output.contains("did not pass its health check either"),
+        "{}",
+        steps[7].output
+    );
+    assert!(
+        runner
+            .history()
+            .last()
+            .is_some_and(|command| command.key == "deploy.rollback" && command.script.contains(&releases[0].sha))
+    );
+
+    let after = Site::find_or_fail(site.id).await?;
+    assert_eq!(after.current_release_id, Some(releases[0].id));
+    assert_eq!(after.status, SiteStatus::Down);
+    assert!(
+        AuditLog::query()
+            .filter(AuditLog::actor_name.eq("Oyen") & AuditLog::result.eq("rolled_back"))
+            .exists()
+            .await?
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_failed_migration_leaves_the_live_release_alone(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (site, releases, deployment, _) = queued_deploy(&app).await?;
+    runner.on_key(
+        "deploy.migrate",
+        FakeResponse::exit(1).stderr("SQLSTATE[42P01]: relation \"users\" does not exist"),
+    );
+
+    app.job(RunDeployment {
+        deployment: deployment.clone(),
+    })
+    .await
+    .assert_succeeded();
+
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Failed);
+    let steps = steps(&deployment).await?;
+    assert_eq!(steps[2].status, StepStatus::Failed);
+    assert!(steps[2].output.contains("SQLSTATE[42P01]"));
+    assert!(steps[3..].iter().all(|step| step.status == StepStatus::Skipped));
+    assert!(!runner.keys().contains(&"deploy.switch".to_owned()));
+
+    let after = Site::find_or_fail(site.id).await?;
+    assert_eq!(after.current_release_id, Some(releases[0].id));
+    assert_eq!(after.status, SiteStatus::Up);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_release_without_a_build_fails_before_touching_the_server(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let _queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let (site, releases) = support::site_with_releases(&team, 2).await?;
+    let http = Arc::new(FakeHttpClient::new());
+    http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
+    app.swap(GitHub::fake(http));
+    let deployment = actions::deployments::deploy(&site, &releases[0], Trigger::Manual, Actor::User(&user)).await?;
+
+    app.job(RunDeployment {
+        deployment: deployment.clone(),
+    })
+    .await
+    .assert_succeeded();
+
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Failed);
+    let steps = steps(&deployment).await?;
+    assert_eq!(steps[0].status, StepStatus::Failed);
+    assert!(
+        steps[0].output.contains("Sokmo has no build for"),
+        "{}",
+        steps[0].output
+    );
+    assert!(steps[1..].iter().all(|step| step.status == StepStatus::Skipped));
+    assert!(runner.keys().is_empty());
+
+    let after = Site::find_or_fail(site.id).await?;
+    assert_eq!(after.current_release_id, Some(releases[1].id));
+    assert_eq!(after.status, SiteStatus::Up);
+
+    // The download never ran a command, so the log starts with its error, not an empty `$ ` line.
+    let page = app
+        .get(format!("/deployments/{}", deployment.id))
+        .acting_as(&user)
+        .await;
+    let log = page.assert_ok().assert_inertia().page().props["log"].clone();
+    let messages: Vec<&str> = log
+        .as_array()
+        .or_abort(500)?
+        .iter()
+        .filter_map(|line| line["msg"].as_str())
+        .collect();
+    assert!(messages.iter().all(|msg| msg.trim() != "$"), "{messages:?}");
+    assert!(messages[0].contains("Sokmo has no build for"), "{messages:?}");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_unreachable_server_fails_the_deploy_with_the_reason(app: Application) -> laravel::Result<()> {
+    support::FakeRemote::new()
+        .refusing("ssh: connect to host 203.0.113.10 port 22: Connection refused")
+        .install(&app);
+    let (_, _, deployment, _) = queued_deploy(&app).await?;
+
+    app.job(RunDeployment {
+        deployment: deployment.clone(),
+    })
+    .await
+    .assert_succeeded();
+
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Failed);
+    let first = steps(&deployment).await?.remove(0);
+    assert!(first.output.contains("Connection refused"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn rolling_back_runs_the_engines_rollback_plan(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let _queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 2).await?;
+    runner.on_key(
+        "deploy.switch",
+        FakeResponse::ok()
+            .stdout(format!("sokmo:previous={}", releases[1].sha))
+            .stdout("sokmo:switched"),
+    );
+    let deployment = actions::deployments::rollback(&site, &releases[0], Actor::User(&user)).await?;
+
+    app.job(RunDeployment {
+        deployment: deployment.clone(),
+    })
+    .await
+    .assert_succeeded();
+
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Succeeded);
+    assert_eq!(
+        runner.keys(),
+        ["deploy.switch", "deploy.restart", "deploy.schedule_interrupt"]
+    );
+    assert!(
+        steps(&deployment)
+            .await?
+            .iter()
+            .all(|step| step.status == StepStatus::Ok)
+    );
+    let after = Site::find_or_fail(site.id).await?;
+    assert_eq!(after.current_release_id, Some(releases[0].id));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_deployment_runs_only_once(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (_, releases, deployment, _) = queued_deploy(&app).await?;
+    switch_from(&runner, &releases[0].sha);
+
+    app.job(RunDeployment {
+        deployment: deployment.clone(),
+    })
+    .await
+    .assert_succeeded();
+    app.job(RunDeployment {
+        deployment: deployment.clone(),
+    })
+    .await
+    .assert_succeeded();
+
+    assert_eq!(runner.keys().len(), 6);
+
+    Ok(())
+}

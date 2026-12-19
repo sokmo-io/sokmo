@@ -1,0 +1,92 @@
+# Sokmo release build for a Laravel for Go app.
+#
+# Copy this file to .github/workflows/sokmo.yml in the app's repository and set
+# BINARY_NAME below to the site's binary name in Sokmo. On every push to the
+# deploy branch it builds the frontend and the binary, and uploads them as the
+# artifact `sokmo-<sha>`. Sokmo's GitHub App sees the run finish and deploys it.
+#
+# The artifact holds one file, release.tar.gz (a tarball keeps the binary's
+# executable bit, which artifact zips drop):
+#   <BINARY_NAME>        the binary, with migrations and views built in
+#   public/              with the Vite build in public/build/
+#   bootstrap/ssr/       only when the app builds for server-side rendering
+name: Sokmo build
+
+on:
+    push:
+        branches: [main]
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: sokmo-build-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    build:
+        name: Build release
+        # Same Ubuntu release as the servers, so a cgo build links against the same glibc.
+        runs-on: ubuntu-24.04
+        timeout-minutes: 60
+        env:
+            # The binary's file name in the release, as set for the site in Sokmo.
+            BINARY_NAME: app
+            # `build:ssr` for Inertia server-side rendering (then set INERTIA_SSR=true in the site's .env).
+            NPM_BUILD_SCRIPT: build
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  # The build needs no push access; keep the token out of .git/config.
+                  persist-credentials: false
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+                  cache: npm
+
+            - uses: actions/setup-go@v7
+              with:
+                  go-version-file: go.mod
+
+            # Frontend first, then the binary, as the deployment guide says.
+            - name: Build frontend
+              run: |
+                  npm ci
+                  npm run "$NPM_BUILD_SCRIPT"
+
+            - name: Build binary
+              env:
+                  GOOS: linux
+                  GOARCH: amd64
+              run: go build -trimpath -o "$BINARY_NAME" .
+
+            - name: Check the build
+              run: |
+                  test -x "$BINARY_NAME" || { echo "::error::go build did not write $BINARY_NAME."; exit 1; }
+                  test -f public/build/manifest.json || test -f public/build/.vite/manifest.json ||
+                      { echo "::error::No Vite manifest in public/build/. Did npm run build write it?"; exit 1; }
+
+            - name: Package
+              run: |
+                  release=dist/release
+                  mkdir -p "$release"
+                  cp "$BINARY_NAME" "$release/"
+                  cp -a public "$release/public"
+                  # A hot file points every page at a Vite dev server.
+                  rm -f "$release/public/hot"
+                  if [ -d bootstrap/ssr ]; then
+                      mkdir -p "$release/bootstrap"
+                      cp -a bootstrap/ssr "$release/bootstrap/ssr"
+                  fi
+                  tar -C "$release" -czf dist/release.tar.gz .
+                  ls -lh dist/release.tar.gz
+
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: sokmo-${{ github.sha }}
+                  path: dist/release.tar.gz
+                  if-no-files-found: error
+                  # Already gzipped.
+                  compression-level: 0

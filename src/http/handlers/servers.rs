@@ -1,0 +1,220 @@
+use std::net::IpAddr;
+
+use laravel::config::Section;
+use laravel::head::{self, Head};
+use laravel::inertia::{self, Page, props};
+use laravel::model::create;
+use laravel::prelude::*;
+use laravel::time::Timestamp;
+use serde::Serialize;
+
+use crate::config::sokmo::Sokmo;
+use crate::http::resources::{ServerCard, ServerMetrics, SiteCard};
+use crate::models::{
+    AuditLog, PROVISION_STEPS, Provider, Server, ServerPolicy, ServerStatus, Site, StepStatus, Team, User,
+};
+use crate::services::ssh_keys;
+
+#[laravel::input(fills = Server)]
+#[validate(authorize(ServerPolicy::create))]
+pub struct NewServer {
+    #[validate(required, max_length(64), regex(r"\A[a-z0-9][a-z0-9-]*\z").message("Use lowercase letters, digits and dashes, like sg-prod-1."))]
+    pub name: String,
+    pub ip_address: IpAddr,
+    #[serde(default = "default_ssh_port")]
+    #[validate(between(1, 65535))]
+    pub ssh_port: i32,
+    #[validate(one_of([Provider::Digitalocean, Provider::Custom]))]
+    pub provider: Provider,
+    #[fill(skip)]
+    #[validate(max_length(64))]
+    pub size_label: Option<String>,
+}
+
+fn default_ssh_port() -> i32 {
+    22
+}
+
+#[derive(Serialize)]
+struct ServerDetail {
+    id: u64,
+    name: String,
+    ip_address: IpAddr,
+    ssh_port: i32,
+    provider: Provider,
+    size_label: String,
+    status: ServerStatus,
+    provision_step: i16,
+    /// The line to add to `root`'s `authorized_keys` before provisioning starts...
+    #[serde(skip_serializing_if = "Option::is_none")]
+    public_key: Option<String>,
+    /// Whether provisioning has run at least once...
+    provision_started: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provision_error: Option<String>,
+    /// The pinned SSH host key's `SHA256:...` fingerprint, once Sokmo has connected...
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host_key_fingerprint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host_key_trusted_at: Option<Timestamp>,
+    created_at: Timestamp,
+}
+
+#[derive(Serialize)]
+struct ProvisionStepRow {
+    position: i16,
+    label: String,
+    status: StepStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    duration_ms: Option<i32>,
+    output: String,
+}
+
+pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
+    let team = Team::current(&user).await?;
+    let servers = ServerCard::for_team(team.id).await?;
+
+    head::merge(Head::new().title("Servers"));
+
+    Ok(inertia::render("Servers/Index", props! { servers }))
+}
+
+pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
+    user.authorize(ServerPolicy::create, ()).await?;
+
+    head::merge(Head::new().title("Add a server"));
+
+    Ok(inertia::render("Servers/Create", ()))
+}
+
+/// Records the server with its own SSH key pair. Provisioning starts from the server page once the
+/// public key is in `root`'s `authorized_keys`...
+pub async fn store(
+    Authenticated(user): Authenticated<User>,
+    Valid(input): Valid<NewServer>,
+) -> laravel::Result<Redirect> {
+    let keys = ssh_keys::generate(&format!("sokmo@{}", input.name))?;
+    let server = create!(Server {
+        team_id: user.current_team_id,
+        size_label: input.size_label.as_deref().unwrap_or_default(),
+        ssh_private_key: &keys.private_key,
+        ssh_public_key: &keys.public_key,
+        ..&input
+    })
+    .await?;
+
+    AuditLog::user(&user, "server.create", &server.name, "succeeded", None).await?;
+
+    inertia::flash(
+        "success",
+        format!(
+            "{} is on the list. Add its key to root's authorized_keys, then start provisioning.",
+            server.name
+        ),
+    )?;
+
+    Ok(redirect!(show, &server))
+}
+
+pub async fn show(
+    Authenticated(user): Authenticated<User>,
+    server: Server,
+    config: Section<Sokmo>,
+) -> laravel::Result<Page> {
+    user.authorize(ServerPolicy::view, &server).await?;
+
+    let sites: Vec<SiteCard> = Site::query()
+        .filter(Site::server_id.eq(server.id))
+        .order_by(Site::domain)
+        .with(SiteCard::relations())
+        .get()
+        .await?
+        .iter()
+        .map(SiteCard::from)
+        .collect();
+    let rows = server
+        .provision_steps()
+        .order_by(crate::models::ProvisionStep::position)
+        .get()
+        .await?;
+    let provision_started = !rows.is_empty();
+    let steps = if provision_started {
+        rows.into_iter()
+            .map(|step| ProvisionStepRow {
+                position: step.position,
+                label: step.label,
+                status: step.status,
+                duration_ms: step.duration_ms,
+                output: step.output,
+            })
+            .collect()
+    } else {
+        provision_steps(&server)
+    };
+
+    let metrics = ServerMetrics::for_server(server.id).await?;
+    let panel_ip_missing = config.panel_ip().is_none();
+    let can_manage = user.can(ServerPolicy::provision, &server).await?;
+
+    head::merge(Head::new().title(&server.name));
+
+    Ok(inertia::render(
+        "Servers/Show",
+        props! {
+            server => ServerDetail::new(server, provision_started),
+            steps,
+            sites,
+            if let Some(metrics) = &metrics {
+                metrics,
+            }
+            panel_ip_missing,
+            can_manage,
+        },
+    ))
+}
+
+/// The steps before provisioning first runs: the first `provision_step` are done, the rest wait...
+fn provision_steps(server: &Server) -> Vec<ProvisionStepRow> {
+    PROVISION_STEPS
+        .iter()
+        .zip(1..)
+        .map(|((_, label), position)| {
+            let status = match server.status {
+                ServerStatus::Ready => StepStatus::Ok,
+                _ if position <= server.provision_step => StepStatus::Ok,
+                ServerStatus::Failed if position == server.provision_step + 1 => StepStatus::Failed,
+                ServerStatus::Provisioning if position == server.provision_step + 1 => StepStatus::Running,
+                _ => StepStatus::Pending,
+            };
+
+            ProvisionStepRow {
+                position,
+                label: (*label).to_owned(),
+                status,
+                duration_ms: None,
+                output: String::new(),
+            }
+        })
+        .collect()
+}
+
+impl ServerDetail {
+    fn new(server: Server, provision_started: bool) -> Self {
+        Self {
+            public_key: server.ssh_public_key,
+            provision_started,
+            provision_error: server.provision_error,
+            host_key_fingerprint: server.host_key_fingerprint,
+            host_key_trusted_at: server.host_key_trusted_at,
+            id: server.id,
+            name: server.name,
+            ip_address: server.ip_address,
+            ssh_port: server.ssh_port,
+            provider: server.provider,
+            size_label: server.size_label,
+            status: server.status,
+            provision_step: server.provision_step,
+            created_at: server.created_at,
+        }
+    }
+}

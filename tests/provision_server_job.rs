@@ -1,0 +1,224 @@
+mod support;
+
+use app::jobs::ProvisionServer;
+use app::models::{ProvisionStep, Server, ServerStatus, StepStatus};
+use laravel::model::update;
+use laravel::testing::prelude::*;
+use sokmo_engine::FakeResponse;
+
+async fn new_server() -> laravel::Result<Server> {
+    let mut server = Server::factory().provisioning(0).create().await?;
+    update!(server {
+        ssh_public_key: Some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTests sokmo@test"),
+    })
+    .await?;
+
+    Ok(server)
+}
+
+async fn statuses(server: &Server) -> laravel::Result<Vec<StepStatus>> {
+    ProvisionStep::query()
+        .filter(ProvisionStep::server_id.eq(server.id))
+        .order_by(ProvisionStep::position)
+        .pluck(ProvisionStep::status)
+        .await
+}
+
+#[laravel::test]
+async fn provisioning_runs_the_seven_ops_scripts_as_root(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key(
+        "provision.postgresql",
+        FakeResponse::ok()
+            .stdout("[info] Installing postgresql-17")
+            .stdout("[ok] PostgreSQL 17 ready"),
+    );
+    let server = new_server().await?;
+
+    app.job(ProvisionServer { server: server.clone() })
+        .await
+        .assert_succeeded();
+
+    assert_eq!(
+        runner.keys(),
+        [
+            "provision.connect",
+            "provision.packages",
+            "provision.sokmo_user",
+            "provision.ssh_keys_only",
+            "provision.postgresql",
+            "provision.firewall",
+            "provision.caddy",
+        ]
+    );
+    let history = runner.history();
+    assert!(
+        history[2]
+            .script
+            .contains("SOKMO_PUBLIC_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTests")
+    );
+    assert!(!history[0].script.contains("sudo"));
+
+    let server = Server::find_or_fail(server.id).await?;
+    assert_eq!(server.status, ServerStatus::Ready);
+    assert_eq!(server.provision_step, 7);
+    assert_eq!(statuses(&server).await?, vec![StepStatus::Ok; 7]);
+    let postgres = ProvisionStep::first_where(ProvisionStep::server_id.eq(server.id) & ProvisionStep::position.eq(5))
+        .await?
+        .or_abort(404)?;
+    assert!(postgres.output.contains("[ok] PostgreSQL 17 ready"));
+    assert_eq!(postgres.command, "bash ops/provision/05-postgresql.sh");
+    app.assert_database_has(
+        "audit_logs",
+        json!({ "action": "server.provision", "result": "succeeded", "target": server.name }),
+    )
+    .await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_failed_step_stops_provisioning_and_a_retry_continues_there(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key(
+        "provision.postgresql",
+        FakeResponse::exit(3).stderr("[err] the PGDG key fingerprint did not match"),
+    );
+    let server = new_server().await?;
+
+    app.job(ProvisionServer { server: server.clone() })
+        .await
+        .assert_succeeded();
+
+    let failed = Server::find_or_fail(server.id).await?;
+    assert_eq!(failed.status, ServerStatus::Failed);
+    assert_eq!(failed.provision_step, 4);
+    assert!(
+        failed
+            .provision_error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("fingerprint did not match")
+    );
+    let mut expected = vec![StepStatus::Ok; 4];
+    expected.extend([StepStatus::Failed, StepStatus::Pending, StepStatus::Pending]);
+    assert_eq!(statuses(&failed).await?, expected);
+
+    let retry = support::FakeRemote::new().install(&app);
+    app.job(ProvisionServer { server: failed }).await.assert_succeeded();
+
+    assert_eq!(
+        retry.keys(),
+        ["provision.postgresql", "provision.firewall", "provision.caddy"]
+    );
+    let ready = Server::find_or_fail(server.id).await?;
+    assert_eq!(ready.status, ServerStatus::Ready);
+    assert!(ready.provision_error.is_none());
+    assert_eq!(statuses(&ready).await?, vec![StepStatus::Ok; 7]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_server_that_refuses_the_key_fails_at_connect(app: Application) -> laravel::Result<()> {
+    support::FakeRemote::new()
+        .refusing("Permission denied (publickey).")
+        .install(&app);
+    let server = new_server().await?;
+
+    app.job(ProvisionServer { server: server.clone() })
+        .await
+        .assert_succeeded();
+
+    let server = Server::find_or_fail(server.id).await?;
+    assert_eq!(server.status, ServerStatus::Failed);
+    assert_eq!(server.provision_step, 0);
+    assert_eq!(statuses(&server).await?[0], StepStatus::Failed);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn owners_start_provisioning_from_the_server_page(app: Application) -> laravel::Result<()> {
+    let queue = laravel::queue::fake();
+    let (user, team) = support::owner().await?;
+    let server = Server::factory().provisioning(0).recycle(&team).create().await?;
+
+    app.post(format!("/servers/{}/provision", server.id))
+        .acting_as(&user)
+        .await
+        .assert_redirect_to(format!("/servers/{}", server.id));
+
+    queue.assert_pushed_where::<ProvisionServer>(|job| job.server.id == server.id);
+
+    Ok(())
+}
+
+fn with_panel_ip(value: &'static str) -> laravel::foundation::ApplicationBuilder {
+    app::testing::configure().with_env("SOKMO_PANEL_IP", value)
+}
+
+fn panel_ip_set() -> Application {
+    with_panel_ip("198.51.100.7, 2001:db8::/64").create()
+}
+
+fn panel_ip_invalid() -> Application {
+    with_panel_ip("panel.example.com").create()
+}
+
+#[laravel::test(app = panel_ip_set)]
+async fn the_panel_ip_reaches_the_firewall_step(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let server = new_server().await?;
+
+    app.job(ProvisionServer { server }).await.assert_succeeded();
+
+    let firewall = runner
+        .history()
+        .into_iter()
+        .find(|command| command.key == "provision.firewall")
+        .expect("the firewall step ran");
+    let (assignments, _) = firewall.script.split_once(" bash -c ").expect("a provision step");
+    assert!(assignments.ends_with(" SOKMO_PANEL_IP='198.51.100.7, 2001:db8::/64'"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn without_a_panel_ip_the_variable_is_not_sent(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let server = new_server().await?;
+
+    app.job(ProvisionServer { server }).await.assert_succeeded();
+
+    // The variables come before `bash -c`; the scripts themselves mention the name.
+    for command in runner.history() {
+        let (assignments, _) = command.script.split_once(" bash -c ").expect("a provision step");
+        assert!(!assignments.contains("SOKMO_PANEL_IP"));
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = panel_ip_invalid)]
+async fn a_panel_ip_that_is_not_an_address_stops_before_any_step(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let server = new_server().await?;
+
+    app.job(ProvisionServer { server: server.clone() })
+        .await
+        .assert_succeeded();
+
+    assert!(runner.keys().is_empty());
+    let server = Server::find_or_fail(server.id).await?;
+    assert_eq!(server.status, ServerStatus::Failed);
+    assert!(
+        server
+            .provision_error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("SOKMO_PANEL_IP must be IP addresses or networks")
+    );
+
+    Ok(())
+}

@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# Sokmo provision step 5/7: PostgreSQL 17.
+# Adds the PostgreSQL project's apt repository (PGDG), installs PostgreSQL 17
+# and makes sure its cluster runs on port 5432, listening on localhost only.
+# Safe to rerun.
+#
+# Run as root: ssh root@<ip> 'bash -s' < 05-postgresql.sh
+# Exit codes: 0 ok · 1 unexpected failure · 2 server not supported · 3 check failed
+set -Eeuo pipefail
+
+info() { printf '[info] %s\n' "$*"; }
+ok() { printf '[ok] %s\n' "$*"; }
+warn() { printf '[warn] %s\n' "$*"; }
+fail() {
+    local code=$1
+    shift
+    printf '[err] %s\n' "$*" >&2
+    exit "$code"
+}
+on_error() { printf '[err] 05-postgresql: line %s: "%s" exited with %s\n' "$1" "$2" "$3" >&2; }
+trap 'on_error "$LINENO" "$BASH_COMMAND" "$?"' ERR
+
+os_field() {
+    # shellcheck source=/dev/null
+    (. /etc/os-release && printf '%s' "${!1:-}")
+}
+
+pg_version=17
+key_url=https://www.postgresql.org/media/keys/ACCC4CF8.asc
+key_file=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+# Fingerprint published on https://www.postgresql.org/download/linux/ubuntu/
+key_fingerprint=B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
+
+[[ $EUID -eq 0 ]] || fail 2 "This step must run as root."
+[[ $(os_field ID) == ubuntu && $(os_field VERSION_ID) == 24.04 ]] || fail 2 "Sokmo supports Ubuntu 24.04 only."
+# psql runs as postgres, which cannot enter root's home directory.
+cd /
+
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l UCF_FORCE_CONFFOLD=1
+apt_get() {
+    apt-get -q -o DPkg::Lock::Timeout=600 \
+        -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@"
+}
+# A run that was cut off (the engine stops a step after 20 minutes, or the SSH
+# connection dropped) can leave packages half-configured; finish that first.
+# dpkg does not wait for its lock by itself, so retry while another apt holds it.
+recover_dpkg() {
+    local i out
+    for ((i = 0; i < 30; i++)); do
+        if out=$(dpkg --force-confdef --force-confold --configure -a 2>&1); then
+            if [[ -n $out ]]; then printf '%s\n' "$out"; fi
+            apt_get -y -f install
+            return 0
+        fi
+        if [[ $out != *lock* ]]; then
+            printf '%s\n' "$out" >&2
+            fail 1 "dpkg --configure -a failed, so the package database needs a look by hand."
+        fi
+        ((i > 0)) || info "Waiting for another package manager to release the dpkg lock"
+        sleep 10
+    done
+    fail 1 "The dpkg lock was held for 5 minutes. See: ps aux | grep -E 'apt|dpkg|unattended'"
+}
+apt_update() {
+    local attempt
+    for attempt in 1 2 3; do
+        if apt_get update; then return 0; fi
+        warn "apt-get update failed (attempt $attempt of 3)."
+        ((attempt == 3)) || sleep 15
+    done
+    fail 1 "apt-get update kept failing. Check the server's network and /etc/apt/sources.list.d/."
+}
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# apt trusts every key in a Signed-By file, so the file must hold exactly one
+# primary key, and it must be the published one.
+check_key() {
+    local file=$1 expected=$2 name=$3 listing primaries fingerprint
+    listing=$(GNUPGHOME=$work/gnupg gpg --batch --show-keys --with-colons "$file" 2>/dev/null) ||
+        fail 3 "The $name repository key could not be read. Not trusting it."
+    primaries=$(grep -c '^pub:' <<<"$listing" || true)
+    fingerprint=$(awk -F: '$1 == "pub" { p = 1; next } p && $1 == "fpr" { print $10; exit }' <<<"$listing")
+    [[ $primaries == 1 && $fingerprint == "$expected" ]] ||
+        fail 3 "The $name repository key has $primaries primary key(s), fingerprint '$fingerprint'; expected one, $expected. Not trusting it."
+}
+
+installed=$(dpkg-query -W -f='${Status}' "postgresql-$pg_version" 2>/dev/null || true)
+if [[ $installed != 'install ok installed' ]]; then
+    recover_dpkg
+    apt_get -y install curl ca-certificates gpg
+
+    info "Adding the PostgreSQL apt repository"
+    install -d -m 700 "$work/gnupg"
+    curl -fsSL --retry 3 -o "$work/pgdg.asc" "$key_url"
+    check_key "$work/pgdg.asc" "$key_fingerprint" PostgreSQL
+    install -d -m 755 /usr/share/postgresql-common/pgdg
+    install -m 644 "$work/pgdg.asc" "$key_file"
+
+    # The legacy one-line format of the same repository would make apt warn about duplicates.
+    if [[ -f /etc/apt/sources.list.d/pgdg.list ]] && grep -q apt.postgresql.org /etc/apt/sources.list.d/pgdg.list; then
+        rm -f /etc/apt/sources.list.d/pgdg.list
+    fi
+    cat >/etc/apt/sources.list.d/pgdg.sources <<EOF
+# Managed by Sokmo.
+Types: deb
+URIs: https://apt.postgresql.org/pub/repos/apt
+Suites: $(os_field VERSION_CODENAME)-pgdg
+Architectures: $(dpkg --print-architecture)
+Components: main
+Signed-By: $key_file
+EOF
+    chmod 644 /etc/apt/sources.list.d/pgdg.sources
+
+    apt_update
+    info "Installing PostgreSQL $pg_version"
+    apt_get -y install "postgresql-$pg_version"
+else
+    info "PostgreSQL $pg_version is installed"
+fi
+
+# The package creates the 17/main cluster. Create it only if someone dropped it.
+if ! pg_lsclusters --no-header | awk -v v="$pg_version" '$1 == v && $2 == "main" { found = 1 } END { exit !found }'; then
+    info "Creating cluster $pg_version/main"
+    pg_createcluster "$pg_version" main
+fi
+
+systemctl enable --now postgresql.service >/dev/null
+cluster=$(pg_lsclusters --no-header | awk -v v="$pg_version" '$1 == v && $2 == "main"')
+read -r _ _ port status _ <<<"$cluster"
+if [[ $status != online* ]]; then
+    pg_ctlcluster "$pg_version" main start
+fi
+
+# Sites get DATABASE_URL on 127.0.0.1:5432. Another cluster on 5432 (such as
+# Ubuntu's own PostgreSQL 16) would push 17 to 5433.
+[[ $port == 5432 ]] ||
+    fail 3 "PostgreSQL $pg_version/main runs on port ${port:-unknown}, not 5432. Another cluster holds 5432 (see pg_lsclusters)."
+
+server_version=$(runuser -u postgres -- psql -p 5432 -XAtc 'SHOW server_version' 2>/dev/null || true)
+[[ $server_version == "$pg_version".* ]] ||
+    fail 3 "PostgreSQL on port 5432 is not answering as version $pg_version (got '${server_version:-no answer}')."
+listen=$(runuser -u postgres -- psql -p 5432 -XAtc 'SHOW listen_addresses')
+info "PostgreSQL $server_version listening on $listen:5432"
+[[ $listen == localhost || $listen == 127.0.0.1 ]] ||
+    warn "listen_addresses is '$listen'. The firewall (step 6) still blocks port 5432 from outside."
+
+ok "PostgreSQL $pg_version ready"

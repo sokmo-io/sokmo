@@ -1,0 +1,298 @@
+mod support;
+
+use app::jobs::SetUpSite;
+use app::models::{AuditLog, Server, ServerStatus, SetupStatus, Site, TeamRole};
+use laravel::model::update;
+use laravel::testing::prelude::*;
+
+#[laravel::test]
+async fn a_new_site_takes_aliases_a_www_redirect_workers_and_queues(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let (user, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+
+    app.post("/sites")
+        .acting_as(&user)
+        .json(json!({
+            "server_id": server.id,
+            "domain": "shop.example.com",
+            "repository": "acme/shop",
+            "branch": "main",
+            "runtime": "rust",
+            "binary_name": "shop",
+            "aliases": ["Shop.Example.net", "store.example.org"],
+            "www_redirect": true,
+            "workers": 3,
+            "queues": ["high", "default"],
+        }))
+        .await
+        .assert_redirect();
+
+    let site = Site::first_where(Site::domain.eq("shop.example.com"))
+        .await?
+        .or_abort(404)?;
+    assert_eq!(site.aliases.0, ["shop.example.net", "store.example.org"]);
+    assert!(site.www_redirect);
+    assert_eq!(site.workers, 3);
+    assert_eq!(site.queues.0, ["high", "default"]);
+    assert_eq!(
+        site.hostnames(),
+        [
+            "shop.example.com",
+            "shop.example.net",
+            "store.example.org",
+            "www.shop.example.com"
+        ]
+    );
+    let target = site.target()?;
+    assert_eq!(target.worker_units().len(), 3);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_site_without_the_new_fields_gets_one_worker_and_no_aliases(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let (user, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+
+    app.post("/sites")
+        .acting_as(&user)
+        .form([
+            ("server_id", server.id.to_string().as_str()),
+            ("domain", "blog.example.com"),
+            ("repository", "acme/blog"),
+            ("branch", "main"),
+            ("runtime", "go"),
+            ("binary_name", "blog"),
+        ])
+        .await
+        .assert_redirect();
+
+    let site = Site::first_where(Site::domain.eq("blog.example.com"))
+        .await?
+        .or_abort(404)?;
+    assert!(site.aliases.is_empty() && site.queues.is_empty());
+    assert!(!site.www_redirect);
+    assert_eq!(site.workers, 1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn aliases_and_queues_are_checked(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let (user, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    let neighbour = Site::factory()
+        .recycle(&team)
+        .for_(Site::server, &server)
+        .state(|site, _| site.domain("other.example.com"))
+        .create()
+        .await?;
+    let mut neighbour = neighbour;
+    update!(neighbour {
+        aliases: vec!["taken.example.net".to_owned()]
+    })
+    .await?;
+
+    let post = |extra: serde_json::Value| {
+        let mut body = json!({
+            "server_id": server.id,
+            "domain": "shop.example.com",
+            "repository": "acme/shop",
+            "branch": "main",
+            "runtime": "rust",
+            "binary_name": "shop",
+        });
+        if let (Some(body), Some(extra)) = (body.as_object_mut(), extra.as_object()) {
+            body.extend(extra.clone());
+        }
+        app.post("/sites").acting_as(&user).json(body)
+    };
+
+    post(json!({ "aliases": ["*.example.net"] }))
+        .await
+        .assert_invalid(&["aliases.0"]);
+    post(json!({ "aliases": ["example.net/path"] }))
+        .await
+        .assert_invalid(&["aliases.0"]);
+    post(json!({ "aliases": ["shop.example.com"] }))
+        .await
+        .assert_invalid(&["aliases.0"]);
+    post(json!({ "aliases": ["a.example.net", "a.example.net"] }))
+        .await
+        .assert_invalid(&["aliases"]);
+    post(json!({ "aliases": ["taken.example.net"] }))
+        .await
+        .assert_invalid_messages(&[("aliases.0", "Another site already answers")]);
+    post(json!({ "aliases": ["www.shop.example.com"], "www_redirect": true }))
+        .await
+        .assert_invalid(&["www_redirect"]);
+    post(json!({ "workers": 9 })).await.assert_invalid(&["workers"]);
+    post(json!({ "workers": 0 })).await.assert_invalid(&["workers"]);
+    post(json!({ "queues": ["high,low"] }))
+        .await
+        .assert_invalid(&["queues.0"]);
+    post(json!({ "queues": ["redis:high"] }))
+        .await
+        .assert_invalid(&["queues.0"]);
+
+    // The neighbour's domain cannot come back as another site's domain either.
+    let mut alias_owner = neighbour;
+    update!(alias_owner {
+        aliases: vec!["shop.example.com".to_owned()]
+    })
+    .await?;
+    post(json!({})).await.assert_invalid(&["domain"]);
+
+    assert_eq!(Site::query().count().await?, 1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn saving_the_settings_sets_the_site_up_again(app: Application) -> laravel::Result<()> {
+    let queue = laravel::queue::fake();
+    let (user, team) = support::owner().await?;
+    let mut site = Site::factory().recycle(&team).create().await?;
+    update!(site {
+        setup_status: SetupStatus::Ok
+    })
+    .await?;
+
+    app.put(format!("/sites/{}", site.id))
+        .acting_as(&user)
+        .json(json!({
+            "aliases": ["shop.example.net"],
+            "www_redirect": true,
+            "workers": 2,
+            "queues": ["emails"],
+        }))
+        .await
+        .assert_redirect_to(format!("/sites/{}", site.id));
+
+    let site = Site::find_or_fail(site.id).await?;
+    assert_eq!(site.aliases.0, ["shop.example.net"]);
+    assert!(site.www_redirect);
+    assert_eq!((site.workers, site.queues.0.clone()), (2, vec!["emails".to_owned()]));
+    queue.assert_pushed_where::<SetUpSite>(|job| job.site.id == site.id);
+    let audit = AuditLog::first_where(AuditLog::action.eq("site.update"))
+        .await?
+        .or_abort(404)?;
+    assert_eq!(audit.target, site.domain);
+
+    let page = app.get(format!("/sites/{}", site.id)).acting_as(&user).await;
+    let props = page.assert_ok().assert_inertia().page().props["site"].clone();
+    assert_eq!(props["aliases"], json!(["shop.example.net"]));
+    assert_eq!(props["www_redirect"], json!(true));
+    assert_eq!(props["www_redirect_from"], json!(format!("www.{}", site.domain)));
+    assert_eq!(props["workers"], json!(2));
+    assert_eq!(props["queues"], json!(["emails"]));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_site_not_set_up_yet_is_only_saved(app: Application) -> laravel::Result<()> {
+    let queue = laravel::queue::fake();
+    let (user, team) = support::owner().await?;
+    let site = Site::factory().recycle(&team).create().await?;
+
+    app.put(format!("/sites/{}", site.id))
+        .acting_as(&user)
+        .json(json!({ "workers": 4 }))
+        .await
+        .assert_redirect();
+
+    assert_eq!(Site::find_or_fail(site.id).await?.workers, 4);
+    queue.assert_pushed_times::<SetUpSite>(0);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_managers_can_change_the_settings(app: Application) -> laravel::Result<()> {
+    let (deployer, team) = support::member(TeamRole::Deployer).await?;
+    let site = Site::factory().recycle(&team).create().await?;
+
+    app.put(format!("/sites/{}", site.id))
+        .acting_as(&deployer)
+        .json(json!({ "workers": 4 }))
+        .await
+        .assert_forbidden();
+    assert_eq!(Site::find_or_fail(site.id).await?.workers, 1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_new_site_page_says_which_servers_are_ready(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let ready = Server::factory()
+        .recycle(&team)
+        .state(|server, _| server.name("a-ready"))
+        .create()
+        .await?;
+    Server::factory()
+        .recycle(&team)
+        .state(|server, _| server.name("b-new").status(ServerStatus::Provisioning))
+        .create()
+        .await?;
+
+    let page = app.get("/sites/create").acting_as(&user).await;
+    let servers = page.assert_ok().assert_inertia().page().props["servers"].clone();
+    assert_eq!(
+        servers,
+        json!([
+            { "id": ready.id, "name": "a-ready", "status": "ready" },
+            { "id": servers[1]["id"], "name": "b-new", "status": "provisioning" },
+        ])
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_setup_writes_aliases_the_redirect_and_every_worker(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let mut site = Site::factory().create().await?;
+    update!(site {
+        aliases: vec!["shop.example.net".to_owned()],
+        www_redirect: true,
+        workers: 2,
+        queues: vec!["high".to_owned(), "default".to_owned()],
+    })
+    .await?;
+
+    app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+
+    let site = Site::find_or_fail(site.id).await?;
+    assert_eq!(site.setup_status, SetupStatus::Ok, "{:?}", site.setup_error);
+    let slug = site.slug();
+    let history = runner.history();
+    let units = history
+        .iter()
+        .find(|command| command.key == "site.units")
+        .or_abort(500)?;
+    assert!(
+        units
+            .script
+            .contains(&format!("/etc/systemd/system/{slug}-worker@.service"))
+    );
+    assert!(units.script.contains("queue:work --queue=high,default"));
+    assert!(units.script.contains(&format!("'{slug}-worker@2.service'")));
+    let caddy = history
+        .iter()
+        .find(|command| command.key == "site.caddy")
+        .or_abort(500)?;
+    assert!(caddy.script.contains(&format!("{}, shop.example.net {{", site.domain)));
+    assert!(
+        caddy
+            .script
+            .contains(&format!("redir https://{}{{uri}} permanent", site.domain))
+    );
+    assert!(caddy.script.contains("lb_try_duration 10s"));
+
+    Ok(())
+}

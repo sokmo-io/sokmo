@@ -1,0 +1,262 @@
+# ops
+
+Everything Sokmo runs on a server, plus the build workflow for apps. The panel's deploy engine (`crates/sokmo-engine`) sends these scripts over SSH and fills in these templates; nothing here needs the panel to work, so each file can also be read or run by hand.
+
+All of it targets **Ubuntu 24.04 LTS on x86_64**, the only server OS Sokmo v0.1 supports.
+
+```
+ops/
+  provision/01-connect.sh … 07-caddy.sh   one script per provision step
+  provision/health/*.sh                    read-only checks the panel runs later (disk, memory, reboot)
+  templates/                               systemd units, Caddy site block, cron entry for each site
+  install.sh                               one-line installer for the panel itself
+  github-actions/deploy-rust.yml           release build workflow for Laravel for Rust apps
+  github-actions/deploy-go.yml             release build workflow for Laravel for Go apps
+```
+
+## Provision scripts
+
+Each script is one step of the engine's `ProvisionPlan`. Each runs as root, is self-contained (no shared library to upload), and is idempotent: rerunning a step that already succeeded changes nothing and succeeds again, so a failed provision can resume at the failed step.
+
+| Script | Step | What it does | Input |
+|---|---|---|---|
+| `01-connect.sh` | connect | Checks root, Ubuntu 24.04, x86_64, systemd, 2 GB free disk, DNS and HTTPS to the package repositories. Warns about a container, an unsynchronized clock or a pending reboot. Prints the host's CPU, memory and disk. Changes nothing. | |
+| `02-packages.sh` | packages | Waits for cloud-init and for running `apt-daily` / `unattended-upgrades` jobs, runs `apt-get update` (3 tries) and `upgrade`, installs `ca-certificates curl gnupg tar unzip cron logrotate ufw unattended-upgrades needrestart fail2ban python3-systemd`. Then sets up the base system (see [Base system](#base-system-step-2)): daily unattended security upgrades with automatic reboot off, needrestart in list mode, the journal capped at 500 MB, and a swap file on servers under 3 GB of memory. | |
+| `03-sokmo-user.sh` | sokmo user | Creates the `sokmo` user (no usable password), adds it to `systemd-journal` so it can read its units' logs, and authorizes the panel's public key once. | `SOKMO_PUBLIC_KEY` |
+| `04-ssh-keys-only.sh` | SSH keys only | Writes `/etc/ssh/sshd_config.d/00-sokmo.conf`: no password or keyboard-interactive login, root by key only. | |
+| `05-postgresql.sh` | PostgreSQL 17 | Adds the PGDG apt repository (the key file must hold exactly one key, with the published fingerprint), installs `postgresql-17`, checks the `17/main` cluster answers on port 5432. | |
+| `06-firewall.sh` | firewall | ufw: allow SSH, 80/tcp, 443/tcp and 443/udp (HTTP/3), then deny the rest of incoming. Then fail2ban's `sshd` jail on the same SSH ports (see [fail2ban](#fail2ban-step-6)). | `SOKMO_PANEL_IP` (optional) |
+| `07-caddy.sh` | Caddy | Installs Caddy from its official apt repository (key fingerprint checked as in step 5, source line written by the script); `/etc/caddy/Caddyfile` imports `/etc/caddy/sites/*.caddy`. Creates `/var/log/caddy` and warns when logrotate also rotates it (see [Caddy logs](#caddy-logs-step-7)). | `SOKMO_ACME_EMAIL` (optional) |
+
+Run a step by streaming it to `bash` on the server, with any input in the environment:
+
+```shell
+ssh root@203.0.113.10 'bash -s' < ops/provision/02-packages.sh
+ssh root@203.0.113.10 "SOKMO_PUBLIC_KEY='ssh-ed25519 AAAA... sokmo' bash -s" < ops/provision/03-sokmo-user.sh
+```
+
+The engine must quote input values for the remote shell (they pass through `ssh`'s command line).
+
+apt runs without prompts: `DEBIAN_FRONTEND=noninteractive`, `--force-confdef --force-confold` and `UCF_FORCE_CONFFOLD=1` keep changed config files, and `NEEDRESTART_MODE=l` makes Ubuntu 24.04's needrestart list services instead of asking which to restart (so nothing is restarted behind the panel's back; a reboot is suggested when needed). Each apt command waits up to 10 minutes for the dpkg lock.
+
+The engine stops a step after 20 minutes, and a dropped SSH connection can leave apt running or cut off. So steps 2, 5 and 7 first finish what an earlier run left: `dpkg --configure -a` (retried while another apt holds the lock, up to 5 minutes), then `apt-get -f install`. Step 2 also waits up to 10 minutes for cloud-init and 5 for a running `apt-daily` or `unattended-upgrades` job. On a slow droplet these waits plus the upgrade can pass 20 minutes; the rerun then picks up where the last one stopped.
+
+### Live log lines
+
+Every line a script prints itself starts with a tag the panel can map to a log kind; other lines are the output of the commands it runs (`apt-get`, `ufw`):
+
+| Prefix | Log kind | Stream |
+|---|---|---|
+| `[info] ` | `info` | stdout |
+| `[ok] ` | `ok` | stdout |
+| `[warn] ` | `warn` | stdout |
+| `[err] ` | `err` | stderr |
+
+The last `[ok]` line of a successful step is its summary, such as `[ok] PostgreSQL 17 ready`. A command that fails unexpectedly prints `[err] <step>: line N: "<command>" exited with <code>`.
+
+### Exit codes
+
+| Code | Meaning | What the panel should do |
+|---|---|---|
+| 0 | The step is done (now or already). | Next step. |
+| 1 | A command failed unexpectedly (apt, curl, systemctl). | Mark the step failed; a retry may work. |
+| 2 | Precondition not met: not root, not Ubuntu 24.04, bad input (such as a `SOKMO_PANEL_IP` that is not an address), a package an earlier step installs is missing (step 6 without `fail2ban`: rerun step 2), or (step 4) no authorized key yet. Nothing was changed. | Mark failed; a retry will not help until someone fixes the cause. |
+| 3 | A check after a change failed: a service is not running, a config was rejected (the previous config is restored: sshd, Caddy, fail2ban), apt does not read the unattended-upgrades settings, a key fingerprint did not match. | Mark failed and show the `[err]` line. |
+| 75 | Temporary: DNS or the package repositories cannot be reached (step 1). | Retry later. |
+
+### Safety in step 4
+
+Turning off SSH passwords is the one step that could lock someone out. The script:
+
+1. stops with exit 2, changing nothing, unless the account running it has a valid key: root, or under `sudo` the user who ran it (`SUDO_USER`). It reads the key files from sshd's own `AuthorizedKeysFile`. A key for `sokmo` alone is not enough, because the person or panel running the step logs in as that account again;
+2. writes `00-sokmo.conf`, which sorts before cloud-init's `50-cloud-init.conf` (sshd keeps the first value it reads for each option);
+3. runs `sshd -t`, then reads the effective config for that account with `sshd -T -C user=…,addr=…`, so `Match` blocks count. If either fails, if another file or a `Match` block still turns passwords on, or if `AuthenticationMethods` needs more than a key (such as `publickey,keyboard-interactive`, which would lock everyone out), it restores the previous file and exits 3. Any other failure after the write also restores it;
+4. reloads `ssh.service` only when it is running and the file changed. A reload does not end open sessions.
+
+### Base system (step 2)
+
+Step 2 writes only its own files, each marked `Managed by Sokmo` and replaced on the next provision:
+
+| File | What it sets |
+|---|---|
+| `/etc/apt/apt.conf.d/20auto-upgrades` | Package lists and unattended upgrades daily, autoclean weekly. |
+| `/etc/apt/apt.conf.d/52-sokmo-unattended-upgrades` | `Automatic-Reboot "false"`, and removal of unused kernels and new unused dependencies (so `/boot` does not fill). Ubuntu's own `50unattended-upgrades` keeps the origins to the security pocket. The step checks with `apt-config dump` that apt reads the settings, and exits 3 when a later file overrides them. |
+| `/etc/needrestart/conf.d/50-sokmo.conf` | `$nrconf{restart} = 'l'`: after any apt run, unattended ones included, needrestart lists services that still run replaced libraries and never prompts or restarts them. Kernel hints go to stderr without waiting for a key. `health/reboot-required.sh` reports what is left. |
+| `/etc/systemd/journald.conf.d/60-sokmo.conf` | `SystemMaxUse=500M`, `SystemMaxFileSize=50M`. journald is restarted only when the file changes. `logrotate.timer` is turned on for `/var/log` (auth, fail2ban). |
+| `/etc/sysctl.d/60-sokmo-swap.conf` | `vm.swappiness = 10`: swap only under real memory pressure. |
+| `/swapfile` and its `/etc/fstab` line | Only when the server has **no swap at all** and under 3000 MB of memory: 2 GB of swap below 1500 MB of memory (1 GB droplets), 1 GB otherwise (2 GB droplets). Skipped, with a `[warn]`, when fewer than swap + 2 GB would stay free on `/`, or when the kernel refuses it (containers). It is built as `/swapfile.sokmo-new` (mode 600) and renamed after `mkswap`, so a cut-off run never leaves a half-made swap file. An existing `/swapfile` that is not a swap file is left alone. |
+
+Unattended upgrades never reboot. The step prints a `[warn]` when `/var/run/reboot-required` exists, and the panel can read the same state later with `health/reboot-required.sh`.
+
+### fail2ban (step 6)
+
+`/etc/fail2ban/jail.d/sokmo.local` turns on the `sshd` jail (read after Ubuntu's `defaults-debian.conf`):
+
+| Setting | Value | Why |
+|---|---|---|
+| `backend` | `systemd` | Reads sshd's log from the journal (`python3-systemd`), so it works without rsyslog. |
+| `port` | the SSH ports the firewall found | A ban on 22 would not stop a server that listens on 2222. |
+| `maxretry` / `findtime` / `bantime` | 5 / 10m / 1h | Five failed logins in ten minutes ban the address for an hour. |
+| `bantime.increment` / `bantime.maxtime` | `true` / `1w` | An address that comes back is banned longer each time, up to a week. |
+| `ignoreip` | `127.0.0.1/8 ::1` + `SOKMO_PANEL_IP` | The panel is never banned. It opens a new SSH connection for every deploy step, and a broken key on its side must not lock it out of every server. |
+
+`SOKMO_PANEL_IP` is optional: one or more IPv4 or IPv6 addresses or networks, separated by spaces or commas (`198.51.100.7` or `198.51.100.7,2001:db8::/64`). Anything else stops the step with exit 2 before it changes a thing. Without it the step prints a `[warn]`. The installer runs step 6 on the panel's own server without it; fail2ban's default `ignoreself` already skips the server's own addresses.
+
+The step runs `fail2ban-client -t`, starts or reloads fail2ban, and waits up to 15 s for `fail2ban-client status sshd`. If the config is rejected or the jail does not come up, it puts the previous jail file back, reloads fail2ban, and exits 3. Bans use fail2ban's default `iptables-multiport` action, which sits in front of ufw's chains; `fail2ban-client set sshd unbanip <ip>` lifts one.
+
+### Caddy logs (step 7)
+
+Caddy logs to stderr by default, so into the journal that step 2 caps. A site block that logs to a file should write under `/var/log/caddy/` (created by step 7, owned by `caddy`) and leave Caddy's own rolling on: 100 MiB per file, 10 files, 90 days, compressed. logrotate must not rotate the same files: it would rename the file Caddy holds open, and a `*.log` glob also matches Caddy's rolled backups (`access-<time>-size.log`). So step 7 adds no logrotate rule; it warns when a logrotate file mentions `/var/log/caddy`, and when a Caddy file uses `roll_disabled` with nothing else rotating it.
+
+### The panel connects as root
+
+Decision: the panel provisions **and deploys** as `root`, with its own key (`src/services/remote.rs`, `SSH_USER = "root"`). It writes units, Caddy and cron files as root, runs `systemctl`, and drops to `sokmo` with `runuser` for file work and app commands. So:
+
+- step 4 keeps root key login (`PermitRootLogin prohibit-password`) and only turns off passwords; nothing in `ops/` turns off root key auth;
+- the panel's key must be in **root's** `authorized_keys` (DigitalOcean adds it when the droplet is created; on a custom server, add it by hand), and step 4 refuses to run when the account running it, root here, has no key;
+- step 3 also authorizes the key for `sokmo`, but the panel does not log in as `sokmo` today, and `sokmo` has **no sudo rights**: the apps run as `sokmo` (the scheduler outside any sandbox), so sudo for it would make every app root. The engine's `sudo -n` paths for a non-root SSH user therefore only work for a user who already has passwordless sudo, such as `ubuntu` on some clouds.
+
+### Firewall and SSH rate limits
+
+Step 6 uses `ufw allow` for SSH, not `ufw limit`: Sokmo opens a new SSH connection for each deploy step, and `limit` blocks an address after six connections in 30 seconds. It allows every SSH port it can find on the server itself: the `Port` lines from `sshd -T` (or straight from `sshd_config` when that fails), the ports `ssh.socket` listens on (Ubuntu 24.04 starts sshd through socket activation), and the TCP ports an `sshd` process listens on (`ss`). The port of the current session (`SSH_CONNECTION`) is added when present, but nothing depends on it, because `sudo` drops it. Only when all of these come back empty does it fall back to 22. So a server on a non-standard SSH port is not cut off. It adds the allow rules before it sets the deny policy, so an already active ufw never blocks SSH in between. Rules someone added by hand are kept and listed as `[warn]` lines, with an extra warning for a `limit`, `deny` or `reject` rule.
+
+## Health scripts
+
+`provision/health/` holds read-only checks for the panel to run on a provisioned server, the same way as a step (`bash -s` over SSH, as root; they work as `sokmo` too, with one value marked unknown). They change nothing, take no input, need nothing beyond Ubuntu's base system, and are not provision steps: the engine's `01-` to `07-` lookup does not see this directory.
+
+Output contract, the same for all three:
+
+- stdout is only `key=value` lines, `\n`-separated: the key is `[a-z0-9_]+`, the value is everything after the first `=` up to the end of the line (it may be empty and may hold spaces, as a mount point can). No `[info]` lines.
+- The first line is `schema=1`. A later version only adds keys while it stays `1`; it changes when a key is renamed, removed or changes meaning. Ignore keys you do not know.
+- Every key listed below is printed on exit 0, in this order. Sizes are bytes, percents whole numbers, times Unix seconds. `-1` means unknown, where noted.
+- On failure: nothing on stdout (the report is printed at once at the end), one or more `[err] ` lines on stderr, and exit 1 (unexpected) or 2 (not a Linux system with GNU coreutils; retrying will not help).
+
+**`disk.sh`** — the file systems holding `/` and `/home` (from GNU `df`):
+
+| Key | Value |
+|---|---|
+| `schema` | `1` |
+| `root_mount` | Mount point of the file system holding `/` (so `/`) |
+| `root_total_bytes` | Size of that file system |
+| `root_used_bytes` | Used |
+| `root_free_bytes` | Free for ordinary users (`df`'s Avail; root's 5% reserve not counted) |
+| `root_used_percent` | `df`'s Use%: used / (used + free), rounded up |
+| `root_inodes_total` | Inodes; `0` when the file system has no fixed count (btrfs) |
+| `root_inodes_used` | |
+| `root_inodes_free` | |
+| `root_inodes_used_percent` | `0` when `root_inodes_total` is `0` |
+| `home_mount` … `home_inodes_used_percent` | The same nine keys for `/home` |
+| `home_same_fs` | `1` when `/home` is on the same file system as `/` (then the `home_` numbers repeat the `root_` ones), else `0` |
+
+**`memory.sh`** — from `/proc/meminfo`, `/proc/loadavg` and `nproc`:
+
+| Key | Value |
+|---|---|
+| `schema` | `1` |
+| `mem_total_bytes` | MemTotal |
+| `mem_available_bytes` | MemAvailable: what new work can use without swapping |
+| `mem_used_bytes` | total − available |
+| `mem_used_percent` | used × 100 / total, rounded down |
+| `swap_total_bytes` | `0` when there is no swap |
+| `swap_free_bytes` | |
+| `swap_used_bytes` | |
+| `swap_used_percent` | `0` when there is no swap |
+| `swappiness` | `vm.swappiness` (step 2 sets 10) |
+| `load_1m`, `load_5m`, `load_15m` | Load averages, decimals as the kernel prints them (`0.52`) |
+| `cpus` | Online CPUs, to judge the load against |
+
+**`reboot-required.sh`** — pending reboot, updates and stale services:
+
+| Key | Value |
+|---|---|
+| `schema` | `1` |
+| `reboot_required` | `1` when `/var/run/reboot-required` exists (Ubuntu writes it after an update that needs a reboot, such as a new kernel or libc), else `0` |
+| `reboot_required_packages` | Comma-separated packages that asked for it, from `reboot-required.pkgs`, each once; empty when none |
+| `reboot_required_since` | Unix time the flag file was written; `0` when none |
+| `kernel_running` | `uname -r` |
+| `updates_pending` | Upgradable packages, from `update-notifier`'s `apt-check` on the lists apt last downloaded (no network, no lock); `-1` when unknown |
+| `security_updates_pending` | Of those, from the security pocket; `-1` when unknown |
+| `services_need_restart` | Services still running replaced libraries (`needrestart -b -r l`, which only lists); `-1` when unknown: not root, or needrestart missing |
+| `uptime_seconds` | Whole seconds since boot |
+
+Example:
+
+```shell
+$ ssh root@203.0.113.10 'bash -s' < ops/provision/health/reboot-required.sh
+schema=1
+reboot_required=1
+reboot_required_packages=linux-image-6.8.0-50-generic,linux-base
+reboot_required_since=1766140000
+kernel_running=6.8.0-49-generic
+updates_pending=12
+security_updates_pending=3
+services_need_restart=2
+uptime_seconds=1209600
+```
+
+Suggested panel thresholds (gap 2 of `docs/research/competitors-oss.md`): warn at `root_used_percent` ≥ 80 or `root_inodes_used_percent` ≥ 80, alert at ≥ 90 or `root_free_bytes` under 1 GB (a deploy unpacks a release and keeps five).
+
+## Templates
+
+See [`templates/README.md`](templates/README.md) for the placeholders, where each rendered file goes, the directory layout the units expect, the `.env` baseline, and what the app must configure (trusting Caddy as a proxy).
+
+| Template | Becomes |
+|---|---|
+| `site-web.service` | `<site>-web.service`: the app's HTTP server on `127.0.0.1:<port>`, restarted always, stopped with `SIGTERM` and 30 s to finish (the framework's own limit is 20 s) |
+| `site-worker.service` | `<site>-worker.service`: `queue:work`, restarted always (including after `queue:restart`), with a stop timeout above twice the longest job timeout |
+| `Caddyfile.site` | `/etc/caddy/sites/<site>.caddy`: automatic HTTPS, compression, `reverse_proxy` with upstream keep-alive below the app's 75 s idle timeout, HSTS and `Referrer-Policy` |
+| `cron.scheduler` | `/etc/cron.d/sokmo-<site>`: `schedule:run` every minute from `current/` (nothing until the first deploy creates it), output to the journal |
+
+## Panel installer
+
+`install.sh` installs the panel on its own droplet (decision 0008):
+
+```shell
+curl -fsSL https://raw.githubusercontent.com/AsyrafHussin/sokmo/main/ops/install.sh |
+    sudo bash -s -- --domain panel.example.com --email you@example.com
+```
+
+1. Resolves the release (the latest, or `--version v0.1.0`), downloads `sokmo-linux-x86_64.tar.gz` and `SHA256SUMS` from GitHub Releases, and stops unless the SHA-256 sums match.
+2. Runs provision steps 01, 02, 05, 06 and 07 from the downloaded release, so the panel server gets the same packages, PostgreSQL, firewall and Caddy as app servers. Step 04 is skipped: the person installing may be logged in with a password. It prints how to run it.
+3. Creates the `sokmo` user and `/home/sokmo/panel/{releases,shared}`, the same layout as a site. It stops (exit 3) if any of those paths, `shared/.env` or `current` is a symlink: the panel and the apps run as `sokmo`, and a root script that followed a planted link would change the file it points to.
+4. Unpacks the release into `releases/<tag>/`, links `shared/storage`.
+5. On the first install: gets `APP_KEY` from `./sokmo key:generate --show`, writes `shared/.env` (mode 600, through `mktemp`) with `APP_ENV=production`, `APP_DEBUG=false` and `APP_URL=https://<domain>`, then creates the `sokmo` PostgreSQL role (random password, sent to `psql` on standard input, never on its command line) and database, and only then moves `.env` into place. It refuses to make a new key if the database already exists without its `.env`, because a new key cannot decrypt the stored secrets.
+6. Runs `./sokmo migrate --force` from the new release, then switches `current`.
+7. Writes `sokmo-web.service`, `sokmo-worker.service` and `/etc/cron.d/sokmo-panel`, and a Caddy site for the domain; waits up to 30 s for `/up`. If the panel does not answer, it points `current` back at the release that was live before (when there is one), restarts the units and exits 3; migrations are not reversed. On success it keeps the last five releases.
+
+Rerunning it upgrades the panel: `.env`, the database and storage are kept.
+
+### Release asset contract
+
+The installer expects each GitHub release of Sokmo to carry:
+
+- `sokmo-linux-x86_64.tar.gz`, built on Ubuntu 24.04, holding at its top level `sokmo` (the binary), `public/` (with `public/build/`), `resources/views/` and `ops/` (this directory);
+- `SHA256SUMS`, in `sha256sum` format, with a line for that archive.
+
+`.github/workflows/release.yml` builds and publishes both when a `v*` tag that matches `Cargo.toml`'s version is pushed. A tag with a hyphen (`v0.2.0-rc.1`) becomes a prerelease, which `releases/latest` (and so the installer's default) skips.
+
+The checksum file comes from the same release, so it catches a corrupted or truncated download, not a compromised release. The release workflow also records a GitHub build provenance attestation for the archive (`gh attestation verify sokmo-linux-x86_64.tar.gz --repo AsyrafHussin/sokmo`), but the installer does not check it yet; that is left for v0.2's public installer.
+
+## App build workflows
+
+`github-actions/deploy-rust.yml` and `deploy-go.yml` are for the **apps** Sokmo deploys, not for Sokmo. Copy one to `.github/workflows/sokmo.yml` in the app's repository and set `BINARY_NAME`.
+
+On each push to `main` (or a manual run), on `ubuntu-24.04` so the binary matches the servers' glibc, they:
+
+1. build the frontend first (`npm ci`, `npm run build`, or `build:ssr`);
+2. build the binary: `cargo build --release --locked`, or `GOOS=linux GOARCH=amd64 go build -trimpath`;
+3. check the binary and the Vite manifest exist;
+4. package `release.tar.gz` with the binary, `public/` (without `public/hot`), `resources/views/` for Rust, and `bootstrap/ssr/` if present;
+5. upload it as the artifact **`sokmo-<sha>`**, where `<sha>` is the pushed commit.
+
+The artifact is a zip that holds `release.tar.gz`; the tarball inside keeps the binary's executable bit, which artifact zips lose. The deploy engine downloads the artifact, unzips it, and extracts the tarball into `releases/<sha>/`.
+
+v0.1 does not run an Inertia SSR process; the workflows package `bootstrap/ssr/` so a later unit can.
+
+## Checks run on these files
+
+- `bash -n` and ShellCheck 0.12.0 on every script: no findings with the default checks (`shellcheck ops/install.sh ops/provision/*.sh ops/provision/health/*.sh`). CI (`.github/workflows/ci.yml`, job "Server scripts and templates") runs both on every push, but its globs do not cover `ops/provision/health/` yet.
+- The health scripts' parsing was run on macOS against fixture `df`, `/proc/meminfo`, `/proc/loadavg`, `reboot-required.pkgs` and `apt-check` output (a `/home` mount with a space, btrfs-style `-` inode counts, duplicate and malformed package names). The provision additions (unattended-upgrades check, needrestart, journald, swap, fail2ban, Caddy log check) have only been checked with ShellCheck and `bash -n`; the needrestart file was checked with `perl -c`.
+- The Caddy templates (`Caddyfile.site`, the main Caddyfile that step 7 writes with and without an email, with an empty `sites/` directory, and the installer's panel block): `caddy adapt --validate` and `caddy validate` with Caddy 2.11. A local run behind `reverse_proxy` confirmed that `?Referrer-Policy` keeps the app's own header, HSTS is added, and `Server` is removed.
+- The systemd units: `systemd-analyze verify` runs in CI on Ubuntu 24.04 against the rendered templates (it cannot run on macOS, where these were written).
+- None of the scripts has been run on a real server yet.

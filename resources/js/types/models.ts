@@ -1,0 +1,340 @@
+/*
+ * The records the backend sends, as listed in docs/build/CONTRACT.md.
+ * Optional fields (`?`) are ones the contract marks optional, or extra
+ * detail the page can show when it is there.
+ */
+
+export type Id = number;
+
+/** An ISO 8601 timestamp, as the backend serializes it. */
+export type Timestamp = string;
+
+export type ServerStatus = 'provisioning' | 'ready' | 'failed';
+export type ServerProvider = 'digitalocean' | 'custom';
+export type SiteStatus = 'up' | 'down' | 'deploying' | 'waiting';
+export type Runtime = 'rust' | 'go' | 'php';
+export type DeploymentStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'rolled_back';
+export type DeploymentTrigger = 'push' | 'manual' | 'mcp';
+export type StepStatus = 'pending' | 'running' | 'ok' | 'failed' | 'skipped';
+export type ActorType = 'user' | 'agent' | 'github' | 'sokmo';
+export type TokenScope = 'read' | 'deploy' | 'admin';
+export type LogKind = 'info' | 'warn' | 'err' | 'ok';
+export type DaemonKind = 'web' | 'worker' | 'scheduler';
+/** The daemons POST /sites/{site}/restart accepts; without one, both restart. */
+export type RestartableDaemon = Extract<DaemonKind, 'web' | 'worker'>;
+/** Whether the site's units, Caddy block, cron and database are on the server yet. */
+export type SetupStatus = 'pending' | 'running' | 'ok' | 'failed';
+
+/** A site as one unit in a server rack. */
+export interface SiteUnit {
+    id: Id;
+    domain: string;
+    runtime: Runtime;
+    status: SiteStatus;
+    release_sha?: string | null;
+    response_ms?: number | null;
+    note?: string | null;
+}
+
+export interface ServerSummary {
+    id: Id;
+    name: string;
+    ip_address: string;
+    size_label: string | null;
+    status: ServerStatus;
+    /** Provision steps finished so far, 0 to 7. */
+    provision_step: number;
+    cpu_percent?: number | null;
+    /** The latest measurements; all of these are missing when they are stale. */
+    disk_used_percent?: number | null;
+    mem_used_percent?: number | null;
+    reboot_required?: boolean | null;
+    metrics_at?: Timestamp | null;
+    sites: SiteUnit[];
+}
+
+export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
+    ssh_port?: number;
+    provider?: ServerProvider;
+    created_at?: Timestamp;
+    /** Sokmo's public key for this server: the line to add to root's authorized_keys. */
+    public_key?: string | null;
+    /** Whether provisioning has run at least once. */
+    provision_started?: boolean;
+    /** Why the last provisioning run stopped. */
+    provision_error?: string | null;
+    /** The pinned SSH host key's `SHA256:…` fingerprint, once Sokmo has connected. */
+    host_key_fingerprint?: string | null;
+    host_key_trusted_at?: Timestamp | null;
+}
+
+export interface ProvisionStep {
+    position: number;
+    label: string;
+    status: StepStatus;
+    duration_ms?: number | null;
+    /** What the step printed; empty until it runs. */
+    output?: string | null;
+}
+
+export interface OverviewSummary {
+    sites_up: number;
+    sites_total: number;
+    servers_total: number;
+    servers_provisioning: number;
+    deploys_today: number;
+    rollbacks_today: number;
+    last_check_seconds: number | null;
+}
+
+export type DiaryMeta = string | Record<string, string | number | boolean | null>;
+
+export interface DiaryEntry {
+    id: Id;
+    actor_type: ActorType;
+    actor_name: string;
+    /** The sentence after the actor's name, e.g. "deployed api.example.com over MCP." */
+    text: string;
+    time: Timestamp;
+    meta?: DiaryMeta | null;
+}
+
+export interface SiteRow {
+    id: Id;
+    domain: string;
+    runtime: Runtime;
+    server_name: string;
+    status: SiteStatus;
+    release_sha?: string | null;
+    last_deploy_at?: Timestamp | null;
+    response_ms?: number | null;
+}
+
+export interface ServerOption {
+    id: Id;
+    name: string;
+    /** Only a ready server can take a site; the form shows the others disabled. */
+    status?: ServerStatus | null;
+}
+
+export interface SiteDetail {
+    id: Id;
+    domain: string;
+    runtime: Runtime;
+    status: SiteStatus;
+    repository?: string;
+    branch?: string;
+    binary_name?: string;
+    port?: number;
+    health_path?: string;
+    server_id?: Id;
+    server_name?: string;
+    server_ip?: string;
+    release_sha?: string | null;
+    response_ms?: number | null;
+    setup_status?: SetupStatus;
+    /** Why the last setup run failed. */
+    setup_error?: string | null;
+    /** Other domains that serve the same app. */
+    aliases?: string[];
+    /** Whether the `www` counterpart of the domain redirects to it. */
+    www_redirect?: boolean;
+    /** The host that redirects, such as `www.shop.example.com`, when `www_redirect` is on. */
+    www_redirect_from?: string | null;
+    /** Queue worker processes, 1 to 8. */
+    workers?: number;
+    /** Queues in priority order; empty means the default queue. */
+    queues?: string[];
+}
+
+export interface DeploymentRow {
+    id: Id;
+    sha: string;
+    message: string;
+    trigger: DeploymentTrigger;
+    actor: string;
+    status: DeploymentStatus;
+    duration_ms?: number | null;
+    created_at: Timestamp;
+}
+
+export interface DeploymentDetail extends DeploymentRow {
+    started_at?: Timestamp | null;
+    finished_at?: Timestamp | null;
+    /** The release Oyen rolled back to, when there was one. */
+    previous_sha?: string | null;
+}
+
+export interface DeploymentStep {
+    position: number;
+    key?: string;
+    label: string;
+    command?: string | null;
+    status: StepStatus;
+    output?: string | null;
+    duration_ms?: number | null;
+}
+
+export interface LogLine {
+    t: string;
+    msg: string;
+    kind: LogKind;
+}
+
+export interface DeploymentCause {
+    summary: string;
+    detail?: string | null;
+    /** An environment key the release needs and the site lacks. */
+    env_key?: string | null;
+}
+
+export interface Daemon {
+    kind: DaemonKind;
+    unit_name: string;
+    status: string;
+}
+
+export interface HealthCheck {
+    status_code: number;
+    response_ms: number;
+    checked_at: Timestamp;
+}
+
+export interface EnvKey {
+    key: string;
+    masked: string;
+}
+
+export interface AccessToken {
+    id: Id;
+    name: string;
+    scope: TokenScope;
+    last_used_at?: Timestamp | null;
+    created_at: Timestamp;
+}
+
+export interface McpTool {
+    name: string;
+    scope: TokenScope;
+    description: string;
+}
+
+export interface AuditEntry {
+    id: Id;
+    actor_type: ActorType;
+    actor_name: string;
+    action: string;
+    target: string;
+    result: string;
+    created_at: Timestamp;
+}
+
+export type ChannelType = 'webhook' | 'slack' | 'discord' | 'telegram' | 'email';
+export type DeliveryStatus = 'pending' | 'sent' | 'retrying' | 'failed';
+/** A form field a channel type needs. */
+export type ChannelField = 'url' | 'bot_token' | 'chat_id' | 'email';
+/** site_down, deploy_failed, …; `test` for a message sent from the settings page. */
+export type NotificationEvent = string;
+
+export interface ChannelLastDelivery {
+    id: Id;
+    event: NotificationEvent;
+    status: DeliveryStatus;
+    attempts: number;
+    response_code?: number | null;
+    error?: string | null;
+    created_at: Timestamp;
+}
+
+export interface NotificationChannel {
+    id: Id;
+    type: ChannelType;
+    name: string;
+    /** A hint such as the webhook's host or the email address; never a token or a full URL. */
+    target: string;
+    events: NotificationEvent[];
+    created_at: Timestamp;
+    last_delivery?: ChannelLastDelivery | null;
+}
+
+export interface NotificationDelivery {
+    id: Id;
+    channel_id: Id;
+    channel_name: string;
+    channel_type: ChannelType;
+    event: NotificationEvent;
+    title: string;
+    status: DeliveryStatus;
+    attempts: number;
+    response_code?: number | null;
+    error?: string | null;
+    sent_at?: Timestamp | null;
+    created_at: Timestamp;
+}
+
+export interface EventTypeOption {
+    value: NotificationEvent;
+    label: string;
+    description: string;
+    /** Whether a new channel starts subscribed to it. */
+    default: boolean;
+}
+
+export interface ChannelTypeOption {
+    value: ChannelType;
+    label: string;
+    fields: ChannelField[];
+}
+
+/** What Oyen last measured on a server. Any value can be missing when the probe couldn't read it. */
+export interface MetricsSnapshot {
+    captured_at: Timestamp;
+    cpu_percent?: number | null;
+    disk_used_percent?: number | null;
+    root_total_bytes?: number | null;
+    root_used_bytes?: number | null;
+    root_free_bytes?: number | null;
+    root_used_percent?: number | null;
+    root_inodes_used_percent?: number | null;
+    home_same_fs?: boolean | null;
+    home_total_bytes?: number | null;
+    home_used_bytes?: number | null;
+    home_free_bytes?: number | null;
+    home_used_percent?: number | null;
+    home_inodes_used_percent?: number | null;
+    mem_total_bytes?: number | null;
+    mem_used_bytes?: number | null;
+    mem_available_bytes?: number | null;
+    mem_used_percent?: number | null;
+    swap_total_bytes?: number | null;
+    swap_used_bytes?: number | null;
+    swap_used_percent?: number | null;
+    load_1m?: number | null;
+    load_5m?: number | null;
+    load_15m?: number | null;
+    cpus?: number | null;
+    reboot_required?: boolean | null;
+    reboot_required_packages?: string[];
+    kernel_running?: string | null;
+    updates_pending?: number | null;
+    security_updates_pending?: number | null;
+    services_need_restart?: number | null;
+    uptime_seconds?: number | null;
+    /** What the probe couldn't read this time. */
+    errors?: string[];
+}
+
+export interface MetricsPoint {
+    captured_at: Timestamp;
+    cpu_percent?: number | null;
+    load_1m?: number | null;
+    disk_used_percent?: number | null;
+    mem_used_percent?: number | null;
+    swap_used_percent?: number | null;
+}
+
+export interface ServerMetrics {
+    latest: MetricsSnapshot;
+    /** The last 24 hours, oldest first. */
+    series: MetricsPoint[];
+}

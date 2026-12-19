@@ -1,0 +1,478 @@
+//! The panel operations the MCP tools call, and the data they return.
+//!
+//! The backend implements [`PanelApi`] over its database and the deploy engine. Every method
+//! receives the [`Caller`], so an implementation must scope each query to `caller.team_id` and
+//! answer [`PanelError::NotFound`] for records of other teams.
+//!
+//! The types here are what agents see. They carry no secrets: no `.env` values, SSH keys,
+//! database passwords or token hashes. Keep it that way when adding fields.
+
+use std::error::Error as StdError;
+use std::future::Future;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::scope::Scope;
+
+/// Who is calling: the team and token behind a verified Bearer token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Caller {
+    /// The team that owns the token. Every read and write is limited to this team.
+    pub team_id: i64,
+    /// The token's name, shown as the actor in the audit log and on deployments.
+    pub token_name: String,
+    /// The token's scope.
+    pub scope: Scope,
+}
+
+/// The largest number of journal lines [`PanelApi::app_log`] is asked for.
+pub const MAX_APP_LOG_LINES: u32 = 500;
+
+/// Panel operations behind the MCP tools.
+///
+/// The methods return `impl Future + Send`, so an implementation may write them as `async fn`.
+pub trait PanelApi: Send + Sync + 'static {
+    /// The team's servers.
+    fn list_servers(&self, caller: &Caller) -> impl Future<Output = Result<Vec<Server>, PanelError>> + Send;
+
+    /// The team's sites, or only those on `server_id`.
+    fn list_sites(
+        &self,
+        caller: &Caller,
+        server_id: Option<i64>,
+    ) -> impl Future<Output = Result<Vec<Site>, PanelError>> + Send;
+
+    /// One site in detail.
+    fn site_status(&self, caller: &Caller, site_id: i64)
+    -> impl Future<Output = Result<SiteStatus, PanelError>> + Send;
+
+    /// The steps of a deployment of the site, the latest one when `deployment_id` is `None`.
+    fn deploy_log(
+        &self,
+        caller: &Caller,
+        site_id: i64,
+        deployment_id: Option<i64>,
+    ) -> impl Future<Output = Result<DeployLog, PanelError>> + Send;
+
+    /// The last `lines` lines of a unit's journal. `lines` is between 1 and
+    /// [`MAX_APP_LOG_LINES`]; the tool rejects other values before calling this.
+    fn app_log(
+        &self,
+        caller: &Caller,
+        site_id: i64,
+        daemon: DaemonKind,
+        lines: u32,
+    ) -> impl Future<Output = Result<AppLog, PanelError>> + Send;
+
+    /// Queue a deploy of `sha`, or of the latest artifact when `None`. A `sha` is 7 to 40
+    /// lowercase hex characters, possibly a short SHA the implementation must resolve. The deployment's trigger
+    /// is `mcp` and its actor is `caller.token_name`. Returns once the deployment is queued.
+    fn deploy_site(
+        &self,
+        caller: &Caller,
+        site_id: i64,
+        sha: Option<&str>,
+    ) -> impl Future<Output = Result<DeploymentStarted, PanelError>> + Send;
+
+    /// Roll back to a kept release, the one before the current release when `release_id` is
+    /// `None`.
+    fn rollback_site(
+        &self,
+        caller: &Caller,
+        site_id: i64,
+        release_id: Option<i64>,
+    ) -> impl Future<Output = Result<DeploymentStarted, PanelError>> + Send;
+
+    /// Restart one of the site's units.
+    fn restart_daemon(
+        &self,
+        caller: &Caller,
+        site_id: i64,
+        daemon: DaemonKind,
+    ) -> impl Future<Output = Result<DaemonRestarted, PanelError>> + Send;
+}
+
+/// Why a panel operation failed.
+///
+/// The messages of `NotFound`, `InvalidInput` and `Conflict` are shown to the agent, so write
+/// them for it and keep secrets out. `Internal` is logged but never shown: the agent sees a
+/// generic message instead.
+#[derive(Debug, thiserror::Error)]
+pub enum PanelError {
+    /// The record does not exist or belongs to another team.
+    #[error("{0}")]
+    NotFound(String),
+    /// The arguments are not acceptable.
+    #[error("{0}")]
+    InvalidInput(String),
+    /// The operation cannot run now, for example while another deploy of the site is running.
+    #[error("{0}")]
+    Conflict(String),
+    /// Anything else: a database, SSH or engine failure.
+    #[error("internal error: {0}")]
+    Internal(#[source] Box<dyn StdError + Send + Sync>),
+}
+
+impl PanelError {
+    /// Wrap an unexpected failure.
+    pub fn internal(error: impl Into<Box<dyn StdError + Send + Sync>>) -> Self {
+        Self::Internal(error.into())
+    }
+
+    /// The text the agent sees.
+    #[must_use]
+    pub fn public_message(&self) -> String {
+        match self {
+            Self::NotFound(message) | Self::InvalidInput(message) | Self::Conflict(message) => message.clone(),
+            Self::Internal(_) => "Sokmo could not finish this call because of an internal error. \
+                 Try again in a moment; the team can see the details in the panel logs."
+                .to_owned(),
+        }
+    }
+
+    /// The kind of failure, as recorded in the audit log.
+    #[must_use]
+    pub const fn kind(&self) -> FailureKind {
+        match self {
+            Self::NotFound(_) => FailureKind::NotFound,
+            Self::InvalidInput(_) => FailureKind::InvalidInput,
+            Self::Conflict(_) => FailureKind::Conflict,
+            Self::Internal(_) => FailureKind::Internal,
+        }
+    }
+}
+
+/// The kind of a failed tool call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureKind {
+    /// The tool name is not one of Sokmo's tools.
+    UnknownTool,
+    /// The arguments were rejected.
+    InvalidInput,
+    /// The record was not found in the caller's team.
+    NotFound,
+    /// The operation could not run now.
+    Conflict,
+    /// An internal failure.
+    Internal,
+}
+
+impl FailureKind {
+    /// A short name for logs and the audit log.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::UnknownTool => "unknown_tool",
+            Self::InvalidInput => "invalid_input",
+            Self::NotFound => "not_found",
+            Self::Conflict => "conflict",
+            Self::Internal => "internal",
+        }
+    }
+}
+
+/// A server's provisioning state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerStatus {
+    /// Sokmo is still setting the server up.
+    Provisioning,
+    /// The server is ready for sites.
+    Ready,
+    /// Provisioning failed.
+    Failed,
+}
+
+/// Where a server runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Provider {
+    /// A `DigitalOcean` droplet created by Sokmo.
+    Digitalocean,
+    /// A server the team brought itself.
+    Custom,
+}
+
+/// A site's runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Runtime {
+    /// A Laravel for Rust app.
+    Rust,
+    /// A Laravel for Go app.
+    Go,
+    /// A Laravel (PHP) app.
+    Php,
+}
+
+/// A site's state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SiteState {
+    /// The last health check passed.
+    Up,
+    /// The last health check failed.
+    Down,
+    /// A deploy is running.
+    Deploying,
+    /// The site has never been deployed.
+    Waiting,
+}
+
+/// What started a deployment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Trigger {
+    /// A push to the site's branch.
+    Push,
+    /// A person in the panel.
+    Manual,
+    /// An agent through this MCP server.
+    Mcp,
+}
+
+/// A deployment's state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DeploymentStatus {
+    /// Waiting for its turn.
+    Queued,
+    /// Steps are running.
+    Running,
+    /// Every step finished and the health check passed.
+    Succeeded,
+    /// A step failed.
+    Failed,
+    /// The health check failed and Sokmo switched back to the previous release.
+    RolledBack,
+}
+
+/// A deployment step's state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StepStatus {
+    /// Not started.
+    Pending,
+    /// Running now.
+    Running,
+    /// Finished.
+    Ok,
+    /// Failed; the output says why.
+    Failed,
+    /// Not needed for this deploy.
+    Skipped,
+}
+
+/// A site's systemd unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DaemonKind {
+    /// The app's web server.
+    Web,
+    /// The queue worker.
+    Worker,
+    /// The scheduler.
+    Scheduler,
+}
+
+impl DaemonKind {
+    /// The kind's name: `web`, `worker` or `scheduler`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Web => "web",
+            Self::Worker => "worker",
+            Self::Scheduler => "scheduler",
+        }
+    }
+}
+
+/// A server.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct Server {
+    /// The server's id.
+    pub id: i64,
+    /// The server's name.
+    pub name: String,
+    /// The public IP address.
+    pub ip_address: String,
+    /// Where it runs.
+    pub provider: Provider,
+    /// The size, such as `2 vCPU / 4 GB`, when known.
+    pub size_label: Option<String>,
+    /// The provisioning state.
+    pub status: ServerStatus,
+    /// The provisioning step reached, 0 to 7.
+    pub provision_step: u8,
+}
+
+/// The list of servers.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct ServerList {
+    /// The team's servers.
+    pub servers: Vec<Server>,
+}
+
+/// A release on disk.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct Release {
+    /// The release's id, for `rollback_site`.
+    pub id: i64,
+    /// The commit SHA.
+    pub sha: String,
+    /// The commit message's first line.
+    pub message: String,
+    /// When the release was created, RFC 3339.
+    pub created_at: String,
+}
+
+/// One `/up` health check.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct HealthCheck {
+    /// The HTTP status, or `null` when the site did not answer.
+    pub status_code: Option<u16>,
+    /// The response time in milliseconds, or `null` when the site did not answer.
+    pub response_ms: Option<u32>,
+    /// When the check ran, RFC 3339.
+    pub checked_at: String,
+}
+
+/// A site.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct Site {
+    /// The site's id.
+    pub id: i64,
+    /// The domain.
+    pub domain: String,
+    /// The server the site runs on.
+    pub server_id: i64,
+    /// That server's name.
+    pub server_name: String,
+    /// The GitHub repository, `owner/name`.
+    pub repository: String,
+    /// The deployed branch.
+    pub branch: String,
+    /// The runtime.
+    pub runtime: Runtime,
+    /// The site's state.
+    pub status: SiteState,
+    /// The SHA of the live release, or `null` before the first deploy.
+    pub current_release_sha: Option<String>,
+    /// The latest health check, or `null` if none ran yet.
+    pub last_check: Option<HealthCheck>,
+}
+
+/// The list of sites.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct SiteList {
+    /// The sites.
+    pub sites: Vec<Site>,
+}
+
+/// A deployment.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct Deployment {
+    /// The deployment's id, for `deploy_log`.
+    pub id: i64,
+    /// The SHA being deployed, when known.
+    pub sha: Option<String>,
+    /// The commit message's first line, when known.
+    pub message: Option<String>,
+    /// What started it.
+    pub trigger: Trigger,
+    /// Who started it: a person, `GitHub`, or an agent's token name.
+    pub actor: String,
+    /// The state.
+    pub status: DeploymentStatus,
+    /// When it started, RFC 3339.
+    pub started_at: Option<String>,
+    /// When it finished, RFC 3339.
+    pub finished_at: Option<String>,
+}
+
+/// A site's unit and its state.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct Daemon {
+    /// Which unit.
+    pub kind: DaemonKind,
+    /// The systemd unit name.
+    pub unit_name: String,
+    /// The unit's state as systemd reports it, such as `active` or `failed`.
+    pub status: String,
+}
+
+/// One site in detail.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct SiteStatus {
+    /// The site.
+    pub site: Site,
+    /// The live release, or `null` before the first deploy.
+    pub current_release: Option<Release>,
+    /// The latest deployment, or `null` if there is none.
+    pub last_deployment: Option<Deployment>,
+    /// The site's units.
+    pub daemons: Vec<Daemon>,
+    /// The releases kept on disk, newest first. Any of them can be passed to `rollback_site`.
+    pub releases_kept: Vec<Release>,
+}
+
+/// One step of a deployment.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct DeploymentStep {
+    /// The step's order, from 1.
+    pub position: u16,
+    /// A stable key, such as `migrate`.
+    pub key: String,
+    /// The label shown in the panel.
+    pub label: String,
+    /// The state.
+    pub status: StepStatus,
+    /// The step's output.
+    pub output: String,
+    /// How long it took, in milliseconds.
+    pub duration_ms: Option<u64>,
+}
+
+/// A deployment and its steps.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct DeployLog {
+    /// The deployment.
+    pub deployment: Deployment,
+    /// Its steps in order.
+    pub steps: Vec<DeploymentStep>,
+}
+
+/// The tail of a unit's journal.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct AppLog {
+    /// The site.
+    pub site_id: i64,
+    /// The systemd unit the lines come from.
+    pub unit_name: String,
+    /// The lines, oldest first.
+    pub lines: Vec<String>,
+}
+
+/// A deploy or rollback that was queued.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct DeploymentStarted {
+    /// The new deployment's id, for `deploy_log`.
+    pub deployment_id: i64,
+    /// The site.
+    pub site_id: i64,
+    /// The deployment's state, usually `queued`.
+    pub status: DeploymentStatus,
+}
+
+/// A unit that was restarted.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct DaemonRestarted {
+    /// The site.
+    pub site_id: i64,
+    /// The systemd unit name.
+    pub unit_name: String,
+    /// The unit's state after the restart, such as `active`.
+    pub status: String,
+}

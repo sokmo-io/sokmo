@@ -1,0 +1,315 @@
+//! In-memory [`PanelApi`], [`TokenVerifier`] and [`AuditSink`], for tests.
+//!
+//! They keep everything in a mutex and do no I/O. Use them to test the MCP endpoint without a
+//! database; they are not meant for production.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use crate::audit::{AuditEntry, AuditError, AuditSink};
+use crate::auth::{TokenVerifier, VerifyError};
+use crate::panel::{
+    AppLog, Caller, DaemonKind, DaemonRestarted, DeployLog, Deployment, DeploymentStarted, DeploymentStatus, PanelApi,
+    PanelError, Server, Site, SiteStatus, Trigger,
+};
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // A test that panicked while holding the lock leaves usable data behind.
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A team's site with its deployments and journal lines.
+#[derive(Debug)]
+struct SiteEntry {
+    team_id: i64,
+    status: SiteStatus,
+    deployments: Vec<DeployLog>,
+    journal: HashMap<DaemonKind, Vec<String>>,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    servers: Vec<(i64, Server)>,
+    sites: Vec<SiteEntry>,
+    next_deployment_id: i64,
+}
+
+impl State {
+    fn site_mut(&mut self, caller: &Caller, site_id: i64) -> Result<&mut SiteEntry, PanelError> {
+        find_site(&mut self.sites, caller, site_id)
+    }
+
+    fn queue(&mut self, caller: &Caller, site_id: i64, sha: Option<String>) -> Result<DeploymentStarted, PanelError> {
+        let entry = find_site(&mut self.sites, caller, site_id)?;
+        let busy = entry.deployments.last().is_some_and(|log| {
+            matches!(
+                log.deployment.status,
+                DeploymentStatus::Queued | DeploymentStatus::Running
+            )
+        });
+        if busy {
+            return Err(PanelError::Conflict(format!(
+                "site {site_id} already has a deploy queued or running; follow it with deploy_log"
+            )));
+        }
+        self.next_deployment_id += 1;
+        let deployment = Deployment {
+            id: self.next_deployment_id,
+            sha,
+            message: None,
+            trigger: Trigger::Mcp,
+            actor: caller.token_name.clone(),
+            status: DeploymentStatus::Queued,
+            started_at: None,
+            finished_at: None,
+        };
+        entry.status.last_deployment = Some(deployment.clone());
+        entry.deployments.push(DeployLog {
+            deployment,
+            steps: Vec::new(),
+        });
+        Ok(DeploymentStarted {
+            deployment_id: self.next_deployment_id,
+            site_id,
+            status: DeploymentStatus::Queued,
+        })
+    }
+}
+
+fn find_site<'a>(sites: &'a mut [SiteEntry], caller: &Caller, site_id: i64) -> Result<&'a mut SiteEntry, PanelError> {
+    sites
+        .iter_mut()
+        .find(|entry| entry.team_id == caller.team_id && entry.status.site.id == site_id)
+        .ok_or_else(|| site_not_found(site_id))
+}
+
+fn site_not_found(site_id: i64) -> PanelError {
+    PanelError::NotFound(format!("site {site_id} was not found in this team"))
+}
+
+/// A [`PanelApi`] over data held in memory, scoped by team like the real one.
+#[derive(Debug, Default)]
+pub struct InMemoryPanel {
+    state: Mutex<State>,
+}
+
+impl InMemoryPanel {
+    /// An empty panel.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Add a server owned by `team_id`.
+    #[must_use]
+    pub fn with_server(self, team_id: i64, server: Server) -> Self {
+        lock(&self.state).servers.push((team_id, server));
+        self
+    }
+
+    /// Add a site owned by `team_id`, with its past deployments (oldest first).
+    #[must_use]
+    pub fn with_site(self, team_id: i64, status: SiteStatus, deployments: Vec<DeployLog>) -> Self {
+        {
+            let mut state = lock(&self.state);
+            let highest = deployments.iter().map(|log| log.deployment.id).max().unwrap_or(0);
+            state.next_deployment_id = state.next_deployment_id.max(highest);
+            state.sites.push(SiteEntry {
+                team_id,
+                status,
+                deployments,
+                journal: HashMap::new(),
+            });
+        }
+        self
+    }
+
+    /// Set the journal lines of one of a site's units.
+    #[must_use]
+    pub fn with_journal(self, site_id: i64, daemon: DaemonKind, lines: Vec<String>) -> Self {
+        if let Some(entry) = lock(&self.state)
+            .sites
+            .iter_mut()
+            .find(|entry| entry.status.site.id == site_id)
+        {
+            entry.journal.insert(daemon, lines);
+        }
+        self
+    }
+}
+
+impl PanelApi for InMemoryPanel {
+    async fn list_servers(&self, caller: &Caller) -> Result<Vec<Server>, PanelError> {
+        Ok(lock(&self.state)
+            .servers
+            .iter()
+            .filter(|(team_id, _)| *team_id == caller.team_id)
+            .map(|(_, server)| server.clone())
+            .collect())
+    }
+
+    async fn list_sites(&self, caller: &Caller, server_id: Option<i64>) -> Result<Vec<Site>, PanelError> {
+        Ok(lock(&self.state)
+            .sites
+            .iter()
+            .filter(|entry| entry.team_id == caller.team_id)
+            .map(|entry| &entry.status.site)
+            .filter(|site| server_id.is_none_or(|server| site.server_id == server))
+            .cloned()
+            .collect())
+    }
+
+    async fn site_status(&self, caller: &Caller, site_id: i64) -> Result<SiteStatus, PanelError> {
+        Ok(lock(&self.state).site_mut(caller, site_id)?.status.clone())
+    }
+
+    async fn deploy_log(
+        &self,
+        caller: &Caller,
+        site_id: i64,
+        deployment_id: Option<i64>,
+    ) -> Result<DeployLog, PanelError> {
+        let mut state = lock(&self.state);
+        let entry = state.site_mut(caller, site_id)?;
+        let log = match deployment_id {
+            None => entry.deployments.last(),
+            Some(id) => entry.deployments.iter().find(|log| log.deployment.id == id),
+        };
+        log.cloned().ok_or_else(|| match deployment_id {
+            None => PanelError::NotFound(format!("site {site_id} has no deployments yet")),
+            Some(id) => PanelError::NotFound(format!("deployment {id} was not found for site {site_id}")),
+        })
+    }
+
+    async fn app_log(
+        &self,
+        caller: &Caller,
+        site_id: i64,
+        daemon: DaemonKind,
+        lines: u32,
+    ) -> Result<AppLog, PanelError> {
+        let mut state = lock(&self.state);
+        let entry = state.site_mut(caller, site_id)?;
+        let unit_name = entry
+            .status
+            .daemons
+            .iter()
+            .find(|unit| unit.kind == daemon)
+            .map(|unit| unit.unit_name.clone())
+            .ok_or_else(|| PanelError::NotFound(format!("site {site_id} has no {} unit", daemon.as_str())))?;
+        let journal = entry.journal.get(&daemon).map(Vec::as_slice).unwrap_or_default();
+        let wanted = usize::try_from(lines).unwrap_or(usize::MAX);
+        let skip = journal.len().saturating_sub(wanted);
+        Ok(AppLog {
+            site_id,
+            unit_name,
+            lines: journal.iter().skip(skip).cloned().collect(),
+        })
+    }
+
+    async fn deploy_site(
+        &self,
+        caller: &Caller,
+        site_id: i64,
+        sha: Option<&str>,
+    ) -> Result<DeploymentStarted, PanelError> {
+        lock(&self.state).queue(caller, site_id, sha.map(str::to_owned))
+    }
+
+    async fn rollback_site(
+        &self,
+        caller: &Caller,
+        site_id: i64,
+        release_id: Option<i64>,
+    ) -> Result<DeploymentStarted, PanelError> {
+        let mut state = lock(&self.state);
+        let kept = &state.site_mut(caller, site_id)?.status.releases_kept;
+        let release = match release_id {
+            None => kept.get(1).ok_or_else(|| {
+                PanelError::NotFound(format!("site {site_id} keeps no release older than the live one"))
+            })?,
+            Some(id) => kept
+                .iter()
+                .find(|release| release.id == id)
+                .ok_or_else(|| PanelError::NotFound(format!("release {id} is not kept for site {site_id}")))?,
+        };
+        let sha = release.sha.clone();
+        state.queue(caller, site_id, Some(sha))
+    }
+
+    async fn restart_daemon(
+        &self,
+        caller: &Caller,
+        site_id: i64,
+        daemon: DaemonKind,
+    ) -> Result<DaemonRestarted, PanelError> {
+        let mut state = lock(&self.state);
+        let entry = state.site_mut(caller, site_id)?;
+        let unit = entry
+            .status
+            .daemons
+            .iter_mut()
+            .find(|unit| unit.kind == daemon)
+            .ok_or_else(|| PanelError::NotFound(format!("site {site_id} has no {} unit", daemon.as_str())))?;
+        "active".clone_into(&mut unit.status);
+        Ok(DaemonRestarted {
+            site_id,
+            unit_name: unit.unit_name.clone(),
+            status: unit.status.clone(),
+        })
+    }
+}
+
+/// A [`TokenVerifier`] over a fixed list of plain tokens.
+#[derive(Debug, Default)]
+pub struct InMemoryVerifier {
+    tokens: HashMap<String, Caller>,
+}
+
+impl InMemoryVerifier {
+    /// A verifier that knows no tokens.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Accept `token` as `caller`.
+    #[must_use]
+    pub fn with_token(mut self, token: impl Into<String>, caller: Caller) -> Self {
+        self.tokens.insert(token.into(), caller);
+        self
+    }
+}
+
+impl TokenVerifier for InMemoryVerifier {
+    async fn verify(&self, token: &str) -> Result<Option<Caller>, VerifyError> {
+        Ok(self.tokens.get(token).cloned())
+    }
+}
+
+/// An [`AuditSink`] that keeps the entries in memory.
+#[derive(Debug, Default)]
+pub struct InMemoryAudit {
+    entries: Mutex<Vec<AuditEntry>>,
+}
+
+impl InMemoryAudit {
+    /// An empty audit log.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The entries so far, oldest first.
+    #[must_use]
+    pub fn entries(&self) -> Vec<AuditEntry> {
+        lock(&self.entries).clone()
+    }
+}
+
+impl AuditSink for InMemoryAudit {
+    async fn record(&self, entry: AuditEntry) -> Result<(), AuditError> {
+        lock(&self.entries).push(entry);
+        Ok(())
+    }
+}

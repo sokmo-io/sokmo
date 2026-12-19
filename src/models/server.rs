@@ -1,0 +1,133 @@
+use std::net::IpAddr;
+
+use laravel::auth::{Access, policy};
+use laravel::crypt::Encrypted;
+use laravel::model::{BelongsTo, Faker, HasMany, HasOne, IntoCreate, create, factory, model};
+use laravel::prelude::*;
+use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
+
+use crate::models::{ServerMetric, Site, StepStatus, Team, TeamRole, User, team_access};
+
+/// The provisioning steps as `(key, label)`, in order: the engine's own list. `provision_step` counts
+/// how many of them have finished...
+pub const PROVISION_STEPS: [(&str, &str); 7] = sokmo_engine::PROVISION_STEPS;
+
+#[model]
+pub struct Server {
+    pub id: u64,
+    pub team_id: u64,
+    pub name: String,
+    pub ip_address: IpAddr,
+    #[default]
+    pub ssh_port: i32,
+    pub provider: Provider,
+    #[default]
+    pub size_label: String,
+    #[default]
+    pub status: ServerStatus,
+    #[default]
+    pub provision_step: i16,
+    #[serde(skip)]
+    pub ssh_private_key: Option<Encrypted<String>>,
+    /// The OpenSSH public half of `ssh_private_key`, for `root`'s `authorized_keys`...
+    pub ssh_public_key: Option<String>,
+    /// Why the last provisioning run stopped, when it failed...
+    pub provision_error: Option<String>,
+    /// The SSH host key Sokmo trusts for this server, `ssh-ed25519 AAAA...`: learned on the first
+    /// successful connection, required on every later one...
+    #[serde(skip)]
+    pub host_key: Option<String>,
+    /// The pinned key's `SHA256:...` fingerprint, to compare with the server's console...
+    pub host_key_fingerprint: Option<String>,
+    pub host_key_trusted_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+
+    #[belongs_to]
+    pub team: BelongsTo<Team>,
+    #[has_many]
+    pub sites: HasMany<Site>,
+    #[has_many]
+    pub provision_steps: HasMany<ProvisionStep>,
+    #[has_many]
+    pub metrics: HasMany<ServerMetric>,
+    #[has_one(latest_of_many = ServerMetric::captured_at)]
+    pub latest_metric: HasOne<Option<ServerMetric>>,
+}
+
+/// One provisioning step's latest run: its status, output and duration...
+#[model]
+pub struct ProvisionStep {
+    pub id: u64,
+    pub server_id: u64,
+    pub position: i16,
+    pub key: String,
+    pub label: String,
+    pub command: String,
+    #[default]
+    pub status: StepStatus,
+    #[default]
+    pub output: String,
+    pub duration_ms: Option<i32>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+
+    #[belongs_to]
+    pub server: BelongsTo<Server>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Provider {
+    Digitalocean,
+    Custom,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerStatus {
+    Provisioning,
+    Ready,
+    Failed,
+}
+
+pub struct ServerPolicy;
+
+#[policy]
+impl ServerPolicy {
+    pub async fn view(user: &User, server: &Server) -> laravel::Result<Access> {
+        team_access(user, server.team_id, TeamRole::can_view).await
+    }
+
+    pub async fn create(user: &User) -> laravel::Result<Access> {
+        team_access(user, user.current_team_id, TeamRole::can_manage).await
+    }
+
+    pub async fn provision(user: &User, server: &Server) -> laravel::Result<Access> {
+        team_access(user, server.team_id, TeamRole::can_manage).await
+    }
+}
+
+#[factory(Server)]
+pub struct ServerFactory;
+
+impl ServerFactory {
+    fn definition(fake: &mut Faker) -> impl IntoCreate<Server> {
+        let ip_address = fake.ipv4().parse::<IpAddr>().unwrap_or(IpAddr::from([192, 0, 2, 1]));
+
+        create!(Server {
+            team: Team::factory(),
+            name: format!("{}-{}", fake.word(), fake.number(1..=9)),
+            ip_address,
+            provider: Provider::Custom,
+            size_label: "2 GB · 1 vCPU",
+            status: ServerStatus::Ready,
+            provision_step: PROVISION_STEPS.len() as i16,
+        })
+    }
+
+    pub fn provisioning(self, step: i16) -> Self {
+        self.state(move |server, _| server.status(ServerStatus::Provisioning).provision_step(step))
+    }
+}

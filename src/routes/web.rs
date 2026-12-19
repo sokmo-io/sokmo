@@ -1,0 +1,80 @@
+use laravel::auth::{Authenticate, RedirectIfAuthenticated};
+use laravel::prelude::*;
+
+use crate::http::handlers::{
+    access_tokens, agents, audit_logs, deployments, github_settings, overview, server_host_keys, server_provisions,
+    servers, sessions, site_deployments, site_environments, site_restarts, site_rollbacks, site_setups, sites,
+    team_switches, teams, two_factor, two_factor_challenges,
+};
+use crate::http::handlers::{notification_channel_tests, notification_channels, notification_settings};
+
+pub fn routes(route: &mut Router) {
+    route.middleware(RedirectIfAuthenticated).group(|route| {
+        route.get("/login", sessions::create);
+        route.post("/login", sessions::store);
+        route.get("/two-factor-challenge", two_factor_challenges::create);
+        route.post("/two-factor-challenge", two_factor_challenges::store);
+    });
+
+    route.middleware(Authenticate).group(|route| {
+        route.post("/logout", sessions::destroy);
+
+        route.get("/", overview::show);
+
+        route.post("/teams", teams::store);
+        route.post("/teams/{team}/switch", team_switches::store);
+
+        route.get("/servers", servers::index);
+        route.get("/servers/create", servers::create);
+        route.post("/servers", servers::store);
+        route.get("/servers/{server}", servers::show);
+        route.post("/servers/{server}/provision", server_provisions::store);
+        route.delete("/servers/{server}/host-key", server_host_keys::destroy);
+
+        route.get("/sites", sites::index);
+        route.get("/sites/create", sites::create);
+        route.post("/sites", sites::store);
+        route.get("/sites/{site}", sites::show);
+        route.put("/sites/{site}", sites::update);
+        route.post("/sites/{site}/deploy", site_deployments::store);
+        route.post("/sites/{site}/rollback", site_rollbacks::store);
+        route.post("/sites/{site}/restart", site_restarts::store);
+        route.post("/sites/{site}/setup", site_setups::store);
+        route.get("/sites/{site}/environment", site_environments::edit);
+        route.post("/sites/{site}/environment", site_environments::update);
+
+        route.get("/deployments/{deployment}", deployments::show);
+
+        route.get("/agents", agents::index);
+        route.post("/agents/tokens", access_tokens::store);
+        route.delete("/agents/tokens/{access_token}", access_tokens::destroy);
+
+        route.get("/audit", audit_logs::index);
+
+        route.get("/settings/security", two_factor::show);
+        route.post("/settings/two-factor", two_factor::store);
+        route.post("/settings/two-factor/confirm", two_factor::confirm);
+        route.delete("/settings/two-factor", two_factor::destroy);
+
+        route.get("/settings/github", github_settings::show);
+        route.get("/settings/github/callback", github_settings::callback);
+        route.get("/settings/github/installed", github_settings::installed);
+
+        route.get("/settings/notifications", notification_settings::show);
+        route.post("/settings/notifications/channels", notification_channels::store);
+        route.patch(
+            "/settings/notifications/channels/{channel}",
+            notification_channels::update,
+        );
+        route.delete(
+            "/settings/notifications/channels/{channel}",
+            notification_channels::destroy,
+        );
+        route.post(
+            "/settings/notifications/channels/{channel}/test",
+            notification_channel_tests::store,
+        );
+    });
+
+    route.fallback(async || laravel::abort(404));
+}

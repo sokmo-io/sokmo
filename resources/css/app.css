@@ -1,0 +1,376 @@
+@import 'tailwindcss';
+
+@source '../js';
+
+@source not '../../src';
+@source not '../../storage';
+@source not '../../target';
+
+/*
+ * Sokmo's design system (decision 0020): calm and dense, in the manner of
+ * GitHub's Primer and Linear. Neutral surfaces, 1px borders, 6px corners,
+ * little shadow. Colour carries meaning only: Oyen orange for the primary
+ * action, focus and selection; green, amber, red and purple for status.
+ *
+ * Every colour is a CSS variable that switches with the theme. The theme is
+ * `data-theme="light|dark"` on <html>, set before paint by the script in
+ * resources/views/app.html (from localStorage, else prefers-color-scheme).
+ * Without that attribute the system setting decides.
+ */
+
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+
+@theme {
+    --font-sans:
+        'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif,
+        'Apple Color Emoji', 'Segoe UI Emoji';
+    --font-mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+
+    /* Surfaces */
+    --color-canvas: var(--s-canvas);
+    --color-subtle: var(--s-subtle);
+    --color-inset: var(--s-inset);
+    --color-overlay: var(--s-overlay);
+    --color-control: var(--s-control);
+    --color-control-hover: var(--s-control-hover);
+    --color-hover: var(--s-hover);
+    --color-selected: var(--s-selected);
+
+    /* Text */
+    --color-fg: var(--s-fg);
+    --color-fg-muted: var(--s-fg-muted);
+    --color-fg-subtle: var(--s-fg-subtle);
+    --color-fg-on-emphasis: #ffffff;
+
+    /* Lines */
+    --color-line: var(--s-line);
+    --color-line-muted: var(--s-line-muted);
+    --color-line-strong: var(--s-line-strong);
+
+    /* The one accent: Oyen orange */
+    --color-accent: var(--s-accent);
+    --color-accent-hover: var(--s-accent-hover);
+    --color-accent-fg: var(--s-accent-fg);
+    --color-accent-muted: var(--s-accent-muted);
+    --color-accent-line: var(--s-accent-line);
+
+    /* Status, as in Primer: fg on canvas, emphasis for filled labels, muted for tinted fills */
+    --color-success-fg: var(--s-success-fg);
+    --color-success-emphasis: var(--s-success-emphasis);
+    --color-success-muted: var(--s-success-muted);
+    --color-success-line: var(--s-success-line);
+    --color-attention-fg: var(--s-attention-fg);
+    --color-attention-emphasis: var(--s-attention-emphasis);
+    --color-attention-muted: var(--s-attention-muted);
+    --color-attention-line: var(--s-attention-line);
+    --color-danger-fg: var(--s-danger-fg);
+    --color-danger-emphasis: var(--s-danger-emphasis);
+    --color-danger-muted: var(--s-danger-muted);
+    --color-danger-line: var(--s-danger-line);
+    --color-done-fg: var(--s-done-fg);
+    --color-done-emphasis: var(--s-done-emphasis);
+    --color-done-muted: var(--s-done-muted);
+    --color-done-line: var(--s-done-line);
+    --color-neutral-emphasis: var(--s-neutral-emphasis);
+
+    /* Code and logs: a dark well in both themes */
+    --color-code: var(--s-code);
+    --color-code-fg: var(--s-code-fg);
+    --color-code-muted: var(--s-code-muted);
+    --color-code-line: var(--s-code-line);
+
+    --radius-sm: 4px;
+    --radius-md: 6px;
+    --radius-lg: 8px;
+    --radius-xl: 12px;
+
+    --shadow-xs: 0 1px 0 0 var(--s-shadow-color);
+    --shadow-sm: 0 1px 1px 0 var(--s-shadow-color), 0 1px 3px 0 var(--s-shadow-color);
+    --shadow-overlay:
+        0 0 0 1px var(--s-line), 0 8px 24px -4px var(--s-shadow-strong), 0 2px 6px -2px var(--s-shadow-strong);
+
+    --ease-snap: cubic-bezier(0.2, 0, 0, 1);
+    --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
+
+    --animate-pulse-dot: pulse-dot 1.6s ease-in-out infinite;
+    --animate-enter: enter 0.2s var(--ease-out-strong) both;
+
+    @keyframes pulse-dot {
+        50% {
+            opacity: 0.35;
+        }
+    }
+    @keyframes enter {
+        from {
+            transform: translateY(6px);
+            opacity: 0;
+        }
+    }
+}
+
+/* Light (default) */
+:root {
+    color-scheme: light;
+    --s-canvas: #ffffff;
+    --s-subtle: #f6f8fa;
+    --s-inset: #f6f8fa;
+    --s-overlay: #ffffff;
+    --s-control: #f6f8fa;
+    --s-control-hover: #eff2f5;
+    --s-hover: rgb(129 139 152 / 0.12);
+    --s-selected: rgb(129 139 152 / 0.18);
+
+    --s-fg: #1f2328;
+    --s-fg-muted: #59636e;
+    --s-fg-subtle: #6e7781;
+
+    --s-line: #d1d9e0;
+    --s-line-muted: #e3e8ed;
+    --s-line-strong: #818b98;
+
+    --s-accent: #bc520c;
+    --s-accent-hover: #a8470a;
+    --s-accent-fg: #b34a00;
+    --s-accent-muted: #fff1e5;
+    --s-accent-line: #f3b582;
+
+    --s-success-fg: #1a7f37;
+    --s-success-emphasis: #1f883d;
+    --s-success-muted: #dafbe1;
+    --s-success-line: #4ac26b66;
+    --s-attention-fg: #9a6700;
+    --s-attention-emphasis: #9a6700;
+    --s-attention-muted: #fff8c5;
+    --s-attention-line: #d4a72c66;
+    --s-danger-fg: #d1242f;
+    --s-danger-emphasis: #cf222e;
+    --s-danger-muted: #ffebe9;
+    --s-danger-line: #ff818266;
+    --s-done-fg: #8250df;
+    --s-done-emphasis: #8250df;
+    --s-done-muted: #fbefff;
+    --s-done-line: #c297ff66;
+    --s-neutral-emphasis: #59636e;
+
+    --s-code: #1f2328;
+    --s-code-fg: #e6edf3;
+    --s-code-muted: #9198a1;
+    --s-code-line: #3d444d;
+
+    --s-shadow-color: rgb(31 35 40 / 0.06);
+    --s-shadow-strong: rgb(31 35 40 / 0.16);
+    --s-backdrop: rgb(31 35 40 / 0.4);
+}
+
+[data-theme='dark'] {
+    color-scheme: dark;
+    --s-canvas: #0d1117;
+    --s-subtle: #151b23;
+    --s-inset: #010409;
+    --s-overlay: #151b23;
+    --s-control: #212830;
+    --s-control-hover: #262c36;
+    --s-hover: rgb(101 108 118 / 0.2);
+    --s-selected: rgb(101 108 118 / 0.3);
+
+    --s-fg: #f0f6fc;
+    --s-fg-muted: #9198a1;
+    --s-fg-subtle: #848d97;
+
+    --s-line: #3d444d;
+    --s-line-muted: #2a313c;
+    --s-line-strong: #656c76;
+
+    --s-accent: #bc520c;
+    --s-accent-hover: #c0550e;
+    --s-accent-fg: #f0883e;
+    --s-accent-muted: rgb(219 109 40 / 0.15);
+    --s-accent-line: rgb(219 109 40 / 0.45);
+
+    --s-success-fg: #3fb950;
+    --s-success-emphasis: #238636;
+    --s-success-muted: rgb(46 160 67 / 0.15);
+    --s-success-line: rgb(46 160 67 / 0.4);
+    --s-attention-fg: #d29922;
+    --s-attention-emphasis: #9e6a03;
+    --s-attention-muted: rgb(187 128 9 / 0.15);
+    --s-attention-line: rgb(187 128 9 / 0.4);
+    --s-danger-fg: #f85149;
+    --s-danger-emphasis: #da3633;
+    --s-danger-muted: rgb(248 81 73 / 0.1);
+    --s-danger-line: rgb(248 81 73 / 0.4);
+    --s-done-fg: #ab7df8;
+    --s-done-emphasis: #8957e5;
+    --s-done-muted: rgb(171 125 248 / 0.15);
+    --s-done-line: rgb(171 125 248 / 0.4);
+    --s-neutral-emphasis: #656c76;
+
+    --s-code: #010409;
+    --s-code-fg: #e6edf3;
+    --s-code-muted: #9198a1;
+    --s-code-line: #3d444d;
+
+    --s-shadow-color: rgb(1 4 9 / 0.6);
+    --s-shadow-strong: rgb(1 4 9 / 0.85);
+    --s-backdrop: rgb(1 4 9 / 0.6);
+}
+
+/* A row or region that is focusable inside a box with overflow hidden: the ring is drawn inside. */
+@utility focus-inset {
+    &:focus-visible {
+        outline-offset: -2px;
+    }
+}
+
+/* The tabular numbers every table and meter uses. */
+@utility nums {
+    font-variant-numeric: tabular-nums;
+}
+
+@layer base {
+    html {
+        -webkit-text-size-adjust: 100%;
+        background: var(--color-canvas);
+    }
+
+    body {
+        @apply bg-canvas font-sans text-sm text-fg antialiased;
+        font-feature-settings:
+            'cv11' 1,
+            'ss01' 1;
+        font-optical-sizing: auto;
+    }
+
+    :focus-visible {
+        outline: 2px solid var(--color-accent-fg);
+        outline-offset: 2px;
+    }
+
+    ::selection {
+        background: var(--color-accent-muted);
+        color: var(--color-fg);
+    }
+
+    ::placeholder {
+        color: var(--color-fg-subtle);
+    }
+
+    button:not(:disabled),
+    [role='button']:not([aria-disabled='true']) {
+        cursor: pointer;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        *,
+        ::before,
+        ::after {
+            animation-duration: 0.01ms !important;
+            animation-iteration-count: 1 !important;
+            transition-duration: 0.01ms !important;
+            scroll-behavior: auto !important;
+        }
+    }
+}
+
+/*
+ * Modal dialogs (native <dialog>). They fade and rise 4px over 150 ms and
+ * leave in 100 ms. The command palette opts out: it is opened from the
+ * keyboard many times a day, so it appears at once.
+ */
+@layer components {
+    .ui-dialog {
+        max-height: calc(100dvh - 2rem);
+        overflow: auto;
+        opacity: 1;
+        transform: none;
+        transition:
+            opacity 100ms var(--ease-snap),
+            transform 100ms var(--ease-snap),
+            overlay 100ms allow-discrete,
+            display 100ms allow-discrete;
+    }
+    .ui-dialog[open] {
+        transition-duration: 150ms;
+        transition-timing-function: var(--ease-out-strong);
+    }
+    .ui-dialog:not([open]) {
+        opacity: 0;
+        transform: translateY(4px) scale(0.99);
+    }
+    @starting-style {
+        .ui-dialog[open] {
+            opacity: 0;
+            transform: translateY(4px) scale(0.99);
+        }
+    }
+    .ui-dialog::backdrop {
+        background: var(--s-backdrop);
+        transition:
+            background-color 150ms var(--ease-out-strong),
+            overlay 150ms allow-discrete,
+            display 150ms allow-discrete;
+    }
+    @starting-style {
+        .ui-dialog[open]::backdrop {
+            background: transparent;
+        }
+    }
+    .ui-palette {
+        transition: none;
+    }
+    .ui-palette::backdrop {
+        transition: none;
+    }
+
+    /*
+     * The phone and tablet menu: a drawer from the left. It slides in over
+     * 220 ms on an iOS-like curve and leaves faster, in 150 ms. With reduced
+     * motion it only appears (the base layer shortens it to nothing).
+     */
+    .ui-drawer {
+        position: fixed;
+        inset: 0 auto 0 0;
+        margin: 0;
+        width: min(288px, calc(100vw - 48px));
+        max-width: none;
+        height: 100dvh;
+        max-height: none;
+        padding: 0;
+        overflow: visible;
+        transform: none;
+        transition:
+            transform 150ms var(--ease-snap),
+            overlay 150ms allow-discrete,
+            display 150ms allow-discrete;
+    }
+    .ui-drawer[open] {
+        transition-duration: 220ms;
+        transition-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+    }
+    .ui-drawer:not([open]) {
+        transform: translateX(-105%);
+    }
+    @starting-style {
+        .ui-drawer[open] {
+            transform: translateX(-105%);
+        }
+    }
+    .ui-drawer::backdrop {
+        background: var(--s-backdrop);
+        transition:
+            background-color 220ms var(--ease-out-strong),
+            overlay 220ms allow-discrete,
+            display 220ms allow-discrete;
+    }
+    @starting-style {
+        .ui-drawer[open]::backdrop {
+            background: transparent;
+        }
+    }
+
+    /* Scrolling stays put behind an open modal, without the page jumping. */
+    html:has(dialog[open]) {
+        overflow: hidden;
+        scrollbar-gutter: stable;
+    }
+}

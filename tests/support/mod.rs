@@ -1,0 +1,149 @@
+#![allow(dead_code)]
+
+use app::models::{Release, Site, Team, TeamRole, User};
+use laravel::model::update;
+
+/// A user who belongs to their current team with the given role...
+pub async fn member(role: TeamRole) -> laravel::Result<(User, Team)> {
+    let user = User::factory().with_role(role).create().await?;
+    let team = Team::find_or_fail(user.current_team_id).await?;
+
+    Ok((user, team))
+}
+
+pub async fn owner() -> laravel::Result<(User, Team)> {
+    member(TeamRole::Owner).await
+}
+
+/// A site in the team that serves `count` releases' newest one, oldest first in the returned list...
+pub async fn site_with_releases(team: &Team, count: usize) -> laravel::Result<(Site, Vec<Release>)> {
+    let mut site = Site::factory().recycle(team).create().await?;
+    let mut releases = Vec::new();
+
+    for _ in 0..count {
+        releases.push(Release::factory().for_(Release::site, &site).create().await?);
+    }
+
+    if let Some(current) = releases.last() {
+        update!(site {
+            current_release: current
+        })
+        .await?;
+    }
+
+    Ok((site, releases))
+}
+
+/// A remote over the engine's `FakeRunner` and `FakeHealthChecker`: nothing leaves the machine.
+/// Clones of the runner share its rules and history, so the test keeps one to script answers and
+/// read what ran.
+pub struct FakeRemote {
+    pub runner: sokmo_engine::FakeRunner,
+    pub health: sokmo_engine::FakeHealthChecker,
+    pub refuse: Option<String>,
+}
+
+impl FakeRemote {
+    pub fn new() -> Self {
+        Self {
+            runner: sokmo_engine::FakeRunner::new(),
+            health: sokmo_engine::FakeHealthChecker::always(200),
+            refuse: None,
+        }
+    }
+
+    pub fn with_health(mut self, health: sokmo_engine::FakeHealthChecker) -> Self {
+        self.health = health;
+        self
+    }
+
+    /// Fails every connection with `reason`, as ssh does when it cannot log in.
+    pub fn refusing(mut self, reason: &str) -> Self {
+        self.refuse = Some(reason.to_owned());
+        self
+    }
+
+    /// Swaps this remote into the app and returns the runner for scripting and assertions.
+    pub fn install(self, app: &laravel::Application) -> sokmo_engine::FakeRunner {
+        let runner = self.runner.clone();
+        app.swap_as(std::sync::Arc::new(self) as std::sync::Arc<dyn app::services::remote::Remote>);
+        runner
+    }
+}
+
+#[async_trait::async_trait]
+impl app::services::remote::Remote for FakeRemote {
+    async fn connect(&self, server: &app::models::Server) -> laravel::Result<app::services::remote::Connection> {
+        if let Some(reason) = &self.refuse {
+            return Err(laravel::Error::msg(reason.clone()));
+        }
+
+        let target = sokmo_engine::ServerTarget {
+            host: server.ip_address.to_string(),
+            port: server.ssh_port as u16,
+            user: "root".to_owned(),
+            key_path: "/tmp/sokmo-fake-key".into(),
+        };
+
+        Ok(app::services::remote::Connection::new(
+            target,
+            std::sync::Arc::new(self.runner.clone()),
+        ))
+    }
+
+    fn health(&self) -> std::sync::Arc<dyn sokmo_engine::HealthChecker> {
+        std::sync::Arc::new(self.health.clone())
+    }
+}
+
+/// The team's GitHub App, signed with a throwaway RSA key from `tests/fixtures`.
+pub async fn github_app(team: &Team) -> laravel::Result<app::models::GitHubApp> {
+    laravel::model::create!(app::models::GitHubApp {
+        team_id: team.id,
+        app_id: 4242u64,
+        slug: "sokmo-test",
+        name: "Sokmo test",
+        client_id: "Iv1.test",
+        html_url: "https://github.com/apps/sokmo-test",
+        client_secret: "client-secret",
+        webhook_secret: WEBHOOK_SECRET,
+        private_key: include_str!("../fixtures/github-app-key.pem"),
+        installation_id: 77u64,
+    })
+    .await
+}
+
+pub const WEBHOOK_SECRET: &str = "whsec-test-secret";
+
+/// GitHub's answers for one deploy: an installation token, the run's artifacts, and the signed
+/// download URL.
+pub fn github_answers_for_deploy(http: &sokmo_github::FakeHttpClient, sha: &str) {
+    http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
+    http.respond(200, artifacts_json(sha));
+    http.redirect(302, "https://pipelines.actions.example/artifact.zip?sig=very-secret");
+}
+
+pub fn artifacts_json(sha: &str) -> String {
+    serde_json::json!({
+        "total_count": 1,
+        "artifacts": [{
+            "id": 9001,
+            "name": format!("sokmo-{sha}"),
+            "size_in_bytes": 18_400_000,
+            "expired": false,
+            "archive_download_url": "https://api.github.com/repos/acme/app/actions/artifacts/9001/zip",
+        }],
+    })
+    .to_string()
+}
+
+/// Gives the release a GitHub build: the run that uploaded `sokmo-<sha>`.
+pub async fn built_by_run(release: &mut Release, run_id: u64) -> laravel::Result<()> {
+    update!(release {
+        github_run_id: Some(run_id),
+        github_installation_id: Some(77u64),
+    })
+    .await?;
+
+    Ok(())
+}

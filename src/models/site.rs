@@ -1,0 +1,215 @@
+use laravel::auth::{Access, policy};
+use laravel::crypt::Encrypted;
+use laravel::db::Json;
+use laravel::model::{BelongsTo, Faker, HasMany, HasOne, IntoCreate, create, factory, model};
+use laravel::prelude::*;
+use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
+use sokmo_engine::{SiteTarget, ValidationError, Workers};
+
+use crate::models::{
+    Daemon, Deployment, HealthCheck, Release, Server, SiteDatabase, Team, TeamRole, User, team_access,
+};
+
+#[model]
+pub struct Site {
+    pub id: u64,
+    pub team_id: u64,
+    pub server_id: u64,
+    pub domain: String,
+    pub repository: String,
+    #[default]
+    pub branch: String,
+    pub runtime: Runtime,
+    pub binary_name: String,
+    pub port: i32,
+    pub current_release_id: Option<u64>,
+    #[default]
+    pub health_path: String,
+    #[default]
+    pub status: SiteStatus,
+    #[serde(skip)]
+    pub environment: Option<Encrypted<String>>,
+    /// Whether the units, Caddy block, cron entry and database are on the server yet...
+    #[default]
+    pub setup_status: SetupStatus,
+    pub setup_error: Option<String>,
+    /// Other domains Caddy serves the app on. The health check stays on `domain`...
+    #[default]
+    pub aliases: Json<Vec<String>>,
+    /// Whether `www.<domain>` (or the apex, when `domain` starts with `www.`) redirects to `domain`...
+    #[default]
+    pub www_redirect: bool,
+    /// How many `queue:work` processes run, 1 to 8...
+    #[default]
+    pub workers: i16,
+    /// The queues the workers take jobs from, in priority order. Empty: the default queue...
+    #[default]
+    pub queues: Json<Vec<String>>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+
+    #[belongs_to]
+    pub team: BelongsTo<Team>,
+    #[belongs_to]
+    pub server: BelongsTo<Server>,
+    #[belongs_to]
+    pub current_release: BelongsTo<Option<Release>>,
+    #[has_many]
+    pub releases: HasMany<Release>,
+    #[has_many]
+    pub deployments: HasMany<Deployment>,
+    #[has_many]
+    pub daemons: HasMany<Daemon>,
+    #[has_many]
+    pub databases: HasMany<SiteDatabase>,
+    #[has_many]
+    pub health_checks: HasMany<HealthCheck>,
+    #[has_one(latest_of_many = HealthCheck::checked_at)]
+    pub latest_check: HasOne<Option<HealthCheck>>,
+    #[has_one(latest_of_many)]
+    pub latest_deployment: HasOne<Option<Deployment>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Runtime {
+    Rust,
+    Go,
+    Php,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupStatus {
+    Pending,
+    Running,
+    Ok,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum SiteStatus {
+    Up,
+    Down,
+    Deploying,
+    Waiting,
+}
+
+impl Site {
+    /// Where the site lives on its server, `/home/sokmo/<slug>`: `releases/`, `current` and `shared/`
+    /// sit under it...
+    pub fn base_dir(&self) -> String {
+        format!("/home/{}/{}", sokmo_engine::APP_USER, self.slug())
+    }
+
+    /// The domain as a slug, such as `shop-example-com`. It names the units, the Caddy file and the
+    /// cron file on the server...
+    pub fn slug(&self) -> String {
+        SiteTarget::slug_for_domain(&self.domain)
+    }
+
+    /// The site as the engine sees it. Fails for values the engine refuses, such as a port below 1024...
+    pub fn target(&self) -> Result<SiteTarget, ValidationError> {
+        let port = u16::try_from(self.port).map_err(|_| ValidationError::Port(0))?;
+        let target = SiteTarget {
+            domain: self.domain.clone(),
+            runtime: match self.runtime {
+                Runtime::Rust => sokmo_engine::Runtime::Rust,
+                Runtime::Go => sokmo_engine::Runtime::Go,
+                Runtime::Php => sokmo_engine::Runtime::Php,
+            },
+            binary_name: self.binary_name.clone(),
+            base_dir: self.base_dir(),
+            port,
+            health_path: self.health_path.clone(),
+            aliases: self.aliases.0.clone(),
+            www_redirect: self.www_redirect,
+            workers: Workers {
+                count: u8::try_from(self.workers).map_err(|_| ValidationError::Workers(0))?,
+                queues: self.queues.0.clone(),
+            },
+        };
+        target.validate()?;
+
+        Ok(target)
+    }
+
+    /// Every host name the site answers on: the domain, the aliases, and the `www` redirect...
+    pub fn hostnames(&self) -> Vec<String> {
+        let mut names = vec![self.domain.clone()];
+        names.extend(self.aliases.iter().cloned());
+        if self.www_redirect {
+            names.push(sokmo_engine::www_counterpart(&self.domain));
+        }
+        names
+    }
+
+    /// The `KEY` names of the site's `.env`, in file order. Values never leave this model...
+    pub fn environment_keys(&self) -> Vec<String> {
+        let Some(environment) = &self.environment else {
+            return Vec::new();
+        };
+
+        environment
+            .lines()
+            .filter_map(environment_key)
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+/// The `KEY` of a `.env` line, or `None` for blank lines and comments...
+pub fn environment_key(line: &str) -> Option<&str> {
+    let line = line.trim();
+
+    if line.starts_with('#') {
+        return None;
+    }
+
+    let (key, _) = line.trim_start_matches("export ").split_once('=')?;
+
+    Some(key.trim())
+}
+
+pub struct SitePolicy;
+
+#[policy]
+impl SitePolicy {
+    pub async fn view(user: &User, site: &Site) -> laravel::Result<Access> {
+        team_access(user, site.team_id, TeamRole::can_view).await
+    }
+
+    pub async fn create(user: &User) -> laravel::Result<Access> {
+        team_access(user, user.current_team_id, TeamRole::can_manage).await
+    }
+
+    pub async fn deploy(user: &User, site: &Site) -> laravel::Result<Access> {
+        team_access(user, site.team_id, TeamRole::can_deploy).await
+    }
+
+    pub async fn update(user: &User, site: &Site) -> laravel::Result<Access> {
+        team_access(user, site.team_id, TeamRole::can_manage).await
+    }
+}
+
+#[factory(Site)]
+pub struct SiteFactory;
+
+impl SiteFactory {
+    fn definition(fake: &mut Faker) -> impl IntoCreate<Site> {
+        let name = fake.unique().slug();
+
+        create!(Site {
+            team: Team::factory(),
+            server: Server::factory(),
+            domain: format!("{name}.example.com"),
+            repository: format!("acme/{name}"),
+            runtime: Runtime::Rust,
+            binary_name: "app",
+            port: fake.number(8000..=8999),
+            status: SiteStatus::Up,
+        })
+    }
+}

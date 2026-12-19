@@ -1,0 +1,236 @@
+mod support;
+
+use app::models::{AccessToken, AuditLog, Deployment, DeploymentStep, Site, StepStatus, TeamRole, TokenScope, Trigger};
+use laravel::model::{create, update};
+use laravel::queue;
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+use serde_json::Value;
+
+fn call(tool: &str, arguments: Value) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": tool, "arguments": arguments },
+    })
+    .to_string()
+}
+
+async fn mcp(app: &Application, token: Option<&str>, body: String) -> TestResponse {
+    let mut request = app
+        .post("/mcp")
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2025-06-18");
+    if let Some(token) = token {
+        request = request.token(token);
+    }
+    request.body(body).await
+}
+
+#[laravel::test]
+async fn a_read_token_lists_only_its_teams_sites(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::member(TeamRole::Owner).await?;
+    let (mine, _) = support::site_with_releases(&team, 1).await?;
+    Site::factory().create().await?;
+    let token = AccessToken::issue(&user, "claude-read", TokenScope::Read).await?;
+
+    let response = mcp(&app, Some(&token.plain_text), call("list_sites", json!({}))).await;
+
+    response.assert_ok();
+    let body = response.json();
+    let sites = body["result"]["structuredContent"]["sites"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(sites.len(), 1, "{body}");
+    assert_eq!(sites[0]["domain"], mine.domain.as_str());
+
+    let token = AccessToken::find_or_fail(token.token.id).await?;
+    assert!(token.last_used_at.is_some());
+    app.assert_database_has(
+        "audit_logs",
+        json!({ "team_id": team.id, "actor_type": "agent", "actor_name": "claude-read", "action": "list_sites", "result": "succeeded" }),
+    )
+    .await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_read_token_cannot_deploy(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let token = AccessToken::issue(&user, "claude-read", TokenScope::Read).await?;
+
+    let response = mcp(
+        &app,
+        Some(&token.plain_text),
+        call("deploy_site", json!({ "site_id": site.id })),
+    )
+    .await;
+
+    let body = response.json();
+    assert!(body["error"].is_object(), "{body}");
+    assert_eq!(Deployment::query().count().await?, 0);
+    app.assert_database_has(
+        "audit_logs",
+        json!({ "actor_type": "agent", "action": "deploy_site", "result": "denied", "target": site.domain }),
+    )
+    .await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_deploy_token_deploys_a_build_by_its_short_sha(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    let (site, mut releases) = support::site_with_releases(&team, 2).await?;
+    support::built_by_run(&mut releases[0], 901).await?;
+    let token = AccessToken::issue(&user, "claude-deploy", TokenScope::Deploy).await?;
+    let short = releases[0].sha[..7].to_uppercase();
+
+    let response = mcp(
+        &app,
+        Some(&token.plain_text),
+        call("deploy_site", json!({ "site_id": site.id, "sha": short })),
+    )
+    .await;
+
+    let body = response.json();
+    assert_eq!(body["result"]["isError"], false, "{body}");
+    let deployment = Deployment::first_where(Deployment::site_id.eq(site.id))
+        .await?
+        .or_abort(404)?;
+    assert_eq!(deployment.release_id, releases[0].id);
+    assert_eq!(deployment.trigger, Trigger::Mcp);
+    assert_eq!(deployment.actor, "claude-deploy");
+    assert_eq!(body["result"]["structuredContent"]["deployment_id"], deployment.id);
+    queue.assert_pushed_times::<app::jobs::RunDeployment>(1);
+
+    // A second deploy while the first is queued is a conflict, not a second deployment.
+    let again = mcp(
+        &app,
+        Some(&token.plain_text),
+        call("deploy_site", json!({ "site_id": site.id })),
+    )
+    .await;
+    let again = again.json();
+    assert_eq!(again["result"]["isError"], true, "{again}");
+    assert_eq!(Deployment::query().count().await?, 1);
+
+    // A commit Sokmo has no build of is refused with a reason.
+    let unknown = mcp(
+        &app,
+        Some(&token.plain_text),
+        call("deploy_site", json!({ "site_id": site.id, "sha": "abcdef0" })),
+    )
+    .await
+    .json();
+    assert!(unknown.to_string().contains("No build of abcdef0"), "{unknown}");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_deploy_log_hides_the_sites_secrets(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let (mut site, releases) = support::site_with_releases(&team, 1).await?;
+    update!(site {
+        environment: "APP_ENV=production\nSTRIPE_SECRET=sk_live_abcdef123\n"
+    })
+    .await?;
+    let deployment = create!(Deployment {
+        team_id: team.id,
+        site: &site,
+        release: &releases[0],
+        trigger: Trigger::Manual,
+        actor: "Asyraf",
+    })
+    .await?;
+    create!(DeploymentStep {
+        deployment_id: deployment.id,
+        position: 1i16,
+        key: "migrate",
+        label: "Run migrations",
+        command: "./app migrate --force",
+        status: StepStatus::Failed,
+        output: "config: stripe=sk_live_abcdef123 env=production\n",
+    })
+    .await?;
+    let token = AccessToken::issue(&user, "claude-read", TokenScope::Read).await?;
+
+    let body = mcp(
+        &app,
+        Some(&token.plain_text),
+        call("deploy_log", json!({ "site_id": site.id })),
+    )
+    .await
+    .json();
+
+    let output = body["result"]["structuredContent"]["steps"][0]["output"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert_eq!(output, "config: stripe=[redacted] env=production\n", "{body}");
+    assert!(!body.to_string().contains("sk_live_abcdef123"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn requests_without_a_valid_token_or_from_another_host_are_refused(app: Application) -> laravel::Result<()> {
+    mcp(&app, None, call("list_servers", json!({})))
+        .await
+        .assert_status(401);
+    mcp(&app, Some("sokmo_not-a-token"), call("list_servers", json!({})))
+        .await
+        .assert_status(401);
+
+    let (user, _) = support::owner().await?;
+    let token = AccessToken::issue(&user, "claude-read", TokenScope::Read).await?;
+    app.post("/mcp")
+        .header("host", "evil.example")
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .token(&token.plain_text)
+        .body(call("list_servers", json!({})))
+        .await
+        .assert_status(403);
+    assert_eq!(AuditLog::query().count().await?, 0);
+
+    Ok(())
+}
+
+/// A browser page on another origin is refused before the token is looked up (`last_used_at` stays empty);
+/// the panel's own origin from `APP_URL` is allowed, and agents send no `Origin` at all.
+#[laravel::test]
+async fn requests_from_another_browser_origin_are_refused(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    let token = AccessToken::issue(&user, "claude-read", TokenScope::Read).await?;
+    let from = |origin: &str| {
+        app.post("/mcp")
+            .header("origin", origin)
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2025-06-18")
+            .token(&token.plain_text)
+            .body(call("list_servers", json!({})))
+    };
+
+    for origin in ["https://attacker.example", "null"] {
+        from(origin).await.assert_status(403);
+    }
+    assert!(AccessToken::find_or_fail(token.token.id).await?.last_used_at.is_none());
+    assert_eq!(AuditLog::query().count().await?, 0);
+
+    let own = url::Url::parse(&laravel::config().app.url)
+        .map(|url| url.origin().ascii_serialization())
+        .unwrap_or_default();
+    from(&own).await.assert_ok();
+
+    Ok(())
+}

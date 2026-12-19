@@ -1,0 +1,64 @@
+use laravel::crypt::Encrypted;
+use laravel::model::{BelongsTo, model};
+use laravel::time::Timestamp;
+
+use crate::models::Team;
+
+/// The team's GitHub App, registered through GitHub's manifest flow. Its secrets are encrypted...
+#[model(table = "github_apps")]
+pub struct GitHubApp {
+    pub id: u64,
+    pub team_id: u64,
+    pub app_id: u64,
+    pub slug: Option<String>,
+    pub name: String,
+    pub client_id: Option<String>,
+    pub html_url: String,
+    #[serde(skip)]
+    pub client_secret: Encrypted<String>,
+    #[serde(skip)]
+    pub webhook_secret: Encrypted<String>,
+    #[serde(skip)]
+    pub private_key: Encrypted<String>,
+    /// The installation the owner set up last, for deploys that do not come from a webhook...
+    pub installation_id: Option<u64>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+
+    #[belongs_to]
+    pub team: BelongsTo<Team>,
+}
+
+impl GitHubApp {
+    /// The issuer for app JWTs: the client ID when GitHub gave one, otherwise the app ID...
+    pub fn jwt_issuer(&self) -> String {
+        self.client_id.clone().unwrap_or_else(|| self.app_id.to_string())
+    }
+
+    /// The page where the owner installs the app on chosen repositories...
+    pub fn install_url(&self) -> Option<String> {
+        self.slug
+            .as_ref()
+            .map(|slug| format!("https://github.com/apps/{slug}/installations/new"))
+    }
+}
+
+/// A webhook delivery that was handled, by its `X-GitHub-Delivery` id, so a redelivery is skipped...
+#[model(table = "github_deliveries")]
+pub struct GitHubDelivery {
+    pub id: u64,
+    pub delivery_id: String,
+    pub event: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+pub struct GitHubAppPolicy;
+
+#[laravel::auth::policy]
+impl GitHubAppPolicy {
+    /// Registering and installing the app is for owners and admins of the current team.
+    pub async fn manage(user: &crate::models::User) -> laravel::Result<laravel::auth::Access> {
+        crate::models::team_access(user, user.current_team_id, crate::models::TeamRole::can_manage).await
+    }
+}

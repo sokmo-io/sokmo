@@ -1,0 +1,305 @@
+use std::net::IpAddr;
+
+use laravel::config::Section;
+use laravel::container::Inject;
+use laravel::model::{create, update};
+use laravel::queue::{Queueable, job};
+use serde_json::json;
+use sokmo_engine::{ProvisionOutcome, ProvisionPlan, ProvisionScripts, ServerTarget, run_provision};
+
+use crate::config::sokmo::Sokmo;
+use crate::jobs::SetUpSite;
+use crate::models::{
+    ActorType, AuditLog, PROVISION_STEPS, ProvisionStep, Server, ServerStatus, SetupStatus, Site, StepStatus,
+};
+use crate::notifications;
+use crate::services::remote::Remote;
+use crate::services::step_log::{self, StepSink};
+
+/// Provisions a server with the 7 scripts in `ops/provision`, as `root`.
+///
+/// A run skips the steps an earlier run finished (`servers.provision_step`), so retrying a failed
+/// provision continues at the step that failed. Each step's status, output and duration go to
+/// `provision_steps` while it runs.
+#[derive(Queueable)]
+pub struct ProvisionServer {
+    pub server: Server,
+}
+
+#[job(name = "servers.provision", tries = 1, timeout = 3.hours(), unique_for = 3.hours())]
+impl ProvisionServer {
+    fn unique_id(&self) -> u64 {
+        self.server.id
+    }
+
+    async fn handle(self, remote: Inject<dyn Remote>, config: Section<Sokmo>) -> laravel::Result<()> {
+        let mut server = self.server;
+        if server.status == ServerStatus::Ready {
+            return Ok(());
+        }
+
+        update!(server {
+            status: ServerStatus::Provisioning,
+            provision_error: None::<String>,
+        })
+        .await?;
+
+        let mut sink = ProvisionSteps::prepare(&server).await?;
+        let completed = u8::try_from(server.provision_step.clamp(0, 7)).unwrap_or_default();
+
+        let failed = |reason: String| ProvisionOutcome::Failed {
+            position: completed + 1,
+            step: PROVISION_STEPS[usize::from(completed.min(6))].0,
+            reason,
+        };
+        let outcome = match remote.connect(&server).await {
+            Err(error) => failed(error.to_string()),
+            Ok(connection) => match plan(&server, &connection.target, &config) {
+                Err(reason) => failed(reason),
+                Ok(plan) => {
+                    let (observer, events) = step_log::channel();
+                    let engine = async {
+                        let mut observer = observer;
+                        run_provision(&plan, &*connection.runner, &mut observer, completed).await
+                    };
+                    let (outcome, stored) = tokio::join!(engine, step_log::record(events, &mut sink));
+                    stored?;
+                    outcome
+                }
+            },
+        };
+
+        let mut server = Server::find_or_fail(server.id).await?;
+        let (result, meta) = match &outcome {
+            ProvisionOutcome::Succeeded => {
+                update!(server {
+                    status: ServerStatus::Ready,
+                    provision_step: PROVISION_STEPS.len() as i16,
+                })
+                .await?;
+
+                // Sites added while the server was provisioning are set up now.
+                let waiting = Site::query()
+                    .filter(Site::server_id.eq(server.id))
+                    .filter(Site::setup_status.is_in([SetupStatus::Pending, SetupStatus::Failed]))
+                    .get()
+                    .await?;
+                for site in waiting {
+                    SetUpSite { site }.dispatch().await?;
+                }
+                ("succeeded", json!({}))
+            }
+            ProvisionOutcome::Failed { position, step, reason } => {
+                sink.fail_unstarted(i16::from(*position), reason).await?;
+                update!(server {
+                    status: ServerStatus::Failed,
+                    provision_error: Some(reason.as_str()),
+                })
+                .await?;
+                ("failed", json!({ "step": step, "reason": reason }))
+            }
+        };
+
+        create!(AuditLog {
+            team_id: server.team_id,
+            actor_type: ActorType::Sokmo,
+            actor_name: "Oyen",
+            action: "server.provision",
+            target: &server.name,
+            result,
+            meta,
+        })
+        .await?;
+
+        notifications::provision_finished(&server, &outcome).await;
+
+        Ok(())
+    }
+}
+
+fn plan(server: &Server, target: &ServerTarget, config: &Sokmo) -> Result<ProvisionPlan, String> {
+    let scripts = ProvisionScripts::from_dir(&laravel::config().app.base_path.join("ops/provision"))
+        .map_err(|error| format!("Sokmo could not read its provision scripts: {error}"))?;
+    let Some(public_key) = &server.ssh_public_key else {
+        return Err("Sokmo has no SSH key for this server. Remove it and add it again.".to_owned());
+    };
+
+    let mut env = vec![("SOKMO_PUBLIC_KEY".to_owned(), public_key.clone())];
+    if let Some(email) = &config.acme_email {
+        env.push(("SOKMO_ACME_EMAIL".to_owned(), email.clone()));
+    }
+    if let Some(panel_ip) = config.panel_ip() {
+        if !is_address_list(panel_ip) {
+            return Err(format!(
+                "SOKMO_PANEL_IP must be IP addresses or networks, such as 198.51.100.7 or 2001:db8::/64, got: {panel_ip}"
+            ));
+        }
+        env.push(("SOKMO_PANEL_IP".to_owned(), panel_ip.to_owned()));
+    }
+
+    ProvisionPlan::new(target, scripts, &env).map_err(|error| error.to_string())
+}
+
+/// Whether `list` is IPv4 or IPv6 addresses or networks, separated by commas or spaces: what step
+/// 6 accepts for `SOKMO_PANEL_IP`.
+fn is_address_list(list: &str) -> bool {
+    let mut items = list.split([',', ' ', '\t']).filter(|item| !item.is_empty()).peekable();
+    items.peek().is_some()
+        && items.all(|item| {
+            let (address, prefix) = item.split_once('/').unwrap_or((item, ""));
+            let Ok(address) = address.parse::<IpAddr>() else {
+                return false;
+            };
+            let max = if address.is_ipv4() { 32 } else { 128 };
+            prefix.is_empty()
+                || (prefix.bytes().all(|b| b.is_ascii_digit()) && prefix.parse::<u8>().is_ok_and(|bits| bits <= max))
+        })
+}
+
+/// The server's 7 step rows, kept up to date while provisioning runs.
+pub struct ProvisionSteps {
+    server_id: u64,
+    steps: Vec<ProvisionStep>,
+}
+
+impl ProvisionSteps {
+    /// Makes sure the 7 rows exist, and resets the steps that have not finished yet.
+    async fn prepare(server: &Server) -> laravel::Result<Self> {
+        for (position, (key, label)) in (1i16..).zip(PROVISION_STEPS) {
+            let existing = ProvisionStep::query()
+                .filter(ProvisionStep::server_id.eq(server.id) & ProvisionStep::position.eq(position))
+                .first()
+                .await?;
+
+            match existing {
+                Some(mut step) if position > server.provision_step => {
+                    update!(step {
+                        status: StepStatus::Pending,
+                        output: "",
+                        duration_ms: None::<i32>,
+                    })
+                    .await?;
+                }
+                Some(_) => {}
+                None => {
+                    create!(ProvisionStep {
+                        server_id: server.id,
+                        position,
+                        key,
+                        label,
+                        command: format!("bash ops/provision/{position:02}-…"),
+                        status: if position <= server.provision_step {
+                            StepStatus::Ok
+                        } else {
+                            StepStatus::Pending
+                        },
+                    })
+                    .await?;
+                }
+            }
+        }
+
+        let steps = ProvisionStep::query()
+            .filter(ProvisionStep::server_id.eq(server.id))
+            .order_by(ProvisionStep::position)
+            .get()
+            .await?;
+
+        Ok(Self {
+            server_id: server.id,
+            steps,
+        })
+    }
+
+    fn step(&mut self, position: i16) -> Option<&mut ProvisionStep> {
+        self.steps.iter_mut().find(|step| step.position == position)
+    }
+
+    /// Marks the step that could not start as failed, for failures before the engine ran it.
+    async fn fail_unstarted(&mut self, position: i16, reason: &str) -> laravel::Result<()> {
+        if let Some(step) = self.step(position)
+            && step.status == StepStatus::Pending
+        {
+            update!(step {
+                status: StepStatus::Failed,
+                output: format!("{reason}\n"),
+                duration_ms: 0,
+            })
+            .await?;
+        }
+
+        Ok(())
+    }
+}
+
+impl StepSink for ProvisionSteps {
+    async fn started(&mut self, position: i16, label: &str, command: &str) -> laravel::Result<()> {
+        if let Some(step) = self.step(position) {
+            update!(step {
+                status: StepStatus::Running,
+                label,
+                command,
+                output: "",
+            })
+            .await?;
+        }
+
+        Ok(())
+    }
+
+    async fn output(&mut self, position: i16, output: &str) -> laravel::Result<()> {
+        if let Some(step) = self.step(position) {
+            update!(step { output }).await?;
+        }
+
+        Ok(())
+    }
+
+    async fn finished(
+        &mut self,
+        position: i16,
+        status: StepStatus,
+        output: &str,
+        duration_ms: i32,
+    ) -> laravel::Result<()> {
+        // A skipped step finished in an earlier run: keep that run's output.
+        if status == StepStatus::Skipped {
+            return Ok(());
+        }
+
+        if let Some(step) = self.step(position) {
+            update!(step {
+                status,
+                output,
+                duration_ms,
+            })
+            .await?;
+        }
+
+        if status == StepStatus::Ok {
+            // Each finished step counts at once, so a crash later resumes after it.
+            update!(Server::query().filter(Server::id.eq(self.server_id)) {
+                provision_step: position,
+            })
+            .await?;
+        }
+
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_address_list;
+
+    #[test]
+    fn panel_addresses_match_what_step_six_accepts() {
+        assert!(is_address_list("198.51.100.7"));
+        assert!(is_address_list("198.51.100.7, 2001:db8::/64"));
+        assert!(is_address_list("10.0.0.0/8 192.0.2.1"));
+        assert!(!is_address_list(""));
+        assert!(!is_address_list("panel.example.com"));
+        assert!(!is_address_list("198.51.100.7/33"));
+        assert!(!is_address_list("198.51.100.7; reboot"));
+    }
+}

@@ -1,0 +1,71 @@
+import type { Id } from './models';
+
+/** Oyen's overall state: sleepy = all up, focused = a deploy is running,
+ * shocked = something failed now, smug = rolled back in the last 30 min. */
+export type OyenMood = 'sleepy' | 'focused' | 'shocked' | 'smug';
+
+export interface AuthUser {
+    id: Id;
+    name: string;
+    email: string;
+}
+
+export interface Team {
+    id: Id;
+    name: string;
+}
+
+export type TeamRole = 'owner' | 'admin' | 'deployer' | 'viewer';
+
+/** A team the user belongs to, for the team switcher. */
+export interface TeamOption extends Team {
+    role: TeamRole;
+}
+
+export interface FlashMessages {
+    success?: string | null;
+    error?: string | null;
+    /** A new access token's plain text, shown once after it is created. */
+    token?: string | null;
+    /** Two-factor recovery codes, sent once right after two-factor sign-in is turned on. */
+    recovery_codes?: string[] | null;
+    /** A webhook channel's signing secret, sent once after it is made or rotated. */
+    secret?: string | null;
+}
+
+/** A site the command palette can jump to or deploy. */
+export interface PaletteSite {
+    id: Id;
+    domain: string;
+    status?: string;
+    server_name?: string;
+}
+
+export interface PaletteServer {
+    id: Id;
+    name: string;
+    status?: string;
+}
+
+/**
+ * Optional: every site and server of the current team, so Cmd/Ctrl+K can
+ * reach them from any page. Without it the palette knows what the user has
+ * already seen this session.
+ */
+export interface PaletteIndex {
+    sites: PaletteSite[];
+    servers: PaletteServer[];
+}
+
+/** Props the backend shares with every page (HandleInertiaRequests::share). */
+export interface SharedProps {
+    auth: { user: AuthUser | null };
+    team: Team | null;
+    /** Every team the user belongs to, by name. */
+    teams?: TeamOption[];
+    oyen: { mood: OyenMood };
+    flash?: FlashMessages | null;
+    name?: string;
+    status?: string | null;
+    palette?: PaletteIndex | null;
+}

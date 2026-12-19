@@ -1,0 +1,39 @@
+# Managed by Sokmo: {{domain}}. Edits are overwritten when the site changes.
+# Installed as /etc/caddy/sites/{{site}}.caddy (imported by /etc/caddy/Caddyfile).
+# Caddy gets and renews the HTTPS certificate for each name once its DNS points
+# here, and redirects HTTP to HTTPS. The first name is the site's domain; the
+# others are its aliases, which serve the same app.
+{{addresses}} {
+	encode zstd gzip
+
+	# Caddy sets X-Forwarded-For, -Proto and -Host. The app must trust
+	# 127.0.0.1 as a proxy to see the visitor's IP and the https scheme.
+	reverse_proxy 127.0.0.1:{{port}} {
+		transport http {
+			# Below the app's idle timeout (75 s for Laravel for Rust, 2 minutes
+			# for Laravel for Go), so Caddy never reuses a connection the app is
+			# closing. Caddy's own default is 2 minutes.
+			keepalive 60s
+		}
+
+		# A deploy restarts the app with `systemctl restart`: the old process
+		# drains for up to SERVER_SHUTDOWN_TIMEOUT, then the new one binds the
+		# port. While nothing listens, Caddy cannot connect and would answer 502.
+		# Instead it holds each request and tries again every 250 ms for up to
+		# 10 s. A request whose connection failed never reached the app, so it
+		# is always retried; a request that reached the app is retried only when
+		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
+		# twice. A request still waiting after 10 s gets the 502.
+		lb_try_duration 10s
+		lb_try_interval 250ms
+	}
+
+	# The app already sends X-Frame-Options and X-Content-Type-Options, so
+	# they are not repeated here. `?` keeps any value the app sets itself.
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
+{{redirects}}

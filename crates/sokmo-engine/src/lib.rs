@@ -1,0 +1,76 @@
+//! Sokmo's engine: the plans that provision a server and deploy a site, and the runners that
+//! carry them out over SSH.
+//!
+//! The panel builds a plan from plain values, then runs it with a [`Runner`], a
+//! [`HealthChecker`] and an [`Observer`] that receives each step's progress and output lines:
+//!
+//! ```no_run
+//! use std::time::Duration;
+//! use sokmo_engine::*;
+//!
+//! # async fn deploy() -> Result<(), Box<dyn std::error::Error>> {
+//! let server = ServerTarget {
+//!     host: "203.0.113.10".into(),
+//!     port: 22,
+//!     user: "sokmo".into(),
+//!     key_path: "/var/lib/sokmo/keys/server-1".into(),
+//! };
+//! let site = SiteTarget {
+//!     domain: "example.com".into(),
+//!     runtime: Runtime::Rust,
+//!     binary_name: "example-app".into(),
+//!     base_dir: "/home/sokmo/example-com".into(),
+//!     port: 8001,
+//!     health_path: "/up".into(),
+//!     aliases: vec!["www.example.com".into()],
+//!     www_redirect: false,
+//!     workers: Workers { count: 2, queues: vec!["high".into(), "default".into()] },
+//! };
+//! let release = Release { sha: "4f2a9c1e".into(), artifact_url: "https://example.net/artifact.zip".into() };
+//!
+//! let plan = DeployPlan::new(&server, site, release, DeployOptions::default())?;
+//! let runner = SshRunner::new(server, SshOptions::pinned("/var/lib/sokmo/known_hosts/server-1"))?;
+//! let health = HttpHealthChecker::new(Duration::from_secs(5))?;
+//! let outcome = run_deploy(&plan, &runner, &health, &mut |event: StepEvent| println!("{event:?}")).await;
+//! println!("{}", outcome.status());
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! [`ProvisionPlan`] (US-1), [`SitePlan`] (US-2) and [`RollbackPlan`] (US-4) work the same way.
+//!
+//! Nothing here touches the panel's database: the observer and the outcome are how results get
+//! out.
+
+pub mod deploy;
+pub mod error;
+pub mod health;
+pub mod provision;
+pub mod runner;
+pub mod shell;
+pub mod site;
+pub mod step;
+pub mod target;
+
+pub use deploy::{
+    APP_USER, DeployOptions, DeployOutcome, DeployPlan, LiveRelease, RollbackOutcome, RollbackPlan, run_deploy,
+    run_rollback,
+};
+pub use error::{HealthError, PlanError, RunnerError, ScriptsError, ValidationError};
+pub use health::{FakeHealth, FakeHealthChecker, HealthChecker, HealthResponse, HttpHealthChecker};
+pub use provision::{
+    PROVISION_STEPS, ProvisionOutcome, ProvisionPlan, ProvisionScript, ProvisionScripts, run_provision,
+};
+pub use runner::{
+    CommandExit, FakeResponse, FakeRunner, HostKeyCheck, LocalRunner, OutputLine, OutputStream, RemoteCommand, Runner,
+    RunningCommand, SshOptions, SshRunner,
+};
+pub use site::{
+    SiteFile, SiteFiles, SitePlan, SiteSetupOutcome, SiteTemplates, TemplateError, env_write_command, render_template,
+    run_site_setup,
+};
+pub use step::{Observer, PlannedStep, StepEvent, StepStatus};
+pub use target::{
+    MAX_ALIASES, MAX_QUEUES, MAX_WORKERS, Release, Runtime, ServerTarget, SiteTarget, UnknownRuntime, Workers,
+    is_queue_name, www_counterpart,
+};

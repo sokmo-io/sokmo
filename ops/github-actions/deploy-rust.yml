@@ -1,0 +1,97 @@
+# Sokmo release build for a Laravel for Rust app.
+#
+# Copy this file to .github/workflows/sokmo.yml in the app's repository and set
+# BINARY_NAME below. On every push to the deploy branch it builds the release
+# binary and the frontend, and uploads them as the artifact `sokmo-<sha>`.
+# Sokmo's GitHub App sees the run finish and deploys that artifact.
+#
+# The artifact holds one file, release.tar.gz (a tarball keeps the binary's
+# executable bit, which artifact zips drop):
+#   <BINARY_NAME>        the release binary
+#   public/              with the Vite build in public/build/
+#   resources/views/     the views the binary renders at runtime
+#   bootstrap/ssr/       only when the app builds for server-side rendering
+name: Sokmo build
+
+on:
+    push:
+        branches: [main]
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: sokmo-build-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    build:
+        name: Build release
+        # Same Ubuntu release as the servers, so the binary links against the same glibc.
+        runs-on: ubuntu-24.04
+        timeout-minutes: 60
+        env:
+            # The binary Cargo builds: your package name, such as `example-app`.
+            BINARY_NAME: example-app
+            # `build:ssr` for Inertia server-side rendering (then set INERTIA_SSR=true in the site's .env).
+            NPM_BUILD_SCRIPT: build
+            CARGO_TERM_COLOR: always
+            CARGO_INCREMENTAL: 0
+            # New apps point Cargo's build-dir at a shared local directory; keep it in target/ here.
+            CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  # The build needs no push access; keep the token out of .git/config.
+                  persist-credentials: false
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+                  cache: npm
+
+            - uses: dtolnay/rust-toolchain@stable
+
+            - uses: Swatinem/rust-cache@v2
+
+            # Frontend first: a missing build is an unstyled site, not an error.
+            - name: Build frontend
+              run: |
+                  npm ci
+                  npm run "$NPM_BUILD_SCRIPT"
+
+            - name: Build binary
+              run: cargo build --release --locked
+
+            - name: Check the build
+              run: |
+                  test -x "target/release/$BINARY_NAME" ||
+                      { echo "::error::target/release/$BINARY_NAME not found. Set BINARY_NAME to the binary Cargo builds."; exit 1; }
+                  test -f public/build/manifest.json || test -f public/build/.vite/manifest.json ||
+                      { echo "::error::No Vite manifest in public/build/. Did npm run build write it?"; exit 1; }
+                  test -d resources/views || { echo "::error::resources/views/ not found."; exit 1; }
+
+            - name: Package
+              run: |
+                  release=dist/release
+                  mkdir -p "$release/resources"
+                  cp "target/release/$BINARY_NAME" "$release/"
+                  cp -a public "$release/public"
+                  # A hot file points every page at a Vite dev server.
+                  rm -f "$release/public/hot"
+                  cp -a resources/views "$release/resources/views"
+                  if [ -d bootstrap/ssr ]; then
+                      mkdir -p "$release/bootstrap"
+                      cp -a bootstrap/ssr "$release/bootstrap/ssr"
+                  fi
+                  tar -C "$release" -czf dist/release.tar.gz .
+                  ls -lh dist/release.tar.gz
+
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: sokmo-${{ github.sha }}
+                  path: dist/release.tar.gz
+                  if-no-files-found: error
+                  # Already gzipped.
+                  compression-level: 0

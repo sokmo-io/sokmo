@@ -1,0 +1,117 @@
+use laravel::auth::{Access, policy};
+use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
+use laravel::prelude::*;
+use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
+
+use crate::models::{Release, Site, Team, TeamRole, User, team_access};
+
+#[model]
+pub struct Deployment {
+    pub id: u64,
+    pub team_id: u64,
+    pub site_id: u64,
+    pub release_id: u64,
+    /// The release the site served before; a failed deploy rolls back to it...
+    pub previous_release_id: Option<u64>,
+    pub trigger: Trigger,
+    pub actor: String,
+    #[default]
+    pub status: DeploymentStatus,
+    pub started_at: Option<Timestamp>,
+    pub finished_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+
+    #[belongs_to]
+    pub team: BelongsTo<Team>,
+    #[belongs_to]
+    pub site: BelongsTo<Site>,
+    #[belongs_to]
+    pub release: BelongsTo<Release>,
+    #[belongs_to]
+    pub previous_release: BelongsTo<Option<Release>>,
+    #[has_many]
+    pub steps: HasMany<DeploymentStep>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Trigger {
+    Push,
+    Manual,
+    Mcp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum DeploymentStatus {
+    Queued,
+    Running,
+    Succeeded,
+    Failed,
+    RolledBack,
+}
+
+impl Deployment {
+    /// Wall time from start to finish, once both are known...
+    pub fn duration_ms(&self) -> Option<i64> {
+        let (started_at, finished_at) = (self.started_at?, self.finished_at?);
+
+        Some(finished_at.duration_since(started_at).as_millis() as i64)
+    }
+}
+
+#[model]
+pub struct DeploymentStep {
+    pub id: u64,
+    pub deployment_id: u64,
+    pub position: i16,
+    pub key: String,
+    pub label: String,
+    pub command: String,
+    #[default]
+    pub status: StepStatus,
+    #[default]
+    pub output: String,
+    pub duration_ms: Option<i32>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+
+    #[belongs_to]
+    pub deployment: BelongsTo<Deployment>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum StepStatus {
+    Pending,
+    Running,
+    Ok,
+    Failed,
+    Skipped,
+}
+
+pub struct DeploymentPolicy;
+
+#[policy]
+impl DeploymentPolicy {
+    pub async fn view(user: &User, deployment: &Deployment) -> laravel::Result<Access> {
+        team_access(user, deployment.team_id, TeamRole::can_view).await
+    }
+}
+
+#[factory(Deployment)]
+pub struct DeploymentFactory;
+
+impl DeploymentFactory {
+    fn definition(fake: &mut Faker) -> impl IntoCreate<Deployment> {
+        create!(Deployment {
+            team: Team::factory(),
+            site: Site::factory(),
+            release: Release::factory(),
+            trigger: Trigger::Manual,
+            actor: fake.name(),
+        })
+    }
+}
