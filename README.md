@@ -2,7 +2,7 @@
 
 Sokmo is an open-source, self-hosted server panel for Laravel apps. It deploys them to your own servers and keeps them running.
 
-*Sokmo* means "always" in the Kelantan dialect of Malay, as in *always up*.
+*Sokmo* means "always" in the Kelantan dialect of Malay, as in *always up*. The servers are guarded by **Oyen**, an orange kampung cat: *Oyen jaga server kau. Sokmo.*
 
 > Status: planning. There is no code yet. Start with [`docs/prd/sokmo-v0.1.md`](docs/prd/sokmo-v0.1.md).
 
@@ -22,6 +22,7 @@ Sokmo is an open-source, self-hosted server panel for Laravel apps. It deploys t
 | [`docs/mcp.md`](docs/mcp.md) | The MCP tools and how they are authorized |
 | [`docs/decisions/`](docs/decisions/) | Decisions made so far and why |
 | [`docs/roadmap.md`](docs/roadmap.md) | v0.1, v0.2 and v0.3 |
+| [`design/oyen/`](design/oyen/) | The Oyen mascot: character sheets, expressions, icons and screen illustrations |
 
 ## License
 
