@@ -4,7 +4,7 @@ use laravel::context::Context;
 use laravel::prelude::*;
 use sokmo_mcp::{McpBody, McpConfig, McpService};
 
-use crate::mcp::{Audit, Panel, Tokens};
+use crate::mcp::{Audit, Call, Panel, Tokens};
 
 /// The MCP endpoint (Streamable HTTP, stateless, JSON responses). Agents authenticate with an
 /// access token as `Authorization: Bearer <token>`; there is no session and no CSRF token.
@@ -15,10 +15,11 @@ use crate::mcp::{Audit, Panel, Tokens};
 pub async fn handle(request: Request) -> laravel::Result<http::Response<McpBody>> {
     let context = Context::current().or_abort(500)?;
     let app_url = &laravel::config().app.url;
+    let call = Arc::new(Call::new(Some(request.ip())));
     let service = McpService::new(
         Arc::new(Panel::new(context.clone())),
-        Arc::new(Tokens::new(context.clone())),
-        Arc::new(Audit::new(context)),
+        Arc::new(Tokens::new(context.clone(), Arc::clone(&call))),
+        Arc::new(Audit::new(context, call)),
         McpConfig::default()
             .with_allowed_hosts(allowed_hosts(app_url))
             .with_allowed_origins(allowed_origins(app_url)),

@@ -1,4 +1,4 @@
-import type { Id } from './models';
+import type { FleetCountsProp, Id } from './models';
 
 /** The fleet's overall state: ok = every site up, deploying = a deploy is running,
  * failing = a site is down or a server failed, recovered = rolled back in the last 30 min. */
@@ -39,12 +39,17 @@ export interface PaletteSite {
     domain: string;
     status?: string;
     server_name?: string;
+    /** The serving release, for "Copy the SHA of …". */
+    release_sha?: string | null;
 }
 
 export interface PaletteServer {
     id: Id;
     name: string;
     status?: string;
+    /** For "Copy the IP of …" and the SSH command. */
+    ip_address?: string;
+    ssh_port?: number;
 }
 
 /**
@@ -63,7 +68,8 @@ export interface SharedProps {
     team: Team | null;
     /** Every team the user belongs to, by name. */
     teams?: TeamOption[];
-    fleet: { overall: FleetOverall };
+    /** `overall` is derived from `counts` on the backend. */
+    fleet: { overall: FleetOverall; counts?: FleetCountsProp | null };
     flash?: FlashMessages | null;
     name?: string;
     status?: string | null;

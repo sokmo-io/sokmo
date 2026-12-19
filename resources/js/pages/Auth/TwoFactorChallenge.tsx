@@ -2,10 +2,10 @@ import { Link, useForm } from '@inertiajs/react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { Button } from '@/components/Button';
-import { Card } from '@/components/Card';
 import { Field, TextInput } from '@/components/Field';
-import { Logo } from '@/components/Logo';
+import { Shield } from '@/components/icons';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
+import { AuthFrame } from '@/components/AuthFrame';
 import type { TwoFactorChallengePageProps } from '@/types/pages';
 
 type Mode = 'code' | 'recovery';
@@ -68,21 +68,26 @@ export default function TwoFactorChallenge({ errors }: TwoFactorChallengePagePro
     const recoveryError = form.errors.recovery_code ?? errors?.recovery_code ?? form.errors.code;
 
     return (
-        <main className="flex min-h-dvh flex-col items-center bg-subtle px-4 pt-[12vh] pb-10 text-fg">
-            <div className="flex w-full max-w-[340px] flex-col items-center gap-5">
-                <Logo size={40} wordmark={false} />
-                <div className="flex flex-col items-center gap-2 text-center">
-                    <h1 id="challenge-title" className="text-2xl font-light tracking-[-0.01em]">
-                        Two-factor authentication
+        <AuthFrame>
+            <div className="flex flex-col gap-6">
+                <div className="flex flex-col gap-1.5">
+                    <span
+                        aria-hidden="true"
+                        className="mb-2 grid size-9 place-items-center rounded-lg border border-line-strong/70 bg-subtle text-accent-fg"
+                    >
+                        <Shield size={16} />
+                    </span>
+                    <h1 id="challenge-title" className="text-display">
+                        One more step
                     </h1>
-                    <p className="text-sm text-pretty text-fg-muted">
+                    <p className="text-[12.5px] text-pretty text-fg-muted">
                         {mode === 'code'
                             ? 'Open your authenticator app and type the six-digit code it shows for Sokmo.'
                             : 'Lost your phone? Type one of the recovery codes you saved. Each one works once.'}
                     </p>
                 </div>
 
-                <Card as="section" aria-labelledby="challenge-title" className="w-full p-4 shadow-xs">
+                <section aria-labelledby="challenge-title">
                     <form ref={formRef} onSubmit={submit} className="flex flex-col gap-4" noValidate>
                         {mode === 'code' ? (
                             <Field key="code" label="Code" error={codeError}>
@@ -107,7 +112,7 @@ export default function TwoFactorChallenge({ errors }: TwoFactorChallengePagePro
                                         maxLength={7}
                                         autoFocus
                                         required
-                                        className="text-center text-lg tracking-[0.3em] sm:text-lg"
+                                        className="min-h-11 text-center text-lg tracking-[0.3em] sm:text-lg"
                                     />
                                 )}
                             </Field>
@@ -143,28 +148,28 @@ export default function TwoFactorChallenge({ errors }: TwoFactorChallengePagePro
                             type="submit"
                             loading={form.processing}
                             loadingText="Verifying…"
-                            className="mt-1 w-full"
+                            className="mt-1 h-9 w-full justify-center"
                         >
                             Verify
                         </Button>
                     </form>
-                </Card>
-                <div className="flex w-full flex-col items-center gap-1 rounded-md border border-line px-4 py-3 text-sm">
+                </section>
+                <div className="-mx-5 -mb-5 flex flex-col items-start gap-0.5 rounded-b-lg border-t border-line bg-subtle px-5 py-3 text-[12.5px] sm:-mx-6 sm:-mb-6 sm:px-6">
                     <button
                         type="button"
                         onClick={toggle}
-                        className="min-h-8 rounded-sm font-medium text-accent-fg hover:underline pointer-coarse:min-h-10"
+                        className="min-h-8 rounded-sm font-medium text-accent-fg hover:underline hover:underline-offset-4 pointer-coarse:min-h-10"
                     >
                         {mode === 'code' ? 'Use a recovery code instead' : 'Use the code from my app'}
                     </button>
                     <Link
                         href="/login"
-                        className="min-h-8 content-center rounded-sm text-fg-muted hover:text-accent-fg hover:underline pointer-coarse:min-h-10"
+                        className="min-h-8 content-center rounded-sm text-fg-muted hover:text-fg hover:underline hover:underline-offset-4 pointer-coarse:min-h-10"
                     >
                         Back to sign in
                     </Link>
                 </div>
             </div>
-        </main>
+        </AuthFrame>
     );
 }

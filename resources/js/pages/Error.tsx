@@ -1,7 +1,12 @@
 import { Link } from '@inertiajs/react';
+import { useEffect, useState } from 'react';
 
+import { CopyButton } from '@/components/Actions';
+import { AuthFrame } from '@/components/AuthFrame';
 import { Button } from '@/components/Button';
-import { Logo } from '@/components/Logo';
+import { CommandPalette, openPalette, readRecents, useShortcutLabel } from '@/components/CommandPalette';
+import { EmptyArt } from '@/components/illustrations';
+import { Kbd } from '@/components/Kbd';
 import type { ErrorPageProps } from '@/types/pages';
 
 interface ErrorCopy {
@@ -44,25 +49,104 @@ function copyFor(status: number): ErrorCopy {
     }
 }
 
-export default function Error({ status, error }: ErrorPageProps) {
+type Recent = ReturnType<typeof readRecents>[number];
+
+export default function Error({ status, error, request_id }: ErrorPageProps) {
     const code = status ?? error?.status ?? 500;
     const copy = copyFor(code);
+    const lost = code === 404;
 
     return (
-        <div className="flex min-h-dvh flex-col bg-canvas text-fg">
-            <header className="flex h-14 items-center border-b border-line-muted px-4 sm:px-6">
-                <Link href="/" className="flex h-10 items-center rounded-md px-1" aria-label="Sokmo, overview">
-                    <Logo />
-                </Link>
-            </header>
-            <main className="flex flex-auto flex-col items-center justify-center px-6 py-12 text-center">
-                <p className="nums text-6xl font-semibold tracking-[-0.03em] text-fg-subtle sm:text-7xl">{code}</p>
-                <h1 className="mt-4 max-w-lg text-2xl font-semibold tracking-[-0.015em] text-balance">{copy.title}</h1>
-                <p className="mt-2 max-w-md text-sm leading-relaxed text-pretty text-fg-muted">{copy.body}</p>
-                <Button href="/" variant="default" icon="home" className="mt-6">
+        <AuthFrame aside={false} panel={false}>
+            <div className="flex flex-col items-start gap-5">
+                <EmptyArt name={code >= 500 ? 'server-error' : 'not-found'} className="-ml-2" />
+                <div className="flex flex-col gap-2">
+                    <p aria-hidden="true" className="lbl num">
+                        error {code}
+                    </p>
+                    <h1 className="text-display text-balance">
+                        <span className="sr-only">Error {code}: </span>
+                        {copy.title}
+                    </h1>
+                    <p className="text-[13px] leading-relaxed text-pretty text-fg-muted">{copy.body}</p>
+                </div>
+                {request_id && code >= 500 && <RequestId id={request_id} />}
+                <Button href="/" variant="default" icon="overview">
                     Back to the overview
                 </Button>
-            </main>
+                {lost && <JumpAnywhere />}
+            </div>
+            {lost && <CommandPalette />}
+        </AuthFrame>
+    );
+}
+
+/** The id of the request that failed, to quote when reporting it: it finds the log line. */
+function RequestId({ id }: { id: string }) {
+    return (
+        <div className="flex w-full flex-col gap-1.5">
+            <span className="lbl">Request ID, to quote if you report this</span>
+            <div className="flex flex-wrap items-center gap-2">
+                <code className="min-w-0 flex-[1_1_200px] rounded-md border border-line bg-panel px-3 py-[7px] font-mono text-[12px] leading-[18px] break-all text-fg">
+                    {id}
+                </code>
+                <CopyButton value={id} label="Copy ID" />
+            </div>
+        </div>
+    );
+}
+
+/** ⌘K, and the last three places this browser visited. Read after mount: they live in localStorage. */
+function JumpAnywhere() {
+    const shortcut = useShortcutLabel();
+    const [recents, setRecents] = useState<Recent[]>([]);
+
+    useEffect(() => {
+        setRecents(readRecents().slice(0, 3));
+    }, []);
+
+    if (!shortcut && recents.length === 0) {
+        return null;
+    }
+
+    return (
+        <div className="flex w-full flex-col gap-3 border-t border-line pt-5">
+            {shortcut && (
+                <button
+                    type="button"
+                    onClick={() => openPalette()}
+                    className="-mx-2 inline-flex items-center gap-1.5 self-start rounded-md px-2 py-1 text-[12.5px] text-fg-muted transition-colors duration-[120ms] hover:bg-hover hover:text-fg"
+                >
+                    <span className="pointer-coarse:hidden">Press</span>
+                    <Kbd className="pointer-coarse:hidden">{shortcut}</Kbd>
+                    <span className="pointer-coarse:hidden">to jump anywhere</span>
+                    <span className="pointer-fine:hidden">Search to jump anywhere</span>
+                </button>
+            )}
+            {recents.length > 0 && (
+                <nav aria-labelledby="recents-title" className="flex flex-col gap-1">
+                    <h2 id="recents-title" className="lbl pb-1">
+                        You were recently on
+                    </h2>
+                    <ul className="-mx-2 flex flex-col">
+                        {recents.map((item) => (
+                            <li key={item.key}>
+                                <Link
+                                    href={item.href}
+                                    className="flex min-h-9 items-baseline gap-2 rounded-md px-2 py-1.5 transition-colors duration-100 hover:bg-hover"
+                                >
+                                    <span className="truncate font-mono text-[12.5px] text-fg">{item.label}</span>
+                                    {item.hint && (
+                                        <span className="truncate font-mono text-[11px] text-fg-subtle">
+                                            {item.hint}
+                                        </span>
+                                    )}
+                                </Link>
+                            </li>
+                        ))}
+                    </ul>
+                </nav>
+            )}
         </div>
     );
 }

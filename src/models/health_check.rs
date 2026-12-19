@@ -5,6 +5,8 @@ use crate::models::Site;
 
 /// How many checks the site page's pulse shows...
 pub const PULSE_LENGTH: u64 = 60;
+/// How many checks the strip on site rows (the sites list, the overview) shows.
+pub const PULSE_STRIP_LENGTH: u64 = 24;
 
 #[model]
 pub struct HealthCheck {

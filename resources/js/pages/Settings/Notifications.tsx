@@ -1,25 +1,26 @@
 import { router, useForm } from '@inertiajs/react';
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
-import { Hash, Mail, MessageSquare, Plus, Send, Webhook, type LucideIcon } from 'lucide-react';
+import { Hash, Mail, MessageSquare, Send, Webhook, type GlyphComponent } from '@/components/icons';
 
-import { ConfirmButton, CopyButton } from '@/components/Actions';
-import { Badge, StatusBadge } from '@/components/Badge';
+import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
+import { Dialog } from '@/components/Dialog';
 import { EmptyState } from '@/components/EmptyState';
 import { Field, TextInput, ValidationMessage } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Icon } from '@/components/Icon';
+import { Menu, type MenuItem } from '@/components/Menu';
 import { PageHeader } from '@/components/PageHeader';
 import { Spinner } from '@/components/Spinner';
-import { SettingsNav } from '@/components/SettingsNav';
+import { Time } from '@/components/Time';
+import { SettingsNav, StatusChip, type ChipTone } from '@/components/SettingsNav';
 import { useFlash } from '@/hooks/useFlash';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { cn } from '@/lib/cn';
-import { formatDateTime, plural, timeAgo } from '@/lib/format';
-import { toneText, type StatusLook } from '@/lib/status';
+import { plural } from '@/lib/format';
 import type {
     ChannelField,
     ChannelLastDelivery,
@@ -36,14 +37,14 @@ const BASE = '/settings/notifications';
 /** How long the page keeps asking for news after a test is sent. */
 const WATCH_MS = 45_000;
 
-const deliveryLook: Record<DeliveryStatus, StatusLook> = {
-    pending: { label: 'Sending', tone: 'neutral', icon: 'pending' },
-    sent: { label: 'Sent', tone: 'ok', icon: 'badge-up' },
-    retrying: { label: 'Retrying', tone: 'warn', icon: 'badge-deploying' },
-    failed: { label: 'Failed', tone: 'bad', icon: 'badge-failed' },
+const deliveryLook: Record<DeliveryStatus, { label: string; tone: ChipTone }> = {
+    pending: { label: 'sending', tone: 'info' },
+    sent: { label: 'sent', tone: 'ok' },
+    retrying: { label: 'retrying', tone: 'warn' },
+    failed: { label: 'failed', tone: 'bad' },
 };
 
-const typeIcon: Record<ChannelType, LucideIcon> = {
+const typeIcon: Record<ChannelType, GlyphComponent> = {
     webhook: Webhook,
     slack: Hash,
     discord: MessageSquare,
@@ -51,17 +52,18 @@ const typeIcon: Record<ChannelType, LucideIcon> = {
     email: Mail,
 };
 
-/** A channel type's line icon in a small bordered square. */
-function TypeMark({ type, size = 'md' }: { type: ChannelType; size?: 'sm' | 'md' }) {
+/** A channel type's glyph (it says where the alert goes) on E's 28px tile; red when its last message failed. */
+function TypeMark({ type, size = 'md', bad = false }: { type: ChannelType; size?: 'sm' | 'md'; bad?: boolean }) {
     return (
         <span
             aria-hidden="true"
             className={cn(
-                'grid shrink-0 place-items-center rounded-md border border-line bg-subtle text-fg-muted',
-                size === 'md' ? 'size-8' : 'size-6',
+                'grid shrink-0 place-items-center rounded-md border',
+                size === 'md' ? 'size-7' : 'size-6',
+                bad ? 'border-transparent bg-danger-muted text-danger-fg' : 'border-line bg-raised text-fg-2',
             )}
         >
-            <Icon name={typeIcon[type] ?? Webhook} size={size === 'md' ? 16 : 14} />
+            <Icon name={typeIcon[type] ?? Webhook} size={14} />
         </span>
     );
 }
@@ -174,10 +176,39 @@ export default function SettingsNotifications({
         setWatchUntil(until);
     }
 
-    function focusAddForm() {
-        document.getElementById('add-channel-title')?.scrollIntoView({ block: 'start' });
-        document.querySelector<HTMLElement>('#add-channel-form input[type="text"]')?.focus();
+    const [adding, setAdding] = useState(false);
+    /** Bumped on each "Add channel" click, so the open form scrolls into view and takes focus again. */
+    const [addSignal, setAddSignal] = useState(0);
+
+    function openAddForm() {
+        setAdding(true);
+        setAddSignal((n) => n + 1);
     }
+
+    // `/settings/notifications#add-channel-title` (the ⌘K action) opens the form, on load or on a later visit.
+    useEffect(() => {
+        if (!can_manage) {
+            return;
+        }
+        const check = () => {
+            if (window.location.hash === '#add-channel-title') {
+                openAddForm();
+                // Drop the hash once used, so a later poll or reload doesn't pull focus back to the form.
+                window.history.replaceState(
+                    window.history.state,
+                    '',
+                    window.location.pathname + window.location.search,
+                );
+            }
+        };
+        check();
+        window.addEventListener('hashchange', check);
+        const stop = router.on('navigate', check);
+        return () => {
+            window.removeEventListener('hashchange', check);
+            stop();
+        };
+    }, [can_manage]);
 
     return (
         <>
@@ -194,25 +225,25 @@ export default function SettingsNotifications({
                     as="section"
                     tone="attention"
                     aria-labelledby="secret-title"
-                    className="flex flex-col gap-3 p-4 motion-safe:animate-enter"
+                    className="flex flex-col gap-3 px-4 py-3.5 motion-safe:animate-enter"
                 >
-                    <div className="flex flex-col gap-1">
+                    <div className="flex flex-col gap-0.5">
                         <h2
                             ref={secretRef}
                             tabIndex={-1}
                             id="secret-title"
-                            className="self-start rounded-sm text-base font-semibold outline-offset-2"
+                            className="self-start rounded-sm text-title outline-offset-2"
                         >
                             Copy the signing secret
                         </h2>
-                        <p className="text-sm">
+                        <p className="text-[12.5px] text-fg-2">
                             It is shown once. Your endpoint uses it to check the{' '}
-                            <code className="font-mono text-[13px]">X-Sokmo-Signature-256</code> header of every
+                            <code className="font-mono text-[12px] text-fg">X-Sokmo-Signature-256</code> header of every
                             request.
                         </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                        <code className="min-w-0 flex-[1_1_280px] rounded-md border border-code-line bg-code px-3 py-1.5 font-mono text-[13px] break-all text-code-fg">
+                        <code className="min-w-0 flex-[1_1_280px] rounded-md border border-line bg-panel px-3 py-[7px] font-mono text-[12px] leading-[18px] break-all text-fg">
                             {secret}
                         </code>
                         <CopyButton value={secret} label="Copy secret" />
@@ -237,10 +268,8 @@ export default function SettingsNotifications({
                             title="No notification channels"
                             level="h3"
                             action={
-                                can_manage ? (
-                                    <Button icon={Plus} onClick={focusAddForm}>
-                                        Add your first channel
-                                    </Button>
+                                can_manage && !adding ? (
+                                    <Button onClick={openAddForm}>Add your first channel</Button>
                                 ) : undefined
                             }
                         >
@@ -257,13 +286,21 @@ export default function SettingsNotifications({
                             description={plural(channels.length, 'channel')}
                             actions={
                                 can_manage ? (
-                                    <Button size="sm" variant="default" icon={Plus} onClick={focusAddForm}>
+                                    <Button
+                                        size="sm"
+                                        variant="default"
+                                        icon="bell"
+                                        id="add-channel-open"
+                                        onClick={openAddForm}
+                                        aria-expanded={adding}
+                                        aria-controls="add-channel-form"
+                                    >
                                         Add channel
                                     </Button>
                                 ) : undefined
                             }
                         />
-                        <ul className="flex flex-col divide-y divide-line-muted">
+                        <ul className="flex flex-col px-2 pb-2">
                             {channels.map((channel) => (
                                 <ChannelCard
                                     key={channel.id}
@@ -280,7 +317,18 @@ export default function SettingsNotifications({
                 )}
             </section>
 
-            {can_manage && <AddChannel types={channel_types} eventTypes={event_types} />}
+            {can_manage && adding && (
+                <AddChannel
+                    types={channel_types}
+                    eventTypes={event_types}
+                    signal={addSignal}
+                    onClose={() => {
+                        setAdding(false);
+                        // The form is gone; put focus back on what opened it.
+                        window.requestAnimationFrame(() => document.getElementById('add-channel-open')?.focus());
+                    }}
+                />
+            )}
 
             <Deliveries deliveries={deliveries} label={label} />
         </>
@@ -341,27 +389,72 @@ function ChannelCard({ channel, eventTypes, types, label, canManage, onTested }:
     }
 
     const shownEvents = channel.events.map(label);
+    const hearsAll = shownEvents.length === eventTypes.length && eventTypes.length > 0;
+    const [asking, setAsking] = useState<'delete' | 'rotate' | null>(null);
+    const locked = busy !== null;
+    const menuItems: MenuItem[] = [
+        {
+            label: editing ? 'Close the editor' : 'Edit',
+            onSelect: () => setEditing((open) => !open),
+            disabled: locked,
+        },
+        ...(channel.type === 'webhook'
+            ? [
+                  {
+                      label: 'New secret',
+                      detail: 'The old one stops working at once',
+                      onSelect: () => setAsking('rotate'),
+                      disabled: locked,
+                  },
+              ]
+            : []),
+        {
+            label: 'Delete',
+            onSelect: () => setAsking('delete'),
+            danger: true,
+            disabled: locked,
+        },
+    ];
+
+    /** True once the open question's request went out. */
+    const sent = useRef(false);
+
+    // The question stays open while its request runs, then closes.
+    useEffect(() => {
+        if (asking && busy === null && sent.current) {
+            sent.current = false;
+            setAsking(null);
+        }
+    }, [busy, asking]);
 
     return (
-        <li className="flex flex-col gap-3 px-4 py-4" aria-labelledby={`channel-${channel.id}`}>
+        <li
+            className="ui-lift relative flex flex-col gap-2.5 rounded-md px-2 py-3 hover:bg-hover [&+&]:before:absolute [&+&]:before:inset-x-2 [&+&]:before:top-0 [&+&]:before:h-px [&+&]:before:bg-line"
+            aria-labelledby={`channel-${channel.id}`}
+        >
             <div className="flex flex-wrap items-start gap-x-3 gap-y-3">
-                <TypeMark type={channel.type} />
-                <div className="flex min-w-0 flex-[1_1_240px] flex-col gap-0.5">
+                <TypeMark type={channel.type} bad={last?.status === 'failed'} />
+                <div className="flex min-w-0 flex-[1_1_240px] flex-col gap-[3px]">
                     <div className="flex flex-wrap items-center gap-2">
                         <h3
                             id={`channel-${channel.id}`}
-                            className="min-w-0 text-sm font-semibold [overflow-wrap:anywhere]"
+                            className="min-w-0 text-[12.5px] font-semibold [overflow-wrap:anywhere]"
                         >
                             {channel.name}
                         </h3>
-                        <Badge>{typeLabel}</Badge>
+                        <span className="inline-flex h-[17px] items-center rounded-[3px] border border-line-strong/70 px-[5px] font-mono text-[10px] text-fg-muted">
+                            {typeLabel}
+                        </span>
                     </div>
-                    <span className="font-mono text-xs text-fg-muted [overflow-wrap:anywhere]">{channel.target}</span>
+                    <span className="font-mono text-[11px] text-fg-subtle [overflow-wrap:anywhere]">
+                        {channel.target}
+                    </span>
                 </div>
                 {canManage && (
-                    <div className="flex flex-wrap gap-2 max-sm:order-last max-sm:w-full">
+                    <div className="flex items-center gap-2 max-sm:order-last max-sm:w-full">
                         <Button
                             variant="default"
+                            size="sm"
                             icon={Send}
                             onClick={() => request('test')}
                             loading={busy === 'test'}
@@ -370,66 +463,36 @@ function ChannelCard({ channel, eventTypes, types, label, canManage, onTested }:
                         >
                             Send test
                         </Button>
-                        <Button
-                            variant="default"
-                            onClick={() => setEditing((open) => !open)}
-                            aria-expanded={editing}
-                            aria-controls={`channel-edit-${channel.id}`}
-                        >
-                            {editing ? 'Close' : 'Edit'}
-                        </Button>
-                        {channel.type === 'webhook' && (
-                            <ConfirmButton
-                                question={`Give “${channel.name}” a new signing secret?`}
-                                description="The old secret stops working at once: your endpoint rejects Sokmo’s requests until you paste the new one there. The new secret is shown once."
-                                confirmLabel="Make a new secret"
-                                busyLabel="Rotating…"
-                                dialogIcon="ssh-key"
-                                onConfirm={() => request('rotate')}
-                                busy={busy === 'rotate'}
-                                disabled={busy !== null && busy !== 'rotate'}
-                                srLabel={`for “${channel.name}”`}
-                            >
-                                New secret
-                            </ConfirmButton>
-                        )}
-                        <ConfirmButton
-                            question={`Delete “${channel.name}”?`}
-                            description={`Alerts stop going to ${channel.target} at once. You can add it again any time.`}
-                            confirmLabel="Delete channel"
-                            busyLabel="Deleting…"
-                            variant="danger"
-                            onConfirm={() => request('delete')}
-                            busy={busy === 'delete'}
-                            disabled={busy !== null && busy !== 'delete'}
-                            srLabel={`“${channel.name}”`}
-                        >
-                            Delete
-                        </ConfirmButton>
+                        <Menu label={`More actions for ${channel.name}`} items={menuItems} />
                     </div>
                 )}
             </div>
 
-            <div className="flex flex-col gap-1.5 sm:pl-11">
-                <span className="text-xs text-fg-muted">
-                    Hears about {shownEvents.length} of {eventTypes.length}
+            <div className="flex flex-col gap-1.5 sm:pl-10">
+                <span className="lbl" title={hearsAll ? shownEvents.join(', ') : undefined}>
+                    {hearsAll
+                        ? `Hears about every event (${eventTypes.length})`
+                        : `Hears about ${shownEvents.length} of ${eventTypes.length}`}
                 </span>
-                {shownEvents.length > 0 ? (
+                {hearsAll ? null : shownEvents.length > 0 ? (
                     <ul className="flex flex-wrap gap-1" aria-label={`Events ${channel.name} hears about`}>
                         {shownEvents.map((name) => (
-                            <li key={name}>
-                                <Badge>{name}</Badge>
+                            <li
+                                key={name}
+                                className="inline-flex h-[20px] items-center rounded-[3px] border border-line-strong/70 px-1.5 text-[11px] text-fg-2"
+                            >
+                                {name}
                             </li>
                         ))}
                     </ul>
                 ) : (
-                    <p className="text-xs text-fg-muted">Nothing yet.</p>
+                    <p className="text-[11.5px] text-fg-muted">Nothing yet.</p>
                 )}
             </div>
 
-            <div aria-live="polite" className="flex flex-col gap-1 sm:pl-11">
+            <div aria-live="polite" className="flex flex-col gap-1 sm:pl-10">
                 {testWaiting ? (
-                    <p className="flex items-center gap-2 text-[13px] text-fg-muted">
+                    <p className="flex items-center gap-2 text-[12px] text-info-fg">
                         <Spinner size={14} /> Test sent to the queue. Waiting for {typeLabel} to answer…
                     </p>
                 ) : testAnswer ? (
@@ -437,11 +500,11 @@ function ChannelCard({ channel, eventTypes, types, label, canManage, onTested }:
                 ) : last ? (
                     <DeliveryLine delivery={last} label={label} prefix="Last" />
                 ) : (
-                    <p className="text-xs text-fg-muted">Nothing sent here yet.</p>
+                    <p className="font-mono text-[11px] text-fg-subtle">nothing sent here yet</p>
                 )}
             </div>
 
-            <FormAlert messages={[error]} className="sm:ml-11" />
+            <FormAlert messages={[error]} className="sm:ml-10" />
 
             {canManage && editing && (
                 <EditChannel
@@ -450,6 +513,48 @@ function ChannelCard({ channel, eventTypes, types, label, canManage, onTested }:
                     eventTypes={eventTypes}
                     onDone={() => setEditing(false)}
                 />
+            )}
+
+            {canManage && (
+                <Dialog
+                    open={asking !== null}
+                    onClose={() => setAsking(null)}
+                    locked={busy !== null}
+                    title={
+                        asking === 'rotate'
+                            ? `Give “${channel.name}” a new signing secret?`
+                            : `Delete “${channel.name}”?`
+                    }
+                    description={
+                        asking === 'rotate'
+                            ? 'The old secret stops working at once: your endpoint rejects Sokmo’s requests until you paste the new one there. The new secret is shown once.'
+                            : `Alerts stop going to ${channel.target} at once. You can add it again any time.`
+                    }
+                >
+                    <div className="flex flex-wrap justify-end gap-2 pt-1">
+                        <Button
+                            variant="default"
+                            onClick={() => setAsking(null)}
+                            disabled={busy !== null}
+                            data-autofocus
+                        >
+                            Cancel
+                        </Button>
+                        <Button
+                            variant="danger"
+                            loading={busy !== null}
+                            loadingText={asking === 'rotate' ? 'Rotating…' : 'Deleting…'}
+                            onClick={() => {
+                                if (asking) {
+                                    sent.current = true;
+                                    request(asking);
+                                }
+                            }}
+                        >
+                            {asking === 'rotate' ? 'Make a new secret' : 'Delete channel'}
+                        </Button>
+                    </div>
+                </Dialog>
             )}
         </li>
     );
@@ -467,17 +572,17 @@ function DeliveryLine({
     const look = deliveryLook[delivery.status] ?? deliveryLook.pending;
     return (
         <>
-            <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
-                <span>{prefix}:</span>
-                <StatusBadge look={look} />
-                <span className="text-fg">{label(delivery.event)}</span>
+            <p className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px] text-fg-subtle">
+                <span className="lbl">{prefix}</span>
+                <StatusChip tone={look.tone}>{look.label}</StatusChip>
+                <span className="font-sans text-[12px] text-fg">{label(delivery.event)}</span>
                 <span aria-hidden="true">·</span>
-                <time dateTime={delivery.created_at}>{timeAgo(delivery.created_at)}</time>
-                {delivery.response_code ? <span className="font-mono">HTTP {delivery.response_code}</span> : null}
+                <Time at={delivery.created_at} />
+                {delivery.response_code ? <span>HTTP {delivery.response_code}</span> : null}
                 {delivery.attempts > 1 && <span>{plural(delivery.attempts, 'try', 'tries')}</span>}
             </p>
             {delivery.error && delivery.status !== 'sent' && (
-                <p className="font-mono text-xs text-danger-fg [overflow-wrap:anywhere]">{delivery.error}</p>
+                <p className="font-mono text-[11px] text-danger-fg [overflow-wrap:anywhere]">{delivery.error}</p>
             )}
         </>
     );
@@ -508,7 +613,7 @@ function EventPicker({ eventTypes, value, onChange, error, legend }: EventPicker
     return (
         <fieldset className="flex flex-col gap-2" aria-describedby={error ? `${id}-error` : undefined}>
             <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                <legend className="text-sm font-semibold">{legend}</legend>
+                <legend className="text-[12.5px] font-semibold">{legend}</legend>
                 <span className="flex gap-1">
                     <button
                         type="button"
@@ -522,11 +627,11 @@ function EventPicker({ eventTypes, value, onChange, error, legend }: EventPicker
                     </button>
                 </span>
             </div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-[repeat(auto-fill,minmax(230px,1fr))]">
+            <div className="-mx-2 grid grid-cols-1 gap-x-2 gap-y-1 sm:grid-cols-[repeat(auto-fill,minmax(230px,1fr))]">
                 {eventTypes.map((event) => (
                     <label
                         key={event.value}
-                        className="flex min-h-10 cursor-pointer items-start gap-2.5 rounded-md border border-line bg-canvas px-3 py-2 transition-colors duration-100 hover:bg-subtle has-checked:border-accent-line has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-accent-fg"
+                        className="flex min-h-10 cursor-pointer items-start gap-2.5 rounded-md border border-transparent px-2 py-2 transition-colors duration-[120ms] hover:bg-hover has-checked:border-line has-checked:bg-subtle has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-(--color-ring)"
                     >
                         <input
                             type="checkbox"
@@ -536,8 +641,8 @@ function EventPicker({ eventTypes, value, onChange, error, legend }: EventPicker
                             className="mt-0.5 size-4 shrink-0 accent-accent focus-visible:outline-none"
                         />
                         <span className="flex min-w-0 flex-col gap-0.5">
-                            <span className="text-sm font-medium">{event.label}</span>
-                            <span className="text-xs leading-snug text-fg-muted">{event.description}</span>
+                            <span className="text-[12.5px] font-medium">{event.label}</span>
+                            <span className="text-[12px] leading-snug text-fg-muted">{event.description}</span>
                         </span>
                     </label>
                 ))}
@@ -564,7 +669,15 @@ interface ChannelFormData {
     email: string;
 }
 
-function AddChannel({ types, eventTypes }: { types: ChannelTypeOption[]; eventTypes: EventTypeOption[] }) {
+interface AddChannelProps {
+    types: ChannelTypeOption[];
+    eventTypes: EventTypeOption[];
+    /** Changes on each "Add channel" click: scroll the form into view and focus its first field. */
+    signal: number;
+    onClose: () => void;
+}
+
+function AddChannel({ types, eventTypes, signal, onClose }: AddChannelProps) {
     const defaults = eventTypes.filter((event) => event.default).map((event) => event.value);
     const form = useForm<ChannelFormData>({
         type: types[0]?.value ?? 'webhook',
@@ -579,6 +692,11 @@ function AddChannel({ types, eventTypes }: { types: ChannelTypeOption[]; eventTy
     const focusError = useFocusFirstError(formRef, form.errors);
     const errors = form.errors as Record<string, string | undefined>;
     const fields = types.find((type) => type.value === form.data.type)?.fields ?? [];
+
+    useEffect(() => {
+        document.getElementById('add-channel-title')?.scrollIntoView({ block: 'start' });
+        formRef.current?.querySelector<HTMLElement>('input[type="text"]')?.focus({ preventScroll: true });
+    }, [signal]);
 
     function submit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
@@ -609,28 +727,31 @@ function AddChannel({ types, eventTypes }: { types: ChannelTypeOption[]; eventTy
         }));
         form.post(`${BASE}/channels`, {
             preserveScroll: true,
-            onSuccess: () => form.reset('name', 'url', 'bot_token', 'chat_id', 'email', 'events'),
+            onSuccess: () => {
+                form.reset('name', 'url', 'bot_token', 'chat_id', 'email', 'events');
+                onClose();
+            },
             onError: focusError,
         });
     }
 
     return (
-        <Card as="section" aria-labelledby="add-channel-title" className="scroll-mt-20">
-            <CardHeader id="add-channel-title" title="Add a channel" />
+        <Card as="section" aria-labelledby="add-channel-title" className="scroll-mt-20 motion-safe:animate-enter">
+            <CardHeader id="add-channel-title" title="Add a channel" description="where alerts go, and which ones" />
             <form
                 id="add-channel-form"
                 ref={formRef}
                 onSubmit={submit}
                 noValidate
-                className="flex max-w-3xl flex-col gap-5 p-4"
+                className="flex max-w-3xl flex-col gap-5 px-4 pt-1 pb-4"
             >
                 <fieldset className="flex flex-col gap-1.5">
-                    <legend className="mb-1.5 text-sm font-semibold">Where to</legend>
-                    <div className="flex flex-wrap gap-2">
+                    <legend className="mb-1.5 text-[12.5px] font-medium">Where to</legend>
+                    <div className="flex flex-wrap gap-1.5">
                         {types.map((type) => (
                             <label
                                 key={type.value}
-                                className="flex h-8 cursor-pointer items-center gap-2 rounded-md border border-line bg-canvas px-3 text-sm text-fg-muted transition-colors duration-100 hover:bg-subtle hover:text-fg has-checked:border-accent has-checked:bg-accent-muted has-checked:font-medium has-checked:text-fg has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-accent-fg pointer-coarse:h-10"
+                                className="flex h-8 cursor-pointer items-center gap-2 rounded-md border border-line px-2.5 text-[12.5px] text-fg-muted transition-colors duration-[120ms] hover:border-line-strong hover:text-fg has-checked:border-accent-line has-checked:bg-accent-muted has-checked:font-medium has-checked:text-fg has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-(--color-ring) pointer-coarse:h-10"
                             >
                                 <input
                                     type="radio"
@@ -702,9 +823,12 @@ function AddChannel({ types, eventTypes }: { types: ChannelTypeOption[]; eventTy
                     error={eventsError(errors)}
                 />
 
-                <div className="border-t border-line-muted pt-4">
+                <div className="flex flex-wrap gap-2 border-t border-line pt-4">
                     <Button type="submit" loading={form.processing} loadingText="Adding…">
                         Add channel
+                    </Button>
+                    <Button variant="default" onClick={onClose} disabled={form.processing}>
+                        Cancel
                     </Button>
                 </div>
             </form>
@@ -826,7 +950,7 @@ function EditChannel({
             ref={formRef}
             onSubmit={submit}
             noValidate
-            className="flex flex-col gap-4 rounded-md border border-line bg-subtle p-4 sm:ml-11"
+            className="flex flex-col gap-4 rounded-md border border-line bg-sunken p-4 sm:ml-10"
         >
             <Field label="Name" error={errors.name}>
                 {({ id, describedBy, invalid }) => (
@@ -873,56 +997,100 @@ function EditChannel({
 
 // ---------------------------------------------------------------- deliveries
 
+/** Didn't arrive (yet): failed for good, or failed and waiting for another try. */
+const isFailed = (delivery: NotificationDelivery) => delivery.status === 'failed' || delivery.status === 'retrying';
+
 function Deliveries({ deliveries, label }: { deliveries: NotificationDelivery[]; label: (event: string) => string }) {
+    const [failedOnly, setFailedOnly] = useState(false);
+    const failedCount = deliveries.filter(isFailed).length;
+    const shown = failedOnly ? deliveries.filter(isFailed) : deliveries;
+
     return (
         <Card as="section" aria-labelledby="deliveries-title">
             <CardHeader
                 id="deliveries-title"
                 title="Recent deliveries"
                 description={deliveries.length > 0 ? `The last ${plural(deliveries.length, 'message')}` : undefined}
+                actions={
+                    deliveries.length > 0 ? (
+                        <button
+                            type="button"
+                            aria-pressed={failedOnly}
+                            onClick={() => setFailedOnly((on) => !on)}
+                            className={cn(
+                                '-mr-2 inline-flex h-[26px] items-center gap-1.5 rounded-md px-2 text-[12px] font-medium transition-colors duration-[120ms] pointer-coarse:h-9',
+                                failedOnly ? 'text-fg hover:bg-hover' : 'text-fg-muted hover:bg-hover hover:text-fg',
+                            )}
+                        >
+                            <span
+                                aria-hidden="true"
+                                className={cn(
+                                    'grid size-3.5 place-items-center rounded-sm border',
+                                    failedOnly ? 'border-accent bg-accent text-fg-on-accent' : 'border-line-strong',
+                                )}
+                            >
+                                {failedOnly && (
+                                    <svg viewBox="0 0 10 10" className="size-2.5">
+                                        <path
+                                            d="M2 5.2 4.1 7.2 8 2.8"
+                                            fill="none"
+                                            stroke="currentColor"
+                                            strokeWidth="1.6"
+                                        />
+                                    </svg>
+                                )}
+                            </span>
+                            Failed only
+                            <span className={cn('num', failedCount > 0 ? 'text-danger-fg' : 'text-fg-subtle')}>
+                                {failedCount}
+                            </span>
+                        </button>
+                    ) : undefined
+                }
             />
             {deliveries.length === 0 ? (
-                <p className="px-4 py-6 text-sm text-fg-muted">
+                <p className="mx-4 mb-4 rounded-md border border-dashed border-line-strong/70 px-3 py-2.5 text-[12px] text-fg-subtle">
                     Nothing sent yet. Every alert and test shows here, newest first, with how the other end answered.
                 </p>
+            ) : shown.length === 0 ? (
+                <p className="mx-4 mb-4 rounded-md border border-dashed border-line-strong/70 px-3 py-2.5 text-[12px] text-fg-subtle">
+                    None of the last {plural(deliveries.length, 'message')} failed.
+                </p>
             ) : (
-                <ul className="flex flex-col divide-y divide-line-muted">
-                    {deliveries.map((delivery) => {
+                <ul className="flex flex-col px-2 pb-2">
+                    {shown.map((delivery) => {
                         const look = deliveryLook[delivery.status] ?? deliveryLook.pending;
                         const when = delivery.sent_at ?? delivery.created_at;
                         return (
                             <li
                                 key={delivery.id}
-                                className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-1.5 px-4 py-3 sm:grid-cols-[auto_minmax(0,1fr)_auto]"
+                                className="ui-lift grid grid-cols-[28px_minmax(0,1fr)] items-start gap-x-[11px] gap-y-1.5 rounded-md px-2 py-[9px] hover:bg-hover sm:grid-cols-[28px_minmax(0,1fr)_auto]"
                             >
-                                <Icon name={look.icon} size={16} className={cn('mt-0.5', toneText[look.tone])} />
-                                <span className="flex min-w-0 flex-col gap-0.5">
-                                    <span className="text-sm font-medium [overflow-wrap:anywhere]">
+                                <TypeMark type={delivery.channel_type} bad={delivery.status === 'failed'} />
+                                <span className="flex min-w-0 flex-col gap-[3px]">
+                                    <span className="text-[12.5px] leading-[1.35] font-medium [overflow-wrap:anywhere]">
                                         {delivery.title}
                                     </span>
-                                    <span className="flex flex-wrap items-center gap-x-1.5 text-xs text-fg-muted">
-                                        <Icon name={typeIcon[delivery.channel_type] ?? Webhook} size={12} />
-                                        <span className="font-medium text-fg [overflow-wrap:anywhere]">
+                                    <span className="flex flex-wrap items-center gap-x-1.5 font-mono text-[11px] text-fg-subtle">
+                                        <span className="text-fg-2 [overflow-wrap:anywhere]">
                                             {delivery.channel_name}
                                         </span>
                                         <span aria-hidden="true">·</span>
                                         <span>{label(delivery.event)}</span>
                                         <span aria-hidden="true">·</span>
-                                        <time dateTime={when} title={formatDateTime(when)}>
-                                            {timeAgo(when)}
-                                        </time>
+                                        <Time at={when} />
                                     </span>
                                     {delivery.error && delivery.status !== 'sent' && (
-                                        <span className="font-mono text-xs text-danger-fg [overflow-wrap:anywhere]">
+                                        <span className="font-mono text-[11px] text-danger-fg [overflow-wrap:anywhere]">
                                             {delivery.error}
                                         </span>
                                     )}
                                 </span>
-                                <span className="col-start-2 flex flex-wrap items-center gap-x-3 gap-y-1 sm:col-start-3 sm:flex-col sm:items-end sm:gap-1">
-                                    <StatusBadge look={look} />
+                                <span className="flex flex-wrap items-center gap-x-3 gap-y-1 max-sm:col-start-2 sm:flex-col sm:items-end sm:gap-1">
+                                    <StatusChip tone={look.tone}>{look.label}</StatusChip>
                                     <span
                                         className={cn(
-                                            'font-mono text-xs text-fg-muted',
+                                            'font-mono text-[11px] text-fg-subtle',
                                             !delivery.response_code && delivery.attempts <= 1 && 'sr-only',
                                         )}
                                     >

@@ -18,6 +18,18 @@ async fn demo_owner(app: &Application) -> laravel::Result<User> {
         .or_abort(404)
 }
 
+/// The demo fleet: three sites up, sg-prod-2 still provisioning.
+fn fleet_counts() -> serde_json::Value {
+    json!({
+        "sites_up": 3,
+        "sites_down": 0,
+        "sites_deploying": 0,
+        "sites_waiting": 0,
+        "servers_failed": 0,
+        "servers_provisioning": 1,
+    })
+}
+
 async fn site(domain: &str) -> laravel::Result<Site> {
     Site::first_where(Site::domain.eq(domain)).await?.or_abort(404)
 }
@@ -41,6 +53,8 @@ async fn the_overview_shows_the_fleet_and_the_diary(app: Application) -> laravel
         })
         .scope("team", |team| team.has("id").equals("name", "Personal"))
         .equals("fleet.overall", "recovered")
+        .equals("fleet.counts", fleet_counts())
+        .equals("counts", fleet_counts())
         .scope("summary", |summary| {
             summary
                 .equals("sites_up", 3)
@@ -69,6 +83,13 @@ async fn the_overview_shows_the_fleet_and_the_diary(app: Application) -> laravel
                         .equals("release_sha", "2f8e6c1")
                         .has("response_ms")
                         .has("note")
+                        .has_count("pulse", 24)
+                        .scope("pulse.23", |check| {
+                            check
+                                .equals("status_code", 200)
+                                .has("response_ms")
+                                .equals("checked_at", "2026-12-19T11:59:00Z")
+                        })
                 })
         })
         .has_count("diary", 15)
@@ -176,6 +197,9 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
                 .equals("release_sha", "2f8e6c1")
                 .has("last_deploy_at")
                 .has("response_ms")
+                .has_count("pulse", 24)
+                .equals("pulse.0.checked_at", "2026-12-19T11:36:00Z")
+                .equals("pulse.23.checked_at", "2026-12-19T11:59:00Z")
         });
 
     app.get("/sites/create")
@@ -316,13 +340,19 @@ async fn a_rolled_back_deployment_explains_the_cause(app: Application) -> larave
                 .equals("status", "failed")
                 .has("output")
                 .equals("duration_ms", 1150)
+                .equals("started_at", "2026-12-19T11:46:05.18Z")
+                .equals("finished_at", "2026-12-19T11:46:06.33Z")
+                .equals("typical_duration_ms", None::<i64>)
         })
         .equals("steps.7.key", "rollback")
         .equals("steps.7.status", "ok")
         .equals("can_deploy", true)
         .scope("log.0", |line| {
-            line.equals("t", "2026-12-19T11:46:00Z")
+            line.equals("n", 1)
+                .equals("t", "2026-12-19T11:46:00Z")
                 .has("msg")
+                .equals("step_key", "download")
+                .equals("level", "info")
                 .equals("kind", "info")
         })
         .scope("cause", |cause| {
@@ -337,6 +367,7 @@ async fn a_rolled_back_deployment_explains_the_cause(app: Application) -> larave
 #[laravel::test]
 async fn the_agents_and_audit_pages_render(app: Application) -> laravel::Result<()> {
     let owner = demo_owner(&app).await?;
+    let sg2 = Server::first_where(Server::name.eq("sg-prod-2")).await?.or_abort(404)?;
 
     app.get("/agents")
         .acting_as(&owner)
@@ -369,6 +400,9 @@ async fn the_agents_and_audit_pages_render(app: Application) -> laravel::Result<
                 .equals("target", "sg-prod-2")
                 .equals("result", "running")
                 .has("created_at")
+                .equals("target_type", "server")
+                .equals("target_id", sg2.id)
+                .equals("target_url", format!("/servers/{}", sg2.id))
         });
 
     Ok(())

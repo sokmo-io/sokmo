@@ -3,20 +3,24 @@ import type { ComponentPropsWithoutRef, ElementType, ReactNode } from 'react';
 import { cn } from '@/lib/cn';
 
 /*
- * The panel's box, as Primer's Box/BorderBox: a 1px border, 6px corners and
- * no shadow. Tinted tones are for callouts only (a failed setup, a warning).
+ * A section of a page: a graphite panel with one hairline and 8px corners
+ * (direction E). Its heading row is compact (13px title, muted sub-line);
+ * rows inside take a hover fill and are split by inset hairlines.
+ *
+ * Tinted tones are callouts (a failed setup, a likely cause): a soft wash
+ * of the status colour with a thin tinted outline.
  */
 
 export type CardTone = 'default' | 'subtle' | 'success' | 'attention' | 'danger' | 'done' | 'accent';
 
 const tones: Record<CardTone, string> = {
-    default: 'border-line bg-canvas',
-    subtle: 'border-line bg-subtle',
-    success: 'border-success-line bg-success-muted',
-    attention: 'border-attention-line bg-attention-muted',
-    danger: 'border-danger-line bg-danger-muted',
-    done: 'border-done-line bg-done-muted',
-    accent: 'border-accent-line bg-accent-muted',
+    default: 'plane',
+    subtle: 'rounded-lg border border-line bg-subtle',
+    success: 'rounded-lg border border-success-line bg-success-muted',
+    attention: 'rounded-lg border border-attention-line bg-attention-muted',
+    danger: 'rounded-lg border border-danger-line bg-danger-muted',
+    done: 'rounded-lg border border-line bg-subtle',
+    accent: 'rounded-lg border border-accent-line bg-accent-muted',
 };
 
 type CardElement = 'div' | 'section' | 'article' | 'aside' | 'li' | 'header' | 'figure' | 'form' | 'ul' | 'ol';
@@ -24,7 +28,7 @@ type CardElement = 'div' | 'section' | 'article' | 'aside' | 'li' | 'header' | '
 type CardProps<T extends CardElement> = {
     as?: T;
     tone?: CardTone;
-    /** A dashed border, for something not there yet. */
+    /** A dashed outline, for something not there yet. */
     dashed?: boolean;
     children?: ReactNode;
 } & Omit<ComponentPropsWithoutRef<T>, 'children'>;
@@ -40,7 +44,12 @@ export function Card<T extends CardElement = 'div'>({
     const Component: ElementType = as ?? 'div';
     return (
         <Component
-            className={cn('min-w-0 rounded-md border text-fg', tones[tone], dashed && 'border-dashed', className)}
+            className={cn(
+                'min-w-0 text-fg',
+                tones[tone],
+                dashed && 'rounded-lg border border-dashed border-line-strong bg-transparent',
+                className,
+            )}
             {...(rest as Record<string, unknown>)}
         >
             {children}
@@ -48,7 +57,7 @@ export function Card<T extends CardElement = 'div'>({
     );
 }
 
-/** A box's header row, as on GitHub: subtle fill, a rule under it, title on the left, actions on the right. */
+/** A section's heading row: a 13px title, a muted sub-line beside it, quiet actions on the right. */
 export function CardHeader({
     title,
     id,
@@ -68,22 +77,17 @@ export function CardHeader({
 }) {
     const Heading = level;
     return (
-        <div
-            className={cn(
-                'flex min-h-12 flex-wrap items-center gap-x-3 gap-y-2 rounded-t-md border-b border-line bg-subtle px-4 py-2.5',
-                className,
-            )}
-        >
+        <div className={cn('flex min-h-11 flex-wrap items-center gap-x-2.5 gap-y-1 px-4 pt-3 pb-2', className)}>
             {title !== undefined && (
-                <div className="flex min-w-0 flex-[1_1_auto] flex-col gap-0.5">
-                    <Heading id={id} className="text-sm leading-tight font-semibold text-fg">
+                <div className="flex min-w-0 flex-[1_1_auto] flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                    <Heading id={id} className="text-title text-fg">
                         {title}
                     </Heading>
-                    {description && <p className="text-xs text-fg-muted">{description}</p>}
+                    {description && <p className="min-w-0 text-[12px] leading-4 text-fg-muted">{description}</p>}
                 </div>
             )}
             {children}
-            {actions && <div className="ml-auto flex flex-wrap items-center gap-2">{actions}</div>}
+            {actions && <div className="ml-auto flex flex-wrap items-center gap-2 text-[12px]">{actions}</div>}
         </div>
     );
 }

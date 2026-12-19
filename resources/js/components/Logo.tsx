@@ -19,8 +19,9 @@ const WORDMARK =
 const LOCKUP_WIDTH = 185.37;
 
 /**
- * The Sokmo logo: the orange mark, and the wordmark in near-black (light) or
- * white (dark). Decorative: the link or heading around it carries the name.
+ * The Sokmo logo: the green mark (deep green #188F5B on light, #2FBF7F on dark),
+ * and the wordmark in near-black (light) or white (dark). Decorative: the link or
+ * heading around it carries the name.
  */
 export function Logo({ size = 20, wordmark = true, className }: LogoProps) {
     const width = wordmark ? LOCKUP_WIDTH : 48;
@@ -34,7 +35,7 @@ export function Logo({ size = 20, wordmark = true, className }: LogoProps) {
             height={size}
             className={cn('shrink-0', className)}
         >
-            <g fill="#F26412">
+            <g className="fill-[#188F5B] dark:fill-[#2FBF7F]">
                 {MARK.map((d) => (
                     <path key={d} d={d} />
                 ))}

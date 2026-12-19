@@ -2,15 +2,16 @@ import { router, usePage } from '@inertiajs/react';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
 import { ConfirmButton, CopyButton } from '@/components/Actions';
-import { Badge, StatusDot } from '@/components/Badge';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Field, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Icon } from '@/components/Icon';
 import { PageHeader } from '@/components/PageHeader';
-import { SettingsNav } from '@/components/SettingsNav';
+import { SettingsNav, StatusChip } from '@/components/SettingsNav';
+import { Webhook } from '@/components/icons';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
+import { cn } from '@/lib/cn';
 import type { SettingsGitHubPageProps } from '@/types/pages';
 
 /** GitHub logins: letters, digits and single hyphens inside, at most 39 characters. */
@@ -38,7 +39,10 @@ function summarise(manifest: string): ManifestSummary | null {
         if (typeof data !== 'object' || data === null) {
             return null;
         }
-        const record = data as { default_permissions?: unknown; default_events?: unknown };
+        const record = data as {
+            default_permissions?: unknown;
+            default_events?: unknown;
+        };
         const permissions =
             typeof record.default_permissions === 'object' && record.default_permissions !== null
                 ? Object.entries(record.default_permissions as Record<string, unknown>).map(
@@ -79,7 +83,6 @@ export default function SettingsGitHub({
     return (
         <>
             <PageHeader
-                icon="github"
                 crumbs={[{ label: 'Settings' }, { label: 'GitHub' }]}
                 title="GitHub"
                 description="Sokmo deploys when a push to a site's branch finishes its GitHub Actions build. For that it needs its own GitHub App on your account or organization."
@@ -110,28 +113,28 @@ export default function SettingsGitHub({
 
                 {app ? (
                     <Card as="section" aria-labelledby="app-title">
-                        <CardHeader title="GitHub App" />
-                        <div className="flex flex-col gap-3 p-4">
+                        <CardHeader title="GitHub App" description="pushes that deploy" />
+                        <div className="flex flex-col gap-3 px-4 pt-1 pb-4">
                             <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                                <span className="grid size-9 shrink-0 place-items-center rounded-md border border-line bg-subtle text-fg">
-                                    <Icon name="github" size={18} />
+                                <span
+                                    aria-hidden="true"
+                                    className="grid size-9 shrink-0 place-items-center rounded-lg border border-line-strong/70 bg-subtle text-fg-2"
+                                >
+                                    <Icon name="github" size={16} />
                                 </span>
-                                <h2 id="app-title" className="min-w-0 text-base font-semibold [overflow-wrap:anywhere]">
+                                <h2
+                                    id="app-title"
+                                    className="min-w-0 font-mono text-[13px] font-medium [overflow-wrap:anywhere]"
+                                >
                                     {app.name}
                                 </h2>
                                 {app.installed ? (
-                                    <Badge tone="ok">
-                                        <StatusDot tone="ok" size={6} />
-                                        Connected
-                                    </Badge>
+                                    <StatusChip tone="ok">connected</StatusChip>
                                 ) : (
-                                    <Badge tone="warn">
-                                        <StatusDot tone="warn" size={6} />
-                                        Not installed yet
-                                    </Badge>
+                                    <StatusChip tone="warn">not installed yet</StatusChip>
                                 )}
                             </div>
-                            <p className="max-w-2xl text-sm leading-relaxed text-fg-muted">
+                            <p className="max-w-2xl text-[12.5px] leading-relaxed text-fg-muted">
                                 {app.installed
                                     ? 'The app is on watch. A push to a site’s branch deploys it once its GitHub Actions build passes.'
                                     : 'The app is registered. Install it on the repositories you deploy, so GitHub tells Sokmo about pushes.'}
@@ -155,9 +158,14 @@ export default function SettingsGitHub({
                     </Card>
                 ) : (
                     <Card as="section" aria-labelledby="connect-title">
-                        <CardHeader id="connect-title" title="Connect GitHub" />
-                        <div className="flex flex-col gap-4 p-4">
-                            <ol className="flex flex-col gap-3 text-sm">
+                        <CardHeader
+                            id="connect-title"
+                            title="Connect GitHub"
+                            description="two steps on github.com"
+                            actions={<StatusChip tone="muted">not connected</StatusChip>}
+                        />
+                        <div className="flex flex-col gap-4 px-4 pt-1 pb-4">
+                            <ol className="flex flex-col gap-2.5 text-[12.5px]">
                                 <Step n={1}>
                                     <strong className="font-semibold">Register.</strong> GitHub opens with Sokmo&apos;s
                                     settings filled in. Check the name and press <em>Create GitHub App</em>.
@@ -167,7 +175,7 @@ export default function SettingsGitHub({
                                     deploys. GitHub sends you back here.
                                 </Step>
                             </ol>
-                            <p className="text-sm text-fg-muted">
+                            <p className="text-[12.5px] text-fg-muted">
                                 Registering under{' '}
                                 {organization ? (
                                     <>
@@ -195,40 +203,53 @@ export default function SettingsGitHub({
                 )}
             </form>
 
-            <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
+            <div className="grid grid-cols-1 items-start gap-3.5 lg:grid-cols-[minmax(0,1fr)_320px]">
                 <Card as="section" aria-labelledby="webhook-title">
-                    <CardHeader id="webhook-title" title="Webhook" />
-                    <div className="flex flex-col gap-3 p-4">
-                        <p className="text-sm text-fg-muted">
+                    <CardHeader id="webhook-title" title="Webhook" description="signed deliveries from GitHub" />
+                    <div className="flex flex-col gap-3 px-4 pt-1 pb-4">
+                        <p className="text-[12.5px] text-fg-muted">
                             GitHub sends pushes and finished workflow runs here. The manifest sets it for you, so there
                             is nothing to paste. Each delivery is checked against the app&apos;s secret.
                         </p>
                         <div className="flex flex-wrap items-center gap-2">
-                            <code className="min-w-0 flex-[1_1_240px] rounded-md border border-line bg-subtle px-3 py-1.5 font-mono text-[13px] break-all text-fg">
-                                {webhook_url}
-                            </code>
+                            <span className="flex min-w-0 flex-[1_1_240px] items-center gap-2.5 rounded-md border border-line bg-sunken px-3 py-[7px]">
+                                <Webhook size={14} aria-hidden="true" className="shrink-0 text-fg-muted" />
+                                <code className="min-w-0 font-mono text-[12px] leading-[18px] break-all text-fg">
+                                    {webhook_url}
+                                </code>
+                            </span>
                             <CopyButton value={webhook_url} label="Copy URL" />
                         </div>
                     </div>
                     {asked && (asked.permissions.length > 0 || asked.events.length > 0) && (
-                        <div className="flex flex-col gap-2 border-t border-line-muted p-4">
-                            <h3 className="text-sm font-semibold">What the app may do</h3>
+                        <div className="flex flex-col gap-2.5 border-t border-line px-4 pt-3 pb-4">
+                            <h3 className="lbl">What the app may do</h3>
                             <ul className="flex flex-wrap gap-1.5" aria-label="Permissions">
                                 {asked.permissions.map(([name, level]) => (
                                     <li key={name}>
-                                        <Badge tone={level === 'write' ? 'warn' : 'neutral'} mono>
-                                            {name}: {level}
-                                        </Badge>
+                                        <span
+                                            className={cn(
+                                                'inline-flex h-[20px] items-center rounded-[3px] border px-1.5 font-mono text-[10.5px]',
+                                                level === 'write'
+                                                    ? 'border-attention-line text-attention-fg'
+                                                    : 'border-line-strong/70 text-fg-muted',
+                                            )}
+                                        >
+                                            {name}
+                                            <span className={level === 'write' ? 'font-medium' : 'text-fg'}>
+                                                :{level}
+                                            </span>
+                                        </span>
                                     </li>
                                 ))}
                             </ul>
                             {asked.events.length > 0 && (
-                                <p className="text-sm text-fg-muted">
+                                <p className="text-[12.5px] text-fg-muted">
                                     Listens for{' '}
                                     {asked.events.map((event, index) => (
                                         <span key={event}>
                                             {index > 0 && (index === asked.events.length - 1 ? ' and ' : ', ')}
-                                            <code className="font-mono text-[13px] text-fg">{event}</code>
+                                            <code className="font-mono text-[12px] text-fg">{event}</code>
                                         </span>
                                     ))}
                                     .
@@ -241,15 +262,15 @@ export default function SettingsGitHub({
                 {canManage && (
                     <Card as="section" aria-labelledby="where-title">
                         <CardHeader id="where-title" title={app ? 'Start over' : 'An organization’s repos?'} />
-                        <div className="flex flex-col gap-3 p-4">
+                        <div className="flex flex-col gap-3 px-4 pt-1 pb-4">
                             {app ? (
                                 <>
-                                    <p className="text-sm text-fg-muted">
+                                    <p className="text-[12.5px] text-fg-muted">
                                         Register a new app if the old one was deleted on GitHub or you want it under
                                         another account. Sokmo forgets {app.name} here; delete it on GitHub yourself.
                                     </p>
                                     <OrganizationForm current={organization} />
-                                    <div className="border-t border-line-muted pt-3">
+                                    <div className="border-t border-line pt-3">
                                         <ConfirmButton
                                             icon="rollback"
                                             variant="danger"
@@ -274,7 +295,7 @@ export default function SettingsGitHub({
                                 </>
                             ) : (
                                 <>
-                                    <p className="text-sm text-fg-muted">
+                                    <p className="text-[12.5px] text-fg-muted">
                                         Register the app under the organization that owns them. You need to be an owner
                                         of it.
                                     </p>
@@ -291,14 +312,14 @@ export default function SettingsGitHub({
 
 function Step({ n, children }: { n: number; children: ReactNode }) {
     return (
-        <li className="flex gap-3">
+        <li className="flex items-start gap-3">
             <span
                 aria-hidden="true"
-                className="nums grid size-6 shrink-0 place-items-center rounded-full border border-line bg-subtle text-xs font-semibold text-fg-muted"
+                className="num grid size-[22px] shrink-0 place-items-center rounded-full border border-line-strong bg-panel text-[11px] text-fg-muted"
             >
                 {n}
             </span>
-            <span className="pt-0.5 leading-relaxed">{children}</span>
+            <span className="leading-relaxed">{children}</span>
         </li>
     );
 }

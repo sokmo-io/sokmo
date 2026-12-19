@@ -1,16 +1,22 @@
 //! Response structs shared by several pages. Pages get these, never whole models.
 
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 
+use laravel::db::{self, col};
 use laravel::model::IntoEager;
 use laravel::prelude::*;
 use laravel::time::{Dates, Timestamp};
 use serde::Serialize;
 use serde_json::Value;
+use sokmo_mcp::ToolName;
 
+use crate::http::handlers::{
+    agents, deployments, github_settings, notification_settings, servers, site_environments, sites,
+};
 use crate::models::{
-    ActorType, AuditLog, Deployment, DeploymentStatus, Runtime, Server, ServerMetric, ServerStatus, SetupStatus, Site,
-    SiteStatus, short_sha,
+    ActorType, AuditLog, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_STRIP_LENGTH, Runtime, Server,
+    ServerMetric, ServerStatus, SetupStatus, Site, SiteStatus, short_sha,
 };
 
 #[derive(Serialize)]
@@ -204,6 +210,44 @@ pub struct SiteCard {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response_ms: Option<i32>,
     pub note: String,
+    /// The last [`PULSE_STRIP_LENGTH`] health checks, oldest first.
+    pub pulse: Vec<PulseCheck>,
+}
+
+/// One health check, for a pulse strip or the site page's chart.
+#[derive(Serialize)]
+pub struct PulseCheck {
+    pub status_code: i32,
+    /// Missing when the check got no answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response_ms: Option<i32>,
+    pub checked_at: Timestamp,
+}
+
+impl From<&HealthCheck> for PulseCheck {
+    fn from(check: &HealthCheck) -> Self {
+        Self {
+            status_code: check.status_code,
+            response_ms: check.response_ms,
+            checked_at: check.checked_at,
+        }
+    }
+}
+
+/// The site's last [`PULSE_STRIP_LENGTH`] checks, per site in one query: eager loads limit per
+/// parent. Read them with [`pulse_strip`].
+pub fn recent_checks() -> impl IntoEager<Site> {
+    Site::health_checks.query(|checks| {
+        checks
+            .order_by(HealthCheck::checked_at.desc())
+            .order_by(HealthCheck::id.desc())
+            .limit(PULSE_STRIP_LENGTH)
+    })
+}
+
+/// The checks [`recent_checks`] loaded, oldest first.
+pub fn pulse_strip(site: &Site) -> Vec<PulseCheck> {
+    site.health_checks.iter().rev().map(PulseCheck::from).collect()
 }
 
 /// A site as the site, environment and deployment pages show it...
@@ -331,6 +375,7 @@ impl SiteCard {
             Site::current_release,
             Site::latest_check,
             Site::latest_deployment.with(Deployment::release),
+            recent_checks(),
         )
     }
 }
@@ -345,6 +390,7 @@ impl From<&Site> for SiteCard {
             release_sha: release_sha(site),
             response_ms: site.latest_check.as_ref().and_then(|check| check.response_ms),
             note: note(site),
+            pulse: pulse_strip(site),
         }
     }
 }
@@ -389,18 +435,331 @@ pub struct DiaryEntry {
     pub time: Timestamp,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub meta: Option<Value>,
+    #[serde(flatten)]
+    pub target: AuditTarget,
 }
 
-impl From<AuditLog> for DiaryEntry {
-    fn from(entry: AuditLog) -> Self {
-        Self {
-            id: entry.id,
-            text: describe(&entry),
-            actor_type: entry.actor_type,
-            actor_name: entry.actor_name,
-            time: entry.created_at,
-            meta: entry.meta,
+impl DiaryEntry {
+    /// The entries as diary lines, each with a link to what it is about.
+    pub async fn for_team(team_id: u64, entries: Vec<AuditLog>) -> laravel::Result<Vec<DiaryEntry>> {
+        let targets = AuditTarget::resolve(team_id, &entries).await?;
+
+        Ok(entries
+            .into_iter()
+            .zip(targets)
+            .map(|(entry, target)| Self {
+                id: entry.id,
+                text: describe(&entry),
+                actor_type: entry.actor_type,
+                actor_name: entry.actor_name,
+                time: entry.created_at,
+                meta: entry.meta,
+                target,
+            })
+            .collect())
+    }
+}
+
+/// What an audit entry is about. `target_type` is known from the action; `target_id` once the
+/// record is found (or the entry names it); `target_url` only while it exists in the team.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct AuditTarget {
+    /// `deployment`, `site`, `server`, `token`, `notification_channel`, `github_app`, `team` or `user`.
+    pub target_type: Option<&'static str>,
+    pub target_id: Option<u64>,
+    /// A path in the panel, such as `/deployments/12`.
+    pub target_url: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TargetKind {
+    Deployment,
+    Site,
+    /// The site's environment page.
+    Environment,
+    Server,
+    Token,
+    Channel,
+    GitHubApp,
+    Team,
+    User,
+}
+
+/// How an entry names its target: by id (in its meta) or by the name in `target`.
+enum TargetKey {
+    Id(u64),
+    Name(String),
+    Unnamed,
+}
+
+impl TargetKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Deployment => "deployment",
+            Self::Site | Self::Environment => "site",
+            Self::Server => "server",
+            Self::Token => "token",
+            Self::Channel => "notification_channel",
+            Self::GitHubApp => "github_app",
+            Self::Team => "team",
+            Self::User => "user",
         }
+    }
+}
+
+impl AuditTarget {
+    /// Every entry's target, in order. The lookups are one query per kind of target, however many
+    /// entries there are, and only within `team_id`.
+    pub async fn resolve(team_id: u64, entries: &[AuditLog]) -> laravel::Result<Vec<AuditTarget>> {
+        let wanted: Vec<Option<(TargetKind, TargetKey)>> = entries.iter().map(target_of).collect();
+        let wants = |kinds: &[TargetKind]| {
+            wanted
+                .iter()
+                .flatten()
+                .any(|(kind, key)| kinds.contains(kind) && !matches!(key, TargetKey::Unnamed))
+        };
+
+        let deployment_ids: Vec<u64> = wanted
+            .iter()
+            .flatten()
+            .filter_map(|(kind, key)| match (kind, key) {
+                (TargetKind::Deployment, TargetKey::Id(id)) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let deployments: HashSet<u64> = if deployment_ids.is_empty() {
+            HashSet::new()
+        } else {
+            Deployment::query()
+                .filter(Deployment::team_id.eq(team_id) & Deployment::id.is_in(deployment_ids))
+                .pluck(Deployment::id)
+                .await?
+                .into_iter()
+                .collect()
+        };
+        let sites = if wants(&[TargetKind::Site, TargetKind::Environment]) {
+            Names::of("sites", "domain", team_id).await?
+        } else {
+            Names::default()
+        };
+        let servers = if wants(&[TargetKind::Server]) {
+            Names::of("servers", "name", team_id).await?
+        } else {
+            Names::default()
+        };
+        let tokens = if wants(&[TargetKind::Token]) {
+            Names::of("access_tokens", "name", team_id).await?
+        } else {
+            Names::default()
+        };
+        let channels = if wants(&[TargetKind::Channel]) {
+            Names::of("notification_channels", "name", team_id).await?
+        } else {
+            Names::default()
+        };
+        let github_app: Option<u64> = if wanted.iter().flatten().any(|(kind, _)| *kind == TargetKind::GitHubApp) {
+            GitHubApp::query()
+                .filter(GitHubApp::team_id.eq(team_id))
+                .order_by(GitHubApp::id.desc())
+                .value(GitHubApp::id)
+                .await?
+        } else {
+            None
+        };
+
+        let mut resolved = Vec::with_capacity(wanted.len());
+        for want in wanted {
+            let Some((kind, key)) = want else {
+                resolved.push(AuditTarget::default());
+                continue;
+            };
+            let found = match kind {
+                TargetKind::Deployment => match key {
+                    TargetKey::Id(id) => Some(id).filter(|id| deployments.contains(id)),
+                    _ => None,
+                },
+                TargetKind::Site | TargetKind::Environment => sites.find(&key),
+                TargetKind::Server => servers.find(&key),
+                TargetKind::Token => tokens.find(&key),
+                TargetKind::Channel => channels.find(&key),
+                TargetKind::GitHubApp => github_app,
+                TargetKind::Team | TargetKind::User => None,
+            };
+            let target_id = found.or(match key {
+                TargetKey::Id(id) => Some(id),
+                _ => None,
+            });
+            let target_url = match found {
+                Some(id) => url_for(kind, id)?,
+                None => None,
+            };
+
+            resolved.push(AuditTarget {
+                target_type: Some(kind.as_str()),
+                target_id,
+                target_url,
+            });
+        }
+
+        Ok(resolved)
+    }
+}
+
+/// The ids of a team's records by name, from one query.
+#[derive(Default)]
+struct Names {
+    ids: HashSet<u64>,
+    by_name: HashMap<String, u64>,
+}
+
+impl Names {
+    async fn of(table: &'static str, name_column: &'static str, team_id: u64) -> laravel::Result<Self> {
+        let rows: Vec<(i64, String)> = db::table(table)
+            .select(["id", name_column])
+            .filter(col("team_id").eq(i64::try_from(team_id).unwrap_or(i64::MAX)))
+            // Oldest first, so a name used twice finds the newest record.
+            .order_by("id")
+            .get()
+            .await?;
+
+        let mut names = Self::default();
+        for (id, name) in rows {
+            let Ok(id) = u64::try_from(id) else { continue };
+            names.ids.insert(id);
+            names.by_name.insert(name, id);
+        }
+
+        Ok(names)
+    }
+
+    fn find(&self, key: &TargetKey) -> Option<u64> {
+        match key {
+            TargetKey::Id(id) => self.ids.contains(id).then_some(*id),
+            TargetKey::Name(name) => self.by_name.get(name).copied(),
+            TargetKey::Unnamed => None,
+        }
+    }
+}
+
+/// What an entry is about, from its action and meta. Agents' entries name their site or server
+/// as `site:<id>` in `meta.target`; deploys and rollbacks carry `meta.deployment_id`.
+fn target_of(entry: &AuditLog) -> Option<(TargetKind, TargetKey)> {
+    let meta = entry.meta.as_ref();
+    let named = || TargetKey::Name(entry.target.clone());
+
+    let tagged = meta
+        .and_then(|meta| meta.get("target"))
+        .and_then(Value::as_str)
+        .and_then(|target| target.split_once(':'))
+        .and_then(|(kind, id)| {
+            let id = id.parse::<u64>().ok()?;
+            match kind {
+                "site" => Some((TargetKind::Site, TargetKey::Id(id))),
+                "server" => Some((TargetKind::Server, TargetKey::Id(id))),
+                _ => None,
+            }
+        });
+    if tagged.is_some() {
+        return tagged;
+    }
+
+    let action = entry.action.as_str();
+    let kind = match action {
+        "deploy" | "rollback" => {
+            if let Some(id) = meta.and_then(|meta| meta.get("deployment_id")).and_then(Value::as_u64) {
+                return Some((TargetKind::Deployment, TargetKey::Id(id)));
+            }
+            TargetKind::Site
+        }
+        "environment.update" | "environment.push" => TargetKind::Environment,
+        "daemon.restart" | "site_status" | "deploy_log" | "app_log" | "deploy_site" | "rollback_site"
+        | "restart_daemon" => TargetKind::Site,
+        "token.create" | "token.revoke" => TargetKind::Token,
+        "team.create" => return Some((TargetKind::Team, TargetKey::Unnamed)),
+        // The target is the member's email address, which other members need not see linked.
+        "two_factor.enable" | "two_factor.disable" => return Some((TargetKind::User, TargetKey::Unnamed)),
+        _ if action.starts_with("site.") => TargetKind::Site,
+        _ if action.starts_with("server.") => TargetKind::Server,
+        _ if action.starts_with("notification_channel.") => TargetKind::Channel,
+        _ if action.starts_with("github.") => return Some((TargetKind::GitHubApp, TargetKey::Unnamed)),
+        _ => return None,
+    };
+
+    Some((kind, named()))
+}
+
+/// The panel page of a target that exists, as a path.
+fn url_for(kind: TargetKind, id: u64) -> laravel::Result<Option<String>> {
+    let url = match kind {
+        TargetKind::Deployment => route!(deployments::show, id)?,
+        TargetKind::Site => route!(sites::show, id)?,
+        TargetKind::Environment => route!(site_environments::edit, id)?,
+        TargetKind::Server => route!(servers::show, id)?,
+        TargetKind::Token => route!(agents::index)?,
+        TargetKind::Channel => route!(notification_settings::show)?,
+        TargetKind::GitHubApp => route!(github_settings::show)?,
+        TargetKind::Team | TargetKind::User => return Ok(None),
+    };
+
+    Ok(Some(path_of(&url)))
+}
+
+/// `http://panel.test/sites/3` as `/sites/3`.
+fn path_of(url: &str) -> String {
+    match url::Url::parse(url) {
+        Ok(parsed) => match parsed.query() {
+            Some(query) => format!("{}?{query}", parsed.path()),
+            None => parsed.path().to_owned(),
+        },
+        Err(_) => url.to_owned(),
+    }
+}
+
+/// What the audit page shows under a row to explain it. Never a secret: names, scopes, the IP, and
+/// the reason a step or call failed (already redacted when it was written).
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct AuditDetail {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_name: Option<String>,
+    /// The scope the MCP tool needs: `read`, `deploy` or `admin`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub required_scope: Option<String>,
+    /// The scope the token had.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held_scope: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ip: Option<String>,
+    /// The deploy step that failed, such as `health`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl AuditDetail {
+    /// The details an entry has, or `None` when it has none.
+    pub fn of(entry: &AuditLog) -> Option<Self> {
+        let meta = entry.meta.as_ref();
+        let text = |value: Option<&Value>| value.and_then(Value::as_str).map(str::to_owned);
+        let call = meta.and_then(|meta| meta.get("call"));
+        let from_call = |key: &str| text(call.and_then(|call| call.get(key)));
+        let over_mcp = entry.actor_type == ActorType::Agent;
+
+        let detail = Self {
+            token_name: from_call("token_name").or_else(|| over_mcp.then(|| entry.actor_name.clone())),
+            required_scope: from_call("required_scope").or_else(|| {
+                over_mcp
+                    .then(|| entry.action.parse::<ToolName>().ok())
+                    .flatten()
+                    .map(|tool| tool.required_scope().to_string())
+            }),
+            held_scope: from_call("held_scope"),
+            ip: from_call("ip"),
+            step: text(meta.and_then(|meta| meta.get("step"))),
+            reason: text(meta.and_then(|meta| meta.get("reason"))),
+        };
+
+        (detail != Self::default()).then_some(detail)
     }
 }
 

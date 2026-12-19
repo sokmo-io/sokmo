@@ -1,0 +1,525 @@
+//! The props the list and detail pages added for the UI: pulse strips, fleet counts, audit links
+//! and explanations, and step timing. List pages must not run more queries as rows grow.
+
+mod support;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use app::models::{
+    AccessToken, ActorType, AuditLog, Deployment, DeploymentStatus, DeploymentStep, HealthCheck, Server, ServerStatus,
+    Site, SiteStatus, StepStatus, Team, TokenScope, User,
+};
+use laravel::db;
+use laravel::model::{create, update};
+use laravel::queue;
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
+use serde_json::Value;
+
+/// Counts every query the app runs from now on.
+fn query_counter() -> Arc<AtomicUsize> {
+    let count = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&count);
+    db::listen(move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+    });
+    count
+}
+
+fn prop(response: &TestResponse, path: &str) -> Value {
+    response.assert_inertia().prop(path).cloned().unwrap_or(Value::Null)
+}
+
+/// How many queries `GET path` runs for `user`.
+async fn queries_for(app: &Application, user: &User, path: &str, counter: &AtomicUsize) -> usize {
+    let before = counter.load(Ordering::SeqCst);
+    app.get(path).acting_as(user).await.assert_ok();
+    counter.load(Ordering::SeqCst) - before
+}
+
+/// Adds `count` sites on `server`, each with 26 health checks a minute apart, the newest a 500.
+async fn add_sites(team: &Team, server: &Server, count: usize) -> laravel::Result<Vec<Site>> {
+    let now: Timestamp = "2026-12-19T12:00:00Z".parse()?;
+    let taken = Site::query().filter(Site::server_id.eq(server.id)).count().await?;
+    let mut sites = Vec::new();
+
+    for index in 0..count {
+        let port = 9000 + i32::try_from(taken as usize + index).unwrap_or_default();
+        let site = Site::factory()
+            .recycle(team)
+            .recycle(server)
+            .create()
+            .port(port)
+            .await?;
+        for minutes_ago in (1..=26_i64).rev() {
+            create!(HealthCheck {
+                site: &site,
+                status_code: if minutes_ago == 1 { 500 } else { 200 },
+                response_ms: Some(100 + minutes_ago as i32),
+                checked_at: now.minus(minutes_ago.minutes()),
+            })
+            .await?;
+        }
+        sites.push(site);
+    }
+
+    Ok(sites)
+}
+
+#[laravel::test]
+async fn the_sites_list_has_each_sites_last_24_checks_oldest_first(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    add_sites(&team, &server, 1).await?;
+
+    app.get("/sites")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Sites/Index")
+        .has_count("sites.0.pulse", 24)
+        .equals(
+            "sites.0.pulse.0",
+            json!({ "status_code": 200, "response_ms": 124, "checked_at": "2026-12-19T11:36:00Z" }),
+        )
+        .equals(
+            "sites.0.pulse.23",
+            json!({ "status_code": 500, "response_ms": 101, "checked_at": "2026-12-19T11:59:00Z" }),
+        );
+
+    app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Overview")
+        .has_count("servers.0.sites.0.pulse", 24)
+        .equals("servers.0.sites.0.pulse.23.status_code", 500);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_lists_run_as_many_queries_for_30_sites_as_for_3(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    let sites = add_sites(&team, &server, 3).await?;
+    for site in &sites {
+        create!(AuditLog {
+            team_id: team.id,
+            actor_type: ActorType::User,
+            actor_name: "Asyraf",
+            action: "site.create",
+            target: &site.domain,
+            result: "succeeded",
+        })
+        .await?;
+    }
+    let counter = query_counter();
+
+    let few = [
+        queries_for(&app, &user, "/sites", &counter).await,
+        queries_for(&app, &user, "/", &counter).await,
+        queries_for(&app, &user, "/servers", &counter).await,
+        queries_for(&app, &user, "/audit", &counter).await,
+    ];
+
+    let more = add_sites(&team, &server, 27).await?;
+    for site in &more {
+        create!(AuditLog {
+            team_id: team.id,
+            actor_type: ActorType::User,
+            actor_name: "Asyraf",
+            action: "site.create",
+            target: &site.domain,
+            result: "succeeded",
+        })
+        .await?;
+    }
+
+    let many = [
+        queries_for(&app, &user, "/sites", &counter).await,
+        queries_for(&app, &user, "/", &counter).await,
+        queries_for(&app, &user, "/servers", &counter).await,
+        queries_for(&app, &user, "/audit", &counter).await,
+    ];
+
+    assert!(few.iter().all(|count| *count > 0), "{few:?}");
+    assert_eq!(
+        few, many,
+        "queries for /sites, /, /servers and /audit with 3 sites, then 30"
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_counts_agree_with_the_fleets_overall_state(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    Server::factory().recycle(&team).provisioning(2).create().await?;
+    let site = |status: SiteStatus, port: i32| {
+        Site::factory()
+            .recycle(&team)
+            .recycle(&server)
+            .create()
+            .status(status)
+            .port(port)
+    };
+    site(SiteStatus::Up, 9001).await?;
+    let down = site(SiteStatus::Down, 9002).await?;
+    site(SiteStatus::Waiting, 9003).await?;
+    // Queued but not started: the site still says up, and counts as deploying.
+    let (queued, releases) = support::site_with_releases(&team, 1).await?;
+    let deployment = Deployment::factory()
+        .recycle(&team)
+        .for_(Deployment::site, &queued)
+        .for_(Deployment::release, &releases[0])
+        .create()
+        .await?;
+    // Another team's trouble does not count.
+    Site::factory().create().status(SiteStatus::Down).await?;
+
+    let counts = json!({
+        "sites_up": 1,
+        "sites_down": 1,
+        "sites_deploying": 1,
+        "sites_waiting": 1,
+        "servers_failed": 0,
+        "servers_provisioning": 1,
+    });
+    app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("fleet.overall", "failing")
+        .equals("fleet.counts", counts.clone())
+        .equals("counts", counts)
+        .equals("summary.sites_up", 1)
+        .equals("summary.servers_provisioning", 1)
+        .etc();
+
+    let mut down = down;
+    update!(down { status: SiteStatus::Up }).await?;
+    app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("fleet.overall", "deploying")
+        .equals("counts.sites_down", 0)
+        .equals("counts.sites_deploying", 1)
+        .etc();
+
+    let mut deployment = deployment;
+    update!(deployment {
+        status: DeploymentStatus::Succeeded
+    })
+    .await?;
+    let mut server = server;
+    update!(server {
+        status: ServerStatus::Failed
+    })
+    .await?;
+    app.get("/sites")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("fleet.overall", "failing")
+        .equals(
+            "fleet.counts",
+            json!({
+                "sites_up": 3,
+                "sites_down": 0,
+                "sites_deploying": 0,
+                "sites_waiting": 1,
+                "servers_failed": 1,
+                "servers_provisioning": 1,
+            }),
+        )
+        .etc();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn audit_rows_link_to_targets_that_still_exist_in_the_team(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 1).await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    let deployment = Deployment::factory()
+        .recycle(&team)
+        .for_(Deployment::site, &site)
+        .for_(Deployment::release, &releases[0])
+        .create()
+        .await?;
+    let token = AccessToken::issue(&user, "claude", TokenScope::Read).await?;
+    let elsewhere = Server::factory().create().await?;
+
+    let log = |action: &'static str, target: String, meta: Option<Value>| {
+        create!(AuditLog {
+            team_id: team.id,
+            actor_type: ActorType::User,
+            actor_name: "Asyraf",
+            action,
+            target,
+            result: "succeeded",
+            meta,
+        })
+    };
+    log(
+        "deploy",
+        site.domain.clone(),
+        Some(json!({ "sha": "abc1234", "deployment_id": deployment.id })),
+    )
+    .await?;
+    log("environment.update", site.domain.clone(), None).await?;
+    log("server.create", server.name.clone(), None).await?;
+    log("token.create", token.token.name.clone(), None).await?;
+    // A server of another team with that name is not this entry's target.
+    log("server.create", elsewhere.name.clone(), None).await?;
+    log("site.create", "gone.example.com".to_owned(), None).await?;
+    log("two_factor.enable", user.email.clone(), None).await?;
+
+    let response = app.get("/audit").acting_as(&user).await;
+    response.assert_ok();
+    let entries = prop(&response, "entries");
+    let link = |index: usize| {
+        let entry = &entries[index];
+        (
+            entry["target_type"].clone(),
+            entry["target_id"].clone(),
+            entry["target_url"].clone(),
+        )
+    };
+
+    // Newest first.
+    assert_eq!(link(0), (json!("user"), Value::Null, Value::Null));
+    assert_eq!(link(1), (json!("site"), Value::Null, Value::Null));
+    assert_eq!(link(2), (json!("server"), Value::Null, Value::Null));
+    assert_eq!(link(3), (json!("token"), json!(token.token.id), json!("/agents")));
+    assert_eq!(
+        link(4),
+        (
+            json!("server"),
+            json!(server.id),
+            json!(format!("/servers/{}", server.id))
+        )
+    );
+    assert_eq!(
+        link(5),
+        (
+            json!("site"),
+            json!(site.id),
+            json!(format!("/sites/{}/environment", site.id))
+        )
+    );
+    assert_eq!(
+        link(6),
+        (
+            json!("deployment"),
+            json!(deployment.id),
+            json!(format!("/deployments/{}", deployment.id))
+        )
+    );
+
+    // The overview's diary links the same way.
+    app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("diary.6.target_url", format!("/deployments/{}", deployment.id))
+        .equals("diary.0.target_type", "user")
+        .etc();
+
+    // Once the deployment is gone, its row keeps the id but no link.
+    db::query!("DELETE FROM deployments WHERE id = {deployment.id}")
+        .delete()
+        .await?;
+    let response = app.get("/audit").acting_as(&user).await;
+    let entry = &prop(&response, "entries")[6];
+    assert_eq!(entry["target_id"], json!(deployment.id));
+    assert_eq!(entry["target_url"], Value::Null);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_denied_mcp_call_explains_itself_on_the_audit_page(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let token = AccessToken::issue(&user, "claude-read", TokenScope::Read).await?;
+
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": "deploy_site", "arguments": { "site_id": site.id } },
+    });
+    app.post("/mcp")
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2025-06-18")
+        .token(&token.plain_text)
+        .body(body.to_string())
+        .await;
+
+    let response = app.get("/audit").acting_as(&user).await;
+    response.assert_ok();
+    let entry = prop(&response, "entries")[0].clone();
+
+    assert_eq!(entry["action"], "deploy_site");
+    assert_eq!(entry["result"], "denied");
+    assert_eq!(entry["target_type"], "site");
+    assert_eq!(entry["target_id"], json!(site.id));
+    assert_eq!(entry["target_url"], json!(format!("/sites/{}", site.id)));
+    let meta = entry["meta"].as_object().cloned().unwrap_or_default();
+    assert_eq!(meta.get("token_name"), Some(&json!("claude-read")), "{entry}");
+    assert_eq!(meta.get("required_scope"), Some(&json!("deploy")), "{entry}");
+    assert_eq!(meta.get("held_scope"), Some(&json!("read")), "{entry}");
+    assert!(
+        meta.get("ip").and_then(Value::as_str).is_some_and(|ip| !ip.is_empty()),
+        "{entry}"
+    );
+    // Only names, scopes, the IP and reasons: never the token itself.
+    let keys: Vec<&str> = meta.keys().map(String::as_str).collect();
+    assert!(
+        keys.iter()
+            .all(|key| ["token_name", "required_scope", "held_scope", "ip", "step", "reason"].contains(key)),
+        "{keys:?}"
+    );
+    assert!(!entry.to_string().contains(&token.plain_text));
+
+    Ok(())
+}
+
+/// Adds a finished deployment of `site` with one step per `(key, status, duration_ms)`.
+async fn past_deploy(site: &Site, steps: &[(&str, StepStatus, i32)]) -> laravel::Result<Deployment> {
+    let deployment = Deployment::factory()
+        .for_(Deployment::team, &Team::find_or_fail(site.team_id).await?)
+        .for_(Deployment::site, site)
+        .create()
+        .status(DeploymentStatus::Succeeded)
+        .await?;
+    for (index, (key, status, duration_ms)) in steps.iter().enumerate() {
+        create!(deployment.steps() {
+            position: index as i16 + 1,
+            key: *key,
+            label: *key,
+            command: format!("run {key}"),
+            status: *status,
+            output: "",
+            duration_ms: Some(*duration_ms),
+        })
+        .await?;
+    }
+    Ok(deployment)
+}
+
+#[laravel::test]
+async fn deploy_steps_have_times_and_a_typical_duration(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let (other_site, _) = support::site_with_releases(&team, 1).await?;
+
+    for duration in [100, 400, 200, 300] {
+        past_deploy(
+            &site,
+            &[("build", StepStatus::Ok, duration), ("migrate", StepStatus::Ok, 50)],
+        )
+        .await?;
+    }
+    // Failed runs and other sites' runs are not typical.
+    past_deploy(&site, &[("build", StepStatus::Failed, 9000)]).await?;
+    past_deploy(&other_site, &[("build", StepStatus::Ok, 9000)]).await?;
+    // `migrate` ran only twice more: below three runs there is no typical time...
+    let mut few = Deployment::query()
+        .filter(Deployment::site_id.eq(site.id))
+        .order_by(Deployment::id)
+        .get()
+        .await?;
+    for deployment in few.drain(..2) {
+        DeploymentStep::query()
+            .filter(DeploymentStep::deployment_id.eq(deployment.id) & DeploymentStep::key.eq("migrate"))
+            .delete()
+            .await?;
+    }
+
+    let started: Timestamp = "2026-12-19T12:00:00Z".parse()?;
+    let current = Deployment::factory()
+        .recycle(&team)
+        .for_(Deployment::site, &site)
+        .create()
+        .status(DeploymentStatus::Running)
+        .started_at(started)
+        .await?;
+    let step = |position: i16, key: &'static str, status: StepStatus, output: &'static str, ms: Option<i32>| {
+        create!(current.steps() {
+            position,
+            key,
+            label: key,
+            command: format!("run {key}"),
+            status,
+            output,
+            duration_ms: ms,
+        })
+    };
+    step(1, "build", StepStatus::Ok, "compiling\nwarning: unused\n", Some(1500)).await?;
+    let migrate = step(2, "migrate", StepStatus::Running, "", None).await?;
+    step(3, "health_check", StepStatus::Pending, "", None).await?;
+    // The running step has its recorded start.
+    let migrate_started: Timestamp = "2026-12-19T12:00:02Z".parse()?;
+    let mut migrate = migrate;
+    update!(migrate {
+        started_at: Some(migrate_started)
+    })
+    .await?;
+
+    let response = app.get(format!("/deployments/{}", current.id)).acting_as(&user).await;
+    response.assert_ok();
+    let steps = &prop(&response, "steps");
+
+    assert_eq!(steps[0]["key"], "build");
+    assert_eq!(steps[0]["started_at"], "2026-12-19T12:00:00Z");
+    assert_eq!(steps[0]["finished_at"], "2026-12-19T12:00:01.5Z");
+    assert_eq!(steps[0]["duration_ms"], 1500);
+    assert_eq!(steps[0]["typical_duration_ms"], 250);
+
+    assert_eq!(steps[1]["started_at"], "2026-12-19T12:00:02Z");
+    assert_eq!(steps[1]["finished_at"], Value::Null);
+    assert_eq!(steps[1]["duration_ms"], Value::Null);
+    assert_eq!(steps[1]["typical_duration_ms"], Value::Null, "two runs are too few");
+
+    assert_eq!(steps[2]["started_at"], Value::Null);
+    assert_eq!(steps[2]["finished_at"], Value::Null);
+    assert_eq!(steps[2]["typical_duration_ms"], Value::Null);
+
+    let log = prop(&response, "log").as_array().cloned().unwrap_or_default();
+    let lines: Vec<(i64, &str, &str, &str)> = log
+        .iter()
+        .map(|line| {
+            (
+                line["n"].as_i64().unwrap_or_default(),
+                line["step_key"].as_str().unwrap_or_default(),
+                line["level"].as_str().unwrap_or_default(),
+                line["msg"].as_str().unwrap_or_default(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            (1, "build", "info", "$ run build"),
+            (2, "build", "info", "compiling"),
+            (3, "build", "info", "warning: unused"),
+            (4, "build", "ok", "build done in 1.5s"),
+            (5, "migrate", "info", "$ run migrate"),
+        ]
+    );
+
+    Ok(())
+}

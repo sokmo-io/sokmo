@@ -1,29 +1,49 @@
 import { Button } from '@/components/Button';
+import { Card, CardHeader } from '@/components/Card';
+import { SegBar } from '@/components/charts';
 import { EmptyState } from '@/components/EmptyState';
 import { PageHeader } from '@/components/PageHeader';
-import { ServerRack } from '@/components/ServerRack';
+import { ServerCard, siteRank, type ServerCardData } from '@/components/ServerRack';
+import { useListNav } from '@/hooks/useHotkeys';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { plural } from '@/lib/format';
 import type { ServersIndexPageProps } from '@/types/pages';
 
+const serverRank: Record<string, number> = { failed: 0, provisioning: 1, ready: 2 };
+
+/**
+ * Every server as a card (direction E): its state, size and address, its
+ * sites as cells, and CPU, memory and disk as level bars. Problems first:
+ * a failed setup, then servers setting up, then the rest by name.
+ */
 export default function ServersIndex({ servers }: ServersIndexPageProps) {
     const settingUp = servers.some((server) => server.status === 'provisioning');
+    const ordered = [...servers].sort(
+        (a, b) => (serverRank[a.status] ?? 3) - (serverRank[b.status] ?? 3) || a.name.localeCompare(b.name),
+    );
 
     useLivePoll(settingUp, 4000, ['servers']);
+    const nav = useListNav(ordered.map((server) => `/servers/${server.id}`));
+
+    const sites = servers.flatMap((server) => server.sites ?? []);
+    const counts = { ready: 0, provisioning: 0, failed: 0 };
+    servers.forEach((server) => {
+        if (server.status in counts) counts[server.status] += 1;
+    });
+    const down = sites.filter((site) => siteRank(site) === 0).length;
 
     return (
         <>
             <PageHeader
-                icon="server"
                 title="Servers"
                 description={
                     servers.length > 0
-                        ? `${plural(servers.length, 'server')}, each with its sites. Problems are listed first.`
+                        ? `${plural(servers.length, 'server')} · ${plural(sites.length, 'site')}${down > 0 ? ` · ${down} down` : ''}`
                         : undefined
                 }
                 actions={
                     servers.length > 0 && (
-                        <Button href="/servers/create" icon="server">
+                        <Button href="/servers/create" icon="server" variant="primary">
                             Add a server
                         </Button>
                     )
@@ -32,10 +52,10 @@ export default function ServersIndex({ servers }: ServersIndexPageProps) {
 
             {servers.length === 0 ? (
                 <EmptyState
-                    icon="server"
+                    art="servers"
                     title="No servers yet"
                     action={
-                        <Button href="/servers/create" icon="server">
+                        <Button href="/servers/create" icon="server" variant="primary">
                             Add your first server
                         </Button>
                     }
@@ -44,11 +64,32 @@ export default function ServersIndex({ servers }: ServersIndexPageProps) {
                     firewall, PostgreSQL 17 and Caddy.
                 </EmptyState>
             ) : (
-                <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-2">
-                    {servers.map((server) => (
-                        <ServerRack key={server.id} server={server} />
-                    ))}
-                </div>
+                <Card as="section" aria-labelledby="servers-title">
+                    <CardHeader
+                        id="servers-title"
+                        title="All servers"
+                        description="problems first · each cell is a site"
+                        actions={
+                            servers.length > 1 && (
+                                <SegBar
+                                    label="Servers by state"
+                                    className="w-56 max-sm:hidden"
+                                    height={5}
+                                    segments={[
+                                        { key: 'ready', label: 'Ready', value: counts.ready, tone: 'ok' },
+                                        { key: 'setup', label: 'Setting up', value: counts.provisioning, tone: 'info' },
+                                        { key: 'failed', label: 'Failed', value: counts.failed, tone: 'bad' },
+                                    ]}
+                                />
+                            )
+                        }
+                    />
+                    <ul className="grid grid-cols-1 gap-2.5 px-4 pt-1 pb-4 md:grid-cols-2 xl:grid-cols-3">
+                        {ordered.map((server, index) => (
+                            <ServerCard key={server.id} server={server as ServerCardData} {...nav.rowProps(index)} />
+                        ))}
+                    </ul>
+                </Card>
             )}
         </>
     );

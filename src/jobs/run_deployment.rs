@@ -408,6 +408,7 @@ impl StepSink for DeploymentSteps {
                 label,
                 command,
                 output: "",
+                started_at: laravel::now(),
             })
             .await?;
         }
@@ -433,10 +434,12 @@ impl StepSink for DeploymentSteps {
     ) -> laravel::Result<()> {
         let output = self.redactor.redact(output);
         if let Some(step) = self.step(position) {
+            let finished_at = (status != StepStatus::Skipped).then(|| laravel::now().timestamp());
             update!(step {
                 status,
                 output,
                 duration_ms,
+                finished_at,
             })
             .await?;
         }

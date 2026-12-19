@@ -101,9 +101,9 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
             <PageHeader
                 icon="env"
                 crumbs={[
-                    { label: 'sites', href: '/sites' },
+                    { label: 'Sites', href: '/sites' },
                     { label: site.domain, href: `/sites/${site.id}` },
-                    { label: 'environment' },
+                    { label: 'Environment' },
                 ]}
                 title="Environment"
                 description={`The keys in ${site.domain}'s shared .env. Values are encrypted and never sent back to this page, not even to you. The app reads a change when it restarts or deploys.`}
@@ -133,7 +133,7 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                 </Banner>
             )}
 
-            <div className="flex flex-wrap items-start gap-6">
+            <div className="flex flex-wrap items-start gap-4">
                 <section
                     aria-labelledby={keys.length > 0 ? 'keys-title' : undefined}
                     aria-label={keys.length === 0 ? 'Keys' : undefined}
@@ -141,30 +141,35 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                 >
                     <FormAlert messages={[removeError]} />
                     {keys.length === 0 ? (
-                        <EmptyState icon="env" title="No keys yet" level="h2">
+                        <EmptyState art="search" title="No keys yet" level="h2">
                             Add the keys your app reads, like{' '}
-                            <code className="rounded-sm bg-subtle px-1 font-mono text-xs text-fg">DATABASE_URL</code> or{' '}
-                            <code className="rounded-sm bg-subtle px-1 font-mono text-xs text-fg">APP_KEY</code>. Sokmo
-                            links the file into every release.
+                            <code className="rounded-[4px] border border-line bg-subtle px-1 font-mono text-[11.5px] text-fg">
+                                DATABASE_URL
+                            </code>{' '}
+                            or{' '}
+                            <code className="rounded-[4px] border border-line bg-subtle px-1 font-mono text-[11.5px] text-fg">
+                                APP_KEY
+                            </code>
+                            . Sokmo links the file into every release.
                         </EmptyState>
                     ) : (
                         <Card>
                             <CardHeader
                                 id="keys-title"
                                 title="Keys"
-                                actions={<span className="nums text-xs text-fg-muted">{keys.length} set</span>}
+                                description={`${keys.length} set · values hidden`}
                             />
-                            <ul className="flex flex-col divide-y divide-line-muted">
+                            <ul className="flex flex-col divide-y border-t border-line">
                                 {keys.map((entry) => (
                                     <li
                                         key={entry.key}
-                                        className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2.5"
+                                        className="flex min-h-12 flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 transition-colors duration-100 hover:bg-hover"
                                     >
                                         <span className="flex min-w-0 flex-[1_1_220px] flex-col gap-0.5">
-                                            <span className="font-mono text-[13px] font-semibold break-all text-fg">
+                                            <span className="font-mono text-[12.5px] font-medium break-all text-fg">
                                                 {entry.key}
                                             </span>
-                                            <span className="font-mono text-xs break-all text-fg-muted">
+                                            <span className="font-mono text-[11px] break-all text-fg-subtle">
                                                 <span className="sr-only">Value hidden: </span>
                                                 {entry.masked}
                                             </span>
@@ -206,57 +211,64 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
 
                 {canManage && (
                     <Card as="section" aria-labelledby="set-title" className="min-w-0 flex-[1_1_320px]">
-                        <CardHeader id="set-title" title={exists ? 'Change a key' : 'Add a key'} />
-                        <form ref={formRef} onSubmit={submit} className="flex flex-col gap-4 p-4" noValidate>
-                            <Field label="Key" hint="Capital letters, digits and underscores." error={form.errors.key}>
-                                {({ id, describedBy, invalid }) => (
-                                    <TextInput
-                                        id={id}
-                                        mono
-                                        aria-describedby={describedBy}
-                                        aria-invalid={invalid}
-                                        value={form.data.key}
-                                        onChange={(event) =>
-                                            form.setData(
-                                                'key',
-                                                event.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, '_'),
-                                            )
-                                        }
-                                        placeholder="ORDER_EXPORT_BUCKET"
-                                        autoComplete="off"
-                                        autoCapitalize="characters"
-                                        spellCheck={false}
-                                        required
-                                    />
-                                )}
-                            </Field>
-                            <Field
-                                label="Value"
-                                hint={exists ? 'This replaces the current value.' : undefined}
-                                error={form.errors.value}
-                            >
-                                {({ id, describedBy, invalid }) => (
-                                    <TextArea
-                                        ref={valueRef}
-                                        id={id}
-                                        aria-describedby={describedBy}
-                                        aria-invalid={invalid}
-                                        value={form.data.value}
-                                        onChange={(event) => form.setData('value', event.target.value)}
-                                        autoComplete="off"
-                                        spellCheck={false}
-                                        rows={3}
-                                    />
-                                )}
-                            </Field>
-                            <Button
-                                type="submit"
-                                loading={form.processing}
-                                loadingText="Saving…"
-                                className="self-start"
-                            >
-                                {exists ? 'Replace value' : 'Save key'}
-                            </Button>
+                        <CardHeader
+                            id="set-title"
+                            title={exists ? 'Change a key' : 'Add a key'}
+                            description="encrypted at rest"
+                        />
+                        <form ref={formRef} onSubmit={submit} className="flex flex-col" noValidate>
+                            <div className="flex flex-col gap-4 border-t border-line px-4 pt-4 pb-5">
+                                <Field
+                                    label="Key"
+                                    hint="Capital letters, digits and underscores."
+                                    error={form.errors.key}
+                                >
+                                    {({ id, describedBy, invalid }) => (
+                                        <TextInput
+                                            id={id}
+                                            mono
+                                            aria-describedby={describedBy}
+                                            aria-invalid={invalid}
+                                            value={form.data.key}
+                                            onChange={(event) =>
+                                                form.setData(
+                                                    'key',
+                                                    event.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, '_'),
+                                                )
+                                            }
+                                            placeholder="ORDER_EXPORT_BUCKET"
+                                            autoComplete="off"
+                                            autoCapitalize="characters"
+                                            spellCheck={false}
+                                            required
+                                        />
+                                    )}
+                                </Field>
+                                <Field
+                                    label="Value"
+                                    hint={exists ? 'This replaces the current value.' : undefined}
+                                    error={form.errors.value}
+                                >
+                                    {({ id, describedBy, invalid }) => (
+                                        <TextArea
+                                            ref={valueRef}
+                                            id={id}
+                                            aria-describedby={describedBy}
+                                            aria-invalid={invalid}
+                                            value={form.data.value}
+                                            onChange={(event) => form.setData('value', event.target.value)}
+                                            autoComplete="off"
+                                            spellCheck={false}
+                                            rows={3}
+                                        />
+                                    )}
+                                </Field>
+                            </div>
+                            <div className="flex border-t border-line px-4 py-3">
+                                <Button type="submit" variant="primary" loading={form.processing} loadingText="Saving…">
+                                    {exists ? 'Replace value' : 'Save key'}
+                                </Button>
+                            </div>
                         </form>
                     </Card>
                 )}

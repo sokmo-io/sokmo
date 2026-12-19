@@ -5,13 +5,16 @@
 //! database connection, config, the container) is missing. Each of the three holds the context of
 //! the HTTP request that carried the call and runs its work inside it.
 
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex, PoisonError};
+
 use laravel::context::Context;
 use laravel::model::{create, update};
 use laravel::time::Timestamp;
 use serde_json::json;
 use sokmo_mcp::{
     AppLog, AuditEntry, AuditError, AuditOutcome, AuditSink, Caller, DaemonKind, DaemonRestarted, DeployLog,
-    DeploymentStarted, PanelApi, PanelError, Scope, TokenVerifier, VerifyError,
+    DeploymentStarted, PanelApi, PanelError, Scope, TokenVerifier, ToolName, VerifyError,
 };
 
 use crate::actions;
@@ -32,10 +35,37 @@ pub struct Panel {
 
 pub struct Tokens {
     context: Context,
+    call: Arc<Call>,
 }
 
 pub struct Audit {
     context: Context,
+    call: Arc<Call>,
+}
+
+/// What the audit row tells about the HTTP request that carried a tool call: the client's IP and
+/// the scope of the token [`Tokens`] accepted. [`Tokens`] and [`Audit`] of one request share it.
+#[derive(Debug, Default)]
+pub struct Call {
+    ip: Option<IpAddr>,
+    scope: Mutex<Option<TokenScope>>,
+}
+
+impl Call {
+    pub fn new(ip: Option<IpAddr>) -> Self {
+        Self {
+            ip,
+            scope: Mutex::default(),
+        }
+    }
+
+    fn scope(&self) -> Option<TokenScope> {
+        *self.scope.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set_scope(&self, scope: TokenScope) {
+        *self.scope.lock().unwrap_or_else(PoisonError::into_inner) = Some(scope);
+    }
 }
 
 impl Panel {
@@ -45,14 +75,14 @@ impl Panel {
 }
 
 impl Tokens {
-    pub fn new(context: Context) -> Self {
-        Self { context }
+    pub fn new(context: Context, call: Arc<Call>) -> Self {
+        Self { context, call }
     }
 }
 
 impl Audit {
-    pub fn new(context: Context) -> Self {
-        Self { context }
+    pub fn new(context: Context, call: Arc<Call>) -> Self {
+        Self { context, call }
     }
 }
 
@@ -505,6 +535,7 @@ impl PanelApi for Panel {
 impl TokenVerifier for Tokens {
     async fn verify(&self, token: &str) -> std::result::Result<Option<Caller>, VerifyError> {
         let hash = AccessToken::hash(token);
+        let call = Arc::clone(&self.call);
         self.context
             .clone()
             .scope(async move {
@@ -515,6 +546,7 @@ impl TokenVerifier for Tokens {
                     last_used_at: laravel::now()
                 })
                 .await?;
+                call.set_scope(found.scope);
 
                 Ok(Some(Caller {
                     team_id: signed(found.team_id),
@@ -533,6 +565,7 @@ impl TokenVerifier for Tokens {
 
 impl AuditSink for Audit {
     async fn record(&self, entry: AuditEntry) -> std::result::Result<(), AuditError> {
+        let call = Arc::clone(&self.call);
         self.context
             .clone()
             .scope(async move {
@@ -561,7 +594,18 @@ impl AuditSink for Audit {
                     action: entry.tool.chars().take(40).collect::<String>(),
                     target: target.unwrap_or_default(),
                     result: entry.outcome.as_str(),
-                    meta: json!({ "via": "mcp", "reason": reason, "target": entry.target }),
+                    meta: json!({
+                        "via": "mcp",
+                        "reason": reason,
+                        "target": entry.target,
+                        // Nested, so the diary line (which shows the top-level values) stays short.
+                        "call": {
+                            "token_name": entry.actor_name,
+                            "required_scope": entry.tool.parse::<ToolName>().ok().map(|tool| tool.required_scope().to_string()),
+                            "held_scope": call.scope(),
+                            "ip": call.ip,
+                        },
+                    }),
                 })
                 .await?;
 

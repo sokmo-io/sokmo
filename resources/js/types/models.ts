@@ -25,6 +25,21 @@ export type RestartableDaemon = Extract<DaemonKind, 'web' | 'worker'>;
 /** Whether the site's units, Caddy block, cron and database are on the server yet. */
 export type SetupStatus = 'pending' | 'running' | 'ok' | 'failed';
 
+/** One recent health check in a list row (up to 24, oldest first). */
+export interface RecentCheck {
+    status_code: number;
+    response_ms?: number | null;
+    checked_at: Timestamp;
+}
+
+/** What links a diary or audit row to the thing it touched; null when unknown. */
+export interface TargetRef {
+    /** 'site', 'server', 'deployment' or 'token'; other values are shown without a link. */
+    target_type?: string | null;
+    target_id?: Id | null;
+    target_url?: string | null;
+}
+
 /** A site as one unit in a server rack. */
 export interface SiteUnit {
     id: Id;
@@ -34,6 +49,8 @@ export interface SiteUnit {
     release_sha?: string | null;
     response_ms?: number | null;
     note?: string | null;
+    /** The last 24 health checks, oldest first. */
+    pulse?: RecentCheck[] | null;
 }
 
 export interface ServerSummary {
@@ -85,11 +102,13 @@ export interface OverviewSummary {
     deploys_today: number;
     rollbacks_today: number;
     last_check_seconds: number | null;
+    /** Whether the team's GitHub App is registered and installed; missing when the backend doesn't say. */
+    github_connected?: boolean | null;
 }
 
 export type DiaryMeta = string | Record<string, string | number | boolean | null>;
 
-export interface DiaryEntry {
+export interface DiaryEntry extends TargetRef {
     id: Id;
     actor_type: ActorType;
     actor_name: string;
@@ -104,10 +123,19 @@ export interface SiteRow {
     domain: string;
     runtime: Runtime;
     server_name: string;
+    /** Links the server cell when sent. */
+    server_id?: Id | null;
     status: SiteStatus;
     release_sha?: string | null;
+    /** The serving release's commit message and deployment, when sent. */
+    release_message?: string | null;
+    release_deployment_id?: Id | null;
+    /** `owner/name`, for the SHA's GitHub link. */
+    repository?: string | null;
     last_deploy_at?: Timestamp | null;
     response_ms?: number | null;
+    /** The last 24 health checks, oldest first; the row's strip is hidden without it. */
+    pulse?: RecentCheck[] | null;
 }
 
 export interface ServerOption {
@@ -173,12 +201,20 @@ export interface DeploymentStep {
     status: StepStatus;
     output?: string | null;
     duration_ms?: number | null;
+    started_at?: Timestamp | null;
+    finished_at?: Timestamp | null;
+    /** The median of this step's recent runs, for a running step's progress. */
+    typical_duration_ms?: number | null;
 }
 
 export interface LogLine {
     t: string;
     msg: string;
     kind: LogKind;
+    /** The line's number in the whole log, for #L links. */
+    n?: number;
+    step_key?: string | null;
+    level?: LogKind;
 }
 
 export interface DeploymentCause {
@@ -210,6 +246,10 @@ export interface AccessToken {
     name: string;
     scope: TokenScope;
     last_used_at?: Timestamp | null;
+    /** The MCP tool of the last call, e.g. `deploy_site`. */
+    last_tool?: string | null;
+    /** The address the last call came from. */
+    last_ip?: string | null;
     created_at: Timestamp;
 }
 
@@ -219,7 +259,17 @@ export interface McpTool {
     description: string;
 }
 
-export interface AuditEntry {
+/** What a denied or failed agent call recorded. */
+export interface AuditMeta {
+    token_name?: string | null;
+    required_scope?: string | null;
+    held_scope?: string | null;
+    ip?: string | null;
+    step?: string | null;
+    reason?: string | null;
+}
+
+export interface AuditEntry extends TargetRef {
     id: Id;
     actor_type: ActorType;
     actor_name: string;
@@ -227,6 +277,17 @@ export interface AuditEntry {
     target: string;
     result: string;
     created_at: Timestamp;
+    meta?: AuditMeta | null;
+}
+
+/** The fleet's counts, as the backend derives `fleet.overall` from them. */
+export interface FleetCountsProp {
+    sites_up: number;
+    sites_down: number;
+    sites_deploying: number;
+    sites_waiting: number;
+    servers_failed: number;
+    servers_provisioning: number;
 }
 
 export type ChannelType = 'webhook' | 'slack' | 'discord' | 'telegram' | 'email';

@@ -8,7 +8,8 @@ outlines, and Pillow for the PNG and ICO files. Inter comes from
 https://github.com/rsms/inter/releases (extras/ttf/Inter-Bold.ttf, v4.1).
 
 Writes, next to this script:
-  sokmo-mark.svg, sokmo-mark-black.svg, sokmo-mark-white.svg, favicon.svg
+  sokmo-mark.svg, sokmo-mark-on-dark.svg, sokmo-mark-black.svg, sokmo-mark-white.svg,
+  favicon.svg
   sokmo-logo.svg, sokmo-logo-white.svg
   png/sokmo-mark-{16,32,180,192,512}.png, png/sokmo-icon-{180,192,512}.png, favicon.ico
 """
@@ -23,7 +24,13 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 HERE = Path(__file__).resolve().parent
-ORANGE = '#F26412'
+# Green, the brand colour, in two weights:
+# GREEN is the mark on dark backgrounds (8.0:1 on #0D1117). It is too light for
+# white (2.4:1), so on light backgrounds, and anywhere the background is not
+# known (PNGs, favicon.ico, app icons), the mark uses DEEP_GREEN: 4.1:1 on white,
+# 3.1:1 on a light-grey tab strip (#DEE1E6), 3.9:1 on a dark one (#202124).
+GREEN = '#2FBF7F'
+DEEP_GREEN = '#188F5B'
 BLACK = '#171819'
 WHITE = '#FFFFFF'
 
@@ -57,13 +64,13 @@ def mark_svg(fill: str) -> str:
 
 
 def favicon_svg() -> str:
-    # Orange in both schemes. On a light browser chrome it deepens a little so the
-    # mark keeps 3:1 against light-grey tab strips (#DEE1E6), not only white.
+    # Deep green on a light browser chrome, so the mark keeps 3:1 against
+    # light-grey tab strips (#DEE1E6), not only white; the brighter green on dark.
     paths = ''.join(f'<path d="{d}"/>' for d in MARK_PATHS)
     return (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">'
-        '<style>path{fill:#D9540A}'
-        f'@media (prefers-color-scheme:dark){{path{{fill:{ORANGE}}}}}</style>'
+        f'<style>path{{fill:{DEEP_GREEN}}}'
+        f'@media (prefers-color-scheme:dark){{path{{fill:{GREEN}}}}}</style>'
         f'{paths}</svg>\n'
     )
 
@@ -164,25 +171,26 @@ def main():
         sys.exit(__doc__)
     font = Path(sys.argv[1])
 
-    (HERE / 'sokmo-mark.svg').write_text(mark_svg(ORANGE))
+    (HERE / 'sokmo-mark.svg').write_text(mark_svg(DEEP_GREEN))
+    (HERE / 'sokmo-mark-on-dark.svg').write_text(mark_svg(GREEN))
     (HERE / 'sokmo-mark-black.svg').write_text(mark_svg(BLACK))
     (HERE / 'sokmo-mark-white.svg').write_text(mark_svg(WHITE))
     (HERE / 'favicon.svg').write_text(favicon_svg())
 
     word_d, right = wordmark(font)
-    (HERE / 'sokmo-logo.svg').write_text(logo_svg(word_d, right, ORANGE, BLACK))
-    (HERE / 'sokmo-logo-white.svg').write_text(logo_svg(word_d, right, ORANGE, WHITE))
+    (HERE / 'sokmo-logo.svg').write_text(logo_svg(word_d, right, DEEP_GREEN, BLACK))
+    (HERE / 'sokmo-logo-white.svg').write_text(logo_svg(word_d, right, GREEN, WHITE))
 
     png = HERE / 'png'
     png.mkdir(exist_ok=True)
     for size in (16, 32, 180, 192, 512):
-        mark_png(size, ORANGE).save(png / f'sokmo-mark-{size}.png')
+        mark_png(size, DEEP_GREEN).save(png / f'sokmo-mark-{size}.png')
     # App icons (apple-touch-icon, manifest): the mark on white with room around it,
     # because iOS and Android fill transparent pixels with black.
     for size in (180, 192, 512):
-        mark_png(size, ORANGE, pad=0.18, bg=(255, 255, 255, 255)).save(png / f'sokmo-icon-{size}.png')
+        mark_png(size, DEEP_GREEN, pad=0.18, bg=(255, 255, 255, 255)).save(png / f'sokmo-icon-{size}.png')
 
-    icons = [mark_png(s, ORANGE) for s in (16, 32, 48)]
+    icons = [mark_png(s, DEEP_GREEN) for s in (16, 32, 48)]
     icons[-1].save(HERE / 'favicon.ico', sizes=[(16, 16), (32, 32), (48, 48)], append_images=icons[:-1])
 
 

@@ -4,9 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import { useFlash } from '@/hooks/useFlash';
 import { cn } from '@/lib/cn';
 
-import { X } from 'lucide-react';
-
-import { Icon } from './Icon';
+import { Alert, Check, X } from '@/components/icons';
 
 export type ToastKind = 'success' | 'error';
 
@@ -96,26 +94,33 @@ export function Toast({ kind, message, onDismiss }: ToastProps) {
             onMouseLeave={() => setPaused(false)}
             onFocus={() => setPaused(true)}
             onBlur={() => setPaused(false)}
-            className="pointer-events-auto flex w-full items-start gap-3 rounded-lg bg-overlay py-3 pr-2 pl-3 text-fg shadow-overlay motion-safe:animate-enter"
+            className={cn(
+                'pointer-events-auto flex w-full items-start gap-3 rounded-lg border bg-overlay py-2.5 pr-2 pl-2.5 text-fg shadow-[0_12px_32px_-8px_var(--s-shadow-strong)] motion-safe:animate-enter',
+                success ? 'border-line-strong' : 'border-danger-line',
+            )}
         >
-            <Icon
-                name={success ? 'badge-up' : 'badge-failed'}
-                size={18}
-                className={cn('mt-0.5', success ? 'text-success-fg' : 'text-danger-fg')}
-            />
-            <p className="flex min-w-0 flex-auto flex-col gap-0.5 pt-0.5">
-                <span className={cn('text-xs font-medium', success ? 'text-success-fg' : 'text-danger-fg')}>
+            <span
+                aria-hidden="true"
+                className={cn(
+                    'grid size-7 shrink-0 place-items-center rounded-md',
+                    success ? 'bg-success-muted text-success-fg' : 'bg-danger-muted text-danger-fg',
+                )}
+            >
+                {success ? <Check size={14} /> : <Alert size={14} />}
+            </span>
+            <p className="flex min-w-0 flex-auto flex-col gap-0.5 pt-px">
+                <span className={cn('lbl', success ? 'text-success-fg' : 'text-danger-fg')}>
                     {success ? 'Done' : 'Something went wrong'}
                 </span>
-                <span className="text-sm leading-snug [overflow-wrap:anywhere]">{message}</span>
+                <span className="text-[12.5px] leading-snug text-fg [overflow-wrap:anywhere]">{message}</span>
             </p>
             <button
                 type="button"
                 onClick={onDismiss}
                 aria-label="Dismiss"
-                className="grid size-7 shrink-0 place-items-center rounded-md text-fg-muted hover:bg-hover hover:text-fg pointer-coarse:size-10"
+                className="grid size-7 shrink-0 place-items-center rounded-md text-fg-subtle transition-colors duration-[120ms] hover:bg-hover hover:text-fg pointer-coarse:size-10"
             >
-                <X size={16} aria-hidden="true" />
+                <X size={14} aria-hidden="true" />
             </button>
         </li>
     );
@@ -160,7 +165,10 @@ export function ToastViewport() {
     const flash = useFlash();
     const items = useSyncExternalStore(subscribe, getToasts, () => noToasts);
     const lastPage = useRef<unknown>(null);
-    const [spoken, setSpoken] = useState<{ success: string; error: string }>({ success: '', error: '' });
+    const [spoken, setSpoken] = useState<{ success: string; error: string }>({
+        success: '',
+        error: '',
+    });
     const lastSpoken = useRef(0);
     const list = useRef<HTMLOListElement>(null);
     // Bottom right by default; the top when the stack would cover what the user just pressed.

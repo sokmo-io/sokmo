@@ -2,31 +2,39 @@ import { router, useForm, usePage } from '@inertiajs/react';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
 import { CopyButton } from '@/components/Actions';
-import { Badge } from '@/components/Badge';
 import { Button } from '@/components/Button';
 import { Dialog } from '@/components/Dialog';
 import { Field, TextInput } from '@/components/Field';
 import { Card, CardHeader } from '@/components/Card';
 import { Banner, FormAlert } from '@/components/FormAlert';
-import { Icon } from '@/components/Icon';
 import { PageHeader } from '@/components/PageHeader';
-import { SettingsNav } from '@/components/SettingsNav';
+import { Check, Monitor, Shield } from '@/components/icons';
+import { SettingsNav, StatusChip } from '@/components/SettingsNav';
+import { Time } from '@/components/Time';
 import { notify } from '@/components/Toast';
 import { useFlash } from '@/hooks/useFlash';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
+import { cn } from '@/lib/cn';
 import { formatDateTime } from '@/lib/format';
 import type { SettingsSecurityPageProps, TwoFactorState } from '@/types/pages';
 
 /** Few enough recovery codes left that it is time to make new ones. */
 const LOW_CODES = 3;
 
-export default function SettingsSecurity({ two_factor }: SettingsSecurityPageProps) {
+type Session = NonNullable<SettingsSecurityPageProps['sessions']>[number];
+type SignIn = NonNullable<SettingsSecurityPageProps['recent_sign_ins']>[number];
+
+export default function SettingsSecurity({
+    two_factor,
+    sessions,
+    recent_sign_ins,
+    password_changed_at,
+}: SettingsSecurityPageProps) {
     const { recovery_codes } = useFlash();
 
     return (
         <>
             <PageHeader
-                icon="firewall"
                 crumbs={[{ label: 'Settings' }, { label: 'Security' }]}
                 title="Security"
                 description="Sokmo holds the keys to your servers. A code from your phone on top of the password keeps a leaked password from being enough."
@@ -42,7 +50,201 @@ export default function SettingsSecurity({ two_factor }: SettingsSecurityPagePro
             ) : (
                 <Off />
             )}
+
+            <RecoveryCodesLeft state={two_factor} />
+            <Sessions sessions={sessions} />
+            <RecentSignIns signIns={recent_sign_ins} />
+            <Password changedAt={password_changed_at} />
         </>
+    );
+}
+
+// ------------------------------------------------------- the other rows
+
+/** A section's quiet line when Sokmo has nothing to show for it yet. */
+function NotReported({ children }: { children: ReactNode }) {
+    return (
+        <p className="mx-4 mb-4 flex items-center gap-2.5 rounded-md border border-dashed border-line-strong/70 px-3 py-2.5 text-[12px] text-fg-subtle">
+            {children}
+        </p>
+    );
+}
+
+function RecoveryCodesLeft({ state }: { state: TwoFactorState }) {
+    const left = state.recovery_codes_left;
+    const low = left <= LOW_CODES;
+
+    return (
+        <Card as="section" aria-labelledby="codes-left-title">
+            <CardHeader id="codes-left-title" title="Recovery codes" description="one-time sign-ins without your phone">
+                {state.enabled && (
+                    <span className="ml-auto">
+                        <StatusChip tone={low ? 'warn' : 'ok'}>{left} left</StatusChip>
+                    </span>
+                )}
+            </CardHeader>
+            {state.enabled ? (
+                <div className="flex flex-col gap-3 px-4 pt-1 pb-4">
+                    <p className="max-w-2xl text-[12.5px] text-fg-muted">
+                        Each code signs you in once without your authenticator app. Sokmo can’t make a new set from here
+                        yet: turn two-factor sign-in off and on again, then save the new codes.
+                    </p>
+                    {low && (
+                        <Banner tone="warning">
+                            {left === 0
+                                ? 'No recovery codes left. Lose your phone now and you can’t sign in.'
+                                : `Only ${left === 1 ? '1 code' : `${left} codes`} left. Make a fresh set before you run out.`}
+                        </Banner>
+                    )}
+                </div>
+            ) : (
+                <NotReported>Recovery codes come with two-factor sign-in. Turn it on above to get them.</NotReported>
+            )}
+        </Card>
+    );
+}
+
+function Sessions({ sessions }: { sessions?: Session[] }) {
+    const others = sessions?.filter((session) => !session.current).length ?? 0;
+
+    return (
+        <Card as="section" aria-labelledby="sessions-title">
+            <CardHeader
+                id="sessions-title"
+                title="Sessions"
+                description="where you are signed in"
+                actions={
+                    sessions && sessions.length > 0 ? (
+                        <span className="num text-[11.5px] text-fg-muted">
+                            <b className="font-medium text-fg">{sessions.length}</b> signed in
+                        </span>
+                    ) : undefined
+                }
+            />
+            {!sessions ? (
+                <NotReported>Sokmo doesn’t list where you are signed in yet.</NotReported>
+            ) : sessions.length === 0 ? (
+                <NotReported>No sessions.</NotReported>
+            ) : (
+                <>
+                    <ul className="flex flex-col px-2 pb-2" aria-label="Where you are signed in">
+                        {sessions.map((session) => (
+                            <li
+                                key={session.id}
+                                className="ui-lift flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-2 py-2.5 hover:bg-hover"
+                            >
+                                <span
+                                    aria-hidden="true"
+                                    className={cn(
+                                        'grid size-7 shrink-0 place-items-center rounded-md border',
+                                        session.current
+                                            ? 'border-transparent bg-success-muted text-success-fg'
+                                            : 'border-line bg-raised text-fg-2',
+                                    )}
+                                >
+                                    <Monitor size={14} />
+                                </span>
+                                <div className="flex min-w-0 flex-[1_1_200px] flex-col gap-[3px]">
+                                    <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] font-medium text-fg">
+                                        {session.device || session.browser || 'Unknown device'}
+                                        {session.current && <StatusChip tone="ok">this device</StatusChip>}
+                                    </span>
+                                    <span className="font-mono text-[11px] text-fg-subtle">
+                                        {session.device ? session.browser : null}
+                                        {session.device && session.browser && session.ip ? ' · ' : ''}
+                                        {session.ip}
+                                    </span>
+                                </div>
+                                <span className="font-mono text-[11px] text-fg-muted max-sm:pl-10">
+                                    {session.current ? (
+                                        'Active now'
+                                    ) : (
+                                        <Time at={session.last_active_at} prefix="Active " />
+                                    )}
+                                </span>
+                            </li>
+                        ))}
+                    </ul>
+                    {others > 0 && (
+                        <p className="border-t border-line px-4 py-3 text-[11.5px] text-fg-muted">
+                            Signing out other sessions from here isn’t available yet.
+                        </p>
+                    )}
+                </>
+            )}
+        </Card>
+    );
+}
+
+function RecentSignIns({ signIns }: { signIns?: SignIn[] }) {
+    const shown = signIns?.slice(0, 10);
+    const failed = shown?.filter((signIn) => !signIn.ok).length ?? 0;
+
+    return (
+        <Card as="section" aria-labelledby="sign-ins-title">
+            <CardHeader
+                id="sign-ins-title"
+                title="Recent sign-ins"
+                description="the last 10"
+                actions={
+                    failed > 0 ? (
+                        <span className="num text-[11.5px] text-danger-fg">
+                            {failed === 1 ? '1 failed attempt' : `${failed} failed attempts`}
+                        </span>
+                    ) : undefined
+                }
+            />
+            {!shown ? (
+                <NotReported>Sokmo doesn’t keep a sign-in history yet.</NotReported>
+            ) : shown.length === 0 ? (
+                <NotReported>No sign-ins recorded yet.</NotReported>
+            ) : (
+                <ol className="flex flex-col px-2 pb-2" aria-label="The last 10 sign-ins, newest first">
+                    {shown.map((signIn, index) => (
+                        <li
+                            key={`${signIn.at}-${index}`}
+                            className="ui-lift grid grid-cols-[8px_minmax(0,1fr)_auto] items-baseline gap-x-3 gap-y-0.5 rounded-md px-2 py-2 hover:bg-hover sm:grid-cols-[8px_10rem_minmax(0,1fr)_auto]"
+                        >
+                            <i
+                                aria-hidden="true"
+                                className={cn(
+                                    'size-[7px] translate-y-[-1px] self-center rounded-full',
+                                    signIn.ok ? 'bg-success-fg' : 'bg-danger-fg',
+                                )}
+                            />
+                            <span className={cn('text-[12.5px] font-medium', signIn.ok ? 'text-fg' : 'text-danger-fg')}>
+                                {signIn.ok
+                                    ? 'Signed in'
+                                    : `Failed${signIn.reason ? `: ${signIn.reason.toLowerCase()}` : ''}`}
+                            </span>
+                            <span className="min-w-0 font-mono text-[11px] text-fg-subtle max-sm:col-span-2 max-sm:col-start-2 max-sm:row-start-2 [overflow-wrap:anywhere]">
+                                {signIn.browser}
+                                {signIn.browser && signIn.ip ? ' · ' : ''}
+                                {signIn.ip}
+                            </span>
+                            <Time at={signIn.at} mode="date" className="font-mono text-[11px] text-fg-muted" />
+                        </li>
+                    ))}
+                </ol>
+            )}
+        </Card>
+    );
+}
+
+function Password({ changedAt }: { changedAt?: string | null }) {
+    return (
+        <Card as="section" aria-labelledby="password-title">
+            <CardHeader
+                id="password-title"
+                title="Password"
+                actions={
+                    changedAt ? (
+                        <Time at={changedAt} prefix="changed " className="font-mono text-[11px] text-fg-muted" />
+                    ) : undefined
+                }
+            />
+            <NotReported>Sokmo can’t change your password from the panel yet.</NotReported>
+        </Card>
     );
 }
 
@@ -71,9 +273,9 @@ function Off() {
 
     return (
         <Card as="section" aria-labelledby="tfa-title">
-            <TwoFactorHeader state={<Badge tone="warn">Off</Badge>} />
-            <div className="flex flex-col items-start gap-3 p-4">
-                <p className="max-w-2xl text-sm leading-relaxed text-fg-muted">
+            <TwoFactorHeader state={<StatusChip tone="warn">off</StatusChip>} />
+            <div className="flex flex-col items-start gap-3 px-4 pt-1 pb-4">
+                <p className="max-w-2xl text-[12.5px] leading-relaxed text-fg-muted">
                     Turn it on and sign-in asks for a six-digit code from an authenticator app (1Password, Google
                     Authenticator, Authy, or any TOTP app) after your password.
                 </p>
@@ -89,7 +291,7 @@ function Off() {
 /** The box header shared by every two-factor state. */
 function TwoFactorHeader({ title = 'Two-factor sign-in', state }: { title?: string; state: ReactNode }) {
     return (
-        <CardHeader id="tfa-title" title={title}>
+        <CardHeader id="tfa-title" title={title} description="a code from your phone after the password">
             <span className="ml-auto">{state}</span>
         </CardHeader>
     );
@@ -137,8 +339,11 @@ function Pending({ state }: { state: TwoFactorState }) {
 
     return (
         <Card as="section" aria-labelledby="tfa-title">
-            <TwoFactorHeader title="Set up two-factor sign-in" state={<Badge tone="warn">Not on yet</Badge>} />
-            <div className="flex flex-wrap items-start gap-x-8 gap-y-6 p-4">
+            <TwoFactorHeader
+                title="Set up two-factor sign-in"
+                state={<StatusChip tone="info">not on yet</StatusChip>}
+            />
+            <div className="flex flex-wrap items-start gap-x-8 gap-y-6 px-4 pt-2 pb-4">
                 <div className="flex min-w-0 flex-none flex-col items-center gap-2 max-sm:w-full">
                     {qr ? (
                         <img
@@ -149,34 +354,46 @@ function Pending({ state }: { state: TwoFactorState }) {
                             className="size-[200px] rounded-md border border-line bg-white p-2 [image-rendering:pixelated]"
                         />
                     ) : (
-                        <p className="max-w-60 text-center text-sm text-fg-muted">
+                        <p className="max-w-60 text-center text-[12.5px] text-fg-muted">
                             The QR code couldn’t be drawn. Type the key instead.
                         </p>
                     )}
                     {state.otpauth_url && (
                         <a
                             href={state.otpauth_url}
-                            className="min-h-10 content-center text-sm font-medium text-accent-fg hover:underline sm:hidden"
+                            className="min-h-10 content-center text-[12.5px] font-medium text-accent-fg hover:underline sm:hidden"
                         >
                             On this phone? Open it in your app
                         </a>
                     )}
                 </div>
                 <div className="flex min-w-0 flex-[999_1_380px] flex-col gap-4">
-                    <ol className="flex list-decimal flex-col gap-1.5 pl-5 text-sm marker:text-fg-muted">
-                        <li>Open your authenticator app and add an account.</li>
-                        <li>Scan the QR code, or type the setup key below.</li>
-                        <li>Type the six-digit code it shows for Sokmo.</li>
+                    <ol className="flex flex-col gap-2 text-[12.5px]">
+                        {[
+                            'Open your authenticator app and add an account.',
+                            'Scan the QR code, or type the setup key below.',
+                            'Type the six-digit code it shows for Sokmo.',
+                        ].map((step, index) => (
+                            <li key={step} className="flex items-center gap-2.5">
+                                <span
+                                    aria-hidden="true"
+                                    className="num grid size-[22px] shrink-0 place-items-center rounded-full border border-line-strong text-[11px] text-fg-muted"
+                                >
+                                    {index + 1}
+                                </span>
+                                {step}
+                            </li>
+                        ))}
                     </ol>
                     {state.secret && (
                         <div className="flex flex-col gap-1.5">
-                            <span id="secret-label" className="text-sm font-semibold">
+                            <span id="secret-label" className="lbl">
                                 Setup key
                             </span>
                             <div className="flex flex-wrap items-center gap-2">
                                 <code
                                     aria-labelledby="secret-label"
-                                    className="min-w-0 flex-[1_1_240px] rounded-md border border-line bg-subtle px-3 py-1.5 font-mono text-[13px] leading-5 tracking-wider break-all"
+                                    className="min-w-0 flex-[1_1_240px] rounded-md border border-line bg-sunken px-3 py-[7px] font-mono text-[12.5px] leading-[18px] tracking-wider break-all text-fg"
                                 >
                                     {groupSecret(state.secret)}
                                 </code>
@@ -232,39 +449,27 @@ function Pending({ state }: { state: TwoFactorState }) {
 
 function Enabled({ state }: { state: TwoFactorState }) {
     const [open, setOpen] = useState(false);
-    const low = state.recovery_codes_left <= LOW_CODES;
 
     return (
         <Card as="section" aria-labelledby="tfa-title">
-            <TwoFactorHeader state={<Badge tone="ok">On</Badge>} />
-            <div className="divide-y divide-line-muted">
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
-                    <Icon name="firewall" size={16} className="text-success-fg" />
-                    <p className="min-w-0 flex-[1_1_260px] text-sm">
+            <TwoFactorHeader state={<StatusChip tone="ok">on</StatusChip>} />
+            <div className="divide-y divide-line">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 pt-1 pb-3">
+                    <span
+                        aria-hidden="true"
+                        className="grid size-7 shrink-0 place-items-center rounded-md bg-success-muted text-success-fg"
+                    >
+                        <Shield size={14} />
+                    </span>
+                    <p className="min-w-0 flex-[1_1_260px] text-[12.5px]">
                         Sign-in asks for a code from your authenticator app after the password.
                         {state.confirmed_at && (
                             <span className="text-fg-muted"> Turned on {formatDateTime(state.confirmed_at)}.</span>
                         )}
                     </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
-                    <Icon name="ssh-key" size={16} className={low ? 'text-attention-fg' : 'text-fg-muted'} />
-                    <p className="nums min-w-0 flex-[1_1_260px] text-sm">
-                        {state.recovery_codes_left === 1
-                            ? '1 recovery code left.'
-                            : `${state.recovery_codes_left} recovery codes left.`}
-                    </p>
-                </div>
-                {low && (
-                    <div className="p-3">
-                        <Banner tone="warning">
-                            Few recovery codes left. To get a fresh set, turn two-factor sign-in off and on again, then
-                            save the new codes.
-                        </Banner>
-                    </div>
-                )}
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-b-md px-4 py-3">
-                    <p className="text-sm text-fg-muted">Turning it off makes your password enough to sign in.</p>
+                    <p className="text-[12.5px] text-fg-muted">Turning it off makes your password enough to sign in.</p>
                     <Button variant="danger" onClick={() => setOpen(true)} aria-haspopup="dialog">
                         Turn off two-factor sign-in
                     </Button>
@@ -377,19 +582,24 @@ function RecoveryCodes({ codes }: { codes: string[] }) {
 
     return (
         <Card as="section" tone="attention" aria-labelledby="codes-title" className="motion-safe:animate-enter">
-            <div className="flex flex-col gap-3 p-4">
-                <div className="flex items-start gap-2.5">
-                    <Icon name="ssh-key" size={16} className="mt-0.5 text-attention-fg" />
+            <div className="flex flex-col gap-3 px-4 py-3.5">
+                <div className="flex items-start gap-3">
+                    <span
+                        aria-hidden="true"
+                        className="grid size-7 shrink-0 place-items-center rounded-md bg-attention-muted text-attention-fg"
+                    >
+                        <Check size={14} />
+                    </span>
                     <div className="flex min-w-0 flex-col gap-0.5">
                         <h2
                             ref={headingRef}
                             tabIndex={-1}
                             id="codes-title"
-                            className="w-fit text-sm font-semibold outline-offset-4"
+                            className="w-fit text-title outline-offset-4"
                         >
                             Save these recovery codes now
                         </h2>
-                        <p className="text-sm text-fg">
+                        <p className="text-[12.5px] text-fg-2">
                             They are shown only this once. If you lose your phone, each code signs you in one time. Keep
                             them in a password manager, not next to your phone.
                         </p>
@@ -397,7 +607,7 @@ function RecoveryCodes({ codes }: { codes: string[] }) {
                 </div>
                 <ul
                     aria-label="Recovery codes"
-                    className="grid grid-cols-1 gap-x-4 gap-y-1 rounded-md border border-line bg-canvas p-3 font-mono text-sm min-[380px]:grid-cols-2 sm:grid-cols-4"
+                    className="grid grid-cols-1 gap-x-4 gap-y-1 rounded-md border border-line bg-panel p-3 font-mono text-[12.5px] text-fg min-[380px]:grid-cols-2 sm:grid-cols-4"
                 >
                     {codes.map((code) => (
                         <li key={code} className="px-1 py-0.5 select-all">

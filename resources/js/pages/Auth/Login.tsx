@@ -2,10 +2,9 @@ import { useForm, usePage } from '@inertiajs/react';
 import { useRef, type FormEvent } from 'react';
 
 import { Button } from '@/components/Button';
-import { Card } from '@/components/Card';
 import { Field, TextInput } from '@/components/Field';
 import { Banner } from '@/components/FormAlert';
-import { Logo } from '@/components/Logo';
+import { AuthFrame } from '@/components/AuthFrame';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import type { LoginPageProps } from '@/types/pages';
 
@@ -40,65 +39,70 @@ export default function Login({ errors }: LoginPageProps) {
     const passwordError = form.errors.password ?? errors?.password;
 
     return (
-        <main className="flex min-h-dvh flex-col items-center bg-subtle px-4 pt-[12vh] pb-10 text-fg">
-            <div className="flex w-full max-w-[340px] flex-col items-center gap-5">
-                <Logo size={40} wordmark={false} />
-                <h1 id="login-title" className="text-center text-2xl font-light tracking-[-0.01em]">
-                    Sign in to sokmo
-                </h1>
+        <AuthFrame>
+            <div className="flex flex-col gap-6">
+                <div className="flex flex-col gap-1.5">
+                    <h1 id="login-title" className="text-display">
+                        Sign in
+                    </h1>
+                    <p className="text-[12.5px] text-fg-muted">Use the email and password of your Sokmo account.</p>
+                </div>
 
                 {notice && (
-                    <Banner tone="warning" role="status" className="w-full">
+                    <Banner tone="warning" role="status">
                         {notice}
                     </Banner>
                 )}
 
-                <Card as="section" aria-labelledby="login-title" className="w-full p-4 shadow-xs">
-                    <form ref={formRef} onSubmit={submit} className="flex flex-col gap-4" noValidate>
-                        <Field label="Email" error={emailError}>
-                            {({ id, describedBy, invalid }) => (
-                                <TextInput
-                                    id={id}
-                                    type="email"
-                                    name="email"
-                                    aria-describedby={describedBy}
-                                    aria-invalid={invalid}
-                                    value={form.data.email}
-                                    onChange={(event) => form.setData('email', event.target.value)}
-                                    autoComplete="username"
-                                    autoCapitalize="none"
-                                    spellCheck={false}
-                                    required
-                                />
-                            )}
-                        </Field>
-                        <Field label="Password" error={passwordError}>
-                            {({ id, describedBy, invalid }) => (
-                                <TextInput
-                                    id={id}
-                                    type="password"
-                                    name="password"
-                                    aria-describedby={describedBy}
-                                    aria-invalid={invalid}
-                                    value={form.data.password}
-                                    onChange={(event) => form.setData('password', event.target.value)}
-
-                                    autoComplete="current-password"
-                                    required
-                                />
-                            )}
-                        </Field>
-                        <Button
-                            type="submit"
-                            loading={form.processing}
-                            loadingText="Signing in…"
-                            className="mt-1 w-full"
-                        >
-                            Sign in
-                        </Button>
-                    </form>
-                </Card>
+                <form
+                    ref={formRef}
+                    onSubmit={submit}
+                    aria-labelledby="login-title"
+                    className="flex flex-col gap-4"
+                    noValidate
+                >
+                    <Field label="Email" error={emailError}>
+                        {({ id, describedBy, invalid }) => (
+                            <TextInput
+                                id={id}
+                                type="email"
+                                name="email"
+                                aria-describedby={describedBy}
+                                aria-invalid={invalid}
+                                value={form.data.email}
+                                onChange={(event) => form.setData('email', event.target.value)}
+                                autoComplete="username"
+                                autoCapitalize="none"
+                                spellCheck={false}
+                                required
+                            />
+                        )}
+                    </Field>
+                    <Field label="Password" error={passwordError}>
+                        {({ id, describedBy, invalid }) => (
+                            <TextInput
+                                id={id}
+                                type="password"
+                                name="password"
+                                aria-describedby={describedBy}
+                                aria-invalid={invalid}
+                                value={form.data.password}
+                                onChange={(event) => form.setData('password', event.target.value)}
+                                autoComplete="current-password"
+                                required
+                            />
+                        )}
+                    </Field>
+                    <Button
+                        type="submit"
+                        loading={form.processing}
+                        loadingText="Signing in…"
+                        className="mt-1 h-9 w-full justify-center"
+                    >
+                        Sign in
+                    </Button>
+                </form>
             </div>
-        </main>
+        </AuthFrame>
     );
 }

@@ -1,9 +1,9 @@
 import type { ReactNode } from 'react';
 
 import { cn } from '@/lib/cn';
-import { toneClasses, toneDot, toneFilled, type StatusLook, type Tone } from '@/lib/status';
+import { toneText, type StatusLook, type Tone } from '@/lib/status';
 
-import { Icon } from './Icon';
+import { StatusMark } from './StatusLed';
 
 interface BadgeProps {
     tone?: Tone;
@@ -12,14 +12,17 @@ interface BadgeProps {
     mono?: boolean;
 }
 
-/** A small outlined label, as Primer's Label: 20px tall, 12px text. */
+/**
+ * A short inline label, set in the tone's text colour: no pill, no fill.
+ * Labels sit in the line with the words around them.
+ */
 export function Badge({ tone = 'neutral', children, className, mono = false }: BadgeProps) {
     return (
         <span
             className={cn(
-                'inline-flex h-5 max-w-full items-center gap-1 rounded-full border px-2 text-xs leading-none font-medium whitespace-nowrap',
-                mono && 'font-mono text-[11px]',
-                toneClasses[tone],
+                'inline-flex max-w-full items-center gap-1.5 text-xs leading-tight font-medium whitespace-nowrap',
+                mono && 'font-mono text-meta font-normal',
+                toneText[tone],
                 className,
             )}
         >
@@ -35,20 +38,26 @@ interface StatusBadgeProps {
     className?: string;
 }
 
-/** A status label with a coloured dot; a moving state's dot pulses. */
+/** A status mark and its word. A healthy state stays quiet; the others take their colour. */
 export function StatusBadge({ look, detail, className }: StatusBadgeProps) {
     return (
-        <Badge tone={look.tone} className={className}>
-            <StatusDot tone={look.tone} pulse={look.tone === 'warn'} />
+        <span
+            className={cn(
+                'inline-flex max-w-full min-w-0 items-center gap-1.5 text-ui leading-tight font-medium whitespace-nowrap',
+                look.tone === 'ok' ? 'text-fg-muted' : toneText[look.tone],
+                className,
+            )}
+        >
+            <StatusMark tone={look.tone} />
             <span className="truncate">
                 {look.label}
-                {detail && <span className="font-normal opacity-80"> {detail}</span>}
+                {detail && <span className="font-normal text-fg-muted"> {detail}</span>}
             </span>
-        </Badge>
+        </span>
     );
 }
 
-/** A filled state label for page headers, as Primer's StateLabel (Open, Closed, Merged). */
+/** The state of the thing a page is about, beside its title: a larger mark and the word. */
 export function StateLabel({
     look,
     size = 'md',
@@ -61,27 +70,23 @@ export function StateLabel({
     return (
         <span
             className={cn(
-                'inline-flex shrink-0 items-center gap-1 rounded-full font-medium whitespace-nowrap',
-                size === 'md' ? 'h-7 px-3 text-sm' : 'h-6 px-2 text-xs',
-                toneFilled[look.tone],
+                'inline-flex shrink-0 items-center gap-2 font-medium whitespace-nowrap',
+                size === 'md' ? 'text-base' : 'text-sm',
+                look.tone === 'ok' ? 'text-success-fg' : toneText[look.tone],
                 className,
             )}
         >
-            <Icon
-                name={look.icon}
-                size={size === 'md' ? 16 : 14}
-                className={cn(look.tone === 'warn' && 'motion-safe:animate-spin [animation-duration:2s]')}
-            />
+            <StatusMark tone={look.tone} size={size === 'md' ? 14 : 12} />
             {look.label}
         </span>
     );
 }
 
-/** A solid status dot. */
+/** A status mark on its own (decorative; the words beside it say the state). */
 export function StatusDot({
     tone,
     pulse = false,
-    size = 8,
+    size = 10,
     className,
 }: {
     tone: Tone;
@@ -89,16 +94,38 @@ export function StatusDot({
     size?: number;
     className?: string;
 }) {
+    return <StatusMark tone={tone} pulse={pulse} size={size} className={className} />;
+}
+
+const pillTone: Record<Tone, string> = {
+    ok: 'bg-success-muted text-success-fg',
+    warn: 'bg-attention-muted text-attention-fg',
+    bad: 'bg-danger-muted text-danger-fg',
+    info: 'bg-info-muted text-info-fg',
+    done: 'bg-raised text-fg-muted',
+    neutral: 'bg-raised text-fg-muted',
+};
+const pillDot: Record<Tone, string> = {
+    ok: 'bg-success-fg',
+    warn: 'bg-attention-fg',
+    bad: 'bg-danger-fg',
+    info: 'bg-info-fg motion-safe:animate-pulse-dot',
+    done: 'bg-fg-muted',
+    neutral: 'bg-fg-muted',
+};
+
+/** A state as E's small mono pill: a dot and a word ("Up · 200", "Rolled back"). */
+export function StatusPill({ tone, children, className }: { tone: Tone; children: ReactNode; className?: string }) {
     return (
         <span
-            aria-hidden="true"
             className={cn(
-                'inline-block shrink-0 rounded-full',
-                toneDot[tone],
-                pulse && 'motion-safe:animate-pulse-dot',
+                'inline-flex h-[22px] shrink-0 items-center gap-1.5 rounded-full px-2 font-mono text-[11px] font-medium tracking-[0.02em] whitespace-nowrap',
+                pillTone[tone],
                 className,
             )}
-            style={{ width: size, height: size }}
-        />
+        >
+            <i aria-hidden="true" className={cn('size-1.5 rounded-full', pillDot[tone])} />
+            {children}
+        </span>
     );
 }

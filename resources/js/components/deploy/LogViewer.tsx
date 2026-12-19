@@ -1,0 +1,1100 @@
+import { ArrowDown, Check, ChevronDown, ChevronUp, Clock, Copy, Download, Search, WrapText } from '@/components/icons';
+import {
+    useCallback,
+    useEffect,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+    type KeyboardEvent as ReactKeyboardEvent,
+    type MouseEvent as ReactMouseEvent,
+    type ReactNode,
+} from 'react';
+
+import { cn } from '@/lib/cn';
+import { formatClock } from '@/lib/format';
+import type { LogKind } from '@/types/models';
+
+import type { DeployLogLine as LogLine } from './types';
+
+/*
+ * The deploy log as a tool: search, level filter, linkable line numbers,
+ * copy and download, wrap, follow while live, and runs of near-identical
+ * lines folded into one row. Line numbers are 1-based everywhere a person
+ * sees them (#L5); indices into `lines` are 0-based.
+ */
+
+/** Fired with a LineRange when something outside the viewer points at lines of the full log. */
+export const LOG_LINES_EVENT = 'sokmo:log-lines';
+
+/** 1-based, inclusive. */
+export interface LineRange {
+    from: number;
+    to: number;
+}
+
+export function parseLineHash(hash: string): LineRange | null {
+    const match = /^#L(\d+)(?:-L?(\d+))?$/.exec(hash);
+    if (!match) {
+        return null;
+    }
+    const a = Number(match[1]);
+    const b = match[2] ? Number(match[2]) : a;
+    return { from: Math.min(a, b), to: Math.max(a, b) };
+}
+
+export function lineHash(range: LineRange): string {
+    return range.from === range.to ? `#L${range.from}` : `#L${range.from}-L${range.to}`;
+}
+
+/**
+ * Points the address bar at lines of the full log and tells the viewer.
+ * replaceState keeps Inertia's page state and makes no history entry or visit.
+ */
+export function goToLines(range: LineRange): void {
+    window.history.replaceState(window.history.state, '', lineHash(range));
+    window.dispatchEvent(new CustomEvent<LineRange>(LOG_LINES_EVENT, { detail: range }));
+}
+
+/** The number a person sees for a line: the backend's `n`, else its place from 1. */
+export function lineNumber(lines: LogLine[], index: number): number {
+    return lines[index]?.n ?? index + 1;
+}
+
+/** The index of the line numbered `n`, or -1. */
+export function lineIndex(lines: LogLine[], n: number): number {
+    const guess = n - 1;
+    if (guess >= 0 && guess < lines.length && lineNumber(lines, guess) === n) {
+        return guess;
+    }
+    return lines.findIndex((line, index) => lineNumber(lines, index) === n);
+}
+
+const MIN_FOLD = 3;
+/** Above this many rows only the visible window is drawn, at a fixed row height. */
+const VIRTUAL_AFTER = 2000;
+const ROW_H = 22;
+const OVERSCAN = 30;
+/** Within this many px of the bottom counts as "at the bottom" for follow mode. */
+const FOLLOW_SLACK = 40;
+
+/** Lines that differ only by their numbers ("try 3 of 15") share a key, so a run of them folds. */
+function foldKey(line: LogLine): string {
+    return `${line.kind}\u0000${line.msg.replace(/\d+/g, '#')}`;
+}
+
+type Row =
+    | { type: 'line'; index: number; run?: { start: number; count: number; first: boolean } }
+    | { type: 'fold'; indices: number[] };
+
+/** Rows for the given line indices, folding runs of 3+ unless expanded or holding a line that must show. */
+function buildRows(
+    lines: LogLine[],
+    indices: number[],
+    expanded: ReadonlySet<number>,
+    reveal: ReadonlySet<number>,
+): Row[] {
+    const rows: Row[] = [];
+    let i = 0;
+    while (i < indices.length) {
+        const key = foldKey(lines[indices[i]]);
+        let j = i + 1;
+        while (j < indices.length && indices[j] === indices[j - 1] + 1 && foldKey(lines[indices[j]]) === key) {
+            j++;
+        }
+        const run = indices.slice(i, j);
+        if (run.length >= MIN_FOLD && !expanded.has(run[0]) && !run.some((index) => reveal.has(index))) {
+            rows.push({ type: 'fold', indices: run });
+        } else {
+            run.forEach((index, k) =>
+                rows.push({
+                    type: 'line',
+                    index,
+                    run: run.length >= MIN_FOLD ? { start: run[0], count: run.length, first: k === 0 } : undefined,
+                }),
+            );
+        }
+        i = j;
+    }
+    return rows;
+}
+
+function rowHas(row: Row, index: number): boolean {
+    return row.type === 'line' ? row.index === index : row.indices.includes(index);
+}
+
+function countIn(text: string, query: string): number {
+    if (!query) {
+        return 0;
+    }
+    const haystack = text.toLowerCase();
+    let count = 0;
+    let from = 0;
+    for (;;) {
+        const at = haystack.indexOf(query, from);
+        if (at === -1) {
+            return count;
+        }
+        count++;
+        from = at + query.length;
+    }
+}
+
+/** The text with every match marked; `current` is the occurrence (0-based) that is the current match. */
+function Highlight({ text, query, current }: { text: string; query: string; current: number }): ReactNode {
+    if (!query) {
+        return text;
+    }
+    const haystack = text.toLowerCase();
+    const parts: ReactNode[] = [];
+    let from = 0;
+    let n = 0;
+    for (;;) {
+        const at = haystack.indexOf(query, from);
+        if (at === -1) {
+            break;
+        }
+        if (at > from) {
+            parts.push(text.slice(from, at));
+        }
+        const isCurrent = n === current;
+        parts.push(
+            <mark
+                key={at}
+                data-current-match={isCurrent ? '' : undefined}
+                className={cn(
+                    'rounded-[2px] text-inherit',
+                    isCurrent
+                        ? 'bg-info-emphasis text-fg-on-emphasis'
+                        : 'bg-info-muted text-code-fg ring-1 ring-info-line',
+                )}
+            >
+                {text.slice(at, at + query.length)}
+            </mark>,
+        );
+        from = at + query.length;
+        n++;
+    }
+    parts.push(text.slice(from));
+    return parts;
+}
+
+// The log well takes the theme's code tokens: paper in light, near-black in dark.
+const kindRow: Record<LogKind, string> = {
+    info: 'text-code-fg',
+    warn: 'text-attention-fg',
+    err: 'text-danger-fg',
+    ok: 'text-success-fg',
+};
+
+/** Error rows get a tint and a 2px rule; a selected row's own tint and rule replace them. */
+const errorTint = 'bg-danger-muted shadow-[inset_2px_0_0_var(--color-danger-emphasis)]';
+
+const kindSpoken: Record<LogKind, string> = {
+    info: '',
+    warn: 'Warning: ',
+    err: 'Error: ',
+    ok: '',
+};
+
+const selectedRow = 'bg-info-muted shadow-[inset_2px_0_0_var(--color-info-fg)] [&>a]:text-code-fg [&>a]:font-medium';
+
+interface LineRowProps {
+    lines: LogLine[];
+    index: number;
+    /** Columns: the gutter's width in characters, and whether the time column shows. */
+    digits: number;
+    showTime: boolean;
+    wrap: boolean;
+    query?: string;
+    currentNth?: number;
+    selected?: boolean;
+    /** Gives the row its #L id; only the full log does, so ids stay unique. */
+    anchor?: boolean;
+    onGutter: (event: ReactMouseEvent<HTMLAnchorElement>, line: number) => void;
+    trailing?: ReactNode;
+    rowIndex?: number;
+    fixedHeight?: boolean;
+    /** Arrived on a poll after the log first showed: slides in. */
+    fresh?: boolean;
+}
+
+function gridColumns(showTime: boolean): string {
+    return showTime
+        ? `grid-cols-[var(--gutter)_minmax(0,1fr)] sm:grid-cols-[var(--gutter)_9ch_minmax(0,1fr)]`
+        : `grid-cols-[var(--gutter)_minmax(0,1fr)]`;
+}
+
+function LineRow({
+    lines,
+    index,
+    digits,
+    showTime,
+    wrap,
+    query = '',
+    currentNth = -1,
+    selected = false,
+    anchor = false,
+    onGutter,
+    trailing,
+    rowIndex,
+    fixedHeight = false,
+    fresh = false,
+}: LineRowProps) {
+    const line = lines[index];
+    const n = lineNumber(lines, index);
+    return (
+        <div
+            id={anchor ? `L${n}` : undefined}
+            data-line={n}
+            data-row={rowIndex}
+            style={{ ['--gutter' as string]: `${digits + 1}ch` }}
+            className={cn(
+                'relative grid scroll-mt-12 gap-x-3 pr-4 pl-3',
+                gridColumns(showTime),
+                fixedHeight && 'h-[22px] overflow-hidden',
+                kindRow[line.kind],
+                selected ? selectedRow : line.kind === 'err' && errorTint,
+                fresh && 'motion-safe:animate-row-in',
+            )}
+        >
+            <a
+                href={`#L${n}`}
+                onClick={(event) => onGutter(event, n)}
+                aria-label={`Line ${n}`}
+                className="nums rounded-sm text-right text-code-muted/80 select-none hover:text-code-fg hover:underline"
+            >
+                {n}
+            </a>
+            {showTime && (
+                <span aria-hidden="true" className="nums text-code-muted select-none max-sm:hidden">
+                    {formatClock(line.t)}
+                </span>
+            )}
+            <span className={cn('min-w-0', wrap ? 'whitespace-pre-wrap [overflow-wrap:anywhere]' : 'whitespace-pre')}>
+                {kindSpoken[line.kind] && <span className="sr-only">{kindSpoken[line.kind]}</span>}
+                <Highlight text={line.msg} query={query} current={currentNth} />
+                {trailing}
+            </span>
+        </div>
+    );
+}
+
+function FoldRow({
+    lines,
+    indices,
+    digits,
+    showTime,
+    wrap,
+    query = '',
+    matches = 0,
+    onExpand,
+    onGutter,
+    rowIndex,
+    fixedHeight = false,
+}: {
+    lines: LogLine[];
+    indices: number[];
+    digits: number;
+    showTime: boolean;
+    wrap: boolean;
+    query?: string;
+    matches?: number;
+    onExpand: () => void;
+    onGutter: (event: ReactMouseEvent<HTMLAnchorElement>, line: number, to?: number) => void;
+    rowIndex?: number;
+    fixedHeight?: boolean;
+}) {
+    const first = lines[indices[0]];
+    const from = lineNumber(lines, indices[0]);
+    const to = lineNumber(lines, indices[indices.length - 1]);
+    return (
+        <div
+            data-row={rowIndex}
+            data-line={from}
+            style={{ ['--gutter' as string]: `${digits + 1}ch` }}
+            className={cn(
+                'relative grid gap-x-3 pr-4 pl-3',
+                gridColumns(showTime),
+                fixedHeight && 'h-[22px] overflow-hidden',
+                kindRow[first.kind],
+                first.kind === 'err' && errorTint,
+            )}
+        >
+            <a
+                href={lineHash({ from, to })}
+                onClick={(event) => onGutter(event, from, to)}
+                aria-label={`Lines ${from} to ${to}`}
+                className="nums rounded-sm text-right text-code-muted/80 select-none hover:text-code-fg hover:underline"
+            >
+                {from}
+            </a>
+            {showTime && (
+                <span aria-hidden="true" className="nums text-code-muted select-none max-sm:hidden">
+                    {formatClock(first.t)}
+                </span>
+            )}
+            <span className={cn('min-w-0', wrap ? 'whitespace-pre-wrap [overflow-wrap:anywhere]' : 'whitespace-pre')}>
+                {kindSpoken[first.kind] && <span className="sr-only">{kindSpoken[first.kind]}</span>}
+                <Highlight text={first.msg} query={query} current={-1} />
+                <button
+                    type="button"
+                    onClick={onExpand}
+                    aria-expanded={false}
+                    aria-label={`Show all ${indices.length} similar lines, ${from} to ${to}${matches ? `, ${matches} matches` : ''}`}
+                    className="nums ml-2 inline-flex h-[18px] items-center gap-1 rounded-sm bg-code-line px-1.5 align-[1px] font-sans text-[11px] font-medium text-code-fg hover:bg-line-strong/40"
+                >
+                    ×{indices.length}
+                    {matches > 0 && <span className="text-info-fg">· {matches}</span>}
+                </button>
+            </span>
+        </div>
+    );
+}
+
+/** A collapse control on the first line of an expanded run. */
+function Refold({ count, onFold }: { count: number; onFold: () => void }) {
+    return (
+        <button
+            type="button"
+            onClick={onFold}
+            aria-expanded={true}
+            aria-label={`Fold the ${count} similar lines`}
+            className="nums ml-2 inline-flex h-[18px] items-center gap-0.5 rounded-sm px-1.5 align-[1px] font-sans text-[11px] font-medium text-code-muted ring-1 ring-code-line ring-inset hover:text-code-fg"
+        >
+            ×{count}
+            <ChevronUp size={11} aria-hidden="true" />
+        </button>
+    );
+}
+
+function download(name: string, text: string) {
+    const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function asText(lines: LogLine[]): string {
+    return `${lines.map((line) => `${line.t}  ${line.msg}`).join('\n')}\n`;
+}
+
+function isTyping(target: EventTarget | null): boolean {
+    return (
+        target instanceof HTMLElement &&
+        Boolean(target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]'))
+    );
+}
+
+type Level = 'all' | 'warn' | 'err';
+
+const toolButton =
+    'inline-flex size-7 shrink-0 items-center justify-center rounded-md text-code-muted transition-colors duration-100 hover:bg-code-line hover:text-code-fg disabled:pointer-events-none disabled:opacity-40 aria-pressed:bg-code-line aria-pressed:text-code-fg pointer-coarse:size-9';
+
+export interface LogViewerProps {
+    lines: LogLine[];
+    /** The deploy is running: follow new lines, and announce them politely. */
+    live?: boolean;
+    /** The name a download is saved under, e.g. "shop.example.com-e19c3f4.log". */
+    fileName: string;
+    label?: string;
+    className?: string;
+}
+
+export function LogViewer({ lines, live = false, fileName, label = 'Deploy log', className }: LogViewerProps) {
+    const [query, setQuery] = useState('');
+    const [level, setLevel] = useState<Level>('all');
+    const [wrap, setWrap] = useState(true);
+    const [showTime, setShowTime] = useState(true);
+    const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
+    const [selection, setSelection] = useState<LineRange | null>(null);
+    const [anchor, setAnchor] = useState<number | null>(null);
+    const [matchIndex, setMatchIndex] = useState(0);
+    const [following, setFollowing] = useState(true);
+    const [newLines, setNewLines] = useState(0);
+    const [copied, setCopied] = useState<'all' | 'selection' | null>(null);
+    const [hasSelection, setHasSelection] = useState(false);
+    const [scrollTop, setScrollTop] = useState(0);
+    const [viewHeight, setViewHeight] = useState(560);
+
+    const root = useRef<HTMLDivElement>(null);
+    const scroller = useRef<HTMLDivElement>(null);
+    const search = useRef<HTMLInputElement>(null);
+    const pendingScroll = useRef<{ line: number; page: boolean } | null>(null);
+    const seen = useRef(lines.length);
+    const firstCount = useRef(lines.length);
+
+    const q = query.trim().toLowerCase();
+    const counts = useMemo(() => {
+        let warn = 0;
+        let err = 0;
+        for (const line of lines) {
+            if (line.kind === 'warn') warn++;
+            if (line.kind === 'err') err++;
+        }
+        return { all: lines.length, warn, err };
+    }, [lines]);
+
+    const indices = useMemo(
+        () => lines.flatMap((line, index) => (level === 'all' || line.kind === level ? [index] : [])),
+        [lines, level],
+    );
+
+    // Every occurrence of the query, in reading order.
+    const matches = useMemo(() => {
+        const found: { index: number; nth: number }[] = [];
+        if (!q) {
+            return found;
+        }
+        for (const index of indices) {
+            const count = countIn(lines[index].msg, q);
+            for (let nth = 0; nth < count; nth++) {
+                found.push({ index, nth });
+            }
+        }
+        return found;
+    }, [indices, lines, q]);
+
+    const current = matches.length > 0 ? matches[Math.min(matchIndex, matches.length - 1)] : null;
+
+    const reveal = useMemo(() => {
+        const set = new Set<number>();
+        if (current) {
+            set.add(current.index);
+        }
+        if (selection) {
+            lines.forEach((_, index) => {
+                const n = lineNumber(lines, index);
+                if (n >= selection.from && n <= selection.to) {
+                    set.add(index);
+                }
+            });
+        }
+        return set;
+    }, [current, selection, lines.length]);
+
+    const rows = useMemo(() => buildRows(lines, indices, expanded, reveal), [lines, indices, expanded, reveal]);
+    const virtual = rows.length > VIRTUAL_AFTER;
+    const wrapped = wrap && !virtual;
+    const digits = String(Math.max(lineNumber(lines, lines.length - 1), 1)).length;
+    const firstError = useMemo(() => lines.findIndex((line) => line.kind === 'err'), [lines]);
+
+    const matchesPerLine = useMemo(() => {
+        const map = new Map<number, number>();
+        for (const match of matches) {
+            map.set(match.index, (map.get(match.index) ?? 0) + 1);
+        }
+        return map;
+    }, [matches]);
+
+    /** Scrolls the box so the row holding `line` (1-based) sits near its top; optionally brings the box on screen. */
+    const scrollToLine = useCallback(
+        (line: number, page: boolean, center = false) => {
+            const box = scroller.current;
+            if (!box) {
+                return;
+            }
+            const target = lineIndex(lines, line);
+            const rowIndex = rows.findIndex((row) => rowHas(row, target));
+            if (rowIndex === -1) {
+                return;
+            }
+            let top: number;
+            let height = ROW_H;
+            if (virtual) {
+                top = rowIndex * ROW_H;
+            } else {
+                const element = box.querySelector<HTMLElement>(`[data-row="${rowIndex}"]`);
+                if (!element) {
+                    return;
+                }
+                top = element.offsetTop;
+                height = element.offsetHeight;
+            }
+            box.scrollTop = center ? top - box.clientHeight / 2 + height / 2 : top - 8;
+            if (page) {
+                // After the first paint, so Inertia's own scroll restore on load can't undo it.
+                const bring = () => {
+                    const row = virtual ? null : box.querySelector<HTMLElement>(`[data-row="${rowIndex}"]`);
+                    const target = row ?? root.current;
+                    const rect = target?.getBoundingClientRect();
+                    if (target && rect && (rect.top < 0 || rect.bottom > window.innerHeight)) {
+                        target.scrollIntoView({ block: 'center' });
+                    }
+                };
+                window.requestAnimationFrame(bring);
+                // Inertia restores the page's scroll once it has loaded; check again after it.
+                window.setTimeout(bring, 250);
+            }
+        },
+        [rows, virtual, lines],
+    );
+
+    const showLines = useCallback(
+        (range: LineRange) => {
+            const clamped = { from: Math.max(1, range.from), to: Math.max(1, range.to) };
+            setSelection(clamped);
+            setAnchor(clamped.from);
+            // A line the level filter hides can't be shown, so the filter steps aside.
+            const hidden = lines.some((line, index) => {
+                const n = lineNumber(lines, index);
+                return n >= clamped.from && n <= clamped.to && level !== 'all' && line.kind !== level;
+            });
+            if (hidden) {
+                setLevel('all');
+            }
+            pendingScroll.current = { line: clamped.from, page: true };
+        },
+        [lines, level],
+    );
+
+    // #L5 or #L5-L9 on load, on hash changes, and from links elsewhere on the page.
+    useEffect(() => {
+        const fromHash = () => {
+            const range = parseLineHash(window.location.hash);
+            if (range) {
+                showLines(range);
+            }
+        };
+        const fromEvent = (event: Event) => showLines((event as CustomEvent<LineRange>).detail);
+        window.addEventListener('hashchange', fromHash);
+        window.addEventListener(LOG_LINES_EVENT, fromEvent);
+        return () => {
+            window.removeEventListener('hashchange', fromHash);
+            window.removeEventListener(LOG_LINES_EVENT, fromEvent);
+        };
+    }, [showLines]);
+
+    useEffect(() => {
+        const range = parseLineHash(window.location.hash);
+        if (range) {
+            showLines(range);
+        }
+        // Only the address the page opened with.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    // Runs after the rows a scroll needs are on the page.
+    useLayoutEffect(() => {
+        const pending = pendingScroll.current;
+        if (pending) {
+            pendingScroll.current = null;
+            scrollToLine(pending.line, pending.page);
+        }
+    });
+
+    // The current match follows Enter and Shift+Enter.
+    useLayoutEffect(() => {
+        if (current) {
+            scrollToLine(lineNumber(lines, current.index), false, true);
+        }
+        // Scroll when the match moves, not on every row change.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [current?.index, current?.nth, q]);
+
+    useEffect(() => setMatchIndex(0), [q, level]);
+
+    // Follow mode: new lines scroll into view while at the bottom; otherwise they are counted.
+    useLayoutEffect(() => {
+        const added = lines.length - seen.current;
+        seen.current = lines.length;
+        const box = scroller.current;
+        if (!live || added <= 0 || !box) {
+            return;
+        }
+        if (following) {
+            box.scrollTop = box.scrollHeight;
+        } else {
+            setNewLines((count) => count + added);
+        }
+    }, [lines.length, live, following]);
+
+    // A live log opens at its newest line, unless the address points at one.
+    useLayoutEffect(() => {
+        const box = scroller.current;
+        if (live && box && !parseLineHash(window.location.hash)) {
+            box.scrollTop = box.scrollHeight;
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    useEffect(() => {
+        const box = scroller.current;
+        if (!box) {
+            return;
+        }
+        const observer = new ResizeObserver(() => setViewHeight(box.clientHeight));
+        observer.observe(box);
+        return () => observer.disconnect();
+    }, []);
+
+    // "/" focuses the search, as on GitHub; never while typing or with a dialog open.
+    useEffect(() => {
+        const onKey = (event: KeyboardEvent) => {
+            if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) {
+                return;
+            }
+            if (isTyping(event.target) || document.querySelector('[role="dialog"]')) {
+                return;
+            }
+            event.preventDefault();
+            search.current?.focus();
+            search.current?.select();
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, []);
+
+    useEffect(() => {
+        const onSelection = () => {
+            const chosen = window.getSelection();
+            setHasSelection(
+                Boolean(
+                    chosen &&
+                    !chosen.isCollapsed &&
+                    chosen.anchorNode &&
+                    scroller.current?.contains(chosen.anchorNode) &&
+                    chosen.toString().trim(),
+                ),
+            );
+        };
+        document.addEventListener('selectionchange', onSelection);
+        return () => document.removeEventListener('selectionchange', onSelection);
+    }, []);
+
+    useEffect(() => {
+        if (!copied) {
+            return;
+        }
+        const timer = window.setTimeout(() => setCopied(null), 1500);
+        return () => window.clearTimeout(timer);
+    }, [copied]);
+
+    function onScroll() {
+        const box = scroller.current;
+        if (!box) {
+            return;
+        }
+        if (virtual) {
+            setScrollTop(box.scrollTop);
+        }
+        if (live) {
+            const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight <= FOLLOW_SLACK;
+            setFollowing(atBottom);
+            if (atBottom) {
+                setNewLines(0);
+            }
+        }
+    }
+
+    function resume() {
+        const box = scroller.current;
+        if (box) {
+            box.scrollTop = box.scrollHeight;
+        }
+        setFollowing(true);
+        setNewLines(0);
+    }
+
+    function onGutter(event: ReactMouseEvent<HTMLAnchorElement>, line: number, to?: number) {
+        if (event.metaKey || event.ctrlKey || event.button !== 0) {
+            return; // A new tab gets the plain link.
+        }
+        event.preventDefault();
+        const range: LineRange =
+            event.shiftKey && anchor !== null
+                ? { from: Math.min(anchor, line), to: Math.max(anchor, to ?? line) }
+                : { from: line, to: to ?? line };
+        window.history.replaceState(window.history.state, '', lineHash(range));
+        setSelection(range);
+        if (!event.shiftKey || anchor === null) {
+            setAnchor(line);
+        }
+    }
+
+    function step(delta: number) {
+        if (matches.length === 0) {
+            return;
+        }
+        setMatchIndex((index) => (index + delta + matches.length) % matches.length);
+    }
+
+    function onSearchKey(event: ReactKeyboardEvent<HTMLInputElement>) {
+        if (event.key === 'Enter') {
+            event.preventDefault();
+            step(event.shiftKey ? -1 : 1);
+        } else if (event.key === 'Escape') {
+            if (query) {
+                event.preventDefault();
+                setQuery('');
+            } else {
+                search.current?.blur();
+            }
+        }
+    }
+
+    function copy() {
+        if (!navigator.clipboard) {
+            return;
+        }
+        const chosen = hasSelection ? (window.getSelection()?.toString() ?? '') : asText(lines);
+        navigator.clipboard.writeText(chosen).then(
+            () => setCopied(hasSelection ? 'selection' : 'all'),
+            () => undefined,
+        );
+    }
+
+    function toggleRun(start: number, open: boolean) {
+        setExpanded((previous) => {
+            const next = new Set(previous);
+            if (open) {
+                next.add(start);
+            } else {
+                next.delete(start);
+            }
+            return next;
+        });
+    }
+
+    const isSelected = (index: number) =>
+        selection !== null && lineNumber(lines, index) >= selection.from && lineNumber(lines, index) <= selection.to;
+
+    function renderRow(row: Row, rowIndex: number) {
+        if (row.type === 'fold') {
+            return (
+                <FoldRow
+                    key={`f${row.indices[0]}`}
+                    lines={lines}
+                    indices={row.indices}
+                    digits={digits}
+                    showTime={showTime}
+                    wrap={wrapped}
+                    query={q}
+                    matches={row.indices.reduce((sum, index) => sum + (matchesPerLine.get(index) ?? 0), 0)}
+                    onExpand={() => toggleRun(row.indices[0], true)}
+                    onGutter={onGutter}
+                    rowIndex={rowIndex}
+                    fixedHeight={virtual}
+                />
+            );
+        }
+        return (
+            <LineRow
+                key={row.index}
+                lines={lines}
+                index={row.index}
+                digits={digits}
+                showTime={showTime}
+                wrap={wrapped}
+                query={q}
+                currentNth={current && current.index === row.index ? current.nth : -1}
+                selected={isSelected(row.index)}
+                anchor
+                onGutter={onGutter}
+                rowIndex={rowIndex}
+                fixedHeight={virtual}
+                fresh={live && row.index >= firstCount.current}
+                trailing={
+                    row.run?.first ? (
+                        <Refold count={row.run.count} onFold={() => toggleRun(row.run!.start, false)} />
+                    ) : null
+                }
+            />
+        );
+    }
+
+    const start = virtual ? Math.max(0, Math.floor(scrollTop / ROW_H) - OVERSCAN) : 0;
+    const end = virtual ? Math.min(rows.length, Math.ceil((scrollTop + viewHeight) / ROW_H) + OVERSCAN) : rows.length;
+    const shown = rows.slice(start, end);
+
+    const matchText = q
+        ? matches.length > 0
+            ? `${Math.min(matchIndex, matches.length - 1) + 1} of ${matches.length}`
+            : 'No matches'
+        : '';
+    const levels: { key: Level; label: string; count: number }[] = [
+        { key: 'all', label: 'All', count: counts.all },
+        { key: 'warn', label: 'Warnings', count: counts.warn },
+        { key: 'err', label: 'Errors', count: counts.err },
+    ];
+
+    return (
+        <div ref={root} className={cn('relative flex min-w-0 flex-col overflow-hidden rounded-lg bg-code', className)}>
+            <div
+                role="group"
+                aria-label="Log tools"
+                className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5 border-b border-code-line px-2 py-1.5 font-sans text-xs text-code-muted"
+            >
+                <label className="relative flex h-7 min-w-0 flex-[1_1_100%] items-center sm:flex-[0_1_17rem] pointer-coarse:h-9">
+                    <span className="sr-only">Search the log</span>
+                    <Search
+                        size={13}
+                        aria-hidden="true"
+                        className="pointer-events-none absolute left-2 text-code-muted"
+                    />
+                    <input
+                        ref={search}
+                        type="search"
+                        value={query}
+                        onChange={(event) => setQuery(event.target.value)}
+                        onKeyDown={onSearchKey}
+                        placeholder="Search"
+                        aria-describedby="log-search-count"
+                        aria-keyshortcuts="/"
+                        className="h-full w-full min-w-0 rounded-md border border-code-line bg-transparent pr-[5.5rem] pl-7 text-[13px] text-code-fg outline-none placeholder:text-code-muted focus:border-(--color-ring) [&::-webkit-search-cancel-button]:hidden"
+                    />
+                    <span className="pointer-events-none absolute right-2 flex items-center gap-1">
+                        <span id="log-search-count" role="status" className="nums whitespace-nowrap">
+                            {matchText}
+                        </span>
+                        {!q && (
+                            <kbd
+                                aria-hidden="true"
+                                className="rounded-sm px-1 font-mono text-[11px] leading-4 ring-1 ring-code-line ring-inset max-sm:hidden"
+                            >
+                                /
+                            </kbd>
+                        )}
+                    </span>
+                </label>
+                <button
+                    type="button"
+                    onClick={() => step(-1)}
+                    disabled={matches.length === 0}
+                    aria-label="Previous match"
+                    title="Previous match · Shift+Enter"
+                    className={toolButton}
+                >
+                    <ChevronUp size={15} aria-hidden="true" />
+                </button>
+                <button
+                    type="button"
+                    onClick={() => step(1)}
+                    disabled={matches.length === 0}
+                    aria-label="Next match"
+                    title="Next match · Enter"
+                    className={toolButton}
+                >
+                    <ChevronDown size={15} aria-hidden="true" />
+                </button>
+
+                <span aria-hidden="true" className="mx-1 h-4 w-px bg-code-line max-sm:hidden" />
+
+                <div role="group" aria-label="Show lines" className="flex items-center gap-0.5">
+                    {levels.map((item) => (
+                        <button
+                            key={item.key}
+                            type="button"
+                            aria-pressed={level === item.key}
+                            onClick={() => setLevel(item.key)}
+                            disabled={item.key !== 'all' && item.count === 0}
+                            className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 font-medium transition-colors duration-100 hover:bg-code-line hover:text-code-fg disabled:pointer-events-none disabled:opacity-45 aria-pressed:bg-code-line aria-pressed:text-code-fg pointer-coarse:h-9"
+                        >
+                            {item.label}
+                            <span
+                                className={cn(
+                                    'nums font-normal',
+                                    item.key === 'err' && item.count > 0 && 'text-danger-fg',
+                                    item.key === 'warn' && item.count > 0 && 'text-attention-fg',
+                                )}
+                            >
+                                {item.count}
+                            </span>
+                        </button>
+                    ))}
+                </div>
+
+                <div className="ml-auto flex items-center gap-0.5">
+                    {firstError >= 0 && (
+                        <button
+                            type="button"
+                            onClick={() =>
+                                goToLines({ from: lineNumber(lines, firstError), to: lineNumber(lines, firstError) })
+                            }
+                            className="inline-flex h-7 items-center gap-1 rounded-md px-2 font-medium text-danger-fg transition-colors duration-100 hover:bg-code-line pointer-coarse:h-9"
+                        >
+                            First error
+                            <span className="nums font-normal">· line {lineNumber(lines, firstError)}</span>
+                        </button>
+                    )}
+                    <button
+                        type="button"
+                        aria-pressed={wrapped}
+                        disabled={virtual}
+                        onClick={() => setWrap((value) => !value)}
+                        aria-label="Wrap long lines"
+                        title={virtual ? 'Wrapping is off for logs this long' : 'Wrap long lines'}
+                        className={toolButton}
+                    >
+                        <WrapText size={15} aria-hidden="true" />
+                    </button>
+                    <button
+                        type="button"
+                        aria-pressed={showTime}
+                        onClick={() => setShowTime((value) => !value)}
+                        aria-label="Show times"
+                        title="Show times"
+                        className={cn(toolButton, 'max-sm:hidden')}
+                    >
+                        <Clock size={14} aria-hidden="true" />
+                    </button>
+                    <button
+                        type="button"
+                        onClick={copy}
+                        aria-label={hasSelection ? 'Copy the selected text' : 'Copy the whole log'}
+                        title={hasSelection ? 'Copy selection' : 'Copy all'}
+                        className={toolButton}
+                    >
+                        {copied ? (
+                            <Check size={14} strokeWidth={2} aria-hidden="true" className="text-success-fg" />
+                        ) : (
+                            <Copy size={14} aria-hidden="true" />
+                        )}
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => download(fileName, asText(lines))}
+                        aria-label={`Download ${fileName}`}
+                        title={`Download ${fileName}`}
+                        className={toolButton}
+                    >
+                        <Download size={14} aria-hidden="true" />
+                    </button>
+                    <span role="status" className="sr-only">
+                        {copied === 'all'
+                            ? 'Copied the whole log'
+                            : copied === 'selection'
+                              ? 'Copied the selection'
+                              : ''}
+                    </span>
+                </div>
+            </div>
+
+            <div
+                ref={scroller}
+                onScroll={onScroll}
+                tabIndex={0}
+                role="region"
+                aria-label={`${label}, scrollable`}
+                className="focus-inset max-h-[min(560px,70vh)] min-h-0 overflow-auto font-mono text-[12.5px] leading-[22px]"
+            >
+                {lines.length === 0 ? (
+                    <p className="px-4 py-5 text-code-muted">{live ? 'Waiting for the first line…' : 'No output.'}</p>
+                ) : rows.length === 0 ? (
+                    <p className="px-4 py-5 font-sans text-[13px] text-code-muted">
+                        No {level === 'err' ? 'errors' : 'warnings'} in this log.{' '}
+                        <button type="button" onClick={() => setLevel('all')} className="text-code-fg underline">
+                            Show all lines
+                        </button>
+                    </p>
+                ) : (
+                    <div
+                        role="log"
+                        aria-label={label}
+                        aria-live={live && following ? 'polite' : 'off'}
+                        aria-relevant="additions"
+                        className={cn('relative py-2', !wrapped && 'w-max min-w-full')}
+                        style={virtual ? { height: rows.length * ROW_H + 16 } : undefined}
+                    >
+                        <div style={virtual ? { transform: `translateY(${start * ROW_H}px)` } : undefined}>
+                            {shown.map((row, offset) => renderRow(row, start + offset))}
+                        </div>
+                    </div>
+                )}
+            </div>
+
+            {live && newLines > 0 && !following && (
+                <button
+                    type="button"
+                    onClick={resume}
+                    className="absolute bottom-3 left-1/2 inline-flex h-8 -translate-x-1/2 items-center gap-1.5 rounded-full bg-fg px-3 font-sans text-xs font-medium text-canvas shadow-overlay"
+                >
+                    <ArrowDown size={13} aria-hidden="true" />
+                    <span className="nums">
+                        {newLines} new {newLines === 1 ? 'line' : 'lines'}
+                    </span>
+                </button>
+            )}
+        </div>
+    );
+}
+
+/**
+ * A few lines of the log shown in place (under a failed step), folded the
+ * same way. Its line numbers open the full log at that line; it never
+ * repeats the full log's ids.
+ */
+export function LogSlice({ lines, from, to, label }: { lines: LogLine[]; from: number; to: number; label: string }) {
+    const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
+    const indices = useMemo(() => {
+        const list: number[] = [];
+        for (let index = Math.max(0, from); index <= Math.min(to, lines.length - 1); index++) {
+            list.push(index);
+        }
+        return list;
+    }, [from, to, lines.length]);
+    const rows = buildRows(lines, indices, expanded, new Set());
+    const digits = String(Math.max(lineNumber(lines, lines.length - 1), 1)).length;
+
+    function onGutter(event: ReactMouseEvent<HTMLAnchorElement>, line: number, last?: number) {
+        if (event.metaKey || event.ctrlKey || event.button !== 0) {
+            return;
+        }
+        event.preventDefault();
+        goToLines({ from: line, to: last ?? line });
+    }
+
+    function toggle(start: number, open: boolean) {
+        setExpanded((previous) => {
+            const next = new Set(previous);
+            if (open) {
+                next.add(start);
+            } else {
+                next.delete(start);
+            }
+            return next;
+        });
+    }
+
+    return (
+        <div
+            role="group"
+            aria-label={label}
+            className="max-h-72 overflow-auto rounded-md bg-code py-1.5 font-mono text-[12.5px] leading-[22px]"
+        >
+            {rows.map((row) =>
+                row.type === 'fold' ? (
+                    <FoldRow
+                        key={`f${row.indices[0]}`}
+                        lines={lines}
+                        indices={row.indices}
+                        digits={digits}
+                        showTime={false}
+                        wrap
+                        onExpand={() => toggle(row.indices[0], true)}
+                        onGutter={onGutter}
+                    />
+                ) : (
+                    <LineRow
+                        key={row.index}
+                        lines={lines}
+                        index={row.index}
+                        digits={digits}
+                        showTime={false}
+                        wrap
+                        onGutter={onGutter}
+                        trailing={
+                            row.run?.first ? (
+                                <Refold count={row.run.count} onFold={() => toggle(row.run!.start, false)} />
+                            ) : null
+                        }
+                    />
+                ),
+            )}
+        </div>
+    );
+}

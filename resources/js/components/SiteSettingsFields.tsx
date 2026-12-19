@@ -1,6 +1,6 @@
 import { useId, useState, type KeyboardEvent, type ReactNode } from 'react';
 
-import { Minus, Plus, X } from 'lucide-react';
+import { Minus, Plus, X } from '@/components/icons';
 
 import { cn } from '@/lib/cn';
 import { domainFrom } from '@/lib/validate';
@@ -81,7 +81,7 @@ export function SiteSettingsFields({ domain, value, onChange, errors, disabled, 
                 items={value.aliases}
                 onChange={(next) => set('aliases', next)}
                 max={MAX_ALIASES}
-                placeholder="shop.example.net"
+                placeholder="www.other-domain.com"
                 addLabel="Add alias"
                 normalise={(raw) => domainFrom(raw)}
                 check={(item, items) =>
@@ -104,7 +104,7 @@ export function SiteSettingsFields({ domain, value, onChange, errors, disabled, 
                     domain ? (
                         <>
                             Redirect{' '}
-                            <code className="rounded-sm bg-subtle px-1 font-mono text-[13px] [overflow-wrap:anywhere]">
+                            <code className="rounded-[4px] border border-line bg-subtle px-1 font-mono text-[11.5px] [overflow-wrap:anywhere]">
                                 {counterpart}
                             </code>
                         </>
@@ -138,7 +138,7 @@ export function SiteSettingsFields({ domain, value, onChange, errors, disabled, 
                     instances.length > 0 ? (
                         <>
                             One systemd instance each:{' '}
-                            <code className="font-mono text-[11.5px] [overflow-wrap:anywhere]">
+                            <code className="font-mono text-meta [overflow-wrap:anywhere]">
                                 {instances.length > 2
                                     ? `${instances[0]} … ${instances[instances.length - 1]}`
                                     : instances.join(', ')}
@@ -156,7 +156,7 @@ export function SiteSettingsFields({ domain, value, onChange, errors, disabled, 
                 items={value.queues}
                 onChange={(next) => set('queues', next)}
                 max={MAX_QUEUES}
-                placeholder="high"
+                placeholder="reports"
                 addLabel="Add queue"
                 normalise={(raw) => raw.trim()}
                 check={(item, items) =>
@@ -246,9 +246,9 @@ export function ChipsField({
 
     return (
         <div className="flex flex-col gap-1.5">
-            <label htmlFor={id} className="text-sm font-semibold text-fg">
+            <label htmlFor={id} className="text-[12.5px] font-medium text-fg">
                 {label}
-                <span className="nums ml-2 text-xs font-normal text-fg-muted">
+                <span className="num ml-2 text-[11px] font-normal text-fg-muted">
                     {items.length}/{max}
                 </span>
             </label>
@@ -260,7 +260,7 @@ export function ChipsField({
                             <li
                                 key={item}
                                 className={cn(
-                                    'inline-flex h-7 max-w-full min-w-0 items-center gap-1 rounded-full border pr-0.5 pl-2.5 font-mono text-xs',
+                                    'inline-flex h-7 max-w-full min-w-0 items-center gap-1 rounded-md border pr-0.5 pl-2.5 font-mono text-[11.5px]',
                                     bad
                                         ? 'border-danger-line bg-danger-muted text-danger-fg'
                                         : 'border-line bg-subtle text-fg',
@@ -305,13 +305,13 @@ export function ChipsField({
                     autoComplete="off"
                     autoCapitalize="none"
                     spellCheck={false}
-                    className={cn(control, 'w-auto min-w-0 flex-[1_1_200px] font-mono sm:text-[13px]')}
+                    className={cn(control, 'w-auto min-w-0 flex-[1_1_200px] font-mono sm:text-ui')}
                 />
                 <Button variant="default" icon={Plus} onClick={add} disabled={disabled || full}>
                     {addLabel}
                 </Button>
             </div>
-            <p id={`${id}-hint`} className="text-xs leading-normal text-fg-muted">
+            <p id={`${id}-hint`} className="text-[11.5px] leading-normal text-fg-muted">
                 {hint}
             </p>
             {invalid && (
@@ -371,10 +371,10 @@ export function Switch({ label, description, checked, onChange, error, disabled 
                     />
                 </button>
                 <div className="flex min-w-0 flex-col gap-0.5">
-                    <span id={`${id}-label`} className="text-sm font-semibold text-fg">
+                    <span id={`${id}-label`} className="text-[12.5px] font-medium text-fg">
                         {label}
                     </span>
-                    <span id={`${id}-desc`} className="text-xs leading-normal text-fg-muted">
+                    <span id={`${id}-desc`} className="text-[11.5px] leading-normal text-fg-muted">
                         {description}
                     </span>
                 </div>
@@ -407,7 +407,7 @@ export function Stepper({ label, value, min, max, onChange, hint, error, disable
         'grid h-full w-9 shrink-0 place-items-center bg-control text-fg-muted transition-colors duration-100 hover:bg-control-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:w-11';
     return (
         <div className="flex flex-col gap-1.5">
-            <span id={`${id}-label`} className="text-sm font-semibold text-fg">
+            <span id={`${id}-label`} className="text-[12.5px] font-medium text-fg">
                 {label}
             </span>
             <div
@@ -416,7 +416,7 @@ export function Stepper({ label, value, min, max, onChange, hint, error, disable
                 aria-describedby={
                     [hint ? `${id}-hint` : null, error ? `${id}-error` : null].filter(Boolean).join(' ') || undefined
                 }
-                className="flex h-8 w-fit items-stretch divide-x divide-line overflow-hidden rounded-md border border-line shadow-xs pointer-coarse:h-10"
+                className="flex h-8 w-fit items-stretch divide-x divide-line-strong/80 overflow-hidden rounded-md border border-line-strong/80 pointer-coarse:h-10"
             >
                 <button
                     type="button"
@@ -430,7 +430,7 @@ export function Stepper({ label, value, min, max, onChange, hint, error, disable
                 </button>
                 <output
                     aria-live="polite"
-                    className="nums grid min-w-12 place-items-center bg-canvas px-2 text-sm font-semibold"
+                    className="num grid min-w-12 place-items-center bg-sunken px-2 text-[12.5px] font-medium"
                 >
                     {value}
                     <span className="sr-only"> {value === 1 ? unit[0] : unit[1]}</span>
@@ -447,7 +447,7 @@ export function Stepper({ label, value, min, max, onChange, hint, error, disable
                 </button>
             </div>
             {hint && (
-                <p id={`${id}-hint`} className="text-xs leading-normal text-fg-muted">
+                <p id={`${id}-hint`} className="text-[11.5px] leading-normal text-fg-muted">
                     {hint}
                 </p>
             )}

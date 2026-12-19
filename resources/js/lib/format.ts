@@ -101,6 +101,88 @@ export function timeAgo(value: string | null | undefined, now: number = Date.now
     return relative.format(Math.round(seconds / 86400), 'day');
 }
 
+function startOfDay(date: Date): number {
+    return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+}
+
+/** Whole calendar days between two dates in the viewer's zone: 0 today, 1 yesterday. */
+export function daysBetween(date: Date, now: Date): number {
+    return Math.round((startOfDay(now) - startOfDay(date)) / 86400000);
+}
+
+/** "GMT+8", the viewer's offset, for absolute times. */
+function zoneName(date: Date): string {
+    const part = new Intl.DateTimeFormat('en-GB', { timeZoneName: 'shortOffset' })
+        .formatToParts(date)
+        .find((p) => p.type === 'timeZoneName');
+    return part?.value ?? '';
+}
+
+/** "Fri 19 Dec 2026, 17:53:24 GMT+8": the full time, for titles and screen readers. */
+export function formatAbsolute(value: string | null | undefined): string {
+    if (!value) {
+        return '';
+    }
+    const date = toDate(value);
+    if (!date) {
+        return value;
+    }
+    const day = date.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+    return `${day.replace(/,/g, '')}, ${clock24(date)} ${zoneName(date)}`.trim();
+}
+
+/** "17:53" today, "Yesterday 17:53", "16 Dec 17:53", "16 Dec 2025" in another year. */
+export function formatDay(value: string | null | undefined, now: Date = new Date(), seconds = false): string {
+    if (!value) {
+        return '';
+    }
+    const date = toDate(value);
+    if (!date) {
+        return value;
+    }
+    const time = seconds ? clock24(date) : clock24(date).slice(0, 5);
+    const days = daysBetween(date, now);
+    if (days === 0) {
+        return time;
+    }
+    if (days === 1) {
+        return `Yesterday ${time}`;
+    }
+    if (date.getFullYear() !== now.getFullYear()) {
+        return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+    }
+    return `${date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${time}`;
+}
+
+/** A day heading for grouped lists: "Today", "Yesterday", "Tue 16 Dec". */
+export function dayHeading(value: string, now: Date = new Date()): string {
+    const date = toDate(value);
+    if (!date) {
+        return value;
+    }
+    const days = daysBetween(date, now);
+    if (days === 0) {
+        return 'Today';
+    }
+    if (days === 1) {
+        return 'Yesterday';
+    }
+    const options: Intl.DateTimeFormatOptions = { weekday: 'short', day: 'numeric', month: 'short' };
+    if (date.getFullYear() !== now.getFullYear()) {
+        options.year = 'numeric';
+    }
+    return date.toLocaleDateString('en-GB', options).replace(/,/g, '');
+}
+
+/** The local calendar day of a timestamp, as a stable key ("2026-12-19"). */
+export function dayKey(value: string): string {
+    const date = toDate(value);
+    if (!date) {
+        return value;
+    }
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
 /** Initials for an avatar: "Asyraf Hussin" → "AH". */
 export function initials(name: string): string {
     const parts = name.trim().split(/\s+/).filter(Boolean);

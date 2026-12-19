@@ -74,6 +74,13 @@ async fn a_passing_deploy_switches_the_site_to_the_release(app: Application) -> 
     assert!(steps[2].output.contains("Migrated 2 migrations"));
     assert!(steps[6].output.contains("answered 200"));
     assert!(steps.iter().all(|step| step.duration_ms.is_some()));
+    // Steps that ran keep when they started and ended; the skipped one has neither.
+    assert!(
+        steps[..7]
+            .iter()
+            .all(|step| step.started_at.is_some() && step.finished_at.is_some())
+    );
+    assert!(steps[7].started_at.is_none() && steps[7].finished_at.is_none());
 
     // The signed URL reaches the server's script, but never the stored command.
     assert!(steps[0].command.contains("?…"), "{}", steps[0].command);

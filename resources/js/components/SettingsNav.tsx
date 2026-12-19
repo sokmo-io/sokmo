@@ -1,4 +1,5 @@
 import { Link, usePage } from '@inertiajs/react';
+import type { ReactNode } from 'react';
 
 import { cn } from '@/lib/cn';
 import type { IconName } from '@/lib/status';
@@ -21,8 +22,18 @@ const settingsModules = import.meta.glob('../pages/Settings/*.tsx');
 const hasNotifications = '../pages/Settings/Notifications.tsx' in settingsModules;
 
 export const settingsPages: SettingsPage[] = [
-    { label: 'GitHub', href: '/settings/github', icon: 'github', keywords: 'github app webhook repositories install' },
-    { label: 'Security', href: '/settings/security', icon: 'firewall', keywords: 'two-factor 2fa totp recovery codes' },
+    {
+        label: 'GitHub',
+        href: '/settings/github',
+        icon: 'github',
+        keywords: 'github app webhook repositories install',
+    },
+    {
+        label: 'Security',
+        href: '/settings/security',
+        icon: 'firewall',
+        keywords: 'two-factor 2fa totp recovery codes',
+    },
     ...(hasNotifications
         ? [
               {
@@ -36,16 +47,17 @@ export const settingsPages: SettingsPage[] = [
 ];
 
 /**
- * The tabs above every settings page, below 1024px only, as Primer's
- * UnderlineNav: on desktop the sidebar's Settings group already lists the
- * same pages. No prefetch: showing the GitHub page makes a new one-time
- * state for its form, so a prefetch would break it.
+ * The tabs above every settings page, below 1024px only, as E's phone tabs:
+ * soft pills, the current one in the green accent tint. On desktop the sidebar's
+ * Settings group already lists the same pages. No prefetch: showing the
+ * GitHub page makes a new one-time state for its form, so a prefetch would
+ * break it.
  */
 export function SettingsNav() {
     const path = usePage().url.split('?')[0];
     return (
-        <nav aria-label="Settings" className="-mt-2 border-b border-line-muted lg:hidden">
-            <ul className="-mb-px flex gap-1 overflow-x-auto">
+        <nav aria-label="Settings" className="-mt-2 lg:hidden">
+            <ul className="-mx-1 flex gap-1 overflow-x-auto px-1 py-0.5 [scrollbar-width:none]">
                 {settingsPages.map((item) => {
                     const current = path === item.href;
                     return (
@@ -54,11 +66,17 @@ export function SettingsNav() {
                                 href={item.href}
                                 aria-current={current ? 'page' : undefined}
                                 className={cn(
-                                    'focus-inset relative flex h-10 items-center gap-2 px-2 text-sm text-fg-muted after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded-full hover:text-fg',
-                                    current ? 'font-semibold text-fg after:bg-accent' : 'hover:after:bg-line',
+                                    'flex h-8 items-center gap-[7px] rounded-md px-2.5 text-[12.5px] transition-colors duration-[120ms] pointer-coarse:h-9',
+                                    current
+                                        ? 'bg-accent-muted font-medium text-fg'
+                                        : 'text-fg-2 hover:bg-hover hover:text-fg',
                                 )}
                             >
-                                <Icon name={item.icon} size={16} />
+                                <Icon
+                                    name={item.icon}
+                                    size={14}
+                                    className={current ? 'text-accent-fg' : 'text-fg-muted'}
+                                />
                                 {item.label}
                             </Link>
                         </li>
@@ -66,5 +84,31 @@ export function SettingsNav() {
                 })}
             </ul>
         </nav>
+    );
+}
+
+export type ChipTone = 'ok' | 'warn' | 'bad' | 'info' | 'muted';
+
+const chipTone: Record<ChipTone, string> = {
+    ok: 'bg-success-muted text-success-fg',
+    warn: 'bg-attention-muted text-attention-fg',
+    bad: 'bg-danger-muted text-danger-fg',
+    info: 'bg-info-muted text-info-fg',
+    muted: 'bg-raised text-fg-muted',
+};
+
+/** E's status pill for settings rows: a dot and a mono word on a soft fill ("connected", "off"). */
+export function StatusChip({ tone, children, className }: { tone: ChipTone; children: ReactNode; className?: string }) {
+    return (
+        <span
+            className={cn(
+                'inline-flex h-[22px] shrink-0 items-center gap-1.5 rounded-full px-2 font-mono text-[11px] font-medium tracking-[0.02em] whitespace-nowrap',
+                chipTone[tone],
+                className,
+            )}
+        >
+            <i aria-hidden="true" className="size-1.5 rounded-full bg-current" />
+            {children}
+        </span>
     );
 }

@@ -19,7 +19,7 @@ pub use deployment::{
     Deployment, DeploymentFactory, DeploymentPolicy, DeploymentStatus, DeploymentStep, StepStatus, Trigger,
 };
 pub use github_app::{GitHubApp, GitHubAppPolicy, GitHubDelivery};
-pub use health_check::{HealthCheck, PULSE_LENGTH};
+pub use health_check::{HealthCheck, PULSE_LENGTH, PULSE_STRIP_LENGTH};
 pub use release::{RELEASES_KEPT, Release, ReleaseFactory, short_sha};
 pub use server::{PROVISION_STEPS, Provider, ProvisionStep, Server, ServerFactory, ServerPolicy, ServerStatus};
 pub use server_metric::{METRICS_KEPT_DAYS, ServerMetric};

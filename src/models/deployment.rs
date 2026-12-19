@@ -75,6 +75,10 @@ pub struct DeploymentStep {
     #[default]
     pub output: String,
     pub duration_ms: Option<i32>,
+    /// When the step began running; `None` for pending and skipped steps, and for steps recorded
+    /// before the column existed.
+    pub started_at: Option<Timestamp>,
+    pub finished_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

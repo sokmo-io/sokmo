@@ -3,7 +3,7 @@ use laravel::prelude::*;
 use serde::Serialize;
 
 use crate::models::{Server, ServerStatus, Site, SiteStatus, Team, TeamRole, User};
-use crate::support::status::Overall;
+use crate::support::status::{FleetCounts, Overall};
 
 pub struct HandleInertiaRequests;
 
@@ -16,7 +16,7 @@ impl inertia::Middleware for HandleInertiaRequests {
                 auth => Auth { user: None },
                 team => None::<TeamSummary>,
                 teams => Vec::<TeamOption>::new(),
-                fleet => Fleet { overall: Overall::Ok },
+                fleet => Fleet { overall: Overall::Ok, counts: FleetCounts::default() },
             });
         };
 
@@ -37,14 +37,15 @@ impl inertia::Middleware for HandleInertiaRequests {
                 role: membership.join.role,
             })
             .collect();
-        let overall = Overall::for_team(user.current_team_id).await?;
+        let counts = FleetCounts::for_team(user.current_team_id).await?;
+        let overall = counts.overall(user.current_team_id).await?;
         let palette = Palette::for_team(user.current_team_id).await?;
 
         Ok(props! {
             auth => Auth { user: Some(UserSummary { id: user.id, name: user.name, email: user.email }) },
             team,
             teams,
-            fleet => Fleet { overall },
+            fleet => Fleet { overall, counts },
             palette,
         })
     }
@@ -84,10 +85,12 @@ struct TeamOption {
     role: TeamRole,
 }
 
-/// The fleet at a glance, for the header dot and the overview headline.
+/// The fleet at a glance, for the header dot, the sidebar and the overview headline. `overall`
+/// is worked out from `counts`, so the two never disagree.
 #[derive(Serialize)]
 struct Fleet {
     overall: Overall,
+    counts: FleetCounts,
 }
 
 /// What the Cmd+K palette can jump to: the current team's sites and servers...

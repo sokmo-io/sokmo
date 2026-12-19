@@ -1,33 +1,66 @@
 import type { ReactNode } from 'react';
 
-import { Circle, CircleCheck, CircleMinus, CircleX, Undo2 } from 'lucide-react';
-
 import { cn } from '@/lib/cn';
 import { formatDuration } from '@/lib/format';
 import { stepStatusLabel } from '@/lib/status';
 import type { StepStatus } from '@/types/models';
 
-import { Spinner } from './Spinner';
+import { ReleaseMark } from './Release';
 
 export type StepState = StepStatus | 'rolled-back';
 
-/** One step's state as a 16px line icon: done, running, failed, skipped, waiting. */
-export function StepIcon({ state, size = 16, className }: { state: StepState; size?: number; className?: string }) {
-    const common = { size, strokeWidth: 2, 'aria-hidden': true as const };
-    switch (state) {
-        case 'ok':
-            return <CircleCheck {...common} className={cn('shrink-0 text-success-fg', className)} />;
-        case 'rolled-back':
-            return <Undo2 {...common} className={cn('shrink-0 text-done-fg', className)} />;
-        case 'running':
-            return <Spinner size={size} className={cn('text-attention-fg', className)} />;
-        case 'failed':
-            return <CircleX {...common} className={cn('shrink-0 text-danger-fg', className)} />;
-        case 'skipped':
-            return <CircleMinus {...common} className={cn('shrink-0 text-fg-subtle', className)} />;
-        default:
-            return <Circle {...common} className={cn('shrink-0 text-fg-subtle', className)} />;
+/*
+ * A step's state as a small shape, in the same grammar as StatusMark:
+ *   done      a green check
+ *   running   a ring with its top half filled in blue, pulsing
+ *   failed    a red diamond
+ *   skipped   a short dash
+ *   waiting   an empty ring
+ *   rolled back the logo's two half-discs (the release put back below)
+ */
+export function StepIcon({ state, size = 14, className }: { state: StepState; size?: number; className?: string }) {
+    if (state === 'rolled-back') {
+        return <ReleaseMark state="rolled-back" size={size} className={className} />;
     }
+    return (
+        <svg
+            viewBox="0 0 12 12"
+            width={size}
+            height={size}
+            aria-hidden="true"
+            focusable="false"
+            className={cn(
+                'shrink-0',
+                state === 'ok' && 'text-success-fg',
+                state === 'running' && 'text-info-fg motion-safe:animate-pulse-dot',
+                state === 'failed' && 'text-danger-fg',
+                (state === 'skipped' || state === 'pending') && 'text-line-strong',
+                className,
+            )}
+        >
+            {state === 'ok' && (
+                <path
+                    d="M2.25 6.4 4.9 9 9.75 3.25"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                />
+            )}
+            {state === 'running' && (
+                <>
+                    <circle cx="6" cy="6" r="4.25" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                    <path d="M1.75 6A4.25 4.25 0 0 1 10.25 6Z" fill="currentColor" />
+                </>
+            )}
+            {state === 'failed' && <path d="M6 1 11 6 6 11 1 6Z" fill="currentColor" />}
+            {state === 'skipped' && <path d="M3 6H9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />}
+            {state === 'pending' && (
+                <circle cx="6" cy="6" r="3.75" fill="none" stroke="currentColor" strokeWidth="1.3" />
+            )}
+        </svg>
+    );
 }
 
 interface StepBarProps {
@@ -39,7 +72,7 @@ interface StepBarProps {
     className?: string;
 }
 
-/** A segmented progress bar: one segment per step, green when done, amber running, red failed. */
+/** A segmented progress bar: one segment per step, green when done, blue stripes running, red failed. */
 export function StepBar({ total, done, failed = false, className }: StepBarProps) {
     const current = Math.min(done + 1, total);
     const label =
@@ -51,14 +84,14 @@ export function StepBar({ total, done, failed = false, className }: StepBarProps
                 <span
                     key={index}
                     className={cn(
-                        'h-1.5 flex-1 rounded-full',
+                        'h-[3px] flex-1 rounded-[2px]',
                         index < done
-                            ? 'bg-success-emphasis'
+                            ? 'bg-cell-ok'
                             : index === done
                               ? failed
-                                  ? 'bg-danger-emphasis'
-                                  : 'bg-attention-emphasis motion-safe:animate-pulse-dot'
-                              : 'bg-line-muted',
+                                  ? 'bg-cell-bad'
+                                  : 'ui-stripes'
+                              : 'bg-line-strong/50',
                     )}
                 />
             ))}
@@ -76,56 +109,138 @@ export interface ChecklistItem {
     output?: string | null;
 }
 
-const rowTone: Partial<Record<StepState, string>> = {
-    running: 'bg-attention-muted',
-    failed: 'bg-danger-muted',
-};
-
 const textTone: Partial<Record<StepState, string>> = {
     failed: 'text-danger-fg',
-    'rolled-back': 'text-done-fg',
-    pending: 'text-fg-muted',
-    skipped: 'text-fg-muted',
+    running: 'text-info-fg',
+    pending: 'text-fg-subtle',
+    skipped: 'text-fg-subtle',
 };
 
-/** A step list, as GitHub Actions: one status icon per step, with its command, time and output. */
-export function StepChecklist({ items, className }: { items: ChecklistItem[]; className?: string }) {
+const barTone: Record<StepState, string> = {
+    ok: 'bg-cell-ok',
+    'rolled-back': 'bg-cell-warn',
+    running: 'ui-stripes',
+    failed: 'bg-cell-bad',
+    skipped: 'bg-transparent',
+    pending: 'bg-transparent',
+};
+
+/**
+ * A step list. With `waterfall`, every step also gets a bar on one common
+ * clock: where it started (the sum of the steps before it) and how long it
+ * took, so the slow step is plain to see. Steps that never ran get no bar.
+ */
+export function StepChecklist({
+    items,
+    className,
+    waterfall = false,
+}: {
+    items: ChecklistItem[];
+    className?: string;
+    waterfall?: boolean;
+}) {
+    const durations = items.map((item) =>
+        item.state === 'skipped' || item.state === 'pending' ? 0 : Math.max(0, item.duration_ms ?? 0),
+    );
+    const total = durations.reduce((sum, value) => sum + value, 0);
+    let elapsed = 0;
+
     return (
-        <ol className={cn('flex flex-col divide-y divide-line-muted', className)}>
-            {items.map((item) => (
-                <li key={item.key} className={cn('flex flex-col px-3 py-2', rowTone[item.state])}>
-                    <div className="flex min-h-7 items-center gap-2.5">
-                        <StepIcon state={item.state} />
-                        <span className="flex min-w-0 flex-auto flex-col">
-                            <span className={cn('text-sm font-medium', textTone[item.state])}>
-                                {item.label}
-                                <span className="sr-only">
-                                    {' '}
-                                    ({item.state === 'rolled-back' ? 'rolled back' : stepStatusLabel[item.state]})
-                                </span>
-                            </span>
-                            {item.detail && (
-                                <span className="truncate font-mono text-xs text-fg-muted">{item.detail}</span>
+        <ol className={cn('flex flex-col', className)}>
+            {items.map((item, index) => {
+                const start = elapsed;
+                elapsed += durations[index];
+                const hasTime = item.state !== 'skipped' && item.duration_ms !== null && item.duration_ms !== undefined;
+                // A bar is at least 2px wide so a 20 ms step still shows where it sat.
+                const left = total > 0 ? (start / total) * 100 : 0;
+                const width = total > 0 ? (durations[index] / total) * 100 : 0;
+                const ran = item.state !== 'skipped' && item.state !== 'pending';
+                return (
+                    <li
+                        key={item.key}
+                        className={cn(
+                            'row-rule flex [--rule-inset:16px] flex-col rounded-md px-4 py-2.5',
+                            item.state === 'failed' && 'bg-danger-muted',
+                            item.state === 'running' && 'bg-attention-muted',
+                        )}
+                    >
+                        <div
+                            className={cn(
+                                'grid min-h-7 items-center gap-x-3',
+                                waterfall
+                                    ? 'grid-cols-[14px_minmax(0,1fr)_auto] md:grid-cols-[14px_minmax(0,17rem)_minmax(0,1fr)_4.5rem]'
+                                    : 'grid-cols-[14px_minmax(0,1fr)_auto]',
                             )}
-                        </span>
-                        {item.state === 'skipped' ? (
-                            <span aria-hidden="true" className="font-mono text-xs text-fg-muted">
-                                skipped
+                        >
+                            <StepIcon state={item.state} />
+                            <span className="flex min-w-0 flex-col">
+                                <span className={cn('text-[12.5px] font-medium text-fg', textTone[item.state])}>
+                                    {item.label}
+                                    <span className="sr-only">
+                                        {' '}
+                                        ({item.state === 'rolled-back' ? 'rolled back' : stepStatusLabel[item.state]})
+                                    </span>
+                                </span>
+                                {item.detail && (
+                                    <span className="truncate font-mono text-[10.5px] text-fg-subtle">
+                                        {item.detail}
+                                    </span>
+                                )}
                             </span>
-                        ) : (
-                            item.duration_ms !== null &&
-                            item.duration_ms !== undefined && (
-                                <span className={cn('nums font-mono text-xs', textTone[item.state] ?? 'text-fg-muted')}>
+                            {waterfall && (
+                                <span aria-hidden="true" className="relative h-2 max-md:hidden">
+                                    <span className="absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-line-muted" />
+                                    {ran && total > 0 && (
+                                        <span
+                                            className={cn(
+                                                'absolute top-0 h-2 min-w-[2px] rounded-[2px]',
+                                                barTone[item.state],
+                                            )}
+                                            style={{ left: `min(${left}%, calc(100% - 2px))`, width: `${width}%` }}
+                                        />
+                                    )}
+                                </span>
+                            )}
+                            {item.state === 'skipped' ? (
+                                <span aria-hidden="true" className="text-right text-xs text-fg-subtle">
+                                    skipped
+                                </span>
+                            ) : hasTime ? (
+                                <span
+                                    className={cn(
+                                        'nums text-right font-mono text-xs',
+                                        textTone[item.state] ?? 'text-fg-muted',
+                                    )}
+                                >
                                     {formatDuration(item.duration_ms)}
                                 </span>
-                            )
+                            ) : (
+                                <span aria-hidden="true" className="text-right text-xs text-fg-subtle">
+                                    {item.state === 'running' ? 'running' : ''}
+                                </span>
+                            )}
+                        </div>
+                        {item.output && item.state !== 'skipped' && (
+                            <StepOutput output={item.output} open={item.state === 'failed'} />
                         )}
-                    </div>
-                    {item.output && item.state !== 'skipped' && (
-                        <StepOutput output={item.output} open={item.state === 'failed'} />
-                    )}
+                    </li>
+                );
+            })}
+            {waterfall && total > 0 && (
+                <li
+                    aria-hidden="true"
+                    className="grid grid-cols-[14px_minmax(0,17rem)_minmax(0,1fr)_4.5rem] gap-x-3 px-4 pt-1.5 text-meta text-fg-subtle max-md:hidden"
+                >
+                    <span />
+                    <span>One clock, from the first step</span>
+                    <span className="nums flex justify-between border-t border-line pt-1 font-mono">
+                        <span>0 s</span>
+                        <span>{formatDuration(total / 2)}</span>
+                        <span>{formatDuration(total)}</span>
+                    </span>
+                    <span />
                 </li>
-            ))}
+            )}
         </ol>
     );
 }
@@ -144,7 +259,7 @@ function StepOutput({ output, open }: { output: string; open: boolean }) {
                     focusable="false"
                     className="shrink-0 transition-transform duration-150 ease-[var(--ease-snap)] group-open:rotate-90"
                 >
-                    <path d="m4 2 4 4-4 4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                    <path d="m4 2 4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
                 </svg>
                 <span className="group-open:hidden">Show output</span>
                 <span className="hidden group-open:inline">Hide output</span>
@@ -152,7 +267,7 @@ function StepOutput({ output, open }: { output: string; open: boolean }) {
             </summary>
             <pre
                 tabIndex={0}
-                className="mt-1.5 max-h-72 overflow-auto rounded-md border border-code-line bg-code px-3 py-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap text-code-fg [overflow-wrap:anywhere]"
+                className="mt-1.5 max-h-72 overflow-auto rounded-md bg-code px-3 py-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap text-code-fg [overflow-wrap:anywhere]"
             >
                 {output}
             </pre>

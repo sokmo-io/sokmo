@@ -1,7 +1,7 @@
 import { router, useForm, usePage } from '@inertiajs/react';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 
-import { Check, ChevronsUpDown, Plus } from 'lucide-react';
+import { Check, ChevronsUpDown, Plus } from '@/components/icons';
 
 import { cn } from '@/lib/cn';
 import { initials } from '@/lib/format';
@@ -109,7 +109,7 @@ export function TeamSwitcher({ rail, tip }: TeamSwitcherProps) {
                             >
                                 <TeamMark name={option.name} />
                                 <span className="flex min-w-0 flex-1 flex-col leading-tight">
-                                    <span className="truncate text-[13px] font-medium">{option.name}</span>
+                                    <span className="truncate text-ui font-medium">{option.name}</span>
                                     <span className="text-xs text-fg-muted">
                                         {roleLabel[option.role] ?? option.role}
                                         {switching === option.id ? ' · switching…' : ''}
@@ -129,7 +129,7 @@ export function TeamSwitcher({ rail, tip }: TeamSwitcherProps) {
                     setOpen(false);
                     setCreating(true);
                 }}
-                className="flex min-h-8 items-center gap-2 rounded-md border-t border-line-muted px-2 pt-1 text-[13px] text-fg-muted hover:bg-hover hover:text-fg"
+                className="flex min-h-8 items-center gap-2 rounded-md border-t border-line-muted px-2 pt-1 text-ui text-fg-muted hover:bg-hover hover:text-fg"
             >
                 <Plus size={14} aria-hidden="true" />
                 Create a team
@@ -162,11 +162,11 @@ export function TeamSwitcher({ rail, tip }: TeamSwitcherProps) {
                         onClick={() => setOpen((value) => !value)}
                         aria-expanded={open}
                         aria-controls={menuId}
-                        className="flex h-8 w-full items-center gap-2 rounded-md px-1.5 text-left transition-colors duration-100 hover:bg-hover pointer-coarse:h-10"
+                        className="flex h-[34px] w-full items-center gap-2 rounded-md border border-line bg-panel px-2 text-left transition-colors duration-[120ms] hover:border-line-strong pointer-coarse:h-10"
                     >
                         <TeamMark name={team.name} />
-                        <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-fg">{team.name}</span>
-                        <ChevronsUpDown size={14} aria-hidden="true" className="shrink-0 text-fg-muted" />
+                        <span className="min-w-0 flex-1 truncate text-[12px] text-fg-2">{team.name}</span>
+                        <ChevronsUpDown size={14} aria-hidden="true" className="shrink-0 text-fg-subtle" />
                         <span className="sr-only">, switch team</span>
                     </button>
                     {open && (
@@ -189,7 +189,7 @@ function TeamMark({ name }: { name: string }) {
     return (
         <span
             aria-hidden="true"
-            className="grid size-5 shrink-0 place-items-center rounded-sm bg-neutral-emphasis text-[9px] font-semibold text-fg-on-emphasis"
+            className="grid size-[18px] shrink-0 place-items-center rounded-[4px] bg-raised font-mono text-[10px] font-medium text-fg"
         >
             {initials(name)}
         </span>

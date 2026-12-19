@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::json;
 use sokmo_engine::{SiteTarget, www_counterpart};
 
-use crate::http::resources::{SiteDetail, release_sha};
+use crate::http::resources::{PulseCheck, SiteDetail, pulse_strip, recent_checks, release_sha};
 use crate::jobs::SetUpSite;
 use crate::models::{
     AuditLog, DaemonKind, Deployment, DeploymentStatus, HealthCheck, PULSE_LENGTH, RELEASES_KEPT, Runtime, Server,
@@ -155,6 +155,8 @@ struct SiteRow {
     last_deploy_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     response_ms: Option<i32>,
+    /// The last 24 health checks, oldest first.
+    pulse: Vec<PulseCheck>,
 }
 
 #[derive(Serialize)]
@@ -185,14 +187,6 @@ struct DaemonRow {
     status: crate::models::DaemonStatus,
 }
 
-#[derive(Serialize)]
-struct Pulse {
-    status_code: i32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    response_ms: Option<i32>,
-    checked_at: Timestamp,
-}
-
 pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
     let team = Team::current(&user).await?;
 
@@ -204,12 +198,14 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
             Site::current_release,
             Site::latest_check,
             Site::latest_deployment,
+            recent_checks(),
         ))
         .get()
         .await?
         .into_iter()
         .map(|site| SiteRow {
             id: site.id,
+            pulse: pulse_strip(&site),
             release_sha: release_sha(&site),
             last_deploy_at: site.latest_deployment.as_ref().map(|deployment| deployment.created_at),
             response_ms: site.latest_check.as_ref().and_then(|check| check.response_ms),
@@ -364,21 +360,17 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut site: Site) -> l
             status: daemon.status,
         })
         .collect();
-    let mut pulse: Vec<Pulse> = site
+    let pulse: Vec<PulseCheck> = site
         .health_checks()
         .order_by(HealthCheck::checked_at.desc())
         .order_by(HealthCheck::id.desc())
         .limit(PULSE_LENGTH)
         .get()
         .await?
-        .into_iter()
-        .map(|check| Pulse {
-            status_code: check.status_code,
-            response_ms: check.response_ms,
-            checked_at: check.checked_at,
-        })
+        .iter()
+        .rev()
+        .map(PulseCheck::from)
         .collect();
-    pulse.reverse();
     let releases_kept = site.releases().count().await?.min(RELEASES_KEPT);
     let can_manage = user.can(SitePolicy::update, &site).await?;
     let can_deploy = user.can(SitePolicy::deploy, &site).await?;

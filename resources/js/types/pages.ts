@@ -14,6 +14,7 @@ import type {
     DiaryEntry,
     EnvKey,
     EventTypeOption,
+    FleetCountsProp,
     HealthCheck,
     LogLine,
     McpTool,
@@ -37,8 +38,23 @@ export interface LoginPageProps {
 
 export interface OverviewPageProps {
     summary: OverviewSummary;
+    /** The same counts the shared `fleet.counts` carries. */
+    counts?: FleetCountsProp | null;
     servers: ServerSummary[];
     diary: DiaryEntry[];
+    /**
+     * Optional, not sent yet: deploys per day for the last 14 days, oldest
+     * first, for the Overview's bar chart. Hidden when missing.
+     */
+    deploys_per_day?: DeployDay[] | null;
+}
+
+/** One day of deploys: `date` is YYYY-MM-DD in the team's time zone. */
+export interface DeployDay {
+    date: string;
+    succeeded: number;
+    /** Failed and rolled back together. */
+    failed: number;
 }
 
 export interface ServersIndexPageProps {
@@ -59,6 +75,8 @@ export interface ServerShowPageProps {
 
 export interface SitesIndexPageProps {
     sites: SiteRow[];
+    /** Deploy is allowed from the row; missing = allowed. */
+    can_deploy?: boolean;
 }
 
 export interface SiteCreatePageProps {
@@ -76,6 +94,14 @@ export interface SiteShowPageProps {
     can_manage?: boolean;
     /** Deploy, roll back and restart are allowed; when false they are hidden. Missing = allowed. */
     can_deploy?: boolean;
+    /**
+     * Optional, not sent yet: daily uptime for the last 90 days, oldest
+     * first, for the calendar heatmap. Without it the page shows the last
+     * checks only.
+     */
+    uptime_days?: Array<{ date: string; percent: number | null }> | null;
+    /** Optional, not sent yet: the latest deploy's steps, for the step timeline on the site page. */
+    latest_steps?: DeploymentStep[] | null;
 }
 
 export interface SiteEnvironmentPageProps {
@@ -147,6 +173,30 @@ export interface TwoFactorState {
 export interface SettingsSecurityPageProps {
     two_factor: TwoFactorState;
     errors?: Partial<Record<'code' | 'password', string>>;
+    /** Where this account is signed in. Missing = Sokmo doesn't report sessions yet. */
+    sessions?: Array<{
+        id: string;
+        /** "MacBook Pro", "iPhone". */
+        device?: string | null;
+        /** "Safari 18 on macOS". */
+        browser?: string | null;
+        ip?: string | null;
+        last_active_at: string;
+        /** The session this page was loaded with. */
+        current: boolean;
+    }>;
+    /** The last sign-ins and failed attempts, newest first. Missing = not reported yet. */
+    recent_sign_ins?: Array<{
+        at: string;
+        ip?: string | null;
+        browser?: string | null;
+        /** False for a failed attempt (wrong password or code). */
+        ok: boolean;
+        /** Why it failed, e.g. "Wrong code". */
+        reason?: string | null;
+    }>;
+    /** When the password was last changed. */
+    password_changed_at?: string | null;
 }
 
 export interface ErrorPageProps {
@@ -154,6 +204,8 @@ export interface ErrorPageProps {
     status?: number;
     /** What Laravel for Rust's error_page sends: `{ status, message }`. */
     error?: { status: number; message?: string };
+    /** The failed request's id, for a 5xx, so a report can point at the log line. */
+    request_id?: string;
 }
 
 export interface SettingsNotificationsPageProps {

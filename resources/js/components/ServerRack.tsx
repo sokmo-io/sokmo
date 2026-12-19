@@ -1,260 +1,320 @@
 import { Link } from '@inertiajs/react';
-import { ChevronDown, Plus, RotateCcw } from 'lucide-react';
-import { useState } from 'react';
 
 import { cn } from '@/lib/cn';
-import { shortSha } from '@/lib/format';
-import { lookFor, provisionLabels, runtimeLabel, serverStatus, siteStatus } from '@/lib/status';
-import type { ServerSummary, SiteUnit } from '@/types/models';
+import { plural, shortSha } from '@/lib/format';
+import { lookFor, provisionLabels, runtimeLabel, siteStatus, tidyNote, type Tone } from '@/lib/status';
+import type { RecentCheck, ServerSummary, SiteUnit } from '@/types/models';
 
-import { Badge, StatusBadge } from './Badge';
-import { Card } from './Card';
-import { Icon } from './Icon';
+import { CellGrid, type Cell, type CellState } from './charts';
+import { ProviderChip, providerName } from './icons/Chips';
 import { MiniMeter } from './Meters';
-import { StepBar } from './Steps';
-import { StatusLed, ledFor } from './StatusLed';
+import { Time } from './Time';
+
+/** A site answering slower than this is "slow" (amber). */
+export const SLOW_MS = 500;
+
+const statusRank: Record<string, number> = { down: 0, deploying: 1, waiting: 2, up: 3 };
+
+/** Problems first: down, deploying, waiting, then up. */
+export function siteRank(site: SiteUnit): number {
+    return statusRank[site.status] ?? 2;
+}
+
+/** A site's cell colour: down red, deploying blue, waiting graphite, slow amber, else healthy. */
+export function siteCellState(site: Pick<SiteUnit, 'status' | 'response_ms'>): CellState {
+    switch (site.status) {
+        case 'down':
+            return 'bad';
+        case 'deploying':
+            return 'info';
+        case 'waiting':
+            return 'off';
+        default:
+            return typeof site.response_ms === 'number' && site.response_ms >= SLOW_MS ? 'warn' : 'ok';
+    }
+}
+
+export const cellLabel: Record<CellState, string> = {
+    ok: 'Healthy',
+    warn: 'Slow',
+    info: 'Deploying',
+    bad: 'Down',
+    off: 'No data',
+};
+
+/** The tone of each cell state, for dots and words beside a cell. */
+export const cellTone: Record<CellState, Tone> = {
+    ok: 'ok',
+    warn: 'warn',
+    info: 'info',
+    bad: 'bad',
+    off: 'neutral',
+};
+
+function lastStamp(pulse: RecentCheck[] | null | undefined): string | number | null {
+    const last = pulse?.[pulse.length - 1];
+    if (!last) return null;
+    return last.checked_at ?? `${pulse!.length}:${last.status_code}:${last.response_ms ?? ''}`;
+}
 
 function unitNote(site: SiteUnit): string {
     if (site.note) {
-        return site.note;
+        return tidyNote(site.note);
     }
-    return [
-        runtimeLabel[site.runtime] ?? site.runtime,
-        shortSha(site.release_sha),
-        site.response_ms !== null && site.response_ms !== undefined ? `${site.response_ms} ms` : '',
-    ]
-        .filter(Boolean)
-        .join(' · ');
+    return [runtimeLabel[site.runtime] ?? site.runtime, shortSha(site.release_sha)].filter(Boolean).join(' · ');
+}
+
+/** One site as a cell for a CellGrid. */
+export function siteCell(site: SiteUnit, place?: string): Cell {
+    const state = siteCellState(site);
+    const detail =
+        site.status === 'down' || site.status === 'deploying'
+            ? unitNote(site)
+            : site.status === 'waiting'
+              ? 'waiting for a first deploy'
+              : typeof site.response_ms === 'number'
+                ? `${site.response_ms} ms`
+                : '';
+    return {
+        id: site.id,
+        name: site.domain,
+        state,
+        stateLabel: cellLabel[state],
+        detail,
+        place,
+        href: `/sites/${site.id}`,
+        stamp: lastStamp(site.pulse),
+    };
+}
+
+const toneText: Record<Tone, string> = {
+    ok: 'text-success-fg',
+    warn: 'text-attention-fg',
+    bad: 'text-danger-fg',
+    info: 'text-info-fg',
+    done: 'text-done-fg',
+    neutral: 'text-fg-muted',
+};
+
+const toneDot: Record<Tone, string> = {
+    ok: 'bg-success-fg',
+    warn: 'bg-attention-fg',
+    bad: 'bg-danger-fg',
+    info: 'bg-info-fg',
+    done: 'bg-done-fg',
+    neutral: 'bg-fg-subtle',
+};
+
+/** A state as a coloured dot and its word, e.g. "● Down". */
+export function StateWord({ tone, label, className }: { tone: Tone; label: string; className?: string }) {
+    return (
+        <span
+            className={cn(
+                'inline-flex shrink-0 items-center gap-1.5 text-[12px] font-medium',
+                toneText[tone],
+                className,
+            )}
+        >
+            <i aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', toneDot[tone])} />
+            {label}
+        </span>
+    );
 }
 
 /**
- * One site as a list row, as a GitHub repository row: status dot, domain,
- * a muted line of detail and the state label on the right.
+ * One site as a row inside a panel: its state dot, the domain, a mono line
+ * of detail, and on the right its state in words and response time. Rows
+ * take a hover fill; put them in a `divide-y` list inside a Card.
  */
 export function RackUnit({ site, server }: { site: SiteUnit; server?: string }) {
+    const state = siteCellState(site);
     const look = lookFor(siteStatus, site.status);
+    const label = state === 'warn' ? 'Slow' : look.label;
     return (
-        <li className="min-w-0">
+        <li className="min-w-0 border-line-muted">
             <Link
                 href={`/sites/${site.id}`}
-                className="focus-inset flex min-h-12 items-center gap-3 px-4 py-2 transition-colors duration-100 hover:bg-subtle"
+                className="focus-inset flex min-h-12 items-center gap-3 px-4 py-2.5 transition-colors duration-100 hover:bg-hover"
             >
-                <StatusLed state={ledFor(site.status)} />
+                <i aria-hidden="true" className={cn('size-[7px] shrink-0 rounded-full', toneDot[cellTone[state]])} />
                 <span className="flex min-w-0 flex-auto flex-col gap-0.5">
-                    <span className="text-sm font-medium text-fg [overflow-wrap:anywhere]">{site.domain}</span>
-                    <span className="truncate font-mono text-xs text-fg-muted">
+                    <span className="truncate text-[13px] font-medium text-fg" title={site.domain}>
+                        {site.domain}
+                    </span>
+                    <span className="truncate font-mono text-[11px] text-fg-subtle">
                         {unitNote(site)}
                         {server && ` · ${server}`}
                     </span>
                 </span>
-                {site.status !== 'up' && <StatusBadge look={look} className="max-sm:hidden" />}
+                <span className="flex shrink-0 items-center gap-4">
+                    {site.status !== 'up' || state === 'warn' ? (
+                        <StateWord tone={cellTone[state]} label={label} />
+                    ) : (
+                        <span className="sr-only">{label}</span>
+                    )}
+                    <span className="num w-14 text-right text-[12px] text-fg-2">
+                        {typeof site.response_ms === 'number' ? (
+                            <>
+                                {site.response_ms}
+                                <span className="text-fg-subtle"> ms</span>
+                            </>
+                        ) : (
+                            <span className="text-fg-subtle">—</span>
+                        )}
+                    </span>
+                </span>
             </Link>
         </li>
     );
 }
 
-const statusRank: Record<string, number> = { down: 0, deploying: 1, waiting: 2, up: 3 };
-
-export function siteRank(site: SiteUnit): number {
-    return statusRank[site.status] ?? 2;
-}
-
-function lowerFirst(text: string): string {
-    return text.charAt(0).toLowerCase() + text.slice(1);
-}
-
-function serverMeta(server: Pick<ServerSummary, 'ip_address' | 'size_label'>): string {
-    return [server.ip_address, server.size_label].filter(Boolean).join(' · ');
-}
-
-/** CPU, memory and disk as three small bars. Nothing when the numbers are stale. */
-export function ServerMeters({ server, className }: { server: ServerSummary; className?: string }) {
-    const any = [server.cpu_percent, server.mem_used_percent, server.disk_used_percent].some(
-        (value) => value !== null && value !== undefined,
-    );
-    if (!any) {
-        return null;
-    }
+/**
+ * Setup progress as one segment per step: done steps ink, the running one
+ * with moving blue stripes, a failed one red, the rest a hairline.
+ */
+export function SetupBar({
+    total,
+    done,
+    failed = false,
+    className,
+}: {
+    total: number;
+    done: number;
+    failed?: boolean;
+    className?: string;
+}) {
+    const current = Math.min(done + 1, total);
+    const label =
+        done >= total ? `All ${total} steps done` : `Step ${current} of ${total}${failed ? ' failed' : ', running'}`;
     return (
-        <div className={cn('grid grid-cols-1 gap-1', className)}>
-            <MiniMeter label="CPU" percent={server.cpu_percent} />
-            <MiniMeter label="RAM" percent={server.mem_used_percent} />
-            <MiniMeter label="Disk" percent={server.disk_used_percent} />
+        <div role="img" aria-label={label} className={cn('flex items-center gap-1', className)}>
+            {Array.from({ length: total }, (_, index) => (
+                <span
+                    key={index}
+                    className={cn(
+                        'h-[3px] flex-1 rounded-full',
+                        index < done
+                            ? 'bg-fg-muted'
+                            : index === done
+                              ? failed
+                                  ? 'bg-danger-fg'
+                                  : 'ui-stripes h-1'
+                              : 'bg-line',
+                    )}
+                />
+            ))}
         </div>
     );
 }
 
-function RebootLabel({ server }: { server: ServerSummary }) {
-    if (!server.reboot_required) {
-        return null;
-    }
-    return (
-        <Link href={`/servers/${server.id}#health-title`} className="rounded-full">
-            <Badge tone="warn">
-                <RotateCcw size={12} aria-hidden="true" />
-                Reboot needed
-            </Badge>
-        </Link>
-    );
-}
+/** A server as ServerCard reads it: the summary, plus its provider when the backend sends one. */
+export type ServerCardData = ServerSummary & { provider?: string | null };
 
-/** Where provisioning is: "Step 4 of 7: install PostgreSQL 17", with a segmented bar. */
-export function ProvisionProgress({ server, className }: { server: ServerSummary; className?: string }) {
+/**
+ * A server as a card (direction E): state dot, mono name and site count;
+ * a mono spec line with the provider's chip; its sites as small cells;
+ * CPU, memory and disk as level bars; when it was measured. A failed setup
+ * gets a red outline and the step it stopped at; setting up shows the step
+ * with a segmented bar.
+ */
+export function ServerCard({
+    server,
+    as: Component = 'li',
+    className,
+    ...keys
+}: {
+    server: ServerCardData;
+    as?: 'li' | 'article';
+    className?: string;
+} & Record<string, unknown>) {
     const failed = server.status === 'failed';
+    const settingUp = server.status === 'provisioning';
+    const own = [...(server.sites ?? [])].sort((a, b) => siteRank(a) - siteRank(b) || a.domain.localeCompare(b.domain));
     const total = provisionLabels.length;
     const done = Math.min(Math.max(server.provision_step, 0), total);
-    const current = provisionLabels[Math.min(done, total - 1)];
+    const measured = [server.cpu_percent, server.mem_used_percent, server.disk_used_percent].some(
+        (v) => typeof v === 'number',
+    );
+    const cells = own.map((site) => siteCell(site));
+    const dot = failed ? 'bg-danger-fg' : settingUp ? 'bg-info-fg' : 'bg-success-fg';
+    const stateText = failed ? 'Setup failed' : settingUp ? 'Setting up' : 'Ready';
+    const provider = server.provider ? providerName(server.provider) : null;
+    const step = provisionLabels[Math.min(done, total - 1)];
+
     return (
-        <div className={cn('flex min-w-0 flex-col gap-1.5', className)}>
-            <StepBar total={total} done={done} failed={failed} />
-            <p className="text-xs text-fg-muted">
-                {failed ? (
-                    <>
-                        <span className="font-medium text-danger-fg">Step {done + 1} failed:</span>{' '}
-                        {lowerFirst(current)}.
-                    </>
-                ) : done >= total ? (
-                    'All set. Moving in.'
-                ) : (
-                    <>
-                        <span className="nums font-medium text-fg">
-                            Step {done + 1} of {total}:
-                        </span>{' '}
-                        {lowerFirst(current)}.
-                    </>
+        <Component
+            {...keys}
+            className={cn(
+                'kbd-row ui-lift relative flex min-w-0 flex-col rounded-lg border bg-sunken px-[13px] py-3',
+                failed
+                    ? 'border-danger-line bg-[linear-gradient(180deg,var(--color-danger-muted),transparent_55%)]'
+                    : 'border-line hover:border-line-strong',
+                className,
+            )}
+        >
+            <div className="flex min-w-0 items-center gap-2">
+                <span aria-hidden="true" className={cn('size-[7px] shrink-0 rounded-full', dot)} />
+                <Link
+                    href={`/servers/${server.id}`}
+                    className="stretch-link min-w-0 truncate font-mono text-[12.5px] font-medium text-fg"
+                    title={server.name}
+                >
+                    {server.name}
+                    <span className="sr-only">, {stateText}</span>
+                </Link>
+                <span className="num ml-auto shrink-0 text-[11px] text-fg-subtle">{plural(own.length, 'site')}</span>
+            </div>
+            <p className="mt-[3px] flex min-w-0 items-center gap-1.5 font-mono text-[11px] text-fg-subtle">
+                <span className="truncate">{[server.size_label, server.ip_address].filter(Boolean).join(' · ')}</span>
+                {server.provider && provider && (
+                    <span className="ml-auto inline-flex shrink-0 items-center gap-1.5 max-[380px]:hidden">
+                        <ProviderChip provider={server.provider} />
+                        <span className="sr-only">{provider}</span>
+                    </span>
                 )}
             </p>
-        </div>
-    );
-}
-
-/**
- * A compact server row for the Overview: name, address, state, and either
- * the meters or the setup progress.
- */
-export function ServerRow({ server }: { server: ServerSummary }) {
-    const look = lookFor(serverStatus, server.status);
-    const count = server.sites?.length ?? 0;
-    return (
-        <li className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
-            <div className="flex min-w-0 flex-[1_1_200px] items-center gap-3">
-                <Icon name="server" size={16} className="text-fg-muted" />
-                <div className="flex min-w-0 flex-col gap-0.5">
-                    <Link
-                        href={`/servers/${server.id}`}
-                        className="text-sm font-medium text-fg [overflow-wrap:anywhere] hover:text-accent-fg hover:underline"
-                    >
-                        {server.name}
-                    </Link>
-                    <span className="truncate font-mono text-xs text-fg-muted">
-                        {serverMeta(server)}
-                        {server.status === 'ready' && ` · ${count} ${count === 1 ? 'site' : 'sites'}`}
-                    </span>
-                </div>
-            </div>
-            {server.status === 'ready' ? (
-                <div className="flex min-w-0 flex-[1_1_220px] items-center gap-3">
-                    <ServerMeters server={server} className="min-w-0 flex-1" />
-                    <RebootLabel server={server} />
-                </div>
-            ) : (
-                <div className="flex min-w-0 flex-[1_1_220px] items-center gap-3">
-                    <ProvisionProgress server={server} className="flex-1" />
-                    <StatusBadge look={look} />
-                </div>
-            )}
-        </li>
-    );
-}
-
-/** Racks show this many sites; the rest fold behind a button. */
-const RACK_UNITS = 6;
-
-interface ServerRackProps {
-    server: ServerSummary;
-    className?: string;
-}
-
-/**
- * A server as a GitHub-style box: a header with its name, address, state and
- * meters, then its sites as rows, problems first.
- */
-export function ServerRack({ server, className }: ServerRackProps) {
-    const look = lookFor(serverStatus, server.status);
-    const sites = server.sites ?? [];
-    const [expanded, setExpanded] = useState(false);
-    const ordered = [...sites].sort((a, b) => siteRank(a) - siteRank(b));
-    const visible = expanded ? ordered : ordered.slice(0, RACK_UNITS);
-    const hidden = ordered.length - visible.length;
-    const listId = `rack-${server.id}`;
-    const ready = server.status === 'ready';
-
-    return (
-        <Card as="article" className={cn('flex min-w-0 flex-col', className)}>
-            <header className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-t-md border-b border-line bg-subtle px-4 py-3">
-                <div className="flex min-w-0 flex-[1_1_220px] items-center gap-3">
-                    <Icon name="server" size={16} className="text-fg-muted" />
-                    <div className="flex min-w-0 flex-col gap-0.5">
-                        <h3 className="text-sm leading-tight font-semibold">
-                            <Link
-                                href={`/servers/${server.id}`}
-                                className="[overflow-wrap:anywhere] hover:text-accent-fg hover:underline"
-                            >
-                                {server.name}
-                            </Link>
-                        </h3>
-                        <span className="truncate font-mono text-xs text-fg-muted">{serverMeta(server)}</span>
-                    </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                    <RebootLabel server={server} />
-                    <StatusBadge look={look} />
-                </div>
-                {ready && <ServerMeters server={server} className="w-full sm:grid-cols-3 sm:gap-4" />}
-            </header>
-
-            {!ready ? (
-                <ProvisionProgress server={server} className="px-4 py-3" />
-            ) : sites.length > 0 ? (
+            {failed && (
                 <>
-                    <ul
-                        id={listId}
-                        className="flex flex-col divide-y divide-line-muted"
-                        aria-label={`Sites on ${server.name}`}
-                    >
-                        {visible.map((site) => (
-                            <RackUnit key={site.id} site={site} />
-                        ))}
-                    </ul>
-                    {ordered.length > RACK_UNITS && (
-                        <button
-                            type="button"
-                            aria-expanded={expanded}
-                            aria-controls={listId}
-                            onClick={() => setExpanded((value) => !value)}
-                            className="focus-inset flex h-10 items-center justify-center gap-1.5 rounded-b-md border-t border-line-muted text-[13px] font-medium text-fg-muted hover:bg-subtle hover:text-fg"
-                        >
-                            <ChevronDown
-                                size={14}
-                                aria-hidden="true"
-                                className={cn('transition-transform duration-150', expanded && 'rotate-180')}
-                            />
-                            {expanded ? 'Show fewer' : `Show ${hidden} more ${hidden === 1 ? 'site' : 'sites'}`}
-                        </button>
-                    )}
+                    <p className="mt-2.5 mb-2 rounded-md bg-danger-muted px-2.5 py-2 text-[12px] text-danger-fg">
+                        Setup failed at step {Math.min(done + 1, total)}/{total} · {step}
+                    </p>
+                    <SetupBar total={total} done={done} failed className="mb-1" />
                 </>
-            ) : (
-                <p className="flex flex-wrap items-center gap-x-2 px-4 py-4 text-sm text-fg-muted">
-                    No sites on this server yet.
-                    <Link
-                        href={`/sites/create?server=${server.id}`}
-                        className="inline-flex items-center gap-1 font-medium text-accent-fg hover:underline"
-                    >
-                        <Plus size={14} aria-hidden="true" />
-                        Add one
-                    </Link>
-                </p>
             )}
-        </Card>
+            {settingUp && (
+                <>
+                    <p className="mt-2.5 mb-2 rounded-md bg-info-muted px-2.5 py-2 text-[12px] text-info-fg">
+                        Setting up · step {Math.min(done + 1, total)}/{total} · {step}
+                    </p>
+                    <SetupBar total={total} done={done} className="mb-1" />
+                </>
+            )}
+            <div className="relative z-10 my-3 min-h-8">
+                {cells.length > 0 ? (
+                    <CellGrid cells={cells} size="small" label={`Sites on ${server.name}`} />
+                ) : (
+                    <p className="text-[11.5px] text-fg-subtle">
+                        {server.status === 'ready' ? 'No sites yet.' : 'Sites can move in once it is set up.'}
+                    </p>
+                )}
+            </div>
+            <div className="flex flex-col gap-[7px]">
+                <MiniMeter label="CPU" percent={server.cpu_percent} />
+                <MiniMeter label="MEM" percent={server.mem_used_percent} />
+                <MiniMeter label="DISK" percent={server.disk_used_percent} />
+            </div>
+            <div className="mt-auto flex justify-between gap-2 pt-3 font-mono text-[10.5px] text-fg-subtle">
+                <span>
+                    {measured && server.metrics_at ? (
+                        <Time at={server.metrics_at} mode="short" prefix="measured " />
+                    ) : failed ? (
+                        'no metrics'
+                    ) : (
+                        'not measured yet'
+                    )}
+                </span>
+                {server.reboot_required && <span className="text-attention-fg">reboot needed</span>}
+            </div>
+        </Component>
     );
 }

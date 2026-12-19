@@ -3,6 +3,7 @@ import type { ActorType, DeploymentStatus, ServerStatus, SiteStatus, StepStatus 
 
 export type IconName =
     | 'agent'
+    | 'alert'
     | 'audit'
     | 'backup'
     | 'badge-deploying'
@@ -11,25 +12,40 @@ export type IconName =
     | 'badge-up'
     | 'bell'
     | 'bell-off'
+    | 'bolt'
+    | 'certificate'
+    | 'clock'
     | 'database'
     | 'deploy'
+    | 'diary'
+    | 'domain'
     | 'env'
     | 'firewall'
     | 'github'
     | 'health'
+    | 'help'
     | 'history'
     | 'home'
     | 'https'
     | 'logs'
+    | 'mcp'
+    | 'overview'
     | 'pending'
+    | 'release'
+    | 'restart'
     | 'rollback'
+    | 'scheduler'
     | 'search'
     | 'server'
     | 'settings'
     | 'site'
     | 'ssh-key'
     | 'system'
-    | 'team';
+    | 'team'
+    | 'terminal'
+    | 'token'
+    | 'user'
+    | 'worker';
 
 export type Tone = 'ok' | 'warn' | 'bad' | 'done' | 'neutral' | 'info';
 
@@ -40,7 +56,7 @@ export const toneClasses: Record<Tone, string> = {
     bad: 'border-danger-line bg-danger-muted text-danger-fg',
     done: 'border-done-line bg-done-muted text-done-fg',
     neutral: 'border-line bg-transparent text-fg-muted',
-    info: 'border-accent-line bg-accent-muted text-accent-fg',
+    info: 'border-info-line bg-info-muted text-info-fg',
 };
 
 /** Filled classes for a tone, as Primer's StateLabel (white text on the emphasis colour). */
@@ -50,7 +66,7 @@ export const toneFilled: Record<Tone, string> = {
     bad: 'bg-danger-emphasis text-fg-on-emphasis',
     done: 'bg-done-emphasis text-fg-on-emphasis',
     neutral: 'bg-neutral-emphasis text-fg-on-emphasis',
-    info: 'bg-accent text-fg-on-emphasis',
+    info: 'bg-info-emphasis text-fg-on-emphasis',
 };
 
 /** Just the text colour for a tone, for icons and inline status words. */
@@ -60,7 +76,7 @@ export const toneText: Record<Tone, string> = {
     bad: 'text-danger-fg',
     done: 'text-done-fg',
     neutral: 'text-fg-muted',
-    info: 'text-accent-fg',
+    info: 'text-info-fg',
 };
 
 /** A solid dot colour for a tone. */
@@ -70,7 +86,7 @@ export const toneDot: Record<Tone, string> = {
     bad: 'bg-danger-emphasis',
     done: 'bg-done-emphasis',
     neutral: 'bg-fg-subtle',
-    info: 'bg-accent',
+    info: 'bg-info-emphasis',
 };
 
 export interface StatusLook {
@@ -79,25 +95,45 @@ export interface StatusLook {
     icon: IconName;
 }
 
+/*
+ * The status vocabulary. Every state maps to one tone, and every tone to one
+ * glyph (StatusMark): healthy ● muted green, moving ◐ blue (turns while
+ * live), failing ◆ red, rolled back or slow (split disc) amber, finished
+ * (split disc) graphite, idle ○ subtle.
+ * Each table below gives the one word an entity's state is called by,
+ * everywhere it appears: lists, headers, ⌘K, the sidebar.
+ */
+
 export const siteStatus: Record<SiteStatus, StatusLook> = {
     up: { label: 'Up', tone: 'ok', icon: 'badge-up' },
-    deploying: { label: 'Deploying', tone: 'warn', icon: 'badge-deploying' },
+    deploying: { label: 'Deploying', tone: 'info', icon: 'badge-deploying' },
     down: { label: 'Down', tone: 'bad', icon: 'badge-failed' },
-    waiting: { label: 'Waiting for a deploy', tone: 'neutral', icon: 'pending' },
+    waiting: { label: 'Waiting', tone: 'neutral', icon: 'pending' },
 };
 
 export const serverStatus: Record<ServerStatus, StatusLook> = {
     ready: { label: 'Ready', tone: 'ok', icon: 'badge-up' },
-    provisioning: { label: 'Setting up', tone: 'warn', icon: 'badge-deploying' },
+    provisioning: { label: 'Setting up', tone: 'info', icon: 'badge-deploying' },
     failed: { label: 'Setup failed', tone: 'bad', icon: 'badge-failed' },
 };
 
 export const deploymentStatus: Record<DeploymentStatus, StatusLook> = {
     queued: { label: 'Queued', tone: 'neutral', icon: 'pending' },
-    running: { label: 'Deploying', tone: 'warn', icon: 'badge-deploying' },
+    running: { label: 'Deploying', tone: 'info', icon: 'badge-deploying' },
     succeeded: { label: 'Shipped', tone: 'ok', icon: 'badge-up' },
     failed: { label: 'Failed', tone: 'bad', icon: 'badge-failed' },
-    rolled_back: { label: 'Rolled back', tone: 'done', icon: 'badge-rolledback' },
+    rolled_back: { label: 'Rolled back', tone: 'warn', icon: 'badge-rolledback' },
+};
+
+/** A systemd unit's state, from `systemctl is-active`. */
+export const processStatus: Record<string, StatusLook> = {
+    active: { label: 'Running', tone: 'ok', icon: 'badge-up' },
+    running: { label: 'Running', tone: 'ok', icon: 'badge-up' },
+    activating: { label: 'Starting', tone: 'info', icon: 'badge-deploying' },
+    reloading: { label: 'Reloading', tone: 'info', icon: 'badge-deploying' },
+    deactivating: { label: 'Stopping', tone: 'info', icon: 'badge-deploying' },
+    failed: { label: 'Failed', tone: 'bad', icon: 'badge-failed' },
+    inactive: { label: 'Stopped', tone: 'neutral', icon: 'pending' },
 };
 
 export const stepStatusLabel: Record<StepStatus, string> = {
@@ -126,9 +162,9 @@ export interface FleetLook {
 
 export const fleetLooks: Record<FleetOverall, FleetLook> = {
     ok: { label: 'Operational', tone: 'ok', icon: 'badge-up', title: 'All systems operational' },
-    deploying: { label: 'Deploying', tone: 'warn', icon: 'badge-deploying', title: 'Deploy in progress' },
+    deploying: { label: 'Deploying', tone: 'info', icon: 'badge-deploying', title: 'Deploy in progress' },
     failing: { label: 'Degraded', tone: 'bad', icon: 'badge-failed', title: 'Needs attention' },
-    recovered: { label: 'Rolled back', tone: 'done', icon: 'badge-rolledback', title: 'Recovered by a rollback' },
+    recovered: { label: 'Rolled back', tone: 'warn', icon: 'badge-rolledback', title: 'Recovered by a rollback' },
 };
 
 export const provisionLabels = [
@@ -160,3 +196,8 @@ export const runtimeLabel: Record<string, string> = {
     go: 'Go',
     php: 'PHP',
 };
+
+/** A backend note that starts with a runtime ("rust · b7e21d0") gets the runtime's proper name ("Rust · b7e21d0"). */
+export function tidyNote(note: string): string {
+    return note.replace(/^(rust|go|php)\b/, (runtime) => runtimeLabel[runtime] ?? runtime);
+}

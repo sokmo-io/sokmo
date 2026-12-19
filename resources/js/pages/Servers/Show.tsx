@@ -1,27 +1,41 @@
 import { router, usePage } from '@inertiajs/react';
-import { useState } from 'react';
-
-import { ChevronRight, RotateCcw, ShieldAlert, Package, RefreshCw } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 
 import { ConfirmButton, CopyButton } from '@/components/Actions';
 import { Badge, StateLabel } from '@/components/Badge';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
+import { CellGrid, LineChart, type LinePoint, type LineTone } from '@/components/charts';
+import { Dialog } from '@/components/Dialog';
 import { EmptyState } from '@/components/EmptyState';
 import { Banner, FormAlert } from '@/components/FormAlert';
-import { formatBytes, formatUptime, Gauge, meterTone, Sparkline } from '@/components/Meters';
-import { PageHeader, SectionTitle } from '@/components/PageHeader';
-import { StepBar, StepChecklist, type ChecklistItem } from '@/components/Steps';
-import { RackUnit } from '@/components/ServerRack';
+import { Check, ChevronRight, Plus, X } from '@/components/icons';
+import { ProviderChip, providerName } from '@/components/icons/Chips';
+import { copyText, Ident, sshCommand } from '@/components/Ident';
+import { Kpi, type KpiTone } from '@/components/Kpi';
+import { Menu, type MenuItem } from '@/components/Menu';
+import { formatBytes, formatUptime, meterTone } from '@/components/Meters';
+import { PageHeader } from '@/components/PageHeader';
+import { RackUnit, SetupBar, siteCell, siteRank } from '@/components/ServerRack';
+import { StatusMark } from '@/components/StatusLed';
+import { Time } from '@/components/Time';
 import { useLivePoll } from '@/hooks/useLivePoll';
-import { formatDateTime, plural, timeAgo } from '@/lib/format';
+import { cn } from '@/lib/cn';
+import { formatDateTime, formatDuration, plural } from '@/lib/format';
 import { FINGERPRINT_COMMAND, isHostKeyMismatch } from '@/lib/hostKey';
-import { lookFor, provisionLabels, serverStatus } from '@/lib/status';
-import type { MetricsPoint, ProvisionStep, ServerDetail, ServerMetrics } from '@/types/models';
+import { lookFor, provisionLabels, serverStatus, stepStatusLabel, type Tone } from '@/lib/status';
+import type { MetricsPoint, ProvisionStep, ServerDetail, ServerMetrics, SiteUnit, StepStatus } from '@/types/models';
 import type { ServerShowPageProps } from '@/types/pages';
 
-function checklist(steps: ProvisionStep[], waiting: boolean): ChecklistItem[] {
+interface TimelineItem {
+    key: number;
+    label: string;
+    state: StepStatus;
+    duration_ms?: number | null;
+    output?: string | null;
+}
+
+function checklist(steps: ProvisionStep[], waiting: boolean): TimelineItem[] {
     if (steps.length === 0) {
         return provisionLabels.map((label, index) => ({ key: index, label, state: 'pending' }));
     }
@@ -43,6 +57,12 @@ function authorizeCommand(key: string): string {
     return `mkdir -p /root/.ssh && echo ${quoted} >> /root/.ssh/authorized_keys && chmod 700 /root/.ssh && chmod 600 /root/.ssh/authorized_keys`;
 }
 
+/*
+ * One server (direction E): its state and address in the header; while it
+ * is set up, the steps as a timeline; once ready, five KPI tiles, its CPU,
+ * memory, disk and load over 24 hours, the system rows with their fixes,
+ * its sites as cells and rows, the pinned host key and the danger zone.
+ */
 export default function ServersShow({
     server,
     steps,
@@ -56,6 +76,8 @@ export default function ServersShow({
     /** Set once a start was accepted: the job may not have written its first step yet. */
     const [requested, setRequested] = useState(false);
     const [startError, setStartError] = useState<string | null>(null);
+    /** The server-side fix whose command dialog is open. */
+    const [fix, setFix] = useState<FixKind | null>(null);
     // Owners and admins start, retry and re-trust; a missing flag means the backend allows it.
     const canManage = can_manage !== false;
 
@@ -89,22 +111,49 @@ export default function ServersShow({
     }
 
     const startMessages = [startError, pageErrors?.server];
+    const ssh = sshCommand(server.ip_address, server.ssh_port);
+    const ready = server.status === 'ready';
+    const canRetrust = canManage && Boolean(server.host_key_fingerprint);
+    const orderedSites = [...sites].sort((a, b) => siteRank(a) - siteRank(b) || a.domain.localeCompare(b.domain));
 
-    const meta = [
-        server.ip_address,
-        server.ssh_port && server.ssh_port !== 22 ? `port ${server.ssh_port}` : null,
-        server.size_label,
-        server.provider === 'digitalocean' ? 'DigitalOcean' : server.provider === 'custom' ? 'own server' : null,
-    ]
+    const menu: MenuItem[] = [
+        {
+            label: 'Copy SSH command',
+            detail: ssh,
+            onSelect: () => copyText(ssh, 'the SSH command'),
+        },
+        ...(ready && canManage
+            ? [
+                  {
+                      label: 'Reboot…',
+                      detail: sites.length > 0 ? `${plural(sites.length, 'site')} down for about 40 s` : undefined,
+                      onSelect: () => setFix('reboot'),
+                  },
+              ]
+            : []),
+        ...(canRetrust
+            ? [
+                  {
+                      label: 'Re-trust host key…',
+                      detail: 'Only after a rebuild; goes to the danger zone',
+                      danger: true,
+                      onSelect: focusRetrust,
+                  },
+              ]
+            : []),
+    ];
+
+    const meta = [server.ssh_port && server.ssh_port !== 22 ? `port ${server.ssh_port}` : null, server.size_label]
         .filter(Boolean)
         .join(' · ');
+    const provider = server.provider ? providerName(server.provider) : null;
 
     return (
         <>
             <PageHeader
                 icon="server"
                 crumbs={[{ label: 'Servers', href: '/servers' }, { label: server.name }]}
-                title={server.name}
+                title={<span className="font-mono tracking-[-0.02em]">{server.name}</span>}
                 badge={
                     <StateLabel
                         size="sm"
@@ -116,17 +165,36 @@ export default function ServersShow({
                     />
                 }
                 description={
-                    <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                        <span className="font-mono text-[13px] text-fg [overflow-wrap:anywhere]">{meta}</span>
-                        {server.created_at && <span>Added {formatDateTime(server.created_at)}</span>}
+                    <span className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[12px] text-fg-muted">
+                        <Ident
+                            kind="ip"
+                            value={server.ip_address}
+                            ssh
+                            sshPort={server.ssh_port}
+                            showCopy
+                            className="text-[12px] text-fg-2"
+                        />
+                        {meta && <span className="[overflow-wrap:anywhere]">{meta}</span>}
+                        {server.provider && provider && (
+                            <span className="inline-flex items-center gap-1.5 font-sans">
+                                <ProviderChip provider={server.provider} />
+                                {server.provider === 'custom' ? 'Own server' : provider}
+                            </span>
+                        )}
+                        {server.created_at && (
+                            <Time at={server.created_at} mode="date" prefix="added " focusable className="font-sans" />
+                        )}
                     </span>
                 }
                 actions={
-                    server.status === 'ready' && (
-                        <Button href={`/sites/create?server=${server.id}`} icon="site">
-                            Add a site
-                        </Button>
-                    )
+                    <>
+                        {ready && (
+                            <Button href={`/sites/create?server=${server.id}`} icon="site" variant="primary">
+                                Add a site
+                            </Button>
+                        )}
+                        <Menu label={`More actions for ${server.name}`} items={menu} />
+                    </>
                 }
             />
 
@@ -135,13 +203,13 @@ export default function ServersShow({
                     <CardHeader
                         id="access-title"
                         title="Authorize Sokmo, then press Start"
-                        description="Two steps, then the server is set up automatically."
+                        description="two steps, then the server sets itself up"
                     />
-                    <ol className="flex list-none flex-col divide-y divide-line-muted">
+                    <ol className="flex list-none flex-col divide-y divide-line-muted border-t border-line">
                         <li className="flex gap-3 px-4 py-4">
                             <StepNumber n={1} />
                             <div className="flex min-w-0 flex-auto flex-col gap-2.5">
-                                <p className="text-sm leading-relaxed">
+                                <p className="text-[13px] leading-relaxed">
                                     Add Sokmo&apos;s key to <strong className="font-semibold">root</strong>&apos;s{' '}
                                     <InlineCode>~/.ssh/authorized_keys</InlineCode> on{' '}
                                     <InlineCode>{server.ip_address}</InlineCode>. On DigitalOcean you can also paste it
@@ -150,7 +218,7 @@ export default function ServersShow({
                                 {server.public_key ? (
                                     <>
                                         <PublicKey value={server.public_key} />
-                                        <p className="text-[13px] text-fg-muted">
+                                        <p className="text-[12.5px] text-fg-muted">
                                             Already on the server as root? This adds the key and nothing else:
                                         </p>
                                         <CommandBox value={authorizeCommand(server.public_key)} label="Copy command" />
@@ -166,7 +234,7 @@ export default function ServersShow({
                         <li className="flex gap-3 px-4 py-4">
                             <StepNumber n={2} />
                             <div className="flex min-w-0 flex-auto flex-col items-start gap-3">
-                                <p className="text-sm leading-relaxed">
+                                <p className="text-[13px] leading-relaxed">
                                     Press Start. Sokmo connects over SSH
                                     {server.ssh_port && server.ssh_port !== 22 ? ` on port ${server.ssh_port}` : ''} and
                                     works through the seven steps below.
@@ -176,6 +244,7 @@ export default function ServersShow({
                                         <FormAlert title="Couldn’t start" messages={startMessages} />
                                         <Button
                                             icon="deploy"
+                                            variant="primary"
                                             onClick={provision}
                                             loading={starting}
                                             loadingText="Starting…"
@@ -189,15 +258,15 @@ export default function ServersShow({
                             </div>
                         </li>
                     </ol>
-                    <details className="group border-t border-line-muted">
+                    <details className="group border-t border-line">
                         <Summary>What happens next</Summary>
-                        <StepChecklist items={items} className="border-t border-line-muted" />
+                        <Timeline items={items} />
                     </details>
                 </Card>
             )}
 
             {(provisioning || failed) && (
-                <Card as="section" aria-labelledby="setup-title" className={failed ? 'border-danger-line' : undefined}>
+                <Card as="section" aria-labelledby="setup-title" className={cn(failed && 'border-danger-line')}>
                     <CardHeader
                         id="setup-title"
                         title={
@@ -207,32 +276,32 @@ export default function ServersShow({
                                   ? 'Setup hit a wall'
                                   : 'Setting up the server'
                         }
-                        description={
-                            hostKeyMismatch
-                                ? 'The server answered with a different SSH host key than the one Sokmo trusted, so nothing was sent to it. Read “SSH host key” below before you retry.'
-                                : failed
-                                  ? 'One step failed, so setup stopped there. Fix what it needs on the server, then retry: setup resumes at the step that failed.'
-                                  : 'This takes a few minutes. You can leave this page; setup keeps going and every step is logged.'
-                        }
                         actions={
-                            <span className="nums text-xs text-fg-muted">
-                                {done} of {items.length} steps
+                            <span className="num text-[11.5px] text-fg-muted">
+                                {done}/{items.length} steps
                             </span>
                         }
                     />
-                    <div className="flex flex-col gap-3 px-4 pt-4">
-                        <StepBar total={items.length} done={done} failed={failed} />
+                    <div className="flex flex-col gap-3 px-4 pb-3">
+                        <p className="max-w-[80ch] text-[12.5px] leading-relaxed text-fg-muted">
+                            {hostKeyMismatch
+                                ? 'The server answered with a different SSH host key than the one Sokmo trusted, so nothing was sent to it. Read “SSH host key” below before you retry.'
+                                : failed
+                                  ? 'One step failed, so setup stopped there. Fix what it needs on the server, then retry: setup resumes at the step that failed.'
+                                  : 'This takes a few minutes. You can leave this page; setup keeps going and every step is logged.'}
+                        </p>
+                        <SetupBar total={items.length} done={done} failed={failed} />
                         {failed && server.provision_error && (
-                            <pre className="rounded-md border border-danger-line bg-danger-muted px-3 py-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap text-danger-fg [overflow-wrap:anywhere]">
+                            <pre className="rounded-md border border-danger-line bg-danger-muted px-3 py-2.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-danger-fg [overflow-wrap:anywhere]">
                                 {server.provision_error}
                             </pre>
                         )}
                     </div>
-                    <div aria-live="polite" className="mt-4 border-t border-line-muted">
-                        <StepChecklist items={items} />
+                    <div aria-live="polite" className="border-t border-line">
+                        <Timeline items={items} />
                     </div>
                     {failed && !hostKeyMismatch && server.public_key && (
-                        <details className="group border-t border-line-muted">
+                        <details className="group border-t border-line">
                             <Summary>Couldn’t connect? Check Sokmo’s key is on the server</Summary>
                             <div className="flex flex-col gap-2 px-4 pb-4">
                                 <PublicKey value={server.public_key} />
@@ -241,7 +310,7 @@ export default function ServersShow({
                         </details>
                     )}
                     {failed && (
-                        <div className="flex flex-col items-start gap-3 rounded-b-md border-t border-line-muted bg-subtle px-4 py-3">
+                        <div className="flex flex-col items-start gap-3 border-t border-line px-4 py-3.5">
                             {canManage ? (
                                 <>
                                     <FormAlert title="Couldn’t retry" messages={startMessages} />
@@ -273,199 +342,439 @@ export default function ServersShow({
             {panel_ip_missing && server.status !== 'provisioning' && (
                 <section aria-labelledby="panel-ip-title">
                     <Banner tone="warning" title={<span id="panel-ip-title">fail2ban may lock the panel out</span>}>
-                        Sokmo doesn’t know its own public IP, so the server’s fail2ban can’t allow-list it. A few failed
-                        SSH logins from the panel and the server bans it, and deploys stop. Set{' '}
-                        <InlineCode>SOKMO_PANEL_IP</InlineCode> in the panel’s <InlineCode>.env</InlineCode> to its
-                        public address (several are fine, comma-separated), then restart the panel.
+                        <p>Sokmo doesn’t know its own public IP, so a few failed SSH logins could get it banned.</p>
+                        <details className="group mt-1.5">
+                            <summary className="inline-flex min-h-7 cursor-pointer list-none items-center gap-1 rounded-sm font-medium text-fg hover:underline hover:underline-offset-4 [&::-webkit-details-marker]:hidden">
+                                <ChevronRight
+                                    size={14}
+                                    aria-hidden="true"
+                                    className="shrink-0 text-fg-muted transition-transform duration-150 group-open:rotate-90"
+                                />
+                                How to fix
+                            </summary>
+                            <p className="mt-1 max-w-[68ch] pl-[18px] leading-relaxed text-fg-muted">
+                                Set <InlineCode>SOKMO_PANEL_IP</InlineCode> in the panel’s <InlineCode>.env</InlineCode>{' '}
+                                to its public address (several are fine, comma-separated), then restart the panel. The
+                                server’s fail2ban then allow-lists it, and deploys keep working after a few failed
+                                logins.
+                            </p>
+                        </details>
                     </Banner>
                 </section>
             )}
 
-            {server.status === 'ready' && <Health metrics={metrics} />}
+            {ready && <Health metrics={metrics} onFix={canManage ? setFix : undefined} siteCount={sites.length} />}
+
+            <Card as="section" aria-labelledby="sites-title">
+                <CardHeader
+                    id="sites-title"
+                    title="Sites on this server"
+                    description={sites.length > 0 ? `${plural(sites.length, 'site')} · problems first` : undefined}
+                    actions={
+                        ready &&
+                        sites.length > 0 && (
+                            <Button
+                                href={`/sites/create?server=${server.id}`}
+                                size="sm"
+                                variant="invisible"
+                                icon={Plus}
+                            >
+                                Add a site
+                            </Button>
+                        )
+                    }
+                />
+                {sites.length > 0 ? (
+                    <>
+                        <div className="px-4 pb-3">
+                            <CellGrid
+                                cells={orderedSites.map((site) => siteCell(site, server.name))}
+                                size="small"
+                                label={`Sites on ${server.name}`}
+                            />
+                        </div>
+                        <ul
+                            className="flex flex-col divide-y border-t border-line"
+                            aria-label={`Sites on ${server.name}`}
+                        >
+                            {orderedSites.map((site) => (
+                                <RackUnit key={site.id} site={site} />
+                            ))}
+                        </ul>
+                    </>
+                ) : (
+                    <EmptyState
+                        bare
+                        art={ready ? 'sites' : undefined}
+                        level="h3"
+                        title="No sites yet"
+                        action={
+                            ready && (
+                                <Button href={`/sites/create?server=${server.id}`} variant="primary" icon="site">
+                                    Create a site
+                                </Button>
+                            )
+                        }
+                    >
+                        {ready
+                            ? 'Point a domain and a GitHub repo at it; Rust and Go apps are supported.'
+                            : 'Once setup finishes, you can point a domain and a GitHub repo at it.'}
+                    </EmptyState>
+                )}
+            </Card>
 
             {(server.provision_started || server.host_key_fingerprint || hostKeyMismatch) && (
                 <HostKeyCard server={server} mismatch={hostKeyMismatch} canManage={canManage} />
             )}
 
-            <section aria-labelledby="sites-title" className="flex flex-col gap-3">
-                <SectionTitle id="sites-title" aside={sites.length > 0 ? plural(sites.length, 'site') : undefined}>
-                    Sites on this server
-                </SectionTitle>
-                {sites.length > 0 ? (
-                    <Card>
-                        <ul className="flex flex-col divide-y divide-line-muted" aria-label={`Sites on ${server.name}`}>
-                            {sites.map((site) => (
-                                <RackUnit key={site.id} site={site} />
-                            ))}
-                        </ul>
-                    </Card>
-                ) : (
-                    <EmptyState
-                        icon="site"
-                        title="No sites on this server"
-                        level="h3"
-                        action={
-                            server.status === 'ready' ? (
-                                <Button href={`/sites/create?server=${server.id}`} icon="site">
-                                    Create a site
-                                </Button>
-                            ) : undefined
-                        }
-                    >
-                        {server.status === 'ready'
-                            ? 'Point a domain and a GitHub repo at it. Rust and Go apps are supported.'
-                            : 'Once setup finishes, you can point a domain and a GitHub repo at it.'}
-                    </EmptyState>
-                )}
-            </section>
-
-            {server.status === 'ready' && steps.length > 0 && (
+            {ready && steps.length > 0 && (
                 <Card as="section" aria-label="Setup steps">
                     <details className="group">
-                        <Summary>Setup steps</Summary>
-                        <StepChecklist items={items} className="border-t border-line-muted" />
+                        <Summary>
+                            Setup steps
+                            <span className="num ml-auto text-[11.5px] font-normal text-fg-muted">
+                                {done}/{items.length} done
+                            </span>
+                        </Summary>
+                        <div className="border-t border-line">
+                            <Timeline items={items} />
+                        </div>
                     </details>
                 </Card>
+            )}
+
+            {server.host_key_fingerprint && !hostKeyMismatch && (
+                <Card as="section" aria-labelledby="danger-title" className="border-danger-line/60">
+                    <CardHeader id="danger-title" title="Danger zone" />
+                    <div className="flex flex-wrap items-center gap-x-6 gap-y-3 border-t border-line px-4 py-3.5">
+                        <div className="flex min-w-0 flex-[1_1_320px] flex-col gap-0.5">
+                            <h3 className="text-[13px] font-medium text-fg">Re-trust the SSH host key</h3>
+                            <p className="text-[12.5px] text-fg-muted">
+                                Sokmo forgets the key it trusts and accepts whatever the server shows next time. Only
+                                after you rebuilt the server or changed its host keys on purpose.
+                            </p>
+                        </div>
+                        {canManage ? (
+                            <RetrustButton server={server} mismatch={false} />
+                        ) : (
+                            <span className="text-[12.5px] text-fg-muted">
+                                Only owners and admins can re-trust a host key.
+                            </span>
+                        )}
+                    </div>
+                </Card>
+            )}
+
+            {ready && (
+                <FixDialog
+                    kind={fix}
+                    onClose={() => setFix(null)}
+                    ssh={ssh}
+                    sites={sites}
+                    restarts={metrics?.latest.services_need_restart ?? 0}
+                    security={metrics?.latest.security_updates_pending ?? 0}
+                    updates={metrics?.latest.updates_pending ?? 0}
+                />
             )}
         </>
     );
 }
 
-function series(points: MetricsPoint[], key: keyof Omit<MetricsPoint, 'captured_at'>) {
-    return points.map((point) => point[key]);
+/** Moves to the re-trust button wherever it sits (danger zone, or the host-key card on a mismatch). */
+function focusRetrust() {
+    const button = document.querySelector<HTMLButtonElement>('[data-retrust] button');
+    if (!button) {
+        return;
+    }
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    button.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' });
+    button.focus({ preventScroll: true });
+}
+
+type FixKind = 'reboot' | 'updates' | 'services';
+
+/**
+ * What a fix does to the sites, and the command that does it. Sokmo has no
+ * route for these yet, so the dialog hands over the command instead of
+ * pretending to run it.
+ */
+function FixDialog({
+    kind,
+    onClose,
+    ssh,
+    sites,
+    restarts,
+    security,
+    updates,
+}: {
+    kind: FixKind | null;
+    onClose: () => void;
+    ssh: string;
+    sites: SiteUnit[];
+    restarts: number;
+    security: number;
+    updates: number;
+}) {
+    const remote =
+        kind === 'reboot'
+            ? 'sudo reboot'
+            : kind === 'updates'
+              ? 'sudo apt-get update && sudo apt-get upgrade -y'
+              : 'sudo needrestart -r a';
+    const command = `${ssh} '${remote}'`;
+    const title =
+        kind === 'reboot'
+            ? 'Reboot this server?'
+            : kind === 'updates'
+              ? `Apply ${plural(updates, 'update')}?`
+              : `Restart ${plural(restarts, 'service')}?`;
+    const consequence =
+        kind === 'reboot'
+            ? sites.length === 0
+                ? 'Nothing is hosted here yet, so nothing goes down.'
+                : sites.length === 1
+                  ? 'The site on it stops answering for about 40 seconds while the server restarts.'
+                  : `All ${sites.length} sites on it stop answering for about 40 seconds while the server restarts.`
+            : kind === 'updates'
+              ? `Installs every waiting package${security > 0 ? `, ${plural(security, 'security fix', 'security fixes')} among them` : ''}. Services that use an updated library may restart for a second, and a new kernel needs a reboot after.`
+              : 'Restarts the services still running old copies of updated libraries. Requests they are handling can fail for a moment.';
+
+    return (
+        <Dialog open={kind !== null} onClose={onClose} title={title} description={consequence}>
+            {kind === 'reboot' && sites.length > 0 && (
+                <ul aria-label="Sites that go down" className="flex flex-col gap-1 border-y border-line-muted py-2">
+                    {sites.map((site) => (
+                        <li key={site.id} className="font-mono text-mono-sm text-fg [overflow-wrap:anywhere]">
+                            {site.domain}
+                        </li>
+                    ))}
+                </ul>
+            )}
+            <div className="flex flex-col gap-1.5">
+                <p className="text-ui text-fg-muted">
+                    Sokmo can’t run this from the panel yet. Run it from a terminal that has your SSH key:
+                </p>
+                <code className="rounded-md bg-code px-3 py-2 font-mono text-mono-sm break-all text-code-fg">
+                    {command}
+                </code>
+            </div>
+            <div className="flex flex-wrap justify-end gap-2 pt-1">
+                <Button variant="default" onClick={onClose} data-autofocus>
+                    Close
+                </Button>
+                <Button
+                    variant="default"
+                    onClick={() => {
+                        copyText(command, 'the command');
+                        onClose();
+                    }}
+                >
+                    Copy the command
+                </Button>
+            </div>
+        </Dialog>
+    );
 }
 
 function pct(value: number | null | undefined): string {
     return value === null || value === undefined ? '?' : `${Math.round(value)}%`;
 }
 
-/** The server's latest measurements, with 24-hour lines. */
-function Health({ metrics }: { metrics?: ServerMetrics | null }) {
+/** Readings older than this are called stale. */
+const STALE_MS = 20 * 60 * 1000;
+
+const kpiTone: Record<Tone, KpiTone> = {
+    ok: 'ok',
+    warn: 'warn',
+    bad: 'bad',
+    info: 'info',
+    done: 'neutral',
+    neutral: 'neutral',
+};
+
+const lineTone: Record<Tone, LineTone> = {
+    ok: 'neutral',
+    warn: 'warn',
+    bad: 'bad',
+    info: 'info',
+    done: 'neutral',
+    neutral: 'neutral',
+};
+
+/**
+ * The server's latest measurements (direction E): five KPI tiles, then CPU,
+ * memory, disk and load as 24-hour lines, then the system rows with the
+ * fix for each problem. Missing says "not measured", stale says so, and a
+ * real zero stays a zero.
+ */
+function Health({
+    metrics,
+    onFix,
+    siteCount,
+}: {
+    metrics?: ServerMetrics | null;
+    /** Opens the command dialog for a fix; missing when the viewer can't act on the server. */
+    onFix?: (kind: FixKind) => void;
+    siteCount: number;
+}) {
     if (!metrics) {
         return (
-            <section aria-labelledby="health-title" className="flex flex-col gap-3">
-                <SectionTitle id="health-title">Health</SectionTitle>
-                <EmptyState icon="health" title="Not measured yet" level="h3">
+            <Card as="section" aria-labelledby="health-title">
+                <CardHeader id="health-title" title="Health" />
+                <EmptyState title="Not measured yet" level="h3" bare>
                     CPU, memory, disk and pending updates are checked every few minutes. The first numbers show here
                     shortly after the server is ready.
                 </EmptyState>
-            </section>
+            </Card>
         );
     }
     const m = metrics.latest;
     const points = metrics.series;
     const disk = m.root_used_percent ?? m.disk_used_percent;
-    const loads = [m.load_1m, m.load_5m, m.load_15m].map((load) =>
-        load === null || load === undefined ? '?' : load.toFixed(2),
-    );
     const noSwap = m.swap_total_bytes === 0;
     const security = m.security_updates_pending ?? 0;
     const updates = m.updates_pending ?? 0;
     const restarts = m.services_need_restart ?? 0;
     const packages = m.reboot_required_packages ?? [];
     const errors = m.errors ?? [];
+    const capturedAt = new Date(m.captured_at).getTime();
+    const stale = Number.isFinite(capturedAt) && Date.now() - capturedAt > STALE_MS;
+    const cpuTone = meterTone(m.cpu_percent);
+    const memTone = meterTone(m.mem_used_percent);
+    const diskTone = meterTone(disk);
+    const loadHigh = typeof m.load_1m === 'number' && typeof m.cpus === 'number' && m.load_1m > m.cpus;
+    const load = [m.load_1m, m.load_5m, m.load_15m];
 
     return (
         <section aria-labelledby="health-title" className="flex flex-col gap-3">
-            <SectionTitle
-                id="health-title"
-                aside={
-                    <time dateTime={m.captured_at} title={formatDateTime(m.captured_at)}>
-                        Measured {timeAgo(m.captured_at)}
-                    </time>
-                }
-            >
+            <h2 id="health-title" className="sr-only">
                 Health
-            </SectionTitle>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-                <Gauge
+            </h2>
+            {stale && (
+                <p className="rounded-md border border-attention-line bg-attention-muted px-3 py-2 text-[12.5px] text-attention-fg">
+                    Sokmo couldn’t measure this server for a while, so these numbers may be out of date.
+                </p>
+            )}
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 xl:grid-cols-5">
+                <MetricKpi
                     label="CPU"
-                    percent={m.cpu_percent}
-                    detail={`Load ${loads.join(' · ')}${m.cpus ? ` on ${plural(m.cpus, 'CPU')}` : ''}`}
-                >
-                    <Sparkline
-                        values={series(points, 'cpu_percent')}
-                        max={100}
-                        tone={meterTone(m.cpu_percent)}
-                        label="CPU over the last 24 hours"
-                    />
-                </Gauge>
-                <Gauge
+                    value={m.cpu_percent}
+                    tone={cpuTone}
+                    foot={m.cpus ? `across ${plural(m.cpus, 'core')}` : 'cores unknown'}
+                />
+                <MetricKpi
                     label="Memory"
-                    percent={m.mem_used_percent}
-                    detail={`${formatBytes(m.mem_used_bytes)} of ${formatBytes(m.mem_total_bytes)} used · ${formatBytes(m.mem_available_bytes)} free`}
-                >
-                    <Sparkline
-                        values={series(points, 'mem_used_percent')}
-                        max={100}
-                        tone={meterTone(m.mem_used_percent)}
-                        label="Memory over the last 24 hours"
+                    value={m.mem_used_percent}
+                    tone={memTone}
+                    foot={`${formatBytes(m.mem_used_bytes)} of ${formatBytes(m.mem_total_bytes)}`}
+                />
+                <MetricKpi
+                    label="Disk /"
+                    value={disk}
+                    tone={diskTone}
+                    foot={`${formatBytes(m.root_free_bytes)} free of ${formatBytes(m.root_total_bytes)}`}
+                />
+                {typeof m.load_1m === 'number' ? (
+                    <Kpi
+                        label="Load 1m"
+                        tone={loadHigh ? 'warn' : 'ok'}
+                        value={m.load_1m}
+                        decimals={2}
+                        foot={`${load
+                            .slice(1)
+                            .map((v) => (typeof v === 'number' ? v.toFixed(2) : 'n/a'))
+                            .join(' · ')}${m.cpus ? ` · ${m.cpus} cores` : ''}`}
                     />
-                </Gauge>
-                <Gauge
-                    label="Disk"
-                    percent={disk}
-                    detail={
-                        <>
-                            {formatBytes(m.root_free_bytes)} free of {formatBytes(m.root_total_bytes)} · inodes{' '}
-                            {pct(m.root_inodes_used_percent)}
-                            {m.home_same_fs === false && (
-                                <>
-                                    <br />
-                                    /home: {pct(m.home_used_percent)} used, {formatBytes(m.home_free_bytes)} free
-                                </>
-                            )}
-                        </>
-                    }
-                >
-                    <Sparkline
-                        values={series(points, 'disk_used_percent')}
-                        max={100}
-                        tone={meterTone(disk)}
-                        label="Disk over the last 24 hours"
-                    />
-                </Gauge>
-                <Gauge
-                    label="Swap"
-                    percent={noSwap ? null : m.swap_used_percent}
-                    empty={noSwap ? 'None' : 'Not measured'}
-                    detail={
-                        noSwap
-                            ? 'This server has no swap.'
-                            : `${formatBytes(m.swap_used_bytes)} of ${formatBytes(m.swap_total_bytes)} used`
-                    }
-                >
-                    {!noSwap && (
-                        <Sparkline
-                            values={series(points, 'swap_used_percent')}
-                            max={100}
-                            tone={meterTone(m.swap_used_percent)}
-                            label="Swap over the last 24 hours"
-                        />
-                    )}
-                </Gauge>
+                ) : (
+                    <Kpi label="Load 1m" value="n/a" foot="not measured" />
+                )}
+                <Kpi
+                    label="Uptime"
+                    tone={m.reboot_required ? 'warn' : 'ok'}
+                    value={formatUptime(m.uptime_seconds)}
+                    foot={m.reboot_required ? 'reboot needed' : (m.kernel_running ?? 'kernel unknown')}
+                    className="max-sm:col-span-2"
+                />
             </div>
 
-            <Card>
-                <dl className="divide-y divide-line-muted text-sm">
-                    <InfoRow label="Uptime">
-                        <span className="nums">{formatUptime(m.uptime_seconds)}</span>
-                    </InfoRow>
+            <Card as="div" aria-labelledby="trend-title">
+                <CardHeader
+                    id="trend-title"
+                    level="h3"
+                    title="Last 24 hours"
+                    description={
+                        <Time
+                            at={m.captured_at}
+                            prefix={stale ? 'stale: last measured ' : 'measured '}
+                            className={stale ? 'font-medium text-attention-fg' : undefined}
+                        />
+                    }
+                    actions={<span className="lbl tracking-[0.06em] max-sm:hidden">dashed 80 · 90 %</span>}
+                />
+                <div className="grid grid-cols-1 gap-px overflow-hidden rounded-b-lg border-t border-line bg-line md:grid-cols-2">
+                    <Trend label="CPU" points={points} pick="cpu_percent" tone={cpuTone} now={m.cpu_percent} />
+                    <Trend
+                        label="Memory"
+                        points={points}
+                        pick="mem_used_percent"
+                        tone={memTone}
+                        now={m.mem_used_percent}
+                        note={
+                            noSwap
+                                ? 'no swap'
+                                : `swap ${pct(m.swap_used_percent)} · ${formatBytes(m.swap_used_bytes)} of ${formatBytes(m.swap_total_bytes)}`
+                        }
+                    />
+                    <Trend
+                        label="Disk"
+                        points={points}
+                        pick="disk_used_percent"
+                        tone={diskTone}
+                        now={disk}
+                        note={`inodes ${pct(m.root_inodes_used_percent)}${
+                            m.home_same_fs === false
+                                ? ` · /home ${pct(m.home_used_percent)}, ${formatBytes(m.home_free_bytes)} free`
+                                : ''
+                        }`}
+                    />
+                    <LoadTrend points={points} cpus={m.cpus} now={m.load_1m} high={loadHigh} />
+                </div>
+            </Card>
+
+            <Card as="div" aria-labelledby="system-title">
+                <CardHeader id="system-title" level="h3" title="System" description="reboots, updates and services" />
+                <dl className="flex flex-col divide-y divide-line-muted border-t border-line">
                     {m.kernel_running && (
                         <InfoRow label="Kernel">
-                            <span className="font-mono text-[13px] [overflow-wrap:anywhere]">{m.kernel_running}</span>
+                            <span className="font-mono text-[12px] text-fg-2 [overflow-wrap:anywhere]">
+                                {m.kernel_running}
+                            </span>
                         </InfoRow>
                     )}
-                    <InfoRow label="Reboot">
+                    <InfoRow
+                        label="Reboot"
+                        action={
+                            m.reboot_required && onFix ? (
+                                <FixButton onClick={() => onFix('reboot')}>
+                                    Reboot…
+                                    {siteCount > 0 && (
+                                        <span className="font-normal text-fg-muted">
+                                            {' '}
+                                            ({plural(siteCount, 'site')} down ~40 s)
+                                        </span>
+                                    )}
+                                </FixButton>
+                            ) : undefined
+                        }
+                    >
                         {m.reboot_required ? (
                             <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                                 <Badge tone="warn">
-                                    <RotateCcw size={12} aria-hidden="true" />
+                                    <StatusMark tone="warn" pulse={false} />
                                     Reboot needed
                                 </Badge>
                                 {packages.length > 0 && (
-                                    <span className="font-mono text-xs text-fg-muted [overflow-wrap:anywhere]">
+                                    <span className="font-mono text-[11.5px] text-fg-muted [overflow-wrap:anywhere]">
                                         for {packages.slice(0, 3).join(', ')}
                                         {packages.length > 3 ? ` and ${packages.length - 3} more` : ''}
                                     </span>
@@ -475,30 +784,49 @@ function Health({ metrics }: { metrics?: ServerMetrics | null }) {
                             <span className="text-fg-muted">Not needed</span>
                         )}
                     </InfoRow>
-                    <InfoRow label="Updates">
+                    <InfoRow
+                        label="Updates"
+                        action={
+                            updates > 0 && onFix ? (
+                                <FixButton onClick={() => onFix('updates')}>
+                                    {security > 0
+                                        ? `Apply ${plural(security, 'security update')}`
+                                        : `Apply ${plural(updates, 'update')}`}
+                                </FixButton>
+                            ) : undefined
+                        }
+                    >
                         {updates === 0 ? (
                             <span className="text-fg-muted">No updates waiting</span>
                         ) : (
-                            <span className="flex flex-wrap items-center gap-2">
+                            <span className="flex flex-wrap items-center gap-x-4 gap-y-1">
                                 {security > 0 && (
                                     <Badge tone="bad">
-                                        <ShieldAlert size={12} aria-hidden="true" />
+                                        <StatusMark tone="bad" />
                                         {plural(security, 'security update')} waiting
                                     </Badge>
                                 )}
                                 {updates > security && (
-                                    <Badge>
-                                        <Package size={12} aria-hidden="true" />
+                                    <span className="num text-[12px] text-fg-muted">
                                         {plural(updates - security, 'other update')}
-                                    </Badge>
+                                    </span>
                                 )}
                             </span>
                         )}
                     </InfoRow>
                     {restarts > 0 && (
-                        <InfoRow label="Services">
+                        <InfoRow
+                            label="Services"
+                            action={
+                                onFix ? (
+                                    <FixButton onClick={() => onFix('services')}>
+                                        Restart {plural(restarts, 'service')}
+                                    </FixButton>
+                                ) : undefined
+                            }
+                        >
                             <Badge tone="warn">
-                                <RefreshCw size={12} aria-hidden="true" />
+                                <StatusMark tone="warn" pulse={false} />
                                 {plural(restarts, 'service')} to restart
                             </Badge>
                         </InfoRow>
@@ -508,7 +836,7 @@ function Health({ metrics }: { metrics?: ServerMetrics | null }) {
 
             {errors.length > 0 && (
                 <Banner title="Some measurements couldn’t be read this time">
-                    <ul className="list-disc pl-5 font-mono text-xs [overflow-wrap:anywhere]">
+                    <ul className="list-disc pl-5 font-mono text-[11.5px] [overflow-wrap:anywhere]">
                         {errors.map((error) => (
                             <li key={error}>{error}</li>
                         ))}
@@ -519,13 +847,385 @@ function Health({ metrics }: { metrics?: ServerMetrics | null }) {
     );
 }
 
-/** A key/value row in a box, as on GitHub's settings pages. */
-function InfoRow({ label, children }: { label: string; children: ReactNode }) {
+/** A percentage as a KPI tile: amber from 80 %, red with an alarm outline from 90 %. */
+function MetricKpi({
+    label,
+    value,
+    tone,
+    foot,
+}: {
+    label: string;
+    value: number | null | undefined;
+    tone: Tone;
+    foot: string;
+}) {
+    if (value === null || value === undefined) {
+        return <Kpi label={label} value="n/a" foot="not measured" />;
+    }
     return (
-        <div className="flex flex-col gap-1 px-4 py-2.5 sm:flex-row sm:items-center sm:gap-4">
-            <dt className="w-28 shrink-0 text-[13px] text-fg-muted">{label}</dt>
-            <dd className="min-w-0 flex-1">{children}</dd>
+        <Kpi
+            label={label}
+            tone={kpiTone[tone]}
+            value={Math.round(value)}
+            unit="%"
+            foot={tone === 'bad' ? `high · ${foot}` : foot}
+            alarm={tone === 'bad'}
+        />
+    );
+}
+
+const CHART_H = 72;
+const CHART_PAD = 8;
+
+/** Where a value sits on a 0–100 chart, from the top, matching LineChart's own scale. */
+function chartY(value: number): number {
+    return CHART_PAD + (1 - value / 100) * (CHART_H - CHART_PAD - 2);
+}
+
+function peakOf(values: Array<number | null | undefined>, times: string[]) {
+    let at = -1;
+    values.forEach((v, i) => {
+        if (typeof v === 'number' && (at === -1 || v > (values[at] as number))) at = i;
+    });
+    return at === -1 ? null : { value: values[at] as number, time: times[at] };
+}
+
+function clock(at: string | undefined): string {
+    if (!at) return '';
+    const date = new Date(at);
+    return Number.isNaN(date.getTime())
+        ? ''
+        : date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+}
+
+/** A chart cell: a tiny label and the figure now, the peak, the line, and the time axis. */
+function TrendCell({
+    label,
+    now,
+    peak,
+    note,
+    children,
+}: {
+    label: string;
+    now: ReactNode;
+    peak?: ReactNode;
+    note?: string;
+    children: ReactNode;
+}) {
+    return (
+        <div className="flex min-w-0 flex-col gap-2 bg-panel px-4 pt-3 pb-3">
+            <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5">
+                <span className="lbl">{label}</span>
+                <span className="num text-[12.5px] font-medium text-fg">{now}</span>
+                {peak && <span className="num ml-auto text-[11px] text-fg-subtle">{peak}</span>}
+            </div>
+            {children}
+            {note && <p className="num truncate text-[11px] text-fg-muted">{note}</p>}
         </div>
+    );
+}
+
+const AXIS = ['24h ago', '12h', 'now'];
+
+/** A percentage over 24 hours: dashed lines at 80 % (amber) and 90 % (red). Hidden without two readings. */
+function Trend({
+    label,
+    points,
+    pick,
+    tone,
+    now,
+    note,
+}: {
+    label: string;
+    points: MetricsPoint[];
+    pick: 'cpu_percent' | 'mem_used_percent' | 'disk_used_percent';
+    tone: Tone;
+    now: number | null | undefined;
+    note?: string;
+}) {
+    const values = points.map((point) => point[pick]);
+    const times = points.map((point) => point.captured_at);
+    const finite = values.filter((v) => typeof v === 'number').length;
+    const peak = peakOf(values, times);
+    const line: LinePoint[] = points.map((point) => ({ v: point[pick], t: point.captured_at }));
+    const nowText = typeof now === 'number' ? `${Math.round(now)}%` : 'n/a';
+    return (
+        <TrendCell
+            label={label}
+            now={nowText}
+            peak={peak && finite >= 2 ? `peak ${Math.round(peak.value)}% ${clock(peak.time)}` : undefined}
+            note={note}
+        >
+            {finite >= 2 ? (
+                <div className="relative">
+                    <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-x-0 border-t border-dashed border-attention-fg/45"
+                        style={{ top: chartY(80) }}
+                    />
+                    <LineChart
+                        points={line}
+                        label={`${label} over the last 24 hours: now ${nowText}${peak ? `, peak ${Math.round(peak.value)}% at ${clock(peak.time)}` : ''}.`}
+                        height={CHART_H}
+                        padTop={CHART_PAD}
+                        yMin={0}
+                        yMax={100}
+                        tone={lineTone[tone]}
+                        threshold={{ value: 90, label: '90%', tone: 'bad' }}
+                        format={(v) => `${Math.round(v)}%`}
+                        axis={AXIS}
+                    />
+                </div>
+            ) : (
+                <p className="flex h-[72px] items-center text-[12px] text-fg-subtle">
+                    Not enough history for a 24-hour line yet.
+                </p>
+            )}
+        </TrendCell>
+    );
+}
+
+/** Load over 24 hours on its own scale, with a dashed line at the number of cores. */
+function LoadTrend({
+    points,
+    cpus,
+    now,
+    high,
+}: {
+    points: MetricsPoint[];
+    cpus?: number | null;
+    now: number | null | undefined;
+    high: boolean;
+}) {
+    const values = points.map((point) => point.load_1m);
+    const times = points.map((point) => point.captured_at);
+    const finite = values.filter((v) => typeof v === 'number').length;
+    const peak = peakOf(values, times);
+    const nowText = typeof now === 'number' ? now.toFixed(2) : 'n/a';
+    return (
+        <TrendCell
+            label="Load 1m"
+            now={nowText}
+            peak={peak && finite >= 2 ? `peak ${peak.value.toFixed(2)} ${clock(peak.time)}` : undefined}
+            note={cpus ? `dashed = ${plural(cpus, 'core')} busy` : undefined}
+        >
+            {finite >= 2 ? (
+                <LineChart
+                    points={points.map((point) => ({ v: point.load_1m, t: point.captured_at }))}
+                    label={`Load over the last 24 hours: now ${nowText}${peak ? `, peak ${peak.value.toFixed(2)} at ${clock(peak.time)}` : ''}.`}
+                    height={CHART_H}
+                    padTop={CHART_PAD}
+                    yMin={0}
+                    tone={high ? 'warn' : 'info'}
+                    threshold={cpus ? { value: cpus, label: `${cpus} cores`, tone: 'warn' } : undefined}
+                    format={(v) => v.toFixed(2)}
+                    axis={AXIS}
+                />
+            ) : (
+                <p className="flex h-[72px] items-center text-[12px] text-fg-subtle">
+                    Not enough history for a 24-hour line yet.
+                </p>
+            )}
+        </TrendCell>
+    );
+}
+
+/** A label and its value on one row of a panel, with the fix for it at the end of the row. */
+function InfoRow({ label, children, action }: { label: string; children: ReactNode; action?: ReactNode }) {
+    return (
+        <div className="flex flex-col gap-1 px-4 py-3 transition-colors duration-100 hover:bg-hover sm:min-h-12 sm:flex-row sm:items-center sm:gap-4 sm:py-2">
+            <dt className="lbl w-28 shrink-0">{label}</dt>
+            <dd className="flex min-w-0 flex-1 flex-col items-start gap-x-4 gap-y-2 text-[13px] sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+                <span className="min-w-0">{children}</span>
+                {action}
+            </dd>
+        </div>
+    );
+}
+
+/** The quiet button at the end of a problem row. */
+function FixButton({ onClick, children }: { onClick: () => void; children: ReactNode }) {
+    return (
+        <Button variant="default" size="sm" onClick={onClick} aria-haspopup="dialog">
+            {children}
+        </Button>
+    );
+}
+
+const markLook: Record<StepStatus, string> = {
+    ok: 'border-transparent bg-success-muted text-success-fg',
+    failed: 'border-transparent bg-danger-muted text-danger-fg',
+    running: 'border-info-line bg-info-muted text-info-fg',
+    skipped: 'border-line bg-panel text-fg-subtle',
+    pending: 'border-line-strong bg-panel text-fg-subtle',
+};
+
+/** A step's marker: a check, an x, moving stripes while it runs, a dash when skipped, an empty ring to come. */
+function StepMark({ state }: { state: StepStatus }) {
+    return (
+        <span
+            aria-hidden="true"
+            className={cn('relative z-[1] grid size-[22px] place-items-center rounded-full border', markLook[state])}
+        >
+            {state === 'ok' && <Check size={12} strokeWidth={2} />}
+            {state === 'failed' && <X size={12} strokeWidth={2} />}
+            {state === 'running' && <i className="ui-stripes block size-2 rounded-full" />}
+            {state === 'skipped' && <i className="block h-px w-2 bg-current" />}
+        </span>
+    );
+}
+
+/**
+ * The provisioning steps as an E timeline: a marker on a hairline spine,
+ * the step's name with its state in mono under it, a bar on one common
+ * clock (from md up) and its time. The running step's row has a moving
+ * sheen; a failed step's output is open under it.
+ */
+function Timeline({ items }: { items: TimelineItem[] }) {
+    const durations = items.map((item) =>
+        item.state === 'skipped' || item.state === 'pending' ? 0 : Math.max(0, item.duration_ms ?? 0),
+    );
+    const total = durations.reduce((sum, value) => sum + value, 0);
+    let elapsed = 0;
+    return (
+        <div>
+            <ol className="px-4 pt-1.5 pb-3">
+                {items.map((item, index) => {
+                    const start = elapsed;
+                    elapsed += durations[index];
+                    const ran = item.state !== 'skipped' && item.state !== 'pending';
+                    const hasTime = ran && item.duration_ms !== null && item.duration_ms !== undefined;
+                    return (
+                        <li
+                            key={item.key}
+                            className={cn(
+                                'relative -mx-2 rounded-md px-2',
+                                item.state === 'running' && 'ui-shimmer',
+                                item.state === 'failed' && 'bg-danger-muted/60',
+                            )}
+                        >
+                            <span
+                                aria-hidden="true"
+                                className={cn(
+                                    'absolute left-[18.5px] w-px bg-line',
+                                    index === 0 ? 'top-1/2' : 'top-0',
+                                    index === items.length - 1 && !item.output ? 'bottom-1/2' : 'bottom-0',
+                                )}
+                            />
+                            <div className="grid min-h-[42px] grid-cols-[22px_minmax(0,1fr)_64px] items-center gap-x-3 md:grid-cols-[22px_minmax(0,14rem)_minmax(0,1fr)_64px]">
+                                <StepMark state={item.state} />
+                                <span className="flex min-w-0 flex-col py-1">
+                                    <span
+                                        className={cn(
+                                            'text-[12.5px]',
+                                            item.state === 'pending' || item.state === 'skipped'
+                                                ? 'text-fg-muted'
+                                                : 'text-fg',
+                                        )}
+                                    >
+                                        {item.label}
+                                    </span>
+                                    <span
+                                        className={cn(
+                                            'truncate font-mono text-[10.5px]',
+                                            item.state === 'failed'
+                                                ? 'text-danger-fg'
+                                                : item.state === 'running'
+                                                  ? 'text-info-fg'
+                                                  : 'text-fg-subtle',
+                                        )}
+                                    >
+                                        step {index + 1} · {stepStatusLabel[item.state].toLowerCase()}
+                                    </span>
+                                </span>
+                                <span
+                                    aria-hidden="true"
+                                    className="relative h-3.5 rounded-[3px] bg-[repeating-linear-gradient(90deg,var(--color-line)_0_1px,transparent_1px_10%)] max-md:hidden"
+                                >
+                                    {ran && total > 0 && (
+                                        <i
+                                            className={cn(
+                                                'absolute top-[3px] bottom-[3px] min-w-[3px] rounded-[2px]',
+                                                item.state === 'failed'
+                                                    ? 'bg-cell-bad'
+                                                    : item.state === 'running'
+                                                      ? 'ui-stripes'
+                                                      : 'bg-cell-ok',
+                                            )}
+                                            style={
+                                                item.state === 'running'
+                                                    ? // Still running: a short striped stub where it started.
+                                                      { left: `min(${(start / total) * 100}%, 92%)`, width: '8%' }
+                                                    : {
+                                                          left: `min(${(start / total) * 100}%, calc(100% - 3px))`,
+                                                          width: `${(durations[index] / total) * 100}%`,
+                                                      }
+                                            }
+                                        />
+                                    )}
+                                </span>
+                                <span
+                                    className={cn(
+                                        'num text-right text-[11.5px]',
+                                        item.state === 'failed'
+                                            ? 'text-danger-fg'
+                                            : item.state === 'running'
+                                              ? 'text-info-fg'
+                                              : 'text-fg-2',
+                                    )}
+                                >
+                                    {item.state === 'skipped' ? (
+                                        <span className="text-fg-subtle">skipped</span>
+                                    ) : hasTime ? (
+                                        formatDuration(item.duration_ms)
+                                    ) : item.state === 'running' ? (
+                                        'running'
+                                    ) : (
+                                        ''
+                                    )}
+                                </span>
+                            </div>
+                            {item.output && item.state !== 'skipped' && (
+                                <StepOutput output={item.output} open={item.state === 'failed'} />
+                            )}
+                        </li>
+                    );
+                })}
+            </ol>
+            {total > 0 && (
+                <p className="flex flex-wrap gap-x-4 gap-y-1 border-t border-line px-4 py-2.5 font-mono text-[11px] text-fg-subtle">
+                    <span>
+                        total <b className="font-medium text-fg-2">{formatDuration(total)}</b>
+                    </span>
+                    <span>
+                        done{' '}
+                        <b className="font-medium text-fg-2">
+                            {items.filter((item) => item.state === 'ok').length}/{items.length}
+                        </b>
+                    </span>
+                </p>
+            )}
+        </div>
+    );
+}
+
+/** A step's output, folded away unless the step failed. */
+function StepOutput({ output, open }: { output: string; open: boolean }) {
+    const lines = output.replace(/\s+$/, '').split('\n').length;
+    return (
+        <details open={open} className="group relative z-[1] mb-2 ml-[34px]">
+            <summary className="inline-flex min-h-7 cursor-pointer list-none items-center gap-1.5 rounded-md px-1.5 font-mono text-[11px] text-fg-muted hover:bg-hover hover:text-fg [&::-webkit-details-marker]:hidden">
+                <ChevronRight
+                    size={12}
+                    aria-hidden="true"
+                    className="shrink-0 transition-transform duration-150 group-open:rotate-90"
+                />
+                output · {plural(lines, 'line')}
+            </summary>
+            <pre className="mt-1 max-h-72 overflow-auto rounded-md border border-line bg-code px-3 py-2 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-code-fg [overflow-wrap:anywhere]">
+                {output}
+            </pre>
+        </details>
     );
 }
 
@@ -534,44 +1234,30 @@ function InfoRow({ label, children }: { label: string; children: ReactNode }) {
  * same key; re-trusting forgets it, so the next connection pins whatever the server presents.
  */
 function HostKeyCard({ server, mismatch, canManage }: { server: ServerDetail; mismatch: boolean; canManage: boolean }) {
-    const pageErrors = usePage().props.errors as Record<string, string | undefined> | undefined;
-    const [busy, setBusy] = useState(false);
-    const [error, setError] = useState<string | null>(null);
     const fingerprint = server.host_key_fingerprint;
-
-    function retrust() {
-        router.delete(`/servers/${server.id}/host-key`, {
-            preserveScroll: true,
-            onStart: () => {
-                setBusy(true);
-                setError(null);
-            },
-            onError: (errors) => setError(Object.values(errors)[0] ?? 'Couldn’t forget the host key.'),
-            onFinish: () => setBusy(false),
-        });
-    }
 
     return (
         <Card
             as="section"
             id="host-key"
             aria-labelledby="host-key-title"
-            className={mismatch ? 'scroll-mt-6 border-danger-line' : 'scroll-mt-6'}
+            className={cn('scroll-mt-6', mismatch && 'border-danger-line')}
         >
             <CardHeader
                 id="host-key-title"
                 title="SSH host key"
+                description={fingerprint && !mismatch ? 'checked on every connection' : undefined}
                 actions={
                     fingerprint && !mismatch ? (
-                        <span className="text-xs text-fg-muted">
+                        <span className="font-mono text-[11px] text-fg-muted">
                             {server.host_key_trusted_at
-                                ? `Trusted ${formatDateTime(server.host_key_trusted_at)}`
-                                : 'Trusted'}
+                                ? `trusted ${formatDateTime(server.host_key_trusted_at)}`
+                                : 'trusted'}
                         </span>
                     ) : undefined
                 }
             />
-            <div className="flex flex-col gap-4 p-4">
+            <div className="flex flex-col gap-3 border-t border-line px-4 py-3.5">
                 {mismatch && (
                     <div role="alert">
                         <Banner tone="danger" title="The server showed a different key, so Sokmo refused to connect.">
@@ -587,8 +1273,8 @@ function HostKeyCard({ server, mismatch, canManage }: { server: ServerDetail; mi
                                     </div>
                                 </li>
                                 <li>
-                                    If you rebuilt the server, re-trust its key below. If you didn’t, stop and find out
-                                    why the key changed.
+                                    If you rebuilt the server, re-trust its key with the button below. If you didn’t,
+                                    stop and find out why the key changed.
                                 </li>
                                 <li>Retry provisioning, or the deploy that failed.</li>
                             </ol>
@@ -598,73 +1284,37 @@ function HostKeyCard({ server, mismatch, canManage }: { server: ServerDetail; mi
 
                 {fingerprint ? (
                     <div className="flex flex-col gap-1.5">
-                        <span id="fingerprint-label" className="text-sm font-semibold">
+                        <span id="fingerprint-label" className="lbl">
                             {mismatch ? 'The key Sokmo trusts' : 'Fingerprint'}
                         </span>
                         <div className="flex flex-wrap items-start gap-2">
                             <code
                                 aria-labelledby="fingerprint-label"
-                                className="min-w-0 flex-[1_1_260px] rounded-md border border-line bg-inset px-3 py-2 font-mono text-xs leading-relaxed break-all text-fg"
+                                className="min-w-0 flex-[1_1_260px] rounded-md border border-line bg-code px-3 py-2 font-mono text-[11.5px] leading-relaxed break-all text-code-fg"
                             >
                                 {fingerprint}
                             </code>
                             <CopyButton value={fingerprint} label="Copy" />
                         </div>
                         {!mismatch && (
-                            <p className="text-xs text-fg-muted">
-                                Sokmo checks this on every connection. If the server ever shows a different key, Sokmo
-                                stops and connects to nothing.
+                            <p className="text-[12px] text-fg-muted">
+                                If the server ever shows a different key, Sokmo stops and connects to nothing.
                             </p>
                         )}
                     </div>
                 ) : (
-                    <p className="text-sm text-fg-muted">
+                    <p className="text-[12.5px] text-fg-muted">
                         No key pinned yet. Sokmo trusts the key the server presents at the next connection and checks it
                         every time after that.
                     </p>
                 )}
             </div>
 
-            {fingerprint && (
-                <div className="flex flex-col items-start gap-2.5 rounded-b-md border-t border-line-muted bg-subtle px-4 py-3">
+            {/* On a mismatch the re-trust is the fix, so it stays here; otherwise it lives in the danger zone. */}
+            {fingerprint && mismatch && (
+                <div className="flex flex-col items-start gap-2.5 border-t border-line px-4 py-3.5">
                     {canManage ? (
-                        <>
-                            <FormAlert title="Couldn’t re-trust it" messages={[error, pageErrors?.server]} />
-                            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                                <ConfirmButton
-                                    icon="firewall"
-                                    variant={mismatch ? 'primary' : 'default'}
-                                    question="Re-trust this server’s host key?"
-                                    description={
-                                        <>
-                                            <span className="block">
-                                                Only do this if you rebuilt the server or changed its host keys on
-                                                purpose.
-                                            </span>
-                                            <span className="mt-2 block">
-                                                Sokmo forgets the key it trusts now and accepts whatever key the server
-                                                shows at the next connection. If someone is intercepting that
-                                                connection, Sokmo would trust them instead, and they would see your
-                                                deploys and .env values.
-                                            </span>
-                                            <span className="mt-2 block">
-                                                Check the fingerprint on the server’s console first:{' '}
-                                                <code className="font-mono text-xs text-fg [overflow-wrap:anywhere]">
-                                                    {FINGERPRINT_COMMAND}
-                                                </code>
-                                            </span>
-                                        </>
-                                    }
-                                    confirmLabel="Forget the old key"
-                                    busyLabel="Forgetting…"
-                                    onConfirm={retrust}
-                                    busy={busy}
-                                >
-                                    Re-trust host key
-                                </ConfirmButton>
-                                <span className="text-xs text-fg-muted">Owners and admins only.</span>
-                            </div>
-                        </>
+                        <RetrustButton server={server} mismatch />
                     ) : (
                         <ReadOnlyNote>Only owners and admins can re-trust a host key.</ReadOnlyNote>
                     )}
@@ -674,12 +1324,69 @@ function HostKeyCard({ server, mismatch, canManage }: { server: ServerDetail; mi
     );
 }
 
-/** A small numbered circle for a list of instructions. */
+/**
+ * Forgets the pinned host key, after a dialog that says why that is dangerous.
+ * Marked `data-retrust` so the header menu can bring focus to it.
+ */
+function RetrustButton({ server, mismatch }: { server: ServerDetail; mismatch: boolean }) {
+    const pageErrors = usePage().props.errors as Record<string, string | undefined> | undefined;
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+
+    function retrust() {
+        router.delete(`/servers/${server.id}/host-key`, {
+            preserveScroll: true,
+            onStart: () => {
+                setBusy(true);
+                setError(null);
+            },
+            onError: (errors) => setError(Object.values(errors)[0] ?? 'Couldn’t forget the host key.'),
+            onFinish: () => setBusy(false),
+        });
+    }
+
+    return (
+        <div data-retrust className="flex flex-col items-start gap-2.5">
+            <FormAlert title="Couldn’t re-trust it" messages={[error, pageErrors?.server]} />
+            <ConfirmButton
+                icon="firewall"
+                variant={mismatch ? 'primary' : 'danger'}
+                question="Re-trust this server’s host key?"
+                description={
+                    <>
+                        <span className="block">
+                            Only do this if you rebuilt the server or changed its host keys on purpose.
+                        </span>
+                        <span className="mt-2 block">
+                            Sokmo forgets the key it trusts now and accepts whatever key the server shows at the next
+                            connection. If someone is intercepting that connection, Sokmo would trust them instead, and
+                            they would see your deploys and .env values.
+                        </span>
+                        <span className="mt-2 block">
+                            Check the fingerprint on the server’s console first:{' '}
+                            <code className="font-mono text-meta text-fg [overflow-wrap:anywhere]">
+                                {FINGERPRINT_COMMAND}
+                            </code>
+                        </span>
+                    </>
+                }
+                confirmLabel="Forget the old key"
+                busyLabel="Forgetting…"
+                onConfirm={retrust}
+                busy={busy}
+            >
+                Re-trust host key
+            </ConfirmButton>
+        </div>
+    );
+}
+
+/** The number of an instruction, in a small ring like the timeline's markers. */
 function StepNumber({ n }: { n: number }) {
     return (
         <span
             aria-hidden="true"
-            className="nums grid size-6 shrink-0 place-items-center rounded-full border border-line bg-subtle text-xs font-semibold text-fg-muted"
+            className="num grid size-[22px] shrink-0 place-items-center rounded-full border border-line-strong text-[11px] font-medium text-fg-2"
         >
             {n}
         </span>
@@ -689,7 +1396,7 @@ function StepNumber({ n }: { n: number }) {
 /** A disclosure row that reads like a box header, with a turning chevron. */
 function Summary({ children }: { children: ReactNode }) {
     return (
-        <summary className="focus-inset flex min-h-11 cursor-pointer list-none items-center gap-2 px-4 text-sm font-medium text-fg hover:bg-subtle [&::-webkit-details-marker]:hidden">
+        <summary className="focus-inset flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-lg px-4 text-title text-fg hover:bg-hover [&::-webkit-details-marker]:hidden">
             <ChevronRight
                 size={16}
                 aria-hidden="true"
@@ -702,7 +1409,7 @@ function Summary({ children }: { children: ReactNode }) {
 
 function InlineCode({ children }: { children: ReactNode }) {
     return (
-        <code className="rounded-sm bg-hover px-1 py-px font-mono text-[12px] text-fg [overflow-wrap:anywhere]">
+        <code className="rounded-[4px] border border-line bg-subtle px-1 py-px font-mono text-[11.5px] text-fg [overflow-wrap:anywhere]">
             {children}
         </code>
     );
@@ -721,7 +1428,7 @@ function ReadOnlyNote({ children }: { children: ReactNode }) {
 function CommandBox({ value, label }: { value: string; label: string }) {
     return (
         <div className="flex flex-wrap items-start gap-2">
-            <code className="min-w-0 flex-[1_1_260px] rounded-md border border-line bg-inset px-3 py-2 font-mono text-xs leading-relaxed break-all text-fg">
+            <code className="min-w-0 flex-[1_1_260px] rounded-md border border-line bg-code px-3 py-2 font-mono text-[11.5px] leading-relaxed break-all text-code-fg">
                 {value}
             </code>
             <CopyButton value={value} label={label} />

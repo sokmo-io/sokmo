@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 import { cn } from '@/lib/cn';
-import { Check, Copy } from 'lucide-react';
+import { ariaKeys, withShortcut } from '@/lib/hotkeys';
+import { Check, Copy } from '@/components/icons';
 
 import type { IconSource } from './Icon';
 
@@ -34,6 +35,12 @@ interface ConfirmButtonProps {
     className?: string;
     /** Extra text for screen readers on the trigger, e.g. the token's name. */
     srLabel?: string;
+    /** The key that opens it too, shown in the trigger's tooltip ("Roll back · R"). */
+    shortcut?: string;
+    /** Bump it to open the dialog from elsewhere (a shortcut, a ⌘K action). */
+    openSignal?: number;
+    /** Replaces the dialog's buttons row width, e.g. a wider preview. */
+    dialogClassName?: string;
 }
 
 /**
@@ -54,8 +61,18 @@ export function ConfirmButton({
     disabled,
     className,
     srLabel,
+    shortcut,
+    openSignal,
+    dialogClassName,
 }: ConfirmButtonProps) {
     const [open, setOpen] = useState(false);
+
+    useEffect(() => {
+        if (openSignal && !disabled) {
+            setOpen(true);
+        }
+        // Only a new signal opens it, not a change of `disabled`.
+    }, [openSignal]);
     const confirmed = useRef(false);
     const sawBusy = useRef(false);
 
@@ -91,6 +108,10 @@ export function ConfirmButton({
                 disabled={disabled}
                 className={className}
                 aria-haspopup="dialog"
+                title={
+                    shortcut ? withShortcut(typeof children === 'string' ? children : question, shortcut) : undefined
+                }
+                aria-keyshortcuts={shortcut ? ariaKeys(shortcut) : undefined}
             >
                 {children}
                 {srLabel && <span className="sr-only"> {srLabel}</span>}
@@ -102,6 +123,7 @@ export function ConfirmButton({
                 description={description}
                 icon={dialogIcon ?? icon}
                 locked={Boolean(busy)}
+                className={dialogClassName}
             >
                 <div className="flex flex-wrap justify-end gap-2 pt-1">
                     <Button variant="default" onClick={() => setOpen(false)} disabled={Boolean(busy)} data-autofocus>
@@ -153,7 +175,7 @@ export function CopyButton({ value, label = 'Copy', className }: CopyButtonProps
                 );
             }}
             className={cn(
-                'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-line bg-control px-2.5 text-[13px] font-medium text-fg shadow-xs transition-colors duration-100 hover:bg-control-hover pointer-coarse:h-10',
+                'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-line-strong/70 bg-subtle px-2.5 text-[12.5px] font-medium text-fg transition-[background-color,border-color,transform] duration-[120ms] hover:border-line-strong hover:bg-raised active:scale-[.98] light:bg-panel light:hover:bg-subtle pointer-coarse:h-10',
                 className,
             )}
         >

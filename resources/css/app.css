@@ -1,4 +1,6 @@
 @import 'tailwindcss';
+@import '@fontsource-variable/geist/wght.css';
+@import '@fontsource-variable/geist-mono/wght.css';
 
 @source '../js';
 
@@ -7,28 +9,38 @@
 @source not '../../target';
 
 /*
- * Sokmo's design system (decision 0020): calm and dense, in the manner of
- * GitHub's Primer and Linear. Neutral surfaces, 1px borders, 6px corners,
- * little shadow. Colour carries meaning only: orange for the primary
- * action, focus and selection; green, amber, red and purple for status.
+ * Sokmo's design system, direction E ("Altimeter"): a dense, calm
+ * operations console. Near-black graphite panels on a darker ground,
+ * hairlines instead of shadows, tiny mono uppercase labels, tabular
+ * numbers. Dark is the default; light is the same structure on a soft grey.
  *
- * Every colour is a CSS variable that switches with the theme. The theme is
+ * Colour is signal. Brand green is only for primary buttons, the active nav
+ * item, focus rings, links and the logo. Status has its own colours:
+ * healthy is a muted green (never the brand green), amber is a warning or
+ * slow, red is down, blue (with moving stripes on cells) is deploying.
+ *
+ * Type: Geist and Geist Mono (OFL), self-hosted from @fontsource.
+ *
+ * Every colour is a CSS variable that switches with the theme:
  * `data-theme="light|dark"` on <html>, set before paint by the script in
- * resources/views/app.html (from localStorage, else prefers-color-scheme).
- * Without that attribute the system setting decides.
+ * resources/views/app.html (the saved choice, else dark).
  */
 
 @custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+@custom-variant light (&:where([data-theme='light'], [data-theme='light'] *));
 
 @theme {
     --font-sans:
-        'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif,
-        'Apple Color Emoji', 'Segoe UI Emoji';
-    --font-mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+        'Geist Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial,
+        sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji';
+    --font-mono: 'Geist Mono Variable', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
 
-    /* Surfaces */
+    /* Surfaces: the ground, then panels on it */
     --color-canvas: var(--s-canvas);
+    --color-sunken: var(--s-sunken);
+    --color-panel: var(--s-panel);
     --color-subtle: var(--s-subtle);
+    --color-raised: var(--s-raised);
     --color-inset: var(--s-inset);
     --color-overlay: var(--s-overlay);
     --color-control: var(--s-control);
@@ -38,23 +50,29 @@
 
     /* Text */
     --color-fg: var(--s-fg);
+    --color-fg-2: var(--s-fg-2);
     --color-fg-muted: var(--s-fg-muted);
     --color-fg-subtle: var(--s-fg-subtle);
     --color-fg-on-emphasis: #ffffff;
+    --color-fg-on-accent: #ffffff;
 
     /* Lines */
     --color-line: var(--s-line);
     --color-line-muted: var(--s-line-muted);
     --color-line-strong: var(--s-line-strong);
 
-    /* The one accent: orange */
+    /* Brand green: primary fill (white text passes AA), text tint, the mark */
+    --color-mark: var(--s-brand-mark);
     --color-accent: var(--s-accent);
     --color-accent-hover: var(--s-accent-hover);
+    --color-accent-active: var(--s-accent-active);
     --color-accent-fg: var(--s-accent-fg);
     --color-accent-muted: var(--s-accent-muted);
     --color-accent-line: var(--s-accent-line);
+    --color-ring: var(--s-ring);
 
-    /* Status, as in Primer: fg on canvas, emphasis for filled labels, muted for tinted fills */
+    /* Status. success = healthy (muted green), attention = warning/slow (amber),
+       danger = down (red), info = moving/deploying (blue), done = finished (graphite). */
     --color-success-fg: var(--s-success-fg);
     --color-success-emphasis: var(--s-success-emphasis);
     --color-success-muted: var(--s-success-muted);
@@ -67,13 +85,26 @@
     --color-danger-emphasis: var(--s-danger-emphasis);
     --color-danger-muted: var(--s-danger-muted);
     --color-danger-line: var(--s-danger-line);
+    --color-info-fg: var(--s-info-fg);
+    --color-info-emphasis: var(--s-info-emphasis);
+    --color-info-muted: var(--s-info-muted);
+    --color-info-line: var(--s-info-line);
     --color-done-fg: var(--s-done-fg);
     --color-done-emphasis: var(--s-done-emphasis);
-    --color-done-muted: var(--s-done-muted);
-    --color-done-line: var(--s-done-line);
+    --color-done-muted: var(--s-raised);
+    --color-done-line: var(--s-line);
     --color-neutral-emphasis: var(--s-neutral-emphasis);
 
-    /* Code and logs: a dark well in both themes */
+    /* Status cells and bars (graphics, 3:1 on their panel) */
+    --color-cell-ok: var(--s-cell-ok);
+    --color-cell-warn: var(--s-cell-warn);
+    --color-cell-bad: var(--s-cell-bad);
+    --color-cell-info: var(--s-cell-info);
+    --color-cell-info-2: var(--s-cell-info-2);
+    --color-cell-off: var(--s-cell-off);
+    --color-track: var(--s-line);
+
+    /* Code and logs */
     --color-code: var(--s-code);
     --color-code-fg: var(--s-code-fg);
     --color-code-muted: var(--s-code-muted);
@@ -82,18 +113,71 @@
     --radius-sm: 4px;
     --radius-md: 6px;
     --radius-lg: 8px;
-    --radius-xl: 12px;
+    --radius-xl: 10px;
 
     --shadow-xs: 0 1px 0 0 var(--s-shadow-color);
     --shadow-sm: 0 1px 1px 0 var(--s-shadow-color), 0 1px 3px 0 var(--s-shadow-color);
     --shadow-overlay:
-        0 0 0 1px var(--s-line), 0 8px 24px -4px var(--s-shadow-strong), 0 2px 6px -2px var(--s-shadow-strong);
+        0 0 0 1px var(--s-line-strong), 0 16px 40px -8px var(--s-shadow-strong), 0 2px 6px -2px var(--s-shadow-strong);
+    --shadow-popover: 0 0 0 1px var(--s-line-strong), 0 8px 24px -6px var(--s-shadow-strong);
 
-    --ease-snap: cubic-bezier(0.2, 0, 0, 1);
-    --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
+    /*
+     * The type scale (E is dense: 13px body). Pages use these steps.
+     */
+    --text-hero: 23px;
+    --text-hero--line-height: 28px;
+    --text-hero--letter-spacing: -0.03em;
+    --text-hero--font-weight: 500;
+    --text-display: 21px;
+    --text-display--line-height: 26px;
+    --text-display--letter-spacing: -0.02em;
+    --text-display--font-weight: 600;
+    --text-title: 13px;
+    --text-title--line-height: 18px;
+    --text-title--letter-spacing: -0.005em;
+    --text-title--font-weight: 600;
+    --text-body: 13px;
+    --text-body--line-height: 20px;
+    --text-ui: 12.5px;
+    --text-ui--line-height: 18px;
+    --text-meta: 11.5px;
+    --text-meta--line-height: 16px;
+    --text-mono-sm: 11.5px;
+    --text-mono-sm--line-height: 18px;
+    --text-label: 10.5px;
+    --text-label--line-height: 12px;
+    --text-label--letter-spacing: 0.08em;
+    --text-label--font-weight: 500;
 
-    --animate-pulse-dot: pulse-dot 1.6s ease-in-out infinite;
-    --animate-enter: enter 0.2s var(--ease-out-strong) both;
+    /*
+     * Motion: four durations and one ease-out curve. Nothing bounces, and
+     * nothing loops forever except a live status indicator.
+     */
+    --dur-1: 120ms;
+    --dur-2: 200ms;
+    --dur-3: 400ms;
+    --dur-4: 600ms;
+    --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+    /* Older names, kept for call sites: the same four steps and the same curve. */
+    --dur-instant: 120ms;
+    --dur-fast: 120ms;
+    --dur-base: 200ms;
+    --dur-slow: 600ms;
+    --ease-in: cubic-bezier(0.2, 0.8, 0.2, 1);
+    --ease-snap: cubic-bezier(0.2, 0.8, 0.2, 1);
+    --ease-out-strong: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+    --animate-pulse-dot: pulse-dot 2s ease-in-out infinite;
+    --animate-enter: enter 200ms var(--ease-out) both;
+    --animate-row-in: row-in 200ms var(--ease-out) both;
+    --animate-flash: flash 600ms var(--ease-out) both;
+    --animate-spin-slow: spin 1.6s linear infinite;
+    --animate-draw: draw 600ms var(--ease-out) both;
+    --animate-fade-in: fade-in 120ms var(--ease-out) both;
+    --animate-breathe: breathe 2.4s ease-in-out infinite;
+    --animate-stripes: stripes 1.2s linear infinite;
+    --animate-shimmer: shimmer 1.6s linear infinite;
+    --animate-cell-in: cell-in 200ms var(--ease-out) both;
 
     @keyframes pulse-dot {
         50% {
@@ -106,113 +190,271 @@
             opacity: 0;
         }
     }
+    @keyframes row-in {
+        from {
+            transform: translateY(-6px);
+            opacity: 0;
+        }
+    }
+    @keyframes draw {
+        from {
+            stroke-dashoffset: 1;
+        }
+        to {
+            stroke-dashoffset: 0;
+        }
+    }
+    @keyframes fade-in {
+        from {
+            opacity: 0;
+        }
+    }
+    @keyframes flash {
+        from {
+            background-color: var(--color-success-muted);
+        }
+        to {
+            background-color: transparent;
+        }
+    }
+    @keyframes breathe {
+        50% {
+            box-shadow: 0 0 0 3px var(--s-danger-glow);
+        }
+    }
+    @keyframes stripes {
+        to {
+            background-position: 8.5px 0;
+        }
+    }
+    @keyframes shimmer {
+        from {
+            background-position: -200% 0;
+        }
+        to {
+            background-position: 200% 0;
+        }
+    }
+    @keyframes cell-in {
+        from {
+            opacity: 0;
+            transform: scale(0.6);
+        }
+    }
 }
 
-/* Light (default) */
-:root {
-    color-scheme: light;
-    --s-canvas: #ffffff;
-    --s-subtle: #f6f8fa;
-    --s-inset: #f6f8fa;
-    --s-overlay: #ffffff;
-    --s-control: #f6f8fa;
-    --s-control-hover: #eff2f5;
-    --s-hover: rgb(129 139 152 / 0.12);
-    --s-selected: rgb(129 139 152 / 0.18);
-
-    --s-fg: #1f2328;
-    --s-fg-muted: #59636e;
-    --s-fg-subtle: #6e7781;
-
-    --s-line: #d1d9e0;
-    --s-line-muted: #e3e8ed;
-    --s-line-strong: #818b98;
-
-    --s-accent: #bc520c;
-    --s-accent-hover: #a8470a;
-    --s-accent-fg: #b34a00;
-    --s-accent-muted: #fff1e5;
-    --s-accent-line: #f3b582;
-
-    --s-success-fg: #1a7f37;
-    --s-success-emphasis: #1f883d;
-    --s-success-muted: #dafbe1;
-    --s-success-line: #4ac26b66;
-    --s-attention-fg: #9a6700;
-    --s-attention-emphasis: #9a6700;
-    --s-attention-muted: #fff8c5;
-    --s-attention-line: #d4a72c66;
-    --s-danger-fg: #d1242f;
-    --s-danger-emphasis: #cf222e;
-    --s-danger-muted: #ffebe9;
-    --s-danger-line: #ff818266;
-    --s-done-fg: #8250df;
-    --s-done-emphasis: #8250df;
-    --s-done-muted: #fbefff;
-    --s-done-line: #c297ff66;
-    --s-neutral-emphasis: #59636e;
-
-    --s-code: #1f2328;
-    --s-code-fg: #e6edf3;
-    --s-code-muted: #9198a1;
-    --s-code-line: #3d444d;
-
-    --s-shadow-color: rgb(31 35 40 / 0.06);
-    --s-shadow-strong: rgb(31 35 40 / 0.16);
-    --s-backdrop: rgb(31 35 40 / 0.4);
+/* Keyframes the component classes below use by name (kept outside @theme so they are always emitted). */
+@keyframes pulse-dot {
+    50% {
+        opacity: 0.35;
+    }
+}
+@keyframes enter {
+    from {
+        transform: translateY(6px);
+        opacity: 0;
+    }
+}
+@keyframes row-in {
+    from {
+        transform: translateY(-6px);
+        opacity: 0;
+    }
+}
+@keyframes draw {
+    from {
+        stroke-dashoffset: 1;
+    }
+    to {
+        stroke-dashoffset: 0;
+    }
+}
+@keyframes fade-in {
+    from {
+        opacity: 0;
+    }
+}
+@keyframes flash {
+    from {
+        background-color: var(--color-success-muted);
+    }
+    to {
+        background-color: transparent;
+    }
+}
+@keyframes breathe {
+    50% {
+        box-shadow: 0 0 0 3px var(--s-danger-glow);
+    }
+}
+@keyframes stripes {
+    to {
+        background-position: 8.5px 0;
+    }
+}
+@keyframes shimmer {
+    from {
+        background-position: -200% 0;
+    }
+    to {
+        background-position: 200% 0;
+    }
+}
+@keyframes cell-in {
+    from {
+        opacity: 0;
+        transform: scale(0.6);
+    }
+}
+@keyframes spin {
+    to {
+        transform: rotate(360deg);
+    }
 }
 
+/* Dark (default): graphite panels on a near-black ground */
+:root,
 [data-theme='dark'] {
     color-scheme: dark;
-    --s-canvas: #0d1117;
-    --s-subtle: #151b23;
-    --s-inset: #010409;
-    --s-overlay: #151b23;
-    --s-control: #212830;
-    --s-control-hover: #262c36;
-    --s-hover: rgb(101 108 118 / 0.2);
-    --s-selected: rgb(101 108 118 / 0.3);
+    --s-canvas: #07080a;
+    --s-sunken: #0a0c0f;
+    --s-panel: #0e1014;
+    --s-subtle: #12151a;
+    --s-raised: #171a21;
+    --s-inset: #0a0c0f;
+    --s-overlay: #12151a;
+    --s-control: #12151a;
+    --s-control-hover: #171a21;
+    --s-hover: rgb(215 220 231 / 0.045);
+    --s-selected: rgb(215 220 231 / 0.08);
 
-    --s-fg: #f0f6fc;
-    --s-fg-muted: #9198a1;
-    --s-fg-subtle: #848d97;
+    --s-fg: #d7dce7;
+    --s-fg-2: #a6adbc;
+    --s-fg-muted: #8b93a3;
+    --s-fg-subtle: #767e8f;
 
-    --s-line: #3d444d;
-    --s-line-muted: #2a313c;
-    --s-line-strong: #656c76;
+    --s-line: #1f232b;
+    --s-line-muted: #1a1d24;
+    --s-line-strong: #353a45;
 
-    --s-accent: #bc520c;
-    --s-accent-hover: #c0550e;
-    --s-accent-fg: #f0883e;
-    --s-accent-muted: rgb(219 109 40 / 0.15);
-    --s-accent-line: rgb(219 109 40 / 0.45);
+    --s-brand-mark: #2fbf7f;
+    --s-accent: #0e7a4c;
+    --s-accent-hover: #11875a;
+    --s-accent-active: #0b6a42;
+    --s-accent-fg: #52d69c;
+    --s-accent-muted: rgb(70 200 140 / 0.11);
+    --s-accent-line: rgb(70 200 140 / 0.38);
+    --s-ring: rgb(70 200 140 / 0.6);
 
-    --s-success-fg: #3fb950;
-    --s-success-emphasis: #238636;
-    --s-success-muted: rgb(46 160 67 / 0.15);
-    --s-success-line: rgb(46 160 67 / 0.4);
-    --s-attention-fg: #d29922;
-    --s-attention-emphasis: #9e6a03;
-    --s-attention-muted: rgb(187 128 9 / 0.15);
-    --s-attention-line: rgb(187 128 9 / 0.4);
-    --s-danger-fg: #f85149;
-    --s-danger-emphasis: #da3633;
-    --s-danger-muted: rgb(248 81 73 / 0.1);
-    --s-danger-line: rgb(248 81 73 / 0.4);
-    --s-done-fg: #ab7df8;
-    --s-done-emphasis: #8957e5;
-    --s-done-muted: rgb(171 125 248 / 0.15);
-    --s-done-line: rgb(171 125 248 / 0.4);
-    --s-neutral-emphasis: #656c76;
+    --s-success-fg: #45cc8a;
+    --s-success-emphasis: #2b9464;
+    --s-success-muted: rgb(69 204 138 / 0.12);
+    --s-success-line: rgb(69 204 138 / 0.32);
+    --s-attention-fg: #e3b055;
+    --s-attention-emphasis: #b98a2f;
+    --s-attention-muted: rgb(227 176 85 / 0.12);
+    --s-attention-line: rgb(227 176 85 / 0.32);
+    --s-danger-fg: #f2646a;
+    --s-danger-emphasis: #d04a50;
+    --s-danger-muted: rgb(242 100 106 / 0.12);
+    --s-danger-line: rgb(242 100 106 / 0.36);
+    --s-danger-glow: rgb(242 100 106 / 0.35);
+    --s-info-fg: #7cb0ff;
+    --s-info-emphasis: #3e74d0;
+    --s-info-muted: rgb(124 176 255 / 0.12);
+    --s-info-line: rgb(124 176 255 / 0.34);
+    --s-done-fg: #c3c9d5;
+    --s-done-emphasis: #8b93a3;
+    --s-neutral-emphasis: #353a45;
 
-    --s-code: #010409;
-    --s-code-fg: #e6edf3;
-    --s-code-muted: #9198a1;
-    --s-code-line: #3d444d;
+    --s-cell-ok: #2b9464;
+    --s-cell-warn: #b98a2f;
+    --s-cell-bad: #d04a50;
+    --s-cell-info: #3e74d0;
+    --s-cell-info-2: #5288e0;
+    --s-cell-off: #232731;
 
-    --s-shadow-color: rgb(1 4 9 / 0.6);
-    --s-shadow-strong: rgb(1 4 9 / 0.85);
-    --s-backdrop: rgb(1 4 9 / 0.6);
+    --s-code: #0a0c0f;
+    --s-code-fg: #d7dce7;
+    --s-code-muted: #767e8f;
+    --s-code-line: #1f232b;
+
+    --s-shadow-color: rgb(0 0 0 / 0.5);
+    --s-shadow-strong: rgb(0 0 0 / 0.6);
+    --s-backdrop: rgb(0 0 0 / 0.6);
+    --s-topbar: rgb(7 8 10 / 0.86);
+}
+
+/* Light: white panels on a soft grey, the same green family darkened for AA */
+[data-theme='light'] {
+    color-scheme: light;
+    --s-canvas: #f3f4f6;
+    --s-sunken: #eceef1;
+    --s-panel: #ffffff;
+    --s-subtle: #f7f8fa;
+    --s-raised: #eef0f3;
+    --s-inset: #f5f6f8;
+    --s-overlay: #ffffff;
+    --s-control: #ffffff;
+    --s-control-hover: #f5f6f8;
+    --s-hover: rgb(18 21 26 / 0.04);
+    --s-selected: rgb(18 21 26 / 0.07);
+
+    --s-fg: #12151a;
+    --s-fg-2: #3a404c;
+    --s-fg-muted: #5e6573;
+    --s-fg-subtle: #656c7a;
+
+    --s-line: #e3e5ea;
+    --s-line-muted: #eceef1;
+    --s-line-strong: #c5c9d1;
+
+    --s-brand-mark: #2fbf7f;
+    --s-accent: #0d7449;
+    --s-accent-hover: #0b6a42;
+    --s-accent-active: #095c39;
+    --s-accent-fg: #0b6b43;
+    --s-accent-muted: rgb(14 122 76 / 0.08);
+    --s-accent-line: rgb(14 122 76 / 0.35);
+    --s-ring: rgb(14 122 76 / 0.55);
+
+    --s-success-fg: #14753f;
+    --s-success-emphasis: #2f9467;
+    --s-success-muted: rgb(43 148 100 / 0.1);
+    --s-success-line: rgb(43 148 100 / 0.32);
+    --s-attention-fg: #8f5d00;
+    --s-attention-emphasis: #b07b12;
+    --s-attention-muted: rgb(176 123 18 / 0.11);
+    --s-attention-line: rgb(176 123 18 / 0.35);
+    --s-danger-fg: #c4323a;
+    --s-danger-emphasis: #d4434a;
+    --s-danger-muted: rgb(212 67 74 / 0.09);
+    --s-danger-line: rgb(212 67 74 / 0.35);
+    --s-danger-glow: rgb(212 67 74 / 0.3);
+    --s-info-fg: #2f63c2;
+    --s-info-emphasis: #3e74d0;
+    --s-info-muted: rgb(62 116 208 / 0.09);
+    --s-info-line: rgb(62 116 208 / 0.33);
+    --s-done-fg: #3a404c;
+    --s-done-emphasis: #5e6573;
+    --s-neutral-emphasis: #2a2f38;
+
+    --s-cell-ok: #2f9467;
+    --s-cell-warn: #b07b12;
+    --s-cell-bad: #d4434a;
+    --s-cell-info: #3e74d0;
+    --s-cell-info-2: #6b97e4;
+    --s-cell-off: #dfe2e7;
+
+    --s-code: #f7f8fa;
+    --s-code-fg: #12151a;
+    --s-code-muted: #5e6573;
+    --s-code-line: #e3e5ea;
+
+    --s-shadow-color: rgb(18 21 26 / 0.05);
+    --s-shadow-strong: rgb(18 21 26 / 0.14);
+    --s-backdrop: rgb(18 21 26 / 0.3);
+    --s-topbar: rgb(243 244 246 / 0.86);
 }
 
 /* A row or region that is focusable inside a box with overflow hidden: the ring is drawn inside. */
@@ -222,9 +464,123 @@
     }
 }
 
+/* The row J and K are on: a quiet fill and a 2px bar on its left edge, no box around it. */
+@utility kbd-row {
+    &[data-kbd-active] {
+        background-color: var(--color-hover);
+        box-shadow: inset 2px 0 0 0 var(--color-accent);
+        border-radius: 0;
+    }
+}
+
+/*
+ * A row whose main link covers the whole row (the link's ::after is
+ * stretched over it), so the row can also hold its own buttons (copy, deploy)
+ * without nesting them in the link. The row needs `relative`.
+ */
+@utility stretch-link {
+    &::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        border-radius: inherit;
+    }
+    &:focus-visible {
+        outline: none;
+    }
+    &:focus-visible::after {
+        outline: 2px solid var(--color-ring);
+        outline-offset: -2px;
+        border-radius: var(--radius-md);
+    }
+}
+
+/* A <Time> that is focusable shows its absolute time on keyboard focus (hover uses the title). */
+@utility time-tip {
+    position: relative;
+    &:focus-visible::after {
+        content: attr(data-tip);
+        position: absolute;
+        left: 0;
+        top: calc(100% + 6px);
+        z-index: 40;
+        white-space: nowrap;
+        padding: 4px 8px;
+        border-radius: var(--radius-md);
+        background: var(--color-neutral-emphasis);
+        color: var(--color-fg-on-emphasis);
+        font: 500 12px/16px var(--font-sans);
+        letter-spacing: 0;
+    }
+}
+
 /* The tabular numbers every table and meter uses. */
 @utility nums {
+    font-variant-numeric: tabular-nums lining-nums;
+}
+
+/* A hairline under a list row, inset to the row's text (rows bleed 12px for their hover fill). */
+@utility row-rule {
+    position: relative;
+    &::after {
+        content: '';
+        position: absolute;
+        inset: auto var(--rule-inset, 12px) 0;
+        height: 1px;
+        background: var(--color-line-muted);
+    }
+    &:last-child::after {
+        display: none;
+    }
+}
+
+/*
+ * A panel: Card's default. Graphite fill, one hairline, 8px corners. Rows
+ * inside take a hover fill; their dividers are inset 16px to the text.
+ */
+@utility plane {
+    background: var(--color-panel);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-lg);
+    & > :is(.border-t, .border-b):not(.mx-4),
+    & > form > :is(.border-t, .border-b):not(.mx-4),
+    & > :is(ul, ol, div, form).divide-y > *,
+    & > div > :is(ul, ol).divide-y > * {
+        border-image: linear-gradient(
+                90deg,
+                transparent 16px,
+                var(--color-line) 16px,
+                var(--color-line) calc(100% - 16px),
+                transparent calc(100% - 16px)
+            )
+            1;
+    }
+}
+
+/* The one large figure or sentence a page may carry. */
+@utility display {
+    letter-spacing: -0.025em;
+    font-weight: 560;
+}
+
+/* Tiny mono uppercase label: section heads, KPI names, axis names. */
+@utility lbl {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    line-height: 12px;
+    font-weight: 500;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--color-fg-subtle);
+}
+
+/* Numbers in mono with tabular figures and a slashed zero. */
+@utility num {
+    font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
+    font-feature-settings:
+        'tnum' 1,
+        'zero' 1;
 }
 
 @layer base {
@@ -234,15 +590,33 @@
     }
 
     body {
-        @apply bg-canvas font-sans text-sm text-fg antialiased;
-        font-feature-settings:
-            'cv11' 1,
-            'ss01' 1;
-        font-optical-sizing: auto;
+        @apply bg-canvas font-sans text-fg antialiased;
+        font-size: 13px;
+        line-height: 1.45;
+        letter-spacing: -0.003em;
+        font-synthesis: none;
+        font-variant-numeric: tabular-nums;
+    }
+
+    a {
+        text-underline-offset: 2px;
+    }
+
+    h1,
+    h2,
+    h3 {
+        text-wrap: balance;
+    }
+
+    code,
+    kbd,
+    pre,
+    samp {
+        font-feature-settings: 'zero' 0;
     }
 
     :focus-visible {
-        outline: 2px solid var(--color-accent-fg);
+        outline: 2px solid var(--color-ring);
         outline-offset: 2px;
     }
 
@@ -264,8 +638,7 @@
         *,
         ::before,
         ::after {
-            animation-duration: 0.01ms !important;
-            animation-iteration-count: 1 !important;
+            animation: none !important;
             transition-duration: 0.01ms !important;
             scroll-behavior: auto !important;
         }
@@ -290,17 +663,17 @@
             display 100ms allow-discrete;
     }
     .ui-dialog[open] {
-        transition-duration: 150ms;
+        transition-duration: 140ms;
         transition-timing-function: var(--ease-out-strong);
     }
     .ui-dialog:not([open]) {
         opacity: 0;
-        transform: translateY(4px) scale(0.99);
+        transform: scale(0.96);
     }
     @starting-style {
         .ui-dialog[open] {
             opacity: 0;
-            transform: translateY(4px) scale(0.99);
+            transform: scale(0.96);
         }
     }
     .ui-dialog::backdrop {
@@ -315,11 +688,15 @@
             background: transparent;
         }
     }
-    .ui-palette {
-        transition: none;
+    /* The palette and dialogs: scale .98 → 1 with a fade in 140 ms, out in 100 ms. */
+    .ui-palette[open] {
+        transition-duration: 140ms;
     }
-    .ui-palette::backdrop {
-        transition: none;
+    @starting-style {
+        .ui-palette[open] {
+            opacity: 0;
+            transform: scale(0.96);
+        }
     }
 
     /*
@@ -345,7 +722,7 @@
     }
     .ui-drawer[open] {
         transition-duration: 220ms;
-        transition-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+        transition-timing-function: var(--ease-out);
     }
     .ui-drawer:not([open]) {
         transform: translateX(-105%);
@@ -368,9 +745,247 @@
         }
     }
 
+    /* Popovers and menus: 120 ms in, from 4px above, scale .98; nothing under reduced motion. */
+    .ui-popover {
+        transform-origin: top right;
+        animation: popover-in 120ms var(--ease-out) both;
+    }
+    @keyframes popover-in {
+        from {
+            opacity: 0;
+            transform: translateY(-4px) scale(0.98);
+        }
+    }
+
+    /* A value that changed between polls: the row flashes the accent tint and fades out. */
+    .ui-changed {
+        animation: var(--animate-flash);
+    }
+
+    /* Live loops pause in a hidden tab, to save the battery. */
+
     /* Scrolling stays put behind an open modal, without the page jumping. */
     html:has(dialog[open]) {
         overflow: hidden;
         scrollbar-gutter: stable;
+    }
+
+    /* ---------------------------------------------------------------- E: motion and status */
+
+    /* Page transitions: a quick fade when Inertia swaps the page. */
+    .ui-page {
+        animation: fade-in var(--dur-1) var(--ease-out) both;
+    }
+
+    /* LIVE badge: a soft pulsing dot. */
+    .ui-live {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 20px;
+        padding: 0 7px;
+        border-radius: 10px;
+        border: 1px solid var(--color-accent-line);
+        background: var(--color-accent-muted);
+        font: 500 10px/1 var(--font-mono);
+        letter-spacing: 0.08em;
+        color: var(--color-accent-fg);
+    }
+    .ui-live > i {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: currentColor;
+        animation: pulse-dot 2s ease-in-out infinite;
+    }
+
+    /* A site cell: one square per site, coloured by its state. */
+    .ui-cell {
+        position: relative;
+        display: block;
+        width: 100%;
+        aspect-ratio: 1;
+        border: 0;
+        padding: 0;
+        border-radius: 4px;
+        background: var(--color-cell-ok);
+        transition:
+            transform var(--dur-1) var(--ease-out),
+            box-shadow var(--dur-1) var(--ease-out);
+    }
+    .ui-cell:hover,
+    .ui-cell[data-hl] {
+        transform: scale(1.12);
+        box-shadow:
+            0 0 0 2px var(--color-panel),
+            0 0 0 3px var(--color-fg-2);
+        z-index: 2;
+    }
+    .ui-cell:focus-visible {
+        outline: 2px solid var(--color-ring);
+        outline-offset: 2px;
+        z-index: 3;
+    }
+    .ui-cell[data-state='warn'] {
+        background: var(--color-cell-warn);
+    }
+    .ui-cell[data-state='bad'] {
+        background: var(--color-cell-bad);
+        animation: breathe 2.4s ease-in-out infinite;
+    }
+    .ui-cell[data-state='info'] {
+        background: repeating-linear-gradient(-45deg, var(--color-cell-info) 0 3px, var(--color-cell-info-2) 3px 6px);
+        background-size: 8.5px 8.5px;
+        animation: stripes 1.2s linear infinite;
+    }
+    .ui-cell[data-state='off'] {
+        background: var(--color-cell-off);
+    }
+    /* First paint: cells fade in, staggered by --i, all within 400 ms. */
+    .ui-cells-in .ui-cell {
+        animation-name: cell-in;
+        animation-duration: var(--dur-2);
+        animation-timing-function: var(--ease-out);
+        animation-fill-mode: both;
+        animation-delay: calc(min(var(--i, 0), 40) * 5ms);
+    }
+    .ui-cells-in .ui-cell[data-state='bad'] {
+        animation:
+            cell-in var(--dur-2) var(--ease-out) both calc(min(var(--i, 0), 40) * 5ms),
+            breathe 2.4s ease-in-out 400ms infinite;
+    }
+    .ui-cells-in .ui-cell[data-state='info'] {
+        animation:
+            cell-in var(--dur-2) var(--ease-out) both calc(min(var(--i, 0), 40) * 5ms),
+            stripes 1.2s linear infinite;
+    }
+    /* A new check arrived on a poll: one gentle shimmer. */
+    .ui-cell[data-fresh]::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        border-radius: inherit;
+        background: linear-gradient(110deg, transparent 30%, rgb(255 255 255 / 0.35) 50%, transparent 70%);
+        background-size: 250% 100%;
+        animation: shimmer var(--dur-4) var(--ease-out) 1 both;
+    }
+
+    /* Moving stripes on a running bar (a deploy step, a provisioning server). */
+    .ui-stripes {
+        background-image: repeating-linear-gradient(
+            -45deg,
+            var(--color-cell-info) 0 3px,
+            var(--color-cell-info-2) 3px 6px
+        );
+        background-size: 8.5px 8.5px;
+        animation: stripes 1.2s linear infinite;
+    }
+    /* The step that is running now: a moving sheen across its row. */
+    .ui-shimmer {
+        background-image: linear-gradient(
+            100deg,
+            transparent 20%,
+            var(--color-info-muted) 45%,
+            var(--color-info-muted) 55%,
+            transparent 80%
+        );
+        background-size: 200% 100%;
+        animation: shimmer 1.6s linear infinite;
+    }
+
+    /* Charts: a line draws in left to right once (pathLength="1"). */
+    .ui-draw {
+        stroke-dasharray: 1;
+        stroke-dashoffset: 0;
+        animation: draw var(--dur-4) var(--ease-out) both;
+    }
+    .ui-grow-y {
+        transform-box: fill-box;
+        transform-origin: bottom;
+        animation: grow-y var(--dur-3) var(--ease-out) both;
+    }
+    @keyframes grow-y {
+        from {
+            transform: scaleY(0);
+        }
+    }
+    .ui-grow-x {
+        transform-origin: left;
+        animation: grow-x var(--dur-3) var(--ease-out) both;
+    }
+    @keyframes grow-x {
+        from {
+            transform: scaleX(0);
+        }
+    }
+    /* Meters glide to a new value when data refreshes. */
+    .ui-meter {
+        transition: width 300ms var(--ease-out);
+    }
+
+    /* A new diary row: slides in from the top with a brief green wash. */
+    .ui-new-row {
+        animation:
+            row-in var(--dur-2) var(--ease-out) both,
+            flash var(--dur-4) var(--ease-out) both;
+    }
+
+    /* Empty-state art: one slow loop, a few times, then rest. */
+    .ui-art-blink {
+        animation: art-blink 1.2s steps(1) 6;
+    }
+    @keyframes art-blink {
+        50% {
+            opacity: 0;
+        }
+    }
+    .ui-art-float {
+        animation: art-float 3s ease-in-out 3;
+    }
+    @keyframes art-float {
+        50% {
+            transform: translateY(-3px);
+        }
+    }
+    .ui-art-orbit {
+        transform-box: view-box;
+        transform-origin: 60px 48px;
+        animation: art-orbit 6s linear 2;
+    }
+    @keyframes art-orbit {
+        to {
+            transform: rotate(360deg);
+        }
+    }
+
+    /* A hover lift for rows and tiles. */
+    .ui-lift {
+        transition:
+            background-color var(--dur-1) var(--ease-out),
+            border-color var(--dur-1) var(--ease-out);
+    }
+
+    /* The site/server tooltip used by cell grids and charts. */
+    .ui-tip {
+        position: fixed;
+        z-index: 60;
+        pointer-events: none;
+        padding: 7px 9px;
+        border-radius: 6px;
+        background: var(--color-overlay);
+        border: 1px solid var(--color-line-strong);
+        box-shadow: 0 8px 24px var(--s-shadow-strong);
+        font-size: 12px;
+        line-height: 1.35;
+        white-space: nowrap;
+        color: var(--color-fg);
+        animation: fade-in var(--dur-1) var(--ease-out) both;
+    }
+
+    /* Live loops pause in a hidden tab, to save the battery. */
+    :root[data-hidden] *,
+    :root[data-hidden] *::before,
+    :root[data-hidden] *::after {
+        animation-play-state: paused !important;
     }
 }

@@ -3,23 +3,19 @@
     <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
-        <meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)">
+        <meta name="theme-color" content="#07080a">
         <link rel="icon" href="/favicon.ico" sizes="32x32">
         <link rel="icon" type="image/svg+xml" href="/favicon.svg">
         <link rel="apple-touch-icon" href="/apple-touch-icon.png">
         <script>
-            // The theme before first paint: the saved choice, else the system setting (see useTheme.ts).
+            // The theme before first paint: the saved choice, else dark (see useTheme.ts).
             (function () {
                 var saved = null;
                 try { saved = localStorage.getItem('sokmo:theme'); } catch (e) {}
-                var dark = saved === 'dark' || (saved !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+                var dark = saved === 'system' ? window.matchMedia('(prefers-color-scheme: dark)').matches : saved !== 'light';
                 document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
             })();
         </script>
-        <link rel="preconnect" href="https://fonts.googleapis.com">
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-        <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400..700&display=swap">
 
         {{ vite_react_refresh() }}
         {{ vite("resources/js/app.tsx", "resources/js/pages/" ~ page.component ~ ".tsx") }}

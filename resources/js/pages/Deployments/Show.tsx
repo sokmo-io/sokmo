@@ -1,67 +1,28 @@
 import { router } from '@inertiajs/react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
-import {
-    ArrowDown,
-    CircleCheck,
-    CircleDashed,
-    CircleX,
-    Lightbulb,
-    LoaderCircle,
-    Play,
-    Undo2,
-    type LucideIcon,
-} from 'lucide-react';
-
-import { StateLabel, StatusBadge } from '@/components/Badge';
+import { StatusPill } from '@/components/Badge';
+import { Kpi } from '@/components/Kpi';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
+import { DeployRail, type RailEvent, type RailRelease } from '@/components/deploy/DeployRail';
+import { Elapsed, useNow } from '@/components/deploy/Elapsed';
+import { goToLines, LOG_LINES_EVENT, lineNumber, LogViewer, parseLineHash } from '@/components/deploy/LogViewer';
+import { StepSpine, type SpineStep } from '@/components/deploy/StepSpine';
+import { normaliseLog, type DeployLogLine, type DeployStep } from '@/components/deploy/types';
 import { FormAlert } from '@/components/FormAlert';
 import { PageHeader } from '@/components/PageHeader';
-import { StepChecklist, type ChecklistItem } from '@/components/Steps';
+import type { StepState } from '@/components/Steps';
 import { useLivePoll } from '@/hooks/useLivePoll';
-import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { cn } from '@/lib/cn';
 import { clock24, formatClock, formatDuration, shortSha } from '@/lib/format';
 import { isHostKeyMismatch } from '@/lib/hostKey';
-import { deploymentStatus, lookFor, siteStatus } from '@/lib/status';
-import type { DeploymentCause, DeploymentDetail, DeploymentStep, LogLine, SiteDetail } from '@/types/models';
+import { deploymentStatus, lookFor } from '@/lib/status';
+import type { DeploymentCause, DeploymentDetail, SiteDetail } from '@/types/models';
+
+type DeploymentStep = DeployStep;
+type LogLine = DeployLogLine;
 import type { DeploymentShowPageProps } from '@/types/pages';
-
-/** How a moment in the story reads: amber while moving, red when it broke, purple for a rollback. */
-type PanelTone = 'warn' | 'bad' | 'ok' | 'done' | 'neutral';
-
-interface Panel {
-    title: string;
-    tone: PanelTone;
-    /** HH:MM:SS, taken from the log when it can be, so panels and log agree. */
-    time: string | null;
-    text: string;
-}
-
-const PANEL_MS = 1300;
-
-function isRollbackStep(step: DeploymentStep): boolean {
-    return step.key === 'rollback' || /roll\s*back/i.test(step.label);
-}
-
-function clock(date: Date | null): string | null {
-    return date ? clock24(date) : null;
-}
-
-/** The clock time of the first log line that matches, in the shared HH:MM:SS format. */
-function logTime(log: LogLine[], match: (line: LogLine) => boolean, fromEnd = false): string | null {
-    const lines = fromEnd ? [...log].reverse() : log;
-    for (const line of lines) {
-        if (match(line)) {
-            const time = formatClock(line.t);
-            if (/^\d{2}:\d{2}:\d{2}$/.test(time)) {
-                return time;
-            }
-        }
-    }
-    return null;
-}
 
 function parse(value: string | null | undefined): Date | null {
     if (!value) {
@@ -71,173 +32,279 @@ function parse(value: string | null | undefined): Date | null {
     return Number.isNaN(date.getTime()) ? null : date;
 }
 
-/** When a step ended, from the start time and the steps' durations. */
-function endOf(start: Date | null, steps: DeploymentStep[], until: DeploymentStep | undefined): Date | null {
-    if (!start || !until) {
+/** HH:MM:SS of a log line, when it has one. */
+function lineClock(line: LogLine | undefined): string | null {
+    const time = line ? formatClock(line.t) : '';
+    return /^\d{2}:\d{2}:\d{2}$/.test(time) ? time : null;
+}
+
+function clockOnDay(line: LogLine | undefined, day: Date | null): Date | null {
+    const time = lineClock(line);
+    if (!line || !time || parse(line.t)) {
         return null;
     }
-    let elapsed = 0;
-    for (const step of steps) {
-        elapsed += step.duration_ms ?? 0;
-        if (step === until) {
-            break;
-        }
-    }
-    return new Date(start.getTime() + elapsed);
+    const [hours, minutes, seconds] = time.split(':').map(Number);
+    const millis = Number((/\d{2}:\d{2}:\d{2}\.(\d{1,3})/.exec(line.t)?.[1] ?? '0').padEnd(3, '0'));
+    const date = day ? new Date(day) : new Date();
+    date.setHours(hours, minutes, seconds, millis);
+    return date;
 }
 
-function firstError(log: LogLine[]): string | null {
-    return log.find((line) => line.kind === 'err')?.msg ?? null;
+function isRollbackStep(step: DeploymentStep): boolean {
+    return step.key === 'rollback' || /roll\s*back/i.test(step.label);
 }
 
-function truncate(text: string, length = 110): string {
-    return text.length > length ? `${text.slice(0, length - 1)}…` : text;
+function isSwitchStep(step: DeploymentStep): boolean {
+    return step.key === 'switch' || (!step.key && /switch|point current/i.test(step.label));
 }
 
-/** A step by its engine key, falling back to its label for older rows without one. */
-function findStep(steps: DeploymentStep[], key: string, label: RegExp): DeploymentStep | undefined {
-    return steps.find((step) => step.key === key) ?? steps.find((step) => !step.key && label.test(step.label));
+function isHealthStep(step: DeploymentStep): boolean {
+    return step.key === 'health' || (!step.key && /health|check \//i.test(step.label));
 }
 
-function ran(step: DeploymentStep | undefined): boolean {
-    return step?.status === 'ok';
-}
-
-function sentenceList(parts: string[]): string {
-    if (parts.length <= 1) {
-        return parts.join('');
-    }
-    return `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
-}
-
-function buildPanels(deployment: DeploymentDetail, site: SiteDetail, steps: DeploymentStep[], log: LogLine[]): Panel[] {
-    const start = parse(deployment.started_at) ?? parse(deployment.created_at);
-    const end = parse(deployment.finished_at);
-    const failed = steps.find((step) => step.status === 'failed');
-    const rollback = steps.find(isRollbackStep);
-    const health = site.health_path ?? '/up';
-    const error = firstError(log);
-    const sha = shortSha(deployment.sha);
-    const live = deployment.status === 'queued' || deployment.status === 'running';
-
-    // What actually happened, from the steps, so the story never claims a step that did not run.
-    const download = findStep(steps, 'download', /download/i);
-    const migrate = findStep(steps, 'migrate', /migrat/i);
-    const swap = findStep(steps, 'switch', /switch|point current/i);
-    const switched = ran(swap);
-    const migrated = ran(migrate);
-    const previous = deployment.previous_sha ?? (site.release_sha ? site.release_sha : null);
-
-    let arrival: string;
-    if (live || steps.length === 0) {
-        arrival = `Release ${sha} arrives. Sokmo downloads it, runs the migrations and points current at it.`;
-    } else {
-        const done = [
-            ran(download) && 'downloads it',
-            migrated && 'runs the migrations',
-            switched && 'points current at it',
-        ].filter((part): part is string => Boolean(part));
-        arrival =
-            done.length > 0
-                ? `Release ${sha} arrives. Sokmo ${sentenceList(done)}.`
-                : `Release ${sha} arrives. Sokmo starts downloading it.`;
-    }
-
-    const deploying: Panel = {
-        title: 'Deploying',
-        tone: 'warn',
-        time: logTime(log, () => true) ?? clock(start),
-        text: arrival,
-    };
-    const uhOh: Panel = {
-        title: 'Failed',
-        tone: 'bad',
-        time: logTime(log, (line) => line.kind === 'err') ?? clock(endOf(start, steps, failed)),
-        text: failed
-            ? `${failed.label} failed.${error ? ` The log says: “${truncate(error)}”` : ''}`
-            : 'Something went wrong, so the deploy stopped before visitors saw it.',
-    };
-    const lastTime = logTime(log, () => true, true) ?? clock(end);
-
-    switch (deployment.status) {
-        case 'succeeded':
-            return [
-                deploying,
-                {
-                    title: 'Live',
-                    tone: 'ok',
-                    time: lastTime,
-                    text: `${health} answered. ${site.domain} is live${deployment.duration_ms ? ` after ${formatDuration(deployment.duration_ms)}` : ''}.`,
-                },
-            ];
-        case 'failed': {
-            if (!switched) {
-                // It stopped before current moved: visitors never saw this release.
-                const serving = Boolean(previous);
-                return [
-                    deploying,
-                    { ...uhOh, time: uhOh.time ?? lastTime },
-                    {
-                        title: 'Nothing changed',
-                        tone: 'neutral',
-                        time: lastTime ?? uhOh.time,
-                        text: `The deploy stopped before pointing current at ${sha}, so visitors never saw it.${
-                            migrated ? ' The migrations that ran stay in the database.' : ' No migrations ran.'
-                        }`,
-                    },
-                    serving
-                        ? {
-                              title: `Still serving ${shortSha(previous)}`,
-                              tone: 'ok',
-                              time: lastTime,
-                              text: `${site.status === 'up' ? `${site.domain} stays up` : 'current still points'} on ${shortSha(previous)}, the release from before. Fix the cause and deploy again.`,
-                          }
-                        : {
-                              title: 'Not live yet',
-                              tone: 'neutral',
-                              time: lastTime,
-                              text: `${site.domain} has no earlier release to serve. Fix the cause and deploy again.`,
-                          },
-                ];
-            }
-            return [
-                deploying,
-                {
-                    ...uhOh,
-                    time: lastTime ?? uhOh.time,
-                    text: `${uhOh.text} There was no good release to go back to, so this one needs a fix and a new deploy.`,
-                },
-            ];
-        }
-        case 'rolled_back':
-            return [
-                deploying,
-                uhOh,
-                {
-                    title: 'Rolled back',
-                    tone: 'done',
-                    time:
-                        logTime(log, (line) => /roll(ing)?\s*back/i.test(line.msg)) ??
-                        clock(endOf(start, steps, failed)),
-                    text: `Sokmo points current back at ${deployment.previous_sha ? shortSha(deployment.previous_sha) : 'the last good release'} and restarts the processes. No one had to step in.`,
-                },
-                {
-                    title: 'Healthy',
-                    tone: 'ok',
-                    time: logTime(log, () => true, true) ?? clock(end ?? endOf(start, steps, rollback)),
-                    text: `${health} answers again. ${site.domain} ${site.status === 'up' ? 'is up' : 'is coming back'}.`,
-                },
-            ];
-        default:
-            return [deploying];
-    }
-}
-
-function stepState(step: DeploymentStep, rolledBack: boolean): ChecklistItem['state'] {
+function stepState(step: DeploymentStep, rolledBack: boolean): StepState {
     if (rolledBack && step.status === 'ok' && isRollbackStep(step)) {
         return 'rolled-back';
     }
     return step.status;
+}
+
+/** The line the backend writes when a step ends: "<label> done in 2.4s", "<label> failed", "<label>: skipped". */
+function isTerminator(line: LogLine, step: DeploymentStep): boolean {
+    return (
+        line.msg.startsWith(`${step.label} done in `) ||
+        line.msg === `${step.label} failed` ||
+        line.msg === `${step.label}: skipped`
+    );
+}
+
+/**
+ * Each step's lines in the log. The backend writes a step's command, its
+ * output and one closing line, in step order, so the closing lines cut the
+ * log into slices. A log in any other shape gets one guess, for the failed
+ * step only: the run of non-command lines around the first error.
+ */
+function sliceLog(steps: DeploymentStep[], log: LogLine[]): Map<number, { from: number; to: number }> {
+    const slices = new Map<number, { from: number; to: number }>();
+    // The backend tags each line with the step that wrote it: the plain answer.
+    if (log.some((line) => line.step_key)) {
+        for (const step of steps) {
+            const from = log.findIndex((line) => line.step_key === step.key);
+            if (step.key && from !== -1) {
+                let to = from;
+                for (let index = from; index < log.length; index++) {
+                    if (log[index].step_key === step.key) {
+                        to = index;
+                    }
+                }
+                slices.set(step.position, { from, to });
+            }
+        }
+        return slices;
+    }
+    let cursor = 0;
+    let shaped = true;
+    for (const step of steps) {
+        if (step.status === 'pending') {
+            continue;
+        }
+        const end = log.findIndex((line, index) => index >= cursor && isTerminator(line, step));
+        if (end === -1) {
+            if (step.status === 'running' && cursor < log.length) {
+                slices.set(step.position, { from: cursor, to: log.length - 1 });
+                continue;
+            }
+            shaped = false;
+            break;
+        }
+        slices.set(step.position, { from: cursor, to: end });
+        cursor = end + 1;
+    }
+    if (shaped) {
+        return slices;
+    }
+
+    slices.clear();
+    const failed = steps.find((step) => step.status === 'failed');
+    const firstError = log.findIndex((line) => line.kind === 'err');
+    if (!failed || firstError === -1) {
+        return slices;
+    }
+    let from = firstError;
+    while (from > 0 && !log[from - 1].msg.startsWith('$ ') && log[from - 1].kind !== 'ok') {
+        from--;
+    }
+    const rollback = log.findIndex((line, index) => index > firstError && /roll(ing)?\s*back/i.test(line.msg));
+    let to = firstError;
+    for (let index = firstError; index < (rollback === -1 ? log.length : rollback); index++) {
+        if (log[index].kind === 'err') {
+            to = index;
+        }
+    }
+    slices.set(failed.position, { from, to });
+    return slices;
+}
+
+interface Timeline {
+    /** When the deploy began, ms since epoch. */
+    start: number | null;
+    /** When a step began, ms since epoch. */
+    startOf: (step: DeploymentStep) => number | null;
+    /** When a step ended, as the log's HH:MM:SS. */
+    endOf: (step: DeploymentStep) => string | null;
+    requested: string | null;
+}
+
+/**
+ * Step times from one clock. The log's own closing lines win; otherwise the
+ * steps' durations are added up from the first log line (the backend stamps
+ * it with the deploy's start), so the rail and the log always agree.
+ */
+function timeline(deployment: DeploymentDetail, steps: DeploymentStep[], log: LogLine[]): Timeline {
+    const started = parse(deployment.started_at) ?? parse(deployment.created_at);
+    // An ISO stamp, or a bare "17:53:24.611" read as that time on the deploy's day.
+    const firstLine = parse(log[0]?.t) ?? clockOnDay(log[0], started);
+    const start = started?.getTime() ?? null;
+    const anchor = firstLine?.getTime() ?? start;
+    const before = new Map<number, number>();
+    let elapsed = 0;
+    for (const step of steps) {
+        before.set(step.position, elapsed);
+        if (step.status !== 'pending' && step.status !== 'running') {
+            elapsed += step.duration_ms ?? 0;
+        }
+    }
+    const fromLog = (step: DeploymentStep, match: RegExp | null) => {
+        const closing = [...log].reverse().find((line) => isTerminator(line, step));
+        if (closing) {
+            return lineClock(closing);
+        }
+        const guessed = match ? [...log].reverse().find((line) => match.test(line.msg)) : undefined;
+        return lineClock(guessed);
+    };
+    return {
+        start,
+        startOf: (step) =>
+            parse(step.started_at)?.getTime() ?? (start === null ? null : start + (before.get(step.position) ?? 0)),
+        endOf: (step) => {
+            const finished = parse(step.finished_at);
+            if (finished) {
+                return clock24(finished);
+            }
+            const match = isHealthStep(step) ? /health check failed/i : isRollbackStep(step) ? /rollback done/i : null;
+            const logged = fromLog(step, match);
+            if (logged) {
+                return logged;
+            }
+            if (anchor === null) {
+                return null;
+            }
+            return clock24(new Date(anchor + (before.get(step.position) ?? 0) + (step.duration_ms ?? 0)));
+        },
+        requested: lineClock(log[0]) ?? (started ? clock24(started) : null),
+    };
+}
+
+function buildEvents(
+    deployment: DeploymentDetail,
+    steps: DeploymentStep[],
+    times: Timeline,
+    live: boolean,
+): RailEvent[] {
+    const events: RailEvent[] = [];
+    const queued = deployment.status === 'queued';
+    events.push({
+        key: 'requested',
+        label: queued ? 'Queued' : 'Requested',
+        tone: queued ? 'warn' : 'ink',
+        current: queued,
+        time: times.requested,
+    });
+
+    const switchAt = steps.findIndex(isSwitchStep);
+    const swap = switchAt >= 0 ? steps[switchAt] : undefined;
+    const prepare = switchAt > 0 ? steps.slice(0, switchAt) : [];
+    const health = steps.find(isHealthStep);
+    const rollback = steps.find(isRollbackStep);
+    const failed = steps.find((step) => step.status === 'failed');
+    const running = steps.find((step) => step.status === 'running');
+
+    if (prepare.length > 0 && prepare.every((step) => step.status === 'ok')) {
+        events.push({ key: 'built', label: 'Built', tone: 'step', time: times.endOf(prepare[prepare.length - 1]) });
+    }
+    if (swap?.status === 'ok') {
+        events.push({ key: 'switched', label: 'Switched', tone: 'step', time: times.endOf(swap) });
+    }
+    if (failed) {
+        events.push({
+            key: 'failed',
+            label: failed === health ? 'Health check failed' : `${failed.label} failed`,
+            tone: 'bad',
+            time: times.endOf(failed),
+        });
+    }
+    if (health?.status === 'ok' && deployment.status === 'succeeded') {
+        events.push({ key: 'live', label: 'Live', tone: 'ok', time: times.endOf(health) });
+    }
+    if (rollback && rollback.status === 'ok' && deployment.status === 'rolled_back') {
+        events.push({ key: 'rolled-back', label: 'Rolled back', tone: 'done', time: times.endOf(rollback) });
+    }
+    if (running) {
+        events.push({ key: 'now', label: running.label, tone: 'warn', current: true });
+    }
+    if (live) {
+        // What is still to come, hollow and without times.
+        if (swap && swap.status !== 'ok' && swap !== running) {
+            events.push({ key: 'next-switch', label: 'Switch', tone: 'pending' });
+        }
+        if (!health || (health.status !== 'ok' && health !== running)) {
+            events.push({ key: 'next-health', label: 'Health check', tone: 'pending' });
+        }
+        events.push({ key: 'next-live', label: 'Live', tone: 'pending' });
+    }
+    return events;
+}
+
+/** The releases this deploy touched, in the order the story runs. */
+function releasesFor(deployment: DeploymentDetail, site: SiteDetail): RailRelease[] {
+    const sha = shortSha(deployment.sha);
+    const previous = deployment.previous_sha ? shortSha(deployment.previous_sha) : null;
+    const serving = site.release_sha ? shortSha(site.release_sha) : null;
+    switch (deployment.status) {
+        case 'rolled_back':
+            return [
+                { sha, state: 'failed', note: 'failed', tone: 'bad' },
+                ...(previous ? [{ sha: previous, state: 'live' as const, note: 'serving', tone: 'ok' as const }] : []),
+            ];
+        case 'succeeded':
+            return [
+                ...(previous && previous !== sha
+                    ? [{ sha: previous, state: 'shipped' as const, note: 'replaced', tone: 'muted' as const }]
+                    : []),
+                serving === sha
+                    ? { sha, state: 'live', note: 'serving', tone: 'ok' }
+                    : { sha, state: 'shipped', note: 'since replaced', tone: 'muted' },
+            ];
+        case 'failed':
+            return [
+                { sha, state: 'failed', note: 'never served', tone: 'bad' },
+                ...(previous
+                    ? [{ sha: previous, state: 'live' as const, note: 'still serving', tone: 'ok' as const }]
+                    : []),
+            ];
+        default:
+            return [
+                ...(previous
+                    ? [{ sha: previous, state: 'live' as const, note: 'serving', tone: 'muted' as const }]
+                    : []),
+                {
+                    sha,
+                    state: deployment.status === 'queued' ? 'queued' : 'moving',
+                    note: deployment.status === 'queued' ? 'queued' : 'on its way',
+                    tone: 'warn',
+                },
+            ];
+    }
 }
 
 function normaliseCause(cause: DeploymentShowPageProps['cause']): DeploymentCause | null {
@@ -269,15 +336,14 @@ function mentionsGitHubApp(cause: DeploymentCause): boolean {
     return /github app/i.test(`${cause.summary} ${cause.detail ?? ''}`);
 }
 
-// The log is a dark well in both themes, so its colours are fixed: GitHub's dark-theme fg colours.
-const logColour: Record<LogLine['kind'], string> = {
-    info: 'text-code-fg',
-    warn: 'text-[#d29922]',
-    err: 'bg-[#f8514926] text-[#ff7b72]',
-    ok: 'text-[#3fb950]',
-};
-
-export default function DeploymentsShow({ deployment, site, steps, log, cause, can_deploy }: DeploymentShowPageProps) {
+export default function DeploymentsShow({
+    deployment,
+    site,
+    steps,
+    log: rawLog,
+    cause,
+    can_deploy,
+}: DeploymentShowPageProps) {
     // Missing means allowed: older backends don't send it.
     const canDeploy = can_deploy !== false;
     const [redeploying, setRedeploying] = useState(false);
@@ -285,36 +351,77 @@ export default function DeploymentsShow({ deployment, site, steps, log, cause, c
     const live = deployment.status === 'queued' || deployment.status === 'running';
     const rolledBack = deployment.status === 'rolled_back';
     const look = lookFor(deploymentStatus, deployment.status);
-    const siteLook = lookFor(siteStatus, site.status);
-    const ordered = [...steps].sort((a, b) => a.position - b.position);
-    const panels = buildPanels(deployment, site, ordered, log);
+    const ordered = [...(steps as DeployStep[])].sort((a, b) => a.position - b.position);
+    const log = useMemo(() => normaliseLog(rawLog as DeployLogLine[]), [rawLog]);
     const why = normaliseCause(cause);
-    const firstErrorIndex = log.findIndex((line) => line.kind === 'err');
+    const now = useNow(1000, live);
+    const times = timeline(deployment, ordered, log);
+    const slices = sliceLog(ordered, log);
+    const events = buildEvents(deployment, ordered, times, live);
+    const running = ordered.find((step) => step.status === 'running');
+
+    // A succeeded deploy keeps its log folded away; a link to a line opens it.
+    const [logOpen, setLogOpen] = useState(
+        () => deployment.status !== 'succeeded' || parseLineHash(window.location.hash) !== null,
+    );
+    useEffect(() => {
+        const open = () => setLogOpen(true);
+        window.addEventListener(LOG_LINES_EVENT, open);
+        window.addEventListener('hashchange', open);
+        return () => {
+            window.removeEventListener(LOG_LINES_EVENT, open);
+            window.removeEventListener('hashchange', open);
+        };
+    }, []);
+
+    // Say when the deploy as a whole changes state while someone watches.
+    const [statusNote, setStatusNote] = useState('');
+    const lastStatus = useRef(deployment.status);
+    useEffect(() => {
+        if (lastStatus.current !== deployment.status) {
+            lastStatus.current = deployment.status;
+            setStatusNote(`The deploy is now ${look.label.toLowerCase()}.`);
+        }
+    }, [deployment.status, look.label]);
 
     useLivePoll(live, 2000, ['deployment', 'site', 'steps', 'log', 'cause', 'fleet']);
 
-    const items: ChecklistItem[] = ordered.map((step) => ({
-        key: step.position,
-        label: step.label,
-        detail: step.command ?? undefined,
+    const spine: SpineStep[] = ordered.map((step) => ({
+        step,
         state: stepState(step, rolledBack),
-        // A step that never ran has no time and nothing worth showing.
-        duration_ms: step.status === 'skipped' || step.status === 'pending' ? null : step.duration_ms,
-        output: step.status === 'skipped' || step.status === 'pending' ? null : step.output,
+        slice: slices.get(step.position) ?? null,
     }));
+    const stepsDone = ordered.filter((step) => step.status === 'ok').length;
     const envKey = why ? missingEnvKey(why) : null;
+    // The cause card adds only what the steps and log don't already say.
+    const detail =
+        why?.detail &&
+        why.detail.trim() !== why.summary.trim() &&
+        !log.some((line) => line.msg.trim() === why.detail!.trim())
+            ? why.detail
+            : null;
+    // "Run migrations failed" only repeats the rail; the step's last line says why.
+    const restatesStep = Boolean(why && ordered.some((step) => why.summary.trim() === `${step.label} failed`));
+    const headline = why && restatesStep && why.detail ? why.detail : (why?.summary ?? '');
+    // The log line that shows the cause: the one naming the key or carrying the cause's words, else the first error.
+    const findEvidence = () => {
+        if (!why) {
+            return -1;
+        }
+        const said = why.detail?.trim();
+        const exact = log.findIndex((line) =>
+            envKey ? line.msg.includes(envKey) : Boolean(said) && line.msg.trim() === said,
+        );
+        return exact !== -1 ? exact : log.findIndex((line) => line.kind === 'err');
+    };
+    const evidence = findEvidence();
 
-    const byline = [
+    const by =
         deployment.trigger === 'push'
             ? `pushed by ${deployment.actor}`
             : deployment.trigger === 'mcp'
               ? `${deployment.actor} over MCP`
-              : `by ${deployment.actor}`,
-        panels[0]?.time ?? null,
-        deployment.duration_ms ? `took ${formatDuration(deployment.duration_ms)}` : null,
-    ]
-        .filter(Boolean)
-        .join(' · ');
+              : `by ${deployment.actor}`;
 
     function redeploy() {
         router.post(
@@ -332,6 +439,12 @@ export default function DeploymentsShow({ deployment, site, steps, log, cause, c
         );
     }
 
+    const meta = [
+        by,
+        times.requested && !live ? `started ${times.requested}` : null,
+        deployment.duration_ms && !live ? `took ${formatDuration(deployment.duration_ms)}` : null,
+    ].filter((part): part is string => Boolean(part));
+
     return (
         <>
             <PageHeader
@@ -341,22 +454,38 @@ export default function DeploymentsShow({ deployment, site, steps, log, cause, c
                     { label: shortSha(deployment.sha) },
                 ]}
                 title={deployment.message}
-                badge={<StateLabel look={look} size="sm" />}
+                badge={
+                    <span className="inline-flex items-center gap-2.5">
+                        <StatusPill tone={look.tone}>
+                            {look.label}
+                            {live && times.start !== null && (
+                                <>
+                                    <span aria-hidden="true">·</span>
+                                    <Elapsed since={times.start} now={now} />
+                                </>
+                            )}
+                        </StatusPill>
+                        {live && (
+                            <span className="ui-live" title="This page updates every 2 seconds">
+                                <i />
+                                LIVE
+                            </span>
+                        )}
+                    </span>
+                }
                 description={
-                    <span className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-                        <span className="font-mono text-[13px] text-fg">{shortSha(deployment.sha)}</span>
-                        <span>{byline}</span>
-                        <span className="inline-flex items-center gap-1.5">
-                            <span>Site</span>
-                            <StatusBadge
-                                look={siteLook}
-                                detail={
-                                    site.release_sha && site.status === 'up'
-                                        ? `on ${shortSha(site.release_sha)}`
-                                        : undefined
-                                }
-                            />
-                        </span>
+                    <span className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11.5px]">
+                        {meta.map((part, index) => (
+                            // The dot rides at the end of its item, so a wrapped line never starts with one.
+                            <span key={part} className="nums inline-flex items-center gap-2 whitespace-nowrap">
+                                {part}
+                                {index < meta.length - 1 && (
+                                    <span aria-hidden="true" className="text-line-strong">
+                                        ·
+                                    </span>
+                                )}
+                            </span>
+                        ))}
                     </span>
                 }
                 actions={
@@ -373,32 +502,117 @@ export default function DeploymentsShow({ deployment, site, steps, log, cause, c
                 }
             />
 
-            {!why && <FormAlert messages={[redeployError]} />}
+            <div className="flex flex-col gap-3.5">
+                <DeployRail releases={releasesFor(deployment, site)} events={events} />
 
-            {why && (
-                <Card as="section" tone="attention" aria-labelledby="cause-title" className="flex gap-3 px-4 py-3.5">
-                    <Lightbulb
-                        size={16}
-                        strokeWidth={2}
-                        aria-hidden="true"
-                        className="mt-0.5 shrink-0 text-attention-fg"
+                <section aria-label="Deploy numbers" className="grid grid-cols-2 gap-2 sm:gap-2.5 lg:grid-cols-4">
+                    <Kpi
+                        label="Status"
+                        tone={look.tone === 'done' ? 'neutral' : look.tone}
+                        value={look.label}
+                        alarm={deployment.status === 'failed'}
+                        foot={by}
                     />
-                    <div className="flex min-w-0 flex-1 flex-col gap-2">
-                        <h2 id="cause-title" className="text-sm font-semibold [overflow-wrap:anywhere]">
-                            Likely cause: {why.summary}
-                        </h2>
-                        {why.detail && (
-                            <p className="text-sm leading-snug text-fg [overflow-wrap:anywhere]">{why.detail}</p>
-                        )}
-                        <div className="flex flex-wrap gap-2 pt-0.5">
+                    {live && times.start !== null ? (
+                        <div className="min-w-0 rounded-lg border border-info-line bg-panel px-3.5 pt-[13px] pb-3">
+                            <p className="lbl flex items-center gap-[7px]">
+                                <i
+                                    aria-hidden="true"
+                                    className="size-1.5 rounded-full bg-info-fg motion-safe:animate-pulse-dot"
+                                />
+                                Elapsed
+                            </p>
+                            <p className="mt-3 text-[23px] leading-7 font-medium tracking-[-0.03em] text-fg">
+                                <Elapsed since={times.start} now={now} />
+                            </p>
+                            <p className="num mt-[7px] truncate text-[11px] text-fg-muted">
+                                {times.requested ? `started ${times.requested}` : 'running'}
+                            </p>
+                        </div>
+                    ) : (
+                        <Kpi
+                            label="Took"
+                            tone="neutral"
+                            value={deployment.duration_ms ? formatDuration(deployment.duration_ms) : '—'}
+                            foot={times.requested ? `started ${times.requested}` : undefined}
+                        />
+                    )}
+                    <Kpi
+                        label="Steps"
+                        tone={ordered.some((st) => st.status === 'failed') ? 'bad' : live ? 'info' : 'ok'}
+                        value={stepsDone}
+                        unit={`/${ordered.length}`}
+                        foot={
+                            ordered.find((st) => st.status === 'failed')?.label.toLowerCase() ??
+                            ordered.find((st) => st.status === 'running')?.label.toLowerCase() ??
+                            'done'
+                        }
+                    />
+                    <Kpi
+                        label="Release"
+                        tone="brand"
+                        mono
+                        value={shortSha(deployment.sha)}
+                        foot={deployment.previous_sha ? `was ${shortSha(deployment.previous_sha)}` : 'first release'}
+                    />
+                </section>
+
+                {!why && <FormAlert messages={[redeployError]} />}
+
+                {why && (
+                    <Card
+                        as="section"
+                        tone="attention"
+                        aria-labelledby="cause-title"
+                        className="flex flex-wrap items-center gap-x-6 gap-y-3 px-5 py-3.5"
+                    >
+                        <div className="flex min-w-0 flex-[1_1_24rem] flex-col gap-1">
+                            <h2
+                                id="cause-title"
+                                className="text-[13.5px] leading-snug font-semibold [overflow-wrap:anywhere]"
+                            >
+                                Likely cause:{' '}
+                                {envKey ? (
+                                    <>
+                                        <span className="font-mono text-[14px]">{envKey}</span> isn’t set in this site’s
+                                        environment.
+                                    </>
+                                ) : restatesStep && why.detail ? (
+                                    <span className="font-mono text-[14px] font-medium">{headline}</span>
+                                ) : (
+                                    headline
+                                )}
+                            </h2>
+                            {(detail || evidence >= 0) && (
+                                <p className="text-[12.5px] leading-relaxed text-fg-2 [overflow-wrap:anywhere]">
+                                    {detail}
+                                    {detail && evidence >= 0 && ' '}
+                                    {evidence >= 0 && (
+                                        <a
+                                            href={`#L${lineNumber(log, evidence)}`}
+                                            onClick={(event) => {
+                                                event.preventDefault();
+                                                goToLines({
+                                                    from: lineNumber(log, evidence),
+                                                    to: lineNumber(log, evidence),
+                                                });
+                                            }}
+                                            className="nums whitespace-nowrap text-fg underline decoration-line-strong underline-offset-4 hover:decoration-fg"
+                                        >
+                                            Log line {lineNumber(log, evidence)}
+                                        </a>
+                                    )}
+                                </p>
+                            )}
+                            <FormAlert messages={[redeployError]} className="bg-panel" />
+                        </div>
+                        <div className="flex flex-wrap gap-2">
                             {envKey && (
                                 <Button
                                     href={`/sites/${site.id}/environment?key=${encodeURIComponent(envKey)}`}
-                                    icon="env"
                                     variant="default"
-                                    className="h-auto min-h-8 max-w-full py-1.5"
                                 >
-                                    <span className="[overflow-wrap:anywhere] whitespace-normal">Add {envKey}</span>
+                                    Add to environment
                                 </Button>
                             )}
                             {!envKey && mentionsGitHubApp(why) && (
@@ -407,7 +621,7 @@ export default function DeploymentsShow({ deployment, site, steps, log, cause, c
                                 </Button>
                             )}
                             {site.server_id && isHostKeyMismatch(`${why.summary} ${why.detail ?? ''}`) && (
-                                <Button href={`/servers/${site.server_id}#host-key`} icon="firewall" variant="default">
+                                <Button href={`/servers/${site.server_id}#host-key`} variant="default">
                                     Check the host key
                                 </Button>
                             )}
@@ -417,209 +631,75 @@ export default function DeploymentsShow({ deployment, site, steps, log, cause, c
                                 </Button>
                             )}
                         </div>
-                        <FormAlert messages={[redeployError]} className="bg-canvas" />
-                    </div>
-                </Card>
-            )}
-
-            <Story panels={panels} live={live} />
-
-            <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-                <Card as="section" aria-labelledby="steps-title">
-                    <CardHeader
-                        id="steps-title"
-                        title="Steps"
-                        actions={
-                            deployment.duration_ms ? (
-                                <span className="nums text-xs text-fg-muted">
-                                    {formatDuration(deployment.duration_ms)}
-                                </span>
-                            ) : undefined
-                        }
-                    />
-                    {items.length > 0 ? (
-                        <div aria-live={live ? 'polite' : undefined}>
-                            <StepChecklist items={items} />
-                        </div>
-                    ) : (
-                        <p className="px-4 py-4 text-sm text-fg-muted">
-                            Waiting in the queue. The steps appear as soon as the deploy starts.
-                        </p>
-                    )}
-                </Card>
-
-                <Card as="section" aria-labelledby="log-title" className="overflow-hidden">
-                    <CardHeader
-                        id="log-title"
-                        title="Log"
-                        className="rounded-t-none"
-                        actions={
-                            firstErrorIndex >= 0 ? (
-                                <a
-                                    href="#first-error"
-                                    className="inline-flex min-h-7 items-center gap-1 rounded-sm text-xs font-medium text-danger-fg hover:underline"
-                                >
-                                    <ArrowDown size={12} aria-hidden="true" />
-                                    Jump to the first error
-                                </a>
-                            ) : undefined
-                        }
-                    />
-                    {log.length === 0 ? (
-                        <p className="bg-code px-4 py-6 font-mono text-xs text-code-muted">No output yet.</p>
-                    ) : (
-                        <ol
-                            tabIndex={0}
-                            aria-label="Deploy log"
-                            className="focus-inset max-h-[560px] overflow-auto bg-code py-2.5 font-mono text-xs leading-[1.75]"
-                        >
-                            {log.map((line, index) => (
-                                <li
-                                    key={index}
-                                    id={index === firstErrorIndex ? 'first-error' : undefined}
-                                    className={cn(
-                                        'flex scroll-mt-4 gap-3 px-4 whitespace-pre-wrap',
-                                        logColour[line.kind],
-                                    )}
-                                >
-                                    <span className="nums w-[9ch] shrink-0 text-code-muted select-none">
-                                        {formatClock(line.t)}
-                                    </span>
-                                    <span className="min-w-0 break-words">
-                                        {line.kind === 'err' && <span className="sr-only">Error: </span>}
-                                        {line.msg}
-                                    </span>
-                                </li>
-                            ))}
-                        </ol>
-                    )}
-                </Card>
+                    </Card>
+                )}
             </div>
-        </>
-    );
-}
 
-const panelLook: Record<PanelTone, { icon: LucideIcon; ring: string }> = {
-    warn: { icon: LoaderCircle, ring: 'border-attention-line bg-attention-muted text-attention-fg' },
-    bad: { icon: CircleX, ring: 'border-danger-line bg-danger-muted text-danger-fg' },
-    ok: { icon: CircleCheck, ring: 'border-success-line bg-success-muted text-success-fg' },
-    done: { icon: Undo2, ring: 'border-done-line bg-done-muted text-done-fg' },
-    neutral: { icon: CircleDashed, ring: 'border-line bg-subtle text-fg-muted' },
-};
-
-/**
- * The deploy told as a short timeline, newest last. Replay walks through
- * the moments in turn.
- */
-function Story({ panels, live }: { panels: Panel[]; live: boolean }) {
-    const [active, setActive] = useState(-1);
-    const timers = useRef<number[]>([]);
-    const reduceMotion = useReducedMotion();
-
-    useEffect(() => () => timers.current.forEach((timer) => window.clearTimeout(timer)), []);
-
-    function replay() {
-        timers.current.forEach((timer) => window.clearTimeout(timer));
-        timers.current = panels.map((_, index) => window.setTimeout(() => setActive(index), index * PANEL_MS));
-        timers.current.push(window.setTimeout(() => setActive(-1), panels.length * PANEL_MS + 600));
-    }
-
-    const caption =
-        active === -1
-            ? live
-                ? 'Still working. This fills in as it happens.'
-                : ''
-            : `Step ${active + 1} of ${panels.length}: ${panels[active].title.toLowerCase()}.`;
-
-    return (
-        <Card as="section" aria-labelledby="story-title">
-            <CardHeader
-                id="story-title"
-                title="What happened"
-                actions={
-                    panels.length > 1 && (
-                        <Button variant="invisible" size="sm" icon={Play} onClick={replay}>
-                            Replay
-                        </Button>
-                    )
-                }
-            />
-            <div className="flex items-start gap-6 px-4 py-4">
-                <ol className="flex min-w-0 max-w-3xl flex-1 flex-col">
-                    {panels.map((panel, index) => {
-                        const look = panelLook[panel.tone];
-                        const PanelIcon = look.icon;
-                        const dimmed = active !== -1 && active !== index;
-                        const last = index === panels.length - 1 && !live;
-                        return (
-                            <li
-                                key={panel.title}
-                                className={cn(
-                                    'relative flex gap-3 pb-4 transition-opacity duration-200',
-                                    last && 'pb-0',
-                                    dimmed && 'opacity-35',
-                                )}
-                            >
-                                {!last && (
-                                    <span
-                                        aria-hidden="true"
-                                        className="absolute top-7 bottom-0 left-[13px] w-px bg-line-muted"
-                                    />
-                                )}
-                                <span
-                                    className={cn(
-                                        'relative grid size-7 shrink-0 place-items-center rounded-full border',
-                                        look.ring,
-                                    )}
-                                >
-                                    <PanelIcon
-                                        size={14}
-                                        strokeWidth={2}
-                                        aria-hidden="true"
-                                        className={cn(
-                                            panel.tone === 'warn' &&
-                                                live &&
-                                                index === panels.length - 1 &&
-                                                !reduceMotion &&
-                                                'animate-spin [animation-duration:2s]',
-                                        )}
-                                    />
-                                </span>
-                                <div className="flex min-w-0 flex-1 flex-col gap-0.5 pt-1">
-                                    <div className="flex flex-wrap items-baseline gap-x-2">
-                                        <h3 className="text-sm font-semibold">{panel.title}</h3>
-                                        {panel.time && (
-                                            <time
-                                                dateTime={panel.time}
-                                                className="nums font-mono text-xs text-fg-muted"
-                                            >
-                                                {panel.time}
-                                            </time>
-                                        )}
-                                    </div>
-                                    <p className="text-sm leading-snug text-fg-muted [overflow-wrap:anywhere]">
-                                        {panel.text}
-                                    </p>
-                                </div>
-                            </li>
-                        );
-                    })}
-                    {live && (
-                        <li className="relative flex gap-3">
-                            <span className="grid size-7 shrink-0 place-items-center rounded-full border border-dashed border-line text-fg-subtle">
-                                <CircleDashed size={14} aria-hidden="true" />
+            <Card as="section" aria-labelledby="steps-title">
+                <CardHeader
+                    id="steps-title"
+                    title="Steps"
+                    actions={
+                        ordered.length > 0 ? (
+                            <span className="num text-fg-muted">
+                                {stepsDone} of {ordered.length} done
                             </span>
-                            <p className="min-w-0 flex-1 pt-1 text-sm leading-snug text-fg-muted">
-                                Next: the health check. A good answer means it is live; a bad one rolls it back
-                                automatically.
-                            </p>
-                        </li>
+                        ) : undefined
+                    }
+                />
+                {spine.length > 0 ? (
+                    <div className="px-1 pt-1">
+                        <StepSpine
+                            steps={spine}
+                            log={log}
+                            live={live}
+                            now={now}
+                            runningSince={running ? times.startOf(running) : null}
+                        />
+                    </div>
+                ) : (
+                    <p className="mx-4 mb-4 rounded-md border border-dashed border-line-strong/70 px-3 py-3 text-[12px] text-fg-subtle">
+                        Waiting in the queue. The steps appear as soon as the deploy starts.
+                    </p>
+                )}
+            </Card>
+
+            <section aria-labelledby="log-title" className="flex min-w-0 flex-col gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+                    <h2 id="log-title" className="text-title">
+                        Log
+                        <span className="num ml-2 text-[12px] font-normal text-fg-muted">
+                            {log.length === 0
+                                ? 'no output yet'
+                                : `${log.length} ${log.length === 1 ? 'line' : 'lines'}`}
+                        </span>
+                    </h2>
+                    {!live && log.length > 0 && (
+                        <Button
+                            variant="invisible"
+                            size="sm"
+                            aria-expanded={logOpen}
+                            aria-controls="deploy-log"
+                            onClick={() => setLogOpen((open) => !open)}
+                        >
+                            {logOpen ? 'Hide log' : 'Show log'}
+                        </Button>
                     )}
-                </ol>
-            </div>
-            <p role="status" className={cn('px-4 pb-3 text-xs text-fg-muted', !caption && 'sr-only')}>
-                {caption}
+                </div>
+                <div id="deploy-log" hidden={!logOpen}>
+                    {logOpen && (
+                        <LogViewer
+                            lines={log}
+                            live={live}
+                            fileName={`${site.domain}-${shortSha(deployment.sha)}.log`}
+                        />
+                    )}
+                </div>
+            </section>
+
+            <p role="status" className={cn('sr-only')}>
+                {statusNote}
             </p>
-        </Card>
+        </>
     );
 }

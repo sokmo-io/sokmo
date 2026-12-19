@@ -1,9 +1,9 @@
 import { useCallback, useSyncExternalStore } from 'react';
 
 /*
- * Light, dark or the system setting. The choice is kept in localStorage
- * (`sokmo:theme`); the script in resources/views/app.html applies it before
- * first paint, and this hook keeps `data-theme` on <html> in step after that,
+ * Dark (the default), light or the system setting. The choice is kept in
+ * localStorage (`sokmo:theme`); the script in resources/views/app.html
+ * applies it before first paint, and this hook keeps `data-theme` on <html> in step after that,
  * including when the system setting changes or another tab picks a theme.
  */
 
@@ -12,12 +12,12 @@ export type ThemeChoice = 'system' | 'light' | 'dark';
 const KEY = 'sokmo:theme';
 const DARK = '(prefers-color-scheme: dark)';
 const listeners = new Set<() => void>();
-let fallback: ThemeChoice = 'system';
+let fallback: ThemeChoice = 'dark';
 
 function read(): ThemeChoice {
     try {
         const saved = window.localStorage.getItem(KEY);
-        return saved === 'light' || saved === 'dark' ? saved : 'system';
+        return saved === 'light' || saved === 'system' ? saved : 'dark';
     } catch {
         return fallback;
     }
@@ -59,7 +59,7 @@ function subscribe(listener: () => void): () => void {
 function write(choice: ThemeChoice): void {
     fallback = choice;
     try {
-        if (choice === 'system') {
+        if (choice === 'dark') {
             window.localStorage.removeItem(KEY);
         } else {
             window.localStorage.setItem(KEY, choice);
@@ -71,9 +71,9 @@ function write(choice: ThemeChoice): void {
     listeners.forEach((listener) => listener());
 }
 
-/** The saved choice and a setter. The server renders as "system". */
+/** The saved choice and a setter. The server renders as "dark". */
 export function useTheme(): [ThemeChoice, (next: ThemeChoice) => void] {
-    const choice = useSyncExternalStore(subscribe, read, () => 'system' as ThemeChoice);
+    const choice = useSyncExternalStore(subscribe, read, () => 'dark' as ThemeChoice);
     const set = useCallback((next: ThemeChoice) => write(next), []);
     return [choice, set];
 }

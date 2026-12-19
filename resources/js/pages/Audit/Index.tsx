@@ -1,152 +1,677 @@
-import { Badge } from '@/components/Badge';
-import { Card } from '@/components/Card';
+import { Link, usePage } from '@inertiajs/react';
+import { ChevronRight, Search } from '@/components/icons';
+import { Fragment, useDeferredValue, useMemo, useRef, useState, type ReactNode } from 'react';
+
+import { Button } from '@/components/Button';
+import { Card, CardHeader } from '@/components/Card';
+import { Bars, type BarDatum } from '@/components/charts';
+import { DiaryChip, noBreakIdents } from '@/components/DiaryList';
 import { EmptyState } from '@/components/EmptyState';
-import { Icon } from '@/components/Icon';
+import { control } from '@/components/Field';
+import { Ident } from '@/components/Ident';
 import { PageHeader } from '@/components/PageHeader';
-import { formatDateTime, timeAgo } from '@/lib/format';
-import { actorIconFor, type Tone } from '@/lib/status';
-import type { ActorType } from '@/types/models';
+import { Time } from '@/components/Time';
+import { useNewIds } from '@/hooks/useChanges';
+import { useHotkey, useListNav } from '@/hooks/useHotkeys';
+import { useUrlState } from '@/hooks/useUrlState';
+import { cn } from '@/lib/cn';
+import { dayHeading, dayKey } from '@/lib/format';
+import { type Tone } from '@/lib/status';
+import type { AuditEntry } from '@/types/models';
 import type { AuditIndexPageProps } from '@/types/pages';
 
-const actorLabel: Record<ActorType, string> = {
-    user: 'person',
-    agent: 'agent',
-    github: 'GitHub',
-    sokmo: 'system',
-};
+/*
+ * The diary in the Overview's voice: "Codex tried to restart shop-worker.
+ * Denied." An activity-per-day strip on top (counted from the entries on the
+ * page), then E's feed: a glyph tile, the sentence, a mono line of ids, the
+ * time on the right. Grouped by day under sticky mono labels, filtered by
+ * who acted and how it ended (kept in the URL), each row linked to what it
+ * touched. A denied or failed row opens to show what the call held and needed.
+ */
 
-function resultTone(result: string): Tone {
+type ActorFilter = 'all' | 'user' | 'agent' | 'github' | 'sokmo';
+type ResultFilter = 'all' | 'failed' | 'denied';
+
+const actorFilters: Array<{ value: ActorFilter; label: string }> = [
+    { value: 'all', label: 'Everyone' },
+    { value: 'user', label: 'People' },
+    { value: 'agent', label: 'Agents' },
+    { value: 'github', label: 'GitHub' },
+    { value: 'sokmo', label: 'Sokmo' },
+];
+
+const resultFilters: Array<{ value: ResultFilter; label: string }> = [
+    { value: 'all', label: 'Any result' },
+    { value: 'failed', label: 'Failed' },
+    { value: 'denied', label: 'Denied' },
+];
+
+const PAGE = 50;
+
+function resultKind(result: string): 'ok' | 'failed' | 'denied' | 'other' {
     const value = result.toLowerCase();
     if (['ok', 'success', 'succeeded', 'allowed', 'done'].includes(value)) {
         return 'ok';
     }
-    if (['failed', 'error', 'denied', 'rejected', 'forbidden'].includes(value)) {
+    if (['denied', 'rejected', 'forbidden', 'unauthorized'].includes(value)) {
+        return 'denied';
+    }
+    if (['failed', 'error'].includes(value)) {
+        return 'failed';
+    }
+    return 'other';
+}
+
+function resultTone(result: string): Tone {
+    const kind = resultKind(result);
+    if (kind === 'ok') {
+        return 'ok';
+    }
+    if (kind === 'failed' || kind === 'denied') {
         return 'bad';
     }
-    if (['rolled_back', 'rolled back'].includes(value)) {
+    const value = result.toLowerCase();
+    if (value === 'rolled_back' || value === 'rolled back') {
         return 'done';
     }
-    if (['queued', 'running'].includes(value)) {
+    if (value === 'queued' || value === 'running') {
         return 'warn';
     }
     return 'neutral';
 }
 
-function Actor({ type }: { type: ActorType }) {
-    return (
-        <span className="grid size-6 shrink-0 place-items-center rounded-full border border-line bg-subtle text-fg-muted">
-            <Icon name={actorIconFor(type)} size={13} />
-        </span>
-    );
+/** A verb in two forms: what was done, and what was tried ("deployed X" / "deploy X"). */
+interface Verb {
+    done: (target: string) => string;
+    tried: (target: string) => string;
+}
+
+const verb = (past: string, base: string, after = ''): Verb => ({
+    done: (target) => `${past}${target ? ` ${target}` : ''}${after}`,
+    tried: (target) => `${base}${target ? ` ${target}` : ''}${after}`,
+});
+
+/** Actions by their audit name and their MCP tool name. */
+const verbs: Record<string, Verb> = {
+    'site.deploy': verb('deployed', 'deploy'),
+    deploy_site: verb('deployed', 'deploy'),
+    'site.rollback': {
+        done: (t) => `rolled ${t || 'a site'} back`,
+        tried: (t) => `roll ${t || 'a site'} back`,
+    },
+    rollback_site: {
+        done: (t) => `rolled ${t || 'a site'} back`,
+        tried: (t) => `roll ${t || 'a site'} back`,
+    },
+    'daemon.restart': verb('restarted', 'restart'),
+    restart_daemon: verb('restarted', 'restart'),
+    'site.create': verb('created the site', 'create the site'),
+    'site.update': verb('changed the settings of', 'change the settings of'),
+    'site.delete': verb('removed the site', 'remove the site'),
+    'site.setup': verb('set up', 'set up'),
+    'server.create': verb('added the server', 'add the server'),
+    'server.provision': verb('provisioned', 'provision'),
+    'server.delete': verb('removed the server', 'remove the server'),
+    'server.host_key': verb('re-trusted the host key of', 're-trust the host key of'),
+    'env.update': verb('changed the environment of', 'change the environment of'),
+    'env.set': verb('changed the environment of', 'change the environment of'),
+    'env.delete': verb('removed a key from', 'remove a key from'),
+    'token.create': verb('made the access token', 'make the access token'),
+    'token.revoke': verb('revoked the access token', 'revoke the access token'),
+    list_sites: verb('listed the sites', 'list the sites'),
+    list_servers: verb('listed the servers', 'list the servers'),
+    'team.switch': verb('switched to the team', 'switch to the team'),
+    login: verb('signed in', 'sign in'),
+};
+
+function sentence(entry: AuditEntry): string {
+    const known = verbs[entry.action];
+    const target = entry.target ?? '';
+    const over = entry.actor_type === 'agent' ? ' over MCP' : '';
+    const kind = resultKind(entry.result);
+    if (!known) {
+        const what = `ran ${entry.action}${target ? ` on ${target}` : ''}`;
+        return kind === 'denied'
+            ? `tried to run ${entry.action}${target ? ` on ${target}` : ''}${over}. Denied.`
+            : kind === 'failed'
+              ? `tried to run ${entry.action}${target ? ` on ${target}` : ''}${over}. It failed.`
+              : `${what}${over}.`;
+    }
+    if (kind === 'denied') {
+        return `tried to ${known.tried(target)}${over}. Denied.`;
+    }
+    if (kind === 'failed') {
+        return `tried to ${known.tried(target)}${over}. It failed.`;
+    }
+    return `${known.done(target)}${over}.`;
+}
+
+const targetPaths: Record<string, string> = {
+    site: '/sites/',
+    server: '/servers/',
+    deployment: '/deployments/',
+};
+
+/** Where a row leads: the backend's URL, else its target type and id, else a site of that domain. */
+function linkFor(entry: AuditEntry, domains: Map<string, number>): string | null {
+    if (entry.target_url) {
+        return entry.target_url;
+    }
+    if (entry.target_type && entry.target_id !== null && entry.target_id !== undefined) {
+        if (entry.target_type === 'token') {
+            return '/agents';
+        }
+        const base = targetPaths[entry.target_type];
+        if (base) {
+            return `${base}${entry.target_id}`;
+        }
+    }
+    const site = entry.target ? domains.get(entry.target) : undefined;
+    return site !== undefined ? `/sites/${site}` : null;
+}
+
+const actorWord: Record<string, string> = {
+    user: 'person',
+    agent: 'agent',
+    github: 'github',
+    sokmo: 'auto',
+};
+
+/** The mono line under a sentence: who kind, the action's name, and the token or address it came with. */
+function metaLine(entry: AuditEntry): string {
+    const meta = entry.meta ?? {};
+    return [actorWord[entry.actor_type] ?? entry.actor_type, entry.action, meta.token_name, meta.ip]
+        .filter((part): part is string => Boolean(part))
+        .join(' · ');
+}
+
+const DAYS = 14;
+
+/** Entries per day for the last 14 days, ending today: ok in the cell green, failed or denied in red. */
+function activityDays(entries: AuditEntry[], today: Date): { data: BarDatum[]; total: number; bad: number } {
+    const buckets = new Map<string, { ok: number; bad: number }>();
+    const keys: string[] = [];
+    for (let i = DAYS - 1; i >= 0; i--) {
+        const day = new Date(today.getFullYear(), today.getMonth(), today.getDate() - i);
+        const key = dayKey(day.toISOString());
+        keys.push(key);
+        buckets.set(key, { ok: 0, bad: 0 });
+    }
+    let total = 0;
+    let bad = 0;
+    for (const entry of entries) {
+        const bucket = buckets.get(dayKey(entry.created_at));
+        if (!bucket) {
+            continue;
+        }
+        const kind = resultKind(entry.result);
+        if (kind === 'failed' || kind === 'denied') {
+            bucket.bad++;
+            bad++;
+        } else {
+            bucket.ok++;
+        }
+        total++;
+    }
+    const data = keys.map((key) => {
+        const bucket = buckets.get(key) ?? { ok: 0, bad: 0 };
+        return {
+            label: key.slice(5),
+            detail: dayHeading(`${key}T12:00:00`),
+            parts: [
+                { value: bucket.ok, tone: 'ok' as const, name: 'done' },
+                {
+                    value: bucket.bad,
+                    tone: 'bad' as const,
+                    name: 'failed or denied',
+                },
+            ],
+        };
+    });
+    return { data, total, bad };
 }
 
 export default function AuditIndex({ entries }: AuditIndexPageProps) {
+    const palette = usePage().props.palette;
+    const [actor, setActor] = useUrlState('actor', 'all');
+    const [result, setResult] = useUrlState('result', 'all');
+    const [query, setQuery] = useUrlState('q', '');
+    const deferredQuery = useDeferredValue(query);
+    const [limit, setLimit] = useState(PAGE);
+    const [open, setOpen] = useState<Set<number>>(new Set());
+    const searchRef = useRef<HTMLInputElement>(null);
+
+    useHotkey('/', () => searchRef.current?.focus(), {
+        description: 'Search the diary',
+        group: 'This page',
+        enabled: entries.length > 0,
+    });
+
+    const domains = useMemo(
+        () => new Map((palette?.sites ?? []).map((site) => [site.domain, site.id] as const)),
+        [palette],
+    );
+
+    const activity = useMemo(() => activityDays(entries, new Date()), [entries]);
+
+    const filtered = useMemo(() => {
+        const words = deferredQuery.toLowerCase().split(/\s+/).filter(Boolean);
+        return entries.filter((entry) => {
+            if (actor !== 'all' && entry.actor_type !== actor) {
+                return false;
+            }
+            const kind = resultKind(entry.result);
+            if (result === 'failed' && kind !== 'failed') {
+                return false;
+            }
+            if (result === 'denied' && kind !== 'denied') {
+                return false;
+            }
+            const haystack =
+                `${entry.actor_name} ${entry.action} ${entry.target} ${entry.result} ${sentence(entry)}`.toLowerCase();
+            return words.every((word) => haystack.includes(word));
+        });
+    }, [entries, actor, result, deferredQuery]);
+
+    const shown = filtered.slice(0, limit);
+    const freshIds = useNewIds(entries.map((entry) => entry.id));
+    const links = shown.map((entry) => linkFor(entry, domains));
+    const nav = useListNav(links);
+
+    const days: Array<{
+        key: string;
+        label: string;
+        rows: Array<{ entry: AuditEntry; index: number }>;
+    }> = [];
+    shown.forEach((entry, index) => {
+        const key = dayKey(entry.created_at);
+        const last = days[days.length - 1];
+        if (last && last.key === key) {
+            last.rows.push({ entry, index });
+        } else {
+            days.push({
+                key,
+                label: dayHeading(entry.created_at),
+                rows: [{ entry, index }],
+            });
+        }
+    });
+
+    const filtering = actor !== 'all' || result !== 'all' || query !== '';
+
+    function toggle(id: number) {
+        setOpen((before) => {
+            const next = new Set(before);
+            if (next.has(id)) {
+                next.delete(id);
+            } else {
+                next.add(id);
+            }
+            return next;
+        });
+    }
+
     return (
         <>
             <PageHeader
-                icon="history"
                 title="Diary"
                 description="Everything that happened here: people, agents over MCP, GitHub pushes and Sokmo itself. Newest first."
             />
 
             {entries.length === 0 ? (
-                <EmptyState icon="audit" title="No activity yet">
-                    Every deploy, rollback, token and agent visit is recorded here.
+                <EmptyState art="diary" title="A quiet diary">
+                    Every deploy, rollback, token and agent visit is written down here, like “Claude Code deployed
+                    shop.example.com over MCP.”
                 </EmptyState>
             ) : (
-                <Card className="overflow-hidden">
-                    {/* Phones get one row per entry; the five-column table needs room. */}
-                    <ol aria-label="Diary entries, newest first" className="divide-y divide-line-muted md:hidden">
-                        {entries.map((entry) => (
-                            <li key={entry.id} className="flex flex-col gap-1.5 px-4 py-3">
-                                <div className="flex items-center gap-2">
-                                    <Actor type={entry.actor_type} />
-                                    <span className="min-w-0 flex-auto truncate text-sm">
-                                        <strong className="font-semibold">{entry.actor_name}</strong>{' '}
-                                        <span className="text-fg-muted">
-                                            · {actorLabel[entry.actor_type] ?? entry.actor_type}
-                                        </span>
+                <div className="flex flex-col gap-3.5">
+                    {activity.total > 0 && (
+                        <Card as="section" aria-labelledby="activity-title">
+                            <CardHeader
+                                id="activity-title"
+                                title="Activity"
+                                description={`per day, last ${DAYS} days`}
+                                actions={
+                                    <span className="num text-[11.5px] text-fg-muted">
+                                        <b className="font-medium text-fg">{activity.total}</b> entries
+                                        {activity.bad > 0 && (
+                                            <>
+                                                {' · '}
+                                                <span className="text-danger-fg">{activity.bad} failed or denied</span>
+                                            </>
+                                        )}
                                     </span>
-                                    <Badge tone={resultTone(entry.result)}>{entry.result}</Badge>
-                                </div>
-                                <p className="min-w-0 pl-8 font-mono text-[13px] [overflow-wrap:anywhere]">
-                                    {entry.action}
-                                    {entry.target && (
-                                        <span className="text-fg-muted">
-                                            <span aria-hidden="true"> → </span>
-                                            <span className="sr-only"> on </span>
-                                            {entry.target}
-                                        </span>
-                                    )}
-                                </p>
-                                <time
-                                    dateTime={entry.created_at}
-                                    title={formatDateTime(entry.created_at)}
-                                    className="pl-8 text-xs text-fg-muted"
-                                >
-                                    {timeAgo(entry.created_at)}
-                                </time>
-                            </li>
-                        ))}
-                    </ol>
-                    <div
-                        className="focus-inset hidden overflow-x-auto md:block"
-                        tabIndex={0}
-                        role="region"
-                        aria-label="Diary entries"
-                    >
-                        <table className="w-full min-w-[720px] border-collapse text-left text-sm">
-                            <caption className="sr-only">The diary, newest first</caption>
-                            <thead className="bg-subtle text-xs text-fg-muted">
-                                <tr className="border-b border-line">
-                                    <th scope="col" className="px-4 py-2.5 font-medium">
-                                        Actor
-                                    </th>
-                                    <th scope="col" className="px-4 py-2.5 font-medium">
-                                        Action
-                                    </th>
-                                    <th scope="col" className="px-4 py-2.5 font-medium">
-                                        Target
-                                    </th>
-                                    <th scope="col" className="px-4 py-2.5 font-medium">
-                                        Result
-                                    </th>
-                                    <th scope="col" className="px-4 py-2.5 text-right font-medium">
-                                        When
-                                    </th>
-                                </tr>
-                            </thead>
-                            <tbody className="divide-y divide-line-muted">
-                                {entries.map((entry) => (
-                                    <tr key={entry.id} className="align-middle hover:bg-subtle">
-                                        <td className="px-4 py-2.5">
-                                            <span className="flex items-center gap-2">
-                                                <Actor type={entry.actor_type} />
-                                                <span className="font-medium">{entry.actor_name}</span>
-                                                <span className="text-xs text-fg-muted">
-                                                    {actorLabel[entry.actor_type] ?? entry.actor_type}
-                                                </span>
+                                }
+                            />
+                            <div className="px-4 pt-1 pb-3.5">
+                                <Bars
+                                    label={`Diary entries per day for the last ${DAYS} days: ${activity.total} in all, ${activity.bad} failed or denied`}
+                                    height={44}
+                                    data={activity.data}
+                                    axis={[activity.data[0]?.detail ?? '', 'today']}
+                                />
+                            </div>
+                        </Card>
+                    )}
+
+                    <section aria-label="Diary entries" className="flex flex-col gap-3">
+                        <div role="search" className="flex flex-wrap items-center gap-2">
+                            <label className="relative flex min-w-0 flex-[1_1_220px]">
+                                <span className="sr-only">Search the diary</span>
+                                <Search
+                                    size={14}
+                                    aria-hidden="true"
+                                    className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-fg-subtle"
+                                />
+                                <input
+                                    ref={searchRef}
+                                    type="search"
+                                    value={query}
+                                    onChange={(event) => {
+                                        setQuery(event.target.value);
+                                        setLimit(PAGE);
+                                    }}
+                                    placeholder="Search by site, server, token or action"
+                                    aria-keyshortcuts="/"
+                                    autoComplete="off"
+                                    spellCheck={false}
+                                    className={cn(control, 'pl-8')}
+                                />
+                            </label>
+                            <Segmented
+                                label="Who"
+                                options={actorFilters}
+                                value={actor}
+                                onChange={(value) => {
+                                    setActor(value);
+                                    setLimit(PAGE);
+                                }}
+                            />
+                            <Segmented
+                                label="Result"
+                                options={resultFilters}
+                                value={result}
+                                onChange={(value) => {
+                                    setResult(value);
+                                    setLimit(PAGE);
+                                }}
+                            />
+                        </div>
+                        <p role="status" className="sr-only">
+                            {filtering ? `${filtered.length} of ${entries.length} entries match.` : ''}
+                        </p>
+
+                        {filtered.length === 0 ? (
+                            <EmptyState
+                                art="search"
+                                title="Nothing matches"
+                                action={
+                                    <Button
+                                        variant="default"
+                                        size="sm"
+                                        onClick={() => {
+                                            setActor('all');
+                                            setResult('all');
+                                            setQuery('');
+                                        }}
+                                    >
+                                        Clear the filters
+                                    </Button>
+                                }
+                            >
+                                <span className="[overflow-wrap:anywhere]">
+                                    Nothing in the diary matches
+                                    {query ? ` “${query}”` : ' these filters'}.
+                                </span>
+                            </EmptyState>
+                        ) : (
+                            <Card className="px-2 pb-2">
+                                {days.map((day) => (
+                                    <section key={day.key} aria-labelledby={`day-${day.key}`} className="flex flex-col">
+                                        <h2
+                                            id={`day-${day.key}`}
+                                            className="sticky top-[52px] z-10 -mx-2 flex items-center justify-between rounded-t-lg bg-panel px-4 pt-3.5 pb-1.5"
+                                        >
+                                            <span className="lbl">{day.label}</span>
+                                            <span className="lbl num tracking-normal normal-case">
+                                                {day.rows.length}
                                             </span>
-                                        </td>
-                                        <td className="px-4 py-2.5 font-mono text-[13px]">{entry.action}</td>
-                                        <td className="px-4 py-2.5 font-mono text-[13px] break-all text-fg-muted">
-                                            {entry.target}
-                                        </td>
-                                        <td className="px-4 py-2.5">
-                                            <Badge tone={resultTone(entry.result)}>{entry.result}</Badge>
-                                        </td>
-                                        <td className="px-4 py-2.5 text-right text-xs whitespace-nowrap text-fg-muted">
-                                            <time dateTime={entry.created_at} title={formatDateTime(entry.created_at)}>
-                                                {timeAgo(entry.created_at)}
-                                            </time>
-                                        </td>
-                                    </tr>
+                                        </h2>
+                                        <ol className="flex flex-col">
+                                            {day.rows.map(({ entry, index }) => (
+                                                <DiaryRow
+                                                    key={entry.id}
+                                                    entry={entry}
+                                                    href={links[index]}
+                                                    open={open.has(entry.id)}
+                                                    fresh={freshIds.has(entry.id)}
+                                                    onToggle={() => toggle(entry.id)}
+                                                    {...nav.rowProps(index)}
+                                                />
+                                            ))}
+                                        </ol>
+                                    </section>
                                 ))}
-                            </tbody>
-                        </table>
-                    </div>
-                </Card>
+                                {filtered.length > shown.length && (
+                                    <div className="mt-1 flex items-center gap-3 border-t border-line px-2 pt-3 pb-1">
+                                        <Button variant="default" size="sm" onClick={() => setLimit((n) => n + PAGE)}>
+                                            Load older
+                                        </Button>
+                                        <span className="num text-[11px] text-fg-subtle">
+                                            {shown.length} of {filtered.length}
+                                        </span>
+                                    </div>
+                                )}
+                            </Card>
+                        )}
+                    </section>
+                </div>
             )}
         </>
+    );
+}
+
+/** E's segmented control: a sunken track, the chosen option raised with a hairline. */
+function Segmented<T extends string>({
+    label,
+    options,
+    value,
+    onChange,
+}: {
+    label: string;
+    options: Array<{ value: T; label: string }>;
+    value: string;
+    onChange: (value: T) => void;
+}) {
+    return (
+        <div
+            role="group"
+            aria-label={label}
+            className="flex max-w-full gap-[3px] overflow-x-auto rounded-[7px] border border-line bg-sunken p-[3px] [scrollbar-width:none] max-sm:w-full"
+        >
+            {options.map((option) => (
+                <button
+                    key={option.value}
+                    type="button"
+                    aria-pressed={value === option.value}
+                    onClick={() => onChange(option.value)}
+                    className={cn(
+                        'flex h-6 shrink-0 items-center rounded-[5px] px-2.5 text-[12px] font-medium whitespace-nowrap transition-colors duration-[120ms] focus-inset pointer-coarse:h-8 max-sm:flex-1 max-sm:justify-center',
+                        value === option.value
+                            ? 'bg-raised text-fg shadow-[inset_0_0_0_1px_var(--color-line-strong)] light:bg-panel'
+                            : 'text-fg-muted hover:text-fg',
+                    )}
+                >
+                    {option.label}
+                </button>
+            ))}
+        </div>
+    );
+}
+
+interface DiaryRowProps {
+    entry: AuditEntry;
+    /** Arrived since the page opened: slides in. */
+    fresh?: boolean;
+    href: string | null;
+    open: boolean;
+    onToggle: () => void;
+    'data-kbd-active'?: true;
+    ref?: (node: HTMLElement | null) => void;
+}
+
+const resultChip: Partial<Record<Tone, string>> = {
+    bad: 'bg-danger-muted text-danger-fg',
+    warn: 'bg-attention-muted text-attention-fg',
+    done: 'bg-raised text-fg-2',
+    neutral: 'bg-raised text-fg-muted',
+    info: 'bg-info-muted text-info-fg',
+};
+
+function DiaryRow({ entry, href, open, onToggle, fresh, ...keys }: DiaryRowProps) {
+    const kind = resultKind(entry.result);
+    const tone = resultTone(entry.result);
+    const expandable = kind === 'denied' || kind === 'failed';
+    const text = sentence(entry);
+    const detailsId = `diary-${entry.id}-details`;
+    const meta = metaLine(entry);
+    const body = (
+        <>
+            <strong className="font-semibold text-fg">{entry.actor_name}</strong> {noBreakIdents(text)}
+        </>
+    );
+
+    return (
+        <li {...keys} className={cn('kbd-row relative rounded-md', fresh && 'ui-new-row')}>
+            <div className="ui-lift grid grid-cols-[28px_minmax(0,1fr)_auto] items-start gap-x-[11px] rounded-md px-2 py-[9px] hover:bg-hover">
+                <DiaryChip entry={{ actor_type: entry.actor_type, text }} />
+                <div className="min-w-0">
+                    <p className="text-[12.5px] leading-[1.35] text-fg [overflow-wrap:anywhere]">
+                        {href ? (
+                            <Link href={href} className="stretch-link hover:underline hover:decoration-line-strong">
+                                {body}
+                            </Link>
+                        ) : (
+                            body
+                        )}
+                    </p>
+                    <div className="mt-[3px] flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                        {meta && (
+                            <p className="min-w-0 truncate font-mono text-[11px] text-fg-subtle" title={meta}>
+                                {meta}
+                            </p>
+                        )}
+                        {tone !== 'ok' && (
+                            <span
+                                className={cn(
+                                    'inline-flex h-[18px] items-center gap-1.5 rounded-full px-1.5 font-mono text-[10.5px] font-medium',
+                                    resultChip[tone],
+                                )}
+                            >
+                                <i aria-hidden="true" className="size-1.5 rounded-full bg-current" />
+                                {entry.result.replace(/_/g, ' ')}
+                            </span>
+                        )}
+                        {expandable && (
+                            <button
+                                type="button"
+                                onClick={onToggle}
+                                aria-expanded={open}
+                                aria-controls={detailsId}
+                                className="relative z-[1] -my-1 inline-flex h-6 items-center gap-0.5 rounded-sm px-1 font-mono text-[11px] text-fg-muted hover:bg-hover hover:text-fg pointer-coarse:h-8"
+                            >
+                                <ChevronRight
+                                    size={12}
+                                    aria-hidden="true"
+                                    className={cn('transition-transform duration-150', open && 'rotate-90')}
+                                />
+                                details
+                            </button>
+                        )}
+                    </div>
+                </div>
+                <Time at={entry.created_at} mode="short" className="num pt-px text-[11px] text-fg-subtle" />
+            </div>
+            {expandable && open && <DeniedDetails id={detailsId} entry={entry} />}
+        </li>
+    );
+}
+
+/** What a denied or failed call carried: the token, the scope it needed against the one it held, where from. */
+function DeniedDetails({ id, entry }: { id: string; entry: AuditEntry }) {
+    const meta = entry.meta ?? {};
+    const rows: Array<{ label: string; value: ReactNode }> = [];
+    const token = meta.token_name ?? (entry.actor_type === 'agent' ? entry.actor_name : null);
+    if (token) {
+        rows.push({
+            label: 'Token',
+            value: <span className="font-mono">{token}</span>,
+        });
+    }
+    rows.push({
+        label: entry.actor_type === 'agent' ? 'MCP tool' : 'Action',
+        value: <span className="font-mono">{entry.action}</span>,
+    });
+    if (entry.target) {
+        rows.push({
+            label: 'Target',
+            value: <span className="font-mono">{entry.target}</span>,
+        });
+    }
+    if (meta.required_scope || meta.held_scope) {
+        rows.push({
+            label: 'Scope',
+            value: (
+                <span>
+                    needed <strong className="font-mono font-medium text-fg">{meta.required_scope ?? '?'}</strong>, held{' '}
+                    <strong className="font-mono font-medium text-danger-fg">{meta.held_scope ?? '?'}</strong>
+                </span>
+            ),
+        });
+    }
+    if (meta.step) {
+        rows.push({ label: 'Step', value: meta.step });
+    }
+    if (meta.reason) {
+        rows.push({ label: 'Reason', value: meta.reason });
+    }
+    if (meta.ip) {
+        rows.push({
+            label: 'From',
+            value: <Ident kind="ip" value={meta.ip} showCopy />,
+        });
+    }
+    rows.push({
+        label: 'When',
+        value: <Time at={entry.created_at} mode="date" />,
+    });
+    const thin = !meta.required_scope && !meta.held_scope && !meta.ip && !meta.reason && !meta.step;
+
+    return (
+        <div
+            id={id}
+            className="mx-2 mb-2 flex flex-col gap-2 rounded-md border border-line bg-sunken px-3 py-2.5 sm:ml-[47px]"
+        >
+            <dl className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-[12px]">
+                {rows.map((row) => (
+                    <Fragment key={row.label}>
+                        <dt className="lbl pt-0.5">{row.label}</dt>
+                        <dd className="min-w-0 text-fg [overflow-wrap:anywhere]">{row.value}</dd>
+                    </Fragment>
+                ))}
+            </dl>
+            {thin && (
+                <p className="text-[11.5px] text-fg-subtle">Sokmo recorded no scope, IP or reason for this entry.</p>
+            )}
+            {entry.actor_type === 'agent' && resultKind(entry.result) === 'denied' && (
+                <p className="text-[11.5px] text-fg-muted">
+                    To allow it, make a token with a wider scope on the{' '}
+                    <Link href="/agents" className="font-medium text-accent-fg hover:underline">
+                        Agents
+                    </Link>{' '}
+                    page.
+                </p>
+            )}
+        </div>
     );
 }

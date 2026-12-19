@@ -1,7 +1,7 @@
 /*
  * sokmo.io. Calm and dense, in the manner of GitHub and Linear (decisions 0020, 0021):
- * neutral surfaces, 1px borders, little shadow, one accent. The colour values are the
- * panel's own (resources/css/app.css), so the site and the product look the same.
+ * neutral surfaces, 1px borders, little shadow, one accent: the brand green
+ * (decision 0023), used only for the primary action, the current item, focus and the logo.
  * Light or dark follows prefers-color-scheme.
  */
 
@@ -17,11 +17,18 @@
   --line: #d1d9e0;
   --line-muted: #e3e8ed;
 
-  --accent: #bc520c;
-  --accent-hover: #a8470a;
-  --accent-fg: #b34a00;
-  --accent-muted: #fff1e5;
-  --accent-line: #f3b582;
+  /* Brand green (decision 0023): primary actions, the current item, focus, the logo. */
+  --accent: #0e7a4c;
+  --accent-hover: #0b6640;
+  --accent-fg: #0e7a4c;
+  --accent-muted: #e3f5ec;
+  --accent-line: #8fd3b2;
+  --brand: #188f5b;
+
+  /* Work in progress is a status, so it is blue, not the brand green. */
+  --busy: #0969da;
+  --busy-dot: #0969da;
+  --busy-muted: #ddf4ff;
 
   --ok: #1a7f37;
   --ok-dot: #1f883d;
@@ -61,11 +68,16 @@
     --line: #3d444d;
     --line-muted: #2a313c;
 
-    --accent: #bc520c;
-    --accent-hover: #c0550e;
-    --accent-fg: #f0883e;
-    --accent-muted: rgb(219 109 40 / 0.15);
-    --accent-line: rgb(219 109 40 / 0.45);
+    --accent: #0e7a4c;
+    --accent-hover: #11875a;
+    --accent-fg: #52d69c;
+    --accent-muted: rgb(70 200 140 / 0.11);
+    --accent-line: rgb(70 200 140 / 0.38);
+    --brand: #2fbf7f;
+
+    --busy: #4493f8;
+    --busy-dot: #4493f8;
+    --busy-muted: rgb(56 139 253 / 0.15);
 
     --ok: #3fb950;
     --ok-dot: #3fb950;
@@ -187,14 +199,14 @@ code, kbd {
 
 /* ---------- Small parts ---------- */
 
-/* The logo (design/logo): an orange mark and the "sokmo" wordmark, drawn from
+/* The logo (design/logo): a green mark and the "sokmo" wordmark, drawn from
    the #logo-mark and #logo-word symbols at the end of index.html. */
 .logo {
   display: block;
   height: 24px;
   width: calc(24px * 185.37 / 48);
   flex: none;
-  fill: #f26412;
+  fill: var(--brand);
 }
 .logo use[href='#logo-word'] { fill: #171819; }
 @media (prefers-color-scheme: dark) {
@@ -274,7 +286,7 @@ code, kbd {
 .badge-ok { color: var(--ok); background: var(--ok-muted); border-color: transparent; }
 .badge-warn { color: var(--warn); background: var(--warn-muted); border-color: transparent; }
 .badge-bad { color: var(--bad); background: var(--bad-muted); border-color: transparent; }
-.badge-busy { color: var(--accent-fg); background: var(--accent-muted); border-color: transparent; }
+.badge-busy { color: var(--busy); background: var(--busy-muted); border-color: transparent; }
 
 .led {
   display: inline-block;
@@ -746,7 +758,7 @@ h3 { font-size: 16px; font-weight: 600; letter-spacing: -0.01em; line-height: 1.
 .truths dd[data-tone='ok'] .led { background: var(--ok-dot); }
 .truths dd[data-tone='warn'] .led { background: var(--warn-dot); }
 .truths dd[data-tone='bad'] .led { background: var(--bad-dot); }
-.truths dd[data-tone='busy'] .led { background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+.truths dd[data-tone='busy'] .led { background: var(--busy-dot); animation: pulse 1.2s ease-in-out infinite; }
 
 .run-body {
   display: grid;

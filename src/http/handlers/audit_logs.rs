@@ -4,6 +4,7 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::Serialize;
 
+use crate::http::resources::{AuditDetail, AuditTarget};
 use crate::models::{ActorType, AuditLog, Team, User};
 
 const ENTRIES_SHOWN: u64 = 200;
@@ -17,21 +18,30 @@ struct Entry {
     target: String,
     result: String,
     created_at: Timestamp,
+    #[serde(flatten)]
+    link: AuditTarget,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    meta: Option<AuditDetail>,
 }
 
 pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
     let team = Team::current(&user).await?;
 
-    let entries: Vec<Entry> = AuditLog::query()
+    let logs = AuditLog::query()
         .filter(AuditLog::team_id.eq(team.id))
         .order_by(AuditLog::created_at.desc())
         .order_by(AuditLog::id.desc())
         .limit(ENTRIES_SHOWN)
         .get()
-        .await?
+        .await?;
+    let links = AuditTarget::resolve(team.id, &logs).await?;
+    let entries: Vec<Entry> = logs
         .into_iter()
-        .map(|entry| Entry {
+        .zip(links)
+        .map(|(entry, link)| Entry {
             id: entry.id,
+            meta: AuditDetail::of(&entry),
+            link,
             actor_type: entry.actor_type,
             actor_name: entry.actor_name,
             action: entry.action,

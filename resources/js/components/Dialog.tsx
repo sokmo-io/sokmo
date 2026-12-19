@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, type ReactNode } from 'react';
 
 import { cn } from '@/lib/cn';
 import { trapTab } from '@/lib/focus';
-import { Icon, type IconSource } from './Icon';
+import type { IconSource } from './Icon';
 
 interface DialogProps {
     open: boolean;
@@ -10,6 +10,7 @@ interface DialogProps {
     onClose: () => void;
     title: ReactNode;
     description?: ReactNode;
+    /** Accepted for older call sites; dialogs carry no picture. */
     icon?: IconSource;
     children?: ReactNode;
     /** While true, Escape and the backdrop do nothing (a request is running). */
@@ -22,7 +23,7 @@ interface DialogProps {
  * page inert, so focus stays inside; Escape closes it; focus goes back to
  * whatever opened it. The first element marked data-autofocus gets focus.
  */
-export function Dialog({ open, onClose, title, description, icon, children, locked = false, className }: DialogProps) {
+export function Dialog({ open, onClose, title, description, children, locked = false, className }: DialogProps) {
     const ref = useRef<HTMLDialogElement>(null);
     const returnTo = useRef<HTMLElement | null>(null);
     const titleId = useId();
@@ -61,27 +62,25 @@ export function Dialog({ open, onClose, title, description, icon, children, lock
                 }
             }}
             className={cn(
-                'ui-dialog m-auto w-[min(448px,calc(100vw-2rem))] rounded-xl border-0 bg-overlay p-0 text-fg shadow-overlay',
+                'ui-dialog m-auto w-[min(440px,calc(100vw-2rem))] rounded-lg border border-line-strong bg-overlay p-0 text-fg shadow-[0_24px_60px_-12px_var(--s-shadow-strong)]',
                 className,
             )}
         >
             {open && (
                 <div className="flex flex-col gap-4 p-4 sm:p-5">
                     <div className="flex items-start gap-3">
-                        {icon && (
-                            <span className="grid size-8 shrink-0 place-items-center rounded-md border border-line bg-subtle text-fg-muted">
-                                <Icon name={icon} size={16} />
-                            </span>
-                        )}
-                        <div className="flex min-w-0 flex-col gap-1 pt-1">
+                        <div className="flex min-w-0 flex-col gap-1">
                             <h2
                                 id={titleId}
-                                className="text-base leading-snug font-semibold text-balance [overflow-wrap:anywhere]"
+                                className="text-[14px] leading-5 font-semibold tracking-[-0.01em] text-balance [overflow-wrap:anywhere]"
                             >
                                 {title}
                             </h2>
                             {description && (
-                                <div id={descriptionId} className="text-sm leading-relaxed text-pretty text-fg-muted">
+                                <div
+                                    id={descriptionId}
+                                    className="text-[12.5px] leading-relaxed text-pretty text-fg-muted"
+                                >
                                     {description}
                                 </div>
                             )}

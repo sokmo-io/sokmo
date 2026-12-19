@@ -2,95 +2,185 @@ import { cn } from '@/lib/cn';
 import { timeAgo } from '@/lib/format';
 import type { HealthCheck } from '@/types/models';
 
-type Health = 'ok' | 'slow' | 'fail';
+/** One check: a list row may send it without its time. */
+export interface PulseCheck {
+    status_code: number;
+    /** Missing when the check got no answer. */
+    response_ms?: number | null;
+    checked_at?: HealthCheck['checked_at'];
+}
 
-function healthOf(check: HealthCheck): Health {
+type Health = 'ok' | 'client' | 'fail';
+
+function healthOf(check: PulseCheck): Health {
     if (check.status_code >= 200 && check.status_code < 400) {
         return 'ok';
     }
     if (check.status_code >= 400 && check.status_code < 500) {
-        return 'slow';
+        return 'client';
     }
     return 'fail';
 }
 
-const barColor: Record<Health, string> = {
-    ok: 'bg-success-emphasis',
-    slow: 'bg-attention-emphasis',
-    fail: 'bg-danger-emphasis',
-};
+/** " in 41 ms", or nothing when the time is unknown. */
+function answerTime(check: PulseCheck): string {
+    return typeof check.response_ms === 'number' ? ` in ${check.response_ms} ms` : '';
+}
 
-function median(values: number[]): number | null {
+function quantile(values: number[], q: number): number | null {
     if (values.length === 0) {
         return null;
     }
     const sorted = [...values].sort((a, b) => a - b);
-    const middle = Math.floor(sorted.length / 2);
-    return sorted.length % 2 ? sorted[middle] : Math.round((sorted[middle - 1] + sorted[middle]) / 2);
+    const i = (sorted.length - 1) * q;
+    const lo = Math.floor(i);
+    const hi = Math.ceil(i);
+    return Math.round(sorted[lo] + (sorted[hi] - sorted[lo]) * (i - lo));
 }
 
+/** A round top for the scale, so bar heights read against a stated ceiling. */
+function ceiling(ms: number): number {
+    const steps = [50, 100, 200, 300, 500, 1000, 2000, 5000, 10000];
+    return steps.find((step) => step >= ms) ?? Math.ceil(ms / 10000) * 10000;
+}
+
+const barTone: Record<Health, string> = {
+    ok: 'bg-cell-ok',
+    client: 'bg-cell-warn',
+    fail: 'bg-cell-bad',
+};
+
 interface PulseProps {
-    checks: HealthCheck[];
-    /** Slots to draw; missing checks show as empty slots on the left. */
+    checks: PulseCheck[];
+    /** Slots to draw; checks not made yet show as faint stubs on the left. */
     slots?: number;
+    /** `full` for a site page, `compact` for a list row. */
+    variant?: 'full' | 'compact';
+    /** Pixel height of the compact strip (22 by default). */
+    height?: number;
     className?: string;
 }
 
 /**
- * The site's heartbeat: one bar per health check, taller when slower,
- * coloured by the answer. A failed check is drawn full height.
+ * The health strip (direction E): the last checks as small rounded bars,
+ * oldest on the left. A passing check is a healthy-green bar whose height
+ * is its response time against a round ceiling; a failed check is a
+ * full-height red bar (a 4xx amber), so a bad stretch reads at a glance
+ * and, by height, without colour. Checks not made yet are faint stubs,
+ * never zeros.
  */
-export function Pulse({ checks, slots = 60, className }: PulseProps) {
+export function Pulse({ checks, slots = 60, variant = 'full', height: compactHeight = 22, className }: PulseProps) {
     const recent = checks.slice(-slots);
     const passing = recent.filter((check) => healthOf(check) === 'ok');
-    const typical = median(passing.map((check) => check.response_ms));
-    const times = passing.map((check) => check.response_ms);
-    const fastest = times.length > 0 ? Math.min(...times) : 0;
-    const slowest = times.length > 0 ? Math.max(...times) : 0;
-    const spread = Math.max(1, slowest - fastest);
+    const failing = recent.length - passing.length;
+    const timed = passing.map((check) => check.response_ms).filter((ms): ms is number => typeof ms === 'number');
+    const p50 = quantile(timed, 0.5);
+    const p95 = quantile(timed, 0.95);
+    const slowest = timed.length > 0 ? Math.max(...timed) : 0;
+    const top = ceiling(Math.max(slowest, 1));
     const empty = Math.max(0, slots - recent.length);
     const last = recent.at(-1);
+    const compact = variant === 'compact';
+    const height = compact ? compactHeight : 56;
 
     const summary =
         recent.length === 0
             ? 'No health checks yet.'
             : `${passing.length} of ${recent.length} recent health checks passed` +
-              (typical !== null ? `, typical response ${typical} ms` : '') +
+              (failing > 0 ? `, ${failing} failed` : '') +
+              (p50 !== null ? `, typical response ${p50} ms` : '') +
+              (last ? `, last answer ${last.status_code}${answerTime(last)}` : '') +
               '.';
 
+    const strip = (
+        <div
+            role="img"
+            aria-label={summary}
+            className={cn(
+                'flex items-end',
+                compact ? (slots > 30 ? 'gap-px' : 'gap-[2px]') : 'gap-[3px] max-sm:gap-[2px]',
+            )}
+            style={{ height }}
+        >
+            {Array.from({ length: empty }, (_, index) => (
+                <span
+                    key={`empty-${index}`}
+                    className={cn('min-w-0 flex-1 rounded-[1.5px] bg-cell-off', compact ? 'h-[2px]' : 'h-[3px]')}
+                />
+            ))}
+            {recent.map((check, index) => {
+                const health = healthOf(check);
+                const ok = health === 'ok';
+                // A passing bar keeps a visible floor so a fast check never vanishes.
+                const share = ok ? Math.max(0.28, Math.min(1, (check.response_ms ?? top) / top)) : 1;
+                return (
+                    <span
+                        key={`${check.checked_at ?? ''}-${index}`}
+                        title={`${check.status_code}${answerTime(check)}${check.checked_at ? `, ${timeAgo(check.checked_at)}` : ''}`}
+                        className={cn(
+                            'min-w-0 flex-1',
+                            compact ? 'rounded-[1.5px]' : 'rounded-[2px]',
+                            barTone[health],
+                            !compact && 'transition-opacity duration-100 hover:opacity-80',
+                        )}
+                        style={{ height: `${share * 100}%` }}
+                    />
+                );
+            })}
+        </div>
+    );
+
+    if (compact) {
+        return <div className={cn('w-full', className)}>{strip}</div>;
+    }
+
     return (
-        <figure className={cn('flex flex-col gap-2', className)}>
-            <div role="img" aria-label={summary} className="flex h-16 items-end gap-[2px]">
-                {Array.from({ length: empty }, (_, index) => (
-                    <span key={`empty-${index}`} className="h-1 flex-1 rounded-[1px] bg-line-muted" />
-                ))}
-                {recent.map((check, index) => {
-                    const health = healthOf(check);
-                    const height =
-                        health === 'ok' ? 30 + Math.round(((check.response_ms - fastest) / spread) * 70) : 100;
-                    return (
-                        <span
-                            key={`${check.checked_at}-${index}`}
-                            className={cn('flex-1 rounded-[1px]', barColor[health], health === 'ok' && 'opacity-80')}
-                            style={{ height: `${height}%` }}
-                        />
-                    );
-                })}
-            </div>
-            <figcaption className="flex flex-wrap justify-between gap-x-4 gap-y-1 text-xs text-fg-muted">
+        <figure className={cn('flex min-w-0 flex-col gap-2', className)}>
+            <figcaption className="flex flex-wrap items-baseline gap-x-4 gap-y-1 font-mono text-[11.5px] text-fg-muted">
                 <span>
-                    <strong className="nums font-semibold text-fg">
+                    <b className="font-medium text-fg">
                         {passing.length}/{recent.length}
-                    </strong>{' '}
-                    checks passed
+                    </b>{' '}
+                    ok
+                    {failing > 0 && (
+                        <>
+                            {' · '}
+                            <b className="font-medium text-danger-fg">{failing}</b> failed
+                        </>
+                    )}
                 </span>
-                {typical !== null && (
+                {p50 !== null && (
                     <span>
-                        typical <strong className="nums font-semibold text-fg">{typical} ms</strong>
+                        p50 <b className="font-medium text-fg">{p50}</b> ms
                     </span>
                 )}
-                {last && <span>last check {timeAgo(last.checked_at)}</span>}
+                {p95 !== null && (
+                    <span>
+                        p95 <b className="font-medium text-fg">{p95}</b> ms
+                    </span>
+                )}
+                {last && (
+                    <span className="max-sm:basis-full">
+                        last{' '}
+                        <b className={cn('font-medium', healthOf(last) === 'ok' ? 'text-fg' : 'text-danger-fg')}>
+                            {last.status_code}
+                        </b>
+                        {answerTime(last)}
+                        {last.checked_at && <span className="font-sans"> · {timeAgo(last.checked_at)}</span>}
+                    </span>
+                )}
+                {recent.length === 0 && (
+                    <span className="font-sans">No checks yet. The first one runs after the first deploy.</span>
+                )}
             </figcaption>
+            {strip}
+            <div aria-hidden="true" className="flex justify-between font-mono text-[10.5px] text-fg-subtle">
+                <span>
+                    {recent.length < slots ? `${recent.length} of ${slots} checks so far` : `${slots} checks ago`}
+                </span>
+                <span>bar = response, top {top} ms</span>
+                <span>now</span>
+            </div>
         </figure>
     );
 }

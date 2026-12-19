@@ -73,101 +73,116 @@ export default function ServersCreate() {
     return (
         <>
             <PageHeader
-                icon="server"
                 crumbs={[{ label: 'Servers', href: '/servers' }, { label: 'New' }]}
                 title="Add a server"
                 description="Add a fresh Ubuntu 24.04 server you can reach as root over SSH. Sokmo sets it up in seven steps, then monitors it."
             />
 
-            <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
-                <section aria-label="Server details" className="min-w-0 max-w-2xl">
-                    <form ref={formRef} onSubmit={submit} className="flex flex-col gap-5" noValidate>
-                        <Field
-                            label="Name"
-                            hint="Something short you'll recognise, like sg-prod-1."
-                            error={form.errors.name}
-                        >
-                            {({ id, describedBy, invalid }) => (
-                                <TextInput
-                                    id={id}
-                                    aria-describedby={describedBy}
-                                    aria-invalid={invalid}
-                                    value={form.data.name}
-                                    onChange={(event) => set('name', event.target.value)}
-                                    autoComplete="off"
-                                    spellCheck={false}
-                                    required
-                                />
-                            )}
-                        </Field>
-
-                        <div className="grid grid-cols-1 gap-5 sm:grid-cols-[minmax(0,1fr)_120px]">
-                            <Field label="IP address" error={form.errors.ip_address}>
+            <div className="grid grid-cols-1 items-start gap-x-4 gap-y-4 lg:grid-cols-[minmax(0,1fr)_300px]">
+                <Card as="section" aria-labelledby="details-title" className="min-w-0">
+                    <CardHeader id="details-title" title="Server details" description="reachable as root over SSH" />
+                    <form ref={formRef} onSubmit={submit} className="flex flex-col" noValidate>
+                        <div className="flex flex-col gap-5 border-t border-line px-4 pt-4 pb-5">
+                            <Field
+                                label="Name"
+                                hint="Something short you'll recognise, like sg-prod-1."
+                                error={form.errors.name}
+                            >
                                 {({ id, describedBy, invalid }) => (
                                     <TextInput
                                         id={id}
-                                        mono
-                                        inputMode="decimal"
                                         aria-describedby={describedBy}
                                         aria-invalid={invalid}
-                                        value={form.data.ip_address}
-                                        onChange={(event) => set('ip_address', event.target.value)}
-                                        placeholder="203.0.113.10"
+                                        value={form.data.name}
+                                        onChange={(event) => set('name', event.target.value)}
                                         autoComplete="off"
                                         spellCheck={false}
                                         required
                                     />
                                 )}
                             </Field>
-                            <Field label="SSH port" error={form.errors.ssh_port}>
+
+                            <div className="grid grid-cols-1 gap-5 sm:grid-cols-[minmax(0,1fr)_120px]">
+                                <Field label="IP address" error={form.errors.ip_address}>
+                                    {({ id, describedBy, invalid }) => (
+                                        <TextInput
+                                            id={id}
+                                            mono
+                                            inputMode="decimal"
+                                            aria-describedby={describedBy}
+                                            aria-invalid={invalid}
+                                            value={form.data.ip_address}
+                                            onChange={(event) => set('ip_address', event.target.value)}
+                                            placeholder="203.0.113.10"
+                                            autoComplete="off"
+                                            spellCheck={false}
+                                            required
+                                        />
+                                    )}
+                                </Field>
+                                <Field label="SSH port" error={form.errors.ssh_port}>
+                                    {({ id, describedBy, invalid }) => (
+                                        <TextInput
+                                            id={id}
+                                            mono
+                                            type="number"
+                                            min={1}
+                                            max={65535}
+                                            aria-describedby={describedBy}
+                                            aria-invalid={invalid}
+                                            value={form.data.ssh_port}
+                                            onChange={(event) => set('ssh_port', Number(event.target.value))}
+                                            required
+                                        />
+                                    )}
+                                </Field>
+                            </div>
+
+                            <Choice<ServerProvider>
+                                legend="Where does it live?"
+                                name="provider"
+                                value={form.data.provider}
+                                onChange={(value) => form.setData('provider', value)}
+                                error={form.errors.provider}
+                                options={[
+                                    {
+                                        value: 'digitalocean',
+                                        label: 'DigitalOcean',
+                                        description: 'A droplet you created',
+                                    },
+                                    {
+                                        value: 'custom',
+                                        label: 'Somewhere else',
+                                        description: 'Any Ubuntu 24.04 server',
+                                    },
+                                ]}
+                            />
+
+                            <Field
+                                label="Size (optional)"
+                                hint="For your own reference, like 2 vCPU · 2 GB."
+                                error={form.errors.size_label}
+                            >
                                 {({ id, describedBy, invalid }) => (
                                     <TextInput
                                         id={id}
-                                        mono
-                                        type="number"
-                                        min={1}
-                                        max={65535}
                                         aria-describedby={describedBy}
                                         aria-invalid={invalid}
-                                        value={form.data.ssh_port}
-                                        onChange={(event) => set('ssh_port', Number(event.target.value))}
-                                        required
+                                        value={form.data.size_label}
+                                        onChange={(event) => form.setData('size_label', event.target.value)}
+                                        autoComplete="off"
                                     />
                                 )}
                             </Field>
                         </div>
-
-                        <Choice<ServerProvider>
-                            legend="Where does it live?"
-                            name="provider"
-                            value={form.data.provider}
-                            onChange={(value) => form.setData('provider', value)}
-                            error={form.errors.provider}
-                            options={[
-                                { value: 'digitalocean', label: 'DigitalOcean', description: 'A droplet you created' },
-                                { value: 'custom', label: 'Somewhere else', description: 'Any Ubuntu 24.04 server' },
-                            ]}
-                        />
-
-                        <Field
-                            label="Size (optional)"
-                            hint="For your own reference, like 2 vCPU · 2 GB."
-                            error={form.errors.size_label}
-                        >
-                            {({ id, describedBy, invalid }) => (
-                                <TextInput
-                                    id={id}
-                                    aria-describedby={describedBy}
-                                    aria-invalid={invalid}
-                                    value={form.data.size_label}
-                                    onChange={(event) => form.setData('size_label', event.target.value)}
-                                    autoComplete="off"
-                                />
-                            )}
-                        </Field>
-
-                        <div className="flex flex-wrap gap-2 border-t border-line-muted pt-5">
-                            <Button type="submit" icon="server" loading={form.processing} loadingText="Adding…">
+                        <div className="flex flex-wrap gap-2 border-t border-line px-4 py-3">
+                            <Button
+                                type="submit"
+                                icon="server"
+                                variant="primary"
+                                loading={form.processing}
+                                loadingText="Adding…"
+                            >
                                 Add server
                             </Button>
                             <Button href="/servers" variant="default">
@@ -175,20 +190,27 @@ export default function ServersCreate() {
                             </Button>
                         </div>
                     </form>
-                </section>
+                </Card>
 
                 <Card as="aside" aria-labelledby="plan-title" className="lg:sticky lg:top-6">
-                    <CardHeader
-                        id="plan-title"
-                        title="What happens next"
-                        description="After you add it, you get an SSH key for root's authorized_keys. Once it is on the server, press Start and Sokmo works through these steps."
-                    />
-                    <ol className="flex flex-col divide-y divide-line-muted">
+                    <CardHeader id="plan-title" title="What happens next" />
+                    <p className="border-t border-line px-4 pt-3 pb-2 text-[12.5px] leading-relaxed text-fg-muted">
+                        After you add it, you get an SSH key for root&apos;s authorized_keys. Once it is on the server,
+                        press Start and Sokmo works through these steps.
+                    </p>
+                    <ol className="px-4 pt-1 pb-3">
                         {provisionLabels.map((label, index) => (
-                            <li key={label} className="flex min-h-10 items-center gap-3 px-4 py-2 text-sm">
+                            <li
+                                key={label}
+                                className="relative flex min-h-9 items-center gap-3 text-[12.5px] text-fg-2"
+                            >
                                 <span
                                     aria-hidden="true"
-                                    className="nums grid size-5 shrink-0 place-items-center rounded-full border border-line bg-subtle text-[11px] font-semibold text-fg-muted"
+                                    className={`absolute left-[10.5px] w-px bg-line ${index === 0 ? 'top-1/2' : 'top-0'} ${index === provisionLabels.length - 1 ? 'bottom-1/2' : 'bottom-0'}`}
+                                />
+                                <span
+                                    aria-hidden="true"
+                                    className="num relative z-[1] grid size-[22px] shrink-0 place-items-center rounded-full border border-line-strong bg-panel text-[10.5px] text-fg-muted"
                                 >
                                     {index + 1}
                                 </span>

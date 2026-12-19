@@ -1,11 +1,13 @@
 import { Link, usePage } from '@inertiajs/react';
 import { useCallback, useEffect, useState, type FocusEvent, type PointerEvent } from 'react';
 
-import { LogOut as LogOutIcon, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Search, Sun, X } from 'lucide-react';
+import { LogOut as LogOutIcon, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Search, Sun, X } from '@/components/icons';
 
+import { useFleetCounts } from '@/hooks/useFleetCounts';
 import { useTheme, type ThemeChoice } from '@/hooks/useTheme';
 import { cn } from '@/lib/cn';
 import { initials, plural } from '@/lib/format';
+import { keyCaps, withShortcut } from '@/lib/hotkeys';
 import type { IconName } from '@/lib/status';
 
 import { openPalette, useShortcutLabel } from './CommandPalette';
@@ -16,8 +18,11 @@ import { Spinner } from './Spinner';
 import { TeamSwitcher } from './TeamSwitcher';
 
 /*
- * The panel's navigation, quiet as Linear's: the logo, the team, search and the grouped links with line icons. Drawn full width in the desktop sidebar and the phone
- * drawer, and as an icon rail when the desktop sidebar is collapsed.
+ * The panel's navigation, as direction E: the logo, the team, then tiny mono
+ * uppercase section labels (Fleet, Record, Panel) over links with 1.5px line
+ * icons, counts and a red badge when something is broken. Drawn full width
+ * in the desktop sidebar and the phone drawer, and as an icon rail when the
+ * desktop sidebar is collapsed. Search lives in the top bar (⌘K).
  */
 
 type Hint = 'sites' | 'servers';
@@ -30,8 +35,10 @@ interface NavLink {
     match: string[];
     /** Skip hover prefetch: settings pages make a one-time form state on every load. */
     noPrefetch?: boolean;
-    /** Which status hint this link carries. */
+    /** Which status hint and count this link carries. */
     hint?: Hint;
+    /** Its G-then-X shortcut. */
+    keys?: string;
 }
 
 interface NavGroup {
@@ -39,84 +46,90 @@ interface NavGroup {
     links: NavLink[];
 }
 
-// Deployments and databases have no list pages yet: deployments open from a
-// site, so /deployments/* lights up Sites. Add them here when the pages land.
+// There is no deploys list page yet: Deploys opens the diary filtered to deploys,
+// and a single deploy (/deployments/*) lights it up.
 const groups: NavGroup[] = [
-    { label: null, links: [{ label: 'Overview', href: '/', icon: 'home', match: [] }] },
+    { label: null, links: [{ label: 'Overview', href: '/', icon: 'overview', match: [], keys: 'g o' }] },
     {
-        label: 'Infrastructure',
+        label: 'Fleet',
         links: [
-            { label: 'Servers', href: '/servers', icon: 'server', match: ['/servers'], hint: 'servers' },
-            { label: 'Sites', href: '/sites', icon: 'site', match: ['/sites', '/deployments'], hint: 'sites' },
+            { label: 'Sites', href: '/sites', icon: 'site', match: ['/sites'], hint: 'sites', keys: 'g s' },
+            { label: 'Servers', href: '/servers', icon: 'server', match: ['/servers'], hint: 'servers', keys: 'g v' },
+            { label: 'Deploys', href: '/audit?q=deploy', icon: 'deploy', match: ['/deployments'] },
         ],
     },
     {
-        label: 'Activity',
+        label: 'Record',
         links: [
-            { label: 'Agents', href: '/agents', icon: 'agent', match: ['/agents'] },
-            { label: 'Diary', href: '/audit', icon: 'history', match: ['/audit'] },
+            { label: 'Diary', href: '/audit', icon: 'diary', match: ['/audit'], keys: 'g d' },
+            { label: 'Agents', href: '/agents', icon: 'agent', match: ['/agents'], keys: 'g a' },
         ],
     },
     {
-        label: 'Settings',
-        links: settingsPages.map((page) => ({
-            label: page.label,
-            href: page.href,
-            icon: page.icon,
-            match: [page.href],
-            noPrefetch: true,
-        })),
+        label: 'Panel',
+        links: [
+            {
+                label: 'Settings',
+                href: settingsPages[0]?.href ?? '/settings/github',
+                icon: 'settings',
+                match: ['/settings'],
+                noPrefetch: true,
+                keys: 'g ,',
+            },
+        ],
     },
 ];
 
-function isCurrent(link: NavLink, path: string): boolean {
+function isCurrent(link: NavLink, path: string, query: string): boolean {
     if (link.href === '/') {
         return path === '/';
+    }
+    // The Deploys link is the diary filtered to deploys: Diary is current only without that filter.
+    if (link.href === '/audit' && new URLSearchParams(query).get('q') === 'deploy') {
+        return false;
+    }
+    if (link.href.startsWith('/audit?')) {
+        if (path === '/audit' && new URLSearchParams(query).get('q') === 'deploy') {
+            return true;
+        }
     }
     return link.match.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
 }
 
 interface StatusHint {
-    tone: 'bad' | 'warn';
-    /** Short text for the pill, e.g. "1 down". */
+    tone: 'bad' | 'info';
+    /** The badge text, e.g. "3". */
     short: string;
     /** Spoken after the link name. */
     spoken: string;
 }
 
-/** Red when something is broken, yellow when something is moving. Quiet when all is well. */
-function useHints(): Record<Hint, StatusHint | null> {
-    const { palette, fleet } = usePage().props;
-    const sites = palette?.sites ?? [];
-    const servers = palette?.servers ?? [];
-
-    const down = sites.filter((site) => site.status === 'down').length;
-    const deploying = sites.filter((site) => site.status === 'deploying').length;
-    const failed = servers.filter((server) => server.status === 'failed').length;
-    const settingUp = servers.filter((server) => server.status === 'provisioning').length;
+/** A red count when something is broken, a blue one when something is moving. Quiet when all is well. */
+function useHints(): { hints: Record<Hint, StatusHint | null>; counts: Record<Hint, number | null> } {
+    const fleet = useFleetCounts();
+    const { down, deploying, serversFailed: failed, serversSettingUp: settingUp } = fleet;
 
     let sitesHint: StatusHint | null = null;
     if (down > 0) {
-        sitesHint = { tone: 'bad', short: `${down} down`, spoken: `${plural(down, 'site')} down` };
-    } else if (!palette && fleet?.overall === 'failing') {
-        // No palette index: fall back to the fleet's overall state, which turns failing when a site fails.
-        sitesHint = { tone: 'bad', short: 'down', spoken: 'a site is failing' };
+        sitesHint = { tone: 'bad', short: String(down), spoken: `${plural(down, 'site')} down` };
+    } else if (!fleet.known && fleet.overall === 'failing') {
+        // No list of sites anywhere: fall back to the fleet's overall state, which turns failing when a site fails.
+        sitesHint = { tone: 'bad', short: '!', spoken: 'a site is failing' };
     } else if (deploying > 0) {
-        sitesHint = { tone: 'warn', short: 'shipping', spoken: `${plural(deploying, 'site')} deploying` };
+        sitesHint = { tone: 'info', short: String(deploying), spoken: `${plural(deploying, 'site')} deploying` };
     }
 
     let serversHint: StatusHint | null = null;
     if (failed > 0) {
-        serversHint = {
-            tone: 'bad',
-            short: `${failed} failed`,
-            spoken: `${plural(failed, 'server')} failed to set up`,
-        };
+        serversHint = { tone: 'bad', short: String(failed), spoken: `${plural(failed, 'server')} failed to set up` };
     } else if (settingUp > 0) {
-        serversHint = { tone: 'warn', short: 'setting up', spoken: `${plural(settingUp, 'server')} setting up` };
+        serversHint = { tone: 'info', short: String(settingUp), spoken: `${plural(settingUp, 'server')} setting up` };
     }
 
-    return { sites: sitesHint, servers: serversHint };
+    return {
+        hints: { sites: sitesHint, servers: serversHint },
+        counts: { sites: fleet.known ? fleet.sites : null, servers: fleet.servers },
+    };
 }
 
 // ------------------------------------------------------------------ tooltip
@@ -174,7 +187,7 @@ function useRailTip(enabled: boolean) {
     const node = tip ? (
         <div
             aria-hidden="true"
-            className="pointer-events-none fixed z-50 -translate-y-1/2 rounded-md bg-neutral-emphasis px-2 py-1 text-xs font-medium whitespace-nowrap text-fg-on-emphasis shadow-sm dark:bg-overlay dark:text-fg dark:shadow-overlay"
+            className="pointer-events-none fixed z-50 -translate-y-1/2 rounded-md border border-line-strong bg-overlay px-2 py-1 text-xs font-medium whitespace-nowrap text-fg shadow-popover"
             style={{ top: tip.top, left: tip.left }}
         >
             {tip.label}
@@ -203,28 +216,33 @@ export function AppSidebar(props: AppSidebarProps) {
     const rail = props.variant === 'sidebar' && props.rail;
     const idPrefix = props.variant;
     const page = usePage();
-    const path = page.url.split('?')[0];
+    const [path, query = ''] = page.url.split('?');
     const user = page.props.auth?.user ?? null;
     const team = page.props.team ?? null;
 
     const shortcut = useShortcutLabel();
-    const hints = useHints();
+    const { hints, counts } = useHints();
     const { bind, node: tipNode } = useRailTip(rail);
 
     return (
-        <div className="flex h-full min-h-0 flex-col">
+        <div className="flex h-full min-h-0 flex-col bg-sunken">
             {/* The logo */}
-            <div className={cn('flex h-12 shrink-0 items-center gap-1', rail ? 'justify-center px-2' : 'pr-2 pl-3')}>
+            <div
+                className={cn(
+                    'flex h-[52px] shrink-0 items-center gap-1 border-b border-line',
+                    rail ? 'justify-center px-2' : 'pr-2 pl-4',
+                )}
+            >
                 <Link
                     href="/"
                     className={cn(
                         'flex h-8 min-w-0 items-center gap-2 rounded-md',
-                        rail ? 'w-8 justify-center' : 'flex-1 px-1',
+                        rail ? 'w-8 justify-center' : 'flex-1 px-0.5',
                     )}
                     aria-label="Sokmo, overview"
                     {...bind('Overview')}
                 >
-                    <Logo wordmark={!rail} />
+                    <Logo wordmark={!rail} size={22} />
                 </Link>
                 {props.variant === 'drawer' && (
                     <button
@@ -240,51 +258,55 @@ export function AppSidebar(props: AppSidebarProps) {
             </div>
 
             {/* Team */}
-            {team && <TeamSwitcher rail={rail} tip={bind(`Team: ${team.name}`)} />}
+            {team && (
+                <div className="mt-2.5 shrink-0">
+                    <TeamSwitcher rail={rail} tip={bind(`Team: ${team.name}`)} />
+                </div>
+            )}
 
-            {/* Search */}
-            <div className={cn('mt-2 shrink-0', rail ? 'flex justify-center px-2' : 'px-2')}>
-                <button
-                    type="button"
-                    onClick={() => openPalette()}
-                    aria-keyshortcuts="Meta+K Control+K"
-                    aria-label={rail ? 'Search' : undefined}
-                    className={cn(
-                        'flex h-8 items-center gap-2 rounded-md text-[13px] text-fg-muted transition-colors duration-100 hover:text-fg pointer-coarse:h-10',
-                        rail
-                            ? 'w-8 justify-center hover:bg-hover'
-                            : 'w-full border border-line bg-canvas px-2 shadow-xs hover:border-line-strong',
-                    )}
-                    {...bind(shortcut ? `Search  ${shortcut}` : 'Search')}
-                >
-                    <Search size={15} strokeWidth={1.75} aria-hidden="true" className="shrink-0" />
-                    {!rail && (
-                        <>
-                            <span>Search…</span>
-                            {shortcut && (
-                                <kbd className="ml-auto rounded-sm border border-line px-1 font-sans text-[11px] text-fg-subtle pointer-coarse:hidden">
-                                    {shortcut}
-                                </kbd>
-                            )}
-                        </>
-                    )}
-                </button>
-            </div>
+            {/* Search: only in the drawer and the rail; the full sidebar has it in the top bar */}
+            {(props.variant === 'drawer' || rail) && (
+                <div className={cn('mt-2 shrink-0', rail ? 'flex justify-center px-2' : 'px-2.5')}>
+                    <button
+                        type="button"
+                        onClick={() => openPalette()}
+                        aria-keyshortcuts="Meta+K Control+K"
+                        aria-label={rail ? 'Search' : undefined}
+                        className={cn(
+                            'flex h-8 items-center gap-2 rounded-md border border-line bg-panel text-[12.5px] text-fg-subtle transition-colors duration-[120ms] hover:border-line-strong pointer-coarse:h-10',
+                            rail ? 'w-8 justify-center border-transparent bg-transparent' : 'w-full px-2.5',
+                        )}
+                        {...bind(shortcut ? `Search  ${shortcut}` : 'Search')}
+                    >
+                        <Search size={14} aria-hidden="true" className="shrink-0" />
+                        {!rail && (
+                            <>
+                                <span>Search sites, servers, deploys…</span>
+                                {shortcut && (
+                                    <kbd className="ml-auto rounded-[4px] border border-line-strong/60 bg-subtle px-1.5 py-0.5 font-mono text-[10.5px] text-fg-muted pointer-coarse:hidden">
+                                        {shortcut}
+                                    </kbd>
+                                )}
+                            </>
+                        )}
+                    </button>
+                </div>
+            )}
 
             {/* Links */}
             <nav
                 aria-label="Main"
-                className="mt-1 min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-2 pb-3"
+                className="mt-2 min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-2.5 pb-3"
             >
                 {groups.map((group, index) => {
                     const headingId = `${idPrefix}-group-${index}`;
                     return (
-                        <div key={group.label ?? 'top'} className="mt-4 first:mt-2">
+                        <div key={group.label ?? 'top'} className={cn(group.label && 'mt-3.5')}>
                             {group.label &&
                                 (rail ? (
                                     <div aria-hidden="true" className="mx-auto mb-2 h-px w-5 bg-line" />
                                 ) : (
-                                    <p id={headingId} className="px-2 pb-1 text-xs font-medium text-fg-muted">
+                                    <p id={headingId} className="lbl mx-2 mb-1.5">
                                         {group.label}
                                     </p>
                                 ))}
@@ -294,8 +316,9 @@ export function AppSidebar(props: AppSidebarProps) {
                                 aria-label={group.label && rail ? group.label : undefined}
                             >
                                 {group.links.map((link) => {
-                                    const current = isCurrent(link, path);
+                                    const current = isCurrent(link, path, query);
                                     const hint = link.hint ? hints[link.hint] : null;
+                                    const count = link.hint ? counts[link.hint] : null;
                                     return (
                                         <li key={link.href}>
                                             <Link
@@ -303,40 +326,63 @@ export function AppSidebar(props: AppSidebarProps) {
                                                 prefetch={!link.noPrefetch}
                                                 aria-current={current ? 'page' : undefined}
                                                 className={cn(
-                                                    'relative flex h-8 items-center rounded-md text-sm transition-colors duration-100 pointer-coarse:h-10',
-                                                    rail ? 'mx-auto w-8 justify-center' : 'gap-2 px-2',
+                                                    'relative flex h-[30px] items-center rounded-md text-[13px] transition-colors duration-[120ms] pointer-coarse:h-10',
+                                                    rail ? 'mx-auto w-8 justify-center' : 'gap-2.5 px-2',
                                                     current
-                                                        ? 'bg-selected font-medium text-fg'
-                                                        : 'text-fg-muted hover:bg-hover hover:text-fg',
+                                                        ? 'bg-accent-muted text-fg before:absolute before:top-[7px] before:bottom-[7px] before:-left-2.5 before:w-0.5 before:rounded-sm before:bg-accent-fg'
+                                                        : 'text-fg-2 hover:bg-hover hover:text-fg',
+                                                    rail && current && 'before:-left-2',
                                                 )}
-                                                {...bind(hint ? `${link.label} · ${hint.short}` : link.label)}
+                                                title={
+                                                    !rail && link.keys ? withShortcut(link.label, link.keys) : undefined
+                                                }
+                                                {...bind(
+                                                    [
+                                                        link.label,
+                                                        hint?.spoken,
+                                                        link.keys && keyCaps(link.keys).join(' '),
+                                                    ]
+                                                        .filter(Boolean)
+                                                        .join(' · '),
+                                                )}
                                             >
                                                 <Icon
                                                     name={link.icon}
                                                     size={16}
-                                                    className={current ? 'text-fg' : 'text-fg-muted'}
+                                                    className={current ? 'text-accent-fg' : 'text-fg-muted'}
                                                 />
                                                 <span className={cn('min-w-0 truncate', rail && 'sr-only')}>
                                                     {link.label}
                                                     {hint && <span className="sr-only">, {hint.spoken}</span>}
                                                 </span>
-                                                {hint &&
-                                                    (rail ? (
-                                                        <HintDot tone={hint.tone} className="absolute top-1 right-1" />
-                                                    ) : (
-                                                        <span
-                                                            aria-hidden="true"
-                                                            className={cn(
-                                                                'ml-auto flex shrink-0 items-center gap-1.5 text-xs font-medium',
-                                                                hint.tone === 'bad'
-                                                                    ? 'text-danger-fg'
-                                                                    : 'text-attention-fg',
-                                                            )}
-                                                        >
-                                                            <HintDot tone={hint.tone} />
-                                                            {hint.short}
-                                                        </span>
-                                                    ))}
+                                                {rail
+                                                    ? hint && (
+                                                          <span
+                                                              aria-hidden="true"
+                                                              className={cn(
+                                                                  'absolute top-1 right-1 size-1.5 rounded-full',
+                                                                  hint.tone === 'bad' ? 'bg-danger-fg' : 'bg-info-fg',
+                                                              )}
+                                                          />
+                                                      )
+                                                    : (hint || count !== null) && (
+                                                          <span
+                                                              aria-hidden="true"
+                                                              className={cn(
+                                                                  'num ml-auto shrink-0 text-[10.5px] font-medium',
+                                                                  hint
+                                                                      ? cn(
+                                                                            'rounded-full px-1.5 py-0.5',
+                                                                            hint.tone === 'bad'
+                                                                                ? 'bg-danger-muted text-danger-fg'
+                                                                                : 'bg-info-muted text-info-fg',
+                                                                        )
+                                                                      : 'text-fg-subtle',
+                                                              )}
+                                                          >
+                                                              {hint ? hint.short : count}
+                                                          </span>
+                                                      )}
                                             </Link>
                                         </li>
                                     );
@@ -351,25 +397,25 @@ export function AppSidebar(props: AppSidebarProps) {
             {user && (
                 <div
                     className={cn(
-                        'flex shrink-0 items-center gap-0.5 border-t border-line-muted py-2',
-                        rail ? 'flex-col px-2' : 'px-2',
+                        'flex shrink-0 items-center gap-0.5 border-t border-line py-2.5',
+                        rail ? 'flex-col px-2' : 'pr-2 pl-3',
                     )}
                 >
                     <span
-                        className={cn('flex min-w-0 items-center gap-2', !rail && 'flex-1 px-1')}
+                        className={cn('flex min-w-0 items-center gap-2.5', !rail && 'flex-1 px-1')}
                         {...bind(user.name)}
                     >
                         <span
                             aria-hidden="true"
-                            className="grid size-6 shrink-0 place-items-center rounded-full bg-neutral-emphasis text-[10px] font-semibold text-fg-on-emphasis"
+                            className="grid size-[22px] shrink-0 place-items-center rounded-full bg-gradient-to-br from-raised to-line-strong font-mono text-[10px] font-medium text-fg"
                         >
                             {initials(user.name)}
                         </span>
                         <span className="sr-only">Signed in as {user.name}</span>
                         {!rail && (
                             <span aria-hidden="true" className="flex min-w-0 flex-1 flex-col leading-tight">
-                                <span className="truncate text-[13px] font-medium text-fg">{user.name}</span>
-                                <span className="truncate text-xs text-fg-muted">{user.email}</span>
+                                <span className="truncate text-[12px] text-fg-2">{user.name}</span>
+                                <span className="truncate font-mono text-[10.5px] text-fg-subtle">{user.email}</span>
                             </span>
                         )}
                     </span>
@@ -387,9 +433,9 @@ export function AppSidebar(props: AppSidebarProps) {
                             {...bind('Expand sidebar  [')}
                         >
                             {rail ? (
-                                <PanelLeftOpen size={16} strokeWidth={1.75} aria-hidden="true" />
+                                <PanelLeftOpen size={16} aria-hidden="true" />
                             ) : (
-                                <PanelLeftClose size={16} strokeWidth={1.75} aria-hidden="true" />
+                                <PanelLeftClose size={16} aria-hidden="true" />
                             )}
                         </button>
                     )}
@@ -401,25 +447,12 @@ export function AppSidebar(props: AppSidebarProps) {
 }
 
 const iconButton =
-    'grid size-8 shrink-0 place-items-center rounded-md text-fg-muted transition-colors duration-100 hover:bg-hover hover:text-fg pointer-coarse:size-10';
+    'grid size-8 shrink-0 place-items-center rounded-md text-fg-subtle transition-colors duration-[120ms] hover:bg-hover hover:text-fg pointer-coarse:size-10';
 
-function HintDot({ tone, className }: { tone: 'bad' | 'warn'; className?: string }) {
-    return (
-        <span
-            aria-hidden="true"
-            className={cn(
-                'block size-1.5 rounded-full',
-                tone === 'bad' ? 'bg-danger-emphasis' : 'bg-attention-emphasis motion-safe:animate-pulse-dot',
-                className,
-            )}
-        />
-    );
-}
-
-const themeOrder: ThemeChoice[] = ['system', 'light', 'dark'];
+const themeOrder: ThemeChoice[] = ['dark', 'light', 'system'];
 const themeName: Record<ThemeChoice, string> = { system: 'System', light: 'Light', dark: 'Dark' };
 
-/** Cycles the theme: system, light, dark. Says which one is on and which comes next. */
+/** Cycles the theme: dark, light, system. Says which one is on and which comes next. */
 function ThemeButton({ bind }: { bind: (label: string) => object }) {
     const [theme, setTheme] = useTheme();
     const next = themeOrder[(themeOrder.indexOf(theme) + 1) % themeOrder.length];
@@ -434,7 +467,7 @@ function ThemeButton({ bind }: { bind: (label: string) => object }) {
             className={iconButton}
             {...bind(`Theme: ${themeName[theme]}`)}
         >
-            <ThemeIcon size={16} strokeWidth={1.75} aria-hidden="true" />
+            <ThemeIcon size={16} aria-hidden="true" />
         </button>
     );
 }
@@ -454,7 +487,7 @@ function LogOut({ bind }: { bind: object }) {
             className={cn(iconButton, 'disabled:opacity-60')}
             {...bind}
         >
-            {pending ? <Spinner size={16} /> : <LogOutIcon size={16} strokeWidth={1.75} aria-hidden="true" />}
+            {pending ? <Spinner size={16} /> : <LogOutIcon size={16} aria-hidden="true" />}
         </Link>
     );
 }

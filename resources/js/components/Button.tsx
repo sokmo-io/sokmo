@@ -9,19 +9,26 @@ import { Spinner } from './Spinner';
 export type ButtonVariant = 'primary' | 'default' | 'danger' | 'invisible';
 export type ButtonSize = 'sm' | 'md' | 'lg';
 
+// The primary button is the brand green with white on it (5.4:1 dark, 5.8:1 light).
 const variants: Record<ButtonVariant, string> = {
     primary:
-        'border-black/10 bg-accent text-fg-on-emphasis shadow-xs hover:bg-accent-hover dark:border-white/10 [&_svg]:text-fg-on-emphasis',
-    default: 'border-line bg-control text-fg shadow-xs hover:bg-control-hover [&_svg]:text-fg-muted',
-    danger: 'border-line bg-control text-danger-fg shadow-xs hover:border-danger-emphasis hover:bg-danger-emphasis hover:text-fg-on-emphasis hover:[&_svg]:text-fg-on-emphasis',
-    invisible: 'border-transparent bg-transparent text-fg hover:bg-hover [&_svg]:text-fg-muted',
+        'border-transparent bg-accent text-fg-on-accent shadow-[inset_0_1px_0_rgb(255_255_255/0.12)] hover:bg-accent-hover active:bg-accent-active [&_svg]:text-fg-on-accent',
+    default:
+        'border-line-strong/70 bg-subtle text-fg hover:border-line-strong hover:bg-raised [&_svg]:text-fg-muted light:bg-panel light:hover:bg-subtle',
+    danger: 'border-danger-line bg-transparent text-danger-fg hover:bg-danger-muted [&_svg]:text-danger-fg',
+    invisible: 'border-transparent bg-transparent text-fg-muted hover:bg-hover hover:text-fg [&_svg]:text-fg-muted',
 };
 
-// Primer's control heights: 28, 32 and 40 px. Phones get at least 40 px to hit.
+/* Buttons say what they do in words, with a small line icon in front (direction E). */
+function shownIcon(icon: IconSource | undefined): IconSource | undefined {
+    return icon;
+}
+
+// Control heights: 26, 32 and 40 px. Phones get at least 36-40 px to hit.
 const sizes: Record<ButtonSize, string> = {
-    sm: 'h-7 gap-1.5 px-2.5 text-[13px] pointer-coarse:h-9',
-    md: 'h-8 gap-2 px-3 text-sm pointer-coarse:h-10',
-    lg: 'h-10 gap-2 px-4 text-sm',
+    sm: 'h-[26px] gap-1.5 px-2.5 text-[12px] pointer-coarse:h-9',
+    md: 'h-8 gap-[7px] px-3 text-[12.5px] pointer-coarse:h-10',
+    lg: 'h-10 gap-2 px-4 text-[13px]',
 };
 
 interface CommonProps {
@@ -63,9 +70,9 @@ export type ButtonProps = LinkButtonProps | NativeButtonProps;
 
 function classesFor(variant: ButtonVariant, size: ButtonSize, icon: boolean, extra?: string, busy = false): string {
     return cn(
-        'inline-flex shrink-0 items-center justify-center rounded-md border font-medium leading-none whitespace-nowrap select-none transition-colors duration-100',
+        'inline-flex shrink-0 items-center justify-center rounded-md border font-medium leading-none tracking-[-0.005em] whitespace-nowrap select-none transition-[background-color,border-color,color,transform] duration-[120ms] ease-[cubic-bezier(0.2,0.8,0.2,1)] active:not-disabled:scale-[0.98]',
         // A busy button keeps its colour (it is working, not unavailable); a disabled one fades.
-        busy ? 'cursor-progress' : 'disabled:cursor-not-allowed disabled:opacity-50 disabled:shadow-none',
+        busy ? 'cursor-progress' : 'disabled:cursor-not-allowed disabled:opacity-45',
         variants[variant],
         sizes[size],
         icon && (size === 'sm' ? 'pl-2' : 'pl-2.5'),
@@ -87,7 +94,7 @@ interface ContentProps {
 }
 
 function Content({ icon, size, loading, loadingText, children }: ContentProps) {
-    const iconSize = size === 'sm' ? 14 : 16;
+    const iconSize = size === 'lg' ? 16 : 14;
     return (
         <>
             {loading ? <Spinner size={iconSize} /> : icon && <Icon name={icon} size={iconSize} />}
@@ -120,6 +127,7 @@ function LinkButton({
     external = false,
     newTab = false,
 }: LinkButtonProps) {
+    icon = shownIcon(icon);
     const [pending, setPending] = useState(false);
     const busy = loading || pending;
     const posts = method !== 'get';
@@ -172,6 +180,7 @@ function NativeButton({
     onClick,
     ...rest
 }: NativeButtonProps) {
+    icon = shownIcon(icon);
     // A busy button stays focusable (aria-disabled, not disabled): a disabled one
     // drops focus to <body>, and the next Tab lands on "Skip to content".
     const busy = loading && !disabled;

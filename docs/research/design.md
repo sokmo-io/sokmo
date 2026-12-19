@@ -56,11 +56,20 @@ The owner rejected all three abstract directions and asked for illustrated asset
     - A failed deploy is told as a four-panel comic.
   - All motion stops under `prefers-reduced-motion`.
 
-## Current direction: calm, no mascot (decisions 0020 and 0021)
+## Current direction: Altimeter-style dark ops UI, green brand (decision 0023)
 
-- **Look.** GitHub Primer and Linear: neutral surfaces, 1px borders, 6px corners, little shadow, light and dark themes. Colour carries meaning only: one orange accent for the primary action, focus and selection; green, amber, red and purple for status.
+- **Look.** Dense and dark, after the Altimeter shot on Dribbble: a `#07080A` ground, `#0E1014` panels, 1px `#1F232B` lines, Geist for text and Geist Mono for numbers, IDs and labels. The owner rejected the shadcn look, directions A, B and C, and a GPUWise-style direction before picking it.
+- **Brand green, used sparingly.** Only for the primary action, the active item, focus and the logo: fill `#0E7A4C` (white text 5.4:1), text `#52D69C`, focus ring `rgba(70,200,140,.45)`, mark `#2FBF7F`.
+- **Status is separate.** Ok, warning, critical and info each have their own colour and are never the brand green's job; work in progress is blue.
+- **No orange** anywhere: panel, site, logo or favicons.
+
+## Earlier direction: calm, no mascot (decisions 0020 and 0021)
+
+0023 replaces the look below; the no-mascot rule still stands.
+
+- **Look.** GitHub Primer and Linear: neutral surfaces, 1px borders, 6px corners, little shadow, light and dark themes. Colour carries meaning only: one accent for the primary action, focus and selection; green, amber, red and purple for status.
 - **No mascot (0021).** No character art, faces or scenes anywhere in the panel. Status is shown with state labels, coloured dots and lucide line icons.
-- **Logo.** The final logo (below): the orange two-half-disc mark and the outlined "sokmo" wordmark, in `resources/js/components/Logo.tsx`, with `public/favicon.svg` as the favicon.
+- **Logo.** The final logo (below): the two-half-disc mark (now green) and the outlined "sokmo" wordmark, in `resources/js/components/Logo.tsx`, with `public/favicon.svg` as the favicon.
 - **Empty states.** Primer's Blankslate: a line icon, a title, one line of context and one action.
 - **Errors.** Primer-style: the status code, a short title, one sentence and a link back to the overview.
 - **Copy.** Plain, concise English. Sokmo is the subject when the system acts ("Sokmo downloads it…"); headlines describe the state ("All systems operational", "3 of 3 sites up").
@@ -77,6 +86,6 @@ The owner rejected all three abstract directions and asked for illustrated asset
 - **The mark.** Two half-discs offset sideways, one step apart: two servers, the new release beside the last good one, and an implied lowercase *s*. The owner picked it from the logo explorations.
 - **Polish.** Kept the idea as drawn; the only change is the gap between the halves, from 5 to 6 units in the 48 box, so it renders as a clean 2 px line at 16 px instead of a blurred pale one. The shape is point-symmetric, so it was already optically centred.
 - **Wordmark.** "sokmo" in Inter Bold at -0.03em, converted to outlines with HarfBuzz, so it looks the same without Inter installed.
-- **Colours.** Orange `#F26412` for the mark in both themes; the wordmark is near-black `#171819` in light and white in dark. The favicon deepens to `#D9540A` in light mode so it stays visible on light-grey tab strips.
+- **Colours (changed to green by 0023).** Green `#2FBF7F` for the mark on dark backgrounds and deep green `#188F5B` on light ones (4.1:1 on white, 3.1:1 on light-grey tab strips); the wordmark is near-black `#171819` in light and white in dark. The favicon switches between the two greens with `prefers-color-scheme`.
 - **Where it lives.** Source files, usage rules (clear space half the mark's height, 16 px minimum, don'ts) and `build.py` in [`design/logo/`](../../design/logo/README.md). The panel uses it in the sidebar, the phone header, login, two-factor and error pages; the site in the header, footer, panel picture, favicons and `images/og.png`.
-- **Accent stays separate.** The UI accent for buttons, focus and selection is still the darker `#bc520c`, which passes text contrast on white; the brand orange is for the logo only.
+- **UI greens are separate from the logo's.** Buttons use the darker `#0E7A4C`, which passes text contrast with white; links and accent text on dark use `#52D69C`.
