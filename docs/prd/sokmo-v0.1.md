@@ -111,6 +111,7 @@ v0.1 is for the author's own apps. It is not published.
 - **FR-8:** MCP server over HTTP, using personal access tokens (see `mcp.md`).
 - **FR-9:** Audit log of every change, from the UI or MCP, with who, what, when and the result.
 - **FR-10:** Authentication: one owner account, with two-factor authentication (TOTP) and the built-in login throttle.
+- **FR-11:** GitHub App: the owner registers a Sokmo GitHub App from the panel (GitHub's manifest flow), installs it on chosen repositories, and Sokmo uses installation tokens for webhooks and artifact downloads. No personal token is ever pasted.
 
 ## 7. Non-functional requirements
 
@@ -145,7 +146,7 @@ v0.1 is for the author's own apps. It is not published.
   - `daemons` (belongs to a site)
   - `access_tokens`
   - `audit_logs`
-- **Integrations:** GitHub (webhook, and downloading Actions artifacts with a token), Let's Encrypt through Caddy, and the DigitalOcean API (v0.2).
+- **Integrations:** a GitHub App (repository access, push webhooks and Actions artifact downloads, using short-lived installation tokens), Let's Encrypt through Caddy, and the DigitalOcean API (v0.2).
 - **On each server:**
 
   ```
@@ -188,7 +189,7 @@ v0.1 is for the author's own apps. It is not published.
 | # | Question | Owner | Due |
 |---|---|---|---|
 | Q1 | ~~License~~ **Decided:** MIT, no CLA (decision 0013) | Asyraf | done |
-| Q2 | Does the scheduler run from cron (as the guides show) or from a systemd timer? | Asyraf | before US-2 |
-| Q3 | Where does the panel itself run: its own droplet (planned) or the first app server? | Asyraf | before the first deploy |
-| Q4 | Is a GitHub App or a personal token used for artifacts and webhooks? | Asyraf | before US-3 |
-| Q5 | Should v0.2 lead with PHP sites for adoption, as Codex suggested, or with backups and the installer? | Asyraf | after v0.1 |
+| Q2 | ~~Scheduler~~ **Decided:** cron, as the official guides show (decision 0014) | Asyraf | done |
+| Q3 | ~~Where the panel runs~~ **Decided:** its own small droplet (decision 0008) | Asyraf | done |
+| Q4 | ~~GitHub access~~ **Decided:** a GitHub App from v0.1 (decision 0015) | Asyraf | done |
+| Q5 | ~~v0.2 order~~ **Decided:** v0.2 ships PHP sites, backups and the installer together (decision 0016) | Asyraf | done |

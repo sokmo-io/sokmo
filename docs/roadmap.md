@@ -10,7 +10,7 @@
 - MCP: read tools plus deploy, rollback and restart
 - One owner account with 2FA, and an audit log
 
-## v0.2: first public release
+## v0.2: first public release (PHP, backups and the installer ship together)
 
 - Laravel PHP sites (php-fpm, Composer, `artisan migrate`, workers, scheduler)
 - Backups: scheduled `pg_dump` to S3-compatible storage (DigitalOcean Spaces), with restore
