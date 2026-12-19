@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 
 import { cn } from '@/lib/cn';
-import { toneClasses, toneDot, toneFilled, type StatusLook, type Tone } from '@/lib/oyen';
+import { toneClasses, toneDot, toneFilled, type StatusLook, type Tone } from '@/lib/status';
 
 import { Icon } from './Icon';
 

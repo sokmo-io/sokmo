@@ -87,9 +87,9 @@ pub async fn store(
 
     if let Some(secret) = signing_secret {
         inertia::flash("secret", secret)?;
-        inertia::flash("success", "Copy the signing secret now. Oyen won't show it again.")?;
+        inertia::flash("success", "Copy the signing secret now. It won't be shown again.")?;
     } else {
-        inertia::flash("success", format!("Oyen will send alerts to {}.", channel.name))?;
+        inertia::flash("success", format!("Alerts will go to {}.", channel.name))?;
     }
 
     Ok(redirect!(notification_settings::show))
@@ -173,10 +173,7 @@ pub async fn destroy(Authenticated(user): Authenticated<User>, channel: Channel)
 
     AuditLog::user(&user, "notification_channel.delete", &name, "succeeded", None).await?;
 
-    inertia::flash(
-        "success",
-        format!("Removed {name}. Oyen won't send alerts there anymore."),
-    )?;
+    inertia::flash("success", format!("Removed {name}. Alerts won't go there anymore."))?;
 
     Ok(redirect!(notification_settings::show))
 }

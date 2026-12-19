@@ -122,7 +122,7 @@ pub async fn confirm(
     inertia::flash("recovery_codes", codes)?;
     inertia::flash(
         "success",
-        "Two-factor sign-in is on. Keep the recovery codes somewhere safe: Oyen shows them once.",
+        "Two-factor sign-in is on. Keep the recovery codes somewhere safe: they are shown only once.",
     )?;
 
     Ok(redirect!(show))

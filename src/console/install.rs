@@ -81,7 +81,7 @@ pub async fn install(
     .await?;
 
     console.success(format!(
-        "Welcome, {}. Oyen is guarding {team_name} now. Sign in at /login.",
+        "Welcome, {}. {team_name} is ready. Sign in at /login.",
         owner.name
     ));
 

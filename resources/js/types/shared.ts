@@ -1,8 +1,8 @@
 import type { Id } from './models';
 
-/** Oyen's overall state: sleepy = all up, focused = a deploy is running,
- * shocked = something failed now, smug = rolled back in the last 30 min. */
-export type OyenMood = 'sleepy' | 'focused' | 'shocked' | 'smug';
+/** The fleet's overall state: ok = every site up, deploying = a deploy is running,
+ * failing = a site is down or a server failed, recovered = rolled back in the last 30 min. */
+export type FleetOverall = 'ok' | 'deploying' | 'failing' | 'recovered';
 
 export interface AuthUser {
     id: Id;
@@ -63,7 +63,7 @@ export interface SharedProps {
     team: Team | null;
     /** Every team the user belongs to, by name. */
     teams?: TeamOption[];
-    oyen: { mood: OyenMood };
+    fleet: { overall: FleetOverall };
     flash?: FlashMessages | null;
     name?: string;
     status?: string | null;

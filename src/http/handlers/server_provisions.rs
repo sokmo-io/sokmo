@@ -20,10 +20,7 @@ pub async fn store(Authenticated(user): Authenticated<User>, server: Server) -> 
 
     AuditLog::user(&user, "server.provision", &name, "queued", None).await?;
 
-    inertia::flash(
-        "success",
-        format!("Oyen is setting up {name}. Each step shows up below."),
-    )?;
+    inertia::flash("success", format!("Setting up {name}. Each step shows up below."))?;
 
     Ok(redirect!(servers::show, id))
 }

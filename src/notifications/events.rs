@@ -1,4 +1,4 @@
-//! The notices for each event, in Oyen's voice. Reasons quoted from logs pass through the site's
+//! The notices for each event, in plain words. Reasons quoted from logs pass through the site's
 //! [`Redactor`] first, so a `.env` value never reaches a channel.
 
 use std::time::Duration;
@@ -34,7 +34,7 @@ pub async fn deploy_finished(
         (DeploymentStatus::Succeeded, false) => (
             EventType::DeploySucceeded,
             format!("Deployed {sha} to {domain}"),
-            format!("Oyen watched /up answer 200. {by}."),
+            format!("/up answered 200. {by}."),
             Severity::Success,
         ),
         (DeploymentStatus::Succeeded, true) => (
@@ -45,14 +45,14 @@ pub async fn deploy_finished(
         ),
         (DeploymentStatus::RolledBack, _) => (
             EventType::DeployRolledBack,
-            format!("Oyen rolled back {domain}"),
+            format!("Rolled back {domain}"),
             if site_up {
                 format!(
-                    "{sha} failed at {step}: {reason}. Oyen put the previous release back, and it answers /up again. {by}."
+                    "{sha} failed at {step}: {reason}. The previous release is back, and it answers /up again. {by}."
                 )
             } else {
                 format!(
-                    "{sha} failed at {step}: {reason}. Oyen put the previous release back, but it isn't answering /up either. {by}."
+                    "{sha} failed at {step}: {reason}. The previous release is back, but it isn't answering /up either. {by}."
                 )
             },
             if site_up { Severity::Warning } else { Severity::Danger },
@@ -67,7 +67,7 @@ pub async fn deploy_finished(
             if site_up {
                 format!("It stopped at {step}: {reason}. The release that was live still is. {by}.")
             } else {
-                format!("It stopped at {step}: {reason}. Oyen spotted trouble: the site isn't answering /up. {by}.")
+                format!("It stopped at {step}: {reason}. The site isn't answering /up. {by}.")
             },
             Severity::Danger,
         ),
@@ -106,7 +106,7 @@ pub async fn provision_finished(server: &Server, outcome: &ProvisionOutcome) {
             EventType::ProvisionSucceeded,
             format!("{name} is ready"),
             format!(
-                "Oyen finished provisioning {name} ({}). Sites waiting for it are being set up now.",
+                "Finished provisioning {name} ({}). Sites waiting for it are being set up now.",
                 server.ip_address
             ),
             Severity::Success,
@@ -115,7 +115,7 @@ pub async fn provision_finished(server: &Server, outcome: &ProvisionOutcome) {
             EventType::ProvisionFailed,
             format!("Provisioning {name} failed"),
             format!(
-                "Step {position} ({}) stopped: {}. Fix it and press Provision again; Oyen picks up at that step.",
+                "Step {position} ({}) stopped: {}. Fix it and press Provision again; it picks up at that step.",
                 step_label(step),
                 truncate(reason.trim(), 300),
             ),
@@ -152,9 +152,9 @@ pub fn site_down(site: &Site, failures: u32, status_code: i32) -> Notice {
         event: EventType::SiteDown,
         also: None,
         message: Message {
-            title: format!("Oyen spotted trouble: {} is down", site.domain),
+            title: format!("{} is down", site.domain),
             text: format!(
-                "GET {} failed {failures} checks in a row; the last one got {last}. Oyen keeps checking every minute and will say when it's back.",
+                "GET {} failed {failures} checks in a row; the last one got {last}. Checks continue every minute; you'll hear when it's back.",
                 site.health_path
             ),
             severity: Severity::Danger,
@@ -167,11 +167,8 @@ pub fn site_down(site: &Site, failures: u32, status_code: i32) -> Notice {
 /// The message when a site that was down answers `200` again.
 pub fn site_recovered(site: &Site, down_for: Option<Duration>) -> Notice {
     let text = match down_for {
-        Some(down_for) => format!(
-            "/up answers 200 again after {}. Oyen is going back to sleep.",
-            minutes(down_for)
-        ),
-        None => "/up answers 200 again. Oyen is going back to sleep.".to_owned(),
+        Some(down_for) => format!("/up answers 200 again after {}.", minutes(down_for)),
+        None => "/up answers 200 again.".to_owned(),
     };
 
     Notice {
@@ -205,7 +202,7 @@ pub async fn server_disk_low(server: &Server, used_percent: u8, free_bytes: u64)
         message: Message {
             title: format!("{} is running out of disk", server.name),
             text: format!(
-                "The disk is {used_percent}% full, with {free_gb:.1} GB left. Oyen suggests clearing old logs before deploys start failing."
+                "The disk is {used_percent}% full, with {free_gb:.1} GB left. Clear old logs before deploys start failing."
             ),
             severity: Severity::Warning,
             url: Some(panel_url(&format!("/servers/{}", server.id))),
@@ -222,7 +219,7 @@ pub async fn server_disk_low(server: &Server, used_percent: u8, free_bytes: u64)
 /// The message the settings page's "Send test" button sends.
 pub fn test_message(channel_name: &str) -> Message {
     Message {
-        title: "Oyen says hello".to_owned(),
+        title: "Test notification from Sokmo".to_owned(),
         text: format!(
             "This is a test from Sokmo for the channel \"{channel_name}\". If you can read it, alerts will reach you here."
         ),

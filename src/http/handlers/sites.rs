@@ -322,12 +322,12 @@ pub async fn store(
     // A site on a server that is still provisioning is set up when provisioning ends.
     let message = if server.status == ServerStatus::Ready {
         format!(
-            "Oyen is setting up {} on its server: units, Caddy, cron and a database.",
+            "Setting up {} on its server: units, Caddy, cron and a database.",
             site.domain
         )
     } else {
         format!(
-            "{} is saved. Oyen sets it up once {} is ready.",
+            "{} is saved. It will be set up once {} is ready.",
             site.domain, server.name
         )
     };
@@ -436,10 +436,7 @@ pub async fn update(
     .await?;
     inertia::flash(
         "success",
-        format!(
-            "Saved. Oyen is updating {} on its server: Caddy and the workers.",
-            site.domain
-        ),
+        format!("Saved. Updating {} on its server: Caddy and the workers.", site.domain),
     )?;
 
     Ok(redirect!(show, &site))

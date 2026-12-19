@@ -3,38 +3,36 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Sokmo · Self-hosted server panel for Laravel apps</title>
-  <meta name="description" content="Sokmo is an open-source, self-hosted server panel for Laravel apps. It sets up your VPS, deploys with automatic rollback, and lets coding agents help over MCP.">
+  <title>Sokmo · Self-hosted server panel for Laravel Rust and Go apps</title>
+  <meta name="description" content="Sokmo is an open-source, self-hosted server panel for Laravel for Rust and Laravel for Go apps. It sets up your VPS, deploys with a health-checked automatic rollback, and lets coding agents help over MCP.">
   <link rel="canonical" href="https://sokmo.io/">
   <meta name="robots" content="index, follow">
-  <meta name="theme-color" content="#FBF5EA">
-  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
   <meta name="author" content="Asyraf Hussin">
 
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Sokmo">
   <meta property="og:url" content="https://sokmo.io/">
-  <meta property="og:title" content="Sokmo · Your Laravel apps, on your own servers, up always">
-  <meta property="og:description" content="An open-source, self-hosted server panel for Laravel apps. Deploys to your own servers, checks /up, and rolls back by itself when a release breaks.">
+  <meta property="og:title" content="Sokmo · Your Laravel apps, on your own servers, always up">
+  <meta property="og:description" content="An open-source, self-hosted server panel for Laravel for Rust and Go apps. Deploys to your own servers, checks /up, and rolls back by itself when a release breaks.">
   <meta property="og:image" content="https://sokmo.io/images/og.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Oyen, an orange cat in a navy bandana, asleep on a server next to the words: Your Laravel apps, up sokmo (always, in Kelantanese). A self-hosted server panel with automatic rollback and MCP.">
+  <meta property="og:image:alt" content="Sokmo: Laravel Rust and Go apps on your own servers, always up. A deploy log shows a release failing its /up check and rolling back to the last good release, while production stays up.">
   <meta property="og:locale" content="en_US">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Sokmo · Your Laravel apps, on your own servers, up always">
-  <meta name="twitter:description" content="An open-source, self-hosted server panel for Laravel apps, with automatic rollback and MCP for coding agents.">
+  <meta name="twitter:title" content="Sokmo · Your Laravel apps, on your own servers, always up">
+  <meta name="twitter:description" content="An open-source, self-hosted server panel for Laravel for Rust and Go apps, with automatic rollback and MCP for coding agents.">
   <meta name="twitter:image" content="https://sokmo.io/images/og.png">
-  <meta name="twitter:image:alt" content="Oyen, an orange cat in a navy bandana, asleep on a server next to the words: Your Laravel apps, up sokmo (always, in Kelantanese). A self-hosted server panel with automatic rollback and MCP.">
+  <meta name="twitter:image:alt" content="Sokmo: Laravel Rust and Go apps on your own servers, always up. A deploy log shows a release failing its /up check and rolling back to the last good release, while production stays up.">
 
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="icon" href="favicon-32.png" type="image/png" sizes="32x32">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link rel="manifest" href="site.webmanifest">
 
-  <link rel="preload" as="font" type="font/woff2" href="fonts/bricolage-grotesque-latin.woff2" crossorigin>
-  <link rel="preload" as="font" type="font/woff2" href="fonts/instrument-sans-latin.woff2" crossorigin>
-  <link rel="preload" as="image" type="image/webp" href="images/scene-all-up.webp" imagesrcset="images/scene-all-up-480.webp 480w, images/scene-all-up-640.webp 640w, images/scene-all-up.webp 900w" imagesizes="(min-width: 960px) 560px, 92vw" fetchpriority="high">
   <link rel="stylesheet" href="css/style.css">
 
   <script type="application/ld+json">
@@ -77,20 +75,20 @@
 
   <header class="site-header">
     <div class="wrap header-inner">
-      <a class="brand" href="#top" aria-label="Sokmo, back to top">
-        <img src="images/logo-head-96.webp" width="40" height="40" alt="">
-        <span class="brand-word">sokmo</span>
+      <a class="brand" href="#top" aria-label="Sokmo">
+        <svg class="logo" viewBox="0 0 185.37 48" aria-hidden="true"><use href="#logo-mark" width="48" height="48"/><use href="#logo-word" width="185.37" height="48"/></svg>
       </a>
       <nav class="main-nav" aria-label="Main">
         <ul>
-          <li><a href="#deploy">How a deploy works</a></li>
+          <li><a href="#deploy">Deploys</a></li>
           <li><a href="#features">Features</a></li>
           <li><a href="#agents">Agents</a></li>
           <li><a href="#self-host">Self-host &amp; Cloud</a></li>
+          <li><a href="#roadmap">Roadmap</a></li>
         </ul>
       </nav>
-      <a class="btn btn-small btn-ink gh-soon" href="https://github.com/AsyrafHussin/sokmo">
-        <svg class="gh" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><use href="#gh-mark"/></svg>
+      <a class="btn btn-sm" href="https://github.com/AsyrafHussin/sokmo">
+        <svg class="i" aria-hidden="true"><use href="#i-github"/></svg>
         <span>GitHub <span class="soon">(opening soon)</span></span>
       </a>
     </div>
@@ -99,59 +97,112 @@
   <main id="main">
     <!-- ============ HERO ============ -->
     <section class="hero" id="top" aria-labelledby="hero-title">
-      <div class="wrap hero-grid">
-        <div class="hero-copy">
-          <p class="eyebrow">
-            <span class="tag tag-orange">Open source · MIT</span>
-            <span class="tag">Self-hosted server panel for Laravel</span>
-          </p>
-          <h1 id="hero-title">Your Laravel apps, on your own servers, <em class="always">up&nbsp;<span class="sok" lang="ms">sokmo</span></em>.<span class="sr-only"> Sokmo means always, in Kelantanese.</span></h1>
-          <p class="lede">Sokmo provisions an Ubuntu VPS, deploys your Laravel for Rust and Laravel for Go apps (PHP is next), checks <code>/up</code> after every release and rolls back by itself when it fails. Your coding agents can lend a paw over MCP.</p>
+      <div class="wrap hero-inner">
+        <p class="eyebrow">
+          <span class="label label-accent">Open source · MIT</span>
+          <span class="eyebrow-text">Self-hosted server panel for Laravel</span>
+        </p>
+        <h1 id="hero-title">Your Laravel Rust and Go apps, on your own servers, always&nbsp;up.</h1>
+        <p class="lede">Sokmo sets up an Ubuntu VPS, deploys releases that CI has built, checks <code>/up</code> after every deploy and rolls back by itself when it fails. Your coding agents can help over MCP. Laravel PHP is next.</p>
 
-          <div class="install" role="group" aria-labelledby="install-label">
-            <div class="install-head">
-              <span id="install-label">Install</span>
-              <span class="pill pill-moon">Coming in v0.2</span>
-            </div>
-            <code class="install-cmd"><span class="prompt" aria-hidden="true">$</span> curl -fsSL https://sokmo.io/install.sh | sh</code>
-            <div class="install-foot">
-              <p>Not live yet. The one-line installer ships with v0.2, the first public release.</p>
-              <a class="btn btn-small btn-moon" href="https://github.com/AsyrafHussin/sokmo">
-                <svg class="gh" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><use href="#gh-mark"/></svg>
-                <span>Watch the repo on GitHub <span class="soon">(opening soon)</span></span>
-              </a>
-            </div>
-          </div>
-          <p class="install-note">v0.1 is being built now, for the author's own apps first. The GitHub repository opens to everyone with v0.2.</p>
-
-          <div class="hero-ctas">
-            <a class="btn btn-ink" href="#deploy">Break a deploy <span aria-hidden="true">↓</span></a>
-            <a class="btn btn-ghost" href="#roadmap">See the roadmap</a>
-          </div>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="#deploy">Break a deploy <svg class="i" aria-hidden="true"><use href="#i-arrow-down"/></svg></a>
+          <a class="btn" href="#roadmap">See the roadmap</a>
         </div>
 
-        <div class="hero-art">
-          <figure class="hero-card">
-            <p class="bubble bubble-hero" lang="ms">Oyen jaga server kau. <strong>Sokmo.</strong></p>
-            <p class="bubble-translation">Oyen guards your servers. Always.</p>
-            <div class="hero-scene">
-              <picture>
-                <source type="image/webp" srcset="images/scene-all-up-480.webp 480w, images/scene-all-up-640.webp 640w, images/scene-all-up.webp 900w" sizes="(min-width: 960px) 560px, 92vw">
-                <img src="images/scene-all-up.png" width="900" height="455" alt="Oyen, an orange tabby cat in a navy bandana with a crescent moon, asleep on top of a server whose lights are all green, under a moon and stars." fetchpriority="high" decoding="async">
-              </picture>
-              <span class="leds" aria-hidden="true">
-                <i style="--x:67.6%;--y:71%;--d:0s"></i><i style="--x:71%;--y:71%;--d:.4s"></i><i style="--x:74.3%;--y:71%;--d:.9s"></i>
-                <i style="--x:67.6%;--y:79.6%;--d:1.3s"></i><i style="--x:71%;--y:79.6%;--d:.2s"></i><i style="--x:74.3%;--y:79.6%;--d:1.1s"></i>
-                <i style="--x:67.6%;--y:88.3%;--d:.7s"></i><i style="--x:71%;--y:88.3%;--d:1.6s"></i><i style="--x:74.3%;--y:88.3%;--d:.5s"></i>
-              </span>
-              <span class="zzz" aria-hidden="true"><b>z</b><b>z</b><b>Z</b></span>
-            </div>
-            <figcaption class="status-chip"><span class="dot dot-green" aria-hidden="true"></span> All sites up. Oyen is asleep.</figcaption>
-          </figure>
+        <div class="install" role="group" aria-labelledby="install-label">
+          <div class="install-head">
+            <span id="install-label">Install</span>
+            <span class="label">Coming in v0.2</span>
+          </div>
+          <code class="install-cmd"><span class="prompt" aria-hidden="true">$</span> curl -fsSL https://sokmo.io/install.sh | sh</code>
+          <p class="install-note">Not live yet. The one-line installer ships with v0.2, the first public release. v0.1 is being built now, for the author's own apps first.</p>
         </div>
+
+        <p class="name-note"><b lang="ms">sokmo</b> <span class="muted">/sok·mo/</span> Kelantanese for <i>always</i>, as in always up.</p>
       </div>
 
-      <ul class="stack-strip wrap" aria-label="What Sokmo works with">
+      <!-- A static picture of the panel's Overview page, drawn in HTML. -->
+      <figure class="wrap shot" aria-labelledby="shot-caption">
+        <div class="app" aria-hidden="true">
+          <div class="app-bar">
+            <span class="dots"><i></i><i></i><i></i></span>
+            <span class="app-url">panel.example.com</span>
+          </div>
+          <div class="app-body">
+            <aside class="app-side">
+              <div class="app-brand"><svg class="logo" viewBox="0 0 185.37 48" aria-hidden="true"><use href="#logo-mark" width="48" height="48"/><use href="#logo-word" width="185.37" height="48"/></svg></div>
+              <div class="app-search"><svg class="i"><use href="#i-search"/></svg> Search <kbd>⌘K</kbd></div>
+              <ul class="app-nav">
+                <li class="is-current"><svg class="i"><use href="#i-home"/></svg> Overview</li>
+              </ul>
+              <p class="app-group">Infrastructure</p>
+              <ul class="app-nav">
+                <li><svg class="i"><use href="#i-server"/></svg> Servers</li>
+                <li><svg class="i"><use href="#i-globe"/></svg> Sites</li>
+              </ul>
+              <p class="app-group">Activity</p>
+              <ul class="app-nav">
+                <li><svg class="i"><use href="#i-bot"/></svg> Agents</li>
+                <li><svg class="i"><use href="#i-history"/></svg> Audit log</li>
+              </ul>
+            </aside>
+
+            <div class="app-main">
+              <div class="app-head">
+                <div>
+                  <p class="app-title">Overview <span class="badge badge-ok"><i class="led led-ok"></i> All up</span></p>
+                  <p class="app-desc"><b>All quiet.</b> 3 of 3 sites are up and nothing needs you right now. 1 deploy was rolled back today. <span class="subtle">Checked 12 s ago.</span></p>
+                </div>
+                <div class="app-actions">
+                  <span class="btn btn-sm">Add a server</span>
+                  <span class="btn btn-sm btn-primary">Deploy…</span>
+                </div>
+              </div>
+
+              <ul class="stats">
+                <li><span>Sites up</span><b>3/3</b></li>
+                <li><span>Servers</span><b>2</b></li>
+                <li><span>Deploys today</span><b>4</b></li>
+                <li><span>Rollbacks today</span><b>1</b></li>
+              </ul>
+
+              <div class="app-cols">
+                <div class="app-stack">
+                  <div class="box">
+                    <p class="box-head">Sites <span class="subtle">All 3 sites →</span></p>
+                    <ul class="rows">
+                      <li><i class="led led-ok"></i><span><b>shop.example.com</b><code>Rust · b7e21d0 · 41 ms · sg-prod-1</code></span></li>
+                      <li><i class="led led-ok"></i><span><b>api.example.com</b><code>Go · 4c9a1e2 · 18 ms · sg-prod-1</code></span></li>
+                      <li><i class="led led-ok"></i><span><b>admin.example.com</b><code>Rust · 2f8e6c1 · 36 ms · sg-prod-1</code></span></li>
+                    </ul>
+                  </div>
+                  <div class="box">
+                    <p class="box-head">Servers <span class="subtle">All 2 servers →</span></p>
+                    <ul class="rows">
+                      <li><svg class="i subtle"><use href="#i-server"/></svg><span><b>sg-prod-1</b><code>203.0.113.10 · 2 GB · 1 vCPU · SGP1</code></span><span class="meters"><i style="--v:34%"></i><i style="--v:61%"></i><i style="--v:42%"></i></span></li>
+                      <li><svg class="i subtle"><use href="#i-server"/></svg><span><b>sg-prod-2</b><code>203.0.113.11 · 4 GB · 2 vCPU · SGP1</code></span><span class="meters"><i style="--v:12%"></i><i style="--v:28%"></i><i style="--v:19%"></i></span></li>
+                    </ul>
+                  </div>
+                </div>
+                <div class="activity">
+                  <p class="box-head plain">Recent activity <span class="subtle">Full log →</span></p>
+                  <ol>
+                    <li><i class="led led-ok"></i><span><b>Claude Code</b> read the web log of shop.example.com<small>14:02</small></span></li>
+                    <li><i class="led led-warn"></i><span><b>Sokmo</b> rolled back e19c3f4 on shop.example.com: <code>/up</code> answered 500<small>13:48</small></span></li>
+                    <li><i class="led led-neutral"></i><span><b>GitHub push</b> queued e19c3f4 · “Cache the cart in Redis”<small>13:48</small></span></li>
+                    <li><i class="led led-ok"></i><span><b>Claude Code</b> deployed 4c9a1e2 to api.example.com<small>13:15</small></span></li>
+                    <li><i class="led led-ok"></i><span><b>Asyraf</b> deployed 2f8e6c1 to admin.example.com<small>11:02</small></span></li>
+                  </ol>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <figcaption id="shot-caption">The Overview page of the panel: three sites up on two servers, and today's activity, including a deploy that rolled itself back.</figcaption>
+      </figure>
+
+      <ul class="wrap stack" aria-label="What Sokmo works with">
         <li>Laravel for Rust</li>
         <li>Laravel for Go</li>
         <li>Laravel PHP <small>v0.2</small></li>
@@ -163,234 +214,110 @@
       </ul>
     </section>
 
-    <!-- ============ MEET OYEN ============ -->
-    <section class="meet" id="oyen" aria-labelledby="meet-title">
-      <div class="wrap meet-grid">
-        <div class="meet-head sticker" data-reveal>
-          <svg class="oyen-head" viewBox="0 0 240 224" role="img" aria-labelledby="oyen-svg-title">
-            <title id="oyen-svg-title">Oyen's face. His eyes follow your cursor, and he naps when you stop moving.</title>
-            <g class="ears" stroke="#2A1E1A" stroke-width="5" stroke-linejoin="round">
-              <path d="M38 112 L46 22 Q49 13 57 18 L112 62 Z" fill="#F28A2E"/>
-              <path d="M202 112 L194 22 Q191 13 183 18 L128 62 Z" fill="#F28A2E"/>
-              <path d="M54 92 L58 40 L95 66 Z" fill="#F4A0A0" stroke="none"/>
-              <path d="M186 92 L182 40 L145 66 Z" fill="#F4A0A0" stroke="none"/>
-            </g>
-            <path class="face" d="M120 52 C168 52 200 78 204 116 L222 124 L205 133 L217 146 L198 148 C186 178 156 194 120 194 C84 194 54 178 42 148 L23 146 L35 133 L18 124 L36 116 C40 78 72 52 120 52 Z" fill="#F28A2E" stroke="#2A1E1A" stroke-width="5" stroke-linejoin="round"/>
-            <g stroke="#C4621B" stroke-width="5" stroke-linecap="round" fill="none">
-              <path d="M120 58 L120 80"/><path d="M105 61 L108 77"/><path d="M135 61 L132 77"/>
-              <path d="M40 120 L56 122"/><path d="M200 120 L184 122"/>
-            </g>
-            <path d="M82 152 C82 132 102 126 120 134 C138 126 158 132 158 152 C158 174 141 186 120 186 C99 186 82 174 82 152 Z" fill="#FFF1DE"/>
-            <g class="eyes">
-              <g class="eye" data-cx="90" data-cy="116">
-                <ellipse cx="90" cy="116" rx="16" ry="18" fill="#FFF8EE"/>
-                <g class="pupil"><circle cx="90" cy="117" r="8.5" fill="#2A1E1A"/><circle cx="87" cy="113" r="2.8" fill="#fff"/></g>
-                <ellipse class="lid" cx="90" cy="116" rx="16" ry="18" fill="#F28A2E"/>
-                <ellipse cx="90" cy="116" rx="16" ry="18" fill="none" stroke="#2A1E1A" stroke-width="4"/>
-              </g>
-              <g class="eye" data-cx="150" data-cy="116">
-                <ellipse cx="150" cy="116" rx="16" ry="18" fill="#FFF8EE"/>
-                <g class="pupil"><circle cx="150" cy="117" r="8.5" fill="#2A1E1A"/><circle cx="147" cy="113" r="2.8" fill="#fff"/></g>
-                <ellipse class="lid" cx="150" cy="116" rx="16" ry="18" fill="#F28A2E"/>
-                <ellipse cx="150" cy="116" rx="16" ry="18" fill="none" stroke="#2A1E1A" stroke-width="4"/>
-              </g>
-            </g>
-            <g class="closed-eyes" stroke="#2A1E1A" stroke-width="4.5" stroke-linecap="round" fill="none">
-              <path d="M75 118 Q90 130 105 118"/><path d="M135 118 Q150 130 165 118"/>
-            </g>
-            <path d="M112 140 L128 140 L120 149 Z" fill="#F4A0A0" stroke="#2A1E1A" stroke-width="3" stroke-linejoin="round"/>
-            <path d="M120 149 Q120 160 109 159 M120 149 Q120 160 131 159" stroke="#2A1E1A" stroke-width="3.5" stroke-linecap="round" fill="none"/>
-            <g stroke="#2A1E1A" stroke-width="3" stroke-linecap="round">
-              <path d="M74 146 L28 138"/><path d="M74 155 L26 160"/><path d="M166 146 L212 138"/><path d="M166 155 L214 160"/>
-            </g>
-            <path d="M64 176 Q120 200 176 176 L152 206 Q120 222 88 206 Z" fill="#2E2B6E" stroke="#2A1E1A" stroke-width="4.5" stroke-linejoin="round"/>
-            <circle cx="120" cy="201" r="8" fill="#F6C744"/><circle cx="124" cy="198" r="7" fill="#2E2B6E"/>
-            <g class="sleep-z" fill="#2E2B6E" font-family="Bricolage Grotesque, sans-serif" font-weight="800">
-              <text x="196" y="52" font-size="22">z</text><text x="212" y="30" font-size="28">Z</text>
-            </g>
-          </svg>
-          <p class="meet-hint" data-motion-only>Move your cursor; he is watching. Stop for 7 seconds and he naps.</p>
-        </div>
-
-        <div class="meet-copy">
-          <p class="kicker">Meet the night shift</p>
-          <h2 id="meet-title">This is Oyen. He sleeps on your servers.</h2>
-          <p>In Malaysia, almost every kampung has an orange cat called Oyen. Ours wears a navy bandana with a crescent moon and naps on top of your servers. While he is asleep, everything is up. When a deploy goes wrong, he is the first to know.</p>
-          <p><strong lang="ms">Sokmo</strong> is Kelantanese for <em>always</em>, as in <em>always up</em>.</p>
-          <ul class="moods" aria-label="How Oyen shows the state of a site">
-            <li><img src="images/face-sleepy.webp" width="72" height="72" alt="" loading="lazy" decoding="async"><span><b>Asleep</b> all sites up</span></li>
-            <li><img src="images/face-focused.webp" width="72" height="72" alt="" loading="lazy" decoding="async"><span><b>Focused</b> deploying</span></li>
-            <li><img src="images/face-shocked.webp" width="72" height="72" alt="" loading="lazy" decoding="async"><span><b>Fur up</b> <code>/up</code> failed</span></li>
-            <li><img src="images/face-smug.webp" width="72" height="72" alt="" loading="lazy" decoding="async"><span><b>Smug</b> rolled back</span></li>
-          </ul>
-        </div>
-      </div>
-    </section>
-
-    <!-- ============ DEPLOY COMIC ============ -->
-    <section class="deploy" id="deploy" aria-labelledby="deploy-title">
+    <!-- ============ DEPLOY SIMULATOR ============ -->
+    <section class="section" id="deploy" aria-labelledby="deploy-title">
       <div class="wrap">
         <div class="section-head">
           <p class="kicker">How a deploy works</p>
-          <h2 id="deploy-title">A deploy in four panels. Go on, break it.</h2>
-          <p>CI builds your app; Sokmo never compiles on the server. Press a button and watch the same steps Sokmo runs over SSH. If <code>/up</code> does not answer <code>200</code> within 30 seconds, Oyen puts the last good release back.</p>
+          <h2 id="deploy-title">Seven steps, one health check. Go on, break it.</h2>
+          <p>CI builds your app; Sokmo never compiles on the server. Press a button to run the same steps Sokmo runs over SSH. If <code>/up</code> does not answer <code>200</code> within 30 seconds, the last good release comes back by itself.</p>
         </div>
 
         <div class="sim-controls" role="group" aria-label="Deploy simulator">
-          <button class="btn btn-green" type="button" data-run="good">
-            <img src="images/icon-deploy.webp" width="32" height="32" alt="">
+          <button class="btn" type="button" data-run="good">
+            <svg class="i i-ok" aria-hidden="true"><use href="#i-check-circle"/></svg>
             Ship a good release
           </button>
-          <button class="btn btn-red" type="button" data-run="bad">
-            <img src="images/icon-badge-failed.webp" width="32" height="32" alt="">
+          <button class="btn" type="button" data-run="bad">
+            <svg class="i i-bad" aria-hidden="true"><use href="#i-x-circle"/></svg>
             Ship a broken release
           </button>
           <p class="sim-note">A simulation in your browser. No servers were harmed.</p>
         </div>
 
-        <ol class="comic" id="comic" data-variant="bad">
-          <li class="panel" data-step="1">
-            <span class="panel-num" aria-hidden="true">1</span>
-            <p class="caption-box">You push. CI builds it.</p>
-            <div class="panel-art">
-              <picture>
-                <source type="image/webp" srcset="images/scene-deploying-320.webp 320w, images/scene-deploying-480.webp 480w, images/scene-deploying-640.webp 640w, images/scene-deploying.webp 900w" sizes="(min-width: 1100px) 260px, (min-width: 640px) 44vw, 86vw">
-                <img src="images/scene-deploying.png" width="900" height="828" alt="Oyen crouches over a laptop on the server, frowning in concentration, while a parcel arrives on a cable." loading="lazy" decoding="async">
-              </picture>
+        <div class="run" id="run">
+          <div class="run-head">
+            <div class="run-title">
+              <span class="badge badge-warn" id="run-badge" data-tone="warn"><svg class="i" aria-hidden="true"><use href="#i-rotate"/></svg><span id="run-badge-text">Rolled back</span></span>
+              <h3><span id="deploy-no">Deploy #42</span> <span class="muted">·</span> <code id="run-sha">e19c3f4</code> <span class="run-msg" id="run-msg">Cache the cart in Redis</span></h3>
+              <p class="run-meta">shop.example.com · main · from GitHub Actions</p>
             </div>
-            <h3>Fetch</h3>
-            <p>Oyen downloads the release, links the shared <code>.env</code> and <code>storage/</code>, and runs <code>migrate --force</code>.</p>
-            <code class="chip"><span class="rel-new">releases/e19c3f4/</span></code>
-          </li>
-          <li class="panel" data-step="2">
-            <span class="panel-num" aria-hidden="true">2</span>
-            <p class="caption-box">Then the switch.</p>
-            <div class="panel-art">
-              <picture>
-                <source type="image/webp" srcset="images/scene-provisioning-320.webp 320w, images/scene-provisioning-480.webp 480w, images/scene-provisioning-640.webp 640w, images/scene-provisioning.webp 900w" sizes="(min-width: 1100px) 260px, (min-width: 640px) 44vw, 86vw">
-                <img src="images/scene-provisioning.png" width="900" height="791" alt="Oyen in a yellow hard hat, holding a wrench, slots a server unit into place." loading="lazy" decoding="async">
-              </picture>
-            </div>
-            <h3>Switch</h3>
-            <p>The <code>current</code> symlink moves to the new release. The web and worker units restart, then <code>schedule:interrupt</code>.</p>
-            <code class="chip">current → <span class="rel-new">e19c3f4</span></code>
-          </li>
-          <li class="panel is-fail" data-step="3">
-            <span class="panel-num" aria-hidden="true">3</span>
-            <p class="caption-box" data-variant="bad"><code>/up</code> answers 500!</p>
-            <p class="caption-box" data-variant="good" hidden><code>/up</code> answers 200.</p>
-            <div class="panel-art">
-              <picture data-variant="bad">
-                <source type="image/webp" srcset="images/scene-deploy-failed-320.webp 321w, images/scene-deploy-failed-480.webp 480w, images/scene-deploy-failed.webp 625w" sizes="(min-width: 1100px) 180px, (min-width: 640px) 31vw, 41vw">
-                <img src="images/scene-deploy-failed.png" width="625" height="900" alt="Oyen jumps up in shock with his fur standing on end; the server lights are red and smoke rises from it." loading="lazy" decoding="async">
-              </picture>
-              <picture data-variant="good" hidden>
-                <img src="images/face-happy.webp" width="320" height="320" alt="Oyen's face, beaming with his mouth open in a happy grin." loading="lazy" decoding="async">
-              </picture>
-            </div>
-            <h3>Check</h3>
-            <p data-variant="bad">Sokmo asks <code>/up</code> for 30 seconds. It never says <code>200</code>. Oyen's fur stands up.</p>
-            <p data-variant="good" hidden>Sokmo asks <code>/up</code> and gets <code>200</code> on the first try. Nothing to see here.</p>
-            <code class="chip" data-variant="bad"><span class="dot dot-red" aria-hidden="true"></span> GET /up → 500</code>
-            <code class="chip" data-variant="good" hidden><span class="dot dot-green" aria-hidden="true"></span> GET /up → 200</code>
-          </li>
-          <li class="panel is-rescue" data-step="4">
-            <span class="panel-num" aria-hidden="true">4</span>
-            <p class="caption-box" data-variant="bad">Oyen rolls it back.</p>
-            <p class="caption-box" data-variant="good" hidden>Live. Back to sleep.</p>
-            <div class="panel-art">
-              <picture data-variant="bad">
-                <source type="image/webp" srcset="images/scene-rolled-back-320.webp 320w, images/scene-rolled-back-480.webp 480w, images/scene-rolled-back.webp 709w" sizes="(min-width: 1100px) 205px, (min-width: 640px) 35vw, 47vw">
-                <img src="images/scene-rolled-back.png" width="709" height="900" alt="Oyen lounges on the server looking smug, one paw on a green rollback button; the lights are green again." loading="lazy" decoding="async">
-              </picture>
-              <picture data-variant="good" hidden>
-                <source type="image/webp" srcset="images/scene-all-up-480.webp 480w, images/scene-all-up-640.webp 640w, images/scene-all-up.webp 900w" sizes="(min-width: 1100px) 260px, (min-width: 640px) 44vw, 86vw">
-                <img src="images/scene-all-up.png" width="900" height="455" alt="Oyen curls up for a nap on the server; every light is green." loading="lazy" decoding="async">
-              </picture>
-            </div>
-            <h3 data-variant="bad">Roll back</h3>
-            <h3 data-variant="good" hidden>Done</h3>
-            <p data-variant="bad"><code>current</code> goes back to the last good release and the units restart. Production stays up.</p>
-            <p data-variant="good" hidden>The new release is serving. Sokmo keeps the last five releases, so any of them is one click away.</p>
-            <code class="chip" data-variant="bad">current → <span class="rel-old">b7e21d0</span></code>
-            <code class="chip" data-variant="good" hidden>current → <span class="rel-new">e19c3f4</span></code>
-          </li>
-        </ol>
-
-        <div class="sim-bottom">
-          <div class="terminal">
-            <div class="terminal-bar">
-              <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
-              <h3 id="log-title">deploy log · shop.example.com</h3>
-            </div>
-            <ol class="log" id="log" tabindex="0" data-scroll-box aria-labelledby="log-title">
-              <li><span class="t">info</span> deploy #42 started · release e19c3f4 from GitHub Actions</li>
-              <li><span class="t ok">ok</span> downloaded artifact → releases/e19c3f4/</li>
-              <li><span class="t ok">ok</span> linked shared/.env and shared/storage</li>
-              <li><span class="t ok">ok</span> migrate --force</li>
-              <li><span class="t ok">ok</span> current → releases/e19c3f4</li>
-              <li><span class="t ok">ok</span> restarted web, worker · schedule:interrupt</li>
-              <li><span class="t warn">wait</span> GET /up → 500, retrying for 30 s</li>
-              <li><span class="t bad">fail</span> /up did not answer 200 within 30 s</li>
-              <li><span class="t info">back</span> current → releases/b7e21d0</li>
-              <li><span class="t ok">ok</span> restarted web, worker · GET /up → 200</li>
-            </ol>
-          </div>
-
-          <div class="outcome">
-            <h3 id="outcome-title">Two separate truths</h3>
-            <dl>
-              <div class="truth" id="truth-deploy" data-tone="warn">
-                <dt>Deploy <span id="deploy-no">#42</span></dt>
-                <dd><img id="truth-deploy-icon" src="images/icon-badge-rolledback.webp" width="40" height="40" alt=""> <span id="truth-deploy-text">Rolled back</span></dd>
+            <dl class="truths">
+              <div>
+                <dt>This deploy</dt>
+                <dd id="truth-deploy" data-tone="warn"><i class="led"></i><span id="truth-deploy-text">Rolled back</span></dd>
               </div>
-              <div class="truth" data-tone="ok">
+              <div>
                 <dt>Production</dt>
-                <dd><img src="images/icon-badge-up.webp" width="40" height="40" alt=""> <span id="truth-prod-text">Up · release b7e21d0</span></dd>
+                <dd id="truth-prod" data-tone="ok"><i class="led"></i><span id="truth-prod-text">Up · release b7e21d0</span></dd>
               </div>
             </dl>
-            <p class="small">Rolling back never reverses migrations. Sokmo says so before you roll back by hand.</p>
-            <p class="sr-only" role="status" aria-live="polite" id="sim-status"></p>
           </div>
+
+          <div class="run-body">
+            <ol class="steps" id="steps" aria-label="Deploy steps">
+              <li class="step" data-step="download" data-state="ok"><span class="step-icon"></span><span class="step-name">Download artifact</span><span class="step-time">1.2 s</span></li>
+              <li class="step" data-step="link" data-state="ok"><span class="step-icon"></span><span class="step-name">Link <code>.env</code> and <code>storage/</code></span><span class="step-time">0.1 s</span></li>
+              <li class="step" data-step="migrate" data-state="ok"><span class="step-icon"></span><span class="step-name"><code>migrate --force</code></span><span class="step-time">0.8 s</span></li>
+              <li class="step" data-step="switch" data-state="ok"><span class="step-icon"></span><span class="step-name">Switch <code>current</code></span><span class="step-time">0.0 s</span></li>
+              <li class="step" data-step="restart" data-state="ok"><span class="step-icon"></span><span class="step-name">Restart units</span><span class="step-time">2.1 s</span></li>
+              <li class="step" data-step="interrupt" data-state="ok"><span class="step-icon"></span><span class="step-name"><code>schedule:interrupt</code></span><span class="step-time">0.3 s</span></li>
+              <li class="step" data-step="check" data-state="fail"><span class="step-icon"></span><span class="step-name">Check <code>/up</code></span><span class="step-time">30.0 s</span></li>
+              <li class="step step-extra" data-step="rollback" data-state="rolled"><span class="step-icon"></span><span class="step-name">Roll back to <code class="rel-old">b7e21d0</code></span><span class="step-time">2.4 s</span></li>
+            </ol>
+
+            <div class="log-wrap">
+              <p class="log-title" id="log-title">Log</p>
+              <ol class="log" id="log" data-scroll-box aria-labelledby="log-title">
+                <li><time>00:00</time><span class="t info">info</span> deploy #42 started · release e19c3f4 from GitHub Actions</li>
+                <li><time>00:01</time><span class="t ok">ok</span> downloaded artifact → releases/e19c3f4/</li>
+                <li><time>00:01</time><span class="t ok">ok</span> linked shared/.env and shared/storage</li>
+                <li><time>00:02</time><span class="t ok">ok</span> migrate --force</li>
+                <li><time>00:02</time><span class="t ok">ok</span> current → releases/e19c3f4</li>
+                <li><time>00:04</time><span class="t ok">ok</span> restarted web, worker</li>
+                <li><time>00:05</time><span class="t ok">ok</span> schedule:interrupt</li>
+                <li><time>00:05</time><span class="t warn">wait</span> GET /up → 500, retrying for 30 s</li>
+                <li><time>00:35</time><span class="t bad">fail</span> /up did not answer 200 within 30 s</li>
+                <li><time>00:35</time><span class="t info">back</span> current → releases/b7e21d0</li>
+                <li><time>00:37</time><span class="t ok">ok</span> restarted web, worker · GET /up → 200</li>
+              </ol>
+            </div>
+          </div>
+          <p class="run-foot">Rolling back never reverses migrations. Sokmo says so before you roll back by hand.</p>
         </div>
+        <p class="sr-only" role="status" aria-live="polite" id="sim-status"></p>
       </div>
     </section>
 
     <!-- ============ FEATURES ============ -->
-    <section class="features" id="features" aria-labelledby="features-title">
+    <section class="section section-alt" id="features" aria-labelledby="features-title">
       <div class="wrap">
         <div class="section-head">
-          <p class="kicker">What Oyen looks after</p>
-          <h2 id="features-title">Everything between <code>git push</code> and a happy <code>/up</code>.</h2>
+          <p class="kicker">Features</p>
+          <h2 id="features-title">Everything between <code>git push</code> and a healthy <code>/up</code>.</h2>
           <p>Sokmo knows how a Laravel for Rust or Go app builds, migrates, runs its queue workers and scheduler, and answers its health check. Everything runs over SSH, with no Docker.</p>
         </div>
 
-        <div class="bento">
-          <article class="card card-provision" data-reveal>
-            <img class="card-icon" src="images/icon-server.webp" width="80" height="80" alt="" loading="lazy" decoding="async">
+        <div class="grid">
+          <article class="card">
+            <svg class="i card-icon" aria-hidden="true"><use href="#i-server"/></svg>
             <h3>Provision a server</h3>
             <p>Add a fresh Ubuntu 24.04 droplet by IP. Sokmo creates a <code>sokmo</code> user, turns off SSH password login, opens 22, 80 and 443 in <code>ufw</code>, and installs Caddy and PostgreSQL.</p>
             <p class="muted">Every step streams live. If one fails, running it again carries on from that step.</p>
           </article>
 
-          <article class="card card-deploy card-wide" data-reveal>
-            <div class="card-icons">
-              <img src="images/icon-deploy.webp" width="80" height="80" alt="" loading="lazy" decoding="async">
-              <img src="images/icon-rollback.webp" width="80" height="80" alt="" loading="lazy" decoding="async">
-            </div>
+          <article class="card card-wide">
+            <svg class="i card-icon" aria-hidden="true"><use href="#i-rotate"/></svg>
             <h3>Deploy, with a rollback that happens by itself</h3>
             <p>A push to your branch starts a deploy once GitHub Actions has built the release. Seven steps, each with its own log and time:</p>
-            <ol class="paws">
+            <ol class="chips">
               <li>Download</li><li>Link <code>.env</code> &amp; storage</li><li>Migrate</li><li>Switch <code>current</code></li><li>Restart units</li><li><code>schedule:interrupt</code></li><li>Check <code>/up</code></li>
             </ol>
             <p class="muted">No <code>200</code> in 30 seconds and the previous release comes back. The last five releases stay on disk, so rolling back never needs the artifact.</p>
           </article>
 
-          <article class="card" data-reveal>
-            <div class="card-icons">
-              <img src="images/icon-env.webp" width="80" height="80" alt="" loading="lazy" decoding="async">
-              <img src="images/icon-database.webp" width="80" height="80" alt="" loading="lazy" decoding="async">
-            </div>
+          <article class="card">
+            <svg class="i card-icon" aria-hidden="true"><use href="#i-sliders"/></svg>
             <h3>Env, processes and Postgres</h3>
             <ul class="ticks">
               <li>Edit <code>.env</code> in the panel. It is stored encrypted and written with mode 600.</li>
@@ -399,52 +326,61 @@
             </ul>
           </article>
 
-          <article class="card card-navy" data-reveal>
-            <img class="card-icon" src="images/icon-agent.webp" width="80" height="80" alt="" loading="lazy" decoding="async">
+          <article class="card">
+            <svg class="i card-icon" aria-hidden="true"><use href="#i-bot"/></svg>
             <h3>MCP for your agents</h3>
             <p>A built-in MCP server, so Claude Code or any other MCP client can list sites, deploy, read logs and roll back.</p>
-            <p class="tool-list"><code>list_sites</code> <code>site_status</code> <code>deploy_site</code> <code>app_log</code> <code>rollback_site</code></p>
+            <p class="tools"><code>list_sites</code> <code>site_status</code> <code>deploy_site</code> <code>app_log</code> <code>rollback_site</code></p>
           </article>
 
-          <article class="card" data-reveal>
-            <img class="card-icon" src="images/icon-audit.webp" width="80" height="80" alt="" loading="lazy" decoding="async">
-            <h3>Oyen's diary</h3>
+          <article class="card">
+            <svg class="i card-icon" aria-hidden="true"><use href="#i-history"/></svg>
+            <h3>An audit log of everything</h3>
             <p>Every change is written down: who did it, what, when and how it went. That goes for the panel, a GitHub push and every MCP call.</p>
             <p class="muted">An agent's calls show up under its token's name, like anyone else's.</p>
           </article>
         </div>
 
         <ul class="small-print" aria-label="Also included">
-          <li><img src="images/icon-https.webp" width="48" height="48" alt="" loading="lazy" decoding="async"><span><b>HTTPS by Caddy.</b> Certificates arrive once DNS points at the server.</span></li>
-          <li><img src="images/icon-site.webp" width="48" height="48" alt="" loading="lazy" decoding="async"><span><b>A GitHub App.</b> Short-lived tokens; nothing to paste.</span></li>
-          <li><img src="images/icon-ssh-key.webp" width="48" height="48" alt="" loading="lazy" decoding="async"><span><b>Keys kept safe.</b> SSH keys encrypted at rest, 2FA on the owner account.</span></li>
-          <li><img src="images/icon-logs.webp" width="48" height="48" alt="" loading="lazy" decoding="async"><span><b>Plain files.</b> Units, Caddyfile and releases live on the server, so apps keep running if the panel is down.</span></li>
+          <li><svg class="i" aria-hidden="true"><use href="#i-lock"/></svg><span><b>HTTPS by Caddy.</b> Certificates arrive once DNS points at the server.</span></li>
+          <li><svg class="i" aria-hidden="true"><use href="#i-github"/></svg><span><b>A GitHub App.</b> Short-lived tokens; nothing to paste.</span></li>
+          <li><svg class="i" aria-hidden="true"><use href="#i-key"/></svg><span><b>Keys kept safe.</b> SSH keys encrypted at rest, 2FA on the owner account.</span></li>
+          <li><svg class="i" aria-hidden="true"><use href="#i-file"/></svg><span><b>Plain files.</b> Units, Caddyfile and releases live on the server, so apps keep running if the panel is down.</span></li>
         </ul>
+
+        <div class="differs">
+          <h3>What makes it different</h3>
+          <ul>
+            <li><b>Built in CI, not on your server.</b> Sokmo ships only the artifact. No compilers, no toolchains, no build load on production.</li>
+            <li><b>Health-checked, by default.</b> Every release must answer <code>/up</code> before it counts. If it doesn't, Sokmo puts the last good one back.</li>
+            <li><b>Yours to run.</b> Open source and self-hosted. You pay your VPS provider, not a bill that grows with usage.</li>
+          </ul>
+        </div>
       </div>
     </section>
 
     <!-- ============ AGENTS ============ -->
-    <section class="agents" id="agents" aria-labelledby="agents-title">
+    <section class="section" id="agents" aria-labelledby="agents-title">
       <div class="wrap agents-grid">
         <div class="agents-copy">
           <p class="kicker">For you and your agents</p>
-          <h2 id="agents-title">Your agent takes the 3 a.m. page. Oyen keeps the diary.</h2>
+          <h2 id="agents-title">Your agent takes the 3 a.m. page. The audit log keeps the record.</h2>
           <p>Give a coding agent a personal token and it can check a site, read the journal, deploy and roll back, all through MCP. Each token has one scope, and every call lands in the audit log.</p>
-          <ul class="scopes" aria-label="Token scopes">
-            <li><b>read</b> status and logs</li>
-            <li><b>deploy</b> + deploy, roll back, restart</li>
-            <li><b>admin</b> + env and databases <small>v0.2</small></li>
-          </ul>
+          <table class="scopes">
+            <caption class="sr-only">Token scopes</caption>
+            <thead><tr><th scope="col">Scope</th><th scope="col">Can</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>read</code></th><td>Status and logs</td></tr>
+              <tr><th scope="row"><code>deploy</code></th><td>Read, plus deploy, roll back, restart</td></tr>
+              <tr><th scope="row"><code>admin</code></th><td>Deploy, plus env and databases <span class="label">v0.2</span></td></tr>
+            </tbody>
+          </table>
           <p class="muted">Tokens are stored hashed and can be revoked. No tool ever returns a secret: no <code>.env</code> values, keys or passwords.</p>
-          <picture>
-            <source type="image/webp" srcset="images/scene-agent-480.webp 480w, images/scene-agent-640.webp 640w, images/scene-agent.webp 900w" sizes="(min-width: 960px) 460px, 90vw">
-            <img class="agents-art" src="images/scene-agent.png" width="900" height="523" alt="Oyen watches closely as a small friendly robot with a crescent-moon badge reaches for a server with green lights." loading="lazy" decoding="async">
-          </picture>
         </div>
 
         <div class="agents-demo">
-          <figure class="session sticker" data-reveal>
-            <figcaption><span class="pill">Example session</span> Claude Code → Sokmo MCP</figcaption>
+          <figure class="panel session">
+            <figcaption><span class="label">Example session</span> Claude Code → Sokmo MCP</figcaption>
             <ol class="convo">
               <li class="you"><span class="who">you</span><p>Checkout on shop.example.com threw 500s a few minutes ago. What happened?</p></li>
               <li class="call"><span class="who">tool</span><p><code>list_sites</code> <span class="args">{}</span></p><p class="res">shop.example.com · site_id 1 · /up 200</p></li>
@@ -454,63 +390,65 @@
             </ol>
           </figure>
 
-          <figure class="diary" data-reveal>
-            <figcaption><img src="images/icon-audit.webp" width="40" height="40" alt=""> Oyen's diary <span class="muted">(audit log)</span></figcaption>
-            <section class="diary-scroll" tabindex="0" data-scroll-box aria-label="Audit log entries">
+          <figure class="panel audit">
+            <figcaption><svg class="i" aria-hidden="true"><use href="#i-history"/></svg> Audit log</figcaption>
+            <div class="audit-scroll" data-scroll-box role="region" aria-label="Audit log entries">
               <table>
                 <thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">What</th><th scope="col">Result</th></tr></thead>
                 <tbody>
-                  <tr><td>14:02</td><td>token <code>Claude Code</code></td><td>app_log · shop.example.com</td><td><span class="res-tag ok">ok</span></td></tr>
-                  <tr><td>14:01</td><td>token <code>Claude Code</code></td><td>site_status · shop.example.com</td><td><span class="res-tag ok">ok</span></td></tr>
-                  <tr><td>14:01</td><td>token <code>Claude Code</code></td><td>list_sites</td><td><span class="res-tag ok">ok</span></td></tr>
-                  <tr><td>13:48</td><td>Oyen</td><td>deploy e19c3f4 · back on b7e21d0</td><td><span class="res-tag warn">rolled back</span></td></tr>
-                  <tr><td>13:48</td><td>GitHub push</td><td>deploy e19c3f4 · shop.example.com</td><td><span class="res-tag">queued</span></td></tr>
-                  <tr><td>13:15</td><td>token <code>Claude Code</code></td><td>deploy 4c9a1e2 · api.example.com</td><td><span class="res-tag ok">ok</span></td></tr>
+                  <tr><td>14:02</td><td>token <code>Claude Code</code></td><td>app_log · shop.example.com</td><td><span class="badge badge-ok">ok</span></td></tr>
+                  <tr><td>14:01</td><td>token <code>Claude Code</code></td><td>site_status · shop.example.com</td><td><span class="badge badge-ok">ok</span></td></tr>
+                  <tr><td>14:01</td><td>token <code>Claude Code</code></td><td>list_sites</td><td><span class="badge badge-ok">ok</span></td></tr>
+                  <tr><td>13:48</td><td>Sokmo</td><td>deploy e19c3f4 · back on b7e21d0</td><td><span class="badge badge-warn">rolled back</span></td></tr>
+                  <tr><td>13:48</td><td>GitHub push</td><td>deploy e19c3f4 · shop.example.com</td><td><span class="badge">queued</span></td></tr>
+                  <tr><td>13:15</td><td>token <code>Claude Code</code></td><td>deploy 4c9a1e2 · api.example.com</td><td><span class="badge badge-ok">ok</span></td></tr>
                 </tbody>
               </table>
-            </section>
+            </div>
           </figure>
         </div>
       </div>
     </section>
 
     <!-- ============ SELF-HOST VS CLOUD ============ -->
-    <section class="plans" id="self-host" aria-labelledby="plans-title">
+    <section class="section section-alt" id="self-host" aria-labelledby="plans-title">
       <div class="wrap">
         <div class="section-head">
           <p class="kicker">Two ways to run it</p>
-          <h2 id="plans-title">Same code, same cat.</h2>
+          <h2 id="plans-title">Same code, either way.</h2>
           <p>Either way your apps run on your own servers, and you pay your VPS provider directly.</p>
         </div>
-        <div class="plan-grid">
-          <article class="plan sticker" data-reveal>
-            <img class="plan-art" src="images/icon-server.webp" width="96" height="96" alt="" loading="lazy" decoding="async">
-            <h3>Self-hosted</h3>
-            <p class="price">Free <span>MIT licensed</span></p>
+        <div class="plans">
+          <article class="card plan">
+            <div class="plan-head">
+              <h3>Self-hosted</h3>
+              <span class="label label-accent">Free · MIT</span>
+            </div>
             <ul class="ticks">
               <li>Run the panel on its own small droplet. It is built to fit in 1 GB.</li>
               <li>Your SSH keys and <code>.env</code> files stay in your own panel.</li>
               <li>Every feature. The code has no paid-only parts.</li>
               <li>First public release: v0.2, with PHP sites, backups and the installer.</li>
             </ul>
-            <a class="btn btn-orange" href="https://github.com/AsyrafHussin/sokmo">
-              <svg class="gh" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><use href="#gh-mark"/></svg>
+            <a class="btn btn-primary" href="https://github.com/AsyrafHussin/sokmo">
+              <svg class="i" aria-hidden="true"><use href="#i-github"/></svg>
               <span>GitHub <span class="soon">(opening soon)</span></span>
             </a>
           </article>
 
-          <article class="plan plan-cloud sticker" data-reveal>
-            <span class="stamp" aria-hidden="true">Coming soon</span>
-            <img class="plan-art" src="images/icon-backup.webp" width="96" height="96" alt="" loading="lazy" decoding="async">
-            <h3>Sokmo Cloud <span class="sr-only">(coming soon)</span></h3>
-            <p class="price">Pricing not set yet <span>a monthly subscription per connected server</span></p>
+          <article class="card plan">
+            <div class="plan-head">
+              <h3>Sokmo Cloud</h3>
+              <span class="label">Coming soon</span>
+            </div>
             <ul class="ticks">
               <li>We run the panel and keep it updated and backed up.</li>
               <li>Your apps still run on your own servers.</li>
               <li>The same code as the open-source version.</li>
+              <li>A monthly subscription per connected server. Pricing is not set yet.</li>
               <li>Arrives after v0.2 is stable.</li>
             </ul>
-            <a class="btn btn-ghost" href="https://github.com/AsyrafHussin/sokmo">
+            <a class="btn" href="https://github.com/AsyrafHussin/sokmo">
               <span>Watch the repo for news <span class="soon">(opening soon)</span></span>
             </a>
           </article>
@@ -518,41 +456,37 @@
       </div>
     </section>
 
-    <!-- ============ OPEN SOURCE ============ -->
-    <section class="oss" id="open-source" aria-labelledby="oss-title">
-      <div class="wrap">
-        <div class="oss-card">
-          <div class="oss-copy">
-            <p class="mit" aria-hidden="true">MIT</p>
-            <h2 id="oss-title">Open source from v0.2. Read it, fork it, run it.</h2>
-            <p>Sokmo is MIT licensed, with no CLA. It is one binary built with Laravel for Rust and Inertia React: the panel deploys itself the same way it deploys your apps.</p>
-            <p>The code goes public with v0.2, the first public release. Until then the repository is private.</p>
-            <a class="btn btn-moon" href="https://github.com/AsyrafHussin/sokmo">
-              <svg class="gh" viewBox="0 0 16 16" width="20" height="20" aria-hidden="true"><use href="#gh-mark"/></svg>
-              <span>AsyrafHussin/sokmo <span class="soon">(opening soon)</span></span>
-            </a>
-          </div>
-          <div class="roadmap" id="roadmap">
-            <h3>Where it is going</h3>
-            <ol>
-              <li class="now"><b>v0.1</b> <span class="pill pill-moon">building now</span><span>Rust and Go apps on one server, deploys with rollback, env, units, Postgres, MCP, audit log. For the author's own apps first.</span></li>
-              <li><b>v0.2</b> <span>First public release: Laravel PHP sites, backups to S3-compatible storage, monitoring, the installer.</span></li>
-              <li><b>v0.3</b> <span>Several servers per site, preview environments, teams and roles.</span></li>
-              <li><b>Cloud</b> <span>After v0.2 is stable.</span></li>
-            </ol>
-          </div>
+    <!-- ============ OPEN SOURCE + ROADMAP ============ -->
+    <section class="section" id="open-source" aria-labelledby="oss-title">
+      <div class="wrap oss">
+        <div class="oss-copy">
+          <p class="kicker">Open source</p>
+          <h2 id="oss-title">Open source from v0.2. Read it, fork it, run it.</h2>
+          <p>Sokmo is MIT licensed, with no CLA. It is one binary built with Laravel for Rust and Inertia React: the panel deploys itself the same way it deploys your apps.</p>
+          <p>The code goes public with v0.2, the first public release. Until then the repository is private.</p>
+          <a class="btn" href="https://github.com/AsyrafHussin/sokmo">
+            <svg class="i" aria-hidden="true"><use href="#i-github"/></svg>
+            <span>AsyrafHussin/sokmo <span class="soon">(opening soon)</span></span>
+          </a>
+        </div>
+        <div class="roadmap" id="roadmap">
+          <h3>Roadmap</h3>
+          <ol>
+            <li class="now"><span class="rm-dot"></span><div><p><b>v0.1</b> <span class="label label-accent">Building now</span></p><p>Rust and Go apps on one server, deploys with rollback, env, units, Postgres, MCP, audit log. For the author's own apps first.</p></div></li>
+            <li><span class="rm-dot"></span><div><p><b>v0.2</b> <span class="muted">First public release</span></p><p>Laravel PHP sites, backups to S3-compatible storage, monitoring, droplets through the DigitalOcean API, the installer.</p></div></li>
+            <li><span class="rm-dot"></span><div><p><b>v0.3</b></p><p>Several servers per site, preview environments, teams and roles.</p></div></li>
+            <li><span class="rm-dot"></span><div><p><b>Sokmo Cloud</b></p><p>After v0.2 is stable.</p></div></li>
+          </ol>
         </div>
       </div>
     </section>
   </main>
 
   <footer class="site-footer">
-    <div class="peek" aria-hidden="true"></div>
     <div class="wrap footer-inner">
       <div class="footer-brand">
-        <img src="images/logo-head-96.webp" width="56" height="56" alt="" loading="lazy">
-        <p class="footer-line" lang="ms">Oyen jaga server kau. <strong>Sokmo.</strong></p>
-        <p class="footer-sub">Oyen guards your servers. Always.</p>
+        <a class="brand" href="#top" aria-label="Sokmo"><svg class="logo" viewBox="0 0 185.37 48" aria-hidden="true"><use href="#logo-mark" width="48" height="48"/><use href="#logo-word" width="185.37" height="48"/></svg></a>
+        <p class="muted"><span lang="ms">Sokmo</span> is Kelantanese for <i>always</i>.</p>
       </div>
       <nav aria-label="Footer">
         <ul>
@@ -567,7 +501,23 @@
   </footer>
 
   <svg class="sprite" width="0" height="0" aria-hidden="true">
-    <symbol id="gh-mark" viewBox="0 0 16 16"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></symbol>
+    <symbol id="logo-mark" viewBox="0 0 48 48"><path d="M11 21A18 18 0 0 1 47 21Z"/><path d="M1 27H37A18 18 0 0 1 1 27Z"/></symbol>
+    <symbol id="logo-word" viewBox="0 0 185.37 48"><path d="M70.17 35.35C67.54 35.35 65.37 34.79 63.66 33.67C61.95 32.55 60.90 30.97 60.52 28.94L65.97 28C66.53 30.04 67.99 31.05 70.35 31.05C71.47 31.05 72.35 30.84 72.99 30.42C73.64 29.99 73.96 29.46 73.96 28.80C73.96 27.70 73.02 26.95 71.15 26.56L67.38 25.78C63.19 24.92 61.09 22.85 61.09 19.59C61.09 17.49 61.93 15.84 63.61 14.62C65.29 13.41 67.51 12.81 70.27 12.81C72.86 12.81 74.92 13.34 76.46 14.39C78 15.45 78.97 16.86 79.37 18.63L74.18 19.55C73.94 18.80 73.51 18.20 72.89 17.72C72.26 17.25 71.42 17.01 70.35 17.01C69.38 17.01 68.58 17.21 67.93 17.62C67.27 18.03 66.95 18.56 66.95 19.21C66.95 19.76 67.16 20.23 67.58 20.61C68.01 21 68.73 21.29 69.76 21.50L73.69 22.28C77.85 23.13 79.94 25.09 79.94 28.18C79.94 29.61 79.52 30.87 78.69 31.94C77.85 33.01 76.70 33.85 75.23 34.45C73.76 35.05 72.07 35.35 70.17 35.35ZM70.17 35.35M92.47 35.35C90.28 35.35 88.39 34.88 86.78 33.93C85.18 32.99 83.95 31.67 83.08 29.99C82.22 28.30 81.78 26.34 81.78 24.10C81.78 21.85 82.22 19.87 83.08 18.18C83.95 16.49 85.18 15.17 86.78 14.22C88.39 13.28 90.28 12.81 92.47 12.81C94.66 12.81 96.55 13.28 98.15 14.22C99.75 15.17 100.99 16.49 101.85 18.18C102.72 19.87 103.15 21.85 103.15 24.10C103.15 26.34 102.72 28.30 101.85 29.99C100.99 31.67 99.75 32.99 98.15 33.93C96.55 34.88 94.66 35.35 92.47 35.35ZM92.47 30.74C94.03 30.74 95.21 30.11 96 28.84C96.80 27.58 97.19 25.99 97.19 24.08C97.19 22.15 96.80 20.56 96 19.30C95.21 18.05 94.03 17.42 92.47 17.42C90.91 17.42 89.73 18.05 88.94 19.30C88.15 20.56 87.76 22.15 87.76 24.08C87.76 25.99 88.15 27.58 88.94 28.84C89.73 30.11 90.91 30.74 92.47 30.74ZM92.47 30.74M106.03 34.92L106.03 5.82L111.89 5.82L111.89 21.48L112.22 21.48L119.37 13.08L126.15 13.08L117.99 22.55L126.56 34.92L119.67 34.92L113.57 26.01L111.89 27.91L111.89 34.92ZM106.03 34.92M128.04 34.92L128.04 13.08L133.47 13.08L133.70 17.32C134.29 15.73 135.15 14.57 136.28 13.84C137.41 13.11 138.63 12.75 139.93 12.75C142.69 12.75 144.57 14.38 145.56 17.65C146.17 15.97 147.12 14.74 148.40 13.94C149.68 13.15 151.07 12.75 152.57 12.75C154.57 12.75 156.24 13.40 157.56 14.69C158.88 15.99 159.54 17.82 159.54 20.19L159.54 34.92L153.68 34.92L153.68 21.30C153.68 20.08 153.35 19.17 152.68 18.56C152 17.96 151.18 17.65 150.20 17.65C149.10 17.65 148.22 18 147.58 18.71C146.93 19.41 146.61 20.33 146.61 21.48L146.61 34.92L140.95 34.92L140.95 21.15C140.95 20.08 140.63 19.23 140 18.60C139.37 17.97 138.55 17.65 137.55 17.65C136.52 17.65 135.65 18 134.95 18.70C134.25 19.39 133.90 20.40 133.90 21.71L133.90 34.92ZM128.04 34.92M173.11 35.35C170.92 35.35 169.02 34.88 167.42 33.93C165.82 32.99 164.59 31.67 163.72 29.99C162.86 28.30 162.42 26.34 162.42 24.10C162.42 21.85 162.86 19.87 163.72 18.18C164.59 16.49 165.82 15.17 167.42 14.22C169.02 13.28 170.92 12.81 173.11 12.81C175.29 12.81 177.19 13.28 178.79 14.22C180.39 15.17 181.63 16.49 182.49 18.18C183.36 19.87 183.79 21.85 183.79 24.10C183.79 26.34 183.36 28.30 182.49 29.99C181.63 31.67 180.39 32.99 178.79 33.93C177.19 34.88 175.29 35.35 173.11 35.35ZM173.11 30.74C174.67 30.74 175.85 30.11 176.64 28.84C177.44 27.58 177.83 25.99 177.83 24.08C177.83 22.15 177.44 20.56 176.64 19.30C175.85 18.05 174.67 17.42 173.11 17.42C171.54 17.42 170.37 18.05 169.58 19.30C168.79 20.56 168.40 22.15 168.40 24.08C168.40 25.99 168.79 27.58 169.58 28.84C170.37 30.11 171.54 30.74 173.11 30.74ZM173.11 30.74"/></symbol>
+    <symbol id="i-github" viewBox="0 0 16 16"><path fill="currentColor" stroke="none" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></symbol>
+    <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24"><rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><path d="M6 6h.01"/><path d="M6 18h.01"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></symbol>
+    <symbol id="i-bot" viewBox="0 0 24 24"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></symbol>
+    <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></symbol>
+    <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M16 13H8"/><path d="M16 17H8"/><path d="M10 9H8"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-x-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></symbol>
   </svg>
 
   <script src="js/main.js" defer></script>

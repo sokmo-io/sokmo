@@ -32,17 +32,16 @@ export default function ServersIndex({ servers }: ServersIndexPageProps) {
 
             {servers.length === 0 ? (
                 <EmptyState
-                    scene="empty-servers"
+                    icon="server"
                     title="No servers yet"
-                    priority
                     action={
                         <Button href="/servers/create" icon="server">
                             Add your first server
                         </Button>
                     }
                 >
-                    Oyen is waiting in an empty box. Paste the IP of a fresh Ubuntu 24.04 server and Oyen sets it up:
-                    the sokmo user, SSH keys only, a firewall, PostgreSQL 17 and Caddy.
+                    Paste the IP of a fresh Ubuntu 24.04 server. Sokmo sets it up with a deploy user, SSH keys only, a
+                    firewall, PostgreSQL 17 and Caddy.
                 </EmptyState>
             ) : (
                 <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-2">

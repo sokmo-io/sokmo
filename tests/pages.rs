@@ -40,7 +40,7 @@ async fn the_overview_shows_the_fleet_and_the_diary(app: Application) -> laravel
             })
         })
         .scope("team", |team| team.has("id").equals("name", "Personal"))
-        .equals("oyen.mood", "smug")
+        .equals("fleet.overall", "recovered")
         .scope("summary", |summary| {
             summary
                 .equals("sites_up", 3)
@@ -364,7 +364,7 @@ async fn the_agents_and_audit_pages_render(app: Application) -> laravel::Result<
             entry
                 .has("id")
                 .equals("actor_type", "sokmo")
-                .equals("actor_name", "Oyen")
+                .equals("actor_name", "Sokmo")
                 .equals("action", "server.provision")
                 .equals("target", "sg-prod-2")
                 .equals("result", "running")

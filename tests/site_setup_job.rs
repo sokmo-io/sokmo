@@ -146,7 +146,7 @@ async fn saving_the_environment_keeps_the_servers_app_key(app: Application) -> l
 
     app.post(format!("/sites/{}/environment", site.id))
         .acting_as(&user)
-        .form([("key", "MAIL_FROM_NAME"), ("value", "Oyen")])
+        .form([("key", "MAIL_FROM_NAME"), ("value", "Sokmo")])
         .await
         .assert_redirect();
 
@@ -159,7 +159,7 @@ async fn saving_the_environment_keeps_the_servers_app_key(app: Application) -> l
         .find(|command| command.key == "site.env")
         .or_abort(500)?;
     assert_eq!(stdin(&written), environment);
-    assert!(environment.contains("MAIL_FROM_NAME=Oyen"));
+    assert!(environment.contains("MAIL_FROM_NAME=Sokmo"));
 
     // The key is not shown anywhere.
     app.get(format!("/sites/{}/environment", site.id))

@@ -1,7 +1,7 @@
 import { Link, usePage } from '@inertiajs/react';
 
 import { cn } from '@/lib/cn';
-import type { IconName } from '@/lib/oyen';
+import type { IconName } from '@/lib/status';
 
 import { Icon } from './Icon';
 
@@ -28,7 +28,7 @@ export const settingsPages: SettingsPage[] = [
               {
                   label: 'Notifications',
                   href: '/settings/notifications',
-                  icon: 'toast-success' as const,
+                  icon: 'bell' as const,
                   keywords: 'alerts email slack discord webhook notify',
               },
           ]

@@ -39,7 +39,7 @@ async fn the_page_lists_channels_event_types_and_recent_deliveries(app: Applicat
         team_id: team.id,
         channel: &channel,
         event: EventType::SiteDown,
-        title: "Oyen spotted trouble: shop.example.com is down",
+        title: "shop.example.com is down",
         message: app::notifications::test_message("Ops room"),
         status: DeliveryStatus::Failed,
         attempts: 5i16,
@@ -92,7 +92,7 @@ async fn the_page_lists_channels_event_types_and_recent_deliveries(app: Applicat
                 .equals("channel_name", "Ops room")
                 .equals("channel_type", "slack")
                 .equals("event", "site_down")
-                .equals("title", "Oyen spotted trouble: shop.example.com is down")
+                .equals("title", "shop.example.com is down")
                 .equals("status", "failed")
                 .equals("attempts", 5)
                 .equals("response_code", 500)
@@ -590,7 +590,7 @@ async fn the_test_button_sends_a_test_message(app: Application) -> laravel::Resu
             && request.url() == SLACK_URL
             && request.data()["text"]
                 .as_str()
-                .is_some_and(|text| text.contains("Oyen says hello"))
+                .is_some_and(|text| text.contains("Test notification from Sokmo"))
     });
     let delivery = Delivery::first_where(Delivery::channel_id.eq(channel.id))
         .await?

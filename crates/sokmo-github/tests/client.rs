@@ -21,8 +21,8 @@ fn artifact(id: u64, name: &str, expired: bool) -> serde_json::Value {
         "node_id": "MDg6QXJ0aWZhY3QxMQ==",
         "name": name,
         "size_in_bytes": 556 + id,
-        "url": format!("https://api.github.com/repos/oyen-labs/shop/actions/artifacts/{id}"),
-        "archive_download_url": format!("https://api.github.com/repos/oyen-labs/shop/actions/artifacts/{id}/zip"),
+        "url": format!("https://api.github.com/repos/acme/shop/actions/artifacts/{id}"),
+        "archive_download_url": format!("https://api.github.com/repos/acme/shop/actions/artifacts/{id}/zip"),
         "expired": expired,
         "created_at": "2026-12-19T02:04:00Z",
         "expires_at": "2027-03-19T02:04:00Z",
@@ -51,7 +51,7 @@ async fn token_exchange_sends_the_jwt_and_parses_the_token() {
         })
         .to_string(),
     );
-    let repo = RepoName::parse("oyen-labs/shop").unwrap();
+    let repo = RepoName::parse("acme/shop").unwrap();
 
     let token = client
         .installation_token(&app(), 1_234_567, &TokenRequest::artifacts_for(&repo))
@@ -132,15 +132,15 @@ async fn manifest_code_exchange_returns_redacted_credentials() {
         201,
         json!({
             "id": 99,
-            "slug": "sokmo-oyen",
+            "slug": "sokmo-acme",
             "node_id": "MDM6QXBwNTk=",
-            "owner": { "login": "oyen-labs", "id": 7 },
-            "name": "Sokmo Oyen",
+            "owner": { "login": "acme", "id": 7 },
+            "name": "Sokmo Acme",
             "client_id": "Iv23liExampleClientId",
             "client_secret": "1234567890abcdef1234567890abcdef12345678",
             "webhook_secret": "e340154128314309424b7c8e90325147d99fdafa",
             "pem": PRIVATE_KEY,
-            "html_url": "https://github.com/apps/sokmo-oyen",
+            "html_url": "https://github.com/apps/sokmo-acme",
             "permissions": { "actions": "read", "contents": "read", "metadata": "read" },
             "events": ["push", "workflow_run"]
         })
@@ -156,7 +156,7 @@ async fn manifest_code_exchange_returns_redacted_credentials() {
     assert_eq!(credentials.jwt_issuer(), "Iv23liExampleClientId");
     assert_eq!(
         credentials.install_url().as_deref(),
-        Some("https://github.com/apps/sokmo-oyen/installations/new")
+        Some("https://github.com/apps/sokmo-acme/installations/new")
     );
     assert_eq!(
         credentials.webhook_secret.as_ref().unwrap().expose(),
@@ -194,7 +194,7 @@ async fn artifact_lookup_picks_the_artifact_named_for_the_site() {
         })
         .to_string(),
     );
-    let repo = RepoName::parse("oyen-labs/shop").unwrap();
+    let repo = RepoName::parse("acme/shop").unwrap();
     let token = Secret::new("ghs_token");
 
     let found = client
@@ -213,7 +213,7 @@ async fn artifact_lookup_picks_the_artifact_named_for_the_site() {
     assert_eq!(request.method, Method::Get);
     assert_eq!(
         request.url,
-        "https://api.github.com/repos/oyen-labs/shop/actions/runs/30433642/artifacts?per_page=100&page=1&name=shop.example.com"
+        "https://api.github.com/repos/acme/shop/actions/runs/30433642/artifacts?per_page=100&page=1&name=shop.example.com"
     );
     assert_eq!(request.bearer.as_ref().unwrap().expose(), "ghs_token");
 }
@@ -233,7 +233,7 @@ async fn artifact_lookup_prefers_the_newest_unexpired_match() {
         })
         .to_string(),
     );
-    let repo = RepoName::parse("oyen-labs/shop").unwrap();
+    let repo = RepoName::parse("acme/shop").unwrap();
 
     let found = client
         .find_run_artifact(&Secret::new("t"), &repo, 1, "shop.example.com")
@@ -246,7 +246,7 @@ async fn artifact_lookup_prefers_the_newest_unexpired_match() {
 #[tokio::test]
 async fn artifact_lookup_reports_missing_and_expired() {
     let client = client();
-    let repo = RepoName::parse("oyen-labs/shop").unwrap();
+    let repo = RepoName::parse("acme/shop").unwrap();
     client
         .http()
         .respond(200, json!({ "total_count": 0, "artifacts": [] }).to_string());
@@ -279,7 +279,7 @@ async fn artifact_listing_follows_pages() {
         200,
         json!({ "total_count": 101, "artifacts": [artifact(101, "shop.example.com", false)] }).to_string(),
     );
-    let repo = RepoName::parse("oyen-labs/shop").unwrap();
+    let repo = RepoName::parse("acme/shop").unwrap();
 
     let all = client
         .list_run_artifacts(&Secret::new("t"), &repo, 1, None)
@@ -299,7 +299,7 @@ async fn download_url_comes_from_the_redirect() {
     client.http().redirect(302, signed);
     client.http().respond(410, r#"{"message":"Artifact has expired"}"#);
     client.http().respond(302, "");
-    let repo = RepoName::parse("oyen-labs/shop").unwrap();
+    let repo = RepoName::parse("acme/shop").unwrap();
     let token = Secret::new("ghs_token");
 
     let url = client.artifact_download_url(&token, &repo, 11).await.unwrap();
@@ -312,24 +312,24 @@ async fn download_url_comes_from_the_redirect() {
     assert!(matches!(no_location, Error::MissingLocation));
     assert_eq!(
         client.http().requests()[0].url,
-        "https://api.github.com/repos/oyen-labs/shop/actions/artifacts/11/zip"
+        "https://api.github.com/repos/acme/shop/actions/artifacts/11/zip"
     );
 }
 
 #[test]
 fn repository_names_are_validated() {
-    let repo = RepoName::parse("oyen-labs/shop.rs").unwrap();
-    assert_eq!((repo.owner(), repo.name()), ("oyen-labs", "shop.rs"));
-    assert_eq!(repo.to_string(), "oyen-labs/shop.rs");
+    let repo = RepoName::parse("acme/shop.rs").unwrap();
+    assert_eq!((repo.owner(), repo.name()), ("acme", "shop.rs"));
+    assert_eq!(repo.to_string(), "acme/shop.rs");
 
     for bad in [
         "shop",
-        "oyen/../admin",
-        "oyen/..",
+        "acme/../admin",
+        "acme/..",
         "/shop",
-        "oyen/",
-        "oyen/sh op",
-        "oyen/shop?x=1",
+        "acme/",
+        "acme/sh op",
+        "acme/shop?x=1",
         "a/b/c",
     ] {
         assert!(RepoName::parse(bad).is_err(), "{bad} should be rejected");
@@ -394,7 +394,7 @@ async fn a_download_location_must_be_an_https_redirect() {
     client
         .http()
         .redirect(304, "https://pipelines.actions.githubusercontent.com/abc/zip");
-    let repo = RepoName::parse("oyen-labs/shop").unwrap();
+    let repo = RepoName::parse("acme/shop").unwrap();
     let token = Secret::new("ghs_token");
 
     for _ in 0..3 {

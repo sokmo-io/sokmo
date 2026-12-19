@@ -13,7 +13,7 @@ import { useFlash } from '@/hooks/useFlash';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { cn } from '@/lib/cn';
 import { formatDateTime, timeAgo } from '@/lib/format';
-import type { Tone } from '@/lib/oyen';
+import type { Tone } from '@/lib/status';
 import type { TokenScope } from '@/types/models';
 import type { AgentsIndexPageProps } from '@/types/pages';
 
@@ -66,7 +66,7 @@ export default function AgentsIndex({ tokens, mcp_url, tools, can_manage }: Agen
                 setRevoking(id);
                 setRevokeError(null);
             },
-            onError: (errors) => setRevokeError(Object.values(errors)[0] ?? `Oyen couldn’t revoke “${name}”.`),
+            onError: (errors) => setRevokeError(Object.values(errors)[0] ?? `Couldn’t revoke “${name}”.`),
             onFinish: () => setRevoking(null),
         });
     }

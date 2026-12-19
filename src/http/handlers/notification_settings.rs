@@ -1,4 +1,4 @@
-//! Settings → Notifications: where Oyen sends alerts, what each channel hears about, and how the
+//! Settings → Notifications: where Sokmo sends alerts, what each channel hears about, and how the
 //! latest deliveries went.
 
 use laravel::head::{self, Head};

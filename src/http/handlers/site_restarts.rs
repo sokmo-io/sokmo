@@ -41,7 +41,7 @@ pub async fn store(
                     Some(json!({ "daemon": kind, "reason": error.to_string() })),
                 )
                 .await?;
-                invalid!(daemon => format!("Oyen could not restart it: {error}"));
+                invalid!(daemon => format!("Couldn't restart it: {error}"));
             }
         }
     }

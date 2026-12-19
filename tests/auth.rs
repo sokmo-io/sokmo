@@ -47,7 +47,7 @@ async fn the_login_page_renders(app: Application) {
         .assert_inertia()
         .component("Auth/Login")
         .equals("auth.user", json!(null))
-        .equals("oyen.mood", "sleepy");
+        .equals("fleet.overall", "ok");
 }
 
 #[laravel::test]

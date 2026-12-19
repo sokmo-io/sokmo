@@ -336,7 +336,7 @@ async fn record(deployment: &Deployment, release: &Release, is_rollback: bool, e
     create!(AuditLog {
         team_id: deployment.team_id,
         actor_type: ActorType::Sokmo,
-        actor_name: "Oyen",
+        actor_name: "Sokmo",
         action: if is_rollback { "rollback" } else { "deploy" },
         target: &deployment.site.domain,
         result,

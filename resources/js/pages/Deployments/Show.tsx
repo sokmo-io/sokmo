@@ -13,19 +13,18 @@ import {
     type LucideIcon,
 } from 'lucide-react';
 
-import { Scene } from '@/components/Art';
 import { StateLabel, StatusBadge } from '@/components/Badge';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { FormAlert } from '@/components/FormAlert';
 import { PageHeader } from '@/components/PageHeader';
-import { PawChecklist, type ChecklistItem } from '@/components/PawSteps';
+import { StepChecklist, type ChecklistItem } from '@/components/Steps';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { cn } from '@/lib/cn';
 import { clock24, formatClock, formatDuration, shortSha } from '@/lib/format';
 import { isHostKeyMismatch } from '@/lib/hostKey';
-import { deploymentStatus, lookFor, siteStatus, type SceneName } from '@/lib/oyen';
+import { deploymentStatus, lookFor, siteStatus } from '@/lib/status';
 import type { DeploymentCause, DeploymentDetail, DeploymentStep, LogLine, SiteDetail } from '@/types/models';
 import type { DeploymentShowPageProps } from '@/types/pages';
 
@@ -131,7 +130,7 @@ function buildPanels(deployment: DeploymentDetail, site: SiteDetail, steps: Depl
 
     let arrival: string;
     if (live || steps.length === 0) {
-        arrival = `Release ${sha} arrives. Oyen downloads it, runs the migrations and points current at it.`;
+        arrival = `Release ${sha} arrives. Sokmo downloads it, runs the migrations and points current at it.`;
     } else {
         const done = [
             ran(download) && 'downloads it',
@@ -140,8 +139,8 @@ function buildPanels(deployment: DeploymentDetail, site: SiteDetail, steps: Depl
         ].filter((part): part is string => Boolean(part));
         arrival =
             done.length > 0
-                ? `Release ${sha} arrives. Oyen ${sentenceList(done)}.`
-                : `Release ${sha} arrives. Oyen sets out to download it.`;
+                ? `Release ${sha} arrives. Sokmo ${sentenceList(done)}.`
+                : `Release ${sha} arrives. Sokmo starts downloading it.`;
     }
 
     const deploying: Panel = {
@@ -151,12 +150,12 @@ function buildPanels(deployment: DeploymentDetail, site: SiteDetail, steps: Depl
         text: arrival,
     };
     const uhOh: Panel = {
-        title: 'Uh oh',
+        title: 'Failed',
         tone: 'bad',
         time: logTime(log, (line) => line.kind === 'err') ?? clock(endOf(start, steps, failed)),
         text: failed
             ? `${failed.label} failed.${error ? ` The log says: “${truncate(error)}”` : ''}`
-            : 'Something went wrong, so Oyen stopped before visitors saw it.',
+            : 'Something went wrong, so the deploy stopped before visitors saw it.',
     };
     const lastTime = logTime(log, () => true, true) ?? clock(end);
 
@@ -165,7 +164,7 @@ function buildPanels(deployment: DeploymentDetail, site: SiteDetail, steps: Depl
             return [
                 deploying,
                 {
-                    title: 'Back to sleep',
+                    title: 'Live',
                     tone: 'ok',
                     time: lastTime,
                     text: `${health} answered. ${site.domain} is live${deployment.duration_ms ? ` after ${formatDuration(deployment.duration_ms)}` : ''}.`,
@@ -182,7 +181,7 @@ function buildPanels(deployment: DeploymentDetail, site: SiteDetail, steps: Depl
                         title: 'Nothing changed',
                         tone: 'neutral',
                         time: lastTime ?? uhOh.time,
-                        text: `Oyen stopped before pointing current at ${sha}, so visitors never saw it.${
+                        text: `The deploy stopped before pointing current at ${sha}, so visitors never saw it.${
                             migrated ? ' The migrations that ran stay in the database.' : ' No migrations ran.'
                         }`,
                     },
@@ -215,15 +214,15 @@ function buildPanels(deployment: DeploymentDetail, site: SiteDetail, steps: Depl
                 deploying,
                 uhOh,
                 {
-                    title: 'Roll back',
+                    title: 'Rolled back',
                     tone: 'done',
                     time:
                         logTime(log, (line) => /roll(ing)?\s*back/i.test(line.msg)) ??
                         clock(endOf(start, steps, failed)),
-                    text: `Oyen points current back at ${deployment.previous_sha ? shortSha(deployment.previous_sha) : 'the last good release'} and restarts the processes. Nobody had to press anything.`,
+                    text: `Sokmo points current back at ${deployment.previous_sha ? shortSha(deployment.previous_sha) : 'the last good release'} and restarts the processes. No one had to step in.`,
                 },
                 {
-                    title: 'Back to sleep',
+                    title: 'Healthy',
                     tone: 'ok',
                     time: logTime(log, () => true, true) ?? clock(end ?? endOf(start, steps, rollback)),
                     text: `${health} answers again. ${site.domain} ${site.status === 'up' ? 'is up' : 'is coming back'}.`,
@@ -278,14 +277,6 @@ const logColour: Record<LogLine['kind'], string> = {
     ok: 'text-[#3fb950]',
 };
 
-/** The one small scene for how the deploy ended; none when it simply shipped. */
-const outcomeScene: Partial<Record<string, SceneName>> = {
-    queued: 'deploying',
-    running: 'deploying',
-    failed: 'deploy-failed',
-    rolled_back: 'rolled-back',
-};
-
 export default function DeploymentsShow({ deployment, site, steps, log, cause, can_deploy }: DeploymentShowPageProps) {
     // Missing means allowed: older backends don't send it.
     const canDeploy = can_deploy !== false;
@@ -300,7 +291,7 @@ export default function DeploymentsShow({ deployment, site, steps, log, cause, c
     const why = normaliseCause(cause);
     const firstErrorIndex = log.findIndex((line) => line.kind === 'err');
 
-    useLivePoll(live, 2000, ['deployment', 'site', 'steps', 'log', 'cause', 'oyen']);
+    useLivePoll(live, 2000, ['deployment', 'site', 'steps', 'log', 'cause', 'fleet']);
 
     const items: ChecklistItem[] = ordered.map((step) => ({
         key: step.position,
@@ -335,8 +326,7 @@ export default function DeploymentsShow({ deployment, site, steps, log, cause, c
                     setRedeploying(true);
                     setRedeployError(null);
                 },
-                onError: (errors) =>
-                    setRedeployError(errors.deploy ?? errors.sha ?? 'Oyen couldn’t start a new deploy.'),
+                onError: (errors) => setRedeployError(errors.deploy ?? errors.sha ?? 'Couldn’t start a new deploy.'),
                 onFinish: () => setRedeploying(false),
             },
         );
@@ -432,7 +422,7 @@ export default function DeploymentsShow({ deployment, site, steps, log, cause, c
                 </Card>
             )}
 
-            <Story panels={panels} live={live} scene={outcomeScene[deployment.status]} />
+            <Story panels={panels} live={live} />
 
             <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
                 <Card as="section" aria-labelledby="steps-title">
@@ -449,7 +439,7 @@ export default function DeploymentsShow({ deployment, site, steps, log, cause, c
                     />
                     {items.length > 0 ? (
                         <div aria-live={live ? 'polite' : undefined}>
-                            <PawChecklist items={items} />
+                            <StepChecklist items={items} />
                         </div>
                     ) : (
                         <p className="px-4 py-4 text-sm text-fg-muted">
@@ -518,10 +508,10 @@ const panelLook: Record<PanelTone, { icon: LucideIcon; ring: string }> = {
 };
 
 /**
- * The deploy told as a short timeline, newest last, with one small Oyen
- * scene for how it ended. Replay walks through the moments in turn.
+ * The deploy told as a short timeline, newest last. Replay walks through
+ * the moments in turn.
  */
-function Story({ panels, live, scene }: { panels: Panel[]; live: boolean; scene?: SceneName }) {
+function Story({ panels, live }: { panels: Panel[]; live: boolean }) {
     const [active, setActive] = useState(-1);
     const timers = useRef<number[]>([]);
     const reduceMotion = useReducedMotion();
@@ -620,20 +610,12 @@ function Story({ panels, live, scene }: { panels: Panel[]; live: boolean; scene?
                                 <CircleDashed size={14} aria-hidden="true" />
                             </span>
                             <p className="min-w-0 flex-1 pt-1 text-sm leading-snug text-fg-muted">
-                                Next: the health check. A good answer means it is live; a bad one means Oyen rolls it
-                                back.
+                                Next: the health check. A good answer means it is live; a bad one rolls it back
+                                automatically.
                             </p>
                         </li>
                     )}
                 </ol>
-                {scene && (
-                    <Scene
-                        name={scene}
-                        alt=""
-                        style={{ height: 96, width: 'auto' }}
-                        className="ml-auto hidden shrink-0 self-center sm:block"
-                    />
-                )}
             </div>
             <p role="status" className={cn('px-4 pb-3 text-xs text-fg-muted', !caption && 'sr-only')}>
                 {caption}

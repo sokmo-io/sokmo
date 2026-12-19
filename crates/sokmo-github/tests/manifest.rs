@@ -53,8 +53,8 @@ fn registration_urls_for_users_and_organizations() {
         "https://github.com/settings/apps/new?state=abc+123"
     );
     assert_eq!(
-        registration_url(Some("oyen-labs"), "s").unwrap(),
-        "https://github.com/organizations/oyen-labs/settings/apps/new?state=s"
+        registration_url(Some("acme"), "s").unwrap(),
+        "https://github.com/organizations/acme/settings/apps/new?state=s"
     );
     assert!(registration_url(Some("../evil"), "s").is_err());
     assert!(registration_url(Some("-bad"), "s").is_err());

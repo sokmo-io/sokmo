@@ -6,7 +6,7 @@ import { cn } from '@/lib/cn';
 
 import { X } from 'lucide-react';
 
-import { OyenIcon } from './Art';
+import { Icon } from './Icon';
 
 export type ToastKind = 'success' | 'error';
 
@@ -21,7 +21,7 @@ const MAX_TOASTS = 3;
 
 /*
  * A tiny store, so any component can raise a toast without a provider:
- * notify('error', 'Oyen couldn’t reach the clipboard.').
+ * notify('error', 'Couldn’t reach the clipboard.').
  */
 let toasts: ToastItem[] = [];
 let nextId = 1;
@@ -72,7 +72,7 @@ interface ToastProps {
 }
 
 /**
- * One toast with Oyen's small face. Success toasts leave after six seconds
+ * One toast with a status icon. Success toasts leave after six seconds
  * (paused while hovered, focused or the tab is hidden); error toasts stay
  * until dismissed. Screen readers hear them through the viewport's live
  * regions, not from this element.
@@ -98,7 +98,11 @@ export function Toast({ kind, message, onDismiss }: ToastProps) {
             onBlur={() => setPaused(false)}
             className="pointer-events-auto flex w-full items-start gap-3 rounded-lg bg-overlay py-3 pr-2 pl-3 text-fg shadow-overlay motion-safe:animate-enter"
         >
-            <OyenIcon name={success ? 'face-happy' : 'face-shocked'} size={24} className="mt-px rounded-full" />
+            <Icon
+                name={success ? 'badge-up' : 'badge-failed'}
+                size={18}
+                className={cn('mt-0.5', success ? 'text-success-fg' : 'text-danger-fg')}
+            />
             <p className="flex min-w-0 flex-auto flex-col gap-0.5 pt-0.5">
                 <span className={cn('text-xs font-medium', success ? 'text-success-fg' : 'text-danger-fg')}>
                     {success ? 'Done' : 'Something went wrong'}

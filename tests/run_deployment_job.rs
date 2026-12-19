@@ -112,7 +112,7 @@ async fn a_passing_deploy_switches_the_site_to_the_release(app: Application) -> 
     assert_eq!(release.github_artifact_id, Some(9001));
     app.assert_database_has(
         "audit_logs",
-        json!({ "actor_type": "sokmo", "actor_name": "Oyen", "action": "deploy", "result": "succeeded" }),
+        json!({ "actor_type": "sokmo", "actor_name": "Sokmo", "action": "deploy", "result": "succeeded" }),
     )
     .await;
 
@@ -160,7 +160,7 @@ async fn a_failed_health_check_rolls_the_site_back(app: Application) -> laravel:
     assert_eq!(after.status, SiteStatus::Down);
     assert!(
         AuditLog::query()
-            .filter(AuditLog::actor_name.eq("Oyen") & AuditLog::result.eq("rolled_back"))
+            .filter(AuditLog::actor_name.eq("Sokmo") & AuditLog::result.eq("rolled_back"))
             .exists()
             .await?
     );

@@ -4,14 +4,14 @@ import { useState } from 'react';
 
 import { cn } from '@/lib/cn';
 import { shortSha } from '@/lib/format';
-import { lookFor, provisionLabels, runtimeLabel, serverStatus, siteStatus } from '@/lib/oyen';
+import { lookFor, provisionLabels, runtimeLabel, serverStatus, siteStatus } from '@/lib/status';
 import type { ServerSummary, SiteUnit } from '@/types/models';
 
 import { Badge, StatusBadge } from './Badge';
 import { Card } from './Card';
 import { Icon } from './Icon';
 import { MiniMeter } from './Meters';
-import { PawSteps } from './PawSteps';
+import { StepBar } from './Steps';
 import { StatusLed, ledFor } from './StatusLed';
 
 function unitNote(site: SiteUnit): string {
@@ -106,7 +106,7 @@ export function ProvisionProgress({ server, className }: { server: ServerSummary
     const current = provisionLabels[Math.min(done, total - 1)];
     return (
         <div className={cn('flex min-w-0 flex-col gap-1.5', className)}>
-            <PawSteps total={total} done={done} failed={failed} />
+            <StepBar total={total} done={done} failed={failed} />
             <p className="text-xs text-fg-muted">
                 {failed ? (
                     <>

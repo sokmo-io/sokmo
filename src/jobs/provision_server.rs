@@ -103,7 +103,7 @@ impl ProvisionServer {
         create!(AuditLog {
             team_id: server.team_id,
             actor_type: ActorType::Sokmo,
-            actor_name: "Oyen",
+            actor_name: "Sokmo",
             action: "server.provision",
             target: &server.name,
             result,

@@ -3,7 +3,6 @@ import {
     Bell,
     BellOff,
     Bot,
-    Cat,
     CircleCheck,
     CircleDashed,
     CircleX,
@@ -16,6 +15,7 @@ import {
     LoaderCircle,
     Lock,
     Rocket,
+    Search,
     RotateCcw,
     ScrollText,
     Server,
@@ -23,18 +23,18 @@ import {
     Shield,
     Undo2,
     Users,
+    Workflow,
     Globe,
     type LucideIcon,
     type LucideProps,
 } from 'lucide-react';
 
 import { cn } from '@/lib/cn';
-import type { IconName } from '@/lib/oyen';
+import type { IconName } from '@/lib/status';
 
 /*
- * Line icons for navigation, buttons and lists (lucide, 1.75px strokes).
- * The IconName keys are the ones the pages already use; Oyen's own art is
- * kept for the logo, faces, empty states and the deploy story (Art.tsx).
+ * Line icons for navigation, buttons, lists, empty states and status
+ * (lucide, 1.75px strokes). Pages name them by IconName.
  */
 
 /** The GitHub mark (Octicons, MIT), drawn to lucide's 24px grid. */
@@ -63,35 +63,27 @@ export const lineIcons: Record<IconName, LucideIcon | typeof GitHubMark> = {
     'badge-failed': CircleX,
     'badge-rolledback': Undo2,
     'badge-up': CircleCheck,
+    bell: Bell,
+    'bell-off': BellOff,
     database: Database,
     deploy: Rocket,
     env: FileCode,
-    'face-curious': CircleDashed,
-    'face-focused': LoaderCircle,
-    'face-happy': CircleCheck,
-    'face-proud': CircleCheck,
-    'face-sad': CircleX,
-    'face-shocked': CircleX,
-    'face-sleepy': CircleCheck,
-    'face-smug': Undo2,
     firewall: Shield,
     github: GitHubMark,
     health: Activity,
     home: House,
     history: History,
     https: Lock,
-    'logo-head': Cat,
-    'logo-moon': House,
-    'logo-server': Server,
     logs: ScrollText,
+    pending: CircleDashed,
     rollback: RotateCcw,
+    search: Search,
     server: Server,
     settings: Settings,
     site: Globe,
     'ssh-key': KeyRound,
+    system: Workflow,
     team: Users,
-    'toast-success': Bell,
-    'toast-failed': BellOff,
 };
 
 export type IconSource = IconName | LucideIcon;

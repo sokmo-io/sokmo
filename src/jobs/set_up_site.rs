@@ -69,7 +69,7 @@ impl SetUpSite {
         create!(AuditLog {
             team_id: site.team_id,
             actor_type: ActorType::Sokmo,
-            actor_name: "Oyen",
+            actor_name: "Sokmo",
             action: "site.setup",
             target: &site.domain,
             result,

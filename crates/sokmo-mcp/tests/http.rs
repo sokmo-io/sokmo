@@ -43,7 +43,7 @@ fn site(id: i64, domain: &str, server_id: i64) -> Site {
         id,
         domain: domain.to_owned(),
         server_id,
-        server_name: "oyen-1".to_owned(),
+        server_name: "sg-prod-1".to_owned(),
         repository: "acme/shop".to_owned(),
         branch: "main".to_owned(),
         runtime: Runtime::Rust,
@@ -109,7 +109,7 @@ struct Fixture {
 fn fixture() -> Fixture {
     let server = Server {
         id: 1,
-        name: "oyen-1".to_owned(),
+        name: "sg-prod-1".to_owned(),
         ip_address: "203.0.113.10".to_owned(),
         provider: Provider::Digitalocean,
         size_label: Some("2 vCPU / 4 GB".to_owned()),
@@ -484,7 +484,7 @@ async fn a_2026_client_calls_tools_without_initialize() {
 
     assert_eq!(status, StatusCode::OK, "{body}");
     let servers = &body["result"]["structuredContent"]["servers"];
-    assert_eq!(servers[0]["name"], "oyen-1");
+    assert_eq!(servers[0]["name"], "sg-prod-1");
     assert_eq!(fixture.audit.entries()[0].actor_name, "claude-read");
 }
 

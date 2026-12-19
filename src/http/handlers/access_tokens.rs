@@ -30,7 +30,7 @@ pub async fn store(
     .await?;
 
     inertia::flash("token", issued.plain_text)?;
-    inertia::flash("success", "Copy the token now. Oyen won't show it again.")?;
+    inertia::flash("success", "Copy the token now. It won't be shown again.")?;
 
     Ok(redirect!(agents::index))
 }

@@ -19,7 +19,7 @@ import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { cn } from '@/lib/cn';
 import { formatDateTime, plural, timeAgo } from '@/lib/format';
-import { toneText, type StatusLook } from '@/lib/oyen';
+import { toneText, type StatusLook } from '@/lib/status';
 import type {
     ChannelField,
     ChannelLastDelivery,
@@ -37,7 +37,7 @@ const BASE = '/settings/notifications';
 const WATCH_MS = 45_000;
 
 const deliveryLook: Record<DeliveryStatus, StatusLook> = {
-    pending: { label: 'Sending', tone: 'neutral', icon: 'face-curious' },
+    pending: { label: 'Sending', tone: 'neutral', icon: 'pending' },
     sent: { label: 'Sent', tone: 'ok', icon: 'badge-up' },
     retrying: { label: 'Retrying', tone: 'warn', icon: 'badge-deploying' },
     failed: { label: 'Failed', tone: 'bad', icon: 'badge-failed' },
@@ -182,7 +182,7 @@ export default function SettingsNotifications({
     return (
         <>
             <PageHeader
-                icon="toast-success"
+                icon="bell"
                 crumbs={[{ label: 'Settings' }, { label: 'Notifications' }]}
                 title="Notifications"
                 description="When a site goes down at 3 a.m. or a deploy rolls back, Sokmo tells someone. Pick where alerts go and what each place hears about."
@@ -233,10 +233,9 @@ export default function SettingsNotifications({
                             Channels
                         </h2>
                         <EmptyState
-                            scene="all-up"
-                            title="Nobody hears about alerts yet"
+                            icon="bell"
+                            title="No notification channels"
                             level="h3"
-                            priority
                             action={
                                 can_manage ? (
                                     <Button icon={Plus} onClick={focusAddForm}>
@@ -246,8 +245,8 @@ export default function SettingsNotifications({
                             }
                         >
                             {can_manage
-                                ? 'Oyen watches every site all night, but right now only the diary hears about it. Add Slack, Discord, Telegram, an email inbox or your own webhook.'
-                                : 'Oyen watches every site all night, but right now only the diary hears about it. Ask a team owner or admin to add a channel.'}
+                                ? 'Alerts only go to the Diary for now. Add Slack, Discord, Telegram, an email inbox or your own webhook.'
+                                : 'Alerts only go to the Diary for now. Ask a team owner or admin to add a channel.'}
                         </EmptyState>
                     </>
                 ) : (

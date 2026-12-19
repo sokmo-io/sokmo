@@ -149,7 +149,7 @@ export function CopyButton({ value, label = 'Copy', className }: CopyButtonProps
                 }
                 navigator.clipboard.writeText(value).then(
                     () => setCopied(true),
-                    () => notify('error', 'Oyen couldn’t reach the clipboard. Select the text and copy it by hand.'),
+                    () => notify('error', 'Couldn’t reach the clipboard. Select the text and copy it by hand.'),
                 );
             }}
             className={cn(

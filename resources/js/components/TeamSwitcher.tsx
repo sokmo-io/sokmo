@@ -84,7 +84,7 @@ export function TeamSwitcher({ rail, tip }: TeamSwitcherProps) {
                     setError(null);
                 },
                 onSuccess: () => setOpen(false),
-                onError: (errors) => setError(Object.values(errors)[0] ?? 'Oyen couldn’t switch teams.'),
+                onError: (errors) => setError(Object.values(errors)[0] ?? 'Couldn’t switch teams.'),
                 onFinish: () => setSwitching(null),
             },
         );

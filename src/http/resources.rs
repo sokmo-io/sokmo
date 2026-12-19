@@ -355,7 +355,7 @@ pub fn release_sha(site: &Site) -> Option<String> {
         .map(|release| release.short_sha().to_owned())
 }
 
-/// One line about the site's last deploy, written as Oyen would say it...
+/// One line about the site's last deploy...
 fn note(site: &Site) -> String {
     let current = release_sha(site);
 
@@ -404,7 +404,7 @@ impl From<AuditLog> for DiaryEntry {
     }
 }
 
-/// What the actor did, as the words after their name: "Oyen rolled shop.example.com back..."
+/// What the actor did, as the words after their name: "Sokmo rolled shop.example.com back..."
 fn describe(entry: &AuditLog) -> String {
     let sha = entry
         .meta
@@ -442,7 +442,7 @@ fn describe(entry: &AuditLog) -> String {
         ("github.register", "succeeded") => format!("registered the GitHub App {target}."),
         ("github.register", _) => "couldn't register the GitHub App.".to_owned(),
         ("github.install", _) => format!("installed the GitHub App {target}."),
-        ("site.setup", "queued") => format!("asked Oyen to set up {target} again."),
+        ("site.setup", "queued") => format!("asked to set up {target} again."),
         ("site.setup", "succeeded") => format!("set up {target} on its server."),
         ("site.setup", "failed") => format!("couldn't set up {target} on its server."),
         ("site.setup", _) => format!("is setting up {target} on its server."),
@@ -456,8 +456,8 @@ fn describe(entry: &AuditLog) -> String {
         ("site_status", "succeeded") => format!("checked {target}{over_mcp}."),
         ("deploy_log", "succeeded") => format!("read the deploy log of {target}{over_mcp}."),
         ("app_log", "succeeded") => format!("read the app log of {target}{over_mcp}."),
-        ("deploy_site", "succeeded") => format!("asked Oyen to deploy {target}{over_mcp}."),
-        ("rollback_site", "succeeded") => format!("asked Oyen to roll {target} back{over_mcp}."),
+        ("deploy_site", "succeeded") => format!("started a deploy of {target}{over_mcp}."),
+        ("rollback_site", "succeeded") => format!("asked to roll {target} back{over_mcp}."),
         ("restart_daemon", "succeeded") => format!("restarted a process of {target}{over_mcp}."),
         ("deploy_site" | "rollback_site" | "restart_daemon", "denied") => {
             format!("tried to change {target}{over_mcp}, but its token may only read.")

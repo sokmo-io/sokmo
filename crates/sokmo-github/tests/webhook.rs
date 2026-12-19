@@ -83,14 +83,14 @@ fn parses_a_push() {
 
     assert_eq!(push.branch(), Some("main"));
     assert_eq!(push.after, "a3f9c2d4e5b6a7980123456789abcdef01234567");
-    assert_eq!(push.repository.full_name, "oyen-labs/shop");
+    assert_eq!(push.repository.full_name, "acme/shop");
     assert!(!push.deleted);
-    assert_eq!(push.pusher.name, "oyen");
+    assert_eq!(push.pusher.name, "acme-dev");
     assert_eq!(push.installation.as_ref().map(|i| i.id), Some(1_234_567));
 
     let head = push.head_commit.as_ref().unwrap();
     assert_eq!(head.title(), "Add checkout page");
-    assert_eq!(head.author.username.as_deref(), Some("oyen"));
+    assert_eq!(head.author.username.as_deref(), Some("acme-dev"));
 }
 
 #[test]
@@ -125,7 +125,7 @@ fn parses_a_successful_workflow_run() {
     assert_eq!(run.conclusion, Some(Conclusion::Success));
     assert_eq!(
         run.artifacts_url,
-        "https://api.github.com/repos/oyen-labs/shop/actions/runs/30433642/artifacts"
+        "https://api.github.com/repos/acme/shop/actions/runs/30433642/artifacts"
     );
 }
 
@@ -159,10 +159,10 @@ fn parses_an_installation() {
     assert_eq!(event.action, InstallationAction::Created);
     assert_eq!(event.installation.id, 1_234_567);
     assert_eq!(event.installation.app_id, 99);
-    assert_eq!(event.installation.account.login, "oyen-labs");
+    assert_eq!(event.installation.account.login, "acme");
     assert_eq!(event.installation.repository_selection, "selected");
     let repositories = event.repositories.unwrap();
-    assert_eq!(repositories[0].full_name, "oyen-labs/shop");
+    assert_eq!(repositories[0].full_name, "acme/shop");
 }
 
 #[test]

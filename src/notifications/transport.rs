@@ -283,7 +283,7 @@ fn discord_body(message: &Message) -> Value {
         .collect();
 
     json!({
-        "username": "Oyen",
+        "username": "Sokmo",
         // A reason quoted from a log must not ping anyone, even if it says @everyone.
         "allowed_mentions": { "parse": [] },
         "embeds": [{

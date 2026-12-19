@@ -4,7 +4,7 @@ import { EmptyState } from '@/components/EmptyState';
 import { Icon } from '@/components/Icon';
 import { PageHeader } from '@/components/PageHeader';
 import { formatDateTime, timeAgo } from '@/lib/format';
-import { actorIconFor, type Tone } from '@/lib/oyen';
+import { actorIconFor, type Tone } from '@/lib/status';
 import type { ActorType } from '@/types/models';
 import type { AuditIndexPageProps } from '@/types/pages';
 
@@ -46,12 +46,12 @@ export default function AuditIndex({ entries }: AuditIndexPageProps) {
             <PageHeader
                 icon="history"
                 title="Diary"
-                description="Everything anyone did here: people, agents over MCP, GitHub pushes and Oyen himself. Newest first."
+                description="Everything that happened here: people, agents over MCP, GitHub pushes and Sokmo itself. Newest first."
             />
 
             {entries.length === 0 ? (
-                <EmptyState scene="all-up" title="A quiet diary" priority>
-                    Nothing has happened yet. A line is written here for every deploy, rollback, token and agent visit.
+                <EmptyState icon="audit" title="No activity yet">
+                    Every deploy, rollback, token and agent visit is recorded here.
                 </EmptyState>
             ) : (
                 <Card className="overflow-hidden">

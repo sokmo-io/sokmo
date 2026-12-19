@@ -3,7 +3,7 @@ import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type
 
 import { cn } from '@/lib/cn';
 import { trapTab } from '@/lib/focus';
-import { lookFor, siteStatus, type IconName } from '@/lib/oyen';
+import { lookFor, siteStatus } from '@/lib/status';
 import type { Id } from '@/types/models';
 import type { PaletteServer, PaletteSite } from '@/types/shared';
 
@@ -12,7 +12,7 @@ import { CornerDownLeft, LogOut, Monitor, Moon, Plus, Search, Sun } from 'lucide
 import { useTheme } from '@/hooks/useTheme';
 
 import { Icon, type IconSource } from './Icon';
-import { OyenIcon } from './Art';
+
 import { notify } from './Toast';
 
 /*
@@ -261,7 +261,7 @@ export function CommandPalette() {
                 id: 'go-notifications',
                 group: 'Go to',
                 label: 'Notification settings',
-                icon: 'toast-success',
+                icon: 'bell',
                 keywords: 'settings notifications alerts slack discord telegram email webhook channels',
                 run: visit('/settings/notifications'),
             },
@@ -341,7 +341,7 @@ export function CommandPalette() {
                             onError: (errors) =>
                                 notify(
                                     'error',
-                                    errors.deploy ?? errors.sha ?? `Oyen couldn’t start a deploy of ${site.domain}.`,
+                                    errors.deploy ?? errors.sha ?? `Couldn’t start a deploy of ${site.domain}.`,
                                 ),
                         },
                     ),
@@ -526,9 +526,9 @@ export function CommandPalette() {
                     >
                         {results.flat.length === 0 ? (
                             <div className="flex flex-col items-center gap-2 px-4 py-8 text-center">
-                                <OyenIcon name="face-curious" size={32} />
+                                <Icon name="search" size={24} className="text-fg-muted" />
                                 <p className="max-w-80 text-sm text-fg-muted [overflow-wrap:anywhere]">
-                                    Oyen sniffed around but found nothing for “{query}”.
+                                    No results for “{query}”.
                                 </p>
                             </div>
                         ) : (

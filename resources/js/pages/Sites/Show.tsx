@@ -18,7 +18,7 @@ import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { formatDuration, plural, shortSha, timeAgo } from '@/lib/format';
 import { isHostKeyMismatch } from '@/lib/hostKey';
-import { deploymentStatus, lookFor, runtimeLabel, siteStatus, type IconName } from '@/lib/oyen';
+import { deploymentStatus, lookFor, runtimeLabel, siteStatus, type IconName } from '@/lib/status';
 import type { Daemon, DeploymentTrigger, RestartableDaemon, SiteDetail } from '@/types/models';
 import type { SiteShowPageProps } from '@/types/pages';
 
@@ -97,7 +97,7 @@ export default function SitesShow({
                     setSettingUp(true);
                     setSetupError(null);
                 },
-                onError: (errors) => setSetupError(Object.values(errors)[0] ?? 'Oyen couldn’t start the setup.'),
+                onError: (errors) => setSetupError(Object.values(errors)[0] ?? 'Couldn’t start the setup.'),
                 onFinish: () => setSettingUp(false),
             },
         );
@@ -114,7 +114,7 @@ export default function SitesShow({
                     setRestartError(null);
                 },
                 onError: (errors) =>
-                    setRestartError(errors.daemon ?? Object.values(errors)[0] ?? 'Oyen couldn’t restart it.'),
+                    setRestartError(errors.daemon ?? Object.values(errors)[0] ?? 'Couldn’t restart it.'),
                 onFinish: () => setRestarting(null),
             },
         );
@@ -187,7 +187,7 @@ export default function SitesShow({
                                     question={`Roll ${site.domain} back?`}
                                     description={
                                         <>
-                                            Oyen points <code className={code}>current</code> at the release before{' '}
+                                            Sokmo points <code className={code}>current</code> at the release before{' '}
                                             {site.release_sha ? shortSha(site.release_sha) : 'this one'} and restarts
                                             the processes. Migrations stay as they are. You can deploy again any time.
                                         </>
@@ -223,7 +223,7 @@ export default function SitesShow({
                 </Banner>
             )}
 
-            <FormAlert title="Oyen couldn’t do that" messages={actionMessages} />
+            <FormAlert title="Couldn’t do that" messages={actionMessages} />
 
             {setupStatus !== 'ok' && (
                 <SetupBanner
@@ -246,7 +246,7 @@ export default function SitesShow({
                             title="Health"
                             actions={
                                 <span className="text-xs text-fg-muted">
-                                    Oyen checks <code className={code}>{site.health_path ?? '/up'}</code>
+                                    Sokmo checks <code className={code}>{site.health_path ?? '/up'}</code>
                                 </span>
                             }
                         />
@@ -260,7 +260,7 @@ export default function SitesShow({
                                     Deploys
                                 </h2>
                                 <EmptyState
-                                    scene="deploying"
+                                    icon="deploy"
                                     title="Nothing shipped yet"
                                     level="h3"
                                     action={
@@ -386,7 +386,7 @@ export default function SitesShow({
                                             question={`Restart the ${(daemonLabel[daemon.kind] ?? daemon.kind).toLowerCase()}?`}
                                             description={
                                                 <>
-                                                    Oyen restarts <code className={code}>{daemon.unit_name}</code>, so
+                                                    Sokmo restarts <code className={code}>{daemon.unit_name}</code>, so
                                                     it reads the shared .env again.{' '}
                                                     {daemon.kind === 'web'
                                                         ? 'Requests that arrive in the second it takes may fail.'
@@ -621,7 +621,7 @@ function SetupBanner({ status, error, serverName, serverId, busy, actionError, o
                 </h2>
                 <p className="text-sm text-fg">
                     {failed
-                        ? 'Oyen couldn’t put the systemd units, Caddy block, cron entry or database on the server. Fix the cause, then retry.'
+                        ? 'Couldn’t put the systemd units, Caddy block, cron entry or database on the server. Fix the cause, then retry.'
                         : status === 'running'
                           ? 'Writing the systemd units, the Caddy block, the cron entry and the database. Deploys work once this is done.'
                           : `It starts as soon as the server${on} is ready. Deploys work once it is done.`}
@@ -636,13 +636,13 @@ function SetupBanner({ status, error, serverName, serverId, busy, actionError, o
                 )}
                 {hostKey && (
                     <p className="text-sm font-medium">
-                        Oyen didn’t connect because {serverName ?? 'the server'} showed a different SSH host key than
+                        Sokmo didn’t connect because {serverName ?? 'the server'} showed a different SSH host key than
                         the one Sokmo trusted. Check the key on the server page before you retry.
                     </p>
                 )}
                 {failed && (
                     <div className="flex flex-col items-start gap-3 pt-1">
-                        <FormAlert title="Oyen couldn’t retry" messages={[actionError]} className="bg-canvas" />
+                        <FormAlert title="Couldn’t retry" messages={[actionError]} className="bg-canvas" />
                         <div className="flex flex-wrap gap-2">
                             {hostKey && serverId && (
                                 <Button href={`/servers/${serverId}#host-key`} icon="firewall">

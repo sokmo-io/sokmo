@@ -9,7 +9,7 @@
 /*
  * Sokmo's design system (decision 0020): calm and dense, in the manner of
  * GitHub's Primer and Linear. Neutral surfaces, 1px borders, 6px corners,
- * little shadow. Colour carries meaning only: Oyen orange for the primary
+ * little shadow. Colour carries meaning only: orange for the primary
  * action, focus and selection; green, amber, red and purple for status.
  *
  * Every colour is a CSS variable that switches with the theme. The theme is
@@ -47,7 +47,7 @@
     --color-line-muted: var(--s-line-muted);
     --color-line-strong: var(--s-line-strong);
 
-    /* The one accent: Oyen orange */
+    /* The one accent: orange */
     --color-accent: var(--s-accent);
     --color-accent-hover: var(--s-accent-hover);
     --color-accent-fg: var(--s-accent-fg);

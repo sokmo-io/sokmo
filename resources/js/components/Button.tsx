@@ -30,7 +30,7 @@ interface CommonProps {
     icon?: IconSource;
     children: ReactNode;
     className?: string;
-    /** Shows a paw spinner, marks the button busy and blocks double submits. */
+    /** Shows a spinner, marks the button busy and blocks double submits. */
     loading?: boolean;
     /**
      * The label while loading, e.g. "Deploying…". Both labels share one grid

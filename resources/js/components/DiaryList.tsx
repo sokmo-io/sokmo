@@ -1,6 +1,6 @@
 import { cn } from '@/lib/cn';
 import { formatWhen, timeAgo } from '@/lib/format';
-import { actorIconFor } from '@/lib/oyen';
+import { actorIconFor } from '@/lib/status';
 import type { DiaryEntry, DiaryMeta } from '@/types/models';
 
 import { Icon } from './Icon';

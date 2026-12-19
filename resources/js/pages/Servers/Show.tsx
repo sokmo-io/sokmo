@@ -12,12 +12,12 @@ import { EmptyState } from '@/components/EmptyState';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { formatBytes, formatUptime, Gauge, meterTone, Sparkline } from '@/components/Meters';
 import { PageHeader, SectionTitle } from '@/components/PageHeader';
-import { PawChecklist, PawSteps, type ChecklistItem } from '@/components/PawSteps';
+import { StepBar, StepChecklist, type ChecklistItem } from '@/components/Steps';
 import { RackUnit } from '@/components/ServerRack';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { formatDateTime, plural, timeAgo } from '@/lib/format';
 import { FINGERPRINT_COMMAND, isHostKeyMismatch } from '@/lib/hostKey';
-import { lookFor, provisionLabels, serverStatus } from '@/lib/oyen';
+import { lookFor, provisionLabels, serverStatus } from '@/lib/status';
 import type { MetricsPoint, ProvisionStep, ServerDetail, ServerMetrics } from '@/types/models';
 import type { ServerShowPageProps } from '@/types/pages';
 
@@ -82,7 +82,7 @@ export default function ServersShow({
                 },
                 onSuccess: () => setRequested(true),
                 onError: (errors) =>
-                    setStartError(Object.values(errors)[0] ?? 'Oyen couldn’t start provisioning. Try again.'),
+                    setStartError(Object.values(errors)[0] ?? 'Couldn’t start provisioning. Try again.'),
                 onFinish: () => setStarting(false),
             },
         );
@@ -134,15 +134,15 @@ export default function ServersShow({
                 <Card as="section" aria-labelledby="access-title">
                     <CardHeader
                         id="access-title"
-                        title="Let Oyen in, then press Start"
-                        description="Two steps, then Oyen sets the server up on his own."
+                        title="Authorize Sokmo, then press Start"
+                        description="Two steps, then the server is set up automatically."
                     />
                     <ol className="flex list-none flex-col divide-y divide-line-muted">
                         <li className="flex gap-3 px-4 py-4">
                             <StepNumber n={1} />
                             <div className="flex min-w-0 flex-auto flex-col gap-2.5">
                                 <p className="text-sm leading-relaxed">
-                                    Add Oyen&apos;s key to <strong className="font-semibold">root</strong>&apos;s{' '}
+                                    Add Sokmo&apos;s key to <strong className="font-semibold">root</strong>&apos;s{' '}
                                     <InlineCode>~/.ssh/authorized_keys</InlineCode> on{' '}
                                     <InlineCode>{server.ip_address}</InlineCode>. On DigitalOcean you can also paste it
                                     as an SSH key when you create the droplet.
@@ -167,13 +167,13 @@ export default function ServersShow({
                             <StepNumber n={2} />
                             <div className="flex min-w-0 flex-auto flex-col items-start gap-3">
                                 <p className="text-sm leading-relaxed">
-                                    Press Start. Oyen connects over SSH
+                                    Press Start. Sokmo connects over SSH
                                     {server.ssh_port && server.ssh_port !== 22 ? ` on port ${server.ssh_port}` : ''} and
                                     works through the seven steps below.
                                 </p>
                                 {canManage ? (
                                     <>
-                                        <FormAlert title="Oyen couldn’t start" messages={startMessages} />
+                                        <FormAlert title="Couldn’t start" messages={startMessages} />
                                         <Button
                                             icon="deploy"
                                             onClick={provision}
@@ -190,8 +190,8 @@ export default function ServersShow({
                         </li>
                     </ol>
                     <details className="group border-t border-line-muted">
-                        <Summary>What Oyen will do</Summary>
-                        <PawChecklist items={items} className="border-t border-line-muted" />
+                        <Summary>What happens next</Summary>
+                        <StepChecklist items={items} className="border-t border-line-muted" />
                     </details>
                 </Card>
             )}
@@ -202,17 +202,17 @@ export default function ServersShow({
                         id="setup-title"
                         title={
                             hostKeyMismatch
-                                ? 'Oyen stopped: this server’s identity changed'
+                                ? 'Stopped: this server’s identity changed'
                                 : failed
                                   ? 'Setup hit a wall'
                                   : 'Setting up the server'
                         }
                         description={
                             hostKeyMismatch
-                                ? 'The server answered with a different SSH host key than the one Sokmo trusted, so Oyen didn’t send it anything. Read “SSH host key” below before you retry.'
+                                ? 'The server answered with a different SSH host key than the one Sokmo trusted, so nothing was sent to it. Read “SSH host key” below before you retry.'
                                 : failed
-                                  ? 'One step failed, so Oyen stopped there. Fix what it needs on the server, then retry: Oyen picks up at the step that failed.'
-                                  : 'This takes a few minutes. You can leave this page; Oyen keeps going and writes it all in the diary.'
+                                  ? 'One step failed, so setup stopped there. Fix what it needs on the server, then retry: setup resumes at the step that failed.'
+                                  : 'This takes a few minutes. You can leave this page; setup keeps going and every step is logged.'
                         }
                         actions={
                             <span className="nums text-xs text-fg-muted">
@@ -221,7 +221,7 @@ export default function ServersShow({
                         }
                     />
                     <div className="flex flex-col gap-3 px-4 pt-4">
-                        <PawSteps total={items.length} done={done} failed={failed} />
+                        <StepBar total={items.length} done={done} failed={failed} />
                         {failed && server.provision_error && (
                             <pre className="rounded-md border border-danger-line bg-danger-muted px-3 py-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap text-danger-fg [overflow-wrap:anywhere]">
                                 {server.provision_error}
@@ -229,11 +229,11 @@ export default function ServersShow({
                         )}
                     </div>
                     <div aria-live="polite" className="mt-4 border-t border-line-muted">
-                        <PawChecklist items={items} />
+                        <StepChecklist items={items} />
                     </div>
                     {failed && !hostKeyMismatch && server.public_key && (
                         <details className="group border-t border-line-muted">
-                            <Summary>Couldn’t connect? Check Oyen’s key is on the server</Summary>
+                            <Summary>Couldn’t connect? Check Sokmo’s key is on the server</Summary>
                             <div className="flex flex-col gap-2 px-4 pb-4">
                                 <PublicKey value={server.public_key} />
                                 <CommandBox value={authorizeCommand(server.public_key)} label="Copy command" />
@@ -244,7 +244,7 @@ export default function ServersShow({
                         <div className="flex flex-col items-start gap-3 rounded-b-md border-t border-line-muted bg-subtle px-4 py-3">
                             {canManage ? (
                                 <>
-                                    <FormAlert title="Oyen couldn’t retry" messages={startMessages} />
+                                    <FormAlert title="Couldn’t retry" messages={startMessages} />
                                     <div className="flex flex-wrap gap-2">
                                         {hostKeyMismatch && (
                                             <Button href="#host-key" icon="firewall">
@@ -301,7 +301,7 @@ export default function ServersShow({
                     </Card>
                 ) : (
                     <EmptyState
-                        scene="empty-sites"
+                        icon="site"
                         title="No sites on this server"
                         level="h3"
                         action={
@@ -313,17 +313,17 @@ export default function ServersShow({
                         }
                     >
                         {server.status === 'ready'
-                            ? 'Point a domain and a GitHub repo at it. Rust or Go, Oyen knows how each one deploys.'
-                            : 'Once Oyen finishes setting up, you can point a domain and a GitHub repo at it.'}
+                            ? 'Point a domain and a GitHub repo at it. Rust and Go apps are supported.'
+                            : 'Once setup finishes, you can point a domain and a GitHub repo at it.'}
                     </EmptyState>
                 )}
             </section>
 
             {server.status === 'ready' && steps.length > 0 && (
-                <Card as="section" aria-label="How Oyen set it up">
+                <Card as="section" aria-label="Setup steps">
                     <details className="group">
-                        <Summary>How Oyen set it up</Summary>
-                        <PawChecklist items={items} className="border-t border-line-muted" />
+                        <Summary>Setup steps</Summary>
+                        <StepChecklist items={items} className="border-t border-line-muted" />
                     </details>
                 </Card>
             )}
@@ -339,14 +339,14 @@ function pct(value: number | null | undefined): string {
     return value === null || value === undefined ? '?' : `${Math.round(value)}%`;
 }
 
-/** What Oyen last measured on the server, with 24-hour lines. */
+/** The server's latest measurements, with 24-hour lines. */
 function Health({ metrics }: { metrics?: ServerMetrics | null }) {
     if (!metrics) {
         return (
             <section aria-labelledby="health-title" className="flex flex-col gap-3">
                 <SectionTitle id="health-title">Health</SectionTitle>
-                <EmptyState scene="deploying" title="Not measured yet" level="h3">
-                    Oyen checks CPU, memory, disk and pending updates every few minutes. The first numbers show here
+                <EmptyState icon="health" title="Not measured yet" level="h3">
+                    CPU, memory, disk and pending updates are checked every few minutes. The first numbers show here
                     shortly after the server is ready.
                 </EmptyState>
             </section>
@@ -507,7 +507,7 @@ function Health({ metrics }: { metrics?: ServerMetrics | null }) {
             </Card>
 
             {errors.length > 0 && (
-                <Banner title="Oyen couldn’t read everything this time">
+                <Banner title="Some measurements couldn’t be read this time">
                     <ul className="list-disc pl-5 font-mono text-xs [overflow-wrap:anywhere]">
                         {errors.map((error) => (
                             <li key={error}>{error}</li>
@@ -546,7 +546,7 @@ function HostKeyCard({ server, mismatch, canManage }: { server: ServerDetail; mi
                 setBusy(true);
                 setError(null);
             },
-            onError: (errors) => setError(Object.values(errors)[0] ?? 'Oyen couldn’t forget the host key.'),
+            onError: (errors) => setError(Object.values(errors)[0] ?? 'Couldn’t forget the host key.'),
             onFinish: () => setBusy(false),
         });
     }
@@ -612,7 +612,7 @@ function HostKeyCard({ server, mismatch, canManage }: { server: ServerDetail; mi
                         </div>
                         {!mismatch && (
                             <p className="text-xs text-fg-muted">
-                                Sokmo checks this on every connection. If the server ever shows a different key, Oyen
+                                Sokmo checks this on every connection. If the server ever shows a different key, Sokmo
                                 stops and connects to nothing.
                             </p>
                         )}
@@ -629,7 +629,7 @@ function HostKeyCard({ server, mismatch, canManage }: { server: ServerDetail; mi
                 <div className="flex flex-col items-start gap-2.5 rounded-b-md border-t border-line-muted bg-subtle px-4 py-3">
                     {canManage ? (
                         <>
-                            <FormAlert title="Oyen couldn’t re-trust it" messages={[error, pageErrors?.server]} />
+                            <FormAlert title="Couldn’t re-trust it" messages={[error, pageErrors?.server]} />
                             <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                                 <ConfirmButton
                                     icon="firewall"

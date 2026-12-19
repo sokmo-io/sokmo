@@ -161,7 +161,7 @@ export interface DeploymentRow {
 export interface DeploymentDetail extends DeploymentRow {
     started_at?: Timestamp | null;
     finished_at?: Timestamp | null;
-    /** The release Oyen rolled back to, when there was one. */
+    /** The release a rollback restored, when there was one. */
     previous_sha?: string | null;
 }
 
@@ -286,7 +286,7 @@ export interface ChannelTypeOption {
     fields: ChannelField[];
 }
 
-/** What Oyen last measured on a server. Any value can be missing when the probe couldn't read it. */
+/** What Sokmo last measured on a server. Any value can be missing when the probe couldn't read it. */
 export interface MetricsSnapshot {
     captured_at: Timestamp;
     cpu_percent?: number | null;

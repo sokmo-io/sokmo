@@ -43,7 +43,7 @@ async fn webhook_channel(url: &str) -> laravel::Result<Channel> {
 
 fn message() -> Message {
     Message {
-        title: "Oyen spotted trouble: shop.example.com is down".to_owned(),
+        title: "shop.example.com is down".to_owned(),
         text: "GET /up failed 3 checks in a row <script> & @everyone".to_owned(),
         severity: Severity::Danger,
         url: Some("http://localhost/sites/7".to_owned()),
@@ -57,7 +57,7 @@ async fn pending(channel: &Channel) -> laravel::Result<Delivery> {
         team_id: channel.team_id,
         channel,
         event: EventType::SiteDown,
-        title: "Oyen spotted trouble: shop.example.com is down",
+        title: "shop.example.com is down",
         message: message(),
     })
     .await
@@ -96,7 +96,7 @@ async fn a_webhook_gets_signed_json(app: Application) -> laravel::Result<()> {
     assert_eq!(body["id"], delivery.id);
     assert_eq!(body["event"], "site_down");
     assert_eq!(body["team_id"], channel.team_id);
-    assert_eq!(body["title"], "Oyen spotted trouble: shop.example.com is down");
+    assert_eq!(body["title"], "shop.example.com is down");
     assert_eq!(body["severity"], "danger");
     assert_eq!(body["url"], "http://localhost/sites/7");
     assert_eq!(body["facts"], json!([{ "label": "Site", "value": "shop.example.com" }]));
@@ -151,14 +151,14 @@ async fn slack_discord_and_telegram_get_their_own_formats(app: Application) -> l
     http.assert_sent(|request| {
         request.url() == slack_url
             && request.data()["text"]
-                == "*Oyen spotted trouble: shop.example.com is down*\nGET /up failed 3 checks in a row &lt;script&gt; &amp; @everyone\n• Site: shop.example.com\n<http://localhost/sites/7|Open in Sokmo>"
+                == "*shop.example.com is down*\nGET /up failed 3 checks in a row &lt;script&gt; &amp; @everyone\n• Site: shop.example.com\n<http://localhost/sites/7|Open in Sokmo>"
     });
     http.assert_sent(|request| {
         let body = request.data();
         request.url() == DISCORD_URL
-            && body["username"] == "Oyen"
+            && body["username"] == "Sokmo"
             && body["allowed_mentions"] == json!({ "parse": [] })
-            && body["embeds"][0]["title"] == "Oyen spotted trouble: shop.example.com is down"
+            && body["embeds"][0]["title"] == "shop.example.com is down"
             && body["embeds"][0]["color"] == 0xda3633
             && body["embeds"][0]["fields"][0]["name"] == "Site"
     });
@@ -166,9 +166,9 @@ async fn slack_discord_and_telegram_get_their_own_formats(app: Application) -> l
         let body = request.data();
         request.url() == telegram_url
             && body["chat_id"] == "-100123"
-            && body["text"]
-                .as_str()
-                .is_some_and(|text| text.starts_with("Oyen spotted trouble") && text.contains("Site: shop.example.com"))
+            && body["text"].as_str().is_some_and(|text| {
+                text.starts_with("shop.example.com is down") && text.contains("Site: shop.example.com")
+            })
     });
     let statuses = Delivery::query().order_by(Delivery::id).pluck(Delivery::status).await?;
     assert_eq!(statuses, [DeliveryStatus::Sent; 3]);
@@ -199,7 +199,7 @@ async fn an_email_channel_sends_plain_text_mail(app: Application) -> laravel::Re
     mail.assert_sent_where::<AlertEmail>(|sent| {
         sent.has_to("ops@example.com")
             && sent.to().len() == 1
-            && sent.subject() == "Oyen spotted trouble: shop.example.com is down"
+            && sent.subject() == "shop.example.com is down"
             && sent.text().is_some_and(|text| {
                 text.contains("Site: shop.example.com") && text.contains("http://localhost/sites/7")
             })

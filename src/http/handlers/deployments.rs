@@ -28,7 +28,7 @@ struct DeploymentDetail {
     created_at: Timestamp,
 }
 
-/// Why a deploy did not succeed, for the page's "Oyen found the cause" box...
+/// Why a deploy did not succeed, for the page's "Cause" box...
 #[derive(Serialize)]
 struct Cause {
     summary: String,

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { Field, TextInput } from '@/components/Field';
-import { OyenHead } from '@/components/OyenHead';
+import { Logo } from '@/components/Logo';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import type { TwoFactorChallengePageProps } from '@/types/pages';
 
@@ -66,12 +66,11 @@ export default function TwoFactorChallenge({ errors }: TwoFactorChallengePagePro
     const codeError = form.errors.code ?? (mode === 'code' ? errors?.code : undefined);
     // "Too many tries" comes back on `code` whichever field was sent.
     const recoveryError = form.errors.recovery_code ?? errors?.recovery_code ?? form.errors.code;
-    const hasError = Boolean(mode === 'code' ? codeError : recoveryError);
 
     return (
         <main className="flex min-h-dvh flex-col items-center bg-subtle px-4 pt-[12vh] pb-10 text-fg">
             <div className="flex w-full max-w-[340px] flex-col items-center gap-5">
-                <OyenHead size={44} alert={hasError} sleepAfter={20000} />
+                <Logo size={40} wordmark={false} />
                 <div className="flex flex-col items-center gap-2 text-center">
                     <h1 id="challenge-title" className="text-2xl font-light tracking-[-0.01em]">
                         Two-factor authentication

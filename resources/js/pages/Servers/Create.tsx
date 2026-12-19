@@ -6,7 +6,7 @@ import { Card, CardHeader } from '@/components/Card';
 import { Choice, Field, TextInput } from '@/components/Field';
 import { PageHeader } from '@/components/PageHeader';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
-import { provisionLabels } from '@/lib/oyen';
+import { provisionLabels } from '@/lib/status';
 import { checkIp, checkPort, checkRequired, compact, type Errors } from '@/lib/validate';
 import type { ServerProvider } from '@/types/models';
 
@@ -76,7 +76,7 @@ export default function ServersCreate() {
                 icon="server"
                 crumbs={[{ label: 'Servers', href: '/servers' }, { label: 'New' }]}
                 title="Add a server"
-                description="Give Oyen a fresh Ubuntu 24.04 server you can reach as root over SSH. He sets it up in seven steps and then watches it for you."
+                description="Add a fresh Ubuntu 24.04 server you can reach as root over SSH. Sokmo sets it up in seven steps, then monitors it."
             />
 
             <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
@@ -180,8 +180,8 @@ export default function ServersCreate() {
                 <Card as="aside" aria-labelledby="plan-title" className="lg:sticky lg:top-6">
                     <CardHeader
                         id="plan-title"
-                        title="What Oyen will do"
-                        description="After you add it, you get an SSH key for root's authorized_keys. Once it is on the server, press Start and Oyen works through these steps."
+                        title="What happens next"
+                        description="After you add it, you get an SSH key for root's authorized_keys. Once it is on the server, press Start and Sokmo works through these steps."
                     />
                     <ol className="flex flex-col divide-y divide-line-muted">
                         {provisionLabels.map((label, index) => (

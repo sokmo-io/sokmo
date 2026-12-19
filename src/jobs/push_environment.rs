@@ -40,7 +40,7 @@ impl PushEnvironment {
         create!(AuditLog {
             team_id: site.team_id,
             actor_type: ActorType::Sokmo,
-            actor_name: "Oyen",
+            actor_name: "Sokmo",
             action: "environment.push",
             target: &site.domain,
             result,

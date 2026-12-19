@@ -6,18 +6,17 @@ import { LogOut as LogOutIcon, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Sea
 import { useTheme, type ThemeChoice } from '@/hooks/useTheme';
 import { cn } from '@/lib/cn';
 import { initials, plural } from '@/lib/format';
-import type { IconName } from '@/lib/oyen';
+import type { IconName } from '@/lib/status';
 
 import { openPalette, useShortcutLabel } from './CommandPalette';
 import { Icon } from './Icon';
-import { OyenHead } from './OyenHead';
+import { Logo } from './Logo';
 import { settingsPages } from './SettingsNav';
 import { Spinner } from './Spinner';
 import { TeamSwitcher } from './TeamSwitcher';
 
 /*
- * The panel's navigation, quiet as Linear's: Oyen's small head and the
- * wordmark, the team, search and the grouped links with line icons. Drawn full width in the desktop sidebar and the phone
+ * The panel's navigation, quiet as Linear's: the logo, the team, search and the grouped links with line icons. Drawn full width in the desktop sidebar and the phone
  * drawer, and as an icon rail when the desktop sidebar is collapsed.
  */
 
@@ -87,7 +86,7 @@ interface StatusHint {
 
 /** Red when something is broken, yellow when something is moving. Quiet when all is well. */
 function useHints(): Record<Hint, StatusHint | null> {
-    const { palette, oyen } = usePage().props;
+    const { palette, fleet } = usePage().props;
     const sites = palette?.sites ?? [];
     const servers = palette?.servers ?? [];
 
@@ -99,8 +98,8 @@ function useHints(): Record<Hint, StatusHint | null> {
     let sitesHint: StatusHint | null = null;
     if (down > 0) {
         sitesHint = { tone: 'bad', short: `${down} down`, spoken: `${plural(down, 'site')} down` };
-    } else if (!palette && oyen?.mood === 'shocked') {
-        // No palette index: fall back to Oyen's mood, which turns shocked when a site fails.
+    } else if (!palette && fleet?.overall === 'failing') {
+        // No palette index: fall back to the fleet's overall state, which turns failing when a site fails.
         sitesHint = { tone: 'bad', short: 'down', spoken: 'a site is failing' };
     } else if (deploying > 0) {
         sitesHint = { tone: 'warn', short: 'shipping', spoken: `${plural(deploying, 'site')} deploying` };
@@ -207,14 +206,14 @@ export function AppSidebar(props: AppSidebarProps) {
     const path = page.url.split('?')[0];
     const user = page.props.auth?.user ?? null;
     const team = page.props.team ?? null;
-    const mood = page.props.oyen?.mood ?? 'sleepy';
+
     const shortcut = useShortcutLabel();
     const hints = useHints();
     const { bind, node: tipNode } = useRailTip(rail);
 
     return (
         <div className="flex h-full min-h-0 flex-col">
-            {/* Oyen and the wordmark */}
+            {/* The logo */}
             <div className={cn('flex h-12 shrink-0 items-center gap-1', rail ? 'justify-center px-2' : 'pr-2 pl-3')}>
                 <Link
                     href="/"
@@ -225,8 +224,7 @@ export function AppSidebar(props: AppSidebarProps) {
                     aria-label="Sokmo, overview"
                     {...bind('Overview')}
                 >
-                    <OyenHead size={22} alert={mood === 'shocked'} />
-                    {!rail && <span className="text-[15px] font-semibold tracking-[-0.01em] text-fg">sokmo</span>}
+                    <Logo wordmark={!rail} />
                 </Link>
                 {props.variant === 'drawer' && (
                     <button

@@ -1,11 +1,11 @@
-import { Link, router, usePage } from '@inertiajs/react';
+import { Link, router } from '@inertiajs/react';
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 
 import { Menu, Search } from 'lucide-react';
 
 import { AppSidebar } from '@/components/AppSidebar';
 import { CommandPalette, openPalette } from '@/components/CommandPalette';
-import { OyenHead } from '@/components/OyenHead';
+import { Logo } from '@/components/Logo';
 import { ToastViewport } from '@/components/Toast';
 import { useSidebarCollapsed } from '@/hooks/useSidebarCollapsed';
 import { cn } from '@/lib/cn';
@@ -107,7 +107,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
     );
 }
 
-/** Phones and tablets: Oyen, search and the Menu button. */
+/** Phones and tablets: the logo, search and the Menu button. */
 function MobileBar({
     drawerOpen,
     onOpen,
@@ -117,7 +117,6 @@ function MobileBar({
     onOpen: () => void;
     menuButton: RefObject<HTMLButtonElement | null>;
 }) {
-    const mood = usePage().props.oyen?.mood ?? 'sleepy';
     return (
         <header className="sticky top-0 z-30 flex h-14 items-center gap-1 border-b border-line-muted bg-canvas/90 px-2 backdrop-blur-md sm:px-4 lg:hidden">
             <button
@@ -132,8 +131,7 @@ function MobileBar({
                 <Menu size={18} strokeWidth={1.75} aria-hidden="true" />
             </button>
             <Link href="/" className="flex h-10 items-center gap-2 rounded-md px-1.5" aria-label="Sokmo, overview">
-                <OyenHead size={22} alert={mood === 'shocked'} />
-                <span className="text-[15px] font-semibold tracking-[-0.01em]">sokmo</span>
+                <Logo />
             </Link>
             <button
                 type="button"

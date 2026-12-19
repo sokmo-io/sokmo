@@ -14,7 +14,7 @@ import { useLivePoll } from '@/hooks/useLivePoll';
 import { useQueryParam } from '@/hooks/useQueryParam';
 import { cn } from '@/lib/cn';
 import { plural, shortSha, timeAgo } from '@/lib/format';
-import { lookFor, runtimeLabel, siteStatus } from '@/lib/oyen';
+import { lookFor, runtimeLabel, siteStatus } from '@/lib/status';
 import type { SiteStatus } from '@/types/models';
 import type { SitesIndexPageProps } from '@/types/pages';
 
@@ -82,17 +82,16 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
 
             {sites.length === 0 ? (
                 <EmptyState
-                    scene="empty-sites"
+                    icon="site"
                     title="No sites yet"
-                    priority
                     action={
                         <Button href="/sites/create" icon="site">
                             Create a site
                         </Button>
                     }
                 >
-                    Point a domain and a GitHub repo at one of your servers. Rust or Go, Oyen knows how each one builds
-                    in CI and deploys.
+                    Point a domain and a GitHub repo at one of your servers. Rust and Go apps build in CI and deploy
+                    from there.
                 </EmptyState>
             ) : (
                 <section aria-label="All sites" className="flex flex-col gap-3">

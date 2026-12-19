@@ -347,7 +347,7 @@ function OrganizationForm({ current }: { current: string | null }) {
                                 setError(undefined);
                             }
                         }}
-                        placeholder="oyen-labs"
+                        placeholder="acme-labs"
                         autoComplete="off"
                         autoCapitalize="none"
                         spellCheck={false}

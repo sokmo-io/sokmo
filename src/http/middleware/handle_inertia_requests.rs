@@ -3,7 +3,7 @@ use laravel::prelude::*;
 use serde::Serialize;
 
 use crate::models::{Server, ServerStatus, Site, SiteStatus, Team, TeamRole, User};
-use crate::support::oyen::Mood;
+use crate::support::status::Overall;
 
 pub struct HandleInertiaRequests;
 
@@ -16,7 +16,7 @@ impl inertia::Middleware for HandleInertiaRequests {
                 auth => Auth { user: None },
                 team => None::<TeamSummary>,
                 teams => Vec::<TeamOption>::new(),
-                oyen => Oyen { mood: Mood::Sleepy },
+                fleet => Fleet { overall: Overall::Ok },
             });
         };
 
@@ -37,14 +37,14 @@ impl inertia::Middleware for HandleInertiaRequests {
                 role: membership.join.role,
             })
             .collect();
-        let mood = Mood::for_team(user.current_team_id).await?;
+        let overall = Overall::for_team(user.current_team_id).await?;
         let palette = Palette::for_team(user.current_team_id).await?;
 
         Ok(props! {
             auth => Auth { user: Some(UserSummary { id: user.id, name: user.name, email: user.email }) },
             team,
             teams,
-            oyen => Oyen { mood },
+            fleet => Fleet { overall },
             palette,
         })
     }
@@ -84,9 +84,10 @@ struct TeamOption {
     role: TeamRole,
 }
 
+/// The fleet at a glance, for the header dot and the overview headline.
 #[derive(Serialize)]
-struct Oyen {
-    mood: Mood,
+struct Fleet {
+    overall: Overall,
 }
 
 /// What the Cmd+K palette can jump to: the current team's sites and servers...

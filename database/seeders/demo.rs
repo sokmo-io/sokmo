@@ -356,7 +356,7 @@ async fn deployment(
     log(
         site.team_id,
         ActorType::Sokmo,
-        "Oyen",
+        "Sokmo",
         action,
         &site.domain,
         result,
@@ -471,7 +471,7 @@ async fn diary(team: &Team, now: &ZonedDateTime) -> laravel::Result<()> {
         ),
         (
             ActorType::Sokmo,
-            "Oyen",
+            "Sokmo",
             "server.provision",
             "sg-prod-1",
             "succeeded",
@@ -519,7 +519,7 @@ async fn diary(team: &Team, now: &ZonedDateTime) -> laravel::Result<()> {
         ),
         (
             ActorType::Sokmo,
-            "Oyen",
+            "Sokmo",
             "server.provision",
             "sg-prod-2",
             "running",

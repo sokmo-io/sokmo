@@ -182,7 +182,7 @@ async fn a_rolled_back_deploy_says_so(app: Application) -> laravel::Result<()> {
     let sent = deliveries(&channel).await?;
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].event, EventType::DeployRolledBack);
-    assert_eq!(sent[0].title, format!("Oyen rolled back {}", site.domain));
+    assert_eq!(sent[0].title, format!("Rolled back {}", site.domain));
     // The previous release answers 500 too, so the site is down: the message says so.
     assert_eq!(sent[0].message.severity, Severity::Danger);
     assert!(
@@ -345,7 +345,7 @@ async fn a_site_incident_sends_one_alert_and_one_recovery(_app: Application) -> 
     let sent = deliveries(&channel).await?;
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].event, EventType::SiteDown);
-    assert_eq!(sent[0].title, format!("Oyen spotted trouble: {} is down", site.domain));
+    assert_eq!(sent[0].title, format!("{} is down", site.domain));
     assert!(
         sent[0]
             .message

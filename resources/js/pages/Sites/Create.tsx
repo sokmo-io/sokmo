@@ -148,16 +148,15 @@ export default function SitesCreate({ servers }: SiteCreatePageProps) {
                     title="Create a site"
                 />
                 <EmptyState
-                    scene="empty-servers"
-                    title="Oyen needs a server first"
-                    priority
+                    icon="server"
+                    title="Add a server first"
                     action={
                         <Button href="/servers/create" icon="server">
                             Add a server
                         </Button>
                     }
                 >
-                    A site lives on one of your servers. Add a server, let Oyen set it up, then come back here.
+                    A site runs on one of your servers. Add a server, wait for setup to finish, then come back here.
                 </EmptyState>
             </>
         );
@@ -169,7 +168,7 @@ export default function SitesCreate({ servers }: SiteCreatePageProps) {
                 icon="site"
                 crumbs={[{ label: 'sites', href: '/sites' }, { label: 'new' }]}
                 title="Create a site"
-                description="Point a domain and a GitHub repo at a server. CI builds the binary; Oyen downloads it, switches it in and checks its health."
+                description="Point a domain and a GitHub repo at a server. CI builds the binary; Sokmo downloads it, switches it in and checks its health."
             />
 
             <div className="flex flex-wrap items-start gap-6">
@@ -180,7 +179,7 @@ export default function SitesCreate({ servers }: SiteCreatePageProps) {
                             error={form.errors.server_id}
                             hint={
                                 ready.length === 0
-                                    ? 'None of your servers is ready yet. Wait for Oyen to finish setting one up, or retry a failed one.'
+                                    ? 'None of your servers is ready yet. Wait for setup to finish, or retry a failed one.'
                                     : notReady > 0
                                       ? 'Only ready servers can take a site. The others are listed with their state.'
                                       : undefined
@@ -331,7 +330,7 @@ export default function SitesCreate({ servers }: SiteCreatePageProps) {
                                     />
                                 )}
                             </Field>
-                            <Field label="Port" hint="Empty: Oyen picks a free one." error={form.errors.port}>
+                            <Field label="Port" hint="Leave empty to pick a free one." error={form.errors.port}>
                                 {({ id, describedBy, invalid }) => (
                                     <TextInput
                                         id={id}
@@ -424,14 +423,14 @@ export default function SitesCreate({ servers }: SiteCreatePageProps) {
                             You push to the branch. GitHub Actions builds the binary.
                         </HowStep>
                         <HowStep n={2} icon="server">
-                            Oyen downloads it, runs migrations and switches it in.
+                            Sokmo downloads it, runs migrations and switches it in.
                         </HowStep>
                         <HowStep n={3} icon="health">
-                            He checks{' '}
+                            Sokmo checks{' '}
                             <code className="rounded-sm bg-subtle px-1 font-mono text-xs text-fg">
                                 {form.data.health_path || '/up'}
                             </code>
-                            . If it fails, he rolls back on his own.
+                            . If it fails, the deploy rolls back automatically.
                         </HowStep>
                     </ol>
                 </Card>

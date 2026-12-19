@@ -1,7 +1,7 @@
 import { useId, type ReactNode } from 'react';
 
 import { cn } from '@/lib/cn';
-import type { Tone } from '@/lib/oyen';
+import type { Tone } from '@/lib/status';
 
 /** Green below 70 %, amber to 90 %, red above. */
 export function meterTone(percent: number | null | undefined): Tone {

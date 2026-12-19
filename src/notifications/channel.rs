@@ -11,7 +11,7 @@ use url::{Host, Url};
 use crate::models::{Team, TeamRole, User, team_access};
 use crate::notifications::{Delivery, EventType, transport};
 
-/// Somewhere the team hears from Oyen. The URL, token or address it needs lives in `secrets`,
+/// Somewhere the team hears from Sokmo. The URL, token or address it needs lives in `secrets`,
 /// encrypted; `target` is a harmless hint for the settings page, such as the webhook's host.
 #[model(table = "notification_channels")]
 pub struct Channel {

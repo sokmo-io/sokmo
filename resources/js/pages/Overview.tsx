@@ -1,8 +1,7 @@
 import { Link, usePage, usePoll } from '@inertiajs/react';
 import { ArrowRight } from 'lucide-react';
 
-import { OyenIcon } from '@/components/Art';
-import { Badge } from '@/components/Badge';
+import { StatusBadge } from '@/components/Badge';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { openPalette } from '@/components/CommandPalette';
@@ -12,10 +11,10 @@ import { PageHeader } from '@/components/PageHeader';
 import { RackUnit, ServerRow, siteRank } from '@/components/ServerRack';
 import { cn } from '@/lib/cn';
 import { plural, shortSha } from '@/lib/format';
-import { moods } from '@/lib/oyen';
+import { fleetLooks } from '@/lib/status';
 import type { OverviewSummary, ServerSummary, SiteUnit } from '@/types/models';
 import type { OverviewPageProps } from '@/types/pages';
-import type { OyenMood } from '@/types/shared';
+import type { FleetOverall } from '@/types/shared';
 
 function findSite(servers: ServerSummary[], status: SiteUnit['status']): SiteUnit | undefined {
     for (const server of servers) {
@@ -37,32 +36,30 @@ function checkedAgo(seconds: number | null | undefined): string {
     return `Checked ${Math.round(seconds / 60)} min ago`;
 }
 
-function heroCopy(mood: OyenMood, summary: OverviewSummary, servers: ServerSummary[]): string {
+function heroCopy(overall: FleetOverall, summary: OverviewSummary, servers: ServerSummary[]): string {
     const deploying = findSite(servers, 'deploying');
     const down = findSite(servers, 'down');
 
-    switch (mood) {
-        case 'focused':
+    switch (overall) {
+        case 'deploying':
             return deploying
-                ? `${deploying.domain} is shipping${deploying.release_sha ? ` ${shortSha(deploying.release_sha)}` : ''}. Its health is checked before anyone sees it.`
-                : 'A deploy is running. Oyen checks the health of every release before anyone sees it.';
-        case 'shocked':
+                ? `${deploying.domain} is deploying${deploying.release_sha ? ` ${shortSha(deploying.release_sha)}` : ''}. Its health is checked before it goes live.`
+                : 'A deploy is running. Every release is health-checked before it goes live.';
+        case 'failing':
             return down
-                ? `${down.domain} is failing its health check. If a deploy caused it, Oyen rolls it back on his own.`
-                : 'Something just failed. Oyen is looking at it; the details are in the diary below.';
-        case 'smug':
-            return 'A deploy failed its health check, so Oyen put the last good release back. Your sites are up. Open the deploy to see why it failed.';
+                ? `${down.domain} is failing its health check. If a deploy caused it, it is rolled back automatically.`
+                : 'Something failed. The details are in the activity below.';
+        case 'recovered':
+            return 'A deploy failed its health check, so the last good release was restored. Your sites are up. Open the deploy to see why it failed.';
         default: {
             if (summary.sites_total === 0) {
                 return summary.servers_total === 0
-                    ? 'No servers yet. Bring one home and Oyen will keep watch over it.'
-                    : 'Your servers are ready and waiting for their first site.';
+                    ? 'No servers yet. Add one to get started.'
+                    : 'Your servers are ready for their first site.';
             }
             const rollbacks =
-                summary.rollbacks_today > 0
-                    ? ` Oyen rolled back ${plural(summary.rollbacks_today, 'deploy')} today and went back to sleep.`
-                    : '';
-            return `${summary.sites_up} of ${summary.sites_total} sites are up and nothing needs you right now.${rollbacks}`;
+                summary.rollbacks_today > 0 ? ` ${plural(summary.rollbacks_today, 'rollback')} today.` : '';
+            return `${summary.sites_up} of ${summary.sites_total} sites up.${rollbacks}`;
         }
     }
 }
@@ -71,10 +68,10 @@ function heroCopy(mood: OyenMood, summary: OverviewSummary, servers: ServerSumma
 const SITE_ROWS = 8;
 
 export default function Overview({ summary, servers, diary }: OverviewPageProps) {
-    const mood = usePage().props.oyen?.mood ?? 'sleepy';
-    const look = moods[mood];
+    const overall = usePage().props.fleet?.overall ?? 'ok';
+    const look = fleetLooks[overall];
 
-    usePoll(15000, { only: ['summary', 'servers', 'diary', 'oyen'] });
+    usePoll(15000, { only: ['summary', 'servers', 'diary', 'fleet'] });
 
     // Every site with its server, problems first.
     const sites = servers
@@ -87,15 +84,10 @@ export default function Overview({ summary, servers, diary }: OverviewPageProps)
         <>
             <PageHeader
                 title="Overview"
-                badge={
-                    <span className="inline-flex items-center gap-1.5">
-                        <OyenIcon name={look.face} size={20} alt="" className="rounded-full" />
-                        <Badge tone={look.chipTone}>{look.chip}</Badge>
-                    </span>
-                }
+                badge={<StatusBadge look={look} />}
                 description={
                     <p>
-                        <span className="font-medium text-fg">{look.title}</span> {heroCopy(mood, summary, servers)}
+                        <span className="font-medium text-fg">{look.title}.</span> {heroCopy(overall, summary, servers)}
                         {checked && <span className="text-fg-subtle"> {checked}.</span>}
                     </p>
                 }
@@ -147,7 +139,7 @@ export default function Overview({ summary, servers, diary }: OverviewPageProps)
 
             {servers.length === 0 ? (
                 <EmptyState
-                    scene="empty-servers"
+                    icon="server"
                     title="No servers yet"
                     action={
                         <Button href="/servers/create" icon="server">
@@ -155,7 +147,7 @@ export default function Overview({ summary, servers, diary }: OverviewPageProps)
                         </Button>
                     }
                 >
-                    Give Oyen a fresh Ubuntu 24.04 server and he sets it up: the sokmo user, a firewall, PostgreSQL and
+                    Add a fresh Ubuntu 24.04 server. Sokmo sets it up with a deploy user, a firewall, PostgreSQL and
                     Caddy.
                 </EmptyState>
             ) : (

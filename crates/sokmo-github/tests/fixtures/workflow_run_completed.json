@@ -13,16 +13,16 @@
     "status": "completed",
     "conclusion": "success",
     "workflow_id": 159038,
-    "url": "https://api.github.com/repos/oyen-labs/shop/actions/runs/30433642",
-    "html_url": "https://github.com/oyen-labs/shop/actions/runs/30433642",
-    "artifacts_url": "https://api.github.com/repos/oyen-labs/shop/actions/runs/30433642/artifacts",
+    "url": "https://api.github.com/repos/acme/shop/actions/runs/30433642",
+    "html_url": "https://github.com/acme/shop/actions/runs/30433642",
+    "artifacts_url": "https://api.github.com/repos/acme/shop/actions/runs/30433642/artifacts",
     "created_at": "2026-12-19T02:00:00Z",
     "updated_at": "2026-12-19T02:04:00Z",
-    "repository": { "id": 42, "name": "shop", "full_name": "oyen-labs/shop", "private": true },
-    "head_repository": { "id": 42, "name": "shop", "full_name": "oyen-labs/shop", "private": true }
+    "repository": { "id": 42, "name": "shop", "full_name": "acme/shop", "private": true },
+    "head_repository": { "id": 42, "name": "shop", "full_name": "acme/shop", "private": true }
   },
   "workflow": { "id": 159038, "name": "Build", "path": ".github/workflows/sokmo.yml", "state": "active" },
-  "repository": { "id": 42, "name": "shop", "full_name": "oyen-labs/shop", "private": true },
-  "sender": { "login": "oyen", "id": 9, "type": "User" },
+  "repository": { "id": 42, "name": "shop", "full_name": "acme/shop", "private": true },
+  "sender": { "login": "acme-dev", "id": 9, "type": "User" },
   "installation": { "id": 1234567, "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uMQ==" }
 }

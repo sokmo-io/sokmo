@@ -11,7 +11,7 @@ Several agents build Sokmo v0.1 at the same time. This file says who owns what, 
 - Laravel for Rust **0.4.0** is the framework. Its docs are in `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/laravel-rust-0.4.0/docs/`, and the official app skills are in `.agents/skills/`. Read the relevant ones before writing code. Do not guess APIs: check the docs or the crate source.
 - No git commits, no pushes. Leave your work in the working tree.
 - Keep code minimal and real: no placeholder TODO functions that pretend to work. If something cannot be finished, say so in your report.
-- Write user-facing copy in English with Oyen's voice where it fits (see `design/oyen/` and `docs/research/design.md`).
+- Write user-facing copy in plain, concise English. There is no mascot (decision 0021): no character voice, art or faces. See `docs/research/design.md`.
 
 ## Ownership
 
@@ -47,7 +47,7 @@ Every row belongs to a team (decision 0010).
 
 ## Inertia pages and props (backend sends, frontend renders)
 
-Shared props on every page: `auth.user {id, name, email}`, `team {id, name}`, `flash {success?, error?}`, `oyen {mood: "sleepy"|"focused"|"shocked"|"smug"}` (the overall state: sleepy = all up, focused = a deploy is running, shocked = something failed now, smug = rolled back in the last 30 min).
+Shared props on every page: `auth.user {id, name, email}`, `team {id, name}`, `flash {success?, error?}`, `fleet {overall: "ok"|"deploying"|"failing"|"recovered"}` (the overall state: ok = every site up, deploying = a deploy is running, failing = a site is down or a server failed, recovered = a failed deploy was rolled back in the last 30 min; named `fleet`, not `status`, because `status` is already the session notice on the login page and the code on the error page).
 
 | Page component | Route | Props |
 |---|---|---|

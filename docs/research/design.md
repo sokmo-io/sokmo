@@ -33,7 +33,9 @@ Source: dennypratama.com/blog/motion-micro-interaction-patterns-production-ui-ux
 
 Codex's full proposal, with its motion tokens, asset list and references, is in `art-direction-codex.md`.
 
-## Final direction: Oyen (2026-12-19)
+## Earlier direction: Oyen (2026-12-19, retired)
+
+> Retired. Decision 0020 replaced the sticker look with a calm GitHub/Linear UI, and decision 0021 removed the mascot entirely. This section is kept as history; the art stays in `design/oyen/` but nothing in the panel uses it.
 
 The owner rejected all three abstract directions and asked for illustrated assets, a mascot that is a living creature with expressive eyes, and interesting icons, so the panel feels alive instead of like a standard web dashboard.
 
@@ -53,3 +55,28 @@ The owner rejected all three abstract directions and asked for illustrated asset
     - Deploy steps are shown as paw prints.
     - A failed deploy is told as a four-panel comic.
   - All motion stops under `prefers-reduced-motion`.
+
+## Current direction: calm, no mascot (decisions 0020 and 0021)
+
+- **Look.** GitHub Primer and Linear: neutral surfaces, 1px borders, 6px corners, little shadow, light and dark themes. Colour carries meaning only: one orange accent for the primary action, focus and selection; green, amber, red and purple for status.
+- **No mascot (0021).** No character art, faces or scenes anywhere in the panel. Status is shown with state labels, coloured dots and lucide line icons.
+- **Logo.** The final logo (below): the orange two-half-disc mark and the outlined "sokmo" wordmark, in `resources/js/components/Logo.tsx`, with `public/favicon.svg` as the favicon.
+- **Empty states.** Primer's Blankslate: a line icon, a title, one line of context and one action.
+- **Errors.** Primer-style: the status code, a short title, one sentence and a link back to the overview.
+- **Copy.** Plain, concise English. Sokmo is the subject when the system acts ("Sokmo downloads it…"); headlines describe the state ("All systems operational", "3 of 3 sites up").
+
+## Final logo (2026-12-19)
+
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../../design/logo/sokmo-logo-white.svg">
+    <img src="../../design/logo/sokmo-logo.svg" alt="Sokmo" width="211" height="48">
+  </picture>
+</p>
+
+- **The mark.** Two half-discs offset sideways, one step apart: two servers, the new release beside the last good one, and an implied lowercase *s*. The owner picked it from the logo explorations.
+- **Polish.** Kept the idea as drawn; the only change is the gap between the halves, from 5 to 6 units in the 48 box, so it renders as a clean 2 px line at 16 px instead of a blurred pale one. The shape is point-symmetric, so it was already optically centred.
+- **Wordmark.** "sokmo" in Inter Bold at -0.03em, converted to outlines with HarfBuzz, so it looks the same without Inter installed.
+- **Colours.** Orange `#F26412` for the mark in both themes; the wordmark is near-black `#171819` in light and white in dark. The favicon deepens to `#D9540A` in light mode so it stays visible on light-grey tab strips.
+- **Where it lives.** Source files, usage rules (clear space half the mark's height, 16 px minimum, don'ts) and `build.py` in [`design/logo/`](../../design/logo/README.md). The panel uses it in the sidebar, the phone header, login, two-factor and error pages; the site in the header, footer, panel picture, favicons and `images/og.png`.
+- **Accent stays separate.** The UI accent for buttons, focus and selection is still the darker `#bc520c`, which passes text contrast on white; the brand orange is for the logo only.

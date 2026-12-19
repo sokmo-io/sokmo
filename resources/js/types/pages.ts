@@ -49,7 +49,7 @@ export interface ServerShowPageProps {
     server: ServerDetail;
     steps: ProvisionStep[];
     sites: SiteUnit[];
-    /** Missing until Oyen has measured the server once. */
+    /** Missing until the server has been measured once. */
     metrics?: ServerMetrics | null;
     /** SOKMO_PANEL_IP is not set, so fail2ban on the server may ban the panel itself. */
     panel_ip_missing?: boolean;

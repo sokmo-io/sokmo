@@ -14,7 +14,7 @@ pub async fn store(Authenticated(user): Authenticated<User>, channel: Channel) -
 
     AuditLog::user(&user, "notification_channel.test", &channel.name, "succeeded", None).await?;
 
-    inertia::flash("success", format!("Oyen sent a test message to {}.", channel.name))?;
+    inertia::flash("success", format!("Sent a test message to {}.", channel.name))?;
 
     Ok(redirect!(notification_settings::show))
 }

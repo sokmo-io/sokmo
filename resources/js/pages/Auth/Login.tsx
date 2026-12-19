@@ -1,11 +1,11 @@
 import { useForm, usePage } from '@inertiajs/react';
-import { useRef, useState, type FormEvent } from 'react';
+import { useRef, type FormEvent } from 'react';
 
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { Field, TextInput } from '@/components/Field';
 import { Banner } from '@/components/FormAlert';
-import { OyenHead } from '@/components/OyenHead';
+import { Logo } from '@/components/Logo';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import type { LoginPageProps } from '@/types/pages';
 
@@ -16,7 +16,7 @@ interface LoginForm {
 
 export default function Login({ errors }: LoginPageProps) {
     const notice = usePage().props.status ?? null;
-    const [peeking, setPeeking] = useState(false);
+
     const form = useForm<LoginForm>({ email: '', password: '' });
     const formRef = useRef<HTMLFormElement>(null);
     const focusError = useFocusFirstError(formRef, form.errors);
@@ -38,12 +38,11 @@ export default function Login({ errors }: LoginPageProps) {
 
     const emailError = form.errors.email ?? errors?.email;
     const passwordError = form.errors.password ?? errors?.password;
-    const hasError = Boolean(emailError || passwordError);
 
     return (
         <main className="flex min-h-dvh flex-col items-center bg-subtle px-4 pt-[12vh] pb-10 text-fg">
             <div className="flex w-full max-w-[340px] flex-col items-center gap-5">
-                <OyenHead size={44} eyesClosed={peeking} alert={hasError} sleepAfter={20000} />
+                <Logo size={40} wordmark={false} />
                 <h1 id="login-title" className="text-center text-2xl font-light tracking-[-0.01em]">
                     Sign in to sokmo
                 </h1>
@@ -83,8 +82,7 @@ export default function Login({ errors }: LoginPageProps) {
                                     aria-invalid={invalid}
                                     value={form.data.password}
                                     onChange={(event) => form.setData('password', event.target.value)}
-                                    onFocus={() => setPeeking(true)}
-                                    onBlur={() => setPeeking(false)}
+
                                     autoComplete="current-password"
                                     required
                                 />
@@ -100,9 +98,6 @@ export default function Login({ errors }: LoginPageProps) {
                         </Button>
                     </form>
                 </Card>
-                <p className="text-center text-xs text-fg-muted">
-                    <span lang="ms">Oyen jaga server kau.</span> Oyen guards your servers.
-                </p>
             </div>
         </main>
     );

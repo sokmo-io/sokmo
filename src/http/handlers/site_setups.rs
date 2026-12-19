@@ -18,7 +18,7 @@ pub async fn store(Authenticated(user): Authenticated<User>, site: Site) -> lara
     SetUpSite { site }.dispatch().await?;
     AuditLog::user(&user, "site.setup", &domain, "queued", None).await?;
 
-    inertia::flash("success", format!("Oyen is setting up {domain} again."))?;
+    inertia::flash("success", format!("Setting up {domain} again."))?;
 
     Ok(redirect!(sites::show, id))
 }

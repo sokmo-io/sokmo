@@ -52,7 +52,7 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                     setRestartError(null);
                 },
                 onError: (errors) =>
-                    setRestartError(errors.daemon ?? Object.values(errors)[0] ?? 'Oyen couldn’t restart the app.'),
+                    setRestartError(errors.daemon ?? Object.values(errors)[0] ?? 'Couldn’t restart the app.'),
                 onFinish: () => setRestarting(false),
             },
         );
@@ -90,7 +90,7 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                     setRemoving(key);
                     setRemoveError(null);
                 },
-                onError: (errors) => setRemoveError(errors.key ?? errors.remove ?? `Oyen couldn’t remove ${key}.`),
+                onError: (errors) => setRemoveError(errors.key ?? errors.remove ?? `Couldn’t remove ${key}.`),
                 onFinish: () => setRemoving(null),
             },
         );
@@ -112,7 +112,7 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                         <ConfirmButton
                             icon="settings"
                             question={`Restart ${site.domain}?`}
-                            description="Oyen restarts the web server and the queue worker, so they read the .env again. Requests that arrive in the second it takes may fail, and a running job goes back on the queue."
+                            description="Sokmo restarts the web server and the queue worker, so they read the .env again. Requests that arrive in the second it takes may fail, and a running job goes back on the queue."
                             confirmLabel="Restart the app"
                             busyLabel="Restarting…"
                             onConfirm={restart}
@@ -141,10 +141,10 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                 >
                     <FormAlert messages={[removeError]} />
                     {keys.length === 0 ? (
-                        <EmptyState scene="empty-sites" title="No keys yet" level="h2">
+                        <EmptyState icon="env" title="No keys yet" level="h2">
                             Add the keys your app reads, like{' '}
                             <code className="rounded-sm bg-subtle px-1 font-mono text-xs text-fg">DATABASE_URL</code> or{' '}
-                            <code className="rounded-sm bg-subtle px-1 font-mono text-xs text-fg">APP_KEY</code>. Oyen
+                            <code className="rounded-sm bg-subtle px-1 font-mono text-xs text-fg">APP_KEY</code>. Sokmo
                             links the file into every release.
                         </EmptyState>
                     ) : (
@@ -178,7 +178,7 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                                                     question={`Remove ${entry.key}?`}
                                                     description={
                                                         <>
-                                                            Oyen deletes it from {site.domain}&apos;s shared .env. The
+                                                            Sokmo deletes it from {site.domain}&apos;s shared .env. The
                                                             running app keeps the old value until it restarts or
                                                             deploys, and an app that needs the key will fail its health
                                                             check then.

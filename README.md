@@ -1,8 +1,15 @@
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="design/logo/sokmo-logo-white.svg">
+    <img src="design/logo/sokmo-logo.svg" alt="Sokmo" width="211" height="48">
+  </picture>
+</p>
+
 # Sokmo
 
 Sokmo is an open-source, self-hosted server panel for Laravel apps. It deploys them to your own servers and keeps them running.
 
-*Sokmo* means "always" in the Kelantan dialect of Malay, as in *always up*. The servers are guarded by **Oyen**, an orange kampung cat: *Oyen jaga server kau. Sokmo.*
+*Sokmo* means "always" in the Kelantan dialect of Malay, as in *always up*.
 
 > Status: planning. There is no code yet. Start with [`docs/prd/sokmo-v0.1.md`](docs/prd/sokmo-v0.1.md).
 
@@ -22,7 +29,8 @@ Sokmo is an open-source, self-hosted server panel for Laravel apps. It deploys t
 | [`docs/mcp.md`](docs/mcp.md) | The MCP tools and how they are authorized |
 | [`docs/decisions/`](docs/decisions/) | Decisions made so far and why |
 | [`docs/roadmap.md`](docs/roadmap.md) | v0.1, v0.2 and v0.3 |
-| [`design/oyen/`](design/oyen/) | The Oyen mascot: character sheets, expressions, icons and screen illustrations |
+| [`docs/research/design.md`](docs/research/design.md) | The UI direction: calm, GitHub/Linear style, no mascot |
+| [`design/logo/`](design/logo/) | The logo: mark, lockups, favicons and how to use them |
 
 ## License
 

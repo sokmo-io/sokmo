@@ -170,7 +170,7 @@ async fn a_site_on_a_server_still_provisioning_says_it_waits(app: Application) -
     response.assert_redirect_to(format!("/sites/{}", site.id));
 
     let message = format!(
-        "blog.example.com is saved. Oyen sets it up once {} is ready.",
+        "blog.example.com is saved. It will be set up once {} is ready.",
         server.name
     );
     app.get(format!("/sites/{}", site.id))
@@ -241,7 +241,7 @@ async fn environment_values_are_stored_encrypted_and_never_shown(app: Applicatio
     app.post(&path)
         .acting_as(&user)
         .from(&path)
-        .form([("key", "MAIL_FROM_NAME"), ("value", "Oyen the cat")])
+        .form([("key", "MAIL_FROM_NAME"), ("value", "Sokmo Mailer")])
         .await
         .assert_redirect_to(&path);
 
@@ -249,7 +249,7 @@ async fn environment_values_are_stored_encrypted_and_never_shown(app: Applicatio
     let environment = stored.environment.as_deref().map(String::as_str).unwrap_or_default();
     assert_eq!(
         environment,
-        "STRIPE_SECRET=sk_live_do_not_leak\nMAIL_FROM_NAME=\"Oyen the cat\"\n"
+        "STRIPE_SECRET=sk_live_do_not_leak\nMAIL_FROM_NAME=\"Sokmo Mailer\"\n"
     );
     app.assert_database_missing("sites", json!({ "id": site.id, "environment": environment }))
         .await;

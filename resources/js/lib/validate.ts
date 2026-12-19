@@ -50,7 +50,7 @@ export function checkPort(value: number | '', { min, max }: { min: number; max: 
 
 export function checkPath(value: string): string | undefined {
     if (!value) {
-        return 'Enter the path Oyen checks, like /up.';
+        return 'Enter the health check path, like /up.';
     }
     return value.startsWith('/') ? undefined : 'Start the path with a slash, like /up.';
 }
