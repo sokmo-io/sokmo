@@ -1,0 +1,29 @@
+# MCP
+
+> Draft, 2026-12-19.
+
+Sokmo has its own MCP server, built with the `rmcp` crate (the official Rust SDK from the modelcontextprotocol organization) inside the panel binary. It is served over HTTP and authenticated with a personal access token. Every call is written to the audit log.
+
+## Tools
+
+| Tool | Version | Access | What it does |
+|---|---|---|---|
+| `list_servers` | v0.1 | read | Servers with their status |
+| `list_sites` | v0.1 | read | Sites with domain, server, current release and `/up` status |
+| `site_status` | v0.1 | read | Current release, last deploy, unit states, `/up` result |
+| `deploy_log` | v0.1 | read | Steps and output of a deployment (latest by default) |
+| `app_log` | v0.1 | read | Last N lines (max 500) of a unit's journal |
+| `deploy_site` | v0.1 | deploy | Start a deploy of a given or latest artifact; returns the deployment ID |
+| `rollback_site` | v0.1 | deploy | Roll back to a kept release |
+| `restart_daemon` | v0.1 | deploy | Restart the web server or a worker unit |
+| `server_metrics` | v0.2 | read | CPU, memory, disk |
+| `run_command` | v0.2 | deploy | Run one allowlisted app command (`migrate --force`, `cache:clear`, …) |
+| `set_env` | v0.2 | admin | Change `.env` keys; values are never echoed back |
+| `create_database` | v0.2 | admin | Create a PostgreSQL database and user |
+
+## Tokens
+
+- Each token has one scope, `read`, `deploy` or `admin`, and each level includes the ones before it.
+- Tokens are stored hashed and shown once.
+- They can be revoked from the panel.
+- No tool returns secret values: no `.env` values, keys or connection passwords.
