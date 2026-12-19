@@ -13,6 +13,10 @@ thiserror = "2"
 tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "sync", "time"] }
 url = "2"
 
+# Kills a command's whole process group when it times out.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["process", "std"] }
+
 [dev-dependencies]
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "sync", "test-util", "time"] }
 

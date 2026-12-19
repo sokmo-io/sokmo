@@ -113,4 +113,40 @@ mod tests {
         assert!(matches!(error, RunnerError::Timeout(_)));
         assert!(started.elapsed() < Duration::from_secs(4));
     }
+
+    /// A timeout kills what the script started too, not only the shell. Otherwise a child that
+    /// outlives the shell holds the output pipes open and keeps running on its own.
+    #[tokio::test]
+    async fn stops_the_children_of_a_command_that_runs_too_long() {
+        let mut running = LocalRunner::new()
+            .run(&command("sleep 30 & echo $!; wait", Duration::from_millis(300)))
+            .await
+            .unwrap();
+        let started = std::time::Instant::now();
+        let pid = running
+            .next_line()
+            .await
+            .expect("the script prints the child's ID")
+            .text;
+        assert!(pid.parse::<u32>().is_ok(), "not a process ID: {pid}");
+        let error = running.wait().await.unwrap_err();
+        assert!(matches!(error, RunnerError::Timeout(_)));
+        assert!(started.elapsed() < Duration::from_secs(4));
+
+        // The killed child is reaped by init shortly after; until then `kill -0` still finds it.
+        let mut alive = true;
+        for _ in 0..50 {
+            let status = std::process::Command::new("kill")
+                .args(["-0", &pid])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            alive = status.success();
+            if !alive {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(!alive, "the background child {pid} is still running");
+    }
 }

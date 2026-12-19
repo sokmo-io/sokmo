@@ -19,6 +19,10 @@ const DRAIN_GRACE: Duration = Duration::from_secs(5);
 
 /// Starts `command` and returns its output stream. The process is killed when it outlives
 /// `timeout`, or when the returned [`RunningCommand`] is dropped.
+///
+/// On Unix the command runs in a process group of its own, and stopping it kills the whole group.
+/// `sh -c` (dash on Debian and Ubuntu) does not replace itself with the last command, so killing
+/// only the shell would leave its children running and holding the output pipes open.
 pub(crate) fn spawn(
     mut command: Command,
     program: &str,
@@ -30,6 +34,8 @@ pub(crate) fn spawn(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
     let mut child = command.spawn().map_err(|source| RunnerError::Spawn {
         program: program.to_owned(),
         source,
@@ -55,10 +61,11 @@ pub(crate) fn spawn(
         });
     }
 
+    let mut group = ProcessGroup::of(&child);
     let (exit_tx, exit) = oneshot::channel();
     tokio::spawn(async move {
         let mut exit_tx = exit_tx;
-        let result = supervise(&mut child, timeout, &mut exit_tx).await;
+        let result = supervise(&mut child, &mut group, timeout, &mut exit_tx).await;
         for mut reader in readers {
             if tokio::time::timeout(DRAIN_GRACE, &mut reader).await.is_err() {
                 reader.abort();
@@ -70,24 +77,77 @@ pub(crate) fn spawn(
     Ok(RunningCommand::new(lines, exit))
 }
 
-/// Waits for the child, killing it on timeout or when nobody waits for the result any more.
+/// Waits for the child, killing its process group on timeout or when nobody waits for the result
+/// any more.
 async fn supervise(
     child: &mut Child,
+    group: &mut ProcessGroup,
     timeout: Duration,
     exit_tx: &mut oneshot::Sender<Result<CommandExit, RunnerError>>,
 ) -> Result<CommandExit, RunnerError> {
     tokio::select! {
-        status = child.wait() => status
-            .map(|status| CommandExit { code: status.code() })
-            .map_err(RunnerError::Wait),
+        status = child.wait() => {
+            // The child is reaped, so its ID may be reused: never signal the group after this.
+            group.forget();
+            status
+                .map(|status| CommandExit { code: status.code() })
+                .map_err(RunnerError::Wait)
+        }
         () = tokio::time::sleep(timeout) => {
+            group.kill();
             let _ = child.kill().await;
             Err(RunnerError::Timeout(timeout))
         }
         () = exit_tx.closed() => {
+            group.kill();
             let _ = child.kill().await;
             Err(RunnerError::Lost)
         }
+    }
+}
+
+/// The process group a child leads. Killing it stops the child and everything it started, unless
+/// that moved to a group of its own. It is killed when dropped, such as when the runtime shuts
+/// down before the child exits.
+struct ProcessGroup {
+    #[cfg(unix)]
+    leader: Option<rustix::process::Pid>,
+}
+
+impl ProcessGroup {
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    fn of(child: &Child) -> Self {
+        Self {
+            #[cfg(unix)]
+            leader: child
+                .id()
+                .and_then(|id| i32::try_from(id).ok())
+                .and_then(rustix::process::Pid::from_raw),
+        }
+    }
+
+    /// Sends `SIGKILL` to every process in the group. Call it only before the leader is reaped:
+    /// until then its ID, and so the group's, cannot belong to anyone else.
+    fn kill(&mut self) {
+        #[cfg(unix)]
+        if let Some(leader) = self.leader.take() {
+            // The group may already be gone; there is nothing more to do then.
+            let _ = rustix::process::kill_process_group(leader, rustix::process::Signal::KILL);
+        }
+    }
+
+    /// Stops tracking the group, once the leader is reaped.
+    fn forget(&mut self) {
+        #[cfg(unix)]
+        {
+            self.leader = None;
+        }
+    }
+}
+
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        self.kill();
     }
 }
 

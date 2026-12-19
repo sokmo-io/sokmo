@@ -107,31 +107,52 @@ jobs:
                   shellcheck --version
                   shellcheck ops/install.sh ops/provision/*.sh ops/provision/health/*.sh
 
-            # Render the units as the deploy engine does, then let systemd check them.
+            # Render the templates as the deploy engine does (crates/sokmo-engine/src/site.rs), with
+            # every placeholder in ops/templates/README.md set, then let systemd check the units.
             - name: systemd-analyze verify
               run: |
                   base=$RUNNER_TEMP/sokmo/app-example-com
-                  mkdir -p "$base/releases/abc/public" "$base/shared/storage/app" "$base/shared/storage/logs" "$RUNNER_TEMP/units"
+                  units=$RUNNER_TEMP/units
+                  mkdir -p "$base/releases/abc/public" "$base/shared/storage/app" "$base/shared/storage/logs" "$units"
                   printf '#!/bin/sh\nexit 0\n' > "$base/releases/abc/app"
                   chmod 755 "$base/releases/abc/app"
                   ln -sfn "$base/releases/abc" "$base/current"
                   printf 'APP_KEY=base64:test\n' > "$base/shared/.env"
+                  addresses='app.example.com, app.example.net'
+                  redirects=$'\n# www.app.example.com redirects to app.example.com, keeping the path and query.\nwww.app.example.com {\n\tredir https://app.example.com{uri} permanent\n}\n'
+                  queue_args=' --queue=high,default'
+                  # Plain string replacement, so values with newlines, braces or | need no escaping.
                   render() {
-                      sed -e "s|{{site}}|app-example-com|g" -e "s|{{domain}}|app.example.com|g" \
-                          -e "s|{{base_dir}}|$base|g" -e "s|{{binary}}|app|g" -e "s|{{port}}|8001|g" \
-                          -e "s|{{worker_stop_timeout}}|150|g" "$1"
+                      local text
+                      text=$(cat "$1"; printf x)
+                      text=${text%x}
+                      text=${text//"{{site}}"/app-example-com}
+                      text=${text//"{{domain}}"/app.example.com}
+                      text=${text//"{{addresses}}"/"$addresses"}
+                      text=${text//"{{redirects}}"/"$redirects"}
+                      text=${text//"{{queue_args}}"/"$queue_args"}
+                      text=${text//"{{base_dir}}"/"$base"}
+                      text=${text//"{{binary}}"/app}
+                      text=${text//"{{port}}"/8001}
+                      text=${text//"{{worker_stop_timeout}}"/150}
+                      # The engine ends every file with a newline.
+                      [[ $text == *$'\n' ]] || text+=$'\n'
+                      printf '%s' "$text"
                   }
-                  render ops/templates/site-web.service > "$RUNNER_TEMP/units/app-example-com-web.service"
-                  render ops/templates/site-worker.service > "$RUNNER_TEMP/units/app-example-com-worker.service"
-                  render ops/templates/cron.scheduler > "$RUNNER_TEMP/units/sokmo-app-example-com"
-                  if grep -n '{{' "$RUNNER_TEMP"/units/*; then
+                  render ops/templates/site-web.service > "$units/app-example-com-web.service"
+                  render ops/templates/site-worker.service > "$units/app-example-com-worker@.service"
+                  render ops/templates/Caddyfile.site > "$units/app-example-com.caddy"
+                  render ops/templates/cron.scheduler > "$units/sokmo-app-example-com"
+                  if grep -n '{{' "$units"/*; then
                       echo "::error::A template still holds a placeholder after rendering."
                       exit 1
                   fi
-                  [ "$(tail -c 1 "$RUNNER_TEMP/units/sokmo-app-example-com" | wc -l)" -eq 1 ] ||
+                  [ "$(tail -c 1 "$units/sokmo-app-example-com" | wc -l)" -eq 1 ] ||
                       { echo "::error::cron.scheduler must end with a newline (cron skips a last line without one)."; exit 1; }
                   # The units run as sokmo, which the provision scripts create.
                   id sokmo >/dev/null 2>&1 || sudo useradd --system --user-group --no-create-home sokmo
                   systemd-analyze --version | head -n 1
-                  systemd-analyze verify "$RUNNER_TEMP"/units/*.service
-                  systemd-analyze security --offline=yes "$RUNNER_TEMP/units/app-example-com-web.service" || true
+                  # The worker is a template unit; check it as instance 1, the name the engine enables.
+                  systemd-analyze verify "$units/app-example-com-web.service" \
+                      "$units/app-example-com-worker@.service:app-example-com-worker@1.service"
+                  systemd-analyze security --offline=yes "$units/app-example-com-web.service" || true

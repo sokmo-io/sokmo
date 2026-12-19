@@ -4,16 +4,20 @@ import react from '@vitejs/plugin-react';
 import laravel from 'laravel-vite-plugin';
 import { defineConfig, lazyPlugins } from 'vite-plus';
 
+// Not the panel's frontend: Rust crates (their test fixtures are signed byte for byte), the
+// marketing site, server templates, design files and docs. `vp check` covers resources/ and config.
+const outsideFrontend = ['crates/**', 'site/**', 'ops/**', 'design/**', 'docs/**'];
+
 export default defineConfig(({ isSsrBuild }) => ({
     lint: {
-        ignorePatterns: ['public/**', 'bootstrap/ssr/**', 'storage/**', 'target/**'],
+        ignorePatterns: [...outsideFrontend, 'public/**', 'bootstrap/ssr/**', 'storage/**', 'target/**'],
         options: { denyWarnings: true, typeAware: true, typeCheck: true },
     },
     fmt: {
         printWidth: 120,
         tabWidth: 4,
         singleQuote: true,
-        ignorePatterns: ['**/*.md', 'resources/views/**'],
+        ignorePatterns: [...outsideFrontend, 'target/**', '**/*.md', 'resources/views/**'],
     },
     plugins: lazyPlugins(() => [
         laravel({
