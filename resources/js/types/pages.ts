@@ -42,11 +42,8 @@ export interface OverviewPageProps {
     counts?: FleetCountsProp | null;
     servers: ServerSummary[];
     diary: DiaryEntry[];
-    /**
-     * Optional, not sent yet: deploys per day for the last 14 days, oldest
-     * first, for the Overview's bar chart. Hidden when missing.
-     */
-    deploys_per_day?: DeployDay[] | null;
+    /** Deploys per day for the last 14 days, oldest first (always 14 entries), for the Overview's bar chart. */
+    deploys_per_day: DeployDay[];
 }
 
 /** One day of deploys: `date` is YYYY-MM-DD in the team's time zone. */
@@ -94,14 +91,10 @@ export interface SiteShowPageProps {
     can_manage?: boolean;
     /** Deploy, roll back and restart are allowed; when false they are hidden. Missing = allowed. */
     can_deploy?: boolean;
-    /**
-     * Optional, not sent yet: daily uptime for the last 90 days, oldest
-     * first, for the calendar heatmap. Without it the page shows the last
-     * checks only.
-     */
-    uptime_days?: Array<{ date: string; percent: number | null }> | null;
-    /** Optional, not sent yet: the latest deploy's steps, for the step timeline on the site page. */
-    latest_steps?: DeploymentStep[] | null;
+    /** Daily uptime for the last 90 days, oldest first (always 90 entries), for the calendar heatmap. */
+    uptime_days: Array<{ date: string; percent: number | null }>;
+    /** The latest deploy's steps, for the step timeline on the site page; empty before the first deploy. */
+    latest_steps: DeploymentStep[];
 }
 
 export interface SiteEnvironmentPageProps {

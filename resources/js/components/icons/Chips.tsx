@@ -1,26 +1,51 @@
 import { cn } from '@/lib/cn';
 
-/*
- * Provider and runtime badges: neutral monogram chips, not trademark logos.
- * A provider chip is a 16px square with two or three letters; a runtime
- * chip is a short pill with a small mark and the runtime's name.
- */
-
-const providerMono: Record<string, { mono: string; name: string }> = {
-    digitalocean: { mono: 'DO', name: 'DigitalOcean' },
-    hetzner: { mono: 'HZ', name: 'Hetzner' },
-    aws: { mono: 'AWS', name: 'AWS' },
-    custom: { mono: 'SSH', name: 'Own server' },
-};
-
-export function providerName(provider: string | null | undefined): string | null {
-    if (!provider) {
-        return null;
-    }
-    return providerMono[provider]?.name ?? provider;
+interface Badge {
+    name: string;
+    mono: string;
+    tint: string;
 }
 
-/** A provider as a small monogram chip. Decorative: say the provider in words beside it, or pass `label`. */
+const providers: Record<string, Badge> = {
+    digitalocean: { mono: 'DO', name: 'DigitalOcean', tint: 'text-info-fg' },
+    hetzner: { mono: 'HZ', name: 'Hetzner', tint: 'text-danger-fg' },
+    aws: { mono: 'AW', name: 'AWS', tint: 'text-fg' },
+    custom: { mono: 'SH', name: 'Own server', tint: 'text-accent-fg' },
+};
+
+const runtimes: Record<string, Badge> = {
+    rust: { mono: 'Rs', name: 'Rust', tint: 'text-fg' },
+    go: { mono: 'Go', name: 'Go', tint: 'text-accent-fg' },
+    php: { mono: 'Ph', name: 'PHP', tint: 'text-info-fg' },
+};
+
+function badgeFor(badges: Record<string, Badge>, id: string): Badge {
+    const key = id.toLowerCase();
+    return Object.hasOwn(badges, key)
+        ? badges[key]
+        : { mono: id.slice(0, 2).toUpperCase(), name: id, tint: 'text-fg-2' };
+}
+
+function Tile({ badge }: { badge: Badge }) {
+    return (
+        <span
+            aria-hidden="true"
+            className={cn(
+                'inline-grid size-4 shrink-0 place-items-center rounded-[4px] bg-raised bg-linear-to-b from-current/15 to-current/5 ring-1 ring-current/25 ring-inset',
+                'font-mono text-[9.5px] leading-none font-bold tracking-[-0.04em]',
+                badge.tint,
+            )}
+        >
+            {badge.mono}
+        </span>
+    );
+}
+
+export function providerName(provider: string | null | undefined): string | null {
+    return provider ? badgeFor(providers, provider).name : null;
+}
+
+/** Decorative by default when the provider name appears beside the tile. */
 export function ProviderChip({
     provider,
     label,
@@ -30,27 +55,15 @@ export function ProviderChip({
     label?: boolean;
     className?: string;
 }) {
-    const known = providerMono[provider] ?? { mono: provider.slice(0, 2).toUpperCase(), name: provider };
+    const badge = badgeFor(providers, provider);
     return (
         <span className={cn('inline-flex items-center gap-1.5', className)}>
-            <i
-                aria-hidden="true"
-                className="grid h-4 min-w-4 place-items-center rounded-[4px] border border-line-strong/70 bg-raised px-[3px] font-mono text-[8.5px] leading-none font-semibold tracking-normal text-fg-2 not-italic"
-            >
-                {known.mono}
-            </i>
-            {label && <span>{known.name}</span>}
+            <Tile badge={badge} />
+            {label && <span>{badge.name}</span>}
         </span>
     );
 }
 
-const runtimeLook: Record<string, { name: string; mark: string }> = {
-    rust: { name: 'Rust', mark: 'Rs' },
-    go: { name: 'Go', mark: 'Go' },
-    php: { name: 'PHP', mark: 'Ph' },
-};
-
-/** A runtime as a quiet pill: a monogram tile and the runtime's name. */
 export function RuntimeChip({
     runtime,
     className,
@@ -58,24 +71,18 @@ export function RuntimeChip({
 }: {
     runtime: string;
     className?: string;
-    /** Only the monogram tile (the name is said elsewhere). */
     bare?: boolean;
 }) {
-    const look = runtimeLook[runtime] ?? { name: runtime, mark: runtime.slice(0, 2) };
+    const badge = badgeFor(runtimes, runtime);
     return (
         <span
             className={cn(
-                'inline-flex shrink-0 items-center gap-1.5 font-mono text-[11px] leading-none whitespace-nowrap text-fg-muted',
+                'inline-flex shrink-0 items-center gap-1.5 font-mono text-[11px] leading-none whitespace-nowrap text-fg-2',
                 className,
             )}
         >
-            <i
-                aria-hidden="true"
-                className="grid size-4 place-items-center rounded-[4px] border border-line-strong/70 bg-raised font-mono text-[8.5px] leading-none font-semibold text-fg-2 not-italic"
-            >
-                {look.mark}
-            </i>
-            {bare ? <span className="sr-only">{look.name}</span> : look.name}
+            <Tile badge={badge} />
+            {bare ? <span className="sr-only">{badge.name}</span> : badge.name}
         </span>
     );
 }

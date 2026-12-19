@@ -6,23 +6,27 @@ import { useEffect, useRef, useState } from 'react';
  */
 export function useNewIds(ids: Array<string | number>): Set<string | number> {
     const seen = useRef<Set<string | number> | null>(null);
-    const [fresh, setFresh] = useState<Set<string | number>>(new Set());
+    const fresh = useRef<Set<string | number>>(new Set());
+    const lastKey = useRef<string | null>(null);
     const key = ids.join('|');
 
-    useEffect(() => {
+    // Worked out during render, not in an effect, so a new row is marked in
+    // its very first render: its enter transition (@starting-style) only
+    // runs when the element is created with the class already on it.
+    if (lastKey.current !== key) {
+        lastKey.current = key;
         if (seen.current === null) {
             seen.current = new Set(ids);
-            return;
+        } else {
+            const added = ids.filter((id) => !seen.current!.has(id));
+            ids.forEach((id) => seen.current!.add(id));
+            if (added.length > 0) {
+                fresh.current = new Set(added);
+            }
         }
-        const added = ids.filter((id) => !seen.current!.has(id));
-        ids.forEach((id) => seen.current!.add(id));
-        if (added.length > 0) {
-            setFresh(new Set(added));
-        }
-        // `key` stands for `ids`.
-    }, [key]);
+    }
 
-    return fresh;
+    return fresh.current;
 }
 
 /**

@@ -494,7 +494,7 @@ export default function DeploymentsShow({
                             View site
                         </Button>
                         {canDeploy && !live && !why && (
-                            <Button icon="deploy" onClick={redeploy} loading={redeploying} loadingText="Starting…">
+                            <Button icon="rocket" onClick={redeploy} loading={redeploying} loadingText="Starting…">
                                 Deploy again
                             </Button>
                         )}
@@ -516,10 +516,7 @@ export default function DeploymentsShow({
                     {live && times.start !== null ? (
                         <div className="min-w-0 rounded-lg border border-info-line bg-panel px-3.5 pt-[13px] pb-3">
                             <p className="lbl flex items-center gap-[7px]">
-                                <i
-                                    aria-hidden="true"
-                                    className="size-1.5 rounded-full bg-info-fg motion-safe:animate-pulse-dot"
-                                />
+                                <i aria-hidden="true" className="size-1.5 rounded-full bg-info-fg animate-pulse-dot" />
                                 Elapsed
                             </p>
                             <p className="mt-3 text-[23px] leading-7 font-medium tracking-[-0.03em] text-fg">
@@ -626,7 +623,7 @@ export default function DeploymentsShow({
                                 </Button>
                             )}
                             {canDeploy && (
-                                <Button icon="deploy" onClick={redeploy} loading={redeploying} loadingText="Starting…">
+                                <Button icon="rocket" onClick={redeploy} loading={redeploying} loadingText="Starting…">
                                     Deploy again
                                 </Button>
                             )}
@@ -639,6 +636,7 @@ export default function DeploymentsShow({
                 <CardHeader
                     id="steps-title"
                     title="Steps"
+                    icon="logs"
                     actions={
                         ordered.length > 0 ? (
                             <span className="num text-fg-muted">

@@ -60,7 +60,10 @@ export function SegBar({
                     .filter((s) => s.value > 0)
                     .map((s) => `${s.value} ${s.label.toLowerCase()}`)
                     .join(', ')}`}
-                className="flex w-full gap-px overflow-hidden rounded-full bg-line"
+                className={cn(
+                    'flex w-full gap-px overflow-hidden rounded-full bg-line',
+                    seen ? 'ui-reveal-x' : 'opacity-0',
+                )}
                 style={{ height }}
             >
                 {segments
@@ -68,8 +71,8 @@ export function SegBar({
                     .map((s) => (
                         <i
                             key={s.key}
-                            className={cn('block h-full', bg[s.tone], seen ? 'ui-grow-x' : 'scale-x-0')}
-                            style={{ width: `${(s.value / whole) * 100}%`, transformOrigin: 'left' }}
+                            className={cn('block h-full', bg[s.tone])}
+                            style={{ width: `${(s.value / whole) * 100}%` }}
                         />
                     ))}
             </div>

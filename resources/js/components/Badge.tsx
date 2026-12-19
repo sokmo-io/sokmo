@@ -109,7 +109,7 @@ const pillDot: Record<Tone, string> = {
     ok: 'bg-success-fg',
     warn: 'bg-attention-fg',
     bad: 'bg-danger-fg',
-    info: 'bg-info-fg motion-safe:animate-pulse-dot',
+    info: 'bg-info-fg animate-pulse-dot',
     done: 'bg-fg-muted',
     neutral: 'bg-fg-muted',
 };

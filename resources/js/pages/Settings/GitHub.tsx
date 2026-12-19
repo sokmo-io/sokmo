@@ -113,7 +113,7 @@ export default function SettingsGitHub({
 
                 {app ? (
                     <Card as="section" aria-labelledby="app-title">
-                        <CardHeader title="GitHub App" description="pushes that deploy" />
+                        <CardHeader title="GitHub App" icon="github" description="pushes that deploy" />
                         <div className="flex flex-col gap-3 px-4 pt-1 pb-4">
                             <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                                 <span
@@ -161,6 +161,7 @@ export default function SettingsGitHub({
                         <CardHeader
                             id="connect-title"
                             title="Connect GitHub"
+                            icon="github"
                             description="two steps on github.com"
                             actions={<StatusChip tone="muted">not connected</StatusChip>}
                         />
@@ -205,7 +206,12 @@ export default function SettingsGitHub({
 
             <div className="grid grid-cols-1 items-start gap-3.5 lg:grid-cols-[minmax(0,1fr)_320px]">
                 <Card as="section" aria-labelledby="webhook-title">
-                    <CardHeader id="webhook-title" title="Webhook" description="signed deliveries from GitHub" />
+                    <CardHeader
+                        id="webhook-title"
+                        title="Webhook"
+                        icon="bolt"
+                        description="signed deliveries from GitHub"
+                    />
                     <div className="flex flex-col gap-3 px-4 pt-1 pb-4">
                         <p className="text-[12.5px] text-fg-muted">
                             GitHub sends pushes and finished workflow runs here. The manifest sets it for you, so there
@@ -213,7 +219,7 @@ export default function SettingsGitHub({
                         </p>
                         <div className="flex flex-wrap items-center gap-2">
                             <span className="flex min-w-0 flex-[1_1_240px] items-center gap-2.5 rounded-md border border-line bg-sunken px-3 py-[7px]">
-                                <Webhook size={14} aria-hidden="true" className="shrink-0 text-fg-muted" />
+                                <Webhook size={14} aria-hidden="true" className="shrink-0 text-fg-2" />
                                 <code className="min-w-0 font-mono text-[12px] leading-[18px] break-all text-fg">
                                     {webhook_url}
                                 </code>

@@ -85,13 +85,19 @@ function Shimmer() {
     );
 }
 
-/** The glyph cross-fades (160ms) when a step's state changes while you watch. */
+/** The glyph cross-fades (160 ms, ease-out, through a 2px blur so the two icons don't read as a swap) when a step's state changes while you watch. */
 function Glyph({ state, animate }: { state: StepState; animate: boolean }) {
     const ref = useRef<HTMLSpanElement>(null);
     // Only on mount: the parent keys this by state, so a change remounts it.
     useEffect(() => {
         if (animate && ref.current && typeof ref.current.animate === 'function') {
-            ref.current.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
+            ref.current.animate(
+                [
+                    { opacity: 0, filter: 'blur(2px)' },
+                    { opacity: 1, filter: 'blur(0)' },
+                ],
+                { duration: 160, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' },
+            );
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
@@ -156,10 +162,8 @@ export function StepSpine({ steps, log, live, now, runningSince }: StepSpineProp
         for (const item of changed) {
             const flash = flashes.current.get(item.step.position);
             if (flash && typeof flash.animate === 'function') {
-                flash.animate([{ opacity: 1 }, { opacity: 0 }], {
-                    duration: 1200,
-                    easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
-                });
+                // A colour wash, not movement: 600 ms on plain ease.
+                flash.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 600, easing: 'ease' });
             }
         }
         // The signature carries every state; the array itself is rebuilt on each render.
@@ -222,12 +226,9 @@ export function StepSpine({ steps, log, live, now, runningSince }: StepSpineProp
                                 <span className="sr-only"> ({spoken(state)})</span>
                                 {canOpen && (
                                     <ChevronRight
-                                        size={13}
+                                        size={14}
                                         aria-hidden="true"
-                                        className={cn(
-                                            'shrink-0 text-fg-subtle transition-transform duration-150 ease-[var(--ease-snap)]',
-                                            isOpen && 'rotate-90',
-                                        )}
+                                        className={cn('ui-chevron shrink-0 text-fg-2', isOpen && 'rotate-90')}
                                     />
                                 )}
                             </span>
@@ -282,9 +283,18 @@ export function StepSpine({ steps, log, live, now, runningSince }: StepSpineProp
                                                 className="absolute top-0 h-2 rounded-[2px] bg-info-muted ring-1 ring-info-line ring-inset"
                                                 style={{ left: `${left}%`, width: `${(expected / scale) * 100}%` }}
                                             />
+                                            {/*
+                                             * The bar spans the step's whole slot and is clipped to the
+                                             * time run so far: the clip moves (linear, one tick long),
+                                             * never the width.
+                                             */}
                                             <span
-                                                className="ui-stripes absolute top-0 h-2 min-w-[2px] overflow-hidden rounded-[2px] transition-[width] duration-[400ms] ease-[cubic-bezier(0.2,0.8,0.2,1)]"
-                                                style={{ left: `${left}%`, width: `${fill}%` }}
+                                                className="ui-stripes absolute top-0 h-2 rounded-[2px] transition-[clip-path] duration-1000 ease-linear motion-reduce:transition-none"
+                                                style={{
+                                                    left: `${left}%`,
+                                                    width: `${width}%`,
+                                                    clipPath: `inset(0 min(calc(100% - 2px), ${width > 0 ? 100 - (fill / width) * 100 : 100}%) 0 0 round 2px)`,
+                                                }}
                                             >
                                                 <Shimmer />
                                             </span>

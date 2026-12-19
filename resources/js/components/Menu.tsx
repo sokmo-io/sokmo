@@ -106,7 +106,7 @@ export function Menu({ label, items, trigger, align = 'end', className }: MenuPr
                         setOpen(true);
                     }
                 }}
-                className="inline-flex h-[26px] min-w-[26px] items-center justify-center gap-1.5 rounded-md border border-line-strong/70 bg-subtle px-1.5 text-[12px] font-medium text-fg-muted transition-colors duration-[120ms] hover:border-line-strong hover:bg-raised hover:text-fg aria-expanded:border-line-strong aria-expanded:text-fg light:bg-panel pointer-coarse:h-10 pointer-coarse:min-w-10"
+                className="ui-press inline-flex h-[26px] min-w-[26px] items-center justify-center gap-1.5 rounded-md border border-line-strong/70 bg-subtle px-1.5 text-[12px] font-medium text-fg-2 hover:border-line-strong hover:bg-raised hover:text-fg aria-expanded:border-line-strong aria-expanded:text-fg light:bg-panel pointer-coarse:h-10 pointer-coarse:min-w-10"
             >
                 {trigger ?? <MoreHorizontal size={14} aria-hidden="true" />}
             </button>
@@ -139,7 +139,8 @@ export function Menu({ label, items, trigger, align = 'end', className }: MenuPr
                     }}
                     className={cn(
                         'ui-popover absolute top-[calc(100%+4px)] z-40 flex min-w-56 max-w-80 flex-col rounded-lg border border-line-strong bg-overlay p-1 shadow-[0_8px_24px_-6px_var(--s-shadow-strong)]',
-                        align === 'end' ? 'right-0' : 'left-0',
+                        // It grows out of the trigger's corner.
+                        align === 'end' ? 'right-0 origin-top-right' : 'left-0 origin-top-left',
                     )}
                     style={shift ? { translate: `${shift}px 0` } : undefined}
                 >

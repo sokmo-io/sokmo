@@ -23,7 +23,7 @@ import { useLivePoll } from '@/hooks/useLivePoll';
 import { cn } from '@/lib/cn';
 import { formatDateTime, formatDuration, plural } from '@/lib/format';
 import { FINGERPRINT_COMMAND, isHostKeyMismatch } from '@/lib/hostKey';
-import { lookFor, provisionLabels, serverStatus, stepStatusLabel, type Tone } from '@/lib/status';
+import { lookFor, provisionLabels, serverStatus, stepStatusLabel, type IconName, type Tone } from '@/lib/status';
 import type { MetricsPoint, ProvisionStep, ServerDetail, ServerMetrics, SiteUnit, StepStatus } from '@/types/models';
 import type { ServerShowPageProps } from '@/types/pages';
 
@@ -146,7 +146,7 @@ export default function ServersShow({
     const meta = [server.ssh_port && server.ssh_port !== 22 ? `port ${server.ssh_port}` : null, server.size_label]
         .filter(Boolean)
         .join(' · ');
-    const provider = server.provider ? providerName(server.provider) : null;
+    const provider = providerName(server.provider);
 
     return (
         <>
@@ -175,7 +175,7 @@ export default function ServersShow({
                             className="text-[12px] text-fg-2"
                         />
                         {meta && <span className="[overflow-wrap:anywhere]">{meta}</span>}
-                        {server.provider && provider && (
+                        {provider && (
                             <span className="inline-flex items-center gap-1.5 font-sans">
                                 <ProviderChip provider={server.provider} />
                                 {server.provider === 'custom' ? 'Own server' : provider}
@@ -348,7 +348,7 @@ export default function ServersShow({
                                 <ChevronRight
                                     size={14}
                                     aria-hidden="true"
-                                    className="shrink-0 text-fg-muted transition-transform duration-150 group-open:rotate-90"
+                                    className="ui-chevron shrink-0 text-fg-2 group-open:rotate-90"
                                 />
                                 How to fix
                             </summary>
@@ -369,6 +369,7 @@ export default function ServersShow({
                 <CardHeader
                     id="sites-title"
                     title="Sites on this server"
+                    icon="site"
                     description={sites.length > 0 ? `${plural(sites.length, 'site')} · problems first` : undefined}
                     actions={
                         ready &&
@@ -445,7 +446,7 @@ export default function ServersShow({
 
             {server.host_key_fingerprint && !hostKeyMismatch && (
                 <Card as="section" aria-labelledby="danger-title" className="border-danger-line/60">
-                    <CardHeader id="danger-title" title="Danger zone" />
+                    <CardHeader id="danger-title" title="Danger zone" icon="alert" />
                     <div className="flex flex-wrap items-center gap-x-6 gap-y-3 border-t border-line px-4 py-3.5">
                         <div className="flex min-w-0 flex-[1_1_320px] flex-col gap-0.5">
                             <h3 className="text-[13px] font-medium text-fg">Re-trust the SSH host key</h3>
@@ -620,7 +621,7 @@ function Health({
     if (!metrics) {
         return (
             <Card as="section" aria-labelledby="health-title">
-                <CardHeader id="health-title" title="Health" />
+                <CardHeader id="health-title" title="Health" icon="health" />
                 <EmptyState title="Not measured yet" level="h3" bare>
                     CPU, memory, disk and pending updates are checked every few minutes. The first numbers show here
                     shortly after the server is ready.
@@ -658,18 +659,21 @@ function Health({
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 xl:grid-cols-5">
                 <MetricKpi
                     label="CPU"
+                    icon="cpu"
                     value={m.cpu_percent}
                     tone={cpuTone}
                     foot={m.cpus ? `across ${plural(m.cpus, 'core')}` : 'cores unknown'}
                 />
                 <MetricKpi
                     label="Memory"
+                    icon="memory"
                     value={m.mem_used_percent}
                     tone={memTone}
                     foot={`${formatBytes(m.mem_used_bytes)} of ${formatBytes(m.mem_total_bytes)}`}
                 />
                 <MetricKpi
                     label="Disk /"
+                    icon="disk"
                     value={disk}
                     tone={diskTone}
                     foot={`${formatBytes(m.root_free_bytes)} free of ${formatBytes(m.root_total_bytes)}`}
@@ -677,6 +681,7 @@ function Health({
                 {typeof m.load_1m === 'number' ? (
                     <Kpi
                         label="Load 1m"
+                        icon="bolt"
                         tone={loadHigh ? 'warn' : 'ok'}
                         value={m.load_1m}
                         decimals={2}
@@ -686,10 +691,11 @@ function Health({
                             .join(' · ')}${m.cpus ? ` · ${m.cpus} cores` : ''}`}
                     />
                 ) : (
-                    <Kpi label="Load 1m" value="n/a" foot="not measured" />
+                    <Kpi label="Load 1m" icon="bolt" value="n/a" foot="not measured" />
                 )}
                 <Kpi
                     label="Uptime"
+                    icon="history"
                     tone={m.reboot_required ? 'warn' : 'ok'}
                     value={formatUptime(m.uptime_seconds)}
                     foot={m.reboot_required ? 'reboot needed' : (m.kernel_running ?? 'kernel unknown')}
@@ -702,6 +708,7 @@ function Health({
                     id="trend-title"
                     level="h3"
                     title="Last 24 hours"
+                    icon="history"
                     description={
                         <Time
                             at={m.captured_at}
@@ -742,7 +749,13 @@ function Health({
             </Card>
 
             <Card as="div" aria-labelledby="system-title">
-                <CardHeader id="system-title" level="h3" title="System" description="reboots, updates and services" />
+                <CardHeader
+                    id="system-title"
+                    level="h3"
+                    title="System"
+                    icon="system"
+                    description="reboots, updates and services"
+                />
                 <dl className="flex flex-col divide-y divide-line-muted border-t border-line">
                     {m.kernel_running && (
                         <InfoRow label="Kernel">
@@ -853,18 +866,21 @@ function MetricKpi({
     value,
     tone,
     foot,
+    icon,
 }: {
     label: string;
     value: number | null | undefined;
     tone: Tone;
     foot: string;
+    icon: IconName;
 }) {
     if (value === null || value === undefined) {
-        return <Kpi label={label} value="n/a" foot="not measured" />;
+        return <Kpi label={label} icon={icon} value="n/a" foot="not measured" />;
     }
     return (
         <Kpi
             label={label}
+            icon={icon}
             tone={kpiTone[tone]}
             value={Math.round(value)}
             unit="%"
@@ -1215,11 +1231,7 @@ function StepOutput({ output, open }: { output: string; open: boolean }) {
     return (
         <details open={open} className="group relative z-[1] mb-2 ml-[34px]">
             <summary className="inline-flex min-h-7 cursor-pointer list-none items-center gap-1.5 rounded-md px-1.5 font-mono text-[11px] text-fg-muted hover:bg-hover hover:text-fg [&::-webkit-details-marker]:hidden">
-                <ChevronRight
-                    size={12}
-                    aria-hidden="true"
-                    className="shrink-0 transition-transform duration-150 group-open:rotate-90"
-                />
+                <ChevronRight size={12} aria-hidden="true" className="ui-chevron shrink-0 group-open:rotate-90" />
                 output · {plural(lines, 'line')}
             </summary>
             <pre className="mt-1 max-h-72 overflow-auto rounded-md border border-line bg-code px-3 py-2 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-code-fg [overflow-wrap:anywhere]">
@@ -1246,6 +1258,7 @@ function HostKeyCard({ server, mismatch, canManage }: { server: ServerDetail; mi
             <CardHeader
                 id="host-key-title"
                 title="SSH host key"
+                icon="ssh-key"
                 description={fingerprint && !mismatch ? 'checked on every connection' : undefined}
                 actions={
                     fingerprint && !mismatch ? (
@@ -1397,11 +1410,7 @@ function StepNumber({ n }: { n: number }) {
 function Summary({ children }: { children: ReactNode }) {
     return (
         <summary className="focus-inset flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-lg px-4 text-title text-fg hover:bg-hover [&::-webkit-details-marker]:hidden">
-            <ChevronRight
-                size={16}
-                aria-hidden="true"
-                className="shrink-0 text-fg-muted transition-transform duration-150 group-open:rotate-90"
-            />
+            <ChevronRight size={16} aria-hidden="true" className="ui-chevron shrink-0 text-fg-2 group-open:rotate-90" />
             {children}
         </summary>
     );

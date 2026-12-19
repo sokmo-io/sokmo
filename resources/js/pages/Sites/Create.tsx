@@ -177,6 +177,7 @@ export default function SitesCreate({ servers }: SiteCreatePageProps) {
                     <CardHeader
                         id="site-details-title"
                         title="Site details"
+                        icon="site"
                         description="server, domain, repository and runtime"
                     />
                     <form ref={formRef} onSubmit={submit} className="flex flex-col" noValidate>
@@ -386,7 +387,7 @@ export default function SitesCreate({ servers }: SiteCreatePageProps) {
                                     <ChevronRight
                                         size={16}
                                         aria-hidden="true"
-                                        className="shrink-0 text-fg-muted transition-transform duration-150 group-open:rotate-90"
+                                        className="ui-chevron shrink-0 text-fg-2 group-open:rotate-90"
                                     />
                                     <span className="flex min-w-0 flex-col gap-0.5">
                                         <span className="text-[12.5px] font-medium text-fg">Advanced</span>
@@ -434,7 +435,12 @@ export default function SitesCreate({ servers }: SiteCreatePageProps) {
                 </Card>
 
                 <Card as="aside" aria-labelledby="how-title" className="min-w-0 flex-[1_1_300px]">
-                    <CardHeader id="how-title" title="How a deploy works" description="three steps, every push" />
+                    <CardHeader
+                        id="how-title"
+                        title="How a deploy works"
+                        icon="deploy"
+                        description="three steps, every push"
+                    />
                     <ol className="flex flex-col gap-3.5 border-t border-line p-4 text-[12.5px] leading-snug text-fg-muted">
                         <HowStep n={1} icon="github">
                             You push to the branch. GitHub Actions builds the binary.

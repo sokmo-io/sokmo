@@ -3,7 +3,7 @@ import { Card, CardHeader } from '@/components/Card';
 import { SegBar } from '@/components/charts';
 import { EmptyState } from '@/components/EmptyState';
 import { PageHeader } from '@/components/PageHeader';
-import { ServerCard, siteRank, type ServerCardData } from '@/components/ServerRack';
+import { ServerCard, siteRank } from '@/components/ServerRack';
 import { useListNav } from '@/hooks/useHotkeys';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { plural } from '@/lib/format';
@@ -68,6 +68,7 @@ export default function ServersIndex({ servers }: ServersIndexPageProps) {
                     <CardHeader
                         id="servers-title"
                         title="All servers"
+                        icon="server"
                         description="problems first · each cell is a site"
                         actions={
                             servers.length > 1 && (
@@ -86,7 +87,7 @@ export default function ServersIndex({ servers }: ServersIndexPageProps) {
                     />
                     <ul className="grid grid-cols-1 gap-2.5 px-4 pt-1 pb-4 md:grid-cols-2 xl:grid-cols-3">
                         {ordered.map((server, index) => (
-                            <ServerCard key={server.id} server={server as ServerCardData} {...nav.rowProps(index)} />
+                            <ServerCard key={server.id} server={server} {...nav.rowProps(index)} />
                         ))}
                     </ul>
                 </Card>

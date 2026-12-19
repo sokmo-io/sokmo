@@ -2,6 +2,9 @@ import '../css/app.css';
 import { createInertiaApp, router } from '@inertiajs/react';
 
 import AppLayout from './layouts/AppLayout';
+import { trackInputModality } from './lib/motion';
+
+trackInputModality();
 
 /** Pages drawn without the panel's navbar. */
 const standalonePages = new Set(['Auth/Login', 'Auth/TwoFactorChallenge', 'Error']);

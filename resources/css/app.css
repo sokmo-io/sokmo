@@ -150,95 +150,37 @@
     --text-label--font-weight: 500;
 
     /*
-     * Motion: four durations and one ease-out curve. Nothing bounces, and
-     * nothing loops forever except a live status indicator.
+     * Motion, after Emil Kowalski's rules. Custom curves only: --ease-out for
+     * anything that enters or leaves, --ease-in-out for things that move on
+     * screen, plain `ease` for colour and hover, `linear` for progress and
+     * stripes. There is no ease-in (the namespace is cleared, so Tailwind's
+     * `ease-in` utility does not exist). Interface motion stays under 300 ms
+     * and an exit is quicker than its entrance.
      */
-    --dur-1: 120ms;
-    --dur-2: 200ms;
-    --dur-3: 400ms;
-    --dur-4: 600ms;
-    --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
-    /* Older names, kept for call sites: the same four steps and the same curve. */
-    --dur-instant: 120ms;
-    --dur-fast: 120ms;
-    --dur-base: 200ms;
-    --dur-slow: 600ms;
-    --ease-in: cubic-bezier(0.2, 0.8, 0.2, 1);
-    --ease-snap: cubic-bezier(0.2, 0.8, 0.2, 1);
-    --ease-out-strong: cubic-bezier(0.2, 0.8, 0.2, 1);
+    --ease-*: initial;
+    --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+    --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+    --default-transition-timing-function: ease;
 
-    --animate-pulse-dot: pulse-dot 2s ease-in-out infinite;
-    --animate-enter: enter 200ms var(--ease-out) both;
-    --animate-row-in: row-in 200ms var(--ease-out) both;
-    --animate-flash: flash 600ms var(--ease-out) both;
+    --dur-press: 160ms;
+    --dur-tip: 150ms;
+    --dur-menu: 180ms;
+    --dur-modal: 240ms;
+    --dur-exit: 140ms;
+    --dur-reveal: 280ms;
+
+    --animate-pulse-dot: pulse-dot 2s var(--ease-in-out) infinite;
     --animate-spin-slow: spin 1.6s linear infinite;
-    --animate-draw: draw 600ms var(--ease-out) both;
-    --animate-fade-in: fade-in 120ms var(--ease-out) both;
-    --animate-breathe: breathe 2.4s ease-in-out infinite;
-    --animate-stripes: stripes 1.2s linear infinite;
-    --animate-shimmer: shimmer 1.6s linear infinite;
-    --animate-cell-in: cell-in 200ms var(--ease-out) both;
+    --animate-fade-in: fade-in 150ms var(--ease-out) both;
 
     @keyframes pulse-dot {
         50% {
             opacity: 0.35;
         }
     }
-    @keyframes enter {
-        from {
-            transform: translateY(6px);
-            opacity: 0;
-        }
-    }
-    @keyframes row-in {
-        from {
-            transform: translateY(-6px);
-            opacity: 0;
-        }
-    }
-    @keyframes draw {
-        from {
-            stroke-dashoffset: 1;
-        }
-        to {
-            stroke-dashoffset: 0;
-        }
-    }
     @keyframes fade-in {
         from {
             opacity: 0;
-        }
-    }
-    @keyframes flash {
-        from {
-            background-color: var(--color-success-muted);
-        }
-        to {
-            background-color: transparent;
-        }
-    }
-    @keyframes breathe {
-        50% {
-            box-shadow: 0 0 0 3px var(--s-danger-glow);
-        }
-    }
-    @keyframes stripes {
-        to {
-            background-position: 8.5px 0;
-        }
-    }
-    @keyframes shimmer {
-        from {
-            background-position: -200% 0;
-        }
-        to {
-            background-position: 200% 0;
-        }
-    }
-    @keyframes cell-in {
-        from {
-            opacity: 0;
-            transform: scale(0.6);
         }
     }
 }
@@ -249,66 +191,66 @@
         opacity: 0.35;
     }
 }
-@keyframes enter {
-    from {
-        transform: translateY(6px);
-        opacity: 0;
-    }
-}
-@keyframes row-in {
-    from {
-        transform: translateY(-6px);
-        opacity: 0;
-    }
-}
-@keyframes draw {
-    from {
-        stroke-dashoffset: 1;
-    }
-    to {
-        stroke-dashoffset: 0;
-    }
-}
 @keyframes fade-in {
     from {
         opacity: 0;
     }
 }
-@keyframes flash {
-    from {
-        background-color: var(--color-success-muted);
-    }
-    to {
-        background-color: transparent;
-    }
-}
-@keyframes breathe {
-    50% {
-        box-shadow: 0 0 0 3px var(--s-danger-glow);
-    }
-}
-@keyframes stripes {
-    to {
-        background-position: 8.5px 0;
-    }
-}
-@keyframes shimmer {
-    from {
-        background-position: -200% 0;
-    }
-    to {
-        background-position: 200% 0;
-    }
-}
-@keyframes cell-in {
-    from {
-        opacity: 0;
-        transform: scale(0.6);
-    }
-}
 @keyframes spin {
     to {
         transform: rotate(360deg);
+    }
+}
+/* Entering never starts from nothing: 95% and transparent. --motion is 0 under reduced motion, so only the fade is left. */
+@keyframes cell-in {
+    from {
+        opacity: 0;
+        transform: scale(calc(1 - 0.05 * var(--motion)));
+    }
+}
+/* Charts draw in with a clip-path wipe (no stroke-dashoffset, no scale from 0). */
+@keyframes reveal-x {
+    from {
+        clip-path: inset(0 100% 0 0);
+    }
+    to {
+        clip-path: inset(0 0 0 0);
+    }
+}
+@keyframes reveal-y {
+    from {
+        clip-path: inset(100% 0 0 0);
+    }
+    to {
+        clip-path: inset(0 0 0 0);
+    }
+}
+/* Stripes move by one tile on a pseudo-element: transform, not background-position. */
+@keyframes stripes-move {
+    to {
+        transform: translateX(8.5px);
+    }
+}
+@keyframes sheen {
+    from {
+        transform: translateX(-100%);
+    }
+    to {
+        transform: translateX(100%);
+    }
+}
+/* The down cell's glow: an opacity loop on a ring, not an animated box-shadow. */
+@keyframes breathe {
+    50% {
+        opacity: 1;
+    }
+}
+@keyframes flash-out {
+    from {
+        opacity: 1;
+    }
+    to {
+        opacity: 0;
     }
 }
 
@@ -634,75 +576,108 @@
         cursor: pointer;
     }
 
+    /*
+     * Reduced motion keeps the fades and drops the movement: every enter
+     * transform is multiplied by --motion, which is 0 here. Moving loops
+     * (stripes, sheens, wipes, rotations) are switched off per class below.
+     */
+    :root {
+        --motion: 1;
+    }
     @media (prefers-reduced-motion: reduce) {
-        *,
-        ::before,
-        ::after {
-            animation: none !important;
-            transition-duration: 0.01ms !important;
-            scroll-behavior: auto !important;
+        :root {
+            --motion: 0;
+        }
+        html {
+            scroll-behavior: auto;
         }
     }
 }
 
 /*
- * Modal dialogs (native <dialog>). They fade and rise 4px over 150 ms and
- * leave in 100 ms. The command palette opts out: it is opened from the
- * keyboard many times a day, so it appears at once.
+ * Motion components. Who animates is decided by how often it is seen:
+ * the command palette, shortcuts and J/K list movement never animate;
+ * hover and list states are a quick colour change; menus, dialogs, toasts
+ * and the drawer get standard motion; a page's first visit may draw its
+ * charts and cells in. Only transform, opacity and clip-path move.
  */
 @layer components {
+    /* ---------------------------------------------------------------- press feedback */
+
+    /* Anything pressable: shrinks to 97% while held (160 ms, ease-out); colours change on plain ease. */
+    .ui-press {
+        transition:
+            transform var(--dur-press) var(--ease-out),
+            background-color 120ms ease,
+            border-color 120ms ease,
+            color 120ms ease;
+    }
+    .ui-press:active:not(:disabled, [aria-disabled='true']) {
+        transform: scale(calc(1 - 0.03 * var(--motion)));
+    }
+
+    /* A disclosure chevron turns on the in-out curve: it moves on screen, it doesn't enter. (Tailwind's rotate-90 sets `rotate`.) */
+    .ui-chevron {
+        transition:
+            rotate 200ms var(--ease-in-out),
+            transform 200ms var(--ease-in-out);
+    }
+
+    /* ---------------------------------------------------------------- modals */
+
+    /*
+     * Modal dialogs (native <dialog>): fade in and grow from 95% over 240 ms,
+     * from the centre. They leave at once: their content unmounts on close,
+     * so a fading exit would show an empty frame. The backdrop fades both ways.
+     */
     .ui-dialog {
         max-height: calc(100dvh - 2rem);
         overflow: auto;
         opacity: 1;
         transform: none;
+        transform-origin: center;
         transition:
-            opacity 100ms var(--ease-snap),
-            transform 100ms var(--ease-snap),
-            overlay 100ms allow-discrete,
-            display 100ms allow-discrete;
-    }
-    .ui-dialog[open] {
-        transition-duration: 140ms;
-        transition-timing-function: var(--ease-out-strong);
+            opacity var(--dur-modal) var(--ease-out),
+            transform var(--dur-modal) var(--ease-out),
+            overlay var(--dur-modal) allow-discrete,
+            display var(--dur-modal) allow-discrete;
     }
     .ui-dialog:not([open]) {
         opacity: 0;
-        transform: scale(0.96);
+        transition: none;
     }
     @starting-style {
         .ui-dialog[open] {
             opacity: 0;
-            transform: scale(0.96);
+            transform: scale(calc(1 - 0.05 * var(--motion)));
         }
     }
     .ui-dialog::backdrop {
         background: var(--s-backdrop);
+        opacity: 1;
         transition:
-            background-color 150ms var(--ease-out-strong),
-            overlay 150ms allow-discrete,
-            display 150ms allow-discrete;
+            opacity var(--dur-modal) ease,
+            overlay var(--dur-exit) allow-discrete,
+            display var(--dur-exit) allow-discrete;
+    }
+    .ui-dialog:not([open])::backdrop {
+        opacity: 0;
+        transition-duration: var(--dur-exit);
     }
     @starting-style {
         .ui-dialog[open]::backdrop {
-            background: transparent;
-        }
-    }
-    /* The palette and dialogs: scale .98 → 1 with a fade in 140 ms, out in 100 ms. */
-    .ui-palette[open] {
-        transition-duration: 140ms;
-    }
-    @starting-style {
-        .ui-palette[open] {
             opacity: 0;
-            transform: scale(0.96);
         }
+    }
+    /* The command palette is opened from the keyboard many times a day: no motion at all. */
+    .ui-palette,
+    .ui-palette::backdrop {
+        transition: none;
     }
 
     /*
-     * The phone and tablet menu: a drawer from the left. It slides in over
-     * 220 ms on an iOS-like curve and leaves faster, in 150 ms. With reduced
-     * motion it only appears (the base layer shortens it to nothing).
+     * The phone and tablet menu: a drawer from the left, in over 240 ms and
+     * out over 180 ms, both ease-out. With reduced motion it only fades.
      */
     .ui-drawer {
         position: fixed;
@@ -716,53 +691,41 @@
         overflow: visible;
         transform: none;
         transition:
-            transform 150ms var(--ease-snap),
-            overlay 150ms allow-discrete,
-            display 150ms allow-discrete;
+            transform 180ms var(--ease-out),
+            opacity 180ms var(--ease-out),
+            overlay 180ms allow-discrete,
+            display 180ms allow-discrete;
     }
     .ui-drawer[open] {
-        transition-duration: 220ms;
-        transition-timing-function: var(--ease-out);
+        transition-duration: var(--dur-modal);
     }
     .ui-drawer:not([open]) {
-        transform: translateX(-105%);
+        transform: translateX(calc(-105% * var(--motion)));
+        /* 1 normally (it slides); 0 under reduced motion (it fades instead). */
+        opacity: var(--motion);
     }
     @starting-style {
         .ui-drawer[open] {
-            transform: translateX(-105%);
+            transform: translateX(calc(-105% * var(--motion)));
+            opacity: var(--motion);
         }
     }
     .ui-drawer::backdrop {
         background: var(--s-backdrop);
+        opacity: 1;
         transition:
-            background-color 220ms var(--ease-out-strong),
-            overlay 220ms allow-discrete,
-            display 220ms allow-discrete;
+            opacity var(--dur-modal) ease,
+            overlay 180ms allow-discrete,
+            display 180ms allow-discrete;
+    }
+    .ui-drawer:not([open])::backdrop {
+        opacity: 0;
     }
     @starting-style {
         .ui-drawer[open]::backdrop {
-            background: transparent;
-        }
-    }
-
-    /* Popovers and menus: 120 ms in, from 4px above, scale .98; nothing under reduced motion. */
-    .ui-popover {
-        transform-origin: top right;
-        animation: popover-in 120ms var(--ease-out) both;
-    }
-    @keyframes popover-in {
-        from {
             opacity: 0;
-            transform: translateY(-4px) scale(0.98);
         }
     }
-
-    /* A value that changed between polls: the row flashes the accent tint and fades out. */
-    .ui-changed {
-        animation: var(--animate-flash);
-    }
-
-    /* Live loops pause in a hidden tab, to save the battery. */
 
     /* Scrolling stays put behind an open modal, without the page jumping. */
     html:has(dialog[open]) {
@@ -770,14 +733,189 @@
         scrollbar-gutter: stable;
     }
 
-    /* ---------------------------------------------------------------- E: motion and status */
+    /* ---------------------------------------------------------------- menus, toasts, panels */
 
-    /* Page transitions: a quick fade when Inertia swaps the page. */
-    .ui-page {
-        animation: fade-in var(--dur-1) var(--ease-out) both;
+    /*
+     * Popovers and menus: 180 ms from 95% and transparent, scaling out of the
+     * trigger (the default origin is top right; a left-aligned menu sets
+     * origin-top-left). A transition with @starting-style, so reopening
+     * mid-way retargets; browsers without @starting-style show it at once.
+     */
+    .ui-popover {
+        transform-origin: top right;
+        transition:
+            opacity var(--dur-menu) var(--ease-out),
+            transform var(--dur-menu) var(--ease-out);
+    }
+    @starting-style {
+        .ui-popover {
+            opacity: 0;
+            transform: scale(calc(1 - 0.05 * var(--motion)));
+        }
     }
 
-    /* LIVE badge: a soft pulsing dot. */
+    /*
+     * Toasts rise 8px into place (or drop, when the stack sits at the top)
+     * over 240 ms and leave in 140 ms. Transitions, so a burst of toasts
+     * retargets instead of restarting.
+     */
+    .ui-toast {
+        transition:
+            opacity var(--dur-modal) var(--ease-out),
+            transform var(--dur-modal) var(--ease-out);
+    }
+    @starting-style {
+        .ui-toast {
+            opacity: 0;
+            transform: translateY(calc(var(--toast-from, 8px) * var(--motion))) scale(calc(1 - 0.03 * var(--motion)));
+        }
+    }
+    .ui-toast[data-leaving] {
+        opacity: 0;
+        transform: translateY(calc(var(--toast-from, 8px) * var(--motion)));
+        transition-duration: var(--dur-exit);
+    }
+    [data-edge='top'] > .ui-toast {
+        --toast-from: -8px;
+    }
+
+    /* A panel that opens in place (an "Add channel" form): fades and settles 4px over 200 ms. */
+    .ui-enter {
+        transition:
+            opacity 200ms var(--ease-out),
+            transform 200ms var(--ease-out);
+    }
+    @starting-style {
+        .ui-enter {
+            opacity: 0;
+            transform: translateY(calc(4px * var(--motion)));
+        }
+    }
+
+    /* The log's "N new lines" pill: rises 4px from 95% over 180 ms, from its bottom edge. */
+    .ui-pill {
+        transform-origin: bottom center;
+        transition:
+            opacity var(--dur-menu) var(--ease-out),
+            transform var(--dur-menu) var(--ease-out);
+    }
+    @starting-style {
+        .ui-pill {
+            opacity: 0;
+            transform: translateY(calc(4px * var(--motion))) scale(calc(1 - 0.05 * var(--motion)));
+        }
+    }
+
+    /* ---------------------------------------------------------------- tooltips */
+
+    /* The site/server tooltip's look, used by cell grids and charts. */
+    .ui-tip {
+        position: fixed;
+        z-index: 60;
+        pointer-events: none;
+        padding: 7px 9px;
+        border-radius: 6px;
+        background: var(--color-overlay);
+        border: 1px solid var(--color-line-strong);
+        box-shadow: 0 8px 24px var(--s-shadow-strong);
+        font-size: 12px;
+        line-height: 1.35;
+        white-space: nowrap;
+        color: var(--color-fg);
+    }
+    /*
+     * Tooltip motion: the first one waits (--tip-delay) and fades in from
+     * 97% over 150 ms, growing from the side that points at its target.
+     * While one is open, or just closed, the next opens at once with no
+     * motion (data-instant, set by <Tooltip>).
+     */
+    .ui-tip-in {
+        transform-origin: var(--tip-origin, bottom center);
+        transition:
+            opacity var(--dur-tip) var(--ease-out) var(--tip-delay, 250ms),
+            transform var(--dur-tip) var(--ease-out) var(--tip-delay, 250ms);
+    }
+    @starting-style {
+        .ui-tip-in {
+            opacity: 0;
+            transform: scale(calc(1 - 0.03 * var(--motion)));
+        }
+    }
+    .ui-tip-in[data-instant] {
+        transition: none;
+    }
+
+    /* ---------------------------------------------------------------- pages */
+
+    /* Page changes: a 150 ms fade only, no movement (pages change tens of times a day). */
+    .ui-page {
+        animation: fade-in 150ms var(--ease-out) both;
+    }
+
+    /* ---------------------------------------------------------------- rows */
+
+    /* A hover fill for rows and tiles: colour only, on plain ease. */
+    .ui-lift {
+        transition:
+            background-color 120ms ease,
+            border-color 120ms ease;
+    }
+
+    /*
+     * A value that changed between polls: the row's tint shows at once while
+     * it is marked (.ui-changed) and fades out over 600 ms when the mark goes.
+     * A transition, so a second change mid-fade simply relights it.
+     */
+    .ui-flash {
+        isolation: isolate;
+    }
+    .ui-flash::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        z-index: -1;
+        border-radius: inherit;
+        background: var(--color-info-muted);
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 600ms ease;
+    }
+    .ui-flash.ui-changed::after {
+        opacity: 1;
+        transition: none;
+    }
+
+    /*
+     * A new diary row from a poll: fades in and settles 6px down over 200 ms
+     * (a transition from @starting-style, the row is new) with a brief green
+     * wash that fades on its own.
+     */
+    .ui-new-row {
+        isolation: isolate;
+        transition:
+            opacity 200ms var(--ease-out),
+            transform 200ms var(--ease-out);
+    }
+    @starting-style {
+        .ui-new-row {
+            opacity: 0;
+            transform: translateY(calc(-6px * var(--motion)));
+        }
+    }
+    .ui-new-row::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        z-index: -1;
+        border-radius: inherit;
+        background: var(--color-success-muted);
+        pointer-events: none;
+        animation: flash-out 600ms ease both;
+    }
+
+    /* ---------------------------------------------------------------- live status */
+
+    /* LIVE badge: a soft pulsing dot (opacity only, so it stays under reduced motion). */
     .ui-live {
         display: inline-flex;
         align-items: center;
@@ -796,8 +934,42 @@
         height: 6px;
         border-radius: 50%;
         background: currentColor;
-        animation: pulse-dot 2s ease-in-out infinite;
+        animation: pulse-dot 2s var(--ease-in-out) infinite;
     }
+
+    /*
+     * Moving stripes on a running bar (a deploy step, a provisioning server):
+     * the stripes sit on a pseudo-element that slides one tile per second,
+     * linear. Reduced motion keeps the stripes and stops them.
+     */
+    .ui-stripes {
+        position: relative;
+        isolation: isolate;
+        overflow: hidden;
+        background-color: var(--color-cell-info);
+    }
+    .ui-stripes::before,
+    .ui-cell[data-state='info']::before {
+        content: '';
+        position: absolute;
+        inset: 0 0 0 -8.5px;
+        z-index: -1;
+        background-image: repeating-linear-gradient(
+            -45deg,
+            var(--color-cell-info) 0 3px,
+            var(--color-cell-info-2) 3px 6px
+        );
+        background-size: 8.5px 8.5px;
+        pointer-events: none;
+        animation: stripes-move 1s linear infinite;
+    }
+
+    /* The step that is running now: a still info wash (its bar already moves). */
+    .ui-shimmer {
+        background-image: linear-gradient(90deg, var(--color-info-muted), transparent 75%);
+    }
+
+    /* ---------------------------------------------------------------- cells */
 
     /* A site cell: one square per site, coloured by its state. */
     .ui-cell {
@@ -809,17 +981,22 @@
         padding: 0;
         border-radius: 4px;
         background: var(--color-cell-ok);
-        transition:
-            transform var(--dur-1) var(--ease-out),
-            box-shadow var(--dur-1) var(--ease-out);
+        transition: transform 120ms var(--ease-out);
     }
-    .ui-cell:hover,
     .ui-cell[data-hl] {
-        transform: scale(1.12);
         box-shadow:
             0 0 0 2px var(--color-panel),
             0 0 0 3px var(--color-fg-2);
         z-index: 2;
+    }
+    @media (hover: hover) and (pointer: fine) {
+        .ui-cell:hover {
+            transform: scale(calc(1 + 0.1 * var(--motion)));
+            box-shadow:
+                0 0 0 2px var(--color-panel),
+                0 0 0 3px var(--color-fg-2);
+            z-index: 2;
+        }
     }
     .ui-cell:focus-visible {
         outline: 2px solid var(--color-ring);
@@ -831,106 +1008,71 @@
     }
     .ui-cell[data-state='bad'] {
         background: var(--color-cell-bad);
-        animation: breathe 2.4s ease-in-out infinite;
+    }
+    .ui-cell[data-state='bad']::before {
+        content: '';
+        position: absolute;
+        inset: 0;
+        border-radius: inherit;
+        box-shadow: 0 0 0 3px var(--s-danger-glow);
+        opacity: 0;
+        pointer-events: none;
+        animation: breathe 2.4s var(--ease-in-out) infinite;
     }
     .ui-cell[data-state='info'] {
-        background: repeating-linear-gradient(-45deg, var(--color-cell-info) 0 3px, var(--color-cell-info-2) 3px 6px);
-        background-size: 8.5px 8.5px;
-        animation: stripes 1.2s linear infinite;
+        isolation: isolate;
+        overflow: hidden;
+        background: var(--color-cell-info);
     }
     .ui-cell[data-state='off'] {
         background: var(--color-cell-off);
     }
-    /* First paint: cells fade in, staggered by --i, all within 400 ms. */
-    .ui-cells-in .ui-cell {
-        animation-name: cell-in;
-        animation-duration: var(--dur-2);
-        animation-timing-function: var(--ease-out);
-        animation-fill-mode: both;
-        animation-delay: calc(min(var(--i, 0), 40) * 5ms);
+    /*
+     * A page's first visit: cells fade in from 95%, row by row (--row, 40 ms
+     * apart, at most six rows), each over 200 ms. Clicks work throughout.
+     */
+    .ui-page[data-intro] .ui-cells-in .ui-cell {
+        animation: cell-in 200ms var(--ease-out) backwards;
+        animation-delay: calc(min(var(--row, 0), 6) * 40ms);
     }
-    .ui-cells-in .ui-cell[data-state='bad'] {
-        animation:
-            cell-in var(--dur-2) var(--ease-out) both calc(min(var(--i, 0), 40) * 5ms),
-            breathe 2.4s ease-in-out 400ms infinite;
+    /* A new check arrived on a poll: one sheen across the cell (transform, 280 ms). */
+    .ui-cell[data-fresh] {
+        overflow: hidden;
     }
-    .ui-cells-in .ui-cell[data-state='info'] {
-        animation:
-            cell-in var(--dur-2) var(--ease-out) both calc(min(var(--i, 0), 40) * 5ms),
-            stripes 1.2s linear infinite;
-    }
-    /* A new check arrived on a poll: one gentle shimmer. */
     .ui-cell[data-fresh]::after {
         content: '';
         position: absolute;
         inset: 0;
         border-radius: inherit;
         background: linear-gradient(110deg, transparent 30%, rgb(255 255 255 / 0.35) 50%, transparent 70%);
-        background-size: 250% 100%;
-        animation: shimmer var(--dur-4) var(--ease-out) 1 both;
+        pointer-events: none;
+        animation: sheen var(--dur-reveal) var(--ease-in-out) both;
     }
 
-    /* Moving stripes on a running bar (a deploy step, a provisioning server). */
-    .ui-stripes {
-        background-image: repeating-linear-gradient(
-            -45deg,
-            var(--color-cell-info) 0 3px,
-            var(--color-cell-info-2) 3px 6px
-        );
-        background-size: 8.5px 8.5px;
-        animation: stripes 1.2s linear infinite;
+    /* ---------------------------------------------------------------- charts and meters */
+
+    /*
+     * Charts draw in on a page's first visit, once they are seen: a
+     * left-to-right wipe (lines, segment bars, the heatmap) or a rise from
+     * the baseline (bar charts), 280 ms ease-out. The clip is gone after.
+     */
+    .ui-page[data-intro] .ui-reveal-x {
+        animation: reveal-x var(--dur-reveal) var(--ease-out) backwards;
     }
-    /* The step that is running now: a moving sheen across its row. */
-    .ui-shimmer {
-        background-image: linear-gradient(
-            100deg,
-            transparent 20%,
-            var(--color-info-muted) 45%,
-            var(--color-info-muted) 55%,
-            transparent 80%
-        );
-        background-size: 200% 100%;
-        animation: shimmer 1.6s linear infinite;
+    .ui-page[data-intro] .ui-reveal-y {
+        animation: reveal-y var(--dur-reveal) var(--ease-out) backwards;
     }
 
-    /* Charts: a line draws in left to right once (pathLength="1"). */
-    .ui-draw {
-        stroke-dasharray: 1;
-        stroke-dashoffset: 0;
-        animation: draw var(--dur-4) var(--ease-out) both;
-    }
-    .ui-grow-y {
-        transform-box: fill-box;
-        transform-origin: bottom;
-        animation: grow-y var(--dur-3) var(--ease-out) both;
-    }
-    @keyframes grow-y {
-        from {
-            transform: scaleY(0);
-        }
-    }
-    .ui-grow-x {
-        transform-origin: left;
-        animation: grow-x var(--dur-3) var(--ease-out) both;
-    }
-    @keyframes grow-x {
-        from {
-            transform: scaleX(0);
-        }
-    }
-    /* Meters glide to a new value when data refreshes. */
+    /* Meters glide to a new value: the full-width fill slides (transform) inside its clipped track. */
     .ui-meter {
-        transition: width 300ms var(--ease-out);
+        width: 100%;
+        transform: translateX(calc(var(--v, 0%) - 100%));
+        transition: transform var(--dur-reveal) var(--ease-in-out);
     }
 
-    /* A new diary row: slides in from the top with a brief green wash. */
-    .ui-new-row {
-        animation:
-            row-in var(--dur-2) var(--ease-out) both,
-            flash var(--dur-4) var(--ease-out) both;
-    }
+    /* ---------------------------------------------------------------- empty-state art */
 
-    /* Empty-state art: one slow loop, a few times, then rest. */
+    /* Empty-state art: one slow loop, a few times, then rest (a rare screen, so it may play). */
     .ui-art-blink {
         animation: art-blink 1.2s steps(1) 6;
     }
@@ -940,7 +1082,7 @@
         }
     }
     .ui-art-float {
-        animation: art-float 3s ease-in-out 3;
+        animation: art-float 3s var(--ease-in-out) 3;
     }
     @keyframes art-float {
         50% {
@@ -958,28 +1100,26 @@
         }
     }
 
-    /* A hover lift for rows and tiles. */
-    .ui-lift {
-        transition:
-            background-color var(--dur-1) var(--ease-out),
-            border-color var(--dur-1) var(--ease-out);
-    }
+    /* ---------------------------------------------------------------- reduced motion */
 
-    /* The site/server tooltip used by cell grids and charts. */
-    .ui-tip {
-        position: fixed;
-        z-index: 60;
-        pointer-events: none;
-        padding: 7px 9px;
-        border-radius: 6px;
-        background: var(--color-overlay);
-        border: 1px solid var(--color-line-strong);
-        box-shadow: 0 8px 24px var(--s-shadow-strong);
-        font-size: 12px;
-        line-height: 1.35;
-        white-space: nowrap;
-        color: var(--color-fg);
-        animation: fade-in var(--dur-1) var(--ease-out) both;
+    /* Movement goes; fades and colour stay. */
+    @media (prefers-reduced-motion: reduce) {
+        .ui-stripes::before,
+        .ui-cell[data-state='info']::before,
+        .ui-cell[data-fresh]::after,
+        .ui-art-float,
+        .ui-art-orbit {
+            animation: none;
+        }
+        .ui-meter,
+        .ui-chevron,
+        .ui-cell {
+            transition: none;
+        }
+        .ui-page[data-intro] .ui-reveal-x,
+        .ui-page[data-intro] .ui-reveal-y {
+            animation-name: fade-in;
+        }
     }
 
     /* Live loops pause in a hidden tab, to save the battery. */
@@ -988,4 +1128,30 @@
     :root[data-hidden] *::after {
         animation-play-state: paused !important;
     }
+}
+
+/*
+ * Never animate what the keyboard started (Emil's first rule). The root
+ * carries data-input="keyboard" after a key press and "pointer" after a
+ * pointer press or move (see app.tsx). With the keyboard, J/K rows, pages,
+ * menus, dialogs, the drawer and disclosures change at once. Unlayered, so
+ * it wins over Tailwind's transition utilities.
+ */
+html[data-input='keyboard'] .ui-page {
+    animation: none;
+}
+html[data-input='keyboard'] .ui-popover,
+html[data-input='keyboard'] .ui-dialog,
+html[data-input='keyboard'] .ui-dialog::backdrop,
+html[data-input='keyboard'] .ui-drawer,
+html[data-input='keyboard'] .ui-drawer::backdrop,
+html[data-input='keyboard'] .ui-enter,
+html[data-input='keyboard'] .ui-chevron,
+html[data-input='keyboard'] .ui-lift,
+html[data-input='keyboard'] .kbd-row,
+html[data-input='keyboard'] .kbd-row * {
+    transition: none;
+}
+html[data-input='keyboard'] .ui-press:active {
+    transform: none;
 }

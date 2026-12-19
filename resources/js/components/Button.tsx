@@ -14,9 +14,9 @@ const variants: Record<ButtonVariant, string> = {
     primary:
         'border-transparent bg-accent text-fg-on-accent shadow-[inset_0_1px_0_rgb(255_255_255/0.12)] hover:bg-accent-hover active:bg-accent-active [&_svg]:text-fg-on-accent',
     default:
-        'border-line-strong/70 bg-subtle text-fg hover:border-line-strong hover:bg-raised [&_svg]:text-fg-muted light:bg-panel light:hover:bg-subtle',
+        'border-line-strong/70 bg-subtle text-fg hover:border-line-strong hover:bg-raised [&_svg]:text-fg-2 light:bg-panel light:hover:bg-subtle',
     danger: 'border-danger-line bg-transparent text-danger-fg hover:bg-danger-muted [&_svg]:text-danger-fg',
-    invisible: 'border-transparent bg-transparent text-fg-muted hover:bg-hover hover:text-fg [&_svg]:text-fg-muted',
+    invisible: 'border-transparent bg-transparent text-fg-2 hover:bg-hover hover:text-fg [&_svg]:text-current',
 };
 
 /* Buttons say what they do in words, with a small line icon in front (direction E). */
@@ -70,7 +70,8 @@ export type ButtonProps = LinkButtonProps | NativeButtonProps;
 
 function classesFor(variant: ButtonVariant, size: ButtonSize, icon: boolean, extra?: string, busy = false): string {
     return cn(
-        'inline-flex shrink-0 items-center justify-center rounded-md border font-medium leading-none tracking-[-0.005em] whitespace-nowrap select-none transition-[background-color,border-color,color,transform] duration-[120ms] ease-[cubic-bezier(0.2,0.8,0.2,1)] active:not-disabled:scale-[0.98]',
+        // ui-press: shrinks to 97% while held (160 ms ease-out); colours change on plain ease.
+        'ui-press inline-flex shrink-0 items-center justify-center rounded-md border font-medium leading-none tracking-[-0.005em] whitespace-nowrap select-none',
         // A busy button keeps its colour (it is working, not unavailable); a disabled one fades.
         busy ? 'cursor-progress' : 'disabled:cursor-not-allowed disabled:opacity-45',
         variants[variant],
@@ -94,7 +95,8 @@ interface ContentProps {
 }
 
 function Content({ icon, size, loading, loadingText, children }: ContentProps) {
-    const iconSize = size === 'lg' ? 16 : 14;
+    // 16 px in a button; the small 26 px button keeps 14 px.
+    const iconSize = size === 'sm' ? 14 : 16;
     return (
         <>
             {loading ? <Spinner size={iconSize} /> : icon && <Icon name={icon} size={iconSize} />}

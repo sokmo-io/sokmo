@@ -2,11 +2,14 @@ import { useRef, useState, type KeyboardEvent } from 'react';
 
 import { cn } from '@/lib/cn';
 
+import { Tooltip } from '../Tooltip';
+
 import { useSeen } from './hooks';
 
 /*
  * Vertical bars, optionally stacked: a muted base (succeeded, ok) with a
- * red cap (failed) on top. They grow up once when first seen. Hover or the
+ * red cap (failed) on top. On a page's first visit they rise from the
+ * baseline together once seen (a 280 ms clip-path wipe). Hover or the
  * arrow keys show one bar's numbers.
  */
 
@@ -74,7 +77,10 @@ export function Bars({
                 onFocus={() => setHover(data.length - 1)}
                 onBlur={() => setHover(null)}
                 onPointerLeave={() => setHover(null)}
-                className="relative flex items-end rounded-sm outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--color-ring)"
+                className={cn(
+                    'relative flex items-end rounded-sm outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--color-ring)',
+                    seen ? 'ui-reveal-y' : 'opacity-0',
+                )}
                 style={{ height, gap }}
             >
                 {data.map((d, i) => {
@@ -85,7 +91,7 @@ export function Bars({
                             onPointerEnter={() => setHover(i)}
                             style={barMax ? { maxWidth: barMax } : undefined}
                             className={cn(
-                                'flex h-full min-w-0 flex-1 flex-col-reverse justify-start transition-[filter] duration-[120ms]',
+                                'flex h-full min-w-0 flex-1 flex-col-reverse justify-start',
                                 hover === i && 'brightness-125',
                             )}
                         >
@@ -93,15 +99,8 @@ export function Bars({
                                 <span className="block h-[2px] rounded-[1px] bg-line" />
                             ) : (
                                 <span
-                                    className={cn(
-                                        'flex flex-col-reverse overflow-hidden rounded-[2px]',
-                                        seen ? 'ui-grow-y' : 'scale-y-0',
-                                    )}
-                                    style={{
-                                        height: `${Math.max(6, (total / max) * 100)}%`,
-                                        transformOrigin: 'bottom',
-                                        animationDelay: `${Math.min(i, 30) * 8}ms`,
-                                    }}
+                                    className="flex flex-col-reverse overflow-hidden rounded-[2px]"
+                                    style={{ height: `${Math.max(6, (total / max) * 100)}%` }}
                                 >
                                     {d.parts.map((p, k) =>
                                         p.value > 0 ? (
@@ -122,9 +121,8 @@ export function Bars({
                     );
                 })}
                 {hd && hover !== null && (
-                    <div
-                        aria-hidden="true"
-                        className="pointer-events-none absolute bottom-full z-20 mb-1.5 -translate-x-1/2 rounded-md border border-line-strong bg-overlay px-2 py-1.5 text-[11.5px] leading-tight whitespace-nowrap text-fg shadow-popover motion-safe:animate-fade-in"
+                    <Tooltip
+                        className="pointer-events-none absolute bottom-full z-20 mb-1.5 -translate-x-1/2 rounded-md border border-line-strong bg-overlay px-2 py-1.5 text-[11.5px] leading-tight whitespace-nowrap text-fg shadow-popover"
                         style={{ left: `clamp(56px, ${((hover + 0.5) / data.length) * 100}%, calc(100% - 56px))` }}
                     >
                         <span className="font-medium">{hd.detail ?? hd.label}</span>
@@ -137,7 +135,7 @@ export function Bars({
                                 {p.name} <b className="ml-auto pl-2 font-medium text-fg">{format(p.value)}</b>
                             </span>
                         ))}
-                    </div>
+                    </Tooltip>
                 )}
             </div>
             {axis && (

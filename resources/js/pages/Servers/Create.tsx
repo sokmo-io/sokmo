@@ -80,7 +80,12 @@ export default function ServersCreate() {
 
             <div className="grid grid-cols-1 items-start gap-x-4 gap-y-4 lg:grid-cols-[minmax(0,1fr)_300px]">
                 <Card as="section" aria-labelledby="details-title" className="min-w-0">
-                    <CardHeader id="details-title" title="Server details" description="reachable as root over SSH" />
+                    <CardHeader
+                        id="details-title"
+                        title="Server details"
+                        icon="server"
+                        description="reachable as root over SSH"
+                    />
                     <form ref={formRef} onSubmit={submit} className="flex flex-col" noValidate>
                         <div className="flex flex-col gap-5 border-t border-line px-4 pt-4 pb-5">
                             <Field
@@ -193,7 +198,7 @@ export default function ServersCreate() {
                 </Card>
 
                 <Card as="aside" aria-labelledby="plan-title" className="lg:sticky lg:top-6">
-                    <CardHeader id="plan-title" title="What happens next" />
+                    <CardHeader id="plan-title" title="What happens next" icon="scheduler" />
                     <p className="border-t border-line px-4 pt-3 pb-2 text-[12.5px] leading-relaxed text-fg-muted">
                         After you add it, you get an SSH key for root&apos;s authorized_keys. Once it is on the server,
                         press Start and Sokmo works through these steps.

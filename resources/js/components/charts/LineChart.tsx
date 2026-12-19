@@ -3,12 +3,14 @@ import { useId, useRef, useState, type KeyboardEvent, type PointerEvent, type Re
 import { cn } from '@/lib/cn';
 import { formatClock } from '@/lib/format';
 
+import { Tooltip } from '../Tooltip';
+
 import { useSeen, useWidth } from './hooks';
 
 /*
  * A small line chart in E's manner: a 1.5px line with a soft area under it,
  * an optional p95 band, a dashed threshold, a dot at the latest value.
- * It draws in from left to right the first time it is seen. Pointer or
+ * On a page's first visit it wipes in from left to right once seen. Pointer or
  * arrow keys move a crosshair with the value and time. A missing reading
  * is a gap, never a zero.
  */
@@ -207,73 +209,54 @@ export function LineChart({
                             const gy = padTop + ((height - padTop - padBottom) * k) / 4;
                             return <line key={k} x1={0} x2={width} y1={gy} y2={gy} stroke="var(--color-line-muted)" />;
                         })}
-                    {bandPath && (
-                        <path
-                            d={bandPath}
-                            fill={colour}
-                            opacity={0.1}
-                            className={seen ? 'motion-safe:animate-fade-in' : 'opacity-0'}
-                        />
-                    )}
-                    {threshold && width > 0 && (
-                        <line
-                            x1={0}
-                            x2={width}
-                            y1={y(threshold.value)}
-                            y2={y(threshold.value)}
-                            stroke={thresholdColour}
-                            strokeOpacity={0.55}
-                            strokeDasharray="3 3"
-                        />
-                    )}
-                    {segs.map((seg, k) => {
-                        const line = smooth(seg);
-                        const area = `${line}L${seg[seg.length - 1][0].toFixed(1)} ${height}L${seg[0][0].toFixed(1)} ${height}Z`;
-                        return (
-                            <g key={k}>
-                                <path
-                                    d={area}
-                                    fill={`url(#${gradientId})`}
-                                    className={
-                                        seen ? 'motion-safe:animate-[fade-in_600ms_var(--ease-out)_both]' : 'opacity-0'
-                                    }
-                                />
-                                <path
-                                    d={line}
-                                    pathLength={1}
-                                    fill="none"
-                                    stroke={colour}
-                                    strokeWidth={1.5}
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                    className={seen ? 'ui-draw' : 'opacity-0'}
-                                />
+                    <g className={seen ? 'ui-reveal-x' : 'opacity-0'}>
+                        {bandPath && <path d={bandPath} fill={colour} opacity={0.1} />}
+                        {threshold && width > 0 && (
+                            <line
+                                x1={0}
+                                x2={width}
+                                y1={y(threshold.value)}
+                                y2={y(threshold.value)}
+                                stroke={thresholdColour}
+                                strokeOpacity={0.55}
+                                strokeDasharray="3 3"
+                            />
+                        )}
+                        {segs.map((seg, k) => {
+                            const line = smooth(seg);
+                            const area = `${line}L${seg[seg.length - 1][0].toFixed(1)} ${height}L${seg[0][0].toFixed(1)} ${height}Z`;
+                            return (
+                                <g key={k}>
+                                    <path d={area} fill={`url(#${gradientId})`} />
+                                    <path
+                                        d={line}
+                                        fill="none"
+                                        stroke={colour}
+                                        strokeWidth={1.5}
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                    />
+                                </g>
+                            );
+                        })}
+                        {overlaySegs.map((seg, k) => (
+                            <path
+                                key={`o${k}`}
+                                d={smooth(seg)}
+                                fill="none"
+                                stroke="var(--color-info-fg)"
+                                strokeWidth={1.25}
+                                strokeDasharray="0"
+                                strokeOpacity={0.85}
+                            />
+                        ))}
+                        {dot && last >= 0 && width > 0 && hover === null && (
+                            <g>
+                                <circle cx={x(last)} cy={y(values[last] as number)} r={4.5} fill="var(--color-panel)" />
+                                <circle cx={x(last)} cy={y(values[last] as number)} r={2.5} fill={colour} />
                             </g>
-                        );
-                    })}
-                    {overlaySegs.map((seg, k) => (
-                        <path
-                            key={`o${k}`}
-                            d={smooth(seg)}
-                            pathLength={1}
-                            fill="none"
-                            stroke="var(--color-info-fg)"
-                            strokeWidth={1.25}
-                            strokeDasharray="0"
-                            strokeOpacity={0.85}
-                            className={seen ? 'ui-draw' : 'opacity-0'}
-                        />
-                    ))}
-                    {dot && last >= 0 && width > 0 && hover === null && (
-                        <g
-                            className={
-                                seen ? 'motion-safe:animate-[fade-in_200ms_var(--ease-out)_500ms_both]' : 'opacity-0'
-                            }
-                        >
-                            <circle cx={x(last)} cy={y(values[last] as number)} r={4.5} fill="var(--color-panel)" />
-                            <circle cx={x(last)} cy={y(values[last] as number)} r={2.5} fill={colour} />
-                        </g>
-                    )}
+                        )}
+                    </g>
                     {hover !== null && width > 0 && (
                         <g aria-hidden="true">
                             <line x1={tipLeft} x2={tipLeft} y1={0} y2={height} stroke="var(--color-line-strong)" />
@@ -291,9 +274,8 @@ export function LineChart({
                     )}
                 </svg>
                 {hover !== null && hp && (
-                    <div
-                        aria-hidden="true"
-                        className="pointer-events-none absolute bottom-full z-20 mb-1.5 -translate-x-1/2 rounded-md border border-line-strong bg-overlay px-2 py-1.5 text-[11.5px] leading-tight whitespace-nowrap text-fg shadow-popover motion-safe:animate-fade-in"
+                    <Tooltip
+                        className="pointer-events-none absolute bottom-full z-20 mb-1.5 -translate-x-1/2 rounded-md border border-line-strong bg-overlay px-2 py-1.5 text-[11.5px] leading-tight whitespace-nowrap text-fg shadow-popover"
                         style={{ left: Math.min(Math.max(tipLeft, 48), Math.max(width - 48, 48)) }}
                     >
                         <span className="num font-medium">{typeof hv === 'number' ? format(hv) : 'no reading'}</span>
@@ -309,7 +291,7 @@ export function LineChart({
                                 {readoutTime(hp.t)}
                             </span>
                         )}
-                    </div>
+                    </Tooltip>
                 )}
             </div>
             {axis && (

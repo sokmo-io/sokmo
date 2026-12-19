@@ -81,6 +81,8 @@ pub struct ProvisionStep {
 #[serde(rename_all = "snake_case")]
 pub enum Provider {
     Digitalocean,
+    Hetzner,
+    Aws,
     Custom,
 }
 

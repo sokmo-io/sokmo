@@ -76,7 +76,12 @@ function RecoveryCodesLeft({ state }: { state: TwoFactorState }) {
 
     return (
         <Card as="section" aria-labelledby="codes-left-title">
-            <CardHeader id="codes-left-title" title="Recovery codes" description="one-time sign-ins without your phone">
+            <CardHeader
+                id="codes-left-title"
+                title="Recovery codes"
+                icon="token"
+                description="one-time sign-ins without your phone"
+            >
                 {state.enabled && (
                     <span className="ml-auto">
                         <StatusChip tone={low ? 'warn' : 'ok'}>{left} left</StatusChip>
@@ -112,6 +117,7 @@ function Sessions({ sessions }: { sessions?: Session[] }) {
             <CardHeader
                 id="sessions-title"
                 title="Sessions"
+                icon="user"
                 description="where you are signed in"
                 actions={
                     sessions && sessions.length > 0 ? (
@@ -185,6 +191,7 @@ function RecentSignIns({ signIns }: { signIns?: SignIn[] }) {
             <CardHeader
                 id="sign-ins-title"
                 title="Recent sign-ins"
+                icon="history"
                 description="the last 10"
                 actions={
                     failed > 0 ? (
@@ -237,6 +244,7 @@ function Password({ changedAt }: { changedAt?: string | null }) {
             <CardHeader
                 id="password-title"
                 title="Password"
+                icon="https"
                 actions={
                     changedAt ? (
                         <Time at={changedAt} prefix="changed " className="font-mono text-[11px] text-fg-muted" />
@@ -581,7 +589,7 @@ function RecoveryCodes({ codes }: { codes: string[] }) {
     }
 
     return (
-        <Card as="section" tone="attention" aria-labelledby="codes-title" className="motion-safe:animate-enter">
+        <Card as="section" tone="attention" aria-labelledby="codes-title" className="ui-enter">
             <div className="flex flex-col gap-3 px-4 py-3.5">
                 <div className="flex items-start gap-3">
                     <span

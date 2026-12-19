@@ -4,11 +4,13 @@ import { createPortal } from 'react-dom';
 
 import { cn } from '@/lib/cn';
 
+import { Tooltip } from '../Tooltip';
+
 /*
  * The site health grid: one square per site, coloured by its state
  * (healthy muted green, slow amber, deploying blue with moving stripes,
- * down red with a slow breathing glow, no data graphite). Cells fade in
- * staggered on first paint; a cell whose last check changed on a poll
+ * down red with a slow breathing glow, no data graphite). On a page's
+ * first visit the cells fade in row by row; a cell whose last check changed on a poll
  * shimmers once. Hover or focus shows the site; the arrow keys move
  * (one tab stop for the whole grid), Enter opens the site.
  */
@@ -72,6 +74,8 @@ export function CellGrid({
     const [active, setActive] = useState(0);
     const [tip, setTip] = useState<Tip | null>(null);
     const [entering, setEntering] = useState(true);
+    // Columns at first paint, so the entrance can stagger row by row (40 ms apart).
+    const [cols, setCols] = useState(0);
     const [fresh, setFresh] = useState<Set<Cell['id']>>(new Set());
     const stamps = useRef<Map<Cell['id'], Cell['stamp']>>(new Map());
 
@@ -96,6 +100,10 @@ export function CellGrid({
             return () => window.clearTimeout(timer);
         }
     }, [cells]);
+
+    useLayoutEffect(() => {
+        setCols(columns());
+    }, []);
 
     useEffect(() => {
         if (active > cells.length - 1) setActive(Math.max(0, cells.length - 1));
@@ -164,7 +172,7 @@ export function CellGrid({
                         data-hl={highlight === cell.id ? '' : undefined}
                         data-fresh={fresh.has(cell.id) ? '' : undefined}
                         aria-label={`${cell.name}, ${cell.stateLabel}${cell.detail ? `, ${cell.detail}` : ''}`}
-                        style={{ ['--i' as string]: index }}
+                        style={entering && cols > 0 ? { ['--row' as string]: Math.floor(index / cols) } : undefined}
                         className={cn('ui-cell', size === 'small' && 'rounded-[3px]')}
                         onPointerEnter={(e) => show(index, e.currentTarget)}
                         onFocus={(e) => {
@@ -203,8 +211,7 @@ export function CellGrid({
             {tip &&
                 typeof document !== 'undefined' &&
                 createPortal(
-                    <div
-                        aria-hidden="true"
+                    <Tooltip
                         className="ui-tip -translate-x-1/2 -translate-y-full"
                         style={{ left: Math.min(Math.max(tip.left, 90), window.innerWidth - 90), top: tip.top - 8 }}
                     >
@@ -214,7 +221,7 @@ export function CellGrid({
                                 .filter(Boolean)
                                 .join(' · ')}
                         </small>
-                    </div>,
+                    </Tooltip>,
                     document.body,
                 )}
         </div>

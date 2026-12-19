@@ -84,7 +84,7 @@ export function StepTimeline({ steps, className }: { steps: DeploymentStep[]; cl
                                 {kind === 'running' && (
                                     <i
                                         aria-hidden="true"
-                                        className="size-1.5 rounded-full bg-info-fg motion-safe:animate-pulse-dot"
+                                        className="size-1.5 rounded-full bg-info-fg animate-pulse-dot"
                                     />
                                 )}
                                 <span className="sr-only">
@@ -115,7 +115,7 @@ export function StepTimeline({ steps, className }: { steps: DeploymentStep[]; cl
                                 {width > 0 && bar[kind] && (
                                     <i
                                         className={cn(
-                                            'ui-grow-x absolute top-[3px] bottom-[3px] min-w-[3px] rounded-[2px]',
+                                            'ui-reveal-x absolute top-[3px] bottom-[3px] min-w-[3px] rounded-[2px]',
                                             bar[kind],
                                         )}
                                         style={{

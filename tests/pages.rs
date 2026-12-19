@@ -72,6 +72,7 @@ async fn the_overview_shows_the_fleet_and_the_diary(app: Application) -> laravel
                 .equals("name", "sg-prod-1")
                 .equals("ip_address", "203.0.113.10")
                 .equals("size_label", "2 GB · 1 vCPU · SGP1")
+                .equals("provider", "digitalocean")
                 .equals("status", "ready")
                 .equals("provision_step", 7)
                 .has_count("sites", 3)
@@ -377,7 +378,7 @@ async fn the_agents_and_audit_pages_render(app: Application) -> laravel::Result<
         .component("Agents/Index")
         .has_count("tokens", 1)
         .first("tokens", |token| {
-            token.has("id").equals("name", "Claude Code").equals("scope", "deploy").has("last_used_at").has("created_at")
+            token.has("id").equals("name", "Claude Code").equals("scope", "deploy").has("last_used_at").has("created_at").has_count("calls_per_day", 14)
         })
         .equals("mcp_url", format!("{}/mcp", laravel::config().app.url.trim_end_matches('/')))
         .has_count("tools", 8)

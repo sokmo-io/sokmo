@@ -24,7 +24,7 @@ pub struct NewServer {
     #[serde(default = "default_ssh_port")]
     #[validate(between(1, 65535))]
     pub ssh_port: i32,
-    #[validate(one_of([Provider::Digitalocean, Provider::Custom]))]
+    #[validate(one_of([Provider::Digitalocean, Provider::Hetzner, Provider::Aws, Provider::Custom]))]
     pub provider: Provider,
     #[fill(skip)]
     #[validate(max_length(64))]

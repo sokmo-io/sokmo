@@ -64,7 +64,7 @@ export function ReleaseMark({
             aria-label={label}
             aria-hidden={label ? undefined : true}
             focusable="false"
-            className={cn('shrink-0', state === 'moving' && 'motion-safe:animate-pulse-dot', className)}
+            className={cn('shrink-0', state === 'moving' && 'animate-pulse-dot', className)}
         >
             <path
                 d={UPPER}

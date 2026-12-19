@@ -4,6 +4,7 @@ use laravel::prelude::*;
 use laravel::time::{Dates, Timestamp};
 use serde::Serialize;
 
+use crate::http::daily;
 use crate::http::resources::{DiaryEntry, ServerCard};
 use crate::models::{AuditLog, Deployment, DeploymentStatus, HealthCheck, Server, Site, Team, User};
 use crate::support::status::FleetCounts;
@@ -37,10 +38,14 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
         .get()
         .await?;
     let diary = DiaryEntry::for_team(team.id, entries).await?;
+    let deploys_per_day = daily::deploys_per_day(team.id).await?;
 
     head::merge(Head::new().title("Overview"));
 
-    Ok(inertia::render("Overview", props! { summary, counts, servers, diary }))
+    Ok(inertia::render(
+        "Overview",
+        props! { summary, counts, servers, diary, deploys_per_day },
+    ))
 }
 
 /// `sites_up` and `servers_provisioning` come from the same counts as the `fleet` shared prop, so

@@ -46,6 +46,7 @@ async fn a_new_token_is_stored_hashed_and_shown_once(app: Application) -> larave
                 .equals("name", "Claude Code")
                 .equals("scope", "deploy")
                 .has("created_at")
+                .has_count("calls_per_day", 14)
         });
 
     app.get("/agents")

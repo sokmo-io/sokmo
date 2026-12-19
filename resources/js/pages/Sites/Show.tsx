@@ -309,7 +309,7 @@ export default function SitesShow({
                                     Roll back
                                 </ConfirmButton>
                                 <Button
-                                    icon="deploy"
+                                    icon="rocket"
                                     title={withShortcut('Deploy now', 'd')}
                                     aria-keyshortcuts={ariaKeys('d')}
                                     onClick={() => post('deploy')}
@@ -396,12 +396,8 @@ export default function SitesShow({
             ) : (
                 <>
                     <div className="grid grid-cols-1 items-stretch gap-3.5 lg:grid-cols-[minmax(0,1fr)_auto]">
-                        <HealthStrip
-                            pulse={pulse}
-                            path={site.health_path ?? '/up'}
-                            tall={Boolean(uptime_days && uptime_days.length > 0)}
-                        />
-                        {uptime_days && uptime_days.length > 0 && (
+                        <HealthStrip pulse={pulse} path={site.health_path ?? '/up'} tall={uptime_days.length > 0} />
+                        {uptime_days.length > 0 && (
                             <Card as="section" aria-labelledby="uptime-title" className="px-4 pt-3.5 pb-3.5">
                                 <div className="mb-3 flex flex-wrap items-baseline gap-x-2.5">
                                     <h2 id="uptime-title" className="text-title">
@@ -421,11 +417,12 @@ export default function SitesShow({
 
                     <div className="grid grid-cols-1 items-start gap-3.5 xl:grid-cols-[minmax(0,1fr)_400px]">
                         <div className="flex min-w-0 flex-col gap-3.5">
-                            {latest_steps && latest_steps.length > 0 && latest && (
+                            {latest_steps.length > 0 && latest && (
                                 <Card as="section" aria-labelledby="last-deploy-title">
                                     <CardHeader
                                         id="last-deploy-title"
                                         title="Last deploy"
+                                        icon="deploy"
                                         description={
                                             <span className="font-mono text-[11.5px]">
                                                 {shortSha(latest.sha)} · {byWhom(latest.trigger, latest.actor)}
@@ -453,7 +450,7 @@ export default function SitesShow({
                                             action={
                                                 canDeploy && (
                                                     <Button
-                                                        icon="deploy"
+                                                        icon="rocket"
                                                         onClick={() => post('deploy')}
                                                         loading={busy === 'deploy' || deploying}
                                                         loadingText="Deploying…"
@@ -473,6 +470,7 @@ export default function SitesShow({
                                         <CardHeader
                                             id="deploys-title"
                                             title="Releases"
+                                            icon="release"
                                             description={
                                                 typeof releases_kept === 'number' && releases_kept > 0
                                                     ? `keeps ${releases_kept}`
@@ -506,6 +504,7 @@ export default function SitesShow({
                                 <CardHeader
                                     id="daemons-title"
                                     title="Processes"
+                                    icon="worker"
                                     description={
                                         daemons.length > 0
                                             ? `${daemons.filter((d) => daemonLook(d).tone === 'ok').length} running`
@@ -651,6 +650,7 @@ export default function SitesShow({
                     </Button>
                     <Button
                         data-autofocus
+                        icon="rocket"
                         onClick={() => {
                             setConfirmDeploy(false);
                             post('deploy');
@@ -984,6 +984,7 @@ function SiteSettingsCard({
             <CardHeader
                 id="site-settings-title"
                 title="Domains and workers"
+                icon="domain"
                 description="Aliases, the www redirect, queue workers and their queues."
             />
             <form ref={formRef} onSubmit={submit} noValidate className="flex flex-col">
@@ -1270,17 +1271,19 @@ function SiteKpis({
             {p95 !== null ? (
                 <Kpi
                     label="p95 /up"
+                    icon="clock"
                     tone={p95 >= 500 ? 'warn' : 'ok'}
                     value={Math.round(p95)}
                     unit="ms"
                     foot={p50 !== null ? `p50 ${Math.round(p50)} ms · last ${pulse.length}` : undefined}
                 />
             ) : (
-                <Kpi label="p95 /up" tone="neutral" value="n/a" foot="no answers yet" />
+                <Kpi label="p95 /up" icon="clock" tone="neutral" value="n/a" foot="no answers yet" />
             )}
             {share !== null ? (
                 <Kpi
                     label="Checks ok"
+                    icon="health"
                     tone={share >= 99.9 ? 'ok' : share >= 99 ? 'warn' : 'bad'}
                     value={share}
                     decimals={share === 100 ? 0 : 2}
@@ -1288,11 +1291,12 @@ function SiteKpis({
                     foot={`${pulse.length - good} failed · last ${pulse.length}`}
                 />
             ) : (
-                <Kpi label="Checks ok" tone="neutral" value="n/a" foot="no checks yet" />
+                <Kpi label="Checks ok" icon="health" tone="neutral" value="n/a" foot="no checks yet" />
             )}
             {latest && age && latestLook ? (
                 <Kpi
                     label="Last deploy"
+                    icon="deploy"
                     tone={
                         latestLook.tone === 'neutral'
                             ? 'neutral'
@@ -1318,10 +1322,11 @@ function SiteKpis({
                     }
                 />
             ) : (
-                <Kpi label="Last deploy" tone="neutral" value="none" foot="nothing shipped yet" />
+                <Kpi label="Last deploy" icon="deploy" tone="neutral" value="none" foot="nothing shipped yet" />
             )}
             <Kpi
                 label="Release"
+                icon="release"
                 tone="brand"
                 mono
                 value={sha ? shortSha(sha) : 'none'}
@@ -1392,7 +1397,7 @@ function ResponseCard({ pulse }: { pulse: HealthCheck[] }) {
     const last = [...points].reverse().find((p) => p.v !== null);
     return (
         <Card as="section" aria-labelledby="response-title">
-            <CardHeader id="response-title" title="Response time" description={`/up · band p50–p95`} />
+            <CardHeader id="response-title" title="Response time" icon="clock" description={`/up · band p50–p95`} />
             <div className="px-4 pt-3 pb-4">
                 <LineChart
                     label={`Response time of the last ${pulse.length} checks; latest ${last?.v ?? 'n/a'} ms`}

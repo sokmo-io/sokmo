@@ -84,7 +84,7 @@ export function CrumbSwitcher({
             {open && (
                 <div
                     ref={boxRef}
-                    className="ui-popover absolute top-[calc(100%+4px)] left-0 z-40 flex w-[min(280px,calc(100vw-2rem))] flex-col rounded-lg border border-line-strong bg-overlay shadow-[0_8px_24px_-6px_var(--s-shadow-strong)]"
+                    className="ui-popover origin-top-left absolute top-[calc(100%+4px)] left-0 z-40 flex w-[min(280px,calc(100vw-2rem))] flex-col rounded-lg border border-line-strong bg-overlay shadow-[0_8px_24px_-6px_var(--s-shadow-strong)]"
                     onKeyDown={(event) => {
                         if (event.key === 'Escape') {
                             event.preventDefault();

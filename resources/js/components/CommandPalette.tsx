@@ -917,7 +917,7 @@ export function CommandPalette() {
             {open && (
                 <div className="flex max-h-[min(560px,80dvh)] flex-col">
                     <div className="flex items-center gap-2.5 border-b border-line px-3.5">
-                        <Search size={16} aria-hidden="true" className="shrink-0 text-fg-subtle" />
+                        <Search size={16} aria-hidden="true" className="shrink-0 text-fg-2" />
                         <input
                             ref={inputRef}
                             role="combobox"
@@ -983,14 +983,14 @@ export function CommandPalette() {
                                                 selected && 'bg-selected shadow-[inset_2px_0_0_var(--color-accent-fg)]',
                                             )}
                                         >
-                                            <span className="grid w-[15px] shrink-0 place-items-center">
+                                            <span className="grid w-4 shrink-0 place-items-center">
                                                 {command.tone ? (
                                                     <StatusMark tone={command.tone} size={9} />
                                                 ) : command.icon ? (
                                                     <Icon
                                                         name={command.icon}
-                                                        size={15}
-                                                        className={selected ? 'text-accent-fg' : 'text-fg-muted'}
+                                                        size={16}
+                                                        className={selected ? 'text-accent-fg' : 'text-fg-2'}
                                                     />
                                                 ) : null}
                                             </span>
@@ -1010,7 +1010,7 @@ export function CommandPalette() {
                                                 <CornerDownLeft
                                                     size={14}
                                                     aria-hidden="true"
-                                                    className="shrink-0 text-fg-muted"
+                                                    className="shrink-0 text-fg-2"
                                                 />
                                             )}
                                         </div>

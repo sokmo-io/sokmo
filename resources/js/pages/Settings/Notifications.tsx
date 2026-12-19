@@ -225,7 +225,7 @@ export default function SettingsNotifications({
                     as="section"
                     tone="attention"
                     aria-labelledby="secret-title"
-                    className="flex flex-col gap-3 px-4 py-3.5 motion-safe:animate-enter"
+                    className="flex flex-col gap-3 px-4 py-3.5 ui-enter"
                 >
                     <div className="flex flex-col gap-0.5">
                         <h2
@@ -283,6 +283,7 @@ export default function SettingsNotifications({
                         <CardHeader
                             id="channels-title"
                             title="Channels"
+                            icon="bell"
                             description={plural(channels.length, 'channel')}
                             actions={
                                 can_manage ? (
@@ -736,8 +737,13 @@ function AddChannel({ types, eventTypes, signal, onClose }: AddChannelProps) {
     }
 
     return (
-        <Card as="section" aria-labelledby="add-channel-title" className="scroll-mt-20 motion-safe:animate-enter">
-            <CardHeader id="add-channel-title" title="Add a channel" description="where alerts go, and which ones" />
+        <Card as="section" aria-labelledby="add-channel-title" className="ui-enter scroll-mt-20">
+            <CardHeader
+                id="add-channel-title"
+                title="Add a channel"
+                icon="bell"
+                description="where alerts go, and which ones"
+            />
             <form
                 id="add-channel-form"
                 ref={formRef}
@@ -1010,6 +1016,7 @@ function Deliveries({ deliveries, label }: { deliveries: NotificationDelivery[];
             <CardHeader
                 id="deliveries-title"
                 title="Recent deliveries"
+                icon="history"
                 description={deliveries.length > 0 ? `The last ${plural(deliveries.length, 'message')}` : undefined}
                 actions={
                     deliveries.length > 0 ? (

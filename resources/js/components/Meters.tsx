@@ -1,5 +1,7 @@
 import { cn } from '@/lib/cn';
-import type { Tone } from '@/lib/status';
+import type { IconName, Tone } from '@/lib/status';
+
+import { Icon } from './Icon';
 
 /** Quiet ink below 80 %, amber (wants a look) from 80 %, red from 90 %. */
 export function meterTone(percent: number | null | undefined): Tone {
@@ -59,6 +61,8 @@ export function formatUptime(seconds: number | null | undefined): string {
 
 interface MiniMeterProps {
     label: string;
+    /** A 14 px icon before the label (cpu, memory, disk). */
+    icon?: IconName;
     percent: number | null | undefined;
     className?: string;
 }
@@ -69,18 +73,22 @@ interface MiniMeterProps {
  * missing value is a hatched track and a dash, never an empty bar that
  * reads as zero.
  */
-export function MiniMeter({ label, percent, className }: MiniMeterProps) {
+export function MiniMeter({ label, icon, percent, className }: MiniMeterProps) {
     const has = typeof percent === 'number';
     const value = has ? Math.round(percent) : 0;
     const tone = meterTone(has ? value : null);
     return (
         <div
             className={cn(
-                'grid grid-cols-[34px_minmax(0,1fr)_38px] items-center gap-2.5 font-mono text-[10.5px] text-fg-subtle',
+                'grid items-center gap-2.5 font-mono text-[10.5px] text-fg-muted',
+                icon ? 'grid-cols-[52px_minmax(0,1fr)_38px]' : 'grid-cols-[34px_minmax(0,1fr)_38px]',
                 className,
             )}
         >
-            <span aria-hidden="true">{label}</span>
+            <span aria-hidden="true" className="flex items-center gap-1.5">
+                {icon && <Icon name={icon} size={14} className="text-fg-2" />}
+                {label}
+            </span>
             <span
                 role={has ? 'meter' : undefined}
                 aria-label={has ? `${label} ${value}% used` : `${label} not measured`}
@@ -97,7 +105,7 @@ export function MiniMeter({ label, percent, className }: MiniMeterProps) {
                 {has && (
                     <i
                         className={cn('ui-meter block h-full rounded-[2px]', fill[tone])}
-                        style={{ width: `${clamp(value)}%` }}
+                        style={{ ['--v' as string]: `${clamp(value)}%` }}
                     />
                 )}
             </span>
@@ -155,7 +163,7 @@ export function MeterFigure({ label, percent, className }: MeterFigureProps) {
                 {has && (
                     <span
                         className={cn('ui-meter block h-full rounded-full', fill[tone])}
-                        style={{ width: `${clamp(value)}%` }}
+                        style={{ ['--v' as string]: `${clamp(value)}%` }}
                     />
                 )}
             </span>

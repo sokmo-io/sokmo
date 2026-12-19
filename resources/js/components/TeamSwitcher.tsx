@@ -115,7 +115,7 @@ export function TeamSwitcher({ rail, tip }: TeamSwitcherProps) {
                                         {switching === option.id ? ' · switching…' : ''}
                                     </span>
                                 </span>
-                                {current && <Check size={14} aria-hidden="true" className="shrink-0 text-fg-muted" />}
+                                {current && <Check size={14} aria-hidden="true" className="shrink-0 text-accent-fg" />}
                                 {current && <span className="sr-only">(current team)</span>}
                             </button>
                         </li>
@@ -166,13 +166,13 @@ export function TeamSwitcher({ rail, tip }: TeamSwitcherProps) {
                     >
                         <TeamMark name={team.name} />
                         <span className="min-w-0 flex-1 truncate text-[12px] text-fg-2">{team.name}</span>
-                        <ChevronsUpDown size={14} aria-hidden="true" className="shrink-0 text-fg-subtle" />
+                        <ChevronsUpDown size={14} aria-hidden="true" className="shrink-0 text-fg-2" />
                         <span className="sr-only">, switch team</span>
                     </button>
                     {open && (
                         <div
                             id={menuId}
-                            className="absolute top-full right-0 left-0 z-30 mt-1 rounded-lg bg-overlay p-1 shadow-overlay motion-safe:animate-enter"
+                            className="ui-popover origin-top absolute top-full right-0 left-0 z-30 mt-1 rounded-lg bg-overlay p-1 shadow-overlay"
                         >
                             {list}
                         </div>

@@ -15,6 +15,8 @@ interface ToastItem {
 }
 
 const SUCCESS_MS = 6000;
+/** How long a toast takes to leave (the stylesheet's --dur-exit). */
+const LEAVE_MS = 140;
 const MAX_TOASTS = 3;
 
 /*
@@ -77,16 +79,27 @@ interface ToastProps {
  */
 export function Toast({ kind, message, onDismiss }: ToastProps) {
     const [paused, setPaused] = useState(false);
+    const [leaving, setLeaving] = useState(false);
     const hidden = useDocumentHidden();
     const success = kind === 'success';
 
+    // Fade out over 140 ms, then leave the stack.
+    const leave = useCallback(() => setLeaving(true), []);
     useEffect(() => {
-        if (!success || paused || hidden) {
+        if (!leaving) {
             return;
         }
-        const timer = window.setTimeout(onDismiss, SUCCESS_MS);
+        const timer = window.setTimeout(onDismiss, LEAVE_MS);
         return () => window.clearTimeout(timer);
-    }, [success, paused, hidden, onDismiss]);
+    }, [leaving, onDismiss]);
+
+    useEffect(() => {
+        if (!success || paused || hidden || leaving) {
+            return;
+        }
+        const timer = window.setTimeout(leave, SUCCESS_MS);
+        return () => window.clearTimeout(timer);
+    }, [success, paused, hidden, leaving, leave]);
 
     return (
         <li
@@ -94,8 +107,9 @@ export function Toast({ kind, message, onDismiss }: ToastProps) {
             onMouseLeave={() => setPaused(false)}
             onFocus={() => setPaused(true)}
             onBlur={() => setPaused(false)}
+            data-leaving={leaving ? '' : undefined}
             className={cn(
-                'pointer-events-auto flex w-full items-start gap-3 rounded-lg border bg-overlay py-2.5 pr-2 pl-2.5 text-fg shadow-[0_12px_32px_-8px_var(--s-shadow-strong)] motion-safe:animate-enter',
+                'ui-toast pointer-events-auto flex w-full items-start gap-3 rounded-lg border bg-overlay py-2.5 pr-2 pl-2.5 text-fg shadow-[0_12px_32px_-8px_var(--s-shadow-strong)]',
                 success ? 'border-line-strong' : 'border-danger-line',
             )}
         >
@@ -116,9 +130,9 @@ export function Toast({ kind, message, onDismiss }: ToastProps) {
             </p>
             <button
                 type="button"
-                onClick={onDismiss}
+                onClick={leave}
                 aria-label="Dismiss"
-                className="grid size-7 shrink-0 place-items-center rounded-md text-fg-subtle transition-colors duration-[120ms] hover:bg-hover hover:text-fg pointer-coarse:size-10"
+                className="ui-press grid size-7 shrink-0 place-items-center rounded-md text-fg-2 hover:bg-hover hover:text-fg pointer-coarse:size-10"
             >
                 <X size={14} aria-hidden="true" />
             </button>
@@ -236,6 +250,7 @@ export function ToastViewport() {
             </p>
             <ol
                 ref={list}
+                data-edge={top ? 'top' : 'bottom'}
                 className={cn(
                     'pointer-events-none fixed right-4 left-4 z-50 flex flex-col items-end gap-2 sm:left-auto sm:w-[380px]',
                     top ? 'top-4' : 'bottom-4',

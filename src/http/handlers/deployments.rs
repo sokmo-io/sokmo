@@ -43,8 +43,9 @@ struct Cause {
 const TYPICAL_RUNS: i64 = 10;
 const TYPICAL_RUNS_MIN: usize = 3;
 
+/// A step as the deployment page and the site page's timeline show it.
 #[derive(Serialize)]
-struct StepRow {
+pub(crate) struct StepRow {
     position: i16,
     key: String,
     label: String,
@@ -196,6 +197,14 @@ fn step_clock(deploy_started_at: Timestamp, elapsed_ms: i64, step: &DeploymentSt
         .unwrap_or_else(|| start.plus(i64::from(step.duration_ms.unwrap_or_default()).milliseconds()));
 
     (start, end)
+}
+
+/// The deployment's steps with their times and typical durations: two queries.
+pub(crate) async fn step_timeline(deployment: &Deployment) -> laravel::Result<Vec<StepRow>> {
+    let steps = deployment.steps().order_by(DeploymentStep::position).get().await?;
+    let typical = typical_durations(deployment, &steps).await?;
+
+    Ok(step_rows(deployment, steps, &typical))
 }
 
 /// The steps with their times, and how long each usually takes on this site.

@@ -2,201 +2,204 @@ import { glyph } from './glyph';
 
 export { glyph, type GlyphComponent, type GlyphProps } from './glyph';
 
-/*
- * The whole set, on a 16-unit grid with 1.5px strokes. Navigation, actions,
- * status, entities and controls. Names that match lucide's (Check, Copy,
- * ChevronDown…) are drop-in replacements for it.
- */
+const tint = { fill: 'currentColor', fillOpacity: 0.18 };
+const ink = { fill: 'currentColor', stroke: 'none' };
+const dial = <circle cx="8" cy="8" r="6.5" {...tint} />;
 
-// ---------------------------------------------------------------- navigation
-
+// Navigation
 export const Overview = glyph(
     'Overview',
     <>
-        <rect x="2" y="2" width="5" height="5" rx="1.2" />
-        <rect x="9" y="2" width="5" height="5" rx="1.2" />
-        <rect x="2" y="9" width="5" height="5" rx="1.2" />
-        <path d="M9 11.5h5M11.5 9v5" />
+        <rect x="1.5" y="1.5" width="5" height="5" rx="1.25" {...tint} />
+        <rect x="9.5" y="1.5" width="5" height="5" rx="1.25" {...tint} />
+        <rect x="1.5" y="9.5" width="5" height="5" rx="1.25" {...tint} />
+        <rect x="9.5" y="9.5" width="5" height="5" rx="1.25" fill="currentColor" />
     </>,
 );
+export const Home = Overview;
+export const Grid = Overview;
 
 export const Site = glyph(
     'Site',
     <>
-        <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.8" />
-        <path d="M1.75 6h12.5" />
-        <circle cx="4" cy="4.4" r=".35" />
-        <circle cx="5.6" cy="4.4" r=".35" />
+        <rect x="1.5" y="2.5" width="13" height="11" rx="2" {...tint} />
+        <path d="M1.5 6.5h13M5.5 6.5v7" />
+        <path d="M4 4.5h1" strokeWidth="1.25" />
     </>,
 );
 
 export const Server = glyph(
     'Server',
     <>
-        <rect x="2" y="2.5" width="12" height="4.5" rx="1.2" />
-        <rect x="2" y="9" width="12" height="4.5" rx="1.2" />
-        <path d="M4.5 4.75h1M4.5 11.25h1M9 4.75h2.5M9 11.25h2.5" />
+        <rect x="1.5" y="1.5" width="13" height="5" rx="1.5" {...tint} />
+        <rect x="1.5" y="9.5" width="13" height="5" rx="1.5" {...tint} />
+        <path d="M4 4h.25M4 12h.25M9 4h3M9 12h3" />
     </>,
 );
 
 export const Deploy = glyph(
     'Deploy',
     <>
-        <path d="M8 10.5V2.5M5 5.5l3-3 3 3" />
-        <path d="M2.5 9.5v2.75c0 .69.56 1.25 1.25 1.25h8.5c.69 0 1.25-.56 1.25-1.25V9.5" />
+        <path d="M4.5 8.5C7 4 10 1.5 14.5 1.5c0 4.5-2.5 7.5-7 10z" {...tint} />
+        <path d="M6.5 5.5H4L1.5 8l3 .5M10.5 9.5V12L8 14.5l-.5-3M4.5 11.5l-2.5 2.5" />
+        <circle cx="10.5" cy="5.5" r="1.25" {...ink} />
     </>,
 );
+export const Rocket = Deploy;
 
 export const Diary = glyph(
     'Diary',
     <>
-        <path d="M3.5 2.5h7.75c.69 0 1.25.56 1.25 1.25v9.75H4.75A1.25 1.25 0 0 1 3.5 12.25z" />
-        <path d="M3.5 12.25c0-.69.56-1.25 1.25-1.25h7.75M6.5 5.5h3.5M6.5 8h2" />
+        <path
+            d="M8 4C6 2.5 4 2.5 1.5 2.5v10c2.5 0 4.5 0 6.5 1.5 2-1.5 4-1.5 6.5-1.5v-10C12 2.5 10 2.5 8 4Z"
+            {...tint}
+        />
+        <path d="M8 4v10M4 6l1.5.25M10.5 6.25 12 6" />
     </>,
 );
+export const Book = Diary;
 
 export const Agent = glyph(
     'Agent',
     <>
-        <rect x="3" y="5" width="10" height="8" rx="2.2" />
-        <path d="M8 5V2.75M6.25 8.75v.5M9.75 8.75v.5M1.5 8.5v1.5M14.5 8.5v1.5" />
-        <circle cx="8" cy="2.4" r=".6" />
+        <rect x="2.5" y="5" width="11" height="9" rx="2.5" {...tint} />
+        <path d="M8 5V2M6.5 2h3M5.75 9v1M10.25 9v1M1 8.5v2M15 8.5v2" />
     </>,
 );
+export const Bot = Agent;
 
 export const Sliders = glyph(
     'Sliders',
     <>
-        <path d="M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6" />
-        <circle cx="10" cy="4.5" r="1.5" />
-        <circle cx="6" cy="11.5" r="1.5" />
+        <path d="M1.5 4.5H8m4 0h2.5m-13 7H4m4 0h6.5" />
+        <circle cx="10" cy="4.5" r="2" {...tint} />
+        <circle cx="6" cy="11.5" r="2" {...tint} />
     </>,
 );
+
+export const Cog = glyph(
+    'Cog',
+    <>
+        <path
+            d="M6.5 1.5h3L10 3l1 .6 1.6-.3 1.5 2.6L13 7.1v1.8l1.1 1.2-1.5 2.6-1.6-.3-1 .6-.5 1.5h-3L6 13l-1-.6-1.6.3-1.5-2.6L3 8.9V7.1L1.9 5.9l1.5-2.6 1.6.3 1-.6z"
+            {...tint}
+        />
+        <circle cx="8" cy="8" r="2.25" />
+    </>,
+);
+export const Settings = Cog;
 
 export const Bell = glyph(
     'Bell',
     <>
-        <path d="M4 11.5V7.25a4 4 0 0 1 8 0v4.25l1 1H3z" />
-        <path d="M6.75 14h2.5" />
+        <path d="M2 11.5C5 8 1 2 8 2s3 6 6 9.5z" {...tint} />
+        <path d="M6.5 14q1.5 1 3 0" />
     </>,
 );
 
 export const BellOff = glyph(
     'BellOff',
     <>
-        <path d="M5.2 4.6A4 4 0 0 1 12 7.25V10M12 12.5H3l1-1V7.25" />
-        <path d="M6.75 14h2.5M2.5 2.5l11 11" />
+        <path d="M6.5 2.25Q7 2 8 2c5.5 0 4 4.5 4.75 7M4 4c-1 2 .25 5-2 7.5h9.5" {...tint} />
+        <path d="M6.5 14q1.5 1 3 0M1.5 1.5l13 13" />
     </>,
 );
-
-export const Help = glyph(
-    'Help',
-    <>
-        <circle cx="8" cy="8" r="5.75" />
-        <path d="M6.4 6.4a1.7 1.7 0 1 1 2.3 1.6c-.45.2-.7.5-.7 1v.4" />
-        <circle cx="8" cy="11.3" r=".2" />
-    </>,
-);
-
-export const Shield = glyph('Shield', <path d="M8 1.75l5 2v4c0 3-2.1 5.2-5 6.5-2.9-1.3-5-3.5-5-6.5v-4z" />);
-
-export const Team = glyph(
-    'Team',
-    <>
-        <circle cx="6" cy="5.5" r="2.25" />
-        <path d="M2 13.25c.4-2.2 2-3.5 4-3.5s3.6 1.3 4 3.5" />
-        <path d="M10.5 3.4a2.25 2.25 0 0 1 0 4.2M11.75 9.9c1.2.4 2 1.6 2.25 3.35" />
-    </>,
-);
-export const Users = Team;
 
 export const User = glyph(
     'User',
     <>
-        <circle cx="8" cy="5.5" r="2.5" />
-        <path d="M3 13.5c.5-2.5 2.5-4 5-4s4.5 1.5 5 4" />
+        <circle cx="8" cy="4.5" r="3" {...tint} />
+        <path d="M2.5 14c0-3 2.5-4.5 5.5-4.5s5.5 1.5 5.5 4.5z" {...tint} />
     </>,
 );
+export const Team = glyph(
+    'Team',
+    <>
+        <circle cx="5.5" cy="5" r="2.75" {...tint} />
+        <path d="M1 13.5C1 11 3 10 5.5 10S10 11 10 13.5z" {...tint} />
+        <path d="M10.5 2.5a2.5 2.5 0 0 1 0 5M11.5 10q3 .5 3 3.5h-2" />
+    </>,
+);
+export const Users = Team;
 
-// ---------------------------------------------------------------- entities
-
+// Infrastructure
 export const Release = glyph(
     'Release',
     <>
-        <path d="M2.5 5.25L8 2.5l5.5 2.75v5.5L8 13.5l-5.5-2.75z" />
-        <path d="M2.5 5.25L8 8l5.5-2.75M8 8v5.5" />
+        <path d="m8 1.5 6 3.25v6.5L8 14.5l-6-3.25v-6.5z" {...tint} />
+        <path d="m2 4.75 6 3.2 6-3.2M8 8v6.5M5 3.25l6 3.25" />
     </>,
 );
-
 export const Worker = glyph(
     'Worker',
     <>
-        <path d="M2.5 4.5h8M2.5 8h11M2.5 11.5h6" />
-        <path d="M11.5 2.5l2 2-2 2" />
+        <path d="M2 3h6M1 8h5M2 13h6" />
+        <path d="M9 4.5v7L14.5 8z" {...tint} />
     </>,
 );
 
 export const Scheduler = glyph(
     'Scheduler',
     <>
-        <rect x="2" y="3" width="12" height="10.5" rx="1.8" />
-        <path d="M2 6.25h12M5.25 1.75v2.5M10.75 1.75v2.5" />
-        <path d="M8 8.25v2l1.25.75" />
+        <rect x="1.5" y="3" width="13" height="11.5" rx="2" {...tint} />
+        <path d="M1.5 6.5h13M5 1.5v3M11 1.5v3M8 9v1.75l1.75 1" />
     </>,
 );
 
 export const Token = glyph(
     'Token',
     <>
-        <circle cx="5.5" cy="10.5" r="3" />
-        <path d="M7.6 8.4L13 3M11 5l1.75 1.75M9.5 6.5l1.25 1.25" />
+        <circle cx="5" cy="11" r="3.5" {...tint} />
+        <path d="m7.5 8.5 7-7M12 4l2 2M9.5 6.5 11 8" />
     </>,
 );
 export const Key = Token;
 export const KeyRound = Token;
 
-/** A simple branch glyph for GitHub and git pushes (not the GitHub trademark). */
-export const Git = glyph(
-    'Git',
+export const GitHub = glyph(
+    'GitHub',
+    <path d="M8 .75a7.25 7.25 0 0 0-2.3 14.13c.36.12.5-.14.5-.37v-1.35c-2.05.46-2.5-.85-2.5-.85-.32-.84-.8-1.06-.8-1.06-.65-.45.05-.44.05-.44.73.05 1.12.75 1.12.75.65 1.1 1.67.8 2.1.6.1-.46.28-.78.5-.96-1.62-.2-3.32-.82-3.32-3.65 0-.8.28-1.46.75-1.98-.07-.18-.32-.95.08-1.96 0 0 .62-.2 2.02.76a7 7 0 0 1 3.68 0c1.4-.96 2.02-.76 2.02-.76.4 1.01.15 1.78.08 1.96.47.52.75 1.18.75 1.98 0 2.83-1.7 3.45-3.32 3.65.28.25.51.7.51 1.38v1.93c0 .23.13.49.5.37A7.25 7.25 0 0 0 8 .75Z" />,
+    { fill: true },
+);
+export const Git = GitHub;
+export const GitBranch = glyph(
+    'GitBranch',
     <>
-        <circle cx="4.5" cy="3.75" r="1.5" />
-        <circle cx="4.5" cy="12.25" r="1.5" />
-        <circle cx="11.5" cy="6.25" r="1.5" />
-        <path d="M4.5 5.25v5.5M11.5 7.75c0 2-1.5 3-4.5 3.5l-1.25.25" />
+        <path d="M4 5.5v5M12 7c0 4-4.5 3-6.5 5" />
+        <circle cx="4" cy="3.5" r="2" {...tint} />
+        <circle cx="4" cy="12.5" r="2" {...tint} />
+        <circle cx="12" cy="5" r="2" {...tint} />
     </>,
 );
-
 export const Mcp = glyph(
     'Mcp',
     <>
-        <path d="M3 9.5l4.75-4.75a1.77 1.77 0 0 1 2.5 2.5L6.5 11" />
-        <path d="M6.5 6.75l2.75-2.75a1.77 1.77 0 0 1 2.5 2.5L8.5 9.75" />
-        <path d="M7.75 11.75L9.5 10a1.77 1.77 0 0 1 2.5 2.5L10.25 14" />
+        <path d="M5 4 3.5 5.5a5 5 0 0 0 7 7L12 11Z" {...tint} />
+        <path d="M6.5 5.5l4-4m0 8 4-4M4 12l-2.5 2.5M4.5 3.5l8 8" />
     </>,
 );
 
 export const Database = glyph(
     'Database',
     <>
-        <ellipse cx="8" cy="4" rx="5" ry="1.75" />
-        <path d="M3 4v8c0 .97 2.24 1.75 5 1.75s5-.78 5-1.75V4M3 8c0 .97 2.24 1.75 5 1.75S13 8.97 13 8" />
+        <path d="M2.5 4v8c0 3.3 11 3.3 11 0V4" {...tint} />
+        <ellipse cx="8" cy="4" rx="5.5" ry="2.25" {...tint} />
+        <path d="M2.5 8c0 3 11 3 11 0" />
     </>,
 );
-
 export const Backup = glyph(
     'Backup',
     <>
-        <ellipse cx="7" cy="4" rx="4.5" ry="1.6" />
-        <path d="M2.5 4v6.5c0 .88 2 1.6 4.5 1.6M11.5 4v2.5M2.5 7.25c0 .88 2 1.6 4.5 1.6" />
-        <path d="M12 9v4.5M10.25 11.75L12 13.5l1.75-1.75" />
+        <ellipse cx="7" cy="4" rx="5" ry="2.25" {...tint} />
+        <path d="M2 4v7c0 1.5 2 2.5 5 2.5M12 4v2M2 7.5c0 1.25 2 2.25 5 2.25" />
+        <path d="M12 8.5v6M9.5 12l2.5 2.5 2.5-2.5" />
     </>,
 );
-
 export const Globe = glyph(
     'Globe',
     <>
-        <circle cx="8" cy="8" r="5.75" />
-        <path d="M2.25 8h11.5M8 2.25c1.6 1.6 2.4 3.5 2.4 5.75S9.6 12.15 8 13.75C6.4 12.15 5.6 10.25 5.6 8S6.4 3.85 8 2.25z" />
+        {dial}
+        <path d="M1.5 8h13M8 1.5c3.5 3.5 3.5 9.5 0 13-3.5-3.5-3.5-9.5 0-13Z" />
     </>,
 );
 export const Domain = Globe;
@@ -204,317 +207,323 @@ export const Domain = Globe;
 export const Certificate = glyph(
     'Certificate',
     <>
-        <path d="M9.5 13.25H3.25c-.69 0-1.25-.56-1.25-1.25V3.75c0-.69.56-1.25 1.25-1.25h9.5c.69 0 1.25.56 1.25 1.25V7" />
-        <path d="M4.5 5.5h7M4.5 8h3.5" />
-        <circle cx="11.75" cy="10" r="1.75" />
-        <path d="M10.75 11.5l-.5 2.5 1.5-.75 1.5.75-.5-2.5" />
+        <path d="M7 12.5H3a1.5 1.5 0 0 1-1.5-1.5V4A1.5 1.5 0 0 1 3 2.5h10A1.5 1.5 0 0 1 14.5 4v2" {...tint} />
+        <path d="M4.5 5.5h6M4.5 8.5H7M10 11.5v3l2-1 2 1v-3" />
+        <circle cx="12" cy="10" r="2.5" {...tint} />
     </>,
 );
-
 export const Lock = glyph(
     'Lock',
     <>
-        <rect x="3" y="7" width="10" height="7" rx="1.5" />
-        <path d="M5.25 7V5a2.75 2.75 0 0 1 5.5 0v2M8 10v1.25" />
+        <rect x="2.5" y="6.5" width="11" height="8" rx="2" {...tint} />
+        <path d="M5 6.5v-2a3 3 0 0 1 6 0v2M8 9.5v2" />
     </>,
 );
 
+export const Shield = glyph(
+    'Shield',
+    <>
+        <path d="M8 1.5 14 4v3q0 5-6 7.5Q2 12 2 7V4Z" {...tint} />
+        <path d="m5.5 7.5 1.75 1.75 3.5-3.5" />
+    </>,
+);
 export const Firewall = glyph(
     'Firewall',
     <>
-        <rect x="2" y="2.75" width="12" height="10.5" rx="1.5" />
-        <path d="M2 6.25h12M2 9.75h12M6 2.75v3.5M10 6.25v3.5M6 9.75v3.5" />
+        <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" {...tint} />
+        <path d="M1.5 6h13m-13 4h13M6 2.5V6m4 0v4m-4 0v3.5" />
     </>,
 );
-
 export const Env = glyph(
     'Env',
     <>
-        <path d="M9.5 2H4.25C3.56 2 3 2.56 3 3.25v9.5c0 .69.56 1.25 1.25 1.25h7.5c.69 0 1.25-.56 1.25-1.25V5.5z" />
-        <path d="M9.5 2v3.5H13M5.75 9h1.5M5.75 11.25h4.5M8.75 9h1.5" />
+        <path d="M5 2H4a1 1 0 0 0-1 1v3q0 2-1.75 2Q3 8 3 10v3a1 1 0 0 0 1 1h1M11 2h1a1 1 0 0 1 1 1v3q0 2 1.75 2Q13 8 13 10v3a1 1 0 0 1-1 1h-1" />
+        <path d="M6 6.5h4M6 9.5h4" />
     </>,
 );
-
+export const Variables = Env;
+export const Environment = Env;
 export const Logs = glyph(
     'Logs',
     <>
-        <path d="M2.5 3.5h11M2.5 6.5h8M2.5 9.5h11M2.5 12.5h6" />
+        <path d="M6 3h8M6 8h6m-6 5h8" />
+        <g {...ink}>
+            <circle cx="2.5" cy="3" r="1.25" />
+            <circle cx="2.5" cy="8" r="1.25" />
+            <circle cx="2.5" cy="13" r="1.25" />
+        </g>
     </>,
 );
-
 export const Terminal = glyph(
     'Terminal',
     <>
-        <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.8" />
-        <path d="M4.5 6.5L6.5 8l-2 1.5M8 10h3" />
+        <rect x="1.5" y="2" width="13" height="12" rx="2" {...tint} />
+        <path d="m4.5 5.5 2.5 2.5-2.5 2.5M9 10.5h2.5" />
     </>,
 );
 
+export const Cpu = glyph(
+    'Cpu',
+    <>
+        <rect x="3" y="3" width="10" height="10" rx="2" {...tint} />
+        <path d="M6 1v2m4-2v2M6 13v2m4-2v2M1 6h2m-2 4h2m10-4h2m-2 4h2" />
+        <rect x="6" y="6" width="4" height="4" rx=".75" {...ink} />
+    </>,
+);
+export const Memory = glyph(
+    'Memory',
+    <>
+        <rect x="1.5" y="3" width="13" height="8" rx="1.5" {...tint} />
+        <path d="M5 6v2M8 6v2m3-2v2M3.5 11v2m3-2v2m3-2v2m3-2v2" />
+    </>,
+);
+export const Disk = glyph(
+    'Disk',
+    <>
+        <path d="m1.5 10 2-6A2 2 0 0 1 5.5 2.5h5a2 2 0 0 1 2 1.5l2 6" {...tint} />
+        <rect x="1.5" y="8.5" width="13" height="5" rx="1.5" {...tint} />
+        <path d="M4 11h.25M10 11h2" />
+    </>,
+);
+export const Network = glyph(
+    'Network',
+    <>
+        <rect x="5.5" y="1.5" width="5" height="4" rx="1" {...tint} />
+        <rect x="1.5" y="10.5" width="5" height="4" rx="1" {...tint} />
+        <rect x="9.5" y="10.5" width="5" height="4" rx="1" {...tint} />
+        <path d="M8 5.5V8m-4 2.5V8h8v2.5" />
+    </>,
+);
+
+// Notifications
 export const Webhook = glyph(
     'Webhook',
     <>
-        <path d="M6.5 5.25a2.25 2.25 0 1 1 3.4 1.95L11.5 10" />
-        <path d="M4.25 8.25a2.25 2.25 0 1 0 2.5 3.75H10" />
-        <path d="M11.5 12.5a2.25 2.25 0 1 0-.5-4.45" />
+        <path d="M10.5 4a2.5 2.5 0 1 0-3.75 2.16L4 11.5M2 10a2.5 2.5 0 1 0 4.5 1.5H12m-2 1.5a2.5 2.5 0 1 0 1-3.8L8 4" />
     </>,
 );
-
 export const Mail = glyph(
     'Mail',
     <>
-        <rect x="1.75" y="3.25" width="12.5" height="9.5" rx="1.5" />
-        <path d="M2.25 4l5.75 4.5L13.75 4" />
+        <rect x="1.5" y="3" width="13" height="10" rx="1.75" {...tint} />
+        <path d="m2 4 6 5 6-5" />
     </>,
 );
-
 export const MessageSquare = glyph(
     'MessageSquare',
-    <path d="M2.5 3.75c0-.69.56-1.25 1.25-1.25h8.5c.69 0 1.25.56 1.25 1.25v6c0 .69-.56 1.25-1.25 1.25H6l-3.5 2.5z" />,
+    <>
+        <path d="M2 14V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H6z" {...tint} />
+        <path d="M5 6.5h6" />
+    </>,
 );
-
 export const Send = glyph(
     'Send',
     <>
-        <path d="M13.75 2.25L7 9M13.75 2.25L9.5 13.75 7 9 2.25 6.5z" />
+        <path d="m1.5 6.5 13-5-5 13-2.5-5.5z" {...tint} />
+        <path d="m7 9 7.5-7.5" />
     </>,
 );
+export const Hash = glyph('Hash', <path d="M2.5 6h12M1.5 10h12M7 2 5 14M11 2 9 14" />);
 
-export const Hash = glyph('Hash', <path d="M3 6h10.5M2.5 10H13M6.5 2.5l-1 11M10.5 2.5l-1 11" />);
-
-// ---------------------------------------------------------------- status
-
-export const Check = glyph('Check', <path d="M3.5 8.5l3 3 6-7" />);
-
+// Status
 export const CircleCheck = glyph(
     'CircleCheck',
     <>
-        <circle cx="8" cy="8" r="5.75" />
-        <path d="M5.5 8.25l1.75 1.75 3.25-3.75" />
+        {dial}
+        <path d="m5 8 2 2 4-4.25" />
     </>,
 );
-
 export const CircleX = glyph(
     'CircleX',
     <>
-        <circle cx="8" cy="8" r="5.75" />
-        <path d="M6 6l4 4M10 6l-4 4" />
+        {dial}
+        <path d="m6 6 4 4m0-4-4 4" />
     </>,
 );
-
-export const CircleDashed = glyph(
-    'CircleDashed',
-    <path d="M6.6 2.42a5.75 5.75 0 0 1 2.8 0M11.7 3.6a5.75 5.75 0 0 1 1.65 2.25M13.6 9.4a5.75 5.75 0 0 1-1.4 2.5M9.4 13.58a5.75 5.75 0 0 1-2.8 0M4.3 12.4A5.75 5.75 0 0 1 2.65 10.15M2.4 6.6A5.75 5.75 0 0 1 3.8 4.1" />,
-);
-
+export const CircleDashed = glyph('CircleDashed', <circle cx="8" cy="8" r="6.5" strokeDasharray="2.1 3" {...tint} />);
 export const Alert = glyph(
     'Alert',
     <>
-        <path d="M8 2.5l6 10.5H2z" />
-        <path d="M8 6.75v2.75" />
-        <circle cx="8" cy="11.25" r=".2" />
+        <path d="M7 2.75a1.15 1.15 0 0 1 2 0l5.5 9.5A1.2 1.2 0 0 1 13.5 14h-11a1.2 1.2 0 0 1-1-1.75z" {...tint} />
+        <path d="M8 6v2.75" />
+        <circle cx="8" cy="11.5" r=".9" {...ink} />
     </>,
 );
-
+export const Warning = Alert;
 export const Info = glyph(
     'Info',
     <>
-        <circle cx="8" cy="8" r="5.75" />
-        <path d="M8 7.25v3.5" />
-        <circle cx="8" cy="5.25" r=".2" />
+        {dial}
+        <circle cx="8" cy="5" r="1" {...ink} />
+        <path d="M7 8h1v3h1" />
     </>,
 );
-
-export const Pulse = glyph('Pulse', <path d="M1.5 8.5h3l1.75-4 3.5 8 1.75-4h3" />);
+export const Help = glyph(
+    'Help',
+    <>
+        {dial}
+        <path d="M6 6a2 2 0 1 1 3 1.75Q8 8.25 8 9" />
+        <circle cx="8" cy="11.5" r=".9" {...ink} />
+    </>,
+);
+export const Pulse = glyph('Pulse', <path d="M1 8h3.5l2-6 3 12 2-6H15" />);
 export const Activity = Pulse;
-
-export const Bolt = glyph('Bolt', <path d="M9 2L4 9h3.5L7 14l5-7H8.5z" />);
-
+export const Health = Pulse;
+export const Bolt = glyph('Bolt', <path d="M9.5 1.5 3 9h4.5l-1 5.5L13 7H8.5Z" {...tint} />);
 export const Loader = glyph(
     'Loader',
     <>
-        <path d="M8 2.25a5.75 5.75 0 1 1-5.75 5.75" />
+        <circle cx="8" cy="8" r="6.25" strokeOpacity=".2" />
+        <path d="M8 1.75A6.25 6.25 0 0 1 14.25 8" />
     </>,
 );
-
 export const Clock = glyph(
     'Clock',
     <>
-        <circle cx="8" cy="8" r="5.75" />
-        <path d="M8 5v3.25l2 1.25" />
+        {dial}
+        <path d="M8 4.5V8l2.5 1.5" />
     </>,
 );
-
 export const History = glyph(
     'History',
     <>
-        <path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9" />
-        <path d="M2.5 2.75V5.5h2.75M8 5.25V8l2 1.25" />
+        <path d="M2 5.5a6.25 6.25 0 1 1-.25 4" />
+        <path d="M1.5 2v4h4M8 5v3l2 1.5" />
     </>,
 );
 
-// ---------------------------------------------------------------- actions
-
-export const Rollback = glyph(
-    'Rollback',
+// Controls
+export const Rollback = glyph('Rollback', <path d="m5.5 2-4 4 4 4m-4-4h9a3.75 3.75 0 0 1 0 7.5H7" />);
+export const Restart = glyph('Restart', <path d="M14 8a6 6 0 1 1-1.5-4L14 5.5M14 1.5v4h-4" />);
+export const Refresh = glyph(
+    'Refresh',
+    <path d="M2 6a6.25 6.25 0 0 1 10-2.5L14 5.5m0-4v4h-4M14 10a6.25 6.25 0 0 1-10 2.5l-2-2m0 4v-4h4" />,
+);
+export const Play = glyph('Play', <path d="M4 2.5v11L13 8z" {...tint} />);
+export const Pause = glyph(
+    'Pause',
     <>
-        <path d="M5.5 3.5L2.75 6.25 5.5 9" />
-        <path d="M2.75 6.25h6.5a3.5 3.5 0 0 1 0 7h-3" />
+        <rect x="3" y="2.5" width="3" height="11" rx="1" {...tint} />
+        <rect x="10" y="2.5" width="3" height="11" rx="1" {...tint} />
     </>,
 );
-
-export const Restart = glyph(
-    'Restart',
-    <>
-        <path d="M13 8a5 5 0 1 1-1.5-3.55" />
-        <path d="M11.75 2v2.75H9" />
-    </>,
-);
-
-export const Play = glyph('Play', <path d="M5 3.5v9l7-4.5z" />);
-
-export const Stop = glyph('Stop', <rect x="4" y="4" width="8" height="8" rx="1.2" />);
-
-export const Plus = glyph('Plus', <path d="M8 3.5v9M3.5 8h9" />);
-
-export const Minus = glyph('Minus', <path d="M3.5 8h9" />);
-
-export const X = glyph('X', <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />);
-
+export const Stop = glyph('Stop', <rect x="3" y="3" width="10" height="10" rx="1.5" {...tint} />);
+export const Plus = glyph('Plus', <path d="M8 2.5v11M2.5 8h11" />);
+export const Minus = glyph('Minus', <path d="M2.5 8h11" />);
+export const X = glyph('X', <path d="m3.5 3.5 9 9m0-9-9 9" />);
+export const Check = glyph('Check', <path d="m2 8 4 4 8-8.5" />);
 export const Search = glyph(
     'Search',
     <>
-        <circle cx="7" cy="7" r="4.25" />
-        <path d="M10.25 10.25l3.25 3.25" />
+        <circle cx="7" cy="7" r="5.25" {...tint} />
+        <path d="m11 11 3.5 3.5" />
     </>,
 );
+export const Command = glyph(
+    'Command',
+    <path d="M6 6H4a2 2 0 1 1 2-2v8a2 2 0 1 1-2-2h8a2 2 0 1 1-2 2V4a2 2 0 1 1 2 2Z" />,
+);
+export const Filter = glyph('Filter', <path d="M1.5 2.5h13v1.75l-5 5V13l-3 1V9.25l-5-5Z" {...tint} />);
+export const Sort = glyph('Sort', <path d="M5 13.5v-11m-3 3 3-3 3 3m3-3v11m-3-3 3 3 3-3" />);
 
 export const Copy = glyph(
     'Copy',
     <>
-        <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
-        <path d="M10.5 5.5V3.75c0-.69-.56-1.25-1.25-1.25h-5.5c-.69 0-1.25.56-1.25 1.25v5.5c0 .69.56 1.25 1.25 1.25H5.5" />
+        <rect x="5.5" y="5.5" width="9" height="9" rx="1.75" {...tint} />
+        <path d="M10.5 3A1.5 1.5 0 0 0 9 1.5H3A1.5 1.5 0 0 0 1.5 3v6A1.5 1.5 0 0 0 3 10.5" />
     </>,
 );
-
 export const Clipboard = glyph(
     'Clipboard',
     <>
-        <path d="M5.5 3H4.25C3.56 3 3 3.56 3 4.25v8.5c0 .69.56 1.25 1.25 1.25h7.5c.69 0 1.25-.56 1.25-1.25v-8.5C13 3.56 12.44 3 11.75 3H10.5" />
-        <rect x="5.5" y="2" width="5" height="2.25" rx=".8" />
+        <path
+            d="M5 3H4a1.5 1.5 0 0 0-1.5 1.5V13A1.5 1.5 0 0 0 4 14.5h8a1.5 1.5 0 0 0 1.5-1.5V4.5A1.5 1.5 0 0 0 12 3h-1"
+            {...tint}
+        />
+        <rect x="5" y="1.5" width="6" height="3" rx="1" />
     </>,
 );
-
 export const ExternalLink = glyph(
     'ExternalLink',
-    <path d="M9 3h4v4M13 3L7.5 8.5M11.5 9.5v3c0 .55-.45 1-1 1h-6.5c-.55 0-1-.45-1-1V6c0-.55.45-1 1-1h3" />,
+    <path d="M9 2h5v5m0-5L7.5 8.5M12 10v2.5A1.5 1.5 0 0 1 10.5 14h-7A1.5 1.5 0 0 1 2 12.5v-7A1.5 1.5 0 0 1 3.5 4H6" />,
 );
-
 export const Download = glyph(
     'Download',
-    <>
-        <path d="M8 2.5v8M5 7.5l3 3 3-3" />
-        <path d="M2.5 10.5v1.75c0 .69.56 1.25 1.25 1.25h8.5c.69 0 1.25-.56 1.25-1.25V10.5" />
-    </>,
+    <path d="M8 1.5v9m-3.5-3.5L8 10.5 11.5 7M2 10.5v2A1.5 1.5 0 0 0 3.5 14h9a1.5 1.5 0 0 0 1.5-1.5v-2" />,
 );
-
-export const WrapText = glyph(
-    'WrapText',
-    <>
-        <path d="M2.5 4h11M2.5 8h9a2 2 0 0 1 0 4H8.5M2.5 12h3" />
-        <path d="M10 10.5L8.5 12l1.5 1.5" />
-    </>,
-);
-
-export const CornerDownLeft = glyph(
-    'CornerDownLeft',
-    <>
-        <path d="M13 3v4.5c0 1.1-.9 2-2 2H3" />
-        <path d="M6 6.5l-3 3 3 3" />
-    </>,
-);
-
+export const WrapText = glyph('WrapText', <path d="M1.5 3.5h13m-13 4H12a2.5 2.5 0 1 1 0 5H8m2-2-2 2 2 2m-8.5-2H5" />);
+export const CornerDownLeft = glyph('CornerDownLeft', <path d="M14 2.5v5a2 2 0 0 1-2 2H2M6 5.5l-4 4 4 4" />);
 export const LogOut = glyph(
     'LogOut',
     <>
-        <path d="M6 2.75H4c-.69 0-1.25.56-1.25 1.25v8c0 .69.56 1.25 1.25 1.25h2" />
-        <path d="M10 5l3 3-3 3M13 8H6" />
+        <path d="M6 2H3.5A1.5 1.5 0 0 0 2 3.5v9A1.5 1.5 0 0 0 3.5 14H6" {...tint} />
+        <path d="M10.5 4.5 14 8l-3.5 3.5M14 8H6" />
     </>,
 );
-
-export const Menu = glyph('Menu', <path d="M2.5 5h11M2.5 11h11" />);
-
+export const Menu = glyph('Menu', <path d="M2 3.5h12M2 8h12M2 12.5h12" />);
 export const MoreHorizontal = glyph(
     'MoreHorizontal',
     <>
-        <circle cx="4" cy="8" r=".6" />
-        <circle cx="8" cy="8" r=".6" />
-        <circle cx="12" cy="8" r=".6" />
+        <circle cx="3" cy="8" r="1.5" />
+        <circle cx="8" cy="8" r="1.5" />
+        <circle cx="13" cy="8" r="1.5" />
     </>,
+    { fill: true },
 );
 export const Dots = MoreHorizontal;
+export const More = MoreHorizontal;
 
+const sidebar = (
+    <>
+        <rect x="1.5" y="2.5" width="13" height="11" rx="1.75" />
+        <path d="M6 2.5v11H3a1.5 1.5 0 0 1-1.5-1.5V4A1.5 1.5 0 0 1 3 2.5Z" {...tint} />
+    </>
+);
 export const PanelLeftClose = glyph(
     'PanelLeftClose',
     <>
-        <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.8" />
-        <path d="M6 2.75v10.5M10.5 6.5L9 8l1.5 1.5" />
+        {sidebar}
+        <path d="M11.5 6 9.5 8l2 2" />
     </>,
 );
-
 export const PanelLeftOpen = glyph(
     'PanelLeftOpen',
     <>
-        <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.8" />
-        <path d="M6 2.75v10.5M9 6.5L10.5 8 9 9.5" />
+        {sidebar}
+        <path d="m9.5 6 2 2-2 2" />
     </>,
 );
+export const Sidebar = glyph('Sidebar', sidebar);
 
-// ---------------------------------------------------------------- chevrons and arrows
-
-export const ChevronDown = glyph('ChevronDown', <path d="M5.5 6.5L8 9l2.5-2.5" />);
-export const ChevronUp = glyph('ChevronUp', <path d="M5.5 9.5L8 7l2.5 2.5" />);
-export const ChevronRight = glyph('ChevronRight', <path d="M6.5 5.5L9 8l-2.5 2.5" />);
-export const ChevronLeft = glyph('ChevronLeft', <path d="M9.5 5.5L7 8l2.5 2.5" />);
-export const ChevronsUpDown = glyph('ChevronsUpDown', <path d="M5.5 6L8 3.5 10.5 6M5.5 10L8 12.5 10.5 10" />);
-export const ArrowDown = glyph('ArrowDown', <path d="M8 3v10M4.5 9.5L8 13l3.5-3.5" />);
-export const ArrowUp = glyph('ArrowUp', <path d="M8 13V3M4.5 6.5L8 3l3.5 3.5" />);
-export const ArrowRight = glyph('ArrowRight', <path d="M3 8h10M9.5 4.5L13 8l-3.5 3.5" />);
-
-// ---------------------------------------------------------------- theme
+export const ChevronDown = glyph('ChevronDown', <path d="m4 6 4 4 4-4" />);
+export const ChevronUp = glyph('ChevronUp', <path d="m4 10 4-4 4 4" />);
+export const ChevronRight = glyph('ChevronRight', <path d="m6 4 4 4-4 4" />);
+export const ChevronLeft = glyph('ChevronLeft', <path d="m10 4-4 4 4 4" />);
+export const ChevronsUpDown = glyph('ChevronsUpDown', <path d="m5 6 3-3 3 3m-6 4 3 3 3-3" />);
+export const ArrowDown = glyph('ArrowDown', <path d="M8 2v12M3.5 9.5 8 14l4.5-4.5" />);
+export const ArrowUp = glyph('ArrowUp', <path d="M8 14V2M3.5 6.5 8 2l4.5 4.5" />);
+export const ArrowRight = glyph('ArrowRight', <path d="M2 8h12M9.5 3.5 14 8l-4.5 4.5" />);
+export const ArrowLeft = glyph('ArrowLeft', <path d="M14 8H2m4.5-4.5L2 8l4.5 4.5" />);
 
 export const Sun = glyph(
     'Sun',
     <>
-        <circle cx="8" cy="8" r="2.75" />
-        <path d="M8 1.75v1.25M8 13v1.25M1.75 8H3M13 8h1.25M3.6 3.6l.9.9M11.5 11.5l.9.9M3.6 12.4l.9-.9M11.5 4.5l.9-.9" />
+        <circle cx="8" cy="8" r="3.25" {...tint} />
+        <path d="M8 1v1.25M8 13.75V15M1 8h1.25M13.75 8H15M3 3l1 1m8 8 1 1M3 13l1-1m8-8 1-1" />
     </>,
 );
-
-export const Moon = glyph('Moon', <path d="M13.25 9.5A5.5 5.5 0 0 1 6.5 2.75a5.5 5.5 0 1 0 6.75 6.75z" />);
-
+export const Moon = glyph('Moon', <path d="M14 9.5A6.2 6.2 0 0 1 6.5 2 6.25 6.25 0 1 0 14 9.5Z" {...tint} />);
 export const Monitor = glyph(
     'Monitor',
     <>
-        <rect x="1.75" y="2.5" width="12.5" height="8.5" rx="1.5" />
-        <path d="M5.5 13.75h5M8 11v2.75" />
+        <rect x="1.5" y="2" width="13" height="9" rx="1.75" {...tint} />
+        <path d="M5 14h6M8 11v3" />
     </>,
 );
-
 export const SunMoon = glyph(
     'SunMoon',
     <>
-        <circle cx="8" cy="8" r="5.75" />
-        <path d="M8 2.25v11.5A5.75 5.75 0 0 0 8 2.25z" fill="currentColor" stroke="none" />
+        {dial}
+        <path d="M8 1.5v13a6.5 6.5 0 0 0 0-13Z" {...ink} />
     </>,
 );
-
-export const Cog = glyph(
-    'Cog',
-    <>
-        <circle cx="8" cy="8" r="2" />
-        <path d="M8 1.75v1.5M8 12.75v1.5M1.75 8h1.5M12.75 8h1.5M3.6 3.6l1.05 1.05M11.35 11.35l1.05 1.05M3.6 12.4l1.05-1.05M11.35 4.65l1.05-1.05" />
-    </>,
-);
-export const Settings = Cog;
-
-export const Home = Overview;

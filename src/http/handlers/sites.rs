@@ -9,6 +9,8 @@ use serde::Serialize;
 use serde_json::json;
 use sokmo_engine::{SiteTarget, www_counterpart};
 
+use crate::http::daily;
+use crate::http::handlers::deployments::step_timeline;
 use crate::http::resources::{PulseCheck, SiteDetail, pulse_strip, recent_checks, release_sha};
 use crate::jobs::SetUpSite;
 use crate::models::{
@@ -337,17 +339,19 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut site: Site) -> l
 
     site.load(SiteDetail::relations()).await?;
 
-    let deployments: Vec<DeploymentRow> = site
+    let recent = site
         .deployments()
         .with(Deployment::release)
         .order_by(Deployment::created_at.desc())
         .order_by(Deployment::id.desc())
         .limit(DEPLOYMENTS_SHOWN)
         .get()
-        .await?
-        .into_iter()
-        .map(DeploymentRow::from)
-        .collect();
+        .await?;
+    let latest_steps = match recent.first() {
+        Some(latest) => step_timeline(latest).await?,
+        None => Vec::new(),
+    };
+    let deployments: Vec<DeploymentRow> = recent.into_iter().map(DeploymentRow::from).collect();
     let daemons: Vec<DaemonRow> = site
         .daemons()
         .order_by(crate::models::Daemon::id)
@@ -372,6 +376,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut site: Site) -> l
         .map(PulseCheck::from)
         .collect();
     let releases_kept = site.releases().count().await?.min(RELEASES_KEPT);
+    let uptime_days = daily::uptime_days(site.id).await?;
     let can_manage = user.can(SitePolicy::update, &site).await?;
     let can_deploy = user.can(SitePolicy::deploy, &site).await?;
 
@@ -387,6 +392,8 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut site: Site) -> l
             releases_kept,
             can_manage,
             can_deploy,
+            uptime_days,
+            latest_steps,
         },
     ))
 }

@@ -365,7 +365,7 @@ export function Switch({ label, description, checked, onChange, error, disabled 
                     <span
                         aria-hidden="true"
                         className={cn(
-                            'absolute top-1/2 left-0.5 size-3.5 -translate-y-1/2 rounded-full shadow-xs transition-transform duration-150 ease-[var(--ease-out-strong)] pointer-coarse:size-[18px]',
+                            'absolute top-1/2 left-0.5 size-3.5 -translate-y-1/2 rounded-full shadow-xs transition-transform duration-200 ease-in-out motion-reduce:transition-none pointer-coarse:size-[18px]',
                             checked ? 'translate-x-4 bg-fg-on-emphasis pointer-coarse:translate-x-5' : 'bg-fg-muted',
                         )}
                     />

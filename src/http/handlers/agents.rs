@@ -1,9 +1,12 @@
+use std::collections::HashSet;
+
 use laravel::head::{self, Head};
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::Serialize;
 
+use crate::http::daily::{self, CallDay};
 use crate::models::{AccessToken, AccessTokenPolicy, Team, TokenScope, User};
 
 #[derive(Serialize)]
@@ -14,6 +17,8 @@ struct TokenRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     last_used_at: Option<Timestamp>,
     created_at: Timestamp,
+    /// MCP calls per day over the last 14 days, oldest first.
+    calls_per_day: Vec<CallDay>,
 }
 
 #[derive(Serialize)]
@@ -70,6 +75,8 @@ const TOOLS: [Tool; 8] = [
 pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
     let team = Team::current(&user).await?;
 
+    let calls = daily::calls_per_day(team.id).await?;
+    let mut names = HashSet::new();
     let tokens: Vec<TokenRow> = AccessToken::query()
         .filter(AccessToken::team_id.eq(team.id))
         .order_by(AccessToken::created_at.desc())
@@ -77,12 +84,18 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         .get()
         .await?
         .into_iter()
-        .map(|token| TokenRow {
-            id: token.id,
-            name: token.name,
-            scope: token.scope,
-            last_used_at: token.last_used_at,
-            created_at: token.created_at,
+        .map(|token| {
+            // Calls logged before they carried the token's id name it instead: the newest token
+            // of that name gets them.
+            let newest_of_name = names.insert(token.name.clone());
+            TokenRow {
+                calls_per_day: calls.for_token(token.id, &token.name, newest_of_name),
+                id: token.id,
+                name: token.name,
+                scope: token.scope,
+                last_used_at: token.last_used_at,
+                created_at: token.created_at,
+            }
         })
         .collect();
     let can_manage = user.can(AccessTokenPolicy::create, ()).await?;

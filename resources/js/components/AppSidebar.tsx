@@ -16,6 +16,7 @@ import { Logo } from './Logo';
 import { settingsPages } from './SettingsNav';
 import { Spinner } from './Spinner';
 import { TeamSwitcher } from './TeamSwitcher';
+import { Tooltip } from './Tooltip';
 
 /*
  * The panel's navigation, as direction E: the logo, the team, then tiny mono
@@ -184,14 +185,17 @@ function useRailTip(enabled: boolean) {
         [enabled],
     );
 
+    // The first tip waits 400 ms; moving along the rail shows the next at once (see Tooltip).
     const node = tip ? (
-        <div
-            aria-hidden="true"
+        <Tooltip
+            key={tip.label}
+            origin="left"
+            delay={400}
             className="pointer-events-none fixed z-50 -translate-y-1/2 rounded-md border border-line-strong bg-overlay px-2 py-1 text-xs font-medium whitespace-nowrap text-fg shadow-popover"
             style={{ top: tip.top, left: tip.left }}
         >
             {tip.label}
-        </div>
+        </Tooltip>
     ) : null;
 
     return { bind, node };
@@ -273,12 +277,12 @@ export function AppSidebar(props: AppSidebarProps) {
                         aria-keyshortcuts="Meta+K Control+K"
                         aria-label={rail ? 'Search' : undefined}
                         className={cn(
-                            'flex h-8 items-center gap-2 rounded-md border border-line bg-panel text-[12.5px] text-fg-subtle transition-colors duration-[120ms] hover:border-line-strong pointer-coarse:h-10',
+                            'ui-press flex h-8 items-center gap-2 rounded-md border border-line bg-panel text-[12.5px] text-fg-muted hover:border-line-strong hover:text-fg-2 pointer-coarse:h-10',
                             rail ? 'w-8 justify-center border-transparent bg-transparent' : 'w-full px-2.5',
                         )}
                         {...bind(shortcut ? `Search  ${shortcut}` : 'Search')}
                     >
-                        <Search size={14} aria-hidden="true" className="shrink-0" />
+                        <Search size={16} aria-hidden="true" className="shrink-0 text-fg-2" />
                         {!rail && (
                             <>
                                 <span>Search sites, servers, deploys…</span>
@@ -349,7 +353,7 @@ export function AppSidebar(props: AppSidebarProps) {
                                                 <Icon
                                                     name={link.icon}
                                                     size={16}
-                                                    className={current ? 'text-accent-fg' : 'text-fg-muted'}
+                                                    className={current ? 'text-accent-fg' : 'text-fg-2'}
                                                 />
                                                 <span className={cn('min-w-0 truncate', rail && 'sr-only')}>
                                                     {link.label}
@@ -447,7 +451,7 @@ export function AppSidebar(props: AppSidebarProps) {
 }
 
 const iconButton =
-    'grid size-8 shrink-0 place-items-center rounded-md text-fg-subtle transition-colors duration-[120ms] hover:bg-hover hover:text-fg pointer-coarse:size-10';
+    'ui-press grid size-8 shrink-0 place-items-center rounded-md text-fg-2 hover:bg-hover hover:text-fg pointer-coarse:size-10';
 
 const themeOrder: ThemeChoice[] = ['dark', 'light', 'system'];
 const themeName: Record<ThemeChoice, string> = { system: 'System', light: 'Light', dark: 'Dark' };

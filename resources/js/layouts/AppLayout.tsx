@@ -12,6 +12,7 @@ import { useSidebarCollapsed } from '@/hooks/useSidebarCollapsed';
 import { ShortcutSheet, setShortcutSheet } from '@/components/ShortcutSheet';
 import { useHotkey } from '@/hooks/useHotkeys';
 import { cn } from '@/lib/cn';
+import { isFirstVisit, markVisited, trackInputModality } from '@/lib/motion';
 import { trapTab } from '@/lib/focus';
 import { dispatchHotkey } from '@/lib/hotkeys';
 import { useFleetCounts } from '@/hooks/useFleetCounts';
@@ -29,6 +30,23 @@ const DESKTOP = '(min-width: 1024px)';
  * a compact bar (menu, logo, search) and a row of section tabs. Then the
  * page (a quick fade between pages), toasts and Cmd/Ctrl+K.
  */
+trackInputModality();
+
+/**
+ * The page's wrapper: fades in on a page change. On the page's first visit
+ * since the app loaded it also carries data-intro, which lets its charts
+ * draw in and its cells fade in; later visits show them as they are.
+ */
+function PageFrame({ component, children }: { component: string; children: ReactNode }) {
+    const [intro] = useState(() => isFirstVisit(component));
+    useEffect(() => markVisited(component), [component]);
+    return (
+        <div data-intro={intro ? '' : undefined} className="ui-page flex min-w-0 flex-col gap-3.5">
+            {children}
+        </div>
+    );
+}
+
 export default function AppLayout({ children }: { children: ReactNode }) {
     const [crumbSlot, setCrumbSlot] = useState<HTMLElement | null>(null);
     const component = usePage().component;
@@ -92,9 +110,9 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                         tabIndex={-1}
                         className="relative flex w-full max-w-[1408px] flex-col gap-3.5 px-3.5 pt-4 pb-20 outline-none sm:px-6 sm:pt-[22px] lg:pb-12"
                     >
-                        <div key={component} className="ui-page flex min-w-0 flex-col gap-3.5">
+                        <PageFrame key={component} component={component}>
                             {children}
-                        </div>
+                        </PageFrame>
                     </main>
                 </div>
 
@@ -318,9 +336,9 @@ function TopBar({ slotRef }: { slotRef: (element: HTMLElement | null) => void })
                 type="button"
                 onClick={() => openPalette()}
                 aria-keyshortcuts="Meta+K Control+K"
-                className="flex h-8 w-[300px] shrink items-center gap-2 rounded-md border border-line bg-panel pr-1.5 pl-2.5 text-[12.5px] text-fg-subtle transition-colors duration-[120ms] hover:border-line-strong xl:w-[300px]"
+                className="ui-press flex h-8 w-[300px] shrink items-center gap-2 rounded-md border border-line bg-panel pr-1.5 pl-2.5 text-[12.5px] text-fg-muted hover:border-line-strong xl:w-[300px]"
             >
-                <Search size={14} aria-hidden="true" />
+                <Search size={16} aria-hidden="true" className="text-fg-2" />
                 <span className="truncate">Search sites, servers, deploys…</span>
                 {shortcut && (
                     <kbd className="ml-auto rounded-[4px] border border-line-strong/60 bg-subtle px-[5px] py-0.5 font-mono text-[10.5px] text-fg-muted">
@@ -344,7 +362,7 @@ function TopBar({ slotRef }: { slotRef: (element: HTMLElement | null) => void })
                 onClick={() => setShortcutSheet(true)}
                 aria-label="Keyboard shortcuts and help"
                 aria-keyshortcuts="?"
-                className="grid size-8 place-items-center rounded-md border border-line bg-panel text-fg-muted transition-colors duration-[120ms] hover:border-line-strong hover:text-fg"
+                className="ui-press grid size-8 place-items-center rounded-md border border-line bg-panel text-fg-2 hover:border-line-strong hover:text-fg"
             >
                 <Help size={16} aria-hidden="true" />
             </button>
@@ -388,7 +406,7 @@ function MobileTabs() {
                             current ? 'bg-accent-muted text-fg' : 'text-fg-2 hover:bg-hover hover:text-fg',
                         )}
                     >
-                        <Icon name={tab.icon} size={14} className={current ? 'text-accent-fg' : 'text-fg-muted'} />
+                        <Icon name={tab.icon} size={16} className={current ? 'text-accent-fg' : 'text-fg-2'} />
                         {tab.label}
                     </Link>
                 );

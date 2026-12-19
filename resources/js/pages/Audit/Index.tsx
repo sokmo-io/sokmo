@@ -1,5 +1,5 @@
 import { Link, usePage } from '@inertiajs/react';
-import { ChevronRight, Search } from '@/components/icons';
+import { ChevronRight, Filter, Search } from '@/components/icons';
 import { Fragment, useDeferredValue, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { Button } from '@/components/Button';
@@ -330,6 +330,7 @@ export default function AuditIndex({ entries }: AuditIndexPageProps) {
                             <CardHeader
                                 id="activity-title"
                                 title="Activity"
+                                icon="diary"
                                 description={`per day, last ${DAYS} days`}
                                 actions={
                                     <span className="num text-[11.5px] text-fg-muted">
@@ -361,7 +362,7 @@ export default function AuditIndex({ entries }: AuditIndexPageProps) {
                                 <Search
                                     size={14}
                                     aria-hidden="true"
-                                    className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-fg-subtle"
+                                    className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-fg-2"
                                 />
                                 <input
                                     ref={searchRef}
@@ -487,8 +488,9 @@ function Segmented<T extends string>({
         <div
             role="group"
             aria-label={label}
-            className="flex max-w-full gap-[3px] overflow-x-auto rounded-[7px] border border-line bg-sunken p-[3px] [scrollbar-width:none] max-sm:w-full"
+            className="flex max-w-full items-center gap-[3px] overflow-x-auto rounded-[7px] border border-line bg-sunken p-[3px] [scrollbar-width:none] max-sm:w-full"
         >
+            <Filter size={14} aria-hidden="true" className="mx-1 shrink-0 text-fg-2 max-sm:hidden" />
             {options.map((option) => (
                 <button
                     key={option.value}
@@ -583,7 +585,7 @@ function DiaryRow({ entry, href, open, onToggle, fresh, ...keys }: DiaryRowProps
                                 <ChevronRight
                                     size={12}
                                     aria-hidden="true"
-                                    className={cn('transition-transform duration-150', open && 'rotate-90')}
+                                    className={cn('ui-chevron', open && 'rotate-90')}
                                 />
                                 details
                             </button>

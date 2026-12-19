@@ -48,23 +48,33 @@ pub struct Audit {
 #[derive(Debug, Default)]
 pub struct Call {
     ip: Option<IpAddr>,
-    scope: Mutex<Option<TokenScope>>,
+    /// The verified token's id and scope.
+    token: Mutex<Option<(u64, TokenScope)>>,
 }
 
 impl Call {
     pub fn new(ip: Option<IpAddr>) -> Self {
         Self {
             ip,
-            scope: Mutex::default(),
+            token: Mutex::default(),
         }
     }
 
-    fn scope(&self) -> Option<TokenScope> {
-        *self.scope.lock().unwrap_or_else(PoisonError::into_inner)
+    fn token(&self) -> Option<(u64, TokenScope)> {
+        *self.token.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn set_scope(&self, scope: TokenScope) {
-        *self.scope.lock().unwrap_or_else(PoisonError::into_inner) = Some(scope);
+    fn scope(&self) -> Option<TokenScope> {
+        self.token().map(|(_, scope)| scope)
+    }
+
+    /// The token's id, so the agents page counts its calls even after a rename.
+    fn token_id(&self) -> Option<u64> {
+        self.token().map(|(id, _)| id)
+    }
+
+    fn set_token(&self, token: &AccessToken) {
+        *self.token.lock().unwrap_or_else(PoisonError::into_inner) = Some((token.id, token.scope));
     }
 }
 
@@ -244,7 +254,10 @@ impl PanelApi for Panel {
                         ip_address: server.ip_address.to_string(),
                         provider: match server.provider {
                             crate::models::Provider::Digitalocean => sokmo_mcp::Provider::Digitalocean,
-                            crate::models::Provider::Custom => sokmo_mcp::Provider::Custom,
+                            // The MCP tools know droplets Sokmo made and servers the team brought.
+                            crate::models::Provider::Hetzner
+                            | crate::models::Provider::Aws
+                            | crate::models::Provider::Custom => sokmo_mcp::Provider::Custom,
                         },
                         size_label: Some(server.size_label).filter(|label| !label.is_empty()),
                         status: match server.status {
@@ -546,7 +559,7 @@ impl TokenVerifier for Tokens {
                     last_used_at: laravel::now()
                 })
                 .await?;
-                call.set_scope(found.scope);
+                call.set_token(&found);
 
                 Ok(Some(Caller {
                     team_id: signed(found.team_id),
@@ -600,6 +613,7 @@ impl AuditSink for Audit {
                         "target": entry.target,
                         // Nested, so the diary line (which shows the top-level values) stays short.
                         "call": {
+                            "token_id": call.token_id(),
                             "token_name": entry.actor_name,
                             "required_scope": entry.tool.parse::<ToolName>().ok().map(|tool| tool.required_scope().to_string()),
                             "held_scope": call.scope(),

@@ -32,7 +32,7 @@ export function StepIcon({ state, size = 14, className }: { state: StepState; si
             className={cn(
                 'shrink-0',
                 state === 'ok' && 'text-success-fg',
-                state === 'running' && 'text-info-fg motion-safe:animate-pulse-dot',
+                state === 'running' && 'text-info-fg animate-pulse-dot',
                 state === 'failed' && 'text-danger-fg',
                 (state === 'skipped' || state === 'pending') && 'text-line-strong',
                 className,
@@ -257,7 +257,7 @@ function StepOutput({ output, open }: { output: string; open: boolean }) {
                     viewBox="0 0 12 12"
                     aria-hidden="true"
                     focusable="false"
-                    className="shrink-0 transition-transform duration-150 ease-[var(--ease-snap)] group-open:rotate-90"
+                    className="ui-chevron shrink-0 group-open:rotate-90"
                 >
                     <path d="m4 2 4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
                 </svg>

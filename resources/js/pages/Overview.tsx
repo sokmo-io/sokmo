@@ -10,6 +10,7 @@ import { DiaryList } from '@/components/DiaryList';
 import { EmptyState } from '@/components/EmptyState';
 import { EmptyArt } from '@/components/illustrations';
 import { Alert, Check, Plus } from '@/components/icons';
+import { Icon } from '@/components/Icon';
 import { Kpi } from '@/components/Kpi';
 import { meterTone } from '@/components/Meters';
 import { siteRank } from '@/components/ServerRack';
@@ -20,7 +21,7 @@ import { useListNav } from '@/hooks/useHotkeys';
 import { useNow } from '@/hooks/useNow';
 import { cn } from '@/lib/cn';
 import { plural, shortSha } from '@/lib/format';
-import { fleetLooks, provisionLabels, runtimeLabel, tidyNote, type Tone } from '@/lib/status';
+import { fleetLooks, provisionLabels, runtimeLabel, tidyNote, type IconName, type Tone } from '@/lib/status';
 import type { OverviewSummary, RecentCheck, ServerSummary, SiteUnit } from '@/types/models';
 import type { DeployDay, OverviewPageProps } from '@/types/pages';
 
@@ -421,7 +422,7 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                         <Button
                             onClick={() => openPalette('deploy ')}
                             variant="default"
-                            icon="deploy"
+                            icon="rocket"
                             aria-haspopup="dialog"
                             aria-keyshortcuts="Meta+K Control+K"
                         >
@@ -533,6 +534,7 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                         <CardHeader
                             id="diary-title"
                             title="Diary"
+                            icon="diary"
                             description="audit log"
                             actions={
                                 <Link href="/audit" className="text-accent-fg hover:underline">
@@ -560,6 +562,7 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                     <CardHeader
                         id="servers-title"
                         title="Servers"
+                        icon="server"
                         description={plural(servers.length, 'server')}
                         actions={
                             <>
@@ -618,6 +621,7 @@ function Kpis({
         <section aria-label="Key numbers" className="grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-2.5 xl:grid-cols-6">
             <Kpi
                 label="Sites up"
+                icon="site"
                 tone="ok"
                 value={up}
                 unit={`/${total}`}
@@ -625,6 +629,7 @@ function Kpis({
             />
             <Kpi
                 label="Down"
+                icon="alert"
                 tone="bad"
                 value={fleet.down}
                 unit={fleet.down === 1 ? 'site' : 'sites'}
@@ -639,6 +644,7 @@ function Kpis({
             />
             <Kpi
                 label="Deploying"
+                icon="rocket"
                 tone="info"
                 value={fleet.deploying}
                 unit="now"
@@ -646,6 +652,7 @@ function Kpis({
             />
             <Kpi
                 label="Deploys today"
+                icon="deploy"
                 tone="neutral"
                 value={summary.deploys_today}
                 foot={
@@ -659,17 +666,19 @@ function Kpis({
             {med !== null ? (
                 <Kpi
                     label="Median /up"
+                    icon="clock"
                     tone="neutral"
                     value={Math.round(med)}
                     unit="ms"
                     foot={p95 !== null ? `p95 ${Math.round(p95)} ms` : undefined}
                 />
             ) : (
-                <Kpi label="Median /up" tone="neutral" value="n/a" foot="no answers yet" />
+                <Kpi label="Median /up" icon="clock" tone="neutral" value="n/a" foot="no answers yet" />
             )}
             {okShare !== null ? (
                 <Kpi
                     label="Checks ok"
+                    icon="health"
                     tone={okShare >= 99.9 ? 'ok' : okShare >= 99 ? 'warn' : 'bad'}
                     value={okShare}
                     decimals={okShare === 100 ? 0 : 2}
@@ -677,7 +686,7 @@ function Kpis({
                     foot={`${okChecks} of ${checks.length} · last checks`}
                 />
             ) : (
-                <Kpi label="Checks ok" tone="neutral" value="n/a" foot="no checks yet" />
+                <Kpi label="Checks ok" icon="health" tone="neutral" value="n/a" foot="no checks yet" />
             )}
         </section>
     );
@@ -708,13 +717,16 @@ function ByServer({ servers }: { servers: ServerSummary[] }) {
                             <span className="truncate font-mono text-fg-2" title={server.name}>
                                 {server.name}
                             </span>
-                            <span className="flex h-1.5 gap-px overflow-hidden rounded-[3px]" aria-hidden="true">
+                            <span
+                                className="ui-reveal-x flex h-1.5 gap-px overflow-hidden rounded-[3px]"
+                                aria-hidden="true"
+                            >
                                 {tones.map(([state, bg]) => {
                                     const n = own.filter((site) => cellState(site) === state).length;
                                     return n > 0 ? (
                                         <i
                                             key={state}
-                                            className={cn('block h-full ui-grow-x', bg)}
+                                            className={cn('block h-full', bg)}
                                             style={{ width: `${(n / most) * 100}%` }}
                                         />
                                     ) : null;
@@ -746,7 +758,7 @@ function ByRuntime({ sites }: { sites: SiteUnit[] }) {
                     >
                         <span className="truncate font-mono text-fg-2">Laravel {runtimeLabel[runtime] ?? runtime}</span>
                         <span className="flex h-1.5 overflow-hidden rounded-[3px] bg-line" aria-hidden="true">
-                            <i className="ui-grow-x block h-full bg-fg-2" style={{ width: `${(n / most) * 100}%` }} />
+                            <i className="ui-reveal-x block h-full bg-fg-2" style={{ width: `${(n / most) * 100}%` }} />
                         </span>
                         <b className="num text-right font-medium text-fg">{n}</b>
                     </li>
@@ -943,7 +955,7 @@ function signed(n: number, unit: string, digits = 0): string {
 }
 
 /** Response-time and error sparklines from the fleet's last checks, and deploys per day when sent. */
-function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days?: DeployDay[] | null; summary: OverviewSummary }) {
+function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days: DeployDay[]; summary: OverviewSummary }) {
     const slots = checkSlots(sites);
     const hasChecks = slots.length >= 2 && slots.some((s) => s.p50 !== null);
     const lastWith = <K extends keyof CheckSlot>(key: K) =>
@@ -955,8 +967,8 @@ function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days?: DeployDay
     const peakErr = Math.max(0, ...slots.map((s) => s.errorRate ?? 0));
     const ms = (v: number) => `${Math.round(v)} ms`;
     const pct = (v: number) => `${v.toFixed(1)} %`;
-    const dayTotal = days?.reduce((s, d) => s + d.succeeded + d.failed, 0) ?? 0;
-    const dayFailed = days?.reduce((s, d) => s + d.failed, 0) ?? 0;
+    const dayTotal = days.reduce((s, d) => s + d.succeeded + d.failed, 0);
+    const dayFailed = days.reduce((s, d) => s + d.failed, 0);
 
     const cards: ReactNode[] = [];
     if (hasChecks && p50 !== null) {
@@ -1036,7 +1048,7 @@ function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days?: DeployDay
             </MetricCard>,
         );
     }
-    if (days && days.length > 0) {
+    if (days.length > 0) {
         cards.push(
             <MetricCard
                 key="deploys"
@@ -1079,12 +1091,15 @@ function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days?: DeployDay
 
 // ---------------------------------------------------------------- servers
 
-function Level({ label, percent }: { label: string; percent: number | null | undefined }) {
+function Level({ label, icon, percent }: { label: string; icon: IconName; percent: number | null | undefined }) {
     const has = typeof percent === 'number';
     const tone = meterTone(percent);
     return (
-        <div className="grid grid-cols-[34px_minmax(0,1fr)_38px] items-center gap-2.5 font-mono text-[10.5px] text-fg-subtle">
-            <span>{label}</span>
+        <div className="grid grid-cols-[52px_minmax(0,1fr)_38px] items-center gap-2.5 font-mono text-[10.5px] text-fg-muted">
+            <span className="flex items-center gap-1.5">
+                <Icon name={icon} size={14} className="text-fg-2" />
+                {label}
+            </span>
             <span
                 className={cn(
                     'h-1 overflow-hidden rounded-[2px]',
@@ -1099,7 +1114,7 @@ function Level({ label, percent }: { label: string; percent: number | null | und
                             'ui-meter block h-full rounded-[2px]',
                             tone === 'bad' ? 'bg-danger-fg' : tone === 'warn' ? 'bg-attention-fg' : 'bg-fg-2',
                         )}
-                        style={{ width: `${Math.min(100, Math.max(0, percent))}%` }}
+                        style={{ ['--v' as string]: `${Math.min(100, Math.max(0, percent))}%` }}
                     />
                 )}
             </span>
@@ -1199,9 +1214,9 @@ function ServerCard({ server, ...keys }: { server: ServerSummary } & Record<stri
                 )}
             </div>
             <div className="flex flex-col gap-[7px]">
-                <Level label="CPU" percent={server.cpu_percent} />
-                <Level label="MEM" percent={server.mem_used_percent} />
-                <Level label="DISK" percent={server.disk_used_percent} />
+                <Level label="CPU" icon="cpu" percent={server.cpu_percent} />
+                <Level label="MEM" icon="memory" percent={server.mem_used_percent} />
+                <Level label="DISK" icon="disk" percent={server.disk_used_percent} />
             </div>
             <div className="mt-auto flex justify-between gap-2 pt-3 font-mono text-[10.5px] text-fg-subtle">
                 <span>
@@ -1298,6 +1313,7 @@ function SetupChecklist({
                 <CardHeader
                     id="setup-title"
                     title="Get to a first deploy"
+                    icon="rocket"
                     description={servers > 0 ? 'No sites yet' : 'No servers yet'}
                     actions={
                         <span className="num text-fg-muted">

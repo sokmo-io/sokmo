@@ -1,0 +1,546 @@
+//! The props behind the charts: deploys per day on the overview, uptime per day and the latest
+//! deploy's steps on the site page, MCP calls per day per token on the agents page, and each
+//! server's provider. Each is team-scoped, fills quiet days, and runs the same queries for 3 rows
+//! as for 30.
+
+mod support;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use app::models::{
+    AccessToken, ActorType, AuditLog, Deployment, DeploymentStatus, HealthCheck, Provider, Release, Server, Site,
+    StepStatus, Team, TokenScope, User,
+};
+use laravel::db;
+use laravel::model::create;
+use laravel::queue;
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
+use serde_json::{Value, json};
+
+const NOW: &str = "2026-12-20T15:00:00Z";
+
+fn now() -> Timestamp {
+    NOW.parse().unwrap_or_default()
+}
+
+/// `days` days before [`NOW`], at the same time of day.
+fn days_ago(days: i64) -> Timestamp {
+    now().minus(days.days())
+}
+
+fn prop(response: &TestResponse, path: &str) -> Value {
+    response.assert_inertia().prop(path).cloned().unwrap_or(Value::Null)
+}
+
+/// Counts every query the app runs from now on.
+fn query_counter() -> Arc<AtomicUsize> {
+    let count = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&count);
+    db::listen(move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+    });
+    count
+}
+
+/// How many queries `GET path` runs for `user`.
+async fn queries_for(app: &Application, user: &User, path: &str, counter: &AtomicUsize) -> usize {
+    let before = counter.load(Ordering::SeqCst);
+    app.get(path).acting_as(user).await.assert_ok();
+    counter.load(Ordering::SeqCst) - before
+}
+
+/// The dates of the `days` days ending on [`NOW`], oldest first.
+fn dates(days: i64) -> Vec<String> {
+    (0..days)
+        .rev()
+        .map(|ago| days_ago(ago).to_string()[..10].to_owned())
+        .collect()
+}
+
+/// A deployment of the site's release, started at `at`.
+async fn deploy(
+    site: &Site,
+    release: &Release,
+    status: DeploymentStatus,
+    at: Timestamp,
+) -> laravel::Result<Deployment> {
+    Deployment::factory()
+        .for_(Deployment::team, &Team::find_or_fail(site.team_id).await?)
+        .for_(Deployment::site, site)
+        .for_(Deployment::release, release)
+        .create()
+        .status(status)
+        .created_at(at)
+        .await
+}
+
+async fn check(site: &Site, status_code: i32, at: Timestamp) -> laravel::Result<HealthCheck> {
+    create!(HealthCheck {
+        site,
+        status_code,
+        response_ms: Some(120),
+        checked_at: at,
+    })
+    .await
+}
+
+/// An MCP call by `token` as the audit log records it. `token_id: None` is a call logged before
+/// calls carried the token's id.
+async fn mcp_call(team: &Team, name: &str, token_id: Option<u64>, at: Timestamp) -> laravel::Result<AuditLog> {
+    create!(AuditLog {
+        team_id: team.id,
+        actor_type: ActorType::Agent,
+        actor_name: name,
+        action: "list_sites",
+        target: "",
+        result: "succeeded",
+        meta: Some(json!({ "via": "mcp", "call": { "token_id": token_id, "token_name": name } })),
+        created_at: at,
+    })
+    .await
+}
+
+#[laravel::test]
+async fn the_overview_has_deploys_per_day_for_the_last_14_days(app: Application) -> laravel::Result<()> {
+    app.travel_to(now());
+    let (user, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 1).await?;
+    let release = &releases[0];
+
+    for status in [
+        DeploymentStatus::Succeeded,
+        DeploymentStatus::Succeeded,
+        DeploymentStatus::Failed,
+        DeploymentStatus::RolledBack,
+        // Not finished: neither succeeded nor failed yet.
+        DeploymentStatus::Running,
+        DeploymentStatus::Queued,
+    ] {
+        deploy(&site, release, status, now()).await?;
+    }
+    deploy(&site, release, DeploymentStatus::Succeeded, days_ago(3)).await?;
+    deploy(&site, release, DeploymentStatus::RolledBack, days_ago(13)).await?;
+    // The day before the window.
+    deploy(&site, release, DeploymentStatus::Succeeded, days_ago(14)).await?;
+    // Another team's deploys today.
+    let (elsewhere, other_releases) = support::site_with_releases(&Team::factory().create().await?, 1).await?;
+    deploy(&elsewhere, &other_releases[0], DeploymentStatus::Succeeded, now()).await?;
+    deploy(&elsewhere, &other_releases[0], DeploymentStatus::Failed, now()).await?;
+
+    let mut expected: Vec<Value> = dates(14)
+        .into_iter()
+        .map(|date| json!({ "date": date, "succeeded": 0, "failed": 0 }))
+        .collect();
+    expected[0] = json!({ "date": "2026-12-07", "succeeded": 0, "failed": 1 });
+    expected[10] = json!({ "date": "2026-12-17", "succeeded": 1, "failed": 0 });
+    expected[13] = json!({ "date": "2026-12-20", "succeeded": 2, "failed": 2 });
+
+    let response = app.get("/").acting_as(&user).await;
+    response.assert_ok();
+    assert_eq!(prop(&response, "deploys_per_day"), Value::Array(expected));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_team_without_deploys_gets_14_empty_days(app: Application) -> laravel::Result<()> {
+    app.travel_to(now());
+    let (user, _) = support::owner().await?;
+
+    let response = app.get("/").acting_as(&user).await;
+    let days = prop(&response, "deploys_per_day");
+
+    let expected: Vec<Value> = dates(14)
+        .into_iter()
+        .map(|date| json!({ "date": date, "succeeded": 0, "failed": 0 }))
+        .collect();
+    assert_eq!(days, Value::Array(expected));
+    assert_eq!(days[0]["date"], "2026-12-07");
+    assert_eq!(days[13]["date"], "2026-12-20");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_site_page_has_uptime_per_day_for_the_last_90_days(app: Application) -> laravel::Result<()> {
+    app.travel_to(now());
+    let (user, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let (neighbour, _) = support::site_with_releases(&team, 1).await?;
+    let (elsewhere, _) = support::site_with_releases(&Team::factory().create().await?, 1).await?;
+
+    for status_code in [200, 200, 200, 500] {
+        check(&site, status_code, now()).await?;
+    }
+    for status_code in [200, 0, 503] {
+        check(&site, status_code, days_ago(2)).await?;
+    }
+    check(&site, 200, days_ago(89)).await?;
+    // Before the window, and other sites' checks.
+    check(&site, 500, days_ago(90)).await?;
+    check(&neighbour, 500, now()).await?;
+    check(&elsewhere, 500, now()).await?;
+
+    let response = app.get(format!("/sites/{}", site.id)).acting_as(&user).await;
+    response.assert_ok();
+    let days = prop(&response, "uptime_days");
+
+    let mut expected: Vec<Value> = dates(90)
+        .into_iter()
+        .map(|date| json!({ "date": date, "percent": null }))
+        .collect();
+    expected[0] = json!({ "date": "2026-09-22", "percent": 100.0 });
+    expected[87] = json!({ "date": "2026-12-18", "percent": 33.33 });
+    expected[89] = json!({ "date": "2026-12-20", "percent": 75.0 });
+    assert_eq!(days, Value::Array(expected));
+
+    // Another team's site, and so its uptime, is not found.
+    app.get(format!("/sites/{}", elsewhere.id))
+        .acting_as(&user)
+        .await
+        .assert_not_found();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_site_page_has_the_latest_deploys_steps_as_the_deployment_page_has_them(
+    app: Application,
+) -> laravel::Result<()> {
+    app.travel_to(now());
+    let (user, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 1).await?;
+
+    let earlier = deploy(&site, &releases[0], DeploymentStatus::Succeeded, days_ago(1)).await?;
+    create!(earlier.steps() {
+        position: 1,
+        key: "build",
+        label: "Build",
+        command: "cargo build",
+        status: StepStatus::Ok,
+        output: "",
+        duration_ms: Some(900),
+    })
+    .await?;
+
+    let started = now().minus(5.minutes());
+    let latest = Deployment::factory()
+        .recycle(&team)
+        .for_(Deployment::site, &site)
+        .for_(Deployment::release, &releases[0])
+        .create()
+        .status(DeploymentStatus::Running)
+        .started_at(started)
+        .await?;
+    let step = |position: i16, key: &'static str, status: StepStatus, duration_ms: Option<i32>| {
+        create!(latest.steps() {
+            position,
+            key,
+            label: key,
+            command: format!("run {key}"),
+            status,
+            output: "",
+            duration_ms,
+        })
+    };
+    step(1, "build", StepStatus::Ok, Some(1500)).await?;
+    step(2, "migrate", StepStatus::Running, None).await?;
+    step(3, "health_check", StepStatus::Pending, None).await?;
+
+    let site_page = app.get(format!("/sites/{}", site.id)).acting_as(&user).await;
+    site_page.assert_ok();
+    let deployment_page = app.get(format!("/deployments/{}", latest.id)).acting_as(&user).await;
+    deployment_page.assert_ok();
+
+    let steps = prop(&site_page, "latest_steps");
+    assert_eq!(steps, prop(&deployment_page, "steps"));
+    assert_eq!(
+        steps[0],
+        json!({
+            "position": 1,
+            "key": "build",
+            "label": "build",
+            "command": "run build",
+            "status": "ok",
+            "output": "",
+            "started_at": "2026-12-20T14:55:00Z",
+            "finished_at": "2026-12-20T14:55:01.5Z",
+            "duration_ms": 1500,
+            "typical_duration_ms": null,
+        })
+    );
+    assert_eq!(steps[1]["started_at"], "2026-12-20T14:55:01.5Z");
+    assert_eq!(steps[1]["finished_at"], Value::Null);
+    assert_eq!(steps[2]["status"], "pending");
+    assert_eq!(steps.as_array().map(Vec::len), Some(3));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_site_without_deploys_has_no_latest_steps(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+
+    let response = app.get(format!("/sites/{}", site.id)).acting_as(&user).await;
+    response.assert_ok();
+
+    assert_eq!(prop(&response, "latest_steps"), json!([]));
+    assert_eq!(prop(&response, "uptime_days").as_array().map(Vec::len), Some(90));
+    assert!(
+        prop(&response, "uptime_days")
+            .as_array()
+            .is_some_and(|days| days.iter().all(|day| day["percent"].is_null()))
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn each_token_has_its_mcp_calls_per_day(app: Application) -> laravel::Result<()> {
+    app.travel_to(now());
+    let (user, team) = support::owner().await?;
+    let claude = AccessToken::issue(&user, "claude", TokenScope::Read).await?.token;
+    let cursor = AccessToken::issue(&user, "cursor", TokenScope::Deploy).await?.token;
+
+    for _ in 0..3 {
+        mcp_call(&team, "claude", Some(claude.id), now()).await?;
+    }
+    mcp_call(&team, "claude", Some(claude.id), days_ago(13)).await?;
+    // Before the window.
+    mcp_call(&team, "claude", Some(claude.id), days_ago(14)).await?;
+    // Logged before calls carried the token's id: counted by name.
+    mcp_call(&team, "cursor", None, days_ago(1)).await?;
+    // A call by a token since revoked does not count for anyone.
+    mcp_call(&team, "cursor", Some(cursor.id + 1000), days_ago(1)).await?;
+    // The panel's own entries are not MCP calls.
+    create!(AuditLog {
+        team_id: team.id,
+        actor_type: ActorType::User,
+        actor_name: "claude",
+        action: "token.create",
+        target: "claude",
+        result: "succeeded",
+    })
+    .await?;
+    // Another team's token of the same name, and its calls.
+    let (stranger, other_team) = support::owner().await?;
+    let theirs = AccessToken::issue(&stranger, "claude", TokenScope::Read).await?.token;
+    mcp_call(&other_team, "claude", Some(theirs.id), now()).await?;
+    mcp_call(&other_team, "claude", None, now()).await?;
+    mcp_call(&other_team, "claude", Some(claude.id), now()).await?;
+
+    let response = app.get("/agents").acting_as(&user).await;
+    response.assert_ok();
+    let tokens = prop(&response, "tokens");
+    let calls_of = |name: &str| -> Value {
+        tokens
+            .as_array()
+            .and_then(|tokens| tokens.iter().find(|token| token["name"] == name))
+            .map(|token| token["calls_per_day"].clone())
+            .unwrap_or(Value::Null)
+    };
+    let days = |counts: &[(usize, i64)]| -> Value {
+        let mut days: Vec<Value> = dates(14)
+            .into_iter()
+            .map(|date| json!({ "date": date, "count": 0 }))
+            .collect();
+        for (index, count) in counts {
+            days[*index]["count"] = json!(count);
+        }
+        Value::Array(days)
+    };
+
+    assert_eq!(calls_of("claude"), days(&[(0, 1), (13, 3)]));
+    assert_eq!(calls_of("cursor"), days(&[(12, 1)]));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_real_mcp_call_counts_for_its_token(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    app.travel_to(now());
+    let (user, _) = support::owner().await?;
+    let issued = AccessToken::issue(&user, "claude", TokenScope::Read).await?;
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": "list_servers", "arguments": {} },
+    });
+
+    app.post("/mcp")
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2025-06-18")
+        .token(&issued.plain_text)
+        .body(body.to_string())
+        .await
+        .assert_ok();
+
+    let response = app.get("/agents").acting_as(&user).await;
+    assert_eq!(
+        prop(&response, "tokens.0.calls_per_day.13"),
+        json!({ "date": "2026-12-20", "count": 1 })
+    );
+    assert_eq!(prop(&response, "tokens.0.calls_per_day.12.count"), json!(0));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn server_summaries_say_where_the_server_runs(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    Server::factory()
+        .recycle(&team)
+        .create()
+        .name("a-hetzner")
+        .provider(Provider::Hetzner)
+        .await?;
+    Server::factory().recycle(&team).create().name("b-custom").await?;
+    Server::factory()
+        .create()
+        .name("c-elsewhere")
+        .provider(Provider::Aws)
+        .await?;
+
+    for path in ["/", "/servers"] {
+        let response = app.get(path).acting_as(&user).await;
+        response.assert_ok();
+        let servers = prop(&response, "servers");
+        let providers: Vec<(&str, &str)> = servers
+            .as_array()
+            .map(|servers| {
+                servers
+                    .iter()
+                    .map(|server| {
+                        (
+                            server["name"].as_str().unwrap_or_default(),
+                            server["provider"].as_str().unwrap_or_default(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(providers, [("a-hetzner", "hetzner"), ("b-custom", "custom")], "{path}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_new_server_may_run_on_hetzner_or_aws(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+
+    for (name, provider) in [("hz-1", "hetzner"), ("aws-1", "aws")] {
+        app.post("/servers")
+            .acting_as(&user)
+            .form([("name", name), ("ip_address", "203.0.113.30"), ("provider", provider)])
+            .await
+            .assert_redirect();
+    }
+    app.post("/servers")
+        .acting_as(&user)
+        .from("/servers/create")
+        .form([
+            ("name", "linode-1"),
+            ("ip_address", "203.0.113.31"),
+            ("provider", "linode"),
+        ])
+        .await
+        .assert_redirect_back_with_errors(&["provider"]);
+
+    let providers: Vec<Provider> = Server::query()
+        .filter(Server::team_id.eq(team.id))
+        .order_by(Server::id)
+        .pluck(Server::provider)
+        .await?;
+    assert_eq!(providers, [Provider::Hetzner, Provider::Aws]);
+
+    Ok(())
+}
+
+/// Adds `count` days of activity, one per day going back from today: a deploy with a step, a
+/// health check, and a token with an MCP call.
+async fn add_days(
+    user: &User,
+    team: &Team,
+    site: &Site,
+    release: &Release,
+    from: i64,
+    count: i64,
+) -> laravel::Result<()> {
+    for ago in from..from + count {
+        let deployment = deploy(site, release, DeploymentStatus::Succeeded, days_ago(ago % 14)).await?;
+        create!(deployment.steps() {
+            position: 1,
+            key: "build",
+            label: "Build",
+            command: "cargo build",
+            status: StepStatus::Ok,
+            output: "",
+            duration_ms: Some(1000),
+        })
+        .await?;
+        check(site, 200, days_ago(ago)).await?;
+        let token = AccessToken::issue(user, &format!("token-{ago}"), TokenScope::Read)
+            .await?
+            .token;
+        mcp_call(team, &token.name, Some(token.id), days_ago(ago % 14)).await?;
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_charts_run_as_many_queries_for_30_rows_as_for_3(app: Application) -> laravel::Result<()> {
+    app.travel_to(now());
+    let (user, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 1).await?;
+    Server::factory()
+        .recycle(&team)
+        .create()
+        .provider(Provider::Hetzner)
+        .await?;
+    add_days(&user, &team, &site, &releases[0], 0, 3).await?;
+    let counter = query_counter();
+    let site_path = format!("/sites/{}", site.id);
+
+    let few = [
+        queries_for(&app, &user, "/", &counter).await,
+        queries_for(&app, &user, &site_path, &counter).await,
+        queries_for(&app, &user, "/agents", &counter).await,
+        queries_for(&app, &user, "/servers", &counter).await,
+    ];
+
+    add_days(&user, &team, &site, &releases[0], 3, 27).await?;
+    for _ in 0..27 {
+        Server::factory()
+            .recycle(&team)
+            .create()
+            .provider(Provider::Aws)
+            .await?;
+    }
+
+    let many = [
+        queries_for(&app, &user, "/", &counter).await,
+        queries_for(&app, &user, &site_path, &counter).await,
+        queries_for(&app, &user, "/agents", &counter).await,
+        queries_for(&app, &user, "/servers", &counter).await,
+    ];
+
+    assert!(few.iter().all(|count| *count > 0), "{few:?}");
+    assert_eq!(
+        few, many,
+        "queries for /, the site page, /agents and /servers with 3 rows, then 30"
+    );
+
+    let tokens = prop(&app.get("/agents").acting_as(&user).await, "tokens");
+    assert_eq!(tokens.as_array().map(Vec::len), Some(30));
+
+    Ok(())
+}

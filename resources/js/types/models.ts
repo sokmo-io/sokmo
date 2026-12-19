@@ -10,7 +10,7 @@ export type Id = number;
 export type Timestamp = string;
 
 export type ServerStatus = 'provisioning' | 'ready' | 'failed';
-export type ServerProvider = 'digitalocean' | 'custom';
+export type ServerProvider = 'digitalocean' | 'hetzner' | 'aws' | 'custom';
 export type SiteStatus = 'up' | 'down' | 'deploying' | 'waiting';
 export type Runtime = 'rust' | 'go' | 'php';
 export type DeploymentStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'rolled_back';
@@ -67,12 +67,13 @@ export interface ServerSummary {
     mem_used_percent?: number | null;
     reboot_required?: boolean | null;
     metrics_at?: Timestamp | null;
+    /** Where the server runs; `custom` is the owner's own machine. */
+    provider: ServerProvider;
     sites: SiteUnit[];
 }
 
 export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
     ssh_port?: number;
-    provider?: ServerProvider;
     created_at?: Timestamp;
     /** Sokmo's public key for this server: the line to add to root's authorized_keys. */
     public_key?: string | null;
@@ -251,6 +252,8 @@ export interface AccessToken {
     /** The address the last call came from. */
     last_ip?: string | null;
     created_at: Timestamp;
+    /** Calls per day for the last 14 days, oldest first (always 14 entries). */
+    calls_per_day: Array<{ date: string; count: number }>;
 }
 
 export interface McpTool {

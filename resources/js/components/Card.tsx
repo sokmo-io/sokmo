@@ -2,6 +2,8 @@ import type { ComponentPropsWithoutRef, ElementType, ReactNode } from 'react';
 
 import { cn } from '@/lib/cn';
 
+import { Icon, type IconSource } from './Icon';
+
 /*
  * A section of a page: a graphite panel with one hairline and 8px corners
  * (direction E). Its heading row is compact (13px title, muted sub-line);
@@ -61,6 +63,7 @@ export function Card<T extends CardElement = 'div'>({
 export function CardHeader({
     title,
     id,
+    icon,
     level = 'h2',
     description,
     actions,
@@ -69,6 +72,8 @@ export function CardHeader({
 }: {
     title?: ReactNode;
     id?: string;
+    /** A 16 px line icon before the title, in readable ink. */
+    icon?: IconSource;
     level?: 'h2' | 'h3';
     description?: ReactNode;
     actions?: ReactNode;
@@ -80,7 +85,8 @@ export function CardHeader({
         <div className={cn('flex min-h-11 flex-wrap items-center gap-x-2.5 gap-y-1 px-4 pt-3 pb-2', className)}>
             {title !== undefined && (
                 <div className="flex min-w-0 flex-[1_1_auto] flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-                    <Heading id={id} className="text-title text-fg">
+                    <Heading id={id} className="flex items-center gap-2 text-title text-fg">
+                        {icon && <Icon name={icon} size={16} className="text-fg-2" />}
                         {title}
                     </Heading>
                     {description && <p className="min-w-0 text-[12px] leading-4 text-fg-muted">{description}</p>}

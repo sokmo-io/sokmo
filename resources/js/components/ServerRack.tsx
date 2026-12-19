@@ -207,8 +207,8 @@ export function SetupBar({
     );
 }
 
-/** A server as ServerCard reads it: the summary, plus its provider when the backend sends one. */
-export type ServerCardData = ServerSummary & { provider?: string | null };
+/** A server as ServerCard reads it (the summary carries its provider). */
+export type ServerCardData = ServerSummary;
 
 /**
  * A server as a card (direction E): state dot, mono name and site count;
@@ -238,7 +238,7 @@ export function ServerCard({
     const cells = own.map((site) => siteCell(site));
     const dot = failed ? 'bg-danger-fg' : settingUp ? 'bg-info-fg' : 'bg-success-fg';
     const stateText = failed ? 'Setup failed' : settingUp ? 'Setting up' : 'Ready';
-    const provider = server.provider ? providerName(server.provider) : null;
+    const provider = providerName(server.provider);
     const step = provisionLabels[Math.min(done, total - 1)];
 
     return (
@@ -266,7 +266,7 @@ export function ServerCard({
             </div>
             <p className="mt-[3px] flex min-w-0 items-center gap-1.5 font-mono text-[11px] text-fg-subtle">
                 <span className="truncate">{[server.size_label, server.ip_address].filter(Boolean).join(' · ')}</span>
-                {server.provider && provider && (
+                {provider && (
                     <span className="ml-auto inline-flex shrink-0 items-center gap-1.5 max-[380px]:hidden">
                         <ProviderChip provider={server.provider} />
                         <span className="sr-only">{provider}</span>
@@ -299,9 +299,9 @@ export function ServerCard({
                 )}
             </div>
             <div className="flex flex-col gap-[7px]">
-                <MiniMeter label="CPU" percent={server.cpu_percent} />
-                <MiniMeter label="MEM" percent={server.mem_used_percent} />
-                <MiniMeter label="DISK" percent={server.disk_used_percent} />
+                <MiniMeter label="CPU" icon="cpu" percent={server.cpu_percent} />
+                <MiniMeter label="MEM" icon="memory" percent={server.mem_used_percent} />
+                <MiniMeter label="DISK" icon="disk" percent={server.disk_used_percent} />
             </div>
             <div className="mt-auto flex justify-between gap-2 pt-3 font-mono text-[10.5px] text-fg-subtle">
                 <span>

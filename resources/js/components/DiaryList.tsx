@@ -85,8 +85,8 @@ export function DiaryChip({ entry, className }: { entry: { actor_type: string; t
 /**
  * The activity feed, newest first, as E's feed: a glyph tile that says what
  * happened (a rollback in amber, a failure in red, an agent in green), the
- * sentence, a mono line of ids, and the time on the right. New rows slide
- * in from the top with a brief green wash.
+ * sentence, a mono line of ids, and the time on the right. New rows from a
+ * poll fade in, settle 6px down, and carry a brief green wash.
  */
 export function DiaryList({ entries, className }: { entries: DiaryEntry[]; className?: string }) {
     const fresh = useNewIds(entries.map((entry) => entry.id));

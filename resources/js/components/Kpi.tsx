@@ -2,9 +2,21 @@ import type { ReactNode } from 'react';
 
 import { cn } from '@/lib/cn';
 
+import { Icon, type IconSource } from './Icon';
+
 import { CountUp } from './charts';
 
 export type KpiTone = 'ok' | 'warn' | 'bad' | 'info' | 'neutral' | 'brand';
+
+// The label icon takes the tone's colour; neutral stays readable ink, never the muted grey.
+const ink: Record<KpiTone, string> = {
+    ok: 'text-success-fg',
+    warn: 'text-attention-fg',
+    bad: 'text-danger-fg',
+    info: 'text-info-fg',
+    neutral: 'text-fg-2',
+    brand: 'text-accent-fg',
+};
 
 const dot: Record<KpiTone, string> = {
     ok: 'bg-success-fg',
@@ -16,13 +28,15 @@ const dot: Record<KpiTone, string> = {
 };
 
 /**
- * A KPI tile (direction E): a tiny mono label with a status dot, one figure
+ * A KPI tile (direction E): a tiny mono label with a status icon (or a
+ * dot when it has none), one figure
  * that counts up once, a unit, and a mono foot line. A `bad` tile gets a
  * red outline and wash so the one broken number reads first.
  */
 export function Kpi({
     label,
     tone = 'neutral',
+    icon,
     value,
     decimals = 0,
     unit,
@@ -33,6 +47,8 @@ export function Kpi({
 }: {
     label: string;
     tone?: KpiTone;
+    /** A 14 px line icon in front of the label, in the tone's colour. */
+    icon?: IconSource;
     /** A number counts up; text (a sha) is shown as is. */
     value: number | string;
     decimals?: number;
@@ -55,7 +71,11 @@ export function Kpi({
             )}
         >
             <p className="lbl flex items-center gap-[7px]">
-                <i aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', dot[tone])} />
+                {icon ? (
+                    <Icon name={icon} size={14} className={ink[tone]} />
+                ) : (
+                    <i aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', dot[tone])} />
+                )}
                 <span className="truncate">{label}</span>
             </p>
             <p className="mt-3 flex items-baseline gap-1.5 whitespace-nowrap">

@@ -19,14 +19,6 @@ import { cn } from '@/lib/cn';
 import type { AccessToken, McpTool, TokenScope } from '@/types/models';
 import type { AgentsIndexPageProps } from '@/types/pages';
 
-/**
- * Per-token call history. The backend sends none yet; when it does (one
- * entry per day, oldest first), each token row draws a sparkline of it.
- */
-type TokenWithCalls = AccessToken & {
-    calls_per_day?: Array<{ date: string; count: number }> | null;
-};
-
 /** A scope as E's tiny mono chip; admin is set in amber because it can change the most. */
 function Scope({ scope }: { scope: TokenScope }) {
     return (
@@ -129,7 +121,7 @@ export default function AgentsIndex({ tokens, mcp_url, tools, can_manage }: Agen
                     as="section"
                     tone="success"
                     aria-labelledby="new-token-title"
-                    className="flex flex-col gap-3 px-4 py-3.5 motion-safe:animate-enter"
+                    className="flex flex-col gap-3 px-4 py-3.5 ui-enter"
                 >
                     <div className="flex items-start gap-3">
                         <span
@@ -178,6 +170,7 @@ export default function AgentsIndex({ tokens, mcp_url, tools, can_manage }: Agen
                         <CardHeader
                             id="mcp-label"
                             title="MCP server"
+                            icon="mcp"
                             description="the URL every client connects to"
                             actions={
                                 <span className="num text-[11.5px] text-fg-muted">
@@ -200,6 +193,7 @@ export default function AgentsIndex({ tokens, mcp_url, tools, can_manage }: Agen
                         <CardHeader
                             id="tokens-title"
                             title="Tokens"
+                            icon="token"
                             description="MCP access"
                             actions={
                                 <span className="num text-[11.5px] text-fg-muted">
@@ -237,7 +231,7 @@ export default function AgentsIndex({ tokens, mcp_url, tools, can_manage }: Agen
                             </EmptyState>
                         ) : (
                             <ul className="flex flex-col px-2 pb-2">
-                                {(tokens as TokenWithCalls[]).map((token) => (
+                                {tokens.map((token) => (
                                     <TokenRow
                                         key={token.id}
                                         token={token}
@@ -260,7 +254,12 @@ export default function AgentsIndex({ tokens, mcp_url, tools, can_manage }: Agen
 
                 {canManage && (
                     <Card as="section" aria-labelledby="make-title">
-                        <CardHeader id="make-title" title="New token" description="shown once, stored as a hash" />
+                        <CardHeader
+                            id="make-title"
+                            title="New token"
+                            icon="token"
+                            description="shown once, stored as a hash"
+                        />
                         <form ref={formRef} onSubmit={submit} className="flex flex-col gap-4 px-4 pt-2 pb-4" noValidate>
                             <Field label="Name" hint="Where it lives, like “laptop” or “CI”." error={form.errors.name}>
                                 {({ id, describedBy, invalid }) => (
@@ -310,8 +309,8 @@ export default function AgentsIndex({ tokens, mcp_url, tools, can_manage }: Agen
 // ---------------------------------------------------------------- token rows
 
 /** One token as E's agent row: a glyph tile, the mono name and scope chip, what it did last, when, and Revoke. */
-function TokenRow({ token, revoke }: { token: TokenWithCalls; revoke: ReactNode }) {
-    const calls = token.calls_per_day?.length ? token.calls_per_day : null;
+function TokenRow({ token, revoke }: { token: AccessToken; revoke: ReactNode }) {
+    const calls = token.calls_per_day.length > 0 ? token.calls_per_day : null;
     const recent = token.last_used_at ? Date.now() - new Date(token.last_used_at).getTime() < 3600_000 : false;
     return (
         <li className="ui-lift relative flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md px-2 py-2.5 hover:bg-hover [&+&]:before:absolute [&+&]:before:inset-x-2 [&+&]:before:top-0 [&+&]:before:h-px [&+&]:before:bg-line">
@@ -563,6 +562,7 @@ function ConnectClient({ url }: { url: string }) {
             <CardHeader
                 id="connect-title"
                 title="Connect a client"
+                icon="terminal"
                 description="Paste this, then put a token from above where it says YOUR_TOKEN."
             />
             <div className="flex flex-col gap-3 px-4 pb-4">
@@ -631,6 +631,7 @@ function ToolMatrix({ tools }: { tools: McpTool[] }) {
             <CardHeader
                 id="tools-title"
                 title="What agents can call"
+                icon="agent"
                 description="MCP tools, and which token scopes may call each one."
             />
             <div className="px-4 pb-2">

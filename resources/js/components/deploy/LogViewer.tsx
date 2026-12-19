@@ -215,8 +215,6 @@ interface LineRowProps {
     trailing?: ReactNode;
     rowIndex?: number;
     fixedHeight?: boolean;
-    /** Arrived on a poll after the log first showed: slides in. */
-    fresh?: boolean;
 }
 
 function gridColumns(showTime: boolean): string {
@@ -239,7 +237,6 @@ function LineRow({
     trailing,
     rowIndex,
     fixedHeight = false,
-    fresh = false,
 }: LineRowProps) {
     const line = lines[index];
     const n = lineNumber(lines, index);
@@ -255,7 +252,6 @@ function LineRow({
                 fixedHeight && 'h-[22px] overflow-hidden',
                 kindRow[line.kind],
                 selected ? selectedRow : line.kind === 'err' && errorTint,
-                fresh && 'motion-safe:animate-row-in',
             )}
         >
             <a
@@ -426,7 +422,6 @@ export function LogViewer({ lines, live = false, fileName, label = 'Deploy log',
     const search = useRef<HTMLInputElement>(null);
     const pendingScroll = useRef<{ line: number; page: boolean } | null>(null);
     const seen = useRef(lines.length);
-    const firstCount = useRef(lines.length);
 
     const q = query.trim().toLowerCase();
     const counts = useMemo(() => {
@@ -797,7 +792,6 @@ export function LogViewer({ lines, live = false, fileName, label = 'Deploy log',
                 onGutter={onGutter}
                 rowIndex={rowIndex}
                 fixedHeight={virtual}
-                fresh={live && row.index >= firstCount.current}
                 trailing={
                     row.run?.first ? (
                         <Refold count={row.run.count} onFold={() => toggleRun(row.run!.start, false)} />
@@ -1011,7 +1005,7 @@ export function LogViewer({ lines, live = false, fileName, label = 'Deploy log',
                 <button
                     type="button"
                     onClick={resume}
-                    className="absolute bottom-3 left-1/2 inline-flex h-8 -translate-x-1/2 items-center gap-1.5 rounded-full bg-fg px-3 font-sans text-xs font-medium text-canvas shadow-overlay"
+                    className="ui-pill ui-press absolute bottom-3 left-1/2 inline-flex h-8 -translate-x-1/2 items-center gap-1.5 rounded-full bg-fg px-3 font-sans text-xs font-medium text-canvas shadow-overlay"
                 >
                     <ArrowDown size={13} aria-hidden="true" />
                     <span className="nums">

@@ -15,8 +15,8 @@ use crate::http::handlers::{
     agents, deployments, github_settings, notification_settings, servers, site_environments, sites,
 };
 use crate::models::{
-    ActorType, AuditLog, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_STRIP_LENGTH, Runtime, Server,
-    ServerMetric, ServerStatus, SetupStatus, Site, SiteStatus, short_sha,
+    ActorType, AuditLog, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_STRIP_LENGTH, Provider, Runtime,
+    Server, ServerMetric, ServerStatus, SetupStatus, Site, SiteStatus, short_sha,
 };
 
 #[derive(Serialize)]
@@ -25,6 +25,7 @@ pub struct ServerCard {
     pub name: String,
     pub ip_address: IpAddr,
     pub size_label: String,
+    pub provider: Provider,
     pub status: ServerStatus,
     pub provision_step: i16,
     /// The latest snapshot's 1-minute load per CPU, 0 to 100. The four metrics are left out when
@@ -356,6 +357,7 @@ impl From<Server> for ServerCard {
             name: server.name,
             ip_address: server.ip_address,
             size_label: server.size_label,
+            provider: server.provider,
             status: server.status,
             provision_step: server.provision_step,
             cpu_percent: fresh.and_then(ServerMetric::cpu_percent),

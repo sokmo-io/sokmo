@@ -72,11 +72,7 @@ export function SettingsNav() {
                                         : 'text-fg-2 hover:bg-hover hover:text-fg',
                                 )}
                             >
-                                <Icon
-                                    name={item.icon}
-                                    size={14}
-                                    className={current ? 'text-accent-fg' : 'text-fg-muted'}
-                                />
+                                <Icon name={item.icon} size={16} className={current ? 'text-accent-fg' : 'text-fg-2'} />
                                 {item.label}
                             </Link>
                         </li>

@@ -157,6 +157,7 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                             <CardHeader
                                 id="keys-title"
                                 title="Keys"
+                                icon="env"
                                 description={`${keys.length} set · values hidden`}
                             />
                             <ul className="flex flex-col divide-y border-t border-line">

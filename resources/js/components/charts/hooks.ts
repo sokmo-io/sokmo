@@ -56,13 +56,27 @@ export function useSeen<T extends Element>(ref: RefObject<T | null>): boolean {
 }
 
 /**
- * A number that counts up to its value once, over 600 ms, the first time it
- * is shown. Later changes (a poll) jump straight to the new value.
+ * A number that counts up to its value once, over 280 ms on the panel's
+ * ease-out curve, the first time it is shown on a page's first visit
+ * (inside data-intro). Any other time, and on later changes (a poll), it
+ * shows the value at once.
  */
-export function useCountUp(value: number, run: boolean): number {
+export function useCountUp(value: number, run: boolean, ref: RefObject<Element | null>): number {
     const reduced = useReducedMotion();
-    const [shown, setShown] = useState(reduced ? value : 0);
+    const [shown, setShown] = useState(value);
     const done = useRef(reduced);
+    const started = useRef(false);
+    useIsoLayoutEffect(() => {
+        // Decide once, before the first paint: count up only on a page's first visit.
+        if (!started.current) {
+            started.current = true;
+            if (!done.current && ref.current?.closest('[data-intro]')) {
+                setShown(0);
+            } else {
+                done.current = true;
+            }
+        }
+    }, []);
     useEffect(() => {
         if (done.current) {
             setShown(value);
@@ -74,9 +88,9 @@ export function useCountUp(value: number, run: boolean): number {
         let frame = 0;
         const start = performance.now();
         const tick = (now: number) => {
-            const t = Math.min(1, (now - start) / 600);
-            // The panel's one ease-out curve, approximated: fast start, soft landing.
-            const eased = 1 - Math.pow(1 - t, 3);
+            const t = Math.min(1, (now - start) / 280);
+            // cubic-bezier(0.23, 1, 0.32, 1), approximated: a quint ease-out.
+            const eased = 1 - Math.pow(1 - t, 5);
             setShown(value * eased);
             if (t < 1) {
                 frame = requestAnimationFrame(tick);

@@ -1,5 +1,5 @@
 import { Link, router } from '@inertiajs/react';
-import { ArrowDown, Search } from '@/components/icons';
+import { ArrowDown, Filter, Search, Sort } from '@/components/icons';
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Button } from '@/components/Button';
@@ -203,6 +203,7 @@ export default function SitesIndex({ sites, can_deploy }: SitesIndexPageProps) {
                     <CardHeader
                         id="sites-title"
                         title="All sites"
+                        icon="site"
                         description={
                             filtering ? `${shown.length} of ${sites.length} shown` : `${plural(sites.length, 'site')}`
                         }
@@ -231,7 +232,7 @@ export default function SitesIndex({ sites, can_deploy }: SitesIndexPageProps) {
                                 <Search
                                     size={14}
                                     aria-hidden="true"
-                                    className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-fg-muted"
+                                    className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-fg-2"
                                 />
                                 <input
                                     ref={searchRef}
@@ -257,8 +258,9 @@ export default function SitesIndex({ sites, can_deploy }: SitesIndexPageProps) {
                             <div
                                 role="group"
                                 aria-label="Filter by status"
-                                className="flex max-w-full gap-0.5 overflow-x-auto rounded-md border border-line bg-sunken p-0.5 max-sm:w-full"
+                                className="flex max-w-full items-center gap-0.5 overflow-x-auto rounded-md border border-line bg-sunken p-0.5 max-sm:w-full"
                             >
+                                <Filter size={14} aria-hidden="true" className="mx-1.5 shrink-0 text-fg-2" />
                                 {filters
                                     .filter((filter) => filter.value === 'all' || counts[filter.value] > 0)
                                     .map((filter) => (
@@ -426,13 +428,22 @@ function SortHead({ value, label, align = 'left', sortKey, onSort }: SortHeadPro
             aria-pressed={on}
             title={on ? `Sorted ${order}. Press to sort problems first` : `Sort by ${label.toLowerCase()}, ${order}`}
             className={cn(
-                'inline-flex items-center gap-1 rounded-sm tracking-[inherit] uppercase hover:text-fg',
+                'group/sort inline-flex items-center gap-1 rounded-sm tracking-[inherit] uppercase hover:text-fg',
                 align === 'right' && 'justify-self-end',
                 on && 'font-medium text-fg',
             )}
         >
             {label}
-            {on && <ArrowDown size={12} aria-hidden="true" />}
+            {on ? (
+                <ArrowDown size={14} aria-hidden="true" className="text-accent-fg" />
+            ) : (
+                // A hint that the head sorts, shown on hover and keyboard focus only.
+                <Sort
+                    size={14}
+                    aria-hidden="true"
+                    className="opacity-0 group-hover/sort:opacity-100 group-focus-visible/sort:opacity-100"
+                />
+            )}
         </button>
     );
 }
@@ -459,7 +470,7 @@ function SiteLine({ site, columns, hasPulse, canDeploy, deploying, changed, onDe
         <li
             {...keys}
             className={cn(
-                'kbd-row group/row relative transition-colors duration-100 hover:bg-hover',
+                'kbd-row ui-flash group/row relative transition-colors duration-100 hover:bg-hover',
                 changed && 'ui-changed',
             )}
         >
@@ -567,6 +578,7 @@ function SiteLine({ site, columns, hasPulse, canDeploy, deploying, changed, onDe
                         <Button
                             size="sm"
                             variant="invisible"
+                            icon="rocket"
                             onClick={onDeploy}
                             loading={deploying}
                             loadingText="Deploying…"

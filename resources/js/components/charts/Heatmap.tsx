@@ -38,7 +38,10 @@ export function Heatmap({ days, label, className }: { days: DayUptime[]; label: 
                 ref={ref}
                 role="img"
                 aria-label={label}
-                className="grid grid-flow-col grid-rows-7 gap-[3px] overflow-hidden"
+                className={cn(
+                    'grid grid-flow-col grid-rows-7 gap-[3px] overflow-hidden',
+                    seen ? 'ui-reveal-x' : 'opacity-0',
+                )}
                 style={{ gridAutoColumns: '11px' }}
                 onPointerLeave={() => setHover(null)}
             >
@@ -47,11 +50,8 @@ export function Heatmap({ days, label, className }: { days: DayUptime[]; label: 
                         <i
                             key={day.date}
                             onPointerEnter={() => setHover(i - offset)}
-                            className={cn(
-                                'block size-[11px] rounded-[2px]',
-                                seen ? 'motion-safe:animate-cell-in' : 'opacity-0',
-                            )}
-                            style={{ background: tone(day.percent), animationDelay: `${Math.min(i, 100) * 3}ms` }}
+                            className="block size-[11px] rounded-[2px]"
+                            style={{ background: tone(day.percent) }}
                         />
                     ) : (
                         <i key={`pad${i}`} />
