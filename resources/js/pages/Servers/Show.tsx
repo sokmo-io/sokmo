@@ -350,29 +350,27 @@ export default function ServersShow({
                         className="flex flex-col items-start gap-3 px-4 pb-4 text-[13px] text-fg-muted"
                         aria-live="polite"
                     >
-                        {server.ssh_user === 'sokmo-agent' && !server.public_key ? (
+                        {server.ssh_user === 'sokmo' && !server.public_key ? (
                             <>
                                 <p>
-                                    Sokmo connects as <InlineCode>sokmo-agent</InlineCode>. Root SSH login remains
-                                    enabled.
+                                    Sokmo connects as <InlineCode>sokmo</InlineCode>. Root SSH login remains enabled.
                                 </p>
                                 <p>
-                                    Agent{' '}
-                                    <InlineCode>sokmo-helper {server.helper_version ?? '(not checked yet)'}</InlineCode>
-                                    {server.helper_version && !server.helper_error ? (
+                                    Sokmo agent <InlineCode>{server.agent_version ?? 'not checked yet'}</InlineCode>
+                                    {server.agent_version && !server.agent_update_error ? (
                                         ', kept current from apt.sokmo.io.'
                                     ) : (
                                         <>
                                             . Sokmo checks it every five minutes and updates it to at least{' '}
-                                            <InlineCode>{server.helper_required}</InlineCode>.
+                                            <InlineCode>{server.agent_required}</InlineCode>.
                                         </>
                                     )}
                                 </p>
-                                <FormAlert title="Couldn’t update the agent" messages={[server.helper_error]} />
+                                <FormAlert title="Couldn’t update the agent" messages={[server.agent_update_error]} />
                             </>
                         ) : (
                             <>
-                                {server.ssh_user === 'sokmo-agent' ? (
+                                {server.ssh_user === 'sokmo' ? (
                                     <p>Sokmo verified the agent. Finish switching to retire the panel’s root key.</p>
                                 ) : (
                                     <p>

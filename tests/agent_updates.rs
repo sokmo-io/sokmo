@@ -14,9 +14,9 @@ use sokmo_engine::{FakeResponse, FakeRunner};
 async fn agent_server() -> laravel::Result<Server> {
     let site = Site::factory().create().await?;
     let mut server = Server::find_or_fail(site.server_id).await?;
-    let keys = ssh_keys::generate("sokmo-agent@test")?;
+    let keys = ssh_keys::generate("sokmo@test")?;
     update!(server {
-        ssh_user: "sokmo-agent",
+        ssh_user: "sokmo",
         ssh_private_key: None::<String>,
         ssh_public_key: None::<String>,
         agent_private_key: &keys.private_key,
@@ -25,7 +25,7 @@ async fn agent_server() -> laravel::Result<Server> {
     Ok(server)
 }
 
-/// The server reports `before` until `sokmo-helper update` runs, then `after` (or `before` again
+/// The server reports `before` until `sokmo-agent update` runs, then `after` (or `before` again
 /// when the update fails).
 fn helper(runner: &FakeRunner, before: &str, after: &str, update_works: bool) {
     let updated = Arc::new(AtomicBool::new(false));
@@ -39,19 +39,19 @@ fn helper(runner: &FakeRunner, before: &str, after: &str, update_works: bool) {
             update
         },
         if update_works {
-            FakeResponse::ok().stdout(format!("sokmo-helper {after}"))
+            FakeResponse::ok().stdout(format!("sokmo-agent {after}"))
         } else {
-            FakeResponse::exit(100).stderr("E: Unable to locate package sokmo-helper")
+            FakeResponse::exit(100).stderr("E: Unable to locate package sokmo-agent")
         },
     );
     let old = updated.clone();
     runner.on(
         move |command| command.key == "agent.version" && !old.load(Ordering::SeqCst),
-        FakeResponse::ok().stdout(format!("sokmo-helper {before} protocol 1 configured")),
+        FakeResponse::ok().stdout(format!("sokmo-agent {before} protocol 1 configured")),
     );
     runner.on(
         |command| command.key == "agent.version",
-        FakeResponse::ok().stdout(format!("sokmo-helper {after} protocol 1 configured")),
+        FakeResponse::ok().stdout(format!("sokmo-agent {after} protocol 1 configured")),
     );
 }
 
@@ -59,14 +59,14 @@ fn helper(runner: &FakeRunner, before: &str, after: &str, update_works: bool) {
 async fn an_old_helper_is_updated_and_the_diary_says_so(app: Application) -> laravel::Result<()> {
     let remote = support::FakeRemote::new();
     let runner = remote.runner();
-    helper(&runner, "0.2.0", "0.3.0", true);
+    helper(&runner, "0.3.0", "0.4.0", true);
     let mut server = agent_server().await?;
     let connection = remote.connect(&server).await?;
 
-    assert_eq!(keep_current(&connection, &mut server).await?, Some((0, 3, 0)));
+    assert_eq!(keep_current(&connection, &mut server).await?, Some((0, 4, 0)));
     let saved = Server::find_or_fail(server.id).await?;
-    assert_eq!(saved.helper_version.as_deref(), Some("0.3.0"));
-    assert_eq!(saved.helper_error, None);
+    assert_eq!(saved.agent_version.as_deref(), Some("0.4.0"));
+    assert_eq!(saved.agent_update_error, None);
     assert_eq!(runner.keys(), ["agent.version", "agent.update", "agent.version"]);
     app.assert_database_has(
         "audit_logs",
@@ -81,11 +81,11 @@ async fn an_old_helper_is_updated_and_the_diary_says_so(app: Application) -> lar
 async fn a_current_helper_is_left_alone(_app: Application) -> laravel::Result<()> {
     let remote = support::FakeRemote::new();
     let runner = remote.runner();
-    helper(&runner, "0.3.0", "0.3.0", true);
+    helper(&runner, "0.4.0", "0.4.0", true);
     let mut server = agent_server().await?;
     let connection = remote.connect(&server).await?;
 
-    assert_eq!(keep_current(&connection, &mut server).await?, Some((0, 3, 0)));
+    assert_eq!(keep_current(&connection, &mut server).await?, Some((0, 4, 0)));
     assert_eq!(runner.keys(), ["agent.version"]);
 
     Ok(())
@@ -101,8 +101,8 @@ async fn a_failed_update_is_reported_and_retried_hourly(app: Application) -> lar
 
     assert_eq!(keep_current(&connection, &mut server).await?, Some((0, 2, 0)));
     let saved = Server::find_or_fail(server.id).await?;
-    let error = saved.helper_error.clone().unwrap_or_default();
-    assert!(error.contains("older than the 0.3.0"), "{error}");
+    let error = saved.agent_update_error.clone().unwrap_or_default();
+    assert!(error.contains("older than the 0.4.0"), "{error}");
     assert!(error.contains("Unable to locate package"), "{error}");
     app.assert_database_has(
         "audit_logs",
@@ -153,23 +153,23 @@ async fn settings_a_failed_postinst_left_out_are_applied_again(app: Application)
             }
             configure
         },
-        FakeResponse::ok().stdout("sokmo-helper 0.3.0 is configured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.4.0 is configured"),
     );
     let state = configured.clone();
     runner.on(
         move |command| command.key == "agent.version" && !state.load(Ordering::SeqCst),
-        FakeResponse::ok().stdout("sokmo-helper 0.3.0 protocol 1 unconfigured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.4.0 protocol 1 unconfigured"),
     );
     runner.on(
         |command| command.key == "agent.version",
-        FakeResponse::ok().stdout("sokmo-helper 0.3.0 protocol 1 configured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.4.0 protocol 1 configured"),
     );
     let mut server = agent_server().await?;
     let connection = remote.connect(&server).await?;
 
     keep_current(&connection, &mut server).await?;
     assert_eq!(runner.keys(), ["agent.version", "agent.configure", "agent.version"]);
-    assert_eq!(Server::find_or_fail(server.id).await?.helper_error, None);
+    assert_eq!(Server::find_or_fail(server.id).await?.agent_update_error, None);
     app.assert_database_has(
         "audit_logs",
         serde_json::json!({ "action": "agent.configure", "result": "succeeded" }),

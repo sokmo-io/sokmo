@@ -8,7 +8,7 @@ All of it targets **Ubuntu 24.04 LTS on x86_64**, the only server OS Sokmo v0.1 
 ops/
   provision/01-connect.sh … 08-agent.sh   one script per provision step
   provision/health/*.sh                    read-only checks the panel runs later (disk, memory, reboot)
-  sokmo-helper                             Linux x86_64 binary added when packaging the panel
+  sokmo-agent                             Linux x86_64 binary added when packaging the panel
   templates/                               systemd units, Caddy site block, cron entry for each site
   install.sh                               one-line installer for the panel itself
   github-actions/deploy-rust.yml           release build workflow for Laravel for Rust apps
@@ -17,24 +17,24 @@ ops/
 
 ## Provision scripts
 
-The panel runs steps 1–7 as root using `ProvisionPlan`. Step 8 needs the helper binary on stdin and a second SSH connection, so the provisioning job runs it separately. A retry resumes at the failed step. A switched server cannot run provisioning through the agent.
+The panel runs steps 1–7 as root using `ProvisionPlan`. Step 8 installs the Sokmo agent and then needs a second SSH connection, as `sokmo`, so the provisioning job runs it separately. A retry resumes at the failed step. A switched server cannot run provisioning through the agent.
 
 | Script | Step | What it does | Input |
 |---|---|---|---|
 | `01-connect.sh` | connect | Checks root, Ubuntu 24.04, x86_64, systemd, 2 GB free disk, DNS and HTTPS to the package repositories. Warns about a container, an unsynchronized clock or a pending reboot. Prints the host's CPU, memory and disk. Changes nothing. | |
 | `02-packages.sh` | packages | Waits for cloud-init and for running `apt-daily` / `unattended-upgrades` jobs, runs `apt-get update` (3 tries) and `upgrade`, installs `sudo ca-certificates curl gnupg tar unzip cron logrotate ufw unattended-upgrades needrestart fail2ban python3-systemd`. Then sets up the base system (see [Base system](#base-system-step-2)): daily unattended security upgrades with automatic reboot off, needrestart in list mode, the journal capped at 500 MB, and a swap file on servers under 3 GB of memory. | |
-| `03-sokmo-user.sh` | sokmo user | Creates the `sokmo` user (no usable password) and authorizes the panel's public key once. Sites do not run as it: each site gets its own `site_<id>` user when it is set up. The user is not in `systemd-journal` (a server set up earlier is taken out of it), so apps cannot read other services' logs; the panel reads logs over its own connection. | `SOKMO_PUBLIC_KEY` |
+| `03-sokmo-user.sh` | sokmo user | Creates `sokmo`, the account the panel logs in as once the server runs through the Sokmo agent: no password, no key in its home (step 8 authorizes the agent key in a root-owned file), only its own group. Records its uid in `/var/lib/sokmo/agent-uid` so step 8 adopts nothing else. Sites never run as it: each gets its own `site_<id>` user. | none |
 | `04-ssh-keys-only.sh` | SSH keys only | Writes `/etc/ssh/sshd_config.d/00-sokmo.conf`: no password or keyboard-interactive login, root by key only. | |
 | `05-postgresql.sh` | PostgreSQL | Adds the PGDG apt repository (the key file must hold exactly one key, with the published fingerprint), installs `postgresql-<version>`, checks the `<version>/main` cluster answers on port 5432, fails unless it listens on localhost only, stores SCRAM passwords, and `pg_hba.conf` allows nothing but peer on the local socket and SCRAM from 127.0.0.1 and ::1, and lets unattended-upgrades install PGDG's minor releases (see [PostgreSQL versions](#postgresql-versions-step-5)). | `SOKMO_POSTGRES_VERSION`: 17, 18 or 19 (18 when unset) |
 | `06-firewall.sh` | firewall | ufw: allow SSH, 80/tcp, 443/tcp and 443/udp (HTTP/3), then deny the rest of incoming. Then fail2ban's `sshd` jail on the same SSH ports (see [fail2ban](#fail2ban-step-6)). | `SOKMO_PANEL_IP` (optional) |
 | `07-caddy.sh` | Caddy | Installs Caddy from its official apt repository (key fingerprint checked as in step 5, source line written by the script); `/etc/caddy/Caddyfile` imports `/etc/caddy/sites/*.caddy` and moves Caddy's admin API from `localhost:2019`, which every local process could reach, to the Unix socket `/run/caddy/admin.sock` in a directory only the `caddy` user can enter (a systemd drop-in, `RuntimeDirectory=caddy` mode 0700; the first run restarts Caddy once). Creates `/var/log/caddy` and warns when logrotate also rotates it (see [Caddy logs](#caddy-logs-step-7)). | `SOKMO_ACME_EMAIL` (optional) |
-| `08-agent.sh` | Agent | Adds https://apt.sokmo.io (its key is installed only if the fingerprint is `8597670E85292A56A2DAFC9F4B466E8DF9B596A7`), pins it to `sokmo-helper` alone, lets unattended-upgrades update it, installs `sokmo-helper`, creates the restricted agent account and key file, checks sudoers and the SSH configuration, and reloads SSH. | `SOKMO_APT_KEY` (from `ops/provision/sokmo-archive-keyring.asc`), `SOKMO_AGENT_KEY`, optional `SOKMO_IMPORTS` |
+| `08-agent.sh` | Agent | Adds https://apt.sokmo.io (its key is installed only if the fingerprint is `8597670E85292A56A2DAFC9F4B466E8DF9B596A7`), pins it to `sokmo-agent` alone, lets unattended-upgrades update it, installs `sokmo-agent`, creates the restricted agent account and key file, checks sudoers and the SSH configuration, and reloads SSH. | `SOKMO_APT_KEY` (from `ops/provision/sokmo-archive-keyring.asc`), `SOKMO_AGENT_KEY`, optional `SOKMO_IMPORTS` |
 
 Run one of steps 1–7 by streaming it to `bash` on the server, with any input in the environment:
 
 ```shell
 ssh root@203.0.113.10 'bash -s' < ops/provision/02-packages.sh
-ssh root@203.0.113.10 "SOKMO_PUBLIC_KEY='ssh-ed25519 AAAA... sokmo' bash -s" < ops/provision/03-sokmo-user.sh
+ssh root@203.0.113.10 'bash -s' < ops/provision/03-sokmo-user.sh
 ```
 
 The engine must quote input values for the remote shell (they pass through `ssh`'s command line).
@@ -47,19 +47,19 @@ The engine stops a step after 20 minutes, and a dropped SSH connection can leave
 
 New servers switch automatically. On a ready server using root, an owner or admin can choose **Switch to the Sokmo agent**. Make sure you have your own working administrator key or console access. The switch restarts running services and retires the panel’s bootstrap key from the standard `authorized_keys` files for `root` and `sokmo`. Other keys and root SSH policy stay in place. If a provider supplies keys through another mechanism, check that mechanism separately.
 
-`sokmo-helper` is a signed package from https://apt.sokmo.io (built and published by [sokmo-io/apt](https://github.com/sokmo-io/apt)), for amd64 and arm64. The panel never sends the binary. Each server trusts the repository key only after checking its fingerprint, only for `sokmo-helper` (an apt pin).
+`sokmo-agent` is a signed package from https://apt.sokmo.io (built and published by [sokmo-io/apt](https://github.com/sokmo-io/apt)), for amd64 and arm64. The panel never sends the binary. Each server trusts the repository key only after checking its fingerprint, only for `sokmo-agent` (an apt pin).
 
 **Keeping every server current.** Three things keep the agent up to date on every server, with nobody running scripts by hand:
 
-- The package's `postinst` runs `sokmo-helper configure` after every install and upgrade. It writes the sshd rule (`/etc/ssh/sshd_config.d/90-sokmo.conf`, put back if sshd rejects it), sudoers (checked with `visudo`) and the root-owned key directories, so a new helper always brings the settings it needs.
-- unattended-upgrades installs new helper packages within a day.
-- The panel needs at least the helper version in `sokmo_engine::agent::REQUIRED_HELPER`. Every five minutes, with the metrics, it reads each agent server's version and runs `sokmo-helper update` (apt, Sokmo's repository only) when it is older, at most once an hour per server. The server page shows the version and any failure, and the diary records each update.
+- The package's `postinst` runs `sokmo-agent configure` after every install and upgrade. It writes the sshd rule (`/etc/ssh/sshd_config.d/90-sokmo.conf`, put back if sshd rejects it), sudoers (checked with `visudo`) and the root-owned key directories, so a new helper always brings the settings it needs.
+- unattended-upgrades installs new agent packages within a day.
+- The panel needs at least the agent version in `sokmo_engine::agent::REQUIRED_AGENT`. Every five minutes, with the metrics, it reads each agent server's version and runs `sokmo-agent update` (apt, Sokmo's repository only) when it is older, at most once an hour per server. The server page shows the version and any failure, and the diary records each update.
 
-The root script installs `/usr/sbin/sokmo-helper` (root, 0755, from the package; a copy left in `/usr/local/sbin` by an earlier version is removed), `/etc/sudoers.d/sokmo` (0440) and a restricted public key outside the agent’s home. The panel reconnects with a fresh per-server key, checks protocol 1, and applies the sites before committing the new login. The server page shows errors. Retry after fixing any collision or mismatch. Existing site imports require root approval by ID and owner, a matching account and home, and all four managed files matching the current or previous templates. Review unexpected files with an administrator. Never grant the agent broader sudo to work around a failure.
+The root script installs `/usr/sbin/sokmo-agent` (root, 0755, from the package; a copy left in `/usr/local/sbin` by an earlier version is removed), `/etc/sudoers.d/sokmo` (0440) and a restricted public key outside the agent’s home. The panel reconnects with a fresh per-server key, checks protocol 1, and applies the sites before committing the new login. The server page shows errors. Retry after fixing any collision or mismatch. Existing site imports require root approval by ID and owner, a matching account and home, and all four managed files matching the current or previous templates. Review unexpected files with an administrator. Never grant the agent broader sudo to work around a failure.
 
-If the connection drops during the final key removal, check which key is still authorized before retrying. Restore only the panel’s bootstrap public key from the server page if needed. The panel retains the encrypted candidate during this transition. Once switched, verify that the old key fails on both accounts, your own login still works, and `sudo -l -U sokmo-agent` lists only the helper as root and dash as members of `sokmo-sites`. Keep that group exclusive to managed site users.
+If the connection drops during the final key removal, check which key is still authorized before retrying. Restore only the panel’s bootstrap public key from the server page if needed. The panel retains the encrypted candidate during this transition. Once switched, verify that the old key fails on both accounts, your own login still works, and `sudo -l -U sokmo` lists only the agent as root and dash as members of `sokmo-sites`. Keep that group exclusive to managed site users.
 
-The helper reads at most 64 KiB of JSON. `site apply` accepts the settings in `sokmo_engine::agent::SiteSpec`. `db create <id>` accepts a JSON object containing a password. `version`, `unit <id> restart|start|stop|is-active web|workers|all`, `journal <id> web|worker|scheduler <lines>` and `site remove <id>` take no stdin. Removal unregisters the site and revokes group access while retaining the Unix account, home and database. The panel never runs package updates, firewall changes or arbitrary root scripts through this interface.
+The agent reads at most 64 KiB of JSON. `site apply` accepts the settings in `sokmo_engine::agent::SiteSpec`. `db create <id>` accepts a JSON object containing a password. `version`, `unit <id> restart|start|stop|is-active web|workers|all`, `journal <id> web|worker|scheduler <lines>` and `site remove <id>` take no stdin. Removal unregisters the site and revokes group access while retaining the Unix account, home and database. The panel never runs package updates, firewall changes or arbitrary root scripts through this interface.
 
 ### Live log lines
 
@@ -148,7 +148,7 @@ Step 6 uses `ufw allow` for SSH, not `ufw limit`: Sokmo opens a new SSH connecti
 
 ## Health scripts
 
-`provision/health/` holds read-only checks for the panel to run on a provisioned server, over SSH without sudo. Under `sokmo-agent` the full needrestart inspection is unavailable, so the service count is unknown. They change nothing, take no input, need nothing beyond Ubuntu's base system, and are not provision steps: the engine's `01-` to `08-` lookup does not see this directory.
+`provision/health/` holds read-only checks for the panel to run on a provisioned server, over SSH without sudo. Under `sokmo` the full needrestart inspection is unavailable, so the service count is unknown. They change nothing, take no input, need nothing beyond Ubuntu's base system, and are not provision steps: the engine's `01-` to `08-` lookup does not see this directory.
 
 Output contract, the same for all three:
 
@@ -244,7 +244,7 @@ curl -fsSL https://raw.githubusercontent.com/sokmo-io/sokmo/main/ops/install.sh 
 
 1. Resolves the release (the latest, or `--version v0.1.0`), downloads `sokmo-linux-x86_64.tar.gz` and `SHA256SUMS` from GitHub Releases, and stops unless the SHA-256 sums match.
 2. Runs provision steps 01, 02, 05, 06 and 07 from the downloaded release, so the panel server gets the same packages, PostgreSQL, firewall and Caddy as app servers. Step 04 is skipped: the person installing may be logged in with a password. It prints how to run it.
-3. Creates the `sokmo` user and `/home/sokmo/panel/{releases,shared}`, the same layout as a site. It stops (exit 3) if any of those paths, `shared/.env` or `current` is a symlink: the panel and the apps run as `sokmo`, and a root script that followed a planted link would change the file it points to.
+3. Creates the `sokmo-panel` user and `/home/sokmo-panel/panel/{releases,shared}`, the same layout as a site. It stops (exit 3) if any of those paths, `shared/.env` or `current` is a symlink: the panel and the apps run as `sokmo`, and a root script that followed a planted link would change the file it points to.
 4. Unpacks the release into `releases/<tag>/`, links `shared/storage`.
 5. On the first install: gets `APP_KEY` from `./sokmo key:generate --show`, writes `shared/.env` (mode 600, through `mktemp`) with `APP_ENV=production`, `APP_DEBUG=false` and `APP_URL=https://<domain>`, then creates the `sokmo` PostgreSQL role (random password, sent to `psql` on standard input, never on its command line) and database, and only then moves `.env` into place. It refuses to make a new key if the database already exists without its `.env`, because a new key cannot decrypt the stored secrets.
 6. Runs `./sokmo migrate --force` from the new release, then switches `current`.

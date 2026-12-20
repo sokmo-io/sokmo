@@ -1,7 +1,7 @@
 name: apt.sokmo.io index
 
 # Servers refuse apt.sokmo.io once its signed index passes Valid-Until, which
-# stops sokmo-helper updates everywhere. sokmo-io/apt re-signs it weekly; this
+# stops sokmo-agent updates everywhere. sokmo-io/apt re-signs it weekly; this
 # fails loudly, every day, when fewer than 14 days are left, so a stopped
 # schedule there cannot go unnoticed.
 on:

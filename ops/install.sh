@@ -12,7 +12,7 @@
 #
 # What it does: downloads the release and checks its SHA-256 sum, runs the
 # provision steps (packages, PostgreSQL 18, firewall, Caddy) from that release,
-# creates the `sokmo` user and the panel's database, writes .env with a new
+# creates the `sokmo-panel` user and the panel's database, writes .env with a new
 # APP_KEY, migrates, and starts the panel under systemd behind Caddy.
 #
 # Rerunning is safe and upgrades in place: .env, the database and storage are
@@ -27,8 +27,12 @@ version=latest
 domain=
 email=
 
-user=sokmo
-app_dir=/home/sokmo/panel
+# The panel runs as its own account. `sokmo` is the account the panel logs in as
+# on the servers it manages, so a server that also runs the panel keeps the two
+# apart. The panel's database and role are named sokmo.
+user=sokmo-panel
+app_dir=/home/sokmo-panel/panel
+db=sokmo
 binary=sokmo
 port=8000
 asset=sokmo-linux-x86_64.tar.gz
@@ -213,8 +217,8 @@ as_sokmo() { runuser -u "$user" -- "$@"; }
 
 database_exists() {
     local found
-    found=$(runuser -u postgres -- psql -XAtc "SELECT count(*) FROM pg_database WHERE datname = '$user'") ||
-        fail 3 "Cannot ask PostgreSQL whether the $user database exists. Is it running? See: pg_lsclusters"
+    found=$(runuser -u postgres -- psql -XAtc "SELECT count(*) FROM pg_database WHERE datname = '$db'") ||
+        fail 3 "Cannot ask PostgreSQL whether the $db database exists. Is it running? See: pg_lsclusters"
     [[ $found == 1 ]]
 }
 
@@ -225,7 +229,7 @@ create_database() {
     local password=$1
     # The password travels on standard input, not psql's command line, where `ps` would show it.
     # It is hex, so it needs no quoting inside \set.
-    psql_admin -v role="$user" <<SQL >/dev/null
+    psql_admin -v role="$db" <<SQL >/dev/null
 \set pw '$password'
 SELECT format('CREATE ROLE %I LOGIN', :'role') WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'role') \gexec
 SELECT format('ALTER ROLE %I WITH LOGIN PASSWORD %L', :'role', :'pw') \gexec
@@ -244,7 +248,7 @@ write_env() {
     else
         # A new APP_KEY could not decrypt the SSH keys and secrets already stored there.
         if database_exists; then
-            fail 2 "The $user database exists but $env_file is missing. Restore .env (its APP_KEY decrypts the stored secrets), or drop the database to start over."
+            fail 2 "The $db database exists but $env_file is missing. Restore .env (its APP_KEY decrypts the stored secrets), or drop the database to start over."
         fi
         info "Generating APP_KEY and the database credentials"
         local key password tmp
@@ -265,7 +269,7 @@ LOG_CHANNEL=stderr
 LOG_LEVEL=info
 
 DB_CONNECTION=postgres
-DATABASE_URL=postgres://$user:$password@127.0.0.1:5432/$user
+DATABASE_URL=postgres://$db:$password@127.0.0.1:5432/$db
 
 CACHE_STORE=database
 QUEUE_CONNECTION=database
@@ -275,7 +279,7 @@ EOF
         # database without the .env that goes with it.
         create_database "$password" || {
             rm -f "$tmp"
-            fail 3 "Could not create the $user database and role."
+            fail 3 "Could not create the $db database and role."
         }
         chown "$user:$user" "$tmp"
         mv -f "$tmp" "$env_file"

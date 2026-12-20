@@ -29,7 +29,7 @@ async fn provisioning_bootstraps_root_and_verifies_the_agent(app: Application) -
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-helper 0.1.0 protocol 1"),
+        FakeResponse::ok().stdout("sokmo-agent 0.1.0 protocol 1"),
     );
     runner.on_key(
         "provision.postgresql",
@@ -59,11 +59,9 @@ async fn provisioning_bootstraps_root_and_verifies_the_agent(app: Application) -
         ]
     );
     let history = runner.history();
-    assert!(
-        history[2]
-            .script
-            .contains("SOKMO_PUBLIC_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTests")
-    );
+    // Step 3 creates the sokmo account without any key: the agent key goes to a root-owned
+    // file in step 8.
+    assert!(!history[2].script.contains("SOKMO_PUBLIC_KEY"));
     assert!(!history[0].script.contains("sudo"));
     // Step 5 installs the version chosen for the server.
     assert!(
@@ -76,7 +74,7 @@ async fn provisioning_bootstraps_root_and_verifies_the_agent(app: Application) -
     let server = Server::find_or_fail(server.id).await?;
     assert_eq!(server.status, ServerStatus::Ready);
     assert_eq!(server.provision_step, 8);
-    assert_eq!(server.ssh_user, "sokmo-agent");
+    assert_eq!(server.ssh_user, "sokmo");
     assert!(server.agent_private_key.is_some());
     // The helper comes from apt.sokmo.io: the bootstrap carries Sokmo's APT key, not a binary.
     assert_eq!(history[7].stdin, None);
@@ -106,7 +104,7 @@ async fn a_failed_step_stops_provisioning_and_a_retry_continues_there(app: Appli
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-helper 0.1.0 protocol 1"),
+        FakeResponse::ok().stdout("sokmo-agent 0.1.0 protocol 1"),
     );
     runner.on_key(
         "provision.postgresql",
@@ -140,7 +138,7 @@ async fn a_failed_step_stops_provisioning_and_a_retry_continues_there(app: Appli
     let retry = support::FakeRemote::new().install(&app);
     retry.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-helper 0.1.0 protocol 1"),
+        FakeResponse::ok().stdout("sokmo-agent 0.1.0 protocol 1"),
     );
     app.job(ProvisionServer { server: failed }).await.assert_succeeded();
 
@@ -215,7 +213,7 @@ async fn the_panel_ip_reaches_the_firewall_step(app: Application) -> laravel::Re
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-helper 0.1.0 protocol 1"),
+        FakeResponse::ok().stdout("sokmo-agent 0.1.0 protocol 1"),
     );
     let server = new_server().await?;
 
@@ -237,7 +235,7 @@ async fn without_a_panel_ip_the_variable_is_not_sent(app: Application) -> larave
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-helper 0.1.0 protocol 1"),
+        FakeResponse::ok().stdout("sokmo-agent 0.1.0 protocol 1"),
     );
     let server = new_server().await?;
 
@@ -257,7 +255,7 @@ async fn a_panel_ip_that_is_not_an_address_stops_before_any_step(app: Applicatio
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-helper 0.1.0 protocol 1"),
+        FakeResponse::ok().stdout("sokmo-agent 0.1.0 protocol 1"),
     );
     let server = new_server().await?;
 
@@ -284,7 +282,7 @@ async fn incompatible_helper_keeps_the_bootstrap_identity(app: Application) -> l
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-helper 0.2.0 protocol 2"),
+        FakeResponse::ok().stdout("sokmo-agent 0.2.0 protocol 2"),
     );
     let server = new_server().await?;
     app.job(ProvisionServer { server: server.clone() })
@@ -309,7 +307,7 @@ async fn retry_finishes_provisioning_with_only_the_enrolled_agent(app: Applicati
         let key = app::services::ssh_keys::generate("agent@test")?;
         update!(server {
             status,
-            ssh_user: "sokmo-agent",
+            ssh_user: "sokmo",
             ssh_private_key: None::<String>,
             ssh_public_key: None::<String>,
             agent_private_key: key.private_key,
@@ -323,7 +321,7 @@ async fn retry_finishes_provisioning_with_only_the_enrolled_agent(app: Applicati
         let runner = support::FakeRemote::new().install(&app);
         runner.on_key(
             "agent.version",
-            FakeResponse::ok().stdout("sokmo-helper 0.1.0 protocol 1"),
+            FakeResponse::ok().stdout("sokmo-agent 0.1.0 protocol 1"),
         );
         app.job(ProvisionServer { server: server.clone() })
             .await

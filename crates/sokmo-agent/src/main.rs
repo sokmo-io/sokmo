@@ -58,7 +58,7 @@ fn main() -> Result<()> {
             } else {
                 "unconfigured"
             };
-            println!("sokmo-helper {} protocol {PROTOCOL} {state}", env!("CARGO_PKG_VERSION"));
+            println!("sokmo-agent {} protocol {PROTOCOL} {state}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
         ["configure"] if data.is_empty() => return system::configure(),
@@ -71,7 +71,7 @@ fn main() -> Result<()> {
         .write(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
-        .open("/run/sokmo-helper.lock")?;
+        .open("/run/sokmo-agent.lock")?;
     lock.lock()?;
     private_dir("/var/lib/sokmo")?;
     if args == ["retirement"] && data.is_empty() {
@@ -259,7 +259,7 @@ fn stop_excess(host: &impl Host, site: &SiteTarget) -> Result<()> {
 /// user and clears its crontab, so a revoked developer leaves nothing running.
 fn site_keys(host: &impl Host, id: u64, site: &SiteTarget, uid: u32, request: SiteKeys) -> Result<()> {
     request.validate()?;
-    // Requests run one at a time under the helper's lock; an older list than the last one
+    // Requests run one at a time under the agent's lock; an older list than the last one
     // applied came from a slow request and must not undo a later revoke.
     let stamp = registry::keys_version_path(id);
     let applied: u64 = host
@@ -294,7 +294,7 @@ fn site_keys(host: &impl Host, id: u64, site: &SiteTarget, uid: u32, request: Si
             effective
                 .lines()
                 .any(|line| line == "authorizedkeysfile /etc/ssh/sokmo/authorized_keys/%u"),
-            "sshd does not read {}'s keys from {KEYS_DIR}. Run `sokmo-helper configure` first.",
+            "sshd does not read {}'s keys from {KEYS_DIR}. Run `sokmo-agent configure` first.",
             site.user
         );
         deny_cron(host, &site.user)?;

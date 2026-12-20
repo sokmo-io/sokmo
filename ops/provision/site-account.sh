@@ -14,7 +14,7 @@ record() {
 }
 
 umask 077
-exec 9>/run/sokmo-helper.lock
+exec 9>/run/sokmo-agent.lock
 flock 9
 [ ! -L "$state" ] || fail "Unsafe registry directory $state"
 if [ ! -e "$state" ]; then mkdir "$state"; fi

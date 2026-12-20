@@ -51,10 +51,10 @@ pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> la
         }
     };
 
-    // Servers on the agent get the sokmo-helper this panel needs before anything else runs.
+    // Servers on the agent get the sokmo-agent this panel needs before anything else runs.
     let mut current = server.clone();
     if let Err(error) = actions::agent_updates::keep_current(&connection, &mut current).await {
-        tracing::warn!(server_id = server.id, %error, "could not check the sokmo-helper version");
+        tracing::warn!(server_id = server.id, %error, "could not check the sokmo-agent version");
     }
     // SSH key grants or revokes the server did not get yet.
     if let Err(error) = actions::site_keys::reconcile(&connection, &mut current).await {

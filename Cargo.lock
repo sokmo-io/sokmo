@@ -4165,6 +4165,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "sokmo-agent"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "serde",
+ "serde_json",
+ "sokmo-engine",
+ "tempfile",
+]
+
+[[package]]
 name = "sokmo-engine"
 version = "0.1.0"
 dependencies = [
@@ -4193,18 +4205,6 @@ dependencies = [
  "thiserror",
  "tokio",
  "url",
-]
-
-[[package]]
-name = "sokmo-helper"
-version = "0.3.0"
-dependencies = [
- "anyhow",
- "libc",
- "serde",
- "serde_json",
- "sokmo-engine",
- "tempfile",
 ]
 
 [[package]]

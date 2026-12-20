@@ -77,18 +77,18 @@ Sokmo is written in Rust, so it should feel instant and stay light on small serv
 
 ### 1.2 No permanent root SSH
 
-**Stage 1 implemented and checked on an Ubuntu 24.04 droplet (20 Dec 2026):** the switch, a deploy, logs and restarts through the agent work; sudo refuses root, postgres, other users, other shells, `-E` and sudoedit; the helper refuses a taken domain or port, port 22, panel names, a changed identity, unknown fields and path tricks. Still to test: a fresh provision ending in the switch, an interrupted switch, and Caddy recovery. Root SSH stays enabled. New servers enroll at the end of provisioning. Owners and admins can use **Switch to the Sokmo agent** on existing servers. Until then those servers continue to use root.
+**Stage 1 implemented and checked on an Ubuntu 24.04 droplet (20 Dec 2026):** the switch, a deploy, logs and restarts through the agent work; sudo refuses root, postgres, other users, other shells, `-E` and sudoedit; the agent refuses a taken domain or port, port 22, panel names, a changed identity, unknown fields and path tricks. Still to test: a fresh provision ending in the switch, an interrupted switch, and Caddy recovery. Root SSH stays enabled. New servers enroll at the end of provisioning. Owners and admins can use **Switch to the Sokmo agent** on existing servers. Until then those servers continue to use root.
 
 | Identity | Used for |
 |---|---|
 | `root` | Bootstrap and recovery with an independent administrator key. Enrollment retires the panel’s old key from root and `sokmo`. |
-| `sokmo-agent` | Per-server SSH key with `restrict`, health checks, the fixed root helper, and dash as a member of `sokmo-sites`. |
+| `sokmo` | Per-server SSH key with `restrict`, health checks, the fixed root program sokmo-agent, and dash as a member of `sokmo-sites`. |
 | `site_<id>` | One site’s files, environment, releases and processes. The primary group stays private. |
 | Developer accounts | Named people with their own keys, limited to the sites they are given, no sudo by default. |
 
-The panel checks the pinned host key, helper protocol and every site registration before switching. The helper validates each operation against a root-owned registry, embeds its templates, and filters logs by UID. Confirm effective sudo and SSH restrictions, imported sites, interrupted enrollment, key retirement, deployment, rollback, file collisions and recovery on disposable Ubuntu 24.04 hosts before release.
+The panel checks the pinned host key, agent protocol and every site registration before switching. The agent validates each operation against a root-owned registry, embeds its templates, and filters logs by UID. Confirm effective sudo and SSH restrictions, imported sites, interrupted enrollment, key retirement, deployment, rollback, file collisions and recovery on disposable Ubuntu 24.04 hosts before release.
 
-**Stage 2 done (20 Dec 2026).** `sokmo-io/apt` builds `sokmo-helper` for amd64 and arm64 by hand-run workflow, signs the indexes with `Sokmo APT Signing Key` (fingerprint `8597670E85292A56A2DAFC9F4B466E8DF9B596A7`, private key only in that repository's secrets and the owner's password manager) and publishes to the R2 bucket behind `apt.sokmo.io` (packages cached 30 days, indexes 5 minutes, $5 budget alert). Servers install the key only after checking that fingerprint, with `signed-by` and an apt pin that allows `sokmo-helper` alone, and unattended-upgrades keeps it current. Checked on the test droplet. Every server keeps the agent current (20 Dec 2026): the package's postinst runs `sokmo-helper configure` (sshd rule, sudoers, key directories) on every upgrade, unattended-upgrades installs new versions daily, and the panel updates any agent server older than `REQUIRED_HELPER` through `sokmo-helper update`, at most hourly, recording it in the diary and on the server page.
+**Stage 2 done (20 Dec 2026).** `sokmo-io/apt` builds `sokmo-agent` for amd64 and arm64 by hand-run workflow, signs the indexes with `Sokmo APT Signing Key` (fingerprint `8597670E85292A56A2DAFC9F4B466E8DF9B596A7`, private key only in that repository's secrets and the owner's password manager) and publishes to the R2 bucket behind `apt.sokmo.io` (packages cached 30 days, indexes 5 minutes, $5 budget alert). Servers install the key only after checking that fingerprint, with `signed-by` and an apt pin that allows `sokmo-agent` alone, and unattended-upgrades keeps it current. Checked on the test droplet. Every server keeps the agent current (20 Dec 2026): the package's postinst runs `sokmo-agent configure` (sshd rule, sudoers, key directories) on every upgrade, unattended-upgrades installs new versions daily, and the panel updates any agent server older than `REQUIRED_AGENT` through `sokmo-agent update`, at most hourly, recording it in the diary and on the server page.
 
 Then add an optional **Turn off root login** button. Require a verified independent human administrator key and sudo access. Keep the original session open, schedule rollback, validate `sshd -t` and effective `sshd -T -C` settings, reload, then reconnect independently before cancelling rollback. Explain provider rescue requirements. Removing a server should revoke the agent key.
 
@@ -97,7 +97,7 @@ Then add an optional **Turn off root login** button. Require a verified independ
 - Each user can add their public keys in their profile.
 - An owner grants a key access to a server or a site, which creates a developer account (or adds the key to the site user) and logs it in the audit log.
 - Revoking a key removes it from every server.
-- **Done (20 Dec 2026), for sites:** people add keys in Settings → SSH keys (parsed and fingerprinted; options, extra lines, DSA and RSA under 3072 bits refused). Owners and admins grant a team member's key on a site's SSH access card; the helper (`site keys`) writes it to a root-owned file that sshd reads for `sokmo-sites` members (`Match Group sokmo-sites`), so a site cannot add keys for itself, and gives the site user a login shell only while it has keys. Revoking, or deleting the key, rewrites the file on every affected server. Needs the server on the Sokmo agent. Server-level developer accounts (outside a site) are not built: no need found yet.
+- **Done (20 Dec 2026), for sites:** people add keys in Settings → SSH keys (parsed and fingerprinted; options, extra lines, DSA and RSA under 3072 bits refused). Owners and admins grant a team member's key on a site's SSH access card; the agent (`site keys`) writes it to a root-owned file that sshd reads for `sokmo-sites` members (`Match Group sokmo-sites`), so a site cannot add keys for itself, and gives the site user a login shell only while it has keys. Revoking, or deleting the key, rewrites the file on every affected server. Needs the server on the Sokmo agent. Server-level developer accounts (outside a site) are not built: no need found yet.
 
 ## Phase 2: backups and recovery (P0)
 
@@ -285,8 +285,8 @@ Either way, the channel form tests the connection by sending a real message.
 
 - **Done (20 Dec 2026):** the repositories live in the GitHub organization `sokmo-io`.
 - Repositories for the parts Sokmo builds itself, with plain names:
-  - `sokmo-io/sokmo`: the panel, the engine, the helper and the MCP server (private until release).
-  - `sokmo-io/apt`: public; builds, signs and publishes the `.deb` packages (the helper first) to `apt.sokmo.io`. Public, so servers download without a token and its Actions minutes are free.
+  - `sokmo-io/sokmo`: the panel, the engine, the agent and the MCP server (private until release).
+  - `sokmo-io/apt`: public; builds, signs and publishes the `.deb` packages (the agent first) to `apt.sokmo.io`. Public, so servers download without a token and its Actions minutes are free.
   - `sokmo-io/proxy`: the Pingora web server (Phase 4), when work on it starts.
   - `sokmo-io/sokmo-hello`: the test app.
 - Split reusable parts into their own crates and repositories when another project needs them, not before. Candidates are the deploy and provision engine, the GitHub App client, the MCP server and the future proxy. Until then they stay in this workspace, where changes are cheap.

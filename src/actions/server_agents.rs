@@ -57,7 +57,7 @@ pub async fn enroll(remote: &dyn Remote, server: &mut Server) -> laravel::Result
         // The first connection may have pinned a host key. Never perform a second TOFU for the agent.
         *server = Server::find_or_fail(server.id).await?;
         if server.agent_private_key.is_none() {
-            let keys = ssh_keys::generate(&format!("sokmo-agent@{}", server.public_id))?;
+            let keys = ssh_keys::generate(&format!("sokmo@{}", server.public_id))?;
             update!(server {
                 agent_private_key: &keys.private_key,
                 agent_phase: Some(AgentPhase::KeyStored),
@@ -103,8 +103,8 @@ async fn verify(remote: &dyn Remote, server: &Server) -> laravel::Result<Connect
     let connection = remote.connect(server).await?;
     let version = require(&connection, &agent::version()).await?;
     let fields: Vec<_> = version.last_line().split_whitespace().collect();
-    if !matches!(fields.as_slice(), ["sokmo-helper", _, "protocol", v] if v.parse::<u32>() == Ok(agent::PROTOCOL)) {
-        return Err(laravel::Error::msg("The installed helper protocol is incompatible."));
+    if !matches!(fields.as_slice(), ["sokmo-agent", _, "protocol", v] if v.parse::<u32>() == Ok(agent::PROTOCOL)) {
+        return Err(laravel::Error::msg("The installed agent protocol is incompatible."));
     }
     Ok(connection)
 }

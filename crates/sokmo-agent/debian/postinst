@@ -1,0 +1,11 @@
+#!/bin/sh
+# Brings the server-wide settings in line with this agent version after every
+# install and upgrade: the sshd rule, sudoers and key directories. The logic is
+# in the agent itself (`sokmo-agent configure`), so it is tested with it.
+# If it fails, dpkg leaves the package unconfigured and `sokmo-agent version`
+# reports `unconfigured`; the panel shows that and runs configure again.
+set -eu
+case "${1:-}" in
+    configure) exec /usr/sbin/sokmo-agent configure </dev/null ;;
+    *) exit 0 ;;
+esac

@@ -59,14 +59,14 @@ async fn switches_only_after_registering_existing_sites(app: Application) -> lar
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-helper 0.1.0 protocol 1"),
+        FakeResponse::ok().stdout("sokmo-agent 0.1.0 protocol 1"),
     );
     let (server, site) = existing().await?;
     app.job(SwitchServerAgent { server: server.clone() })
         .await
         .assert_succeeded();
     let saved = Server::find_or_fail(server.id).await?;
-    assert_eq!(saved.ssh_user, "sokmo-agent");
+    assert_eq!(saved.ssh_user, "sokmo");
     assert!(saved.ssh_private_key.is_none());
     assert!(saved.agent_private_key.is_some() && saved.agent_private_key != server.ssh_private_key);
     assert_eq!(
@@ -76,7 +76,7 @@ async fn switches_only_after_registering_existing_sites(app: Application) -> lar
     let history = runner.history();
     assert!(history[0].script.contains(&format!("{}:{}", site.id, site.public_id)));
     assert!(!history[0].script.contains(server.ssh_public_key.as_deref().unwrap()));
-    assert_eq!(history[1].script, "sudo -n /usr/sbin/sokmo-helper version");
+    assert_eq!(history[1].script, "sudo -n /usr/sbin/sokmo-agent version");
     let spec: sokmo_engine::agent::SiteSpec = serde_json::from_slice(history[2].stdin.as_ref().unwrap())?;
     assert_eq!(spec.owner, site.public_id.to_string());
     Ok(())
@@ -87,7 +87,7 @@ async fn an_import_failure_keeps_root_and_reports_the_reason(app: Application) -
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-helper 0.1.0 protocol 1"),
+        FakeResponse::ok().stdout("sokmo-agent 0.1.0 protocol 1"),
     );
     runner.on_key("site.apply", FakeResponse::exit(1).stderr("Unmanaged unit"));
     let (server, _) = existing().await?;
@@ -123,7 +123,7 @@ async fn agent_setup_registers_before_creating_the_database(app: Application) ->
     assert!(
         history[1]
             .script
-            .ends_with(&format!("sokmo-helper db create {}", site.id))
+            .ends_with(&format!("sokmo-agent db create {}", site.id))
     );
     for command in &history[2..] {
         assert!(
@@ -149,9 +149,9 @@ async fn failed_key_read_stops_an_agent_environment_write(_app: Application) -> 
 }
 
 async fn install_agent(server: &mut Server) -> laravel::Result<()> {
-    let keys = ssh_keys::generate("sokmo-agent@test")?;
+    let keys = ssh_keys::generate("sokmo@test")?;
     update!(server {
-        ssh_user: "sokmo-agent",
+        ssh_user: "sokmo",
         ssh_private_key: None::<String>,
         ssh_public_key: None::<String>,
         agent_private_key: &keys.private_key,
@@ -165,7 +165,7 @@ async fn install_agent(server: &mut Server) -> laravel::Result<()> {
 async fn fake_requires_the_selected_identitys_own_key(_app: Application) -> laravel::Result<()> {
     let fake = support::FakeRemote::new();
     let (mut server, _) = existing().await?;
-    server.ssh_user = "sokmo-agent".into();
+    server.ssh_user = "sokmo".into();
     assert!(fake.connect(&server).await.is_err());
     install_agent(&mut server).await?;
     assert!(fake.connect(&server).await?.agent());
@@ -178,7 +178,7 @@ fn compatible(app: &Application) -> sokmo_engine::FakeRunner {
     let runner = support::FakeRemote::new().install(app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-helper 0.1.0 protocol 1"),
+        FakeResponse::ok().stdout("sokmo-agent 0.1.0 protocol 1"),
     );
     runner
 }
@@ -212,7 +212,7 @@ async fn interrupted_bootstrap_reuses_the_saved_key_and_resumes_after_install(ap
         .await
         .assert_succeeded();
     assert_eq!(last.keys(), ["agent.version", "site.apply", "agent.retire_key"]);
-    assert_eq!(Server::find_or_fail(server.id).await?.ssh_user, "sokmo-agent");
+    assert_eq!(Server::find_or_fail(server.id).await?.ssh_user, "sokmo");
     Ok(())
 }
 
@@ -229,7 +229,7 @@ async fn a_lost_retirement_reply_resumes_through_the_verified_agent(app: Applica
             .assert_succeeded();
         let mut saved = Server::find_or_fail(server.id).await?;
         assert_eq!(saved.agent_phase, Some(AgentPhase::Verified));
-        assert_eq!(saved.ssh_user, "sokmo-agent");
+        assert_eq!(saved.ssh_user, "sokmo");
         assert!(saved.can_switch_agent() && !saved.switching_agent);
         assert_eq!(saved.ssh_private_key, server.ssh_private_key);
         let retry = compatible(&app);

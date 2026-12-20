@@ -847,7 +847,7 @@ mod tests {
             ..site()
         };
         let secret = "DATABASE_URL=postgres://app:s3cret@127.0.0.1/app\n";
-        let command = env_write_command(&server("sokmo"), &site, secret).unwrap();
+        let command = env_write_command(&server("ubuntu"), &site, secret).unwrap();
         assert!(!command.script.contains("s3cret") && !command.display.contains("s3cret"));
         assert!(!format!("{command:?}").contains("s3cret"));
         let exit = LocalRunner::new()
@@ -886,7 +886,7 @@ mod tests {
 
         let path = switch_user_stub(&dir);
         let run = |contents: &'static str| {
-            let command = env_write_command(&server("sokmo"), &site, contents).unwrap();
+            let command = env_write_command(&server("ubuntu"), &site, contents).unwrap();
             let path = path.clone();
             async move {
                 let mut running = LocalRunner::new().with_path(&path).run(&command).await.unwrap();

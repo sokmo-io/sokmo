@@ -40,7 +40,7 @@
 
 | Area | What you get |
 |---|---|
-| Servers | Provision an Ubuntu 24.04 server over SSH in seven idempotent steps: packages, a locked-down `sokmo` user, key-only SSH, PostgreSQL (17, 18 or 19, with automatic minor updates), ufw and fail2ban, and Caddy with automatic HTTPS. Host keys are pinned. CPU, memory and disk are measured. |
+| Servers | Provision an Ubuntu 24.04 server over SSH in eight idempotent steps: packages, a locked-down `sokmo` login account, key-only SSH, PostgreSQL (17, 18 or 19, with automatic minor updates), ufw and fail2ban, Caddy with automatic HTTPS, and the Sokmo agent: the panel then logs in as `sokmo`, whose only root power is the signed `sokmo-agent` program from apt.sokmo.io, kept current on every server. Host keys are pinned. CPU, memory and disk are measured. |
 | Sites | Laravel for Rust and Go sites, each with its own Unix user (sites cannot read each other's files), memory and task limits, systemd units, queue workers, scheduler and PostgreSQL database. A `.env` editor that never sends values back to the browser. |
 | Deploys | Build in GitHub Actions and deploy the artifact through a GitHub App. Each deploy is a timeline of steps with live logs, a `/up` check and an automatic rollback. Deploy, roll back and restart by hand from the panel too. |
 | Health | `/up` checked every minute, a 90-day uptime history, and alerts when a site goes down or a disk fills up. |

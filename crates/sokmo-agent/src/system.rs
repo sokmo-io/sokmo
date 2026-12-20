@@ -1,7 +1,7 @@
-//! Server-wide settings the helper depends on, and its own updates.
+//! Server-wide settings the agent depends on, and its own updates.
 //!
 //! `configure` is the one place that writes them. The package's postinst runs it after every
-//! install or upgrade, and the agent bootstrap runs it too, so a new helper version always brings
+//! install or upgrade, and the agent bootstrap runs it too, so a new agent version always brings
 //! the settings it needs, on every server, without anyone running a script by hand.
 
 use std::fs;
@@ -16,10 +16,10 @@ use crate::host::{metadata, read, remove, replace};
 pub const SSHD_CONF_PATH: &str = "/etc/ssh/sshd_config.d/90-sokmo.conf";
 /// The name earlier bootstraps wrote; removed once the new file is in place.
 const LEGACY_SSHD_CONF: &str = "/etc/ssh/sshd_config.d/90-sokmo-agent.conf";
-pub const SSHD_CONF: &str = "# Managed by the sokmo-helper package; it is rewritten on every update.
+pub const SSHD_CONF: &str = "# Managed by the sokmo-agent package; it is rewritten on every update.
 # The agent and site users log in only with keys in root-owned files, never
 # with a file in their own home that a site could write.
-Match User sokmo-agent
+Match User sokmo
     AuthorizedKeysFile /etc/ssh/sokmo/authorized_keys/%u
 Match Group sokmo-sites
     AuthorizedKeysFile /etc/ssh/sokmo/authorized_keys/%u
@@ -27,11 +27,11 @@ Match all
 ";
 
 pub const SUDOERS_PATH: &str = "/etc/sudoers.d/sokmo";
-/// The agent may run the helper as root and dash as a site user, with nothing from its
+/// The agent may run the agent as root and dash as a site user, with nothing from its
 /// environment. Nothing else.
-pub const SUDOERS: &str = "Defaults:sokmo-agent env_reset, !setenv
-sokmo-agent ALL=(root) NOPASSWD: NOSETENV: /usr/sbin/sokmo-helper
-sokmo-agent ALL=(%sokmo-sites) NOPASSWD: NOSETENV: /usr/bin/dash
+pub const SUDOERS: &str = "Defaults:sokmo env_reset, !setenv
+sokmo ALL=(root) NOPASSWD: NOSETENV: /usr/sbin/sokmo-agent
+sokmo ALL=(%sokmo-sites) NOPASSWD: NOSETENV: /usr/bin/dash
 ";
 
 /// Where apt finds Sokmo's repository; the key is installed by the bootstrap after it checked its
@@ -39,15 +39,15 @@ sokmo-agent ALL=(%sokmo-sites) NOPASSWD: NOSETENV: /usr/bin/dash
 const APT_SOURCE_PATH: &str = "/etc/apt/sources.list.d/sokmo.list";
 pub const APT_SOURCE: &str =
     "deb [signed-by=/usr/share/keyrings/sokmo-archive-keyring.gpg] https://apt.sokmo.io stable main\n";
-/// Sokmo's repository may supply sokmo-helper and nothing else, and sokmo-helper may come from
+/// Sokmo's repository may supply sokmo-agent and nothing else, and sokmo-agent may come from
 /// nowhere else, whatever version another repository offers. Stanzas for one package are matched
 /// before `Package: *`, the first match first.
 const APT_PIN_PATH: &str = "/etc/apt/preferences.d/sokmo";
-pub const APT_PIN: &str = "Package: sokmo-helper
+pub const APT_PIN: &str = "Package: sokmo-agent
 Pin: origin apt.sokmo.io
 Pin-Priority: 500
 
-Package: sokmo-helper
+Package: sokmo-agent
 Pin: version *
 Pin-Priority: -1
 
@@ -55,17 +55,17 @@ Package: *
 Pin: origin apt.sokmo.io
 Pin-Priority: -1
 ";
-/// unattended-upgrades installs new helper versions within a day.
+/// unattended-upgrades installs new agent versions within a day.
 const APT_UPGRADES_PATH: &str = "/etc/apt/apt.conf.d/52sokmo-unattended-upgrades";
-pub const APT_UPGRADES: &str = "// Sokmo: keep sokmo-helper current. Only this origin is added here.
+pub const APT_UPGRADES: &str = "// Sokmo: keep sokmo-agent current. Only this origin is added here.
 Unattended-Upgrade::Origins-Pattern { \"origin=Sokmo,codename=stable\"; };
 ";
 
-/// Written at the end of a successful `configure` with the helper version, so `version` can tell
+/// Written at the end of a successful `configure` with the agent version, so `version` can tell
 /// a server whose settings were applied from one where the package's postinst failed.
 pub const CONFIGURED_STAMP: &str = "/var/lib/sokmo/configured";
 
-/// Whether `configure` finished for this helper version.
+/// Whether `configure` finished for this agent version.
 pub fn configured() -> bool {
     read(CONFIGURED_STAMP)
         .ok()
@@ -73,7 +73,7 @@ pub fn configured() -> bool {
         .is_some_and(|stamp| stamp.trim() == env!("CARGO_PKG_VERSION"))
 }
 
-/// Where the helper lived before it was a package.
+/// Where the agent lived before it was a package.
 const LEGACY_HELPER: &str = "/usr/local/sbin/sokmo-helper";
 
 fn run(program: &str, args: &[&str]) -> Result<String> {
@@ -103,7 +103,7 @@ fn root_dir(path: &str) -> Result<()> {
 }
 
 /// Serializes `configure` runs (the package's postinst, the panel, the bootstrap) and the check in
-/// `site keys` that sshd reads keys from root-owned files. It is not the helper's main lock: the
+/// `site keys` that sshd reads keys from root-owned files. It is not the agent's main lock: the
 /// bootstrap holds that one around `apt install`, whose postinst runs `configure`.
 pub fn configure_lock() -> Result<fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -145,7 +145,7 @@ pub fn configure() -> Result<()> {
         let checked = run("/usr/sbin/sshd", &["-t"]).and_then(|_| {
             let effective = run(
                 "/usr/sbin/sshd",
-                &["-T", "-C", "user=sokmo-agent,host=localhost,addr=127.0.0.1"],
+                &["-T", "-C", "user=sokmo,host=localhost,addr=127.0.0.1"],
             )?;
             ensure!(
                 effective
@@ -178,7 +178,7 @@ pub fn configure() -> Result<()> {
 
     // The sudoers rule names the agent, so it exists only once the agent account does.
     let agent = Command::new("/usr/bin/getent")
-        .args(["passwd", "sokmo-agent"])
+        .args(["passwd", "sokmo"])
         .output()
         .is_ok_and(|output| output.status.success());
     if agent && read(SUDOERS_PATH)?.as_deref() != Some(SUDOERS) {
@@ -205,12 +205,12 @@ pub fn configure() -> Result<()> {
         format!("{}\n", env!("CARGO_PKG_VERSION")).as_bytes(),
         0o600,
     )?;
-    println!("sokmo-helper {} is configured", env!("CARGO_PKG_VERSION"));
+    println!("sokmo-agent {} is configured", env!("CARGO_PKG_VERSION"));
     Ok(())
 }
 
-/// Upgrades sokmo-helper from apt.sokmo.io. apt installs only packages signed by Sokmo's key, and
-/// the pin lets that repository supply sokmo-helper alone, so this cannot install anything else.
+/// Upgrades sokmo-agent from apt.sokmo.io. apt installs only packages signed by Sokmo's key, and
+/// the pin lets that repository supply sokmo-agent alone, so this cannot install anything else.
 /// The new package's postinst runs `configure`.
 pub fn update() -> Result<()> {
     let apt = |args: &[&str]| -> Result<()> {
@@ -239,9 +239,9 @@ pub fn update() -> Result<()> {
         "APT::Get::List-Cleanup=0",
         "update",
     ])?;
-    apt(&["install", "-y", "--only-upgrade", "sokmo-helper"])?;
-    let version = run("/usr/bin/dpkg-query", &["-W", "-f", "${Version}", "sokmo-helper"])?;
-    println!("sokmo-helper {version}");
+    apt(&["install", "-y", "--only-upgrade", "sokmo-agent"])?;
+    let version = run("/usr/bin/dpkg-query", &["-W", "-f", "${Version}", "sokmo-agent"])?;
+    println!("sokmo-agent {version}");
     Ok(())
 }
 
@@ -251,12 +251,12 @@ mod tests {
 
     #[test]
     fn the_sudoers_rule_allows_only_the_helper_and_dash() {
-        let rules: Vec<_> = SUDOERS.lines().filter(|line| line.starts_with("sokmo-agent")).collect();
+        let rules: Vec<_> = SUDOERS.lines().filter(|line| line.starts_with("sokmo")).collect();
         assert_eq!(
             rules,
             [
-                "sokmo-agent ALL=(root) NOPASSWD: NOSETENV: /usr/sbin/sokmo-helper",
-                "sokmo-agent ALL=(%sokmo-sites) NOPASSWD: NOSETENV: /usr/bin/dash",
+                "sokmo ALL=(root) NOPASSWD: NOSETENV: /usr/sbin/sokmo-agent",
+                "sokmo ALL=(%sokmo-sites) NOPASSWD: NOSETENV: /usr/bin/dash",
             ]
         );
     }
@@ -266,12 +266,12 @@ mod tests {
         let stanzas: Vec<_> = APT_PIN.split("\n\n").collect();
         assert_eq!(stanzas.len(), 3);
         assert!(
-            stanzas[0].contains("Package: sokmo-helper")
+            stanzas[0].contains("Package: sokmo-agent")
                 && stanzas[0].contains("Pin: origin apt.sokmo.io")
                 && stanzas[0].contains("500")
         );
         assert!(
-            stanzas[1].contains("Package: sokmo-helper")
+            stanzas[1].contains("Package: sokmo-agent")
                 && stanzas[1].contains("Pin: version *")
                 && stanzas[1].contains("-1")
         );

@@ -360,7 +360,7 @@ mod tests {
             "SOKMO_PUBLIC_KEY".to_owned(),
             "ssh-ed25519 AAAA panel@sokmo'; reboot; '".to_owned(),
         )];
-        assert!(ProvisionPlan::new(&server("sokmo-agent"), scripts(), &env).is_err());
+        assert!(ProvisionPlan::new(&server("sokmo"), scripts(), &env).is_err());
         let plan = ProvisionPlan::new(&server("ubuntu"), scripts(), &env).unwrap();
         let script = &plan.commands()[0].script;
         assert!(script.starts_with(

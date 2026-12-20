@@ -42,7 +42,7 @@ fn release(sha: &str) -> Release {
 }
 
 fn plan(runtime: Runtime) -> DeployPlan {
-    DeployPlan::new(&server("sokmo"), site(runtime), release(NEW), DeployOptions::default()).unwrap()
+    DeployPlan::new(&server("ubuntu"), site(runtime), release(NEW), DeployOptions::default()).unwrap()
 }
 
 /// A fake server where the switch replaces `OLD`.
@@ -420,7 +420,7 @@ fn root_does_not_use_sudo() {
 #[test]
 fn php_is_refused_clearly() {
     let error = DeployPlan::new(
-        &server("sokmo"),
+        &server("ubuntu"),
         site(Runtime::Php),
         release(NEW),
         DeployOptions::default(),
@@ -428,7 +428,7 @@ fn php_is_refused_clearly() {
     .unwrap_err();
     assert!(matches!(error, PlanError::UnsupportedRuntime(Runtime::Php)));
     assert!(error.to_string().contains("not supported in Sokmo v0.1"));
-    assert!(RollbackPlan::new(&server("sokmo"), site(Runtime::Php), OLD, DeployOptions::default()).is_err());
+    assert!(RollbackPlan::new(&server("ubuntu"), site(Runtime::Php), OLD, DeployOptions::default()).is_err());
 }
 
 #[test]
@@ -460,17 +460,17 @@ fn malicious_input_never_becomes_a_plan() {
     ];
     for bad in bad_sites {
         assert!(
-            DeployPlan::new(&server("sokmo"), bad.clone(), release(NEW), options()).is_err(),
+            DeployPlan::new(&server("ubuntu"), bad.clone(), release(NEW), options()).is_err(),
             "{bad:?}"
         );
     }
     for sha in ["$(reboot)", "abc", "../../x", "1111111aaaaaaa\n"] {
         assert!(
-            DeployPlan::new(&server("sokmo"), site(Runtime::Rust), release(sha), options()).is_err(),
+            DeployPlan::new(&server("ubuntu"), site(Runtime::Rust), release(sha), options()).is_err(),
             "{sha:?}"
         );
         assert!(
-            RollbackPlan::new(&server("sokmo"), site(Runtime::Rust), sha, options()).is_err(),
+            RollbackPlan::new(&server("ubuntu"), site(Runtime::Rust), sha, options()).is_err(),
             "{sha:?}"
         );
     }
@@ -479,12 +479,12 @@ fn malicious_input_never_becomes_a_plan() {
         artifact_url: "file:///etc/shadow".into(),
         artifact_sha256: None,
     };
-    assert!(DeployPlan::new(&server("sokmo"), site(Runtime::Rust), file_url, options()).is_err());
+    assert!(DeployPlan::new(&server("ubuntu"), site(Runtime::Rust), file_url, options()).is_err());
     let keep_one = DeployOptions {
         keep_releases: 1,
         ..options()
     };
-    assert!(DeployPlan::new(&server("sokmo"), site(Runtime::Rust), release(NEW), keep_one).is_err());
+    assert!(DeployPlan::new(&server("ubuntu"), site(Runtime::Rust), release(NEW), keep_one).is_err());
     assert!(plan(Runtime::Rust).rollback_command("x' #").is_err());
 }
 
@@ -508,7 +508,7 @@ async fn a_manual_rollback_switches_restarts_and_checks() {
             .stdout(format!("sokmo:previous={NEW}"))
             .stdout("sokmo:switched"),
     );
-    let plan = RollbackPlan::new(&server("sokmo"), site(Runtime::Rust), OLD, DeployOptions::default()).unwrap();
+    let plan = RollbackPlan::new(&server("ubuntu"), site(Runtime::Rust), OLD, DeployOptions::default()).unwrap();
     let outcome = run_rollback(&plan, &runner, &FakeHealthChecker::always(200), &mut |_| {}).await;
     assert_eq!(
         outcome,
@@ -668,7 +668,7 @@ impl Lab {
     }
 
     fn plan(&self, runtime: Runtime, release: Release, options: DeployOptions) -> DeployPlan {
-        self.plan_as("sokmo", runtime, release, options)
+        self.plan_as("ubuntu", runtime, release, options)
     }
 
     fn plan_as(&self, user: &str, runtime: Runtime, release: Release, options: DeployOptions) -> DeployPlan {
@@ -923,7 +923,7 @@ async fn real_scripts_roll_back_by_hand_to_a_kept_release() {
             DeployOutcome::Succeeded { .. }
         ));
     }
-    let plan = RollbackPlan::new(&server("sokmo"), lab.site(Runtime::Rust), &sha(1), fast()).unwrap();
+    let plan = RollbackPlan::new(&server("ubuntu"), lab.site(Runtime::Rust), &sha(1), fast()).unwrap();
     let outcome = run_rollback(&plan, &runner, &health, &mut |_| {}).await;
     assert_eq!(
         outcome,
@@ -935,7 +935,7 @@ async fn real_scripts_roll_back_by_hand_to_a_kept_release() {
     assert_eq!(lab.current(), format!("releases/{}", sha(1)));
     assert_eq!(lab.log().matches("migrate --force").count(), 2);
 
-    let gone = RollbackPlan::new(&server("sokmo"), lab.site(Runtime::Rust), &sha(9), fast()).unwrap();
+    let gone = RollbackPlan::new(&server("ubuntu"), lab.site(Runtime::Rust), &sha(9), fast()).unwrap();
     let outcome = run_rollback(&gone, &runner, &health, &mut |_| {}).await;
     assert!(
         matches!(
@@ -1370,7 +1370,7 @@ fn a_malformed_sha256_is_refused_when_planning() {
     release.artifact_sha256 = Some("sha256:abc".into());
     assert!(
         DeployPlan::build(
-            &server("sokmo"),
+            &server("ubuntu"),
             site(Runtime::Rust),
             release,
             DeployOptions::default(),
@@ -1391,7 +1391,7 @@ fn restarting_waits_longer_than_a_worker_may_take_to_stop() {
 #[test]
 fn agent_restarts_through_the_helper_even_on_rollback() {
     let plan = DeployPlan::new(
-        &server("sokmo-agent"),
+        &server("sokmo"),
         site(Runtime::Go),
         release(NEW),
         DeployOptions::default(),
@@ -1404,7 +1404,7 @@ fn agent_restarts_through_the_helper_even_on_rollback() {
         assert!(
             command
                 .script
-                .contains("sudo -n /usr/sbin/sokmo-helper unit 1 restart all")
+                .contains("sudo -n /usr/sbin/sokmo-agent unit 1 restart all")
         );
         assert!(command.script.contains("sudo -n -u site_1 /usr/bin/dash -c "));
         assert!(!command.script.contains("systemctl"));

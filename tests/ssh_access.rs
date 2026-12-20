@@ -13,7 +13,7 @@ const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHGyPZOZ7RwcsKpAgGTF20qbM
 fn current_helper(runner: &FakeRunner) {
     runner.on_key(
         "agent.version",
-        sokmo_engine::FakeResponse::ok().stdout("sokmo-helper 0.3.0 protocol 1 configured"),
+        sokmo_engine::FakeResponse::ok().stdout("sokmo-agent 0.4.0 protocol 1 configured"),
     );
 }
 
@@ -21,9 +21,9 @@ fn current_helper(runner: &FakeRunner) {
 async fn agent_site(team: &app::models::Team) -> laravel::Result<Site> {
     let site = Site::factory().recycle(team).create().await?;
     let mut server = Server::find_or_fail(site.server_id).await?;
-    let keys = ssh_keys::generate("sokmo-agent@test")?;
+    let keys = ssh_keys::generate("sokmo@test")?;
     update!(server {
-        ssh_user: "sokmo-agent",
+        ssh_user: "sokmo",
         ssh_private_key: None::<String>,
         ssh_public_key: None::<String>,
         agent_private_key: &keys.private_key,
@@ -117,7 +117,7 @@ async fn granting_and_revoking_write_the_sites_keys_through_the_helper(app: Appl
     let command = runner.history().into_iter().find(|c| c.key == "site.keys").unwrap();
     assert_eq!(
         command.script,
-        format!("sudo -n /usr/sbin/sokmo-helper site keys {}", site.id)
+        format!("sudo -n /usr/sbin/sokmo-agent site keys {}", site.id)
     );
     assert_eq!(sent_keys(&runner), vec![KEY.to_owned()]);
 
@@ -222,7 +222,7 @@ async fn a_server_whose_helper_cannot_be_updated_gets_no_keys(app: Application) 
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "agent.version",
-        sokmo_engine::FakeResponse::ok().stdout("sokmo-helper 0.1.0 protocol 1"),
+        sokmo_engine::FakeResponse::ok().stdout("sokmo-agent 0.1.0 protocol 1"),
     );
     runner.on_key(
         "agent.update",
@@ -251,7 +251,12 @@ async fn a_server_whose_helper_cannot_be_updated_gets_no_keys(app: Application) 
     );
     assert!(runner.history().iter().all(|command| command.key != "site.keys"));
     let server = Server::find_or_fail(site.server_id).await?;
-    assert!(server.helper_error.unwrap_or_default().contains("Could not get lock"));
+    assert!(
+        server
+            .agent_update_error
+            .unwrap_or_default()
+            .contains("Could not get lock")
+    );
 
     Ok(())
 }

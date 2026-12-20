@@ -70,7 +70,7 @@ export interface ServerSummary {
     mem_used_percent?: number | null;
     reboot_required?: boolean | null;
     metrics_at?: Timestamp | null;
-    /** The sokmo-helper version on a server run through the agent. Missing on root servers. */
+    /** The sokmo-agent version on a server run through the agent. Missing on root servers. */
     agent_version?: string | null;
     /** The agent is out of date or its settings are not applied; the server page says why. */
     agent_needs_attention?: boolean;
@@ -88,15 +88,15 @@ export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
     provision_started?: boolean;
     /** Why the last provisioning run stopped. */
     provision_error?: string | null;
-    ssh_user: 'root' | 'sokmo-agent';
+    ssh_user: 'root' | 'sokmo';
     switching_agent: boolean;
     agent_error: string | null;
-    /** The sokmo-helper version the server last reported; null until the first check. */
-    helper_version?: string | null;
-    /** Why the last automatic helper update failed. */
-    helper_error?: string | null;
-    /** The oldest sokmo-helper this panel works with. */
-    helper_required?: string;
+    /** The sokmo-agent version the server last reported; null until the first check. */
+    agent_version?: string | null;
+    /** Why the last automatic agent update failed. */
+    agent_update_error?: string | null;
+    /** The oldest sokmo-agent this panel works with. */
+    agent_required?: string;
     /** The pinned SSH host key's `SHA256:…` fingerprint, once Sokmo has connected. */
     host_key_fingerprint?: string | null;
     host_key_trusted_at?: Timestamp | null;

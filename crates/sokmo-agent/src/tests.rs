@@ -463,7 +463,7 @@ fn site_keys_refuse_a_shell_while_sshd_reads_keys_from_home() {
         keys: vec!["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHGyPZOZ7RwcsKpAgGTF20qbMR/+iyB0Ro2LjbvrAfBv".into()],
     };
     let error = site_keys(&host, 1, &site, 1001, request).unwrap_err().to_string();
-    assert!(error.contains("sokmo-helper configure"), "{error}");
+    assert!(error.contains("sokmo-agent configure"), "{error}");
     assert!(host.0.borrow().iter().all(|call| !call.contains("usermod")));
 }
 

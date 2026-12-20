@@ -24,9 +24,9 @@
 
 ## Server access
 
-The server row selects a single SSH identity. Existing rows default to `root`. Provisioning ends with agent enrollment, also available as an audited owner/admin action on ready servers. Both connections use the same pinned host key. The panel stages an encrypted Ed25519 key per server, checks the helper version over the new connection, registers each site, retires its old bootstrap key and saves `ssh_user = sokmo-agent`. A failed switch keeps root selected and reports the error. Human root login remains available under the server’s existing SSH policy.
+The server row selects a single SSH identity. Existing rows default to `root`. Provisioning ends with agent enrollment, also available as an audited owner/admin action on ready servers. Both connections use the same pinned host key. The panel stages an encrypted Ed25519 key per server, checks the agent version over the new connection, registers each site, retires its old bootstrap key and saves `ssh_user = sokmo`. A failed switch keeps root selected and reports the error. Human root login remains available under the server’s existing SSH policy.
 
-The agent runs health checks directly. It may run `/usr/bin/dash` as any member of `sokmo-sites`, which deliberately gives the panel control of all managed sites. Each site retains a private primary group. The agent can run only `/usr/sbin/sokmo-helper` (the signed `sokmo-helper` package from apt.sokmo.io) as root. Its typed operations validate site settings, derive paths and unit names, and serialize changes under `/run/sokmo-helper.lock`. A root-only registry in `/var/lib/sokmo/sites/<id>.json` binds the UID, public ID, slug, hostnames, port and service settings. PostgreSQL uses the same ownership mark on both paths. Journal queries combine the site UID with trusted unit names or the scheduler tag.
+The agent runs health checks directly. It may run `/usr/bin/dash` as any member of `sokmo-sites`, which deliberately gives the panel control of all managed sites. Each site retains a private primary group. The agent can run only `/usr/sbin/sokmo-agent` (the signed `sokmo-agent` package from apt.sokmo.io) as root. Its typed operations validate site settings, derive paths and unit names, and serialize changes under `/run/sokmo-agent.lock`. A root-only registry in `/var/lib/sokmo/sites/<id>.json` binds the UID, public ID, slug, hostnames, port and service settings. PostgreSQL uses the same ownership mark on both paths. Journal queries combine the site UID with trusted unit names or the scheduler tag.
 
 See [agent enrollment and recovery](../ops/README.md#agent-enrollment-and-recovery) for the bootstrap trust model and upgrade checks.
 
@@ -54,7 +54,7 @@ These follow `docs/deployment.md` in laravel-rust 0.4.0 and go.laravel.com 0.4.0
 2. Link `shared/.env` and `shared/storage/` into it.
 3. `./<bin> migrate --force`. Run it once, from one server.
 4. Point `current` at the new release (an atomic `ln -sfn` plus a rename).
-5. For Go, run `./<bin> queue:restart` once. Restart the web unit and all workers through the helper, or directly through systemctl on root servers.
+5. For Go, run `./<bin> queue:restart` once. Restart the web unit and all workers through the agent, or directly through systemctl on root servers.
 6. `./<bin> schedule:interrupt`. This matters only when the app has sub-minute tasks, and is harmless otherwise.
 7. Poll `https://<domain>/up` until it answers `200`, for up to 30 seconds.
 8. If it fails, point `current` back at the previous release, restart the units again, and mark the deploy as rolled back.

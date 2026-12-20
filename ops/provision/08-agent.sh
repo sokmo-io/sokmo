@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Sokmo provision step 8/8: the Sokmo agent. Run as root, once per server (and
-# again to repair it). Installs sokmo-helper from apt.sokmo.io, creates the
-# sokmo-agent account and its key file, and lets `sokmo-helper configure`
+# again to repair it). Installs sokmo-agent from apt.sokmo.io, creates the
+# sokmo account and its key file, and lets `sokmo-agent configure`
 # write the sshd rule and sudoers: the package runs the same command after
-# every upgrade, so servers keep the settings their helper version needs.
+# every upgrade, so servers keep the settings their agent version needs.
 set -Eeuo pipefail
 umask 022
 cd /
@@ -17,10 +17,10 @@ key=${SOKMO_AGENT_KEY:-}
 [[ $key =~ ^ssh-ed25519\ [a-zA-Z0-9+/=]+\ [a-zA-Z0-9@.-]+$ ]] || fail "Invalid agent key."
 ssh-keygen -l -f /dev/stdin <<<"$key" >/dev/null || fail "Invalid agent key."
 command -v visudo >/dev/null || fail "Install sudo first."
-exec 9>/run/sokmo-helper.lock
+exec 9>/run/sokmo-agent.lock
 flock 9
 
-user=sokmo-agent
+user=sokmo
 keys=/etc/ssh/sokmo/authorized_keys
 authorized=$keys/$user
 [[ ! -L $authorized ]] || fail "Unsafe agent key file."
@@ -55,12 +55,9 @@ for member in "${users[@]}"; do
         fail "Unregistered or privileged sokmo-sites member."
 done
 
-home=/var/lib/sokmo-agent
-if ! id "$user" >/dev/null 2>&1; then
-    [[ ! -e $home && ! -L $home ]] || fail "Unmanaged agent home."
-    useradd -m -U -d "$home" -s /bin/bash -p '*' "$user"
-    id -u "$user" >"$state/agent-uid"
-fi
+# Step 3 created the account and recorded its uid; nothing else is adopted.
+home=/home/sokmo
+id "$user" >/dev/null 2>&1 || fail "There is no $user user. Run provisioning step 3 first."
 [[ -f $state/agent-uid && $(<"$state/agent-uid") == "$(id -u "$user")" && $(id -u "$user") != 0 &&
     $(id -nG "$user") == "$user" && $(getent passwd "$user" | cut -d: -f6-7) == "$home:/bin/bash" &&
     ! -L $home && -d $home && $(stat -c %u "$home") == "$(id -u "$user")" ]] || fail "Unmanaged or privileged agent account."
@@ -72,22 +69,22 @@ if [[ ! -e $authorized ]]; then
     install -o root -g root -m 0644 "$work/key" "$keys/.agent.new"
     mv -fT "$keys/.agent.new" "$authorized"
 fi
-# The helper comes from apt.sokmo.io, so unattended-upgrades keeps it current.
+# The agent comes from apt.sokmo.io, so unattended-upgrades keeps it current.
 printf '%s\n' "$SOKMO_APT_KEY" >"$work/key.asc"
 fingerprints=$(gpg --batch --show-keys --with-colons "$work/key.asc" 2>/dev/null | awk -F: '/^fpr/ {print $10}')
 [[ $fingerprints == "$apt_fingerprint" ]] || fail "The APT key is not Sokmo's (fingerprint $apt_fingerprint)."
 gpg --batch --yes --dearmor -o "$work/keyring.gpg" "$work/key.asc"
 install -o root -g root -m 0644 "$work/keyring.gpg" /usr/share/keyrings/sokmo-archive-keyring.gpg
-# The first install needs the source and pin before sokmo-helper exists; after
-# that `sokmo-helper configure` keeps them current (same contents).
+# The first install needs the source and pin before sokmo-agent exists; after
+# that `sokmo-agent configure` keeps them current (same contents).
 printf '%s\n' 'deb [signed-by=/usr/share/keyrings/sokmo-archive-keyring.gpg] https://apt.sokmo.io stable main' \
     >/etc/apt/sources.list.d/sokmo.list
 cat >/etc/apt/preferences.d/sokmo <<'PIN'
-Package: sokmo-helper
+Package: sokmo-agent
 Pin: origin apt.sokmo.io
 Pin-Priority: 500
 
-Package: sokmo-helper
+Package: sokmo-agent
 Pin: version *
 Pin-Priority: -1
 
@@ -98,13 +95,13 @@ PIN
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q -o Dir::Etc::sourcelist=sources.list.d/sokmo.list -o Dir::Etc::sourceparts=- \
     -o APT::Get::List-Cleanup=0 >/dev/null || fail "Cannot read https://apt.sokmo.io."
-apt-get install -y -q sokmo-helper >/dev/null || fail "Cannot install sokmo-helper from apt.sokmo.io."
-helper=/usr/sbin/sokmo-helper
+apt-get install -y -q sokmo-agent >/dev/null || fail "Cannot install sokmo-agent from apt.sokmo.io."
+helper=/usr/sbin/sokmo-agent
 [[ -x $helper && $(stat -c '%u:%a' "$helper") == 0:755 ]] || fail "Unexpected $helper."
 
-# The helper writes the sshd rule (put back if sshd rejects it) and sudoers
+# The agent writes the sshd rule (put back if sshd rejects it) and sudoers
 # (checked with visudo). It runs
 # from the package's postinst too; running it here also covers a server whose
 # package was already current, where apt runs no postinst.
-"$helper" configure </dev/null || fail "sokmo-helper could not set up sshd and sudoers."
+"$helper" configure </dev/null || fail "sokmo-agent could not set up sshd and sudoers."
 printf '[ok] Agent installed. Root SSH login is unchanged.\n'

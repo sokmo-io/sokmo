@@ -3,7 +3,7 @@ use laravel::db::Transaction;
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .alter("servers", |table| {
-            // The sokmo-helper version the server last reported, such as 0.3.0.
+            // The sokmo-agent version the server last reported, such as 0.3.0.
             table.string("helper_version").length(32).nullable();
             // When the panel last tried to update it, so a failing update is retried hourly, not
             // every five minutes.

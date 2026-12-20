@@ -271,8 +271,8 @@ export function ServerCard({
                         className={cn('shrink-0', server.agent_needs_attention && 'text-attention-fg')}
                         title={
                             server.agent_needs_attention
-                                ? 'The agent needs attention: open the server to see why.'
-                                : 'The Sokmo agent on this server, kept current automatically.'
+                                ? 'sokmo-agent needs attention: open the server to see why.'
+                                : 'sokmo-agent on this server, kept current automatically.'
                         }
                     >
                         · agent {server.agent_version}

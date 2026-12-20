@@ -1,6 +1,6 @@
 # Site templates
 
-The helper embeds these templates and renders them locally on the server. For servers still using root the panel renders them with the same engine. Each `{{name}}` is replaced with a plain string; nothing else in the files is templated.
+The agent embeds these templates and renders them locally on the server. For servers still using root the panel renders them with the same engine. Each `{{name}}` is replaced with a plain string; nothing else in the files is templated.
 
 ## Placeholders
 
@@ -24,7 +24,7 @@ Values are inserted unescaped, so the engine must check each against the pattern
 | Template | Installed as | Owner, mode | Then |
 |---|---|---|---|
 | `site-web.service` | `/etc/systemd/system/{{site}}-web.service` | root, 644 | `systemctl daemon-reload && systemctl enable --now {{site}}-web` |
-| `site-worker.service` | `/etc/systemd/system/{{site}}-worker@.service`, a template unit | root, 644 | `systemctl daemon-reload && systemctl enable {{site}}-worker@1.service … {{site}}-worker@N.service` for N workers (1 to 8); instances above N are stopped and disabled, and the helper refuses a conflicting legacy unit. Only the old root setup removes legacy units |
+| `site-worker.service` | `/etc/systemd/system/{{site}}-worker@.service`, a template unit | root, 644 | `systemctl daemon-reload && systemctl enable {{site}}-worker@1.service … {{site}}-worker@N.service` for N workers (1 to 8); instances above N are stopped and disabled, and the agent refuses a conflicting legacy unit. Only the old root setup removes legacy units |
 | `Caddyfile.site` | `/etc/caddy/sites/{{site}}.caddy` | root, 644 | `caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile && systemctl reload caddy` |
 | `cron.scheduler` | `/etc/cron.d/sokmo-{{site}}` | root, 644 | nothing: cron reads `/etc/cron.d` every minute. The file must end with a newline. The line does nothing until the first deploy creates `current/` (`[ ! -d …/current ] ||`); after that, `MAILTO=""` and the `{ …; } 2>&1` group send all output to the journal |
 

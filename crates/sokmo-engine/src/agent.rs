@@ -5,13 +5,13 @@ use serde::{Deserialize, Serialize};
 use crate::{RemoteCommand, Runtime, SiteTarget, UNIT_RESTART_TIMEOUT, ValidationError, Workers};
 
 /// Login used after enrollment.
-pub const USER: &str = "sokmo-agent";
+pub const USER: &str = "sokmo";
 /// The only command the agent can run as root.
-pub const HELPER: &str = "sudo -n /usr/sbin/sokmo-helper";
+pub const HELPER: &str = "sudo -n /usr/sbin/sokmo-agent";
 /// Reject incompatible helpers before switching login.
 pub const PROTOCOL: u32 = 1;
 
-/// The site settings the helper needs to render its own templates.
+/// The site settings the agent needs to render its own templates.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SiteSpec {
@@ -108,7 +108,7 @@ pub fn apply(id: u64, owner: String, site: &SiteTarget) -> Result<RemoteCommand,
 /// matches the one in `ops/provision/08-agent.sh`.
 pub const APT_KEY: &str = include_str!("../../../ops/provision/sokmo-archive-keyring.asc");
 
-/// Root-only enrollment: installs sokmo-helper from apt.sokmo.io. Only the public keys and import
+/// Root-only enrollment: installs sokmo-agent from apt.sokmo.io. Only the public keys and import
 /// approvals appear in argv.
 pub fn bootstrap(key: &str, imports: &str) -> RemoteCommand {
     use crate::shell::quote;
@@ -179,14 +179,14 @@ pub fn version() -> RemoteCommand {
     }
 }
 
-/// The oldest sokmo-helper this panel works with. A server with an older one is updated from
+/// The oldest sokmo-agent this panel works with. A server with an older one is updated from
 /// apt.sokmo.io by the panel itself (`update`); raise this whenever the panel starts using a new
 /// helper operation or setting.
-pub const REQUIRED_HELPER: (u64, u64, u64) = (0, 3, 0);
+pub const REQUIRED_AGENT: (u64, u64, u64) = (0, 4, 0);
 
-/// The version in `sokmo-helper 0.3.0 protocol 1`, the output of [`version`].
+/// The version in `sokmo-agent 0.3.0 protocol 1`, the output of [`version`].
 pub fn parse_version(output: &str) -> Option<(u64, u64, u64)> {
-    let line = output.lines().rev().find(|line| line.starts_with("sokmo-helper "))?;
+    let line = output.lines().rev().find(|line| line.starts_with("sokmo-agent "))?;
     let mut numbers = line
         .split_whitespace()
         .nth(1)?
@@ -196,17 +196,17 @@ pub fn parse_version(output: &str) -> Option<(u64, u64, u64)> {
     numbers.next().is_none().then_some(version)
 }
 
-/// Whether the helper reports that its `configure` finished: the last word of `version`'s line,
+/// Whether the agent reports that its `configure` finished: the last word of `version`'s line,
 /// `configured`. Helpers before 0.3.0 do not say; they count as not configured.
 pub fn is_configured(output: &str) -> bool {
     output
         .lines()
         .rev()
-        .find(|line| line.starts_with("sokmo-helper "))
+        .find(|line| line.starts_with("sokmo-agent "))
         .is_some_and(|line| line.split_whitespace().nth(4) == Some("configured"))
 }
 
-/// Applies the server settings this helper version needs (`sokmo-helper configure`), as the
+/// Applies the server settings this agent version needs (`sokmo-agent configure`), as the
 /// package's postinst does. The panel runs it when a postinst failed.
 pub fn configure() -> RemoteCommand {
     RemoteCommand {
@@ -218,13 +218,13 @@ pub fn configure() -> RemoteCommand {
     }
 }
 
-/// Upgrades sokmo-helper from apt.sokmo.io (`sokmo-helper update`). Its package then rewrites
+/// Upgrades sokmo-agent from apt.sokmo.io (`sokmo-agent update`). Its package then rewrites
 /// the server settings that version needs.
 pub fn update() -> RemoteCommand {
     RemoteCommand {
         key: "agent.update".into(),
         script: format!("{HELPER} update"),
-        display: "Update sokmo-helper from apt.sokmo.io".into(),
+        display: "Update sokmo-agent from apt.sokmo.io".into(),
         stdin: None,
         // apt may wait up to 2 minutes for another apt run to finish, then download and install.
         timeout: std::time::Duration::from_secs(600),
@@ -237,19 +237,19 @@ mod version_tests {
 
     #[test]
     fn reads_the_version_and_compares_it() {
-        assert_eq!(parse_version("sokmo-helper 0.3.0 protocol 1\n"), Some((0, 3, 0)));
-        assert_eq!(parse_version("noise\nsokmo-helper 1.12.4 protocol 1"), Some((1, 12, 4)));
-        assert_eq!(parse_version("sokmo-helper 0.3 protocol 1"), None);
-        assert_eq!(parse_version("sokmo-helper 0.3.0.1 protocol 1"), None);
+        assert_eq!(parse_version("sokmo-agent 0.3.0 protocol 1\n"), Some((0, 3, 0)));
+        assert_eq!(parse_version("noise\nsokmo-agent 1.12.4 protocol 1"), Some((1, 12, 4)));
+        assert_eq!(parse_version("sokmo-agent 0.3 protocol 1"), None);
+        assert_eq!(parse_version("sokmo-agent 0.3.0.1 protocol 1"), None);
         assert_eq!(parse_version("Unknown operation"), None);
         assert_eq!(
-            parse_version("sokmo-helper 0.3.0 protocol 1 configured"),
+            parse_version("sokmo-agent 0.3.0 protocol 1 configured"),
             Some((0, 3, 0))
         );
-        assert!(is_configured("sokmo-helper 0.3.0 protocol 1 configured"));
-        assert!(!is_configured("sokmo-helper 0.3.0 protocol 1 unconfigured"));
-        assert!(!is_configured("sokmo-helper 0.2.0 protocol 1"));
-        assert!(parse_version("sokmo-helper 0.2.0 protocol 1").unwrap() < REQUIRED_HELPER);
+        assert!(is_configured("sokmo-agent 0.3.0 protocol 1 configured"));
+        assert!(!is_configured("sokmo-agent 0.3.0 protocol 1 unconfigured"));
+        assert!(!is_configured("sokmo-agent 0.2.0 protocol 1"));
+        assert!(parse_version("sokmo-agent 0.2.0 protocol 1").unwrap() < REQUIRED_AGENT);
     }
 }
 
@@ -267,9 +267,9 @@ const SSH_KEY_TYPES: [&str; 7] = [
     "ssh-rsa",
 ];
 
-/// One public key line, `type base64 [comment]`, with nothing else: no options (the helper adds
+/// One public key line, `type base64 [comment]`, with nothing else: no options (the agent adds
 /// its own), no second line, and a comment of plain characters. The panel parses keys properly
-/// first; this is the shape the helper checks again before it writes them.
+/// first; this is the shape the agent checks again before it writes them.
 pub fn is_ssh_key_line(line: &str) -> bool {
     let parts: Vec<&str> = line.split(' ').collect();
     let (kind, blob, comment) = match parts.as_slice() {
@@ -292,7 +292,7 @@ pub fn is_ssh_key_line(line: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SiteKeys {
-    /// The panel's version of the site's grants. The helper refuses a list older than the one it
+    /// The panel's version of the site's grants. The agent refuses a list older than the one it
     /// applied last, so a slow request can never put back a key a later one took away.
     pub version: u64,
     /// One `type base64 [comment]` line per key.

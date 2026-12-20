@@ -52,14 +52,14 @@ pub async fn sync_over(connection: &Connection, server: &mut Server, site: &Site
             "Switch this server to the Sokmo agent first (server page), then grant SSH access.",
         ));
     }
-    // The helper first: an update can take minutes, and the list must be read after it.
+    // The agent first: an update can take minutes, and the list must be read after it.
     let helper = crate::actions::agent_updates::keep_current(connection, server).await?;
-    if helper.is_none_or(|found| found < agent::REQUIRED_HELPER) || server.helper_error.is_some() {
-        return Err(laravel::Error::msg(server.helper_error.clone().unwrap_or_else(|| {
-            "This server's sokmo-helper is too old for SSH access. Sokmo updates it within the hour.".to_owned()
-        })));
+    if helper.is_none_or(|found| found < agent::REQUIRED_AGENT) || server.agent_update_error.is_some() {
+        return Err(laravel::Error::msg(server.agent_update_error.clone().unwrap_or_else(
+            || "This server's sokmo-agent is too old for SSH access. Sokmo updates it within the hour.".to_owned(),
+        )));
     }
-    // The version is read before the list. The helper refuses a version older than the last it
+    // The version is read before the list. The agent refuses a version older than the last it
     // applied, so if a later change was applied meanwhile this list is ignored, never applied
     // over it.
     let site = Site::find_or_fail(site.id).await?;
