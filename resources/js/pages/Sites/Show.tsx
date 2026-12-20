@@ -517,7 +517,10 @@ export default function SitesShow({
                                             </StatusPill>
                                         }
                                     />
-                                    <DeploymentDiagnosis deployment={latest} serverId={site.server_id} showLog />
+                                    {/* Inset from the card's edges, with room above and below. */}
+                                    <div className="px-4 pt-3 pb-2 empty:hidden">
+                                        <DeploymentDiagnosis deployment={latest} serverId={site.server_id} showLog />
+                                    </div>
                                     <StepTimeline steps={latest_steps} deploymentId={latest.id} />
                                 </Card>
                             )}
