@@ -80,6 +80,41 @@ async fn members_can_log_in_and_out(app: Application) -> laravel::Result<()> {
 }
 
 #[laravel::test]
+async fn behind_a_local_https_proxy_the_login_redirect_stays_on_https(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::member(TeamRole::Owner).await?;
+
+    let login = app
+        .post("/login")
+        .header("x-forwarded-proto", "https")
+        .header("x-forwarded-for", "203.0.113.7")
+        .form([("email", user.email.as_str()), ("password", "password")])
+        .await;
+
+    let location = login.header("location").unwrap_or_default().to_owned();
+    assert!(location.starts_with("https://"), "{location}");
+    login.assert_authenticated_as(&user);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn forwarded_headers_from_other_addresses_are_ignored(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::member(TeamRole::Owner).await?;
+
+    let login = app
+        .post("/login")
+        .with_ip([198, 51, 100, 9])
+        .header("x-forwarded-proto", "https")
+        .form([("email", user.email.as_str()), ("password", "password")])
+        .await;
+
+    let location = login.header("location").unwrap_or_default().to_owned();
+    assert!(!location.starts_with("https://"), "{location}");
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_wrong_password_is_rejected(app: Application) -> laravel::Result<()> {
     let user = User::factory().with_role(TeamRole::Owner).create().await?;
 

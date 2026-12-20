@@ -21,6 +21,10 @@ pub fn configure() -> ApplicationBuilder {
                 .health("/up");
         })
         .with_middleware(|middleware, _| {
+            // The panel runs behind a proxy on the same machine (Caddy in production, a tunnel such
+            // as cloudflared in development). Trusting loopback lets it see the client's real IP
+            // and the https:// scheme, so redirects and URLs it builds stay on https.
+            middleware.trust_proxies(["127.0.0.1", "::1"]);
             middleware.web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests));
             });
