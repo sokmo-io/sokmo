@@ -13,7 +13,7 @@ void createInertiaApp({
     serverHead: true,
     layout: (name) => (standalonePages.has(name) ? undefined : AppLayout),
     progress: {
-        color: '#2FBF7F',
+        color: '#2BCCB4',
     },
 });
 

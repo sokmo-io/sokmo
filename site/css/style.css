@@ -1,7 +1,8 @@
 /*
  * sokmo.io. Calm and dense, in the manner of GitHub and Linear (decisions 0020, 0021):
- * neutral surfaces, 1px borders, little shadow, one accent: the brand green
- * (decision 0023), used only for the primary action, the current item, focus and the logo.
+ * neutral surfaces, 1px borders, little shadow, one accent: the brand teal
+ * (decision 0024), used only for the logo, links, the current item and focus.
+ * The primary button is neutral.
  * Light or dark follows prefers-color-scheme.
  */
 
@@ -17,15 +18,17 @@
   --line: #d1d9e0;
   --line-muted: #e3e8ed;
 
-  /* Brand green (decision 0023): primary actions, the current item, focus, the logo. */
-  --accent: #0e7a4c;
-  --accent-hover: #0b6640;
-  --accent-fg: #0e7a4c;
-  --accent-muted: #e3f5ec;
-  --accent-line: #8fd3b2;
-  --brand: #188f5b;
+  /* Brand teal (decision 0024): the logo, links, the current item, focus.
+     Primary buttons are neutral, not brand-coloured. */
+  --accent: #1f2328;
+  --accent-hover: #000000;
+  --on-accent: #ffffff;
+  --accent-fg: #006e61;
+  --accent-muted: #e0f5f1;
+  --accent-line: #8fd6ca;
+  --brand: #028779;
 
-  /* Work in progress is a status, so it is blue, not the brand green. */
+  /* Work in progress is a status, so it is blue, not the brand teal. */
   --busy: #0969da;
   --busy-dot: #0969da;
   --busy-muted: #ddf4ff;
@@ -68,12 +71,13 @@
     --line: #3d444d;
     --line-muted: #2a313c;
 
-    --accent: #0e7a4c;
-    --accent-hover: #11875a;
-    --accent-fg: #52d69c;
-    --accent-muted: rgb(70 200 140 / 0.11);
-    --accent-line: rgb(70 200 140 / 0.38);
-    --brand: #2fbf7f;
+    --accent: #e6e9ef;
+    --accent-hover: #ffffff;
+    --on-accent: #0b0d10;
+    --accent-fg: #5addc7;
+    --accent-muted: rgb(43 204 180 / 0.11);
+    --accent-line: rgb(43 204 180 / 0.38);
+    --brand: #2bccb4;
 
     --busy: #4493f8;
     --busy-dot: #4493f8;
@@ -199,7 +203,7 @@ code, kbd {
 
 /* ---------- Small parts ---------- */
 
-/* The logo (design/logo): a green mark and the "sokmo" wordmark, drawn from
+/* The logo (design/logo): a teal mark and the "sokmo" wordmark, drawn from
    the #logo-mark and #logo-word symbols at the end of index.html. */
 .logo {
   display: block;
@@ -246,7 +250,7 @@ code, kbd {
 .btn-primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 .btn[aria-disabled='true'] { opacity: 0.55; cursor: not-allowed; }
@@ -522,7 +526,7 @@ h1 {
   bottom: 6px;
   width: 3px;
   border-radius: 0 3px 3px 0;
-  background: var(--accent);
+  background: var(--brand);
 }
 
 .app-main { padding: 20px 24px 24px; min-width: 0; }
@@ -1176,7 +1180,7 @@ h3 { font-size: 16px; font-weight: 600; letter-spacing: -0.01em; line-height: 1.
   border: 2px solid var(--line);
   background: var(--canvas);
 }
-.roadmap .now .rm-dot { border-color: var(--accent); background: var(--accent); box-shadow: 0 0 0 3px var(--accent-muted); }
+.roadmap .now .rm-dot { border-color: var(--brand); background: var(--brand); box-shadow: 0 0 0 3px var(--accent-muted); }
 .roadmap li p:first-child { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; }
 .roadmap li p:first-child .muted { font-size: 13px; }
 .roadmap li p + p { color: var(--fg-muted); }

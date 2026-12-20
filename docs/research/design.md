@@ -59,7 +59,7 @@ The owner rejected all three abstract directions and asked for illustrated asset
 ## Current direction: Altimeter-style dark ops UI, green brand (decision 0023)
 
 - **Look.** Dense and dark, after the Altimeter shot on Dribbble: a `#07080A` ground, `#0E1014` panels, 1px `#1F232B` lines, Geist for text and Geist Mono for numbers, IDs and labels. The owner rejected the shadcn look, directions A, B and C, and a GPUWise-style direction before picking it.
-- **Brand green, used sparingly.** Only for the primary action, the active item, focus and the logo: fill `#0E7A4C` (white text 5.4:1), text `#52D69C`, focus ring `rgba(70,200,140,.45)`, mark `#2FBF7F`.
+- **Brand green, used sparingly.** Only for the primary action, the active item, focus and the logo: fill `#0E7A4C` (white text 5.4:1), text `#52D69C`, focus ring `rgba(70,200,140,.45)`, mark `#2FBF7F`. *Superseded by 0024: the brand is now teal (`#2BCCB4` on dark, `#028779` on light) and primary buttons are neutral.*
 - **Status is separate.** Ok, warning, critical and info each have their own colour and are never the brand green's job; work in progress is blue.
 - **No orange** anywhere: panel, site, logo or favicons.
 
@@ -86,6 +86,6 @@ The owner rejected all three abstract directions and asked for illustrated asset
 - **The mark.** Two half-discs offset sideways, one step apart: two servers, the new release beside the last good one, and an implied lowercase *s*. The owner picked it from the logo explorations.
 - **Polish.** Kept the idea as drawn; the only change is the gap between the halves, from 5 to 6 units in the 48 box, so it renders as a clean 2 px line at 16 px instead of a blurred pale one. The shape is point-symmetric, so it was already optically centred.
 - **Wordmark.** "sokmo" in Inter Bold at -0.03em, converted to outlines with HarfBuzz, so it looks the same without Inter installed.
-- **Colours (changed to green by 0023).** Green `#2FBF7F` for the mark on dark backgrounds and deep green `#188F5B` on light ones (4.1:1 on white, 3.1:1 on light-grey tab strips); the wordmark is near-black `#171819` in light and white in dark. The favicon switches between the two greens with `prefers-color-scheme`.
+- **Colours (changed to green by 0023).** Green `#2FBF7F` for the mark on dark backgrounds and deep green `#188F5B` on light ones (4.1:1 on white, 3.1:1 on light-grey tab strips); the wordmark is near-black `#171819` in light and white in dark. The favicon switches between the two greens with `prefers-color-scheme`. *Superseded by 0024: the brand is now teal (`#2BCCB4` on dark, `#028779` on light) and primary buttons are neutral.*
 - **Where it lives.** Source files, usage rules (clear space half the mark's height, 16 px minimum, don'ts) and `build.py` in [`design/logo/`](../../design/logo/README.md). The panel uses it in the sidebar, the phone header, login, two-factor and error pages; the site in the header, footer, panel picture, favicons and `images/og.png`.
-- **UI greens are separate from the logo's.** Buttons use the darker `#0E7A4C`, which passes text contrast with white; links and accent text on dark use `#52D69C`.
+- **UI greens are separate from the logo's.** Buttons use the darker `#0E7A4C`, which passes text contrast with white; links and accent text on dark use `#52D69C`. *Superseded by 0024: the brand is now teal (`#2BCCB4` on dark, `#028779` on light) and primary buttons are neutral.*
