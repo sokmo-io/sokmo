@@ -77,7 +77,7 @@ export function CrumbSwitcher({
                     );
                     setOpen(!open);
                 }}
-                className="grid size-5 shrink-0 place-items-center rounded-sm text-fg-subtle transition-colors duration-[120ms] hover:bg-hover hover:text-fg aria-expanded:bg-hover aria-expanded:text-fg max-lg:size-8 max-lg:rounded-md max-lg:border max-lg:border-line pointer-coarse:size-8"
+                className="tap-compact grid size-5 shrink-0 place-items-center rounded-sm text-fg-subtle transition-colors duration-[120ms] hover:bg-hover hover:text-fg aria-expanded:bg-hover aria-expanded:text-fg max-lg:size-8 max-lg:rounded-md max-lg:border max-lg:border-line pointer-coarse:size-8"
             >
                 <ChevronDown size={13} strokeWidth={2} aria-hidden="true" />
             </button>

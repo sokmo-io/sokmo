@@ -43,7 +43,8 @@ export function StepTimeline({ steps, deploymentId, onSelect, hasLog }: Timeline
         <ol
             ref={rail}
             aria-label="Deployment pipeline"
-            className="grid grid-cols-3 sm:grid-cols-4 lg:flex lg:overflow-x-auto px-3 pt-1 pb-3"
+            // Phones: a compact list, one step per row. Wide screens: a horizontal rail.
+            className="flex flex-col px-3 pt-1 pb-3 lg:flex-row lg:overflow-x-auto"
         >
             {steps.map((step) => {
                 const state = step.key === 'rollback' && step.status === 'ok' ? 'rolled-back' : step.status;
@@ -53,13 +54,13 @@ export function StepTimeline({ steps, deploymentId, onSelect, hasLog }: Timeline
                 const ticking = state === 'running' && step.started_at;
                 const content = (
                     <>
-                        <span className="relative z-10 grid size-6 place-items-center rounded-full border border-line bg-panel">
+                        <span className="relative z-10 grid size-6 shrink-0 place-items-center rounded-full border border-line bg-panel max-lg:size-5">
                             <StepIcon state={state} size={16} />
                         </span>
-                        <span className="mt-1.5 font-medium">{labels[step.key ?? ''] ?? step.label}</span>
+                        <span className="font-medium lg:mt-1.5">{labels[step.key ?? ''] ?? step.label}</span>
                         <span
                             className={cn(
-                                'nums text-[11px] text-fg-muted',
+                                'nums text-[11px] text-fg-muted max-lg:ml-auto',
                                 state === 'failed' && 'font-medium text-danger-fg',
                                 state === 'running' && 'text-info-fg',
                             )}
@@ -79,14 +80,14 @@ export function StepTimeline({ steps, deploymentId, onSelect, hasLog }: Timeline
                 const props = {
                     title: [step.label, status, step.command].filter(Boolean).join(' · '),
                     className: cn(
-                        'flex h-full w-full flex-col items-center rounded-md px-1 py-2 text-center text-xs focus-visible:outline-offset-[-2px]',
+                        'tap-compact flex h-full w-full items-center gap-2.5 rounded-md px-1.5 py-1.5 text-xs focus-visible:outline-offset-[-2px] lg:flex-col lg:gap-0 lg:px-1 lg:py-2 lg:text-center',
                         selectable && 'hover:bg-hover',
                     ),
                 };
                 return (
                     <li
                         key={step.position}
-                        className="relative lg:min-w-[4.75rem] max-lg:before:hidden flex-1 before:pointer-events-none before:absolute before:inset-x-0 before:top-5 before:h-px before:bg-line-strong first:before:left-1/2 last:before:right-1/2"
+                        className="relative flex-1 before:pointer-events-none before:absolute before:bg-line-strong max-lg:before:inset-y-0 max-lg:before:left-[15.5px] max-lg:before:w-px max-lg:first:before:top-1/2 max-lg:last:before:bottom-1/2 lg:min-w-[4.75rem] lg:before:inset-x-0 lg:before:top-5 lg:before:h-px lg:first:before:left-1/2 lg:last:before:right-1/2"
                     >
                         {!selectable ? (
                             <span {...props}>{content}</span>

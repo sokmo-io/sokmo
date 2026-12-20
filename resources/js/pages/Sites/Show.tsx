@@ -758,9 +758,13 @@ function SiteTabs({
     ];
     const current = tabs.some((t) => t.value === tab) ? tab : 'overview';
     const base =
-        'relative -mb-px flex min-h-11 items-center justify-center gap-1.5 border-b-2 px-1 text-[12.5px] whitespace-nowrap transition-colors duration-[120ms]';
+        'tap-compact relative -mb-px flex h-10 shrink-0 items-center justify-center gap-1.5 border-b-2 px-1 text-[12.5px] whitespace-nowrap transition-colors duration-[120ms]';
     return (
-        <nav aria-label="Site sections" className="grid grid-cols-2 border-b border-line sm:flex sm:gap-5">
+        // One row on every width; on a narrow phone it scrolls sideways instead of stacking 2×2.
+        <nav
+            aria-label="Site sections"
+            className="-mx-4 flex gap-5 overflow-x-auto border-b border-line px-4 [scrollbar-width:none] sm:mx-0 sm:px-0"
+        >
             {tabs.map((t) =>
                 t.value === 'environment' ? (
                     <Link
@@ -797,9 +801,10 @@ function SiteTabs({
 
 /**
  * The site's releases, newest on top, as E's rows: the sha, a state pill,
- * the commit message with who shipped it, and when. The serving release is
- * washed green with a bar on its left edge; a release that was rolled back
- * is struck through.
+ * the commit message with who shipped it, and when. Rows sit flush with the
+ * card; the serving release gets a 2px accent bar on the card's left edge and
+ * its Serving pill, nothing louder. A release that was rolled back is struck
+ * through.
  */
 function ReleaseLineage({
     deployments,
@@ -811,7 +816,7 @@ function ReleaseLineage({
 }) {
     const liveId = deployments.find((d) => d.status === 'succeeded' && liveSha && d.sha === liveSha)?.id;
     return (
-        <ol className="flex flex-col px-2 pt-1 pb-2">
+        <ol className="flex flex-col divide-y divide-line-muted">
             {deployments.map((deployment) => {
                 const look = lookFor(deploymentStatus, deployment.status);
                 const state = releaseState(deployment.status, deployment.id === liveId);
@@ -821,9 +826,8 @@ function ReleaseLineage({
                     <li
                         key={deployment.id}
                         className={cn(
-                            'relative grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 rounded-md px-2 py-[9px] transition-colors duration-[120ms] hover:bg-hover sm:grid-cols-[96px_112px_minmax(0,1fr)_48px]',
-                            state === 'live' &&
-                                'bg-accent-muted shadow-[inset_2px_0_0_var(--color-accent-fg)] hover:bg-accent-muted',
+                            'relative grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 px-4 py-2.5 transition-colors duration-[120ms] hover:bg-hover sm:grid-cols-[96px_112px_minmax(0,1fr)_48px]',
+                            state === 'live' && 'bg-subtle shadow-[inset_2px_0_0_var(--color-accent-fg)]',
                         )}
                     >
                         <span title={deployment.sha} className="font-mono text-[12px] font-medium text-fg">
