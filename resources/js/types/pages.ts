@@ -161,6 +161,8 @@ export interface TwoFactorState {
     qr_svg?: string | null;
     secret?: string | null;
     recovery_codes_left: number;
+    /** The panel requires it of this owner or admin and it is not on yet. */
+    required?: boolean;
 }
 
 export interface SettingsSecurityPageProps {

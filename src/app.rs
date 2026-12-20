@@ -1,7 +1,7 @@
 use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia, model};
 
-use crate::http::middleware::HandleInertiaRequests;
+use crate::http::middleware::{HandleInertiaRequests, require_two_factor};
 use crate::models::User;
 use crate::routes;
 
@@ -26,7 +26,8 @@ pub fn configure() -> ApplicationBuilder {
             // and the https:// scheme, so redirects and URLs it builds stay on https.
             middleware.trust_proxies(["127.0.0.1", "::1"]);
             middleware.web(|web| {
-                web.append(inertia::middleware(HandleInertiaRequests));
+                web.append(inertia::middleware(HandleInertiaRequests))
+                    .append(require_two_factor);
             });
         })
 }

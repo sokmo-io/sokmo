@@ -41,6 +41,14 @@ export default function SettingsSecurity({
             />
             <SettingsNav />
 
+            {two_factor.required && (
+                <Banner tone="warning" title="Turn on two-factor sign-in to keep using Sokmo">
+                    Owners and admins can change servers, secrets and who has access, so Sokmo asks for a code from your
+                    phone as well as your password. Setting it up takes about a minute; the rest of the panel opens as
+                    soon as it is on.
+                </Banner>
+            )}
+
             {recovery_codes && <RecoveryCodes codes={recovery_codes} />}
 
             {two_factor.enabled ? (

@@ -2,6 +2,7 @@
 //! codes) or off (with the password).
 
 use laravel::auth::Auth;
+use laravel::config::Section;
 use laravel::hash::Password;
 use laravel::head::{self, Head};
 use laravel::inertia::{self, Page, props};
@@ -11,6 +12,7 @@ use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde::Serialize;
 
+use crate::config::sokmo::Sokmo;
 use crate::http::handlers::two_factor_challenges::now_seconds;
 use crate::models::{AuditLog, User};
 use crate::services::two_factor;
@@ -43,9 +45,12 @@ struct TwoFactor {
     #[serde(skip_serializing_if = "Option::is_none")]
     secret: Option<String>,
     recovery_codes_left: usize,
+    /// The panel requires it of this user (an owner or admin) and it is not on yet, so the panel
+    /// sends them here until it is.
+    required: bool,
 }
 
-pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
+pub async fn show(Authenticated(user): Authenticated<User>, config: Section<Sokmo>) -> laravel::Result<Page> {
     let enabled = user.has_two_factor();
     let pending = !enabled && user.two_factor_secret.is_some();
     let (otpauth_url, qr_svg, secret) = match (&user.two_factor_secret, pending) {
@@ -73,6 +78,14 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
                 qr_svg,
                 secret,
                 recovery_codes_left: user.two_factor_recovery_codes.as_deref().map_or(0, Vec::len),
+                required: config.require_two_factor
+                    && !enabled
+                    && user
+                        .teams()
+                        .joined()
+                        .find(user.current_team_id)
+                        .await?
+                        .is_some_and(|membership| membership.join.role.can_manage()),
             },
         },
     ))

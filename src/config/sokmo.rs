@@ -24,6 +24,12 @@ pub struct Sokmo {
     #[env("SOKMO_PANEL_IP")]
     pub panel_ip: Option<String>,
 
+    /// Whether owners and admins must turn on two-factor sign-in before using the panel
+    /// (`SOKMO_REQUIRE_TWO_FACTOR`). On by default: they can change servers, secrets and who has
+    /// access. Turn it off only for a panel nobody else can reach.
+    #[env("SOKMO_REQUIRE_TWO_FACTOR", default = true)]
+    pub require_two_factor: bool,
+
     /// Alert when `/` or `/home` is at least this full, in percent (`SOKMO_DISK_ALERT_PERCENT`).
     /// Less than 2 GB free alerts too.
     #[env("SOKMO_DISK_ALERT_PERCENT", default = 85)]

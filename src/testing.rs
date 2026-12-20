@@ -29,6 +29,9 @@ pub fn configure() -> ApplicationBuilder {
             // Health checks retry every 10 ms and give up after 1 second instead of 30.
             ("SOKMO_HEALTH_TIMEOUT", "1"),
             ("SOKMO_HEALTH_INTERVAL_MS", "10"),
+            // Most tests sign in as owners without two-factor sign-in; tests/two_factor_required.rs
+            // turns the requirement on.
+            ("SOKMO_REQUIRE_TWO_FACTOR", "false"),
             ("WORKFLOW_STORE", "memory"),
         ])
         .refresh_database()
