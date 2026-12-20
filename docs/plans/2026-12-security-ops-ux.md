@@ -146,6 +146,16 @@ Notes:
 - **Git providers beyond GitHub** (P1): GitLab (gitlab.com and self-managed), Bitbucket (Cloud and Data Center), Gitea and Forgejo (self-hosted), and any plain git URL with a deploy key. Each provider gets a connection (OAuth app or access token, plus the instance URL for self-hosted ones), webhooks for pushes, and a per-repository deploy key that Sokmo creates and removes. Builds come from Sokmo's builders, the provider's own CI (GitLab CI, Bitbucket Pipelines, Gitea or Forgejo Actions, all through the "Any CI" path), or the server.
 - For beginners, the site form picks the recommended option for the runtime and explains it in one line. For agents, the MCP tool is `deploy_site` with `build: "github" | "ci" | "server" | "build_server"`.
 
+## Test and preview addresses (P1)
+
+Sokmo owns **sokmo.app** (bought 20 Dec 2026, Cloudflare Registrar) for addresses Sokmo hands out, kept apart from sokmo.io so an app's cookies can never reach the project's own site.
+
+- **Test address for every site:** a new site gets `<site>-<id>.sokmo.app` (wildcard DNS to its server) so it can be tried before the user points a real domain at it. `.app` is on the HSTS preload list, so these are HTTPS only; Caddy already issues certificates.
+- **Preview deploys:** each pull request or branch can deploy to `pr-<n>-<site>.sokmo.app` and is removed when the pull request closes.
+- **Public Suffix List:** submit sokmo.app before the first user address goes live, so browsers treat every subdomain as its own site (no shared cookies between users' apps).
+- **Self-hosted panels** do not depend on our domain: they can set their own wildcard domain, or use none.
+- How Sokmo creates the DNS records (a Cloudflare API token for sokmo.app on Sokmo Cloud, the user's own DNS provider for self-hosted) is decided when this is built.
+
 ## Phase 3: everyday operations (P1)
 
 Each item comes with its UI and its MCP tools.
