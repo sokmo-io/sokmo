@@ -14,10 +14,10 @@ import { Field, TextInput, ValidationMessage } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Icon } from '@/components/Icon';
 import { Menu, type MenuItem } from '@/components/Menu';
-import { PageHeader } from '@/components/PageHeader';
+import { SettingsLayout } from '@/layouts/SettingsLayout';
 import { Spinner } from '@/components/Spinner';
 import { Time } from '@/components/Time';
-import { SettingsNav, StatusChip, type ChipTone } from '@/components/SettingsNav';
+import { StatusChip, type ChipTone } from '@/components/SettingsNav';
 import { useFlash } from '@/hooks/useFlash';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useLivePoll } from '@/hooks/useLivePoll';
@@ -213,15 +213,12 @@ export default function SettingsNotifications({
     }, [can_manage]);
 
     return (
-        <>
-            <PageHeader
-                icon="bell"
-                crumbs={[{ label: 'Settings' }, { label: 'Notifications' }]}
-                title="Notifications"
-                description="Choose where the team receives alerts for site and deployment events."
-            />
-            <SettingsNav />
+        <SettingsLayout
+            title="Notifications"
+            description="Choose where the team receives alerts for site and deployment events."
+        >
             <FormLayout
+                asideAt="2xl"
                 aside={
                     <Context icon="bell" title="Alert routing">
                         <p>
@@ -351,7 +348,7 @@ export default function SettingsNotifications({
 
                 <Deliveries deliveries={deliveries} label={label} />
             </FormLayout>
-        </>
+        </SettingsLayout>
     );
 }
 

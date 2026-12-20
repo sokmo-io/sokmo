@@ -5,8 +5,7 @@ import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Field, TextInput } from '@/components/Field';
-import { PageHeader } from '@/components/PageHeader';
-import { SettingsNav } from '@/components/SettingsNav';
+import { SettingsLayout } from '@/layouts/SettingsLayout';
 import { Time } from '@/components/Time';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { FormLayout, Context } from '@/layouts/FormLayout';
@@ -27,10 +26,9 @@ export default function Profile({ two_factor, ssh_key_count, activity }: Profile
     const focusPassword = useFocusFirstError(passwordRef, password.errors);
     const row = 'flex items-center justify-between gap-3 text-fg hover:underline';
     return (
-        <>
-            <PageHeader title="Profile" crumbs={[{ label: 'Settings' }, { label: 'Profile' }]} />
-            <SettingsNav />
+        <SettingsLayout title="Profile">
             <FormLayout
+                asideAt="2xl"
                 aside={
                     <>
                         <Context icon="firewall" title="Account access">
@@ -183,6 +181,6 @@ export default function Profile({ two_factor, ssh_key_count, activity }: Profile
                     </form>
                 </Card>
             </FormLayout>
-        </>
+        </SettingsLayout>
     );
 }

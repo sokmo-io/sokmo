@@ -1,17 +1,15 @@
 import { FormLayout, Context } from '@/layouts/FormLayout';
 import { usePage } from '@inertiajs/react';
 import { Card, CardHeader } from '@/components/Card';
-import { PageHeader } from '@/components/PageHeader';
-import { SettingsNav } from '@/components/SettingsNav';
+import { SettingsLayout } from '@/layouts/SettingsLayout';
 import type { TeamRole } from '@/types/shared';
 
 export default function Team({ members }: { members: { name: string; role: TeamRole }[] }) {
     const { team, teams } = usePage().props;
     return (
-        <>
-            <PageHeader title="Team" crumbs={[{ label: 'Settings' }, { label: 'Team' }]} />
-            <SettingsNav />
+        <SettingsLayout title="Team">
             <FormLayout
+                asideAt="2xl"
                 aside={
                     <Context icon="user" title="Your access">
                         <p>
@@ -36,6 +34,6 @@ export default function Team({ members }: { members: { name: string; role: TeamR
                     </ul>
                 </Card>
             </FormLayout>
-        </>
+        </SettingsLayout>
     );
 }

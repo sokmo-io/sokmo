@@ -9,9 +9,9 @@ import { Dialog } from '@/components/Dialog';
 import { Field, TextInput } from '@/components/Field';
 import { Card, CardHeader } from '@/components/Card';
 import { Banner, FormAlert } from '@/components/FormAlert';
-import { PageHeader } from '@/components/PageHeader';
+import { SettingsLayout } from '@/layouts/SettingsLayout';
 import { Check, Monitor, Shield } from '@/components/icons';
-import { SettingsNav, StatusChip } from '@/components/SettingsNav';
+import { StatusChip } from '@/components/SettingsNav';
 import { Time } from '@/components/Time';
 import { notify } from '@/components/Toast';
 import { useFlash } from '@/hooks/useFlash';
@@ -35,14 +35,9 @@ export default function SettingsSecurity({
     const { recovery_codes } = useFlash();
 
     return (
-        <>
-            <PageHeader
-                crumbs={[{ label: 'Settings' }, { label: 'Security' }]}
-                title="Security"
-                description="Manage sign-in and recovery for your account."
-            />
-            <SettingsNav />
+        <SettingsLayout title="Security" description="Manage sign-in and recovery for your account.">
             <FormLayout
+                asideAt="2xl"
                 aside={
                     <>
                         <RecoveryCodesLeft state={two_factor} />
@@ -71,7 +66,7 @@ export default function SettingsSecurity({
                 {sessions && <Sessions sessions={sessions} />}
                 <RecentSignIns signIns={recent_sign_ins} />
             </FormLayout>
-        </>
+        </SettingsLayout>
     );
 }
 

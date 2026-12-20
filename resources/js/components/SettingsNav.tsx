@@ -12,78 +12,130 @@ export interface SettingsPage {
     href: string;
     icon: IconName;
     keywords: string;
+    requiresManage?: boolean;
 }
 
-export const settingsPages: SettingsPage[] = [
-    { label: 'Profile', href: '/settings/profile', icon: 'user', keywords: 'account email name' },
+const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
     {
-        label: 'Security',
-        href: '/settings/security',
-        icon: 'firewall',
-        keywords: 'two-factor 2fa totp recovery codes',
+        label: 'Account',
+        pages: [
+            { label: 'Profile', href: '/settings/profile', icon: 'user', keywords: 'account email name' },
+            {
+                label: 'Security',
+                href: '/settings/security',
+                icon: 'firewall',
+                keywords: 'two-factor 2fa totp recovery codes',
+            },
+            {
+                label: 'SSH keys',
+                href: '/settings/ssh-keys',
+                icon: 'ssh-key',
+                keywords: 'ssh public key developer access login terminal',
+            },
+        ],
     },
     {
-        label: 'SSH keys',
-        href: '/settings/ssh-keys',
-        icon: 'ssh-key',
-        keywords: 'ssh public key developer access login terminal',
+        label: 'Workspace',
+        pages: [
+            { label: 'Team', href: '/settings/team', icon: 'team', keywords: 'members roles' },
+            {
+                label: 'Notifications',
+                href: '/settings/notifications',
+                icon: 'bell',
+                keywords: 'alerts email slack discord webhook notify',
+            },
+            {
+                label: 'GitHub',
+                href: '/settings/github',
+                icon: 'github',
+                keywords: 'github app webhook repositories install',
+                requiresManage: true,
+            },
+            { label: 'Agents', href: '/agents', icon: 'agent', keywords: 'tokens mcp' },
+        ],
     },
-    { label: 'Team', href: '/settings/team', icon: 'team', keywords: 'members roles' },
     {
-        label: 'Notifications',
-        href: '/settings/notifications',
-        icon: 'bell',
-        keywords: 'alerts email slack discord webhook notify',
+        label: 'Panel',
+        pages: [{ label: 'About', href: '/settings/about', icon: 'book', keywords: 'panel version credits licenses' }],
     },
-    { label: 'GitHub', href: '/settings/github', icon: 'github', keywords: 'github app webhook repositories install' },
-    { label: 'Agents', href: '/agents', icon: 'agent', keywords: 'tokens mcp' },
-    { label: 'About', href: '/settings/about', icon: 'book', keywords: 'panel version credits licenses' },
 ];
 
-export function useSettingsPages() {
+export const settingsPages = settingsGroups.flatMap((group) => group.pages);
+
+export function settingsPage(url: string) {
+    const path = url.split(/[?#]/)[0];
+    return settingsPages.find((page) => page.href === path);
+}
+
+function useSettingsGroups() {
     const { manage } = usePermissions();
-    return settingsPages.filter((page) => manage || page.href !== '/settings/github');
+    return settingsGroups
+        .map(({ label, pages }) => ({
+            label,
+            pages: pages.filter((page) => manage || !page.requiresManage),
+        }))
+        .filter((group) => group.pages.length > 0);
+}
+
+export function useSettingsPages() {
+    return useSettingsGroups().flatMap((group) => group.pages);
 }
 
 export function SettingsNav() {
-    const available = useSettingsPages();
-    const path = usePage().url.split('?')[0];
+    const groups = useSettingsGroups();
+    const active = settingsPage(usePage().url);
     return (
-        <nav aria-label="Settings" className="-mt-2">
+        <nav
+            aria-label="Settings"
+            className="min-w-0 lg:sticky lg:top-17 lg:max-h-[calc(100dvh-5.25rem)] lg:overflow-y-auto"
+        >
             <select
                 aria-label="Settings section"
-                className="h-11 w-full rounded-md border border-line-strong bg-panel px-3 text-ui text-fg sm:hidden"
-                value={path}
+                className="h-11 w-full rounded-md border border-line-strong bg-panel px-3 text-ui text-fg lg:hidden"
+                value={active?.href}
                 onChange={(event) => router.visit(event.target.value)}
             >
-                {available.map((item) => (
-                    <option key={item.href} value={item.href}>
-                        {item.label}
-                    </option>
+                {groups.map(({ label, pages }) => (
+                    <optgroup key={label} label={label}>
+                        {pages.map((page) => (
+                            <option key={page.href} value={page.href}>
+                                {page.label}
+                            </option>
+                        ))}
+                    </optgroup>
                 ))}
             </select>
-            <ul className="-mx-1 hidden sm:flex flex-wrap gap-1 px-1 py-0.5">
-                {available.map((item) => {
-                    const current = path === item.href;
-                    return (
-                        <li key={item.href} className="shrink-0">
-                            <Link
-                                href={item.href}
-                                aria-current={current ? 'page' : undefined}
-                                className={cn(
-                                    'flex h-8 items-center gap-[7px] rounded-md px-2.5 text-[12.5px] transition-colors duration-[120ms] pointer-coarse:h-9',
-                                    current
-                                        ? 'bg-accent-muted font-medium text-fg'
-                                        : 'text-fg-2 hover:bg-hover hover:text-fg',
-                                )}
-                            >
-                                <Icon name={item.icon} size={16} className={current ? 'text-accent-fg' : 'text-fg-2'} />
-                                {item.label}
-                            </Link>
-                        </li>
-                    );
-                })}
-            </ul>
+            <div className="hidden flex-col gap-5 px-1 pt-2 pb-1 lg:flex">
+                {groups.map(({ label, pages }) => (
+                    <div key={label}>
+                        <h2 id={`settings-${label}`} className="lbl mx-2 mb-1.5">
+                            {label}
+                        </h2>
+                        <ul aria-labelledby={`settings-${label}`} className="flex flex-col gap-px">
+                            {pages.map((page) => (
+                                <li key={page.href}>
+                                    <Link
+                                        href={page.href}
+                                        aria-current={page === active ? 'page' : undefined}
+                                        className={cn(
+                                            'flex h-9 items-center gap-2.5 rounded-md px-2 text-[13px] transition-colors duration-[120ms] pointer-coarse:h-11',
+                                            page === active
+                                                ? 'relative bg-accent-muted font-medium text-fg before:absolute before:inset-y-2 before:-left-1 before:w-0.5 before:rounded-sm before:bg-accent-fg'
+                                                : 'text-fg-2 hover:bg-hover hover:text-fg',
+                                        )}
+                                    >
+                                        <Icon
+                                            name={page.icon}
+                                            className={page === active ? 'text-accent-fg' : 'text-fg-2'}
+                                        />
+                                        {page.label}
+                                    </Link>
+                                </li>
+                            ))}
+                        </ul>
+                    </div>
+                ))}
+            </div>
         </nav>
     );
 }

@@ -29,6 +29,7 @@ interface PageHeaderProps {
     /** A line icon shown before the title on wider screens. */
     icon?: IconSource;
     crumbs?: Crumb[];
+    backLink?: { href: string; label: string; scroll?: number };
     description?: ReactNode;
     actions?: ReactNode;
     /** Something next to the title, such as a state label. */
@@ -38,20 +39,28 @@ interface PageHeaderProps {
     className?: string;
 }
 
-function Crumbs({ crumbs, className }: { crumbs: Crumb[]; className?: string }) {
-    // Back goes one level up: the nearest crumb with a link before the current page.
-    const parent = crumbs.slice(0, -1).findLast((crumb) => crumb.href);
+function Crumbs({
+    crumbs,
+    backLink,
+    className,
+}: {
+    crumbs: Crumb[];
+    backLink?: PageHeaderProps['backLink'];
+    className?: string;
+}) {
+    const parent = backLink ?? crumbs.slice(0, -1).findLast((crumb) => crumb.href);
     const origin = useContext(ListOrigin);
-    const back = origin?.path === parent?.href ? origin : null;
+    const back = backLink ?? (origin?.path === parent?.href ? origin : null);
+    const scroll = back?.scroll;
     return (
         <nav aria-label="Breadcrumb" className={cn('flex min-w-0 items-center gap-2', className)}>
             {parent?.href && (
                 <Link
                     href={back?.href ?? parent.href}
                     onSuccess={
-                        back
+                        scroll !== undefined
                             ? () => {
-                                  window.requestAnimationFrame(() => window.scrollTo(0, back.scroll));
+                                  window.requestAnimationFrame(() => window.scrollTo(0, scroll));
                               }
                             : undefined
                     }
@@ -81,7 +90,10 @@ function Crumbs({ crumbs, className }: { crumbs: Crumb[]; className?: string }) 
                                 {crumb.label}
                             </Link>
                         ) : (
-                            <span aria-current="page" className="truncate font-medium text-fg">
+                            <span
+                                aria-current={index === crumbs.length - 1 ? 'page' : undefined}
+                                className="truncate aria-[current=page]:font-medium aria-[current=page]:text-fg"
+                            >
                                 {crumb.label}
                             </span>
                         )}
@@ -103,6 +115,7 @@ function Crumbs({ crumbs, className }: { crumbs: Crumb[]; className?: string }) 
 export function PageHeader({
     title,
     crumbs,
+    backLink,
     description,
     actions,
     badge,
@@ -114,8 +127,8 @@ export function PageHeader({
     const hasCrumbs = crumbs !== undefined && crumbs.length > 0;
     return (
         <header className={cn('flex flex-col gap-2 pb-1', className)}>
-            {hasCrumbs && <Crumbs crumbs={crumbs} className={cn(slot && 'lg:hidden')} />}
-            {hasCrumbs && slot && createPortal(<Crumbs crumbs={crumbs} />, slot)}
+            {hasCrumbs && <Crumbs crumbs={crumbs} backLink={backLink} className={cn(slot && 'lg:hidden')} />}
+            {hasCrumbs && slot && createPortal(<Crumbs crumbs={crumbs} backLink={backLink} />, slot)}
             <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
                 <div className="flex min-w-0 flex-[1_1_auto] flex-col gap-[5px]">
                     <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5">

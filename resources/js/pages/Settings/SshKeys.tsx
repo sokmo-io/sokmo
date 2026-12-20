@@ -9,8 +9,7 @@ import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
 import { Field, TextArea, TextInput } from '@/components/Field';
-import { PageHeader } from '@/components/PageHeader';
-import { SettingsNav } from '@/components/SettingsNav';
+import { SettingsLayout } from '@/layouts/SettingsLayout';
 import { Time } from '@/components/Time';
 import type { SettingsSshKeysPageProps, SshKeyRow } from '@/types/pages';
 
@@ -42,10 +41,9 @@ export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
         });
 
     return (
-        <>
-            <PageHeader crumbs={[{ label: 'Settings' }, { label: 'SSH keys' }]} title="SSH keys" />
-            <SettingsNav />
+        <SettingsLayout title="SSH keys">
             <FormLayout
+                asideAt="2xl"
                 aside={
                     <Context icon="terminal" title="Site access">
                         <p>
@@ -175,6 +173,6 @@ export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
                     </ActionBar>
                 </Dialog>
             </FormLayout>
-        </>
+        </SettingsLayout>
     );
 }

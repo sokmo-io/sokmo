@@ -2,7 +2,6 @@ import type { ReactNode } from 'react';
 
 import { cn } from '@/lib/cn';
 
-import { ActionBar } from './ActionBar';
 import { Button, type ButtonProps } from './Button';
 import { EmptyArt, type ArtName } from './illustrations';
 
@@ -52,7 +51,11 @@ export function EmptyState({ title, children, action, art, level = 'h2', bare = 
                     </Heading>
                     <div className="text-[12.5px] leading-relaxed text-pretty text-fg-muted">{children}</div>
                 </div>
-                {action && <ActionBar className="sm:w-auto sm:justify-self-end sm:max-w-48">{action}</ActionBar>}
+                {action && (
+                    <div className="-ml-2.5 flex items-center gap-2 sm:ml-0 sm:max-w-48 sm:justify-self-end">
+                        {action}
+                    </div>
+                )}
             </div>
         </section>
     );

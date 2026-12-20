@@ -1,4 +1,3 @@
-import { SettingsNav } from '@/components/SettingsNav';
 import { FormLayout } from '@/layouts/FormLayout';
 import { ActionBar } from '@/components/ActionBar';
 import { router, useForm } from '@inertiajs/react';
@@ -15,7 +14,7 @@ import { Field, TextInput, ValidationMessage } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Ident } from '@/components/Ident';
 import { Time } from '@/components/Time';
-import { PageHeader } from '@/components/PageHeader';
+import { SettingsLayout } from '@/layouts/SettingsLayout';
 import { useFlash } from '@/hooks/useFlash';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { cn } from '@/lib/cn';
@@ -191,18 +190,15 @@ export default function AgentsIndex({ tokens, mcp_url, tools, can_manage }: Agen
         </div>
     );
     return (
-        <>
-            <PageHeader
-                title="Agents"
-                description={
-                    <>
-                        Give Claude Code, Codex or any MCP client a token. They can list sites, read logs, deploy and
-                        roll back, as far as the token&apos;s scope allows, and everything they touch goes in the diary.
-                    </>
-                }
-            />
-
-            <SettingsNav />
+        <SettingsLayout
+            title="Agents"
+            description={
+                <>
+                    Give Claude Code, Codex or any MCP client a token. They can list sites, read logs, deploy and roll
+                    back, as far as the token&apos;s scope allows, and everything they touch goes in the diary.
+                </>
+            }
+        >
             {newToken && (
                 <Card
                     as="section"
@@ -246,7 +242,7 @@ export default function AgentsIndex({ tokens, mcp_url, tools, can_manage }: Agen
                 </Banner>
             )}
 
-            <FormLayout aside={canManage && inventory}>
+            <FormLayout asideAt="2xl" aside={canManage && inventory}>
                 {canManage ? (
                     <Card as="section" aria-labelledby="make-title">
                         <CardHeader
@@ -301,7 +297,7 @@ export default function AgentsIndex({ tokens, mcp_url, tools, can_manage }: Agen
             <ConnectClient url={mcp_url} />
 
             <ToolMatrix tools={tools} />
-        </>
+        </SettingsLayout>
     );
 }
 

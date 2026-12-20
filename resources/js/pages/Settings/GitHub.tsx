@@ -9,8 +9,8 @@ import { Card, CardHeader } from '@/components/Card';
 import { Field, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Icon } from '@/components/Icon';
-import { PageHeader } from '@/components/PageHeader';
-import { SettingsNav, StatusChip } from '@/components/SettingsNav';
+import { SettingsLayout } from '@/layouts/SettingsLayout';
+import { StatusChip } from '@/components/SettingsNav';
 import { Webhook } from '@/components/icons';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { cn } from '@/lib/cn';
@@ -82,14 +82,12 @@ export default function SettingsGitHub({
     const flowErrors = [pageErrors.state, pageErrors.code, pageErrors.installation_id];
 
     return (
-        <>
-            <PageHeader
-                crumbs={[{ label: 'Settings' }, { label: 'GitHub' }]}
-                title="GitHub"
-                description="Sokmo deploys when a push to a site's branch finishes its GitHub Actions build. For that it needs its own GitHub App on your account or organization."
-            />
-            <SettingsNav />
+        <SettingsLayout
+            title="GitHub"
+            description="Sokmo deploys when a push to a site's branch finishes its GitHub Actions build. For that it needs its own GitHub App on your account or organization."
+        >
             <FormLayout
+                asideAt="2xl"
                 aside={
                     canManage && (
                         <Card as="section" aria-labelledby="where-title">
@@ -318,7 +316,7 @@ export default function SettingsGitHub({
                     )}
                 </Card>
             </FormLayout>
-        </>
+        </SettingsLayout>
     );
 }
 

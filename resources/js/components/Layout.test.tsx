@@ -8,6 +8,7 @@ import { ProviderChip, RuntimeChip } from './icons/Chips';
 import { ListOrigin, PageHeader } from './PageHeader';
 import { ServerCard, SiteHealthRows } from './ServerRack';
 import About from '@/pages/Settings/About';
+import { SettingsBackLink } from '@/layouts/SettingsLayout';
 import { AuthFrame } from './AuthFrame';
 
 vi.mock('@inertiajs/react', () => ({
@@ -102,10 +103,22 @@ it('links a small fleet by domain with its host, latency and state', () => {
     expect(html).toMatch(/href="\/sites\/1".*?shop.test.*?web-01.*?41 ms.*?Healthy/s);
 });
 
-it('credits the marks and shows the same build version on About', () => {
+it('keeps the settings breadcrumb separate from the filtered app page behind the back arrow', () => {
+    const html = render(
+        <SettingsBackLink.Provider value={{ href: '/sites?status=down', label: 'Sites', workspace: 'a', scroll: 140 }}>
+            <About />
+        </SettingsBackLink.Provider>,
+    );
+    const breadcrumb = html.match(/<nav aria-label="Breadcrumb".*?<\/nav>/s)?.[0] ?? '';
+    expect(breadcrumb).toMatch(/href="\/sites\?status=down".*?Back to Sites.*?>Settings<.*?\/<.*?>About</s);
+    expect(breadcrumb.match(/aria-current="page"/g)).toHaveLength(1);
+    expect(html).toMatch(/<h1[^>]*>About<\/h1>/);
+});
+
+it('returns direct visits to Overview and keeps About credits after the running version', () => {
     const html = render(<About />);
-    expect(html).toContain('Sokmo v3.2.1');
-    expect(html).toMatch(/Rust project.*?PHP Group.*?CC BY-SA 4.0/s);
+    expect(html).toContain('href="/" aria-label="Back to Overview"');
+    expect(html).toMatch(/Sokmo v3\.2\.1.*?<aside.*?Brand credits.*?Rust project.*?PHP Group.*?CC BY-SA 4.0/s);
 });
 it('labels the sign-in illustration as an example', () => {
     const html = render(<AuthFrame>Sign in</AuthFrame>);

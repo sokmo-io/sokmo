@@ -1,16 +1,14 @@
 import { usePage } from '@inertiajs/react';
 import { Card, CardHeader } from '@/components/Card';
-import { PageHeader } from '@/components/PageHeader';
-import { SettingsNav } from '@/components/SettingsNav';
+import { SettingsLayout } from '@/layouts/SettingsLayout';
 import { FormLayout, Context } from '@/layouts/FormLayout';
 
 export default function About() {
     const { panel_version } = usePage().props;
     return (
-        <>
-            <PageHeader title="About" crumbs={[{ label: 'Settings' }, { label: 'About' }]} />
-            <SettingsNav />
+        <SettingsLayout title="About">
             <FormLayout
+                asideAt="2xl"
                 aside={
                     <Context icon="book" title="Brand credits">
                         <p>
@@ -33,6 +31,6 @@ export default function About() {
                     <p className="p-4 font-mono text-ui">Sokmo v{panel_version}</p>
                 </Card>
             </FormLayout>
-        </>
+        </SettingsLayout>
     );
 }

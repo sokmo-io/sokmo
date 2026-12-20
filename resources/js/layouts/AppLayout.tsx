@@ -6,7 +6,8 @@ import { Help, Menu, Search } from '@/components/icons';
 
 import { DeployDialog } from '@/components/deploy/DeployDialog';
 import { AppSidebar } from '@/components/AppSidebar';
-import { settingsPages } from '@/components/SettingsNav';
+import { settingsPage, settingsPages } from '@/components/SettingsNav';
+import { SettingsBackLink } from './SettingsLayout';
 import { CommandPalette, openPalette } from '@/components/CommandPalette';
 import { Logo } from '@/components/Logo';
 import { ToastViewport } from '@/components/Toast';
@@ -57,13 +58,23 @@ export default function AppLayout({ children }: { children: ReactNode }) {
         props: { auth, team },
     } = usePage();
     const workspace = auth?.user && team ? `${auth.user.id}:${team.id}` : null;
+    const title = usePageTitle();
+    const [settingsOrigin, setSettingsOrigin] = useState<ContextType<typeof SettingsBackLink>>(null);
     const [origin, setOrigin] = useState<ContextType<typeof ListOrigin>>(null);
     const path = url.split(/[?#]/)[0];
     useEffect(
         () =>
             router.on('start', ({ detail: { visit } }) => {
                 if (visit.method !== 'get' || visit.url.pathname === location.pathname) return;
-                const { pathname, search } = location;
+                const { pathname, search, hash } = location;
+                if (settingsPage(visit.url.pathname) && !settingsPage(pathname)) {
+                    setSettingsOrigin({
+                        href: pathname + search + hash,
+                        label: title || 'previous page',
+                        scroll: window.scrollY,
+                        workspace,
+                    });
+                }
                 if (
                     (pathname === '/sites' || pathname === '/servers') &&
                     visit.url.pathname.startsWith(pathname + '/')
@@ -77,7 +88,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                     });
                 } else setOrigin(null);
             }),
-        [workspace],
+        [title, workspace],
     );
     const [collapsed, setCollapsed] = useSidebarCollapsed();
     const [drawerOpen, setDrawerOpen] = useState(false);
@@ -143,8 +154,8 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                 </aside>
 
                 <div className="flex min-w-0 flex-1 flex-col">
-                    <TopBar slotRef={setCrumbSlot} />
-                    <MobileBar />
+                    <TopBar slotRef={setCrumbSlot} title={title} />
+                    <MobileBar title={title} />
                     <MobileTabs drawerOpen={drawerOpen} onOpen={() => setDrawerOpen(true)} menuButton={menuButton} />
 
                     <div id="connection-notice" className="px-3 empty:hidden" />
@@ -157,7 +168,11 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                             <ListOrigin.Provider
                                 value={origin?.workspace === workspace && origin.destination === path ? origin : null}
                             >
-                                {children}
+                                <SettingsBackLink.Provider
+                                    value={settingsOrigin?.workspace === workspace ? settingsOrigin : null}
+                                >
+                                    {children}
+                                </SettingsBackLink.Provider>
                             </ListOrigin.Provider>
                         </PageFrame>
                     </main>
@@ -204,15 +219,7 @@ const pageTitles: Record<string, string> = {
     'Servers/Create': 'Add a server',
     'Sites/Index': 'Sites',
     'Sites/Create': 'Create a site',
-    'Agents/Index': 'Agents',
     'Audit/Index': 'Diary',
-    'Settings/Profile': 'Profile',
-    'Settings/Team': 'Team',
-    'Settings/SshKeys': 'SSH keys',
-    'Settings/About': 'About',
-    'Settings/GitHub': 'GitHub',
-    'Settings/Security': 'Security',
-    'Settings/Notifications': 'Notifications',
 };
 
 /** The current page's name for the phone top bar: a site's domain, a server's name, or the page. */
@@ -234,11 +241,10 @@ function usePageTitle(): string {
     if (server?.name && page.component === 'Servers/Show') {
         return server.name;
     }
-    return pageTitles[page.component] ?? '';
+    return settingsPage(page.url)?.label ?? pageTitles[page.component] ?? '';
 }
 
-function MobileBar() {
-    const title = usePageTitle();
+function MobileBar({ title }: { title: string }) {
     return (
         <header className="sticky top-0 z-30 flex h-[52px] items-center gap-1 border-b border-line bg-(--s-topbar) px-2 backdrop-blur-md sm:px-4 lg:hidden">
             <Link
@@ -350,9 +356,8 @@ const scopeLook: Record<Tone, { dot: string; ring: string; word: (n: ReturnType<
  * Desktop only: the breadcrumb (the page portals it in), search, the scope
  * pill (the team and the fleet's state) and help.
  */
-function TopBar({ slotRef }: { slotRef: (element: HTMLElement | null) => void }) {
+function TopBar({ slotRef, title }: { slotRef: (element: HTMLElement | null) => void; title: string }) {
     const shortcut = useShortcutLabel();
-    const title = usePageTitle();
     const page = usePage();
     const team = page.props.team ?? null;
     const fleet = useFleetCounts();
