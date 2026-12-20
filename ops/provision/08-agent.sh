@@ -8,7 +8,26 @@ set -Eeuo pipefail
 umask 022
 cd /
 fail() { printf '[err] %s\n' "$*" >&2; exit 3; }
+
+# BEGIN UBUNTU CHECK
+check_ubuntu() {
+    unset ID VERSION_ID VERSION_CODENAME PRETTY_NAME
+    if [ -r /etc/os-release ]; then
+        # shellcheck source=/dev/null
+        . /etc/os-release
+    fi
+    os_name=${PRETTY_NAME:-${ID:-an unknown OS}${VERSION_ID:+ $VERSION_ID}}
+    case "${ID:-}:${VERSION_ID:-}" in
+        ubuntu:24.04|ubuntu:26.04) return 0 ;;
+    esac
+    printf '[err] Sokmo supports Ubuntu 24.04 and 26.04 LTS. This server runs %s.\n' "$os_name" >&2
+    return 2
+}
+# END UBUNTU CHECK
+
 [[ $EUID == 0 ]] || fail "Run as root."
+check_ubuntu || exit 2
+
 # The APT key travels with this script; it is trusted only if its fingerprint
 # is the one Sokmo publishes, never because a download said so.
 apt_fingerprint=8597670E85292A56A2DAFC9F4B466E8DF9B596A7
@@ -52,7 +71,9 @@ IFS=, read -ra users <<<"$members"
 for member in "${users[@]}"; do
     [[ $member =~ ^[a-z][a-z0-9_-]{2,31}$ ]] || fail "Unexpected sokmo-sites member."
     uid=$(id -u "$member")
-    [[ $uid != 0 && $(id -nG "$member") == "$member sokmo-sites" ]] || fail "Privileged sokmo-sites member."
+    groups=$(id -nG "$member")
+    [[ $uid != 0 && ( $groups == "$member sokmo-sites" || $groups == "sokmo-sites $member" ) ]] ||
+        fail "Privileged sokmo-sites member."
     python3 -I - "$member" "$uid" <<'PYTHON' || fail "Unregistered or privileged sokmo-sites member."
 import json, pathlib, sys
 for file in pathlib.Path("/var/lib/sokmo/sites").glob("*.json"):
@@ -101,7 +122,7 @@ Package: *
 Pin: origin apt.sokmo.io
 Pin-Priority: -1
 PIN
-export DEBIAN_FRONTEND=noninteractive
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
 apt-get update -q -o Dir::Etc::sourcelist=sources.list.d/sokmo.list -o Dir::Etc::sourceparts=- \
     -o APT::Get::List-Cleanup=0 >/dev/null || fail "Cannot read https://apt.sokmo.io."
 apt-get install -y -q nftables sokmo-agent >/dev/null || fail "Cannot install nftables and sokmo-agent."

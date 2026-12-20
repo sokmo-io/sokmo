@@ -1154,7 +1154,7 @@ function SetupChecklist({
                         : waiting
                           ? 'Waiting for setup'
                           : 'Not set up yet.'
-                    : 'Ubuntu 24.04 with root SSH. Sokmo installs a deploy user, a firewall, PostgreSQL and Caddy.',
+                    : 'Ubuntu 24.04 or 26.04 LTS with root SSH. Sokmo installs a deploy user, a firewall, PostgreSQL and Caddy.',
             href: waiting ? `/servers/${waiting}` : servers ? '/servers' : '/servers/create',
             action: servers ? 'Finish setup' : 'Add a server',
         },

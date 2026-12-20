@@ -15,7 +15,7 @@ use crate::models::{ServerMetric, Site, StepStatus, Team, TeamRole, User, team_a
 pub const PROVISION_STEPS: [(&str, &str); 8] = sokmo_engine::PROVISION_STEPS;
 
 /// The PostgreSQL major versions a new server may run, newest first. Each is supported upstream
-/// and packaged by the PostgreSQL project (PGDG) for Ubuntu 24.04. `NewServer` checks the same
+/// and packaged by the PostgreSQL project (PGDG) for Ubuntu 24.04 and 26.04 LTS. `NewServer` checks the same
 /// range; change both together.
 pub const POSTGRES_VERSIONS: [i16; 3] = [19, 18, 17];
 

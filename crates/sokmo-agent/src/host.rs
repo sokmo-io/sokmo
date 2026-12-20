@@ -270,11 +270,16 @@ pub fn account(
     }
     let groups = host.exec("/usr/bin/id", &["-nG", user])?;
     ensure!(
-        groups.trim() == format!("{user} sokmo-sites") || (applying && groups.trim() == user),
+        site_groups(&groups, user) || (applying && groups.trim() == user),
         "Unexpected group memberships for {user}"
     );
     host.check_home(&home, uid, gid, creating)?;
     Ok(uid)
+}
+
+fn site_groups(groups: &str, user: &str) -> bool {
+    let groups = groups.trim();
+    groups == format!("{user} sokmo-sites") || groups == format!("sokmo-sites {user}")
 }
 
 pub fn grant_access(host: &impl Host, user: &str) -> Result<()> {
@@ -282,7 +287,7 @@ pub fn grant_access(host: &impl Host, user: &str) -> Result<()> {
         host.exec("/usr/sbin/usermod", &["-aG", "sokmo-sites", user])?;
     }
     ensure!(
-        host.exec("/usr/bin/id", &["-nG", user])?.trim() == format!("{user} sokmo-sites"),
+        site_groups(&host.exec("/usr/bin/id", &["-nG", user])?, user),
         "Unexpected group memberships for {user}"
     );
     Ok(())

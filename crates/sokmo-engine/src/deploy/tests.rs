@@ -588,7 +588,7 @@ impl Lab {
         write_exec(
             &root.join("bin/sudo"),
             &format!(
-                "#!/bin/sh\n[ \"$1\" = -n ] && shift\nif [ \"$1\" = -u ]; then echo \"sudo -u $2\" >> '{log}'; shift 3; exec sh \"$@\"; fi\nexec \"$@\"\n",
+                "#!/bin/sh\n[ \"$1\" = -n ] && shift\nif [ \"$1\" = -u ]; then echo \"sudo -u $2\" >> '{log}'; shift 3; umask 002; exec sh \"$@\"; fi\nexec \"$@\"\n",
                 log = log.display()
             ),
         );
@@ -765,6 +765,8 @@ async fn real_scripts_deploy_link_switch_and_keep_5_releases() {
     assert!(env.contains("APP_KEY=base64:dGVzdC1rZXktMzItYnl0ZXMtbG9uZy1lbm91Z2g="));
     assert!(env.contains("APP_ENV=production"));
     use std::os::unix::fs::PermissionsExt;
+    let release_mode = std::fs::metadata(&release).unwrap().permissions().mode();
+    assert_eq!(release_mode & 0o777, 0o750);
     let mode = std::fs::metadata(lab.root.join("site/shared/.env"))
         .unwrap()
         .permissions()

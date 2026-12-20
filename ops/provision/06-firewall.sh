@@ -15,6 +15,7 @@
 # Exit codes: 0 ok · 1 unexpected failure · 2 bad input or server not supported
 #             3 check failed (a fail2ban config that was replaced is restored)
 set -Eeuo pipefail
+umask 022
 
 info() { printf '[info] %s\n' "$*"; }
 ok() { printf '[ok] %s\n' "$*"; }
@@ -28,13 +29,24 @@ fail() {
 on_error() { printf '[err] 06-firewall: line %s: "%s" exited with %s\n' "$1" "$2" "$3" >&2; }
 trap 'on_error "$LINENO" "$BASH_COMMAND" "$?"' ERR
 
-os_field() {
-    # shellcheck source=/dev/null
-    (. /etc/os-release && printf '%s' "${!1:-}")
+# BEGIN UBUNTU CHECK
+check_ubuntu() {
+    unset ID VERSION_ID VERSION_CODENAME PRETTY_NAME
+    if [ -r /etc/os-release ]; then
+        # shellcheck source=/dev/null
+        . /etc/os-release
+    fi
+    os_name=${PRETTY_NAME:-${ID:-an unknown OS}${VERSION_ID:+ $VERSION_ID}}
+    case "${ID:-}:${VERSION_ID:-}" in
+        ubuntu:24.04|ubuntu:26.04) return 0 ;;
+    esac
+    printf '[err] Sokmo supports Ubuntu 24.04 and 26.04 LTS. This server runs %s.\n' "$os_name" >&2
+    return 2
 }
+# END UBUNTU CHECK
 
 [[ $EUID -eq 0 ]] || fail 2 "This step must run as root."
-[[ $(os_field ID) == ubuntu && $(os_field VERSION_ID) == 24.04 ]] || fail 2 "Sokmo supports Ubuntu 24.04 only."
+check_ubuntu || exit 2
 command -v ufw >/dev/null || fail 2 "ufw is not installed (step 2 installs it)."
 command -v fail2ban-client >/dev/null || fail 2 "fail2ban is not installed (step 2 installs it). Run step 2 again."
 
@@ -59,7 +71,7 @@ if [[ -z $port_lines ]]; then
     port_lines=$(cat /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null |
         awk 'tolower($1) == "port" { print $2 }' || true)
 fi
-# 2. Ubuntu 24.04 starts sshd from ssh.socket; its Listen= lines are what is really open.
+# 2. When ssh.socket starts sshd, its Listen= lines are what is really open.
 if systemctl is-active --quiet ssh.socket; then
     port_lines+=$'\n'$(systemctl show -p Listen --value ssh.socket 2>/dev/null |
         sed -nE 's/^(.*:)?([0-9]+) \(Stream\)$/\2/p' || true)

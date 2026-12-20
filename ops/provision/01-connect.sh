@@ -6,6 +6,7 @@
 # Exit codes: 0 ok · 1 unexpected failure · 2 server not supported (rerunning will not help)
 #             3 check failed · 75 temporary failure, such as no network (rerun later)
 set -Eeuo pipefail
+umask 022
 
 info() { printf '[info] %s\n' "$*"; }
 ok() { printf '[ok] %s\n' "$*"; }
@@ -19,29 +20,41 @@ fail() {
 on_error() { printf '[err] 01-connect: line %s: "%s" exited with %s\n' "$1" "$2" "$3" >&2; }
 trap 'on_error "$LINENO" "$BASH_COMMAND" "$?"' ERR
 
-# Reads one field of /etc/os-release without leaking its variables into this script.
-os_field() {
-    # shellcheck source=/dev/null
-    (. /etc/os-release && printf '%s' "${!1:-}")
-}
-
-# BEGIN APT MIRRORS
+# BEGIN CONNECT CHECKS
 # Also embedded in the panel's connect script. Keep this block POSIX sh.
+# BEGIN UBUNTU CHECK
+check_ubuntu() {
+    unset ID VERSION_ID VERSION_CODENAME PRETTY_NAME
+    if [ -r /etc/os-release ]; then
+        # shellcheck source=/dev/null
+        . /etc/os-release
+    fi
+    os_name=${PRETTY_NAME:-${ID:-an unknown OS}${VERSION_ID:+ $VERSION_ID}}
+    case "${ID:-}:${VERSION_ID:-}" in
+        ubuntu:24.04|ubuntu:26.04) return 0 ;;
+    esac
+    printf '[err] Sokmo supports Ubuntu 24.04 and 26.04 LTS. This server runs %s.\n' "$os_name" >&2
+    return 2
+}
+# END UBUNTU CHECK
+
 apt_mirrors() {
     for file in /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list; do
         if [ -r "$file" ]; then
             cat "$file"
             printf '\n\n'
         fi
-    done | awk '
-        function emit(uri) {
+    done | awk -v codename="$VERSION_CODENAME" '
+        function emit(uri, suite) {
+            if (suite != codename && (index(suite, codename "-") != 1 || suite !~ /^[a-z0-9-]+$/)) return
             if (uri !~ /^https?:\/\//) return
             sub(/\/+$/, "", uri)
-            if (!seen[uri]++) print uri
+            if (!seen[uri,suite]++) print uri, suite
         }
-        function finish(    i) {
-            if (!disabled) for (i=1; i<=n; i++) emit(uris[i])
-            n=disabled=continuation=0
+        function finish(    i,j) {
+            if (!disabled) for (i=1; i<=n; i++)
+                for (j=1; j<=m; j++) emit(uris[i], suites[j])
+            n=m=disabled=continuation=0
         }
         /^[[:space:]]*#/ { next }
         /^[[:space:]]*$/ { finish(); next }
@@ -49,12 +62,16 @@ apt_mirrors() {
             sub(/#.*/, "")
             if ($0 !~ /^[[:space:]]/) continuation=0
             if ($1=="deb" || $1=="deb-src") {
-                for (i=2; i<=NF; i++) if ($i ~ /^https?:\/\//) { emit($i); break }
+                for (i=2; i<=NF; i++) if ($i ~ /^https?:\/\//) { emit($i, $(i+1)); break }
             } else if (tolower($1)=="enabled:") {
                 disabled=(tolower($2) ~ /^(no|false|0)$/)
-            } else if (tolower($1)=="uris:" || continuation) {
-                for (i=continuation ? 1 : 2; i<=NF; i++) uris[++n]=$i
-                continuation=1
+            } else {
+                field=continuation ? continuation : tolower($1)
+                for (i=continuation ? 1 : 2; i<=NF; i++) {
+                    if (field=="uris:") uris[++n]=$i
+                    if (field=="suites:") suites[++m]=$i
+                }
+                continuation=field
             }
         }
         END { finish() }
@@ -72,8 +89,11 @@ fetch_release() {
 
 check_apt_mirrors() {
     failed_mirrors=
-    # shellcheck source=/dev/null
-    codename=$(. /etc/os-release && printf '%s' "${VERSION_CODENAME:-noble}")
+    case "${VERSION_CODENAME:-}" in
+        '' | *[!a-z]*)
+            echo '[fail] Missing or invalid VERSION_CODENAME in /etc/os-release.'
+            return 1 ;;
+    esac
     uris=$(apt_mirrors)
     if [ -z "$uris" ]; then
         echo '[fail] No HTTP or HTTPS Ubuntu mirrors configured for apt.'
@@ -83,29 +103,29 @@ check_apt_mirrors() {
         echo '[fail] Install curl or wget to check the Ubuntu mirrors.'
         return 1
     fi
-    while IFS= read -r uri; do
-        if ! fetch_release "$uri/dists/$codename/Release"; then
+    while read -r uri suite; do
+        if ! fetch_release "$uri/dists/$suite/Release"; then
             # Omit credentials and query strings from logs and the JSON report.
             mirror=$(printf '%s\n' "$uri" | sed -E 's|^(https?://)[^/]*@|\1|; s/[?#].*//; s/[[:cntrl:]"\\]//g')
-            printf '[fail] Cannot reach apt mirror %s (dists/%s/Release).\n' "$mirror" "$codename"
-            failed_mirrors="$failed_mirrors${failed_mirrors:+,}\"$mirror\""
+            printf '[fail] Cannot reach apt mirror %s (dists/%s/Release).\n' "$mirror" "$suite"
+            case "$failed_mirrors" in
+                *\""$mirror"\"*) ;;
+                *) failed_mirrors="$failed_mirrors${failed_mirrors:+,}\"$mirror\"" ;;
+            esac
         fi
     done <<MIRRORS
 $uris
 MIRRORS
     [ -z "$failed_mirrors" ]
 }
-# END APT MIRRORS
+# END CONNECT CHECKS
 
 info "Checking the server"
 
 [[ $EUID -eq 0 ]] || fail 2 "This step must run as root (it ran as $(id -un))."
 
-[[ -r /etc/os-release ]] || fail 2 "Cannot read /etc/os-release, so the OS is unknown."
-if [[ $(os_field ID) != ubuntu || $(os_field VERSION_ID) != 24.04 ]]; then
-    fail 2 "Sokmo supports Ubuntu 24.04 only. This server runs $(os_field PRETTY_NAME)."
-fi
-ok "OS: $(os_field PRETTY_NAME)"
+check_ubuntu || exit 2
+ok "OS: $os_name"
 
 arch=$(uname -m)
 [[ $arch == x86_64 ]] || fail 2 "Sokmo builds apps for x86_64. This server is $arch."

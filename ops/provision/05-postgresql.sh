@@ -9,6 +9,7 @@
 # Run as root: ssh root@<ip> 'bash -s' < 05-postgresql.sh
 # Exit codes: 0 ok · 1 unexpected failure · 2 server not supported · 3 check failed
 set -Eeuo pipefail
+umask 022
 
 info() { printf '[info] %s\n' "$*"; }
 ok() { printf '[ok] %s\n' "$*"; }
@@ -22,10 +23,21 @@ fail() {
 on_error() { printf '[err] 05-postgresql: line %s: "%s" exited with %s\n' "$1" "$2" "$3" >&2; }
 trap 'on_error "$LINENO" "$BASH_COMMAND" "$?"' ERR
 
-os_field() {
-    # shellcheck source=/dev/null
-    (. /etc/os-release && printf '%s' "${!1:-}")
+# BEGIN UBUNTU CHECK
+check_ubuntu() {
+    unset ID VERSION_ID VERSION_CODENAME PRETTY_NAME
+    if [ -r /etc/os-release ]; then
+        # shellcheck source=/dev/null
+        . /etc/os-release
+    fi
+    os_name=${PRETTY_NAME:-${ID:-an unknown OS}${VERSION_ID:+ $VERSION_ID}}
+    case "${ID:-}:${VERSION_ID:-}" in
+        ubuntu:24.04|ubuntu:26.04) return 0 ;;
+    esac
+    printf '[err] Sokmo supports Ubuntu 24.04 and 26.04 LTS. This server runs %s.\n' "$os_name" >&2
+    return 2
 }
+# END UBUNTU CHECK
 
 pg_version=${SOKMO_POSTGRES_VERSION:-18}
 key_url=https://www.postgresql.org/media/keys/ACCC4CF8.asc
@@ -35,7 +47,8 @@ key_fingerprint=B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
 
 [[ $pg_version =~ ^(17|18|19)$ ]] || fail 3 "SOKMO_POSTGRES_VERSION must be 17, 18 or 19, got '$pg_version'."
 [[ $EUID -eq 0 ]] || fail 2 "This step must run as root."
-[[ $(os_field ID) == ubuntu && $(os_field VERSION_ID) == 24.04 ]] || fail 2 "Sokmo supports Ubuntu 24.04 only."
+check_ubuntu || exit 2
+[[ ${VERSION_CODENAME:-} =~ ^[a-z]+$ ]] || fail 2 "Missing or invalid VERSION_CODENAME in /etc/os-release."
 # psql runs as postgres, which cannot enter root's home directory.
 cd /
 
@@ -109,7 +122,7 @@ if [[ $installed != 'install ok installed' ]]; then
 # Managed by Sokmo.
 Types: deb
 URIs: https://apt.postgresql.org/pub/repos/apt
-Suites: $(os_field VERSION_CODENAME)-pgdg
+Suites: ${VERSION_CODENAME}-pgdg
 Architectures: $(dpkg --print-architecture)
 Components: main
 Signed-By: $key_file

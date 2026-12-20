@@ -98,14 +98,14 @@ fn render(panel: &str, secret: &str, source: IpAddr, id: &str, key: &str) -> lar
         return Err(laravel::abort(404));
     }
     let key = ssh_keys::known_host_key(&format!("host {key}")).or_abort(404)?;
-    let (_, mirrors) = include_str!("../../../ops/provision/01-connect.sh")
-        .split_once("# BEGIN APT MIRRORS\n")
-        .expect("missing apt mirror check");
-    let (mirrors, _) = mirrors
-        .split_once("# END APT MIRRORS")
-        .expect("unterminated apt mirror check");
+    let (_, checks) = include_str!("../../../ops/provision/01-connect.sh")
+        .split_once("# BEGIN CONNECT CHECKS\n")
+        .expect("missing connect checks");
+    let (checks, _) = checks
+        .split_once("# END CONNECT CHECKS")
+        .expect("unterminated connect checks");
     Ok(include_str!("../../../ops/connect.sh")
-        .replace("# @APT_MIRRORS@", mirrors)
+        .replace("# @CONNECT_CHECKS@", checks)
         .replace("@PANEL@", panel)
         .replace("@TOKEN@", secret)
         .replace("@SOURCE@", &source.to_string())
@@ -210,32 +210,8 @@ mod tests {
         let owner = ssh_keys::generate("owner").unwrap().public_key;
         fs::write(&keys, &owner).unwrap();
         fs::write(root.join("host.pub"), ssh_keys::generate("host").unwrap().public_key).unwrap();
-        fs::write(root.join("os"), "ID=ubuntu\nVERSION_ID=24.04\nVERSION_CODENAME=noble\n").unwrap();
         fs::write(root.join("init"), "systemd\n").unwrap();
         fs::write(root.join("sys_vendor"), "DigitalOcean\n").unwrap();
-        fs::write(
-            root.join("ubuntu.sources"),
-            "Types: deb
-URIs: http://mirrors.digitalocean.com/ubuntu/ https://user:password@backup.test/ubuntu
- https://extra.test/ubuntu
-Suites: noble noble-updates
-
-Types: deb
-URIs: https://disabled.test/ubuntu
-Enabled: no
-
-# URIs: https://commented.test/ubuntu
-",
-        )
-        .unwrap();
-        fs::write(
-            root.join("sources.list"),
-            "# deb https://ignored.test/ubuntu noble main
-deb http://mirrors.digitalocean.com/ubuntu noble main
-deb [arch=amd64 signed-by=/etc/apt/key] http://security.ubuntu.com/ubuntu/ noble-security main
-",
-        )
-        .unwrap();
         let secret = "z".repeat(48);
         let panel = ssh_keys::generate("sokmo@bootstrap").unwrap().public_key;
         let script = render(
@@ -304,20 +280,70 @@ if [ "$CLIENT" = wget ]; then
     }
 fi
 "#;
-        for (shell, client, login, ram, down) in [
-            ("sh", "curl", "no", 961, ""),
+        for (version, codename, shell, client, login, ram, down) in [
+            ("22.04", "jammy", "sh", "curl", "yes", 961, ""),
+            ("25.10", "questing", "bash", "curl", "yes", 961, ""),
+            ("24.04", "noble", "sh", "curl", "no", 961, ""),
             (
+                "24.04",
+                "noble",
                 "bash",
                 "curl",
                 "yes",
                 961,
                 "https://user:password@backup.test/ubuntu/dists/noble/Release",
             ),
-            ("sh", "curl", "yes", 899, ""),
-            ("bash", "wget", "yes", 961, ""),
-            ("bash", "curl", "yes", 961, ""),
-            ("sh", "curl", "yes", 900, ""),
+            (
+                "26.04",
+                "resolute",
+                "bash",
+                "curl",
+                "yes",
+                961,
+                "https://user:password@backup.test/ubuntu/dists/resolute-updates/Release",
+            ),
+            ("24.04", "noble", "sh", "curl", "yes", 899, ""),
+            ("24.04", "noble", "bash", "wget", "yes", 961, ""),
+            ("26.04", "resolute", "bash", "curl", "yes", 961, ""),
+            ("26.04", "resolute", "sh", "wget", "prohibit-password", 900, ""),
         ] {
+            let os = format!(
+                "ID=ubuntu\nVERSION_ID=\"{version}\"\nVERSION_CODENAME={codename}\nPRETTY_NAME=\"Ubuntu {version}\"\n"
+            );
+            fs::write(root.join("os"), os).unwrap();
+            fs::write(
+                root.join("ubuntu.sources"),
+                format!(
+                    "Types: deb
+URIs: http://mirrors.digitalocean.com/ubuntu/ https://user:password@backup.test/ubuntu
+ https://extra.test/ubuntu
+Suites: {codename}
+ {codename}-updates
+
+Types: deb
+Suites: {codename}-security
+URIs: http://security.ubuntu.com/ubuntu/
+
+Types: deb
+URIs: https://disabled.test/ubuntu
+Suites: {codename}
+Enabled: no
+
+# URIs: https://commented.test/ubuntu
+"
+                ),
+            )
+            .unwrap();
+            fs::write(
+                root.join("sources.list"),
+                format!(
+                    "# deb https://ignored.test/ubuntu {codename} main
+deb http://mirrors.digitalocean.com/ubuntu {codename} main
+deb [arch=amd64 signed-by=/etc/apt/key] http://legacy.test/ubuntu/ {codename}-security main
+"
+                ),
+            )
+            .unwrap();
             fs::write(root.join("mem"), format!("MemTotal: {} kB\n", ram * 1024)).unwrap();
             fs::write(root.join("requests"), "").unwrap();
             fs::write(root.join("report"), "").unwrap();
@@ -331,7 +357,9 @@ fi
                 .unwrap();
             let output = String::from_utf8_lossy(&result.stdout);
             assert!(!output.contains(&secret) && !String::from_utf8_lossy(&result.stderr).contains(&secret));
-            let passed = login == "yes" && ram >= 900 && down.is_empty();
+            let supported = matches!(version, "24.04" | "26.04");
+            let passed = supported && login != "no" && ram >= 900 && down.is_empty();
+            assert!(output.contains("Ubuntu 24.04 or 26.04"));
             assert_eq!(result.status.success(), passed, "{output} {:?}", result.stderr);
             if ram >= 900 {
                 assert!(output.contains(&format!("[ok] {ram} MB RAM")));
@@ -344,10 +372,14 @@ fi
                     .lines()
                     .collect::<Vec<_>>(),
                 [
-                    "http://mirrors.digitalocean.com/ubuntu/dists/noble/Release",
-                    "https://user:password@backup.test/ubuntu/dists/noble/Release",
-                    "https://extra.test/ubuntu/dists/noble/Release",
-                    "http://security.ubuntu.com/ubuntu/dists/noble/Release",
+                    format!("http://mirrors.digitalocean.com/ubuntu/dists/{codename}/Release"),
+                    format!("http://mirrors.digitalocean.com/ubuntu/dists/{codename}-updates/Release"),
+                    format!("https://user:password@backup.test/ubuntu/dists/{codename}/Release"),
+                    format!("https://user:password@backup.test/ubuntu/dists/{codename}-updates/Release"),
+                    format!("https://extra.test/ubuntu/dists/{codename}/Release"),
+                    format!("https://extra.test/ubuntu/dists/{codename}-updates/Release"),
+                    format!("http://security.ubuntu.com/ubuntu/dists/{codename}-security/Release"),
+                    format!("http://legacy.test/ubuntu/dists/{codename}-security/Release"),
                 ]
             );
             if !down.is_empty() {
@@ -356,6 +388,12 @@ fi
             }
             let report: Report = serde_json::from_slice(&fs::read(root.join("report")).unwrap()).unwrap();
             report.validate().unwrap();
+            assert_eq!(report.checks(false)[0].0, "Ubuntu 24.04 or 26.04");
+            if !supported {
+                let reason = format!("Sokmo supports Ubuntu 24.04 and 26.04 LTS. This server runs Ubuntu {version}.");
+                assert!(String::from_utf8_lossy(&result.stderr).contains(&reason));
+                assert_eq!(report.failures(), [reason]);
+            }
             if !down.is_empty() {
                 assert!(!output.contains("user:password"));
                 assert_eq!(

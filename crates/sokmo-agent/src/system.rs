@@ -173,7 +173,7 @@ fn security() -> Result<Vec<registry::Record>> {
     if agent && read(SUDOERS_PATH)?.as_deref() != Some(SUDOERS) {
         let staged = "/etc/sudoers.d/.sokmo.new";
         replace(staged, SUDOERS.as_bytes(), 0o440)?;
-        if let Err(error) = run("/usr/sbin/visudo", &["-cf", staged]) {
+        if let Err(error) = run("/usr/sbin/visudo", &["-c", "-f", staged]) {
             remove(staged)?;
             return Err(error);
         }
@@ -369,10 +369,11 @@ fn ssh(host: &impl Host) -> Result<()> {
                 root.lines().any(|line| line == "pubkeyauthentication yes"),
                 "Public key authentication is disabled for root"
             );
-            // sshd -T prints prohibit-password by its older name.
             ensure!(
-                root.lines()
-                    .any(|line| line == "permitrootlogin without-password" || line == "permitrootlogin no"),
+                root.lines().any(|line| matches!(
+                    line,
+                    "permitrootlogin without-password" | "permitrootlogin prohibit-password" | "permitrootlogin no"
+                )),
                 "A Match block lets root log in with a password"
             );
             let effective = host.exec(

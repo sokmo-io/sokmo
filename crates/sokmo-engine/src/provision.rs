@@ -1,4 +1,4 @@
-//! Provisioning a fresh Ubuntu 24.04 server (US-1).
+//! Provisioning a fresh Ubuntu 24.04 or 26.04 LTS server (US-1).
 //!
 //! The 8 steps each run one script from `ops/provision/`, found by its number:
 //!
@@ -474,6 +474,49 @@ mod tests {
         let outcome = run_provision(&plan, &LocalRunner::new(), observer, 0).await;
         assert_eq!(outcome, ProvisionOutcome::Succeeded);
         assert_eq!(output, ["key=ssh-ed25519 AAAA x'y $(id)", "it's $HOME 01-connect.sh"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn standalone_scripts_share_the_ubuntu_check() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/provision");
+        let scripts = ProvisionScripts::from_dir(&dir).unwrap();
+        let first = &scripts.scripts()[0].contents;
+        let (_, start) = first.split_once("# BEGIN UBUNTU CHECK\n").unwrap();
+        let (check, _) = start.split_once("# END UBUNTU CHECK").unwrap();
+        let installer = include_str!("../../../ops/install.sh");
+        for script in scripts.scripts().iter().map(|s| s.contents.as_str()).chain([installer]) {
+            assert!(script.contains(check) && script.contains("check_ubuntu || exit 2"));
+        }
+        let pg = &scripts.scripts()[4].contents;
+        let suite = pg.lines().find(|line| line.starts_with("Suites: ")).unwrap();
+        for (id, version, codename, accepted) in [
+            ("ubuntu", "24.04", "noble", true),
+            ("ubuntu", "26.04", "resolute", true),
+            ("ubuntu", "22.04", "jammy", false),
+            ("ubuntu", "25.10", "questing", false),
+            ("debian", "26.04", "resolute", false),
+        ] {
+            let fixture = format!("ID={id}\nVERSION_ID='{version}'\nVERSION_CODENAME={codename}");
+            let check = check.replace("/etc/os-release", "/dev/stdin");
+            let output = std::process::Command::new("bash")
+                .args([
+                    "-c",
+                    &format!("set -eu\n{check}\ncheck_ubuntu <<'OS' || exit 2\n{fixture}\nOS\necho \"{suite}\""),
+                ])
+                .output()
+                .unwrap();
+            if accepted {
+                assert!(output.status.success());
+                assert_eq!(
+                    String::from_utf8_lossy(&output.stdout),
+                    format!("Suites: {codename}-pgdg\n")
+                );
+            } else {
+                assert_eq!(output.status.code(), Some(2));
+                assert!(String::from_utf8_lossy(&output.stderr).contains(&format!("This server runs {id} {version}.")));
+            }
+        }
     }
 
     #[test]

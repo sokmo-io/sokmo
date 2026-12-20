@@ -82,6 +82,7 @@ it('offers optional provider logos, an optional name, and PostgreSQL 18 in Advan
     expect(html).toContain('Sokmo detects it if you skip');
     expect(html).toMatch(/DigitalOcean.*?Hetzner.*?Own server/s);
     expect(html).toMatch(/>Cancel<.*?>Get the install command<.*?<aside.*?Before you start/s);
+    expect(html).toContain('Ubuntu 24.04 or 26.04 LTS, x86-64');
     expect(html).toContain('<details>');
     expect(html).toContain('selected="">18');
 });
@@ -120,6 +121,13 @@ it('only renders a fresh command for the right draft, then shows the failed chec
     expect(access).not.toContain('secret');
     handoff();
 });
+it.each(['22.04', '25.10'])('shows the refused Ubuntu %s release without offering provisioning', (version) => {
+    const reason = `Sokmo supports Ubuntu 24.04 and 26.04 LTS. This server runs Ubuntu ${version}.`;
+    const html = view({ connection: { expires_at, reported: true, active: true, failures: [reason] } });
+    expect(html).toContain(reason);
+    expect(html).not.toContain('Continue setup');
+});
+
 it('offers SSH recovery and the first site on the same server page', () => {
     const failure = view({ status: 'failed', provision_error: 'Connection timed out', ssh_port: 2222 });
     expect(failure).toContain('firewall on port 2222');
@@ -150,7 +158,7 @@ it('continues the connection report with actual provisioning output in one check
                     reported: true,
                     failures: [],
                     checks: [
-                        ['Ubuntu 24.04', 'ok'],
+                        ['Ubuntu 24.04 or 26.04', 'ok'],
                         ['Panel SSH key', 'ok'],
                     ],
                 },
@@ -163,9 +171,9 @@ it('continues the connection report with actual provisioning output in one check
             can_manage
         />,
     );
-    const list = html.match(/<ol[^>]*>.*?<\/ol>/gs)?.find((part) => part.includes('Ubuntu 24.04'));
+    const list = html.match(/<ol[^>]*>.*?<\/ol>/gs)?.find((part) => part.includes('Ubuntu 24.04 or 26.04'));
     expect(list).toMatch(
-        /Ubuntu 24.04.*?Panel SSH key.*?SSH connection.*?Connected to web.*?Install packages.*?running/s,
+        /Ubuntu 24.04 or 26.04.*?Panel SSH key.*?SSH connection.*?Connected to web.*?Install packages.*?running/s,
     );
     expect(list).not.toContain('animation-delay');
 });

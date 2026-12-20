@@ -46,7 +46,7 @@ CONFIG
     fi
 }
 
-# @APT_MIRRORS@
+# @CONNECT_CHECKS@
 
 detect_provider() {
     for field in sys_vendor product_name bios_vendor; do
@@ -89,12 +89,9 @@ main() {
     fi
     passed=true
     ubuntu=false
-    if [ -r /etc/os-release ] && (
-        # shellcheck source=/dev/null
-        . /etc/os-release
-        [ "$ID" = ubuntu ] && [ "$VERSION_ID" = 24.04 ]
-    ); then ubuntu=true; fi
-    check "$ubuntu" 'Ubuntu 24.04' 'Use a fresh Ubuntu 24.04 image.'
+    if check_ubuntu; then ubuntu=true; fi
+    check "$ubuntu" 'Ubuntu 24.04 or 26.04' 'Use a supported Ubuntu LTS image.'
+    os_name=$(printf '%s' "$os_name" | tr -cd 'a-zA-Z0-9 ._()-' | cut -c1-128)
     arch=false
     if [ "$(uname -m)" = x86_64 ]; then arch=true; fi
     check "$arch" 'x86-64' 'Choose an x86-64 machine.'
@@ -182,7 +179,7 @@ main() {
 
     if ! reply=$(send_report <<REPORT
 {"hostname":"$host","provider":"$provider","ipv4":$ipv4,"ipv6":$ipv6,"ports":[$ports],"host_key":"$host_key","root_keys":[$fingerprints],
-"ram_mb":$ram,"cpus":$cpus,"disk_mb":$disk,"free_mb":$free,"ubuntu":$ubuntu,"x86_64":$arch,"systemd":$systemd,
+"ram_mb":$ram,"cpus":$cpus,"disk_mb":$disk,"free_mb":$free,"ubuntu":$ubuntu,"os_name":"$os_name","x86_64":$arch,"systemd":$systemd,
 "container":$container,"panel":$panel,"mirrors":$mirrors,"failed_mirrors":[${failed_mirrors:-}],"root_login":$root_login,"installed":$installed}
 REPORT
     ); then

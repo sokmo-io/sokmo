@@ -61,6 +61,7 @@ struct Machine {
     invalid_peer: Cell<bool>,
     deny_root_keys: Cell<bool>,
     root_login_no: Cell<bool>,
+    modern_root_login: Cell<bool>,
     guard_enabled: Cell<bool>,
     live_rules: RefCell<String>,
 }
@@ -267,6 +268,8 @@ impl Host for Machine {
             ("/usr/sbin/sshd", "-T") if args[2] == "user=root,host=localhost,addr=127.0.0.1" => {
                 if self.deny_root_keys.get() {
                     "pubkeyauthentication no\npermitrootlogin without-password"
+                } else if self.modern_root_login.get() {
+                    "pubkeyauthentication yes\npermitrootlogin prohibit-password"
                 } else {
                     "pubkeyauthentication yes\npermitrootlogin without-password"
                 }
@@ -431,6 +434,8 @@ fn ssh_pg_and_apt_restore_rejected_changes() -> Result<()> {
             .unwrap()
             .ends_with("ClientAliveCountMax 2\nPermitRootLogin prohibit-password\n")
     );
+    host.modern_root_login.set(true);
+    ssh(&host)?;
     host.root_login_no.set(true);
     ssh(&host)?;
     assert!(host.config(SSH_KEYS_ONLY)?.unwrap().ends_with("\nPermitRootLogin no\n"));

@@ -2,7 +2,7 @@
 
 Everything Sokmo runs on a server, plus the build workflow for apps. The panel's deploy engine (`crates/sokmo-engine`) sends these scripts over SSH and fills in these templates; nothing here needs the panel to work, so each file can also be read or run by hand.
 
-All of it targets **Ubuntu 24.04 LTS on x86_64**, the only server OS Sokmo v0.1 supports.
+All of it targets **Ubuntu 24.04 LTS (noble) and 26.04 LTS (resolute) on x86_64**.
 
 ```
 ops/
@@ -17,12 +17,14 @@ ops/
 
 ## Provision scripts
 
+Step 1 defines the Ubuntu check used by the panel's connect script, all eight steps and the panel installer. After changing the marked block in `01-connect.sh`, run `bash ops/sync-ubuntu-check.sh` to refresh the standalone scripts. The engine tests check that they agree. The mirror probe checks each distinct HTTP(S) mirror and suite for the host codename, including updates and security, in both deb822 and legacy sources.
+
 The panel runs steps 1–7 as root using `ProvisionPlan`. Step 8 installs the Sokmo agent and then needs a second SSH connection, as `sokmo`, so the provisioning job runs it separately. A retry resumes at the failed step. A switched server cannot run provisioning through the agent.
 
 | Script | Step | What it does | Input |
 |---|---|---|---|
-| `01-connect.sh` | connect | Checks root, Ubuntu 24.04, x86_64, systemd, 1 GB RAM (900 MB usable), 2 GB free disk, the configured apt mirrors and the PostgreSQL and Caddy repositories. Warns about a container, an unsynchronized clock or a pending reboot. Prints the host's CPU, memory and disk. Changes nothing. | |
-| `02-packages.sh` | packages | Waits for cloud-init and for running `apt-daily` / `unattended-upgrades` jobs, runs `apt-get update` (3 tries) and `upgrade`, installs `sudo ca-certificates curl gnupg tar unzip cron logrotate ufw unattended-upgrades needrestart fail2ban python3-systemd`. Then sets up the base system (see [Base system](#base-system-step-2)): daily unattended security upgrades with automatic reboot off, automatic needrestart with site and PostgreSQL exclusions, a 500 MB journal without syslog forwarding, and a swap file if needed. | |
+| `01-connect.sh` | connect | Checks root, Ubuntu 24.04 or 26.04 LTS, x86_64, systemd, 1 GB RAM (900 MB usable), 2 GB free disk, the configured apt mirrors and the PostgreSQL and Caddy repositories. Warns about a container, an unsynchronized clock or a pending reboot. Prints the host's CPU, memory and disk. Changes nothing. | |
+| `02-packages.sh` | packages | Waits for cloud-init and for running `apt-daily` / `unattended-upgrades` jobs, runs `apt-get update` (3 tries) and `upgrade`, installs `sudo` on 24.04 or `sudo-rs` on 26.04, plus `ca-certificates curl gnupg tar unzip cron logrotate ufw unattended-upgrades needrestart fail2ban python3-systemd`. Then sets up the base system (see [Base system](#base-system-step-2)): daily unattended security upgrades with automatic reboot off, automatic needrestart with site and PostgreSQL exclusions, a 500 MB journal without syslog forwarding, and a swap file if needed. | |
 | `03-sokmo-user.sh` | sokmo user | Creates `sokmo`, the account the panel logs in as once the server runs through the Sokmo agent: no password, no key in its home (step 8 authorizes the agent key in a root-owned file), only its own group. Records its uid in `/var/lib/sokmo/agent-uid` so step 8 adopts nothing else. Sites run under separate managed accounts unless explicitly shared. | none |
 | `04-ssh-keys-only.sh` | SSH keys only | Writes `/etc/ssh/sshd_config.d/00-sokmo.conf`: public keys enabled, passwords, empty passwords and keyboard-interactive login disabled, 30-second login grace, keepalives every 300 seconds with two unanswered probes allowed, and no X11 or agent forwarding. Root may log in with a key only (`PermitRootLogin prohibit-password`), even when the cloud image's `sshd_config` says `yes`; an administrator's `PermitRootLogin no` in any other file is kept. `MaxAuthTries` is left to the administrator. | |
 | `05-postgresql.sh` | PostgreSQL | Adds the PGDG apt repository (the key file must hold exactly one key, with the published fingerprint), installs `postgresql-<version>`, checks the `<version>/main` cluster answers on port 5432, fails unless it listens on localhost only, stores SCRAM passwords, and `pg_hba.conf` allows only mapped peer login (`map=sokmo`) on the local socket and SCRAM from 127.0.0.1 and ::1, and lets unattended-upgrades install PGDG's minor releases (see [PostgreSQL versions](#postgresql-versions-step-5)). | `SOKMO_POSTGRES_VERSION`: 17, 18 or 19 (18 when unset) |
@@ -39,7 +41,7 @@ ssh root@203.0.113.10 'bash -s' < ops/provision/03-sokmo-user.sh
 
 The engine must quote input values for the remote shell (they pass through `ssh`'s command line).
 
-apt runs without prompts: `DEBIAN_FRONTEND=noninteractive`, `--force-confdef --force-confold` and `UCF_FORCE_CONFFOLD=1` keep changed config files, and `NEEDRESTART_MODE=l` makes Ubuntu 24.04's needrestart list services instead of asking which to restart (this override applies only during these provisioning commands). Each apt command waits up to 10 minutes for the dpkg lock.
+apt runs without prompts: `DEBIAN_FRONTEND=noninteractive`, `--force-confdef --force-confold` and `UCF_FORCE_CONFFOLD=1` keep changed config files, and `NEEDRESTART_MODE=l` makes needrestart list services instead of asking which to restart (this override applies only during these provisioning commands). Each apt command waits up to 10 minutes for the dpkg lock.
 
 The engine stops a step after 20 minutes, and a dropped SSH connection can leave apt running or cut off. So steps 2, 5 and 7 first finish what an earlier run left: `dpkg --configure -a` (retried while another apt holds the lock, up to 5 minutes), then `apt-get -f install`. Step 2 also waits up to 10 minutes for cloud-init and 5 for a running `apt-daily` or `unattended-upgrades` job. On a slow droplet these waits plus the upgrade can pass 20 minutes; the rerun then picks up where the last one stopped.
 
@@ -103,7 +105,7 @@ The last `[ok]` line of a successful step is its summary, such as `[ok] PostgreS
 |---|---|---|
 | 0 | The step is done (now or already). | Next step. |
 | 1 | A command failed unexpectedly (apt, curl, systemctl). | Mark the step failed; a retry may work. |
-| 2 | Precondition not met: not root, not Ubuntu 24.04, bad input (such as a `SOKMO_PANEL_IP` that is not an address), a package an earlier step installs is missing (step 6 without `fail2ban`: rerun step 2), or (step 4) no authorized key yet. Nothing was changed. | Mark failed; a retry will not help until someone fixes the cause. |
+| 2 | Precondition not met: not root, unsupported OS, bad input (such as a `SOKMO_PANEL_IP` that is not an address), a package an earlier step installs is missing (step 6 without `fail2ban`: rerun step 2), or (step 4) no authorized key yet. Nothing was changed. | Mark failed; a retry will not help until someone fixes the cause. |
 | 3 | A check after a change failed: a service is not running, a config was rejected (the previous config is restored: sshd, Caddy, fail2ban), apt does not read the unattended-upgrades settings, a key fingerprint did not match. | Mark failed and show the `[err]` line. |
 | 75 | Temporary: DNS or the package repositories cannot be reached (step 1). | Retry later. |
 
@@ -149,7 +151,7 @@ The step runs `fail2ban-client -t`, starts or reloads fail2ban, and waits up to 
 
 ### PostgreSQL versions (step 5)
 
-A server runs the PostgreSQL major version chosen when it was added: 17, 18 or 19, each supported upstream and packaged by PGDG for Ubuntu 24.04. New servers default to 18, the newest with a year of fixes; a `.0` release becomes the default once its first minor releases are out. The panel's installer uses 18 too.
+A server runs the PostgreSQL major version chosen when it was added: 17, 18 or 19, each supported upstream and packaged by PGDG for Ubuntu 24.04 and 26.04 LTS. Step 5 uses `VERSION_CODENAME` from `/etc/os-release` to select `noble-pgdg` or `resolute-pgdg`. New servers default to 18, the newest with a year of fixes; a `.0` release becomes the default once its first minor releases are out. The panel's installer uses 18 too.
 
 Minor releases (18.7 to 18.8) keep the data format and carry the security fixes, so step 5 adds PGDG to unattended-upgrades in `/etc/apt/apt.conf.d/53-sokmo-postgresql-upgrades`. They install with Ubuntu's own security updates, and the cluster restarts for a moment. A major upgrade (18 to 19) is a new package and a new data directory, so it never happens by itself: it needs `pg_upgradecluster` and a backup first, and will be a separate, guided step in the panel.
 
@@ -163,7 +165,7 @@ Provisioning uses the panel key in root’s `authorized_keys`. Step 04 verifies 
 
 ### Firewall and SSH rate limits
 
-Step 6 uses `ufw allow` for SSH, not `ufw limit`: Sokmo opens a new SSH connection for each deploy step, and `limit` blocks an address after six connections in 30 seconds. It allows every SSH port it can find on the server itself: the `Port` lines from `sshd -T` (or straight from `sshd_config` when that fails), the ports `ssh.socket` listens on (Ubuntu 24.04 starts sshd through socket activation), and the TCP ports an `sshd` process listens on (`ss`). The port of the current session (`SSH_CONNECTION`) is added when present, but nothing depends on it, because `sudo` drops it. Only when all of these come back empty does it fall back to 22. So a server on a non-standard SSH port is not cut off. It adds the allow rules before it sets the deny policy, so an already active ufw never blocks SSH in between. Rules someone added by hand are kept and listed as `[warn]` lines, with an extra warning for a `limit`, `deny` or `reject` rule.
+Step 6 uses `ufw allow` for SSH, not `ufw limit`: Sokmo opens a new SSH connection for each deploy step, and `limit` blocks an address after six connections in 30 seconds. It allows every SSH port it can find on the server itself: the `Port` lines from `sshd -T` (or straight from `sshd_config` when that fails), the ports `ssh.socket` listens on (when socket activation is enabled), and the TCP ports an `sshd` process listens on (`ss`). The port of the current session (`SSH_CONNECTION`) is added when present, but nothing depends on it, because `sudo` drops it. Only when all of these come back empty does it fall back to 22. So a server on a non-standard SSH port is not cut off. It adds the allow rules before it sets the deny policy, so an already active ufw never blocks SSH in between. Rules someone added by hand are kept and listed as `[warn]` lines, with an extra warning for a `limit`, `deny` or `reject` rule.
 
 ## Health scripts
 
@@ -286,7 +288,7 @@ The checksum file comes from the same release, so it catches a corrupted or trun
 
 `github-actions/deploy-rust.yml` and `deploy-go.yml` are for the **apps** Sokmo deploys, not for Sokmo. Copy one to `.github/workflows/sokmo.yml` in the app's repository and set `BINARY_NAME`.
 
-On each push to `main` (or a manual run), on `ubuntu-24.04` so the binary matches the servers' glibc, they:
+On each push to `main` (or a manual run), on `ubuntu-24.04` to keep the older glibc baseline, they:
 
 1. build the frontend first (`npm ci`, `npm run build`, or `build:ssr`);
 2. build the binary: `cargo build --release --locked`, or `GOOS=linux GOARCH=amd64 go build -trimpath`;
@@ -315,6 +317,67 @@ Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 	m.Proxies = []string{"127.0.0.1", "::1"}
 },
 ```
+
+## Live check on a fresh Ubuntu 26.04 droplet
+
+Use a disposable x86-64 droplet with at least 1 GB RAM and 2 GB free. Choose an SSH key you also register in the panel. Keep a root shell and provider console open until a second login works. Use a panel build with these scripts and confirm the configured Sokmo apt repository offers an agent built with these changes.
+
+1. **Before connecting**, run the following in a root Bash shell. Expect `ubuntu 26.04 resolute x86_64`, sudo-rs, and an SSH port that matches your login. Check the configured `resolute`, `resolute-updates` and `resolute-security` suites.
+
+   ```bash
+   . /etc/os-release
+   echo "$ID $VERSION_ID $VERSION_CODENAME $(uname -m)"
+   sudo --version
+   stat --version | head -1
+   grep -E '^(URIs|Suites):' /etc/apt/sources.list.d/ubuntu.sources
+   sshd -T -C user=root,host=localhost,addr=127.0.0.1 | grep -E '^(port|permitrootlogin|pubkeyauthentication) '
+   systemctl show -p ActiveState -p Listen ssh.socket
+   ```
+
+2. **Connect** from Servers → Add a server. Leave PostgreSQL at 18. Run the one-time command on the droplet. Confirm the Ubuntu and mirror checks pass, all eight steps finish, the server is Ready and the SSH user is `sokmo`. Open another SSH session with your original key before closing the first. Confirm your key remains and the temporary `sokmo@bootstrap` key is gone.
+
+3. **Check the host** as root. Expect `resolute-pgdg`, PostgreSQL 18 on loopback, key-only SSH, an active SSH jail, the actual SSH port and web ports allowed, and a configured agent with zero tuning errors. Expect only the agent as root and dash as site users in the sudo listing. The sudoers file should be `0:440` and the key file `0:644`. Review any restart or clock warnings. The guard is a oneshot unit, so check its enabled state and live rules.
+
+   ```bash
+   grep '^Suites:' /etc/apt/sources.list.d/pgdg.sources
+   apt-cache policy postgresql-18 sokmo-agent
+   runuser -u postgres -- psql -XAtc 'SHOW server_version; SHOW listen_addresses'
+   sshd -t
+   sshd -T -C user=sokmo,host=localhost,addr=127.0.0.1 | grep -E '^(authorizedkeysfile|passwordauthentication|kbdinteractiveauthentication) '
+   grep -c 'sokmo@bootstrap' /root/.ssh/authorized_keys
+   ufw status
+   fail2ban-client status sshd
+   systemctl is-active ssh.service caddy cron unattended-upgrades postgresql@18-main
+   systemctl is-enabled sokmo-guard.service
+   nft list table inet sokmo_guard
+   timedatectl show -p NTPSynchronized
+   needrestart -b -r l
+   visudo -c
+   sudo -l -U sokmo
+   stat -c '%u:%a %n' /etc/sudoers.d/sokmo /etc/ssh/sokmo/authorized_keys/sokmo
+   runuser -u sokmo -- sudo -n /usr/sbin/sokmo-agent version </dev/null
+   ```
+
+4. **Deploy both runtimes**. Point two DNS names at the droplet. Create one Rust site and one Go site with separate managed users, one worker and the scheduler enabled. Deploy a build with a migration and a working `/up` endpoint to each. Repeat the following as root for each domain, replacing `rust.example.com`. Expect HTTP 200, active services and timer, each site owned by its own account, a `750` release directory and `600` environment file. The first dash command must print the site username. The last two commands must be denied.
+
+   ```bash
+   domain=rust.example.com
+   slug=${domain//./-}
+   user=$(systemctl show -p User --value "$slug-web.service")
+   base="/home/$user/$slug"
+   curl -fsS -o /dev/null -w '%{http_code}\n' "https://$domain/up"
+   systemctl is-active "$slug-web.service" "$slug-worker@1.service" "$slug-scheduler.timer"
+   units=/etc/systemd/system
+   systemd-analyze verify "$units/$slug-web.service" "$units/$slug-worker@.service:$slug-worker@1.service" \
+       "$units/$slug-scheduler.service" "$units/$slug-scheduler.timer" "$units/sokmo-guard.service"
+   stat -Lc '%U:%G %a %n' "$base/current" "$base/shared/.env"
+   id "$user"
+   runuser -u sokmo -- sudo -n -u "$user" /usr/bin/dash -c 'id -un'
+   runuser -u sokmo -- sudo -n -u root /usr/bin/dash -c 'id -un'
+   runuser -u sokmo -- sudo -n -u postgres /usr/bin/dash -c 'id -un'
+   ```
+
+5. **Exercise recovery**. Save an environment change in the panel, restart the worker, read its journal and check that a scheduled job runs. Deploy a second build, roll back and verify the previous release and `/up`. Reboot the disposable host, reconnect and repeat the service, guard, agent and HTTP checks. Check that both site UIDs appear in the guard set. For panel installation, use a separate fresh host and the [panel installer](#panel-installer) with a release containing the updated steps. Verify `/up` and `systemctl is-active sokmo-web sokmo-worker` there.
 
 ## Checks run on these files
 

@@ -887,6 +887,7 @@ impl Scripts {
     fn header(&self, sha: &str) -> String {
         format!(
             "set -eu\n\
+             umask 027\n\
              fail() {{ printf '%s\\n' \"$*\" >&2; exit 1; }}\n\
              base={base}\n\
              bin={bin}\n\

@@ -52,7 +52,7 @@ export default function ServersCreate({ postgres_versions, postgres_default }: S
                         <SpecList
                             label="The server"
                             rows={[
-                                { mark: <BrandMark name="ubuntu" />, text: 'Ubuntu 24.04 LTS, x86-64' },
+                                { mark: <BrandMark name="ubuntu" />, text: 'Ubuntu 24.04 or 26.04 LTS, x86-64' },
                                 { mark: <Icon name="memory" size={16} />, text: '1 GB RAM and 2 GB free disk or more' },
                                 { mark: <Icon name="firewall" size={16} />, text: 'Ports 22, 80 and 443 open' },
                             ]}

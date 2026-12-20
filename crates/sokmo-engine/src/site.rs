@@ -360,7 +360,10 @@ rm -f "$backup"
             if root {
                 script
             } else {
-                format!("set -eu\nexec sudo -n sh -c {}\n", quote(&script))
+                format!(
+                    "set -eu\nexec sudo -n sh -c {}\n",
+                    quote(&format!("umask 022\n{script}"))
+                )
             }
         };
         let as_app = |script: String| {
@@ -463,6 +466,7 @@ pub fn env_write_command(server: &ServerTarget, site: &SiteTarget, contents: &st
     site.validate()?;
     let body = format!(
         r#"set -eu
+umask 027
 base={base}
 env="$base/shared/.env"
 new="$base/shared/.env.sokmo-new"
@@ -516,7 +520,7 @@ pub fn agent_directories(site: &SiteTarget, env: String) -> Result<RemoteCommand
 fn directory_script(site: &SiteTarget, write_env: bool) -> String {
     let base = quote(&site.base_dir);
     let mut directories = format!(
-        "set -eu\nbase={base}\nmkdir -p \"$base/releases\" \"$base/shared/storage/app\" \"$base/shared/storage/logs\"\n\
+        "set -eu\numask 027\nbase={base}\nmkdir -p \"$base/releases\" \"$base/shared/storage/app\" \"$base/shared/storage/logs\"\n\
              echo \"Created $base/releases and $base/shared/storage\"\n"
     );
     if write_env {
@@ -574,7 +578,7 @@ mod tests {
         let sudo = bin.join("sudo");
         std::fs::write(
             &sudo,
-            "#!/bin/sh\n[ \"$1\" = -n ] && shift\n[ \"$1\" = -u ] && shift 3\nexec sh \"$@\"\n",
+            "#!/bin/sh\n[ \"$1\" = -n ] && shift\n[ \"$1\" = -u ] && shift 3\numask 002\nexec sh \"$@\"\n",
         )
         .unwrap();
         std::fs::set_permissions(&sudo, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -954,6 +958,10 @@ mod tests {
         assert!(exit.success());
         let path = dir.join("app-example-com/shared/.env");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), secret);
+        assert_eq!(
+            std::fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o777,
+            0o750
+        );
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         let _ = std::fs::remove_dir_all(&dir);
     }

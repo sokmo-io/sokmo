@@ -31,7 +31,7 @@
 ## Why Sokmo
 
 - **Built for Laravel.** Laravel for Rust and Laravel for Go first, Laravel PHP next. Sokmo knows how each one builds, migrates, runs its queue workers and scheduler, and answers its `/up` health check.
-- **Your servers, no Docker.** A DigitalOcean droplet, a Hetzner or AWS server, or any Ubuntu 24.04 VPS. Apps run under systemd behind Caddy, with PostgreSQL 17, 18 or 19 (18 by default) on the same machine, and its minor releases install themselves.
+- **Your servers, no Docker.** A DigitalOcean droplet, a Hetzner or AWS server, or any x86-64 VPS running Ubuntu 24.04 or 26.04 LTS. Apps run under systemd behind Caddy, with PostgreSQL 17, 18 or 19 (18 by default) on the same machine, and its minor releases install themselves.
 - **Deploys that check themselves.** Every release is health-checked on `/up` after it goes live. If the check fails, Sokmo puts the last good release back on its own and records why.
 - **Made for agents too.** A built-in [MCP](https://modelcontextprotocol.io) server lets coding agents list sites, read logs, deploy, roll back and restart, with scoped tokens and every call in the audit log.
 - **One binary.** The panel is built with Laravel for Rust and Inertia React, and ships as a single binary.
@@ -40,7 +40,7 @@
 
 | Area | What you get |
 |---|---|
-| Servers | Provision an Ubuntu 24.04 server over SSH in eight idempotent steps: packages, a locked-down `sokmo` login account, key-only SSH, PostgreSQL (17, 18 or 19, with automatic minor updates), ufw and fail2ban, Caddy with automatic HTTPS, and the Sokmo agent: the panel then logs in as `sokmo`, whose only root power is the signed `sokmo-agent` program from apt.sokmo.io, kept current on every server. Host keys are pinned. CPU, memory and disk are measured. |
+| Servers | Provision an Ubuntu 24.04 or 26.04 LTS server over SSH in eight idempotent steps: packages, a locked-down `sokmo` login account, key-only SSH, PostgreSQL (17, 18 or 19, with automatic minor updates), ufw and fail2ban, Caddy with automatic HTTPS, and the Sokmo agent: the panel then logs in as `sokmo`, whose only root power is the signed `sokmo-agent` program from apt.sokmo.io, kept current on every server. Host keys are pinned. CPU, memory and disk are measured. |
 | Sites | Laravel for Rust and Go sites, each with its own Unix user (sites cannot read each other's files), memory and task limits, systemd units, queue workers, scheduler and PostgreSQL database. A `.env` editor that never sends values back to the browser. |
 | Deploys | Build in GitHub Actions and deploy the artifact through a GitHub App. Each deploy is a timeline of steps with live logs, a `/up` check and an automatic rollback. Deploy, roll back and restart by hand from the panel too. |
 | Health | `/up` checked every minute, a 90-day uptime history, and alerts when a site goes down or a disk fills up. |
@@ -107,7 +107,7 @@ The code is a Cargo workspace:
 
 | Version | Scope |
 |---|---|
-| **v0.1** (in development) | Laravel for Rust and Go on one Ubuntu 24.04 server; provisioning, sites, and deploys from GitHub Actions with a health-checked rollback; `.env` editor, systemd units, scheduler and PostgreSQL; MCP read, deploy, rollback and restart; 2FA and an audit log |
+| **v0.1** (in development) | Laravel for Rust and Go on one Ubuntu 24.04 or 26.04 LTS server; provisioning, sites, and deploys from GitHub Actions with a health-checked rollback; `.env` editor, systemd units, scheduler and PostgreSQL; MCP read, deploy, rollback and restart; 2FA and an audit log |
 | **v0.2** (first public release) | Laravel PHP sites, backups to S3-compatible storage with restore, monitoring and alerts, DigitalOcean droplets from the API, a one-line installer and self-update, and the rest of the MCP tools |
 | **v0.3** | Several servers per site with a load balancer, a preview environment for each pull request, and teams with roles |
 

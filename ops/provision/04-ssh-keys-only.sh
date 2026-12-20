@@ -12,6 +12,7 @@
 # Exit codes: 0 ok · 1 unexpected failure · 2 precondition not met (nothing changed)
 #             3 new config rejected (old config restored)
 set -Eeuo pipefail
+umask 022
 
 info() { printf '[info] %s\n' "$*"; }
 ok() { printf '[ok] %s\n' "$*"; }
@@ -25,10 +26,21 @@ fail() {
 on_error() { printf '[err] 04-ssh-keys-only: line %s: "%s" exited with %s\n' "$1" "$2" "$3" >&2; }
 trap 'on_error "$LINENO" "$BASH_COMMAND" "$?"' ERR
 
-os_field() {
-    # shellcheck source=/dev/null
-    (. /etc/os-release && printf '%s' "${!1:-}")
+# BEGIN UBUNTU CHECK
+check_ubuntu() {
+    unset ID VERSION_ID VERSION_CODENAME PRETTY_NAME
+    if [ -r /etc/os-release ]; then
+        # shellcheck source=/dev/null
+        . /etc/os-release
+    fi
+    os_name=${PRETTY_NAME:-${ID:-an unknown OS}${VERSION_ID:+ $VERSION_ID}}
+    case "${ID:-}:${VERSION_ID:-}" in
+        ubuntu:24.04|ubuntu:26.04) return 0 ;;
+    esac
+    printf '[err] Sokmo supports Ubuntu 24.04 and 26.04 LTS. This server runs %s.\n' "$os_name" >&2
+    return 2
 }
+# END UBUNTU CHECK
 
 # sshd uses the first value it reads for each option, and sshd_config includes
 # sshd_config.d/*.conf in name order before its own lines. 00- sorts before
@@ -37,13 +49,13 @@ conf=/etc/ssh/sshd_config.d/00-sokmo.conf
 sshd=/usr/sbin/sshd
 
 [[ $EUID -eq 0 ]] || fail 2 "This step must run as root."
-[[ $(os_field ID) == ubuntu && $(os_field VERSION_ID) == 24.04 ]] || fail 2 "Sokmo supports Ubuntu 24.04 only."
+check_ubuntu || exit 2
 [[ -x $sshd ]] || fail 2 "$sshd not found: is openssh-server installed?"
 grep -Eq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' /etc/ssh/sshd_config ||
     fail 2 "/etc/ssh/sshd_config does not include sshd_config.d/*.conf; refusing to guess where to write."
 
 # sshd -t needs its privilege separation directory, which socket-activated
-# ssh on Ubuntu 24.04 only creates once the service has started.
+# ssh on Ubuntu only creates once the service has started.
 install -d -m 755 /run/sshd
 
 # The account that runs this step logs in again later (the panel, or the person
@@ -155,9 +167,8 @@ require_setting 'passwordauthentication no'
 require_setting 'kbdinteractiveauthentication no'
 root_config=$("$sshd" -T -C user=root,host=localhost,addr=127.0.0.1) || rejected "Could not check root SSH settings."
 grep -Fxq 'pubkeyauthentication yes' <<<"$root_config" || rejected "Public key authentication is disabled for root."
-# sshd -T prints prohibit-password by its older name.
-if [[ $root_login == no ]]; then expected_root='permitrootlogin no'; else expected_root='permitrootlogin without-password'; fi
-grep -Fxq "$expected_root" <<<"$root_config" || rejected "Expected \"$expected_root\" for root, but a Match block overrides it."
+if [[ $root_login == no ]]; then expected_root='permitrootlogin no'; else expected_root='permitrootlogin (without-password|prohibit-password)'; fi
+grep -Exq "$expected_root" <<<"$root_config" || rejected "Expected \"$expected_root\" for root, but a Match block overrides it."
 
 # AuthenticationMethods can demand a password or a code on top of the key
 # (such as "publickey,keyboard-interactive"). With those off, nobody could log in.

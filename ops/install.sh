@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install (or upgrade) the Sokmo panel on a fresh Ubuntu 24.04 server.
+# Install (or upgrade) the Sokmo panel on a fresh Ubuntu 24.04 or 26.04 LTS server.
 #
 #   curl -fsSL https://raw.githubusercontent.com/sokmo-io/sokmo/main/ops/install.sh |
 #       sudo bash -s -- --domain panel.example.com --email you@example.com
@@ -21,6 +21,7 @@
 # Exit codes: 0 ok · 1 unexpected failure · 2 bad input or server not supported
 #             3 a check failed (download checksum, migration, health check)
 set -Eeuo pipefail
+umask 022
 
 repo=sokmo-io/sokmo
 version=latest
@@ -50,10 +51,21 @@ fail() {
 on_error() { printf '[err] install: line %s: "%s" exited with %s\n' "$1" "$2" "$3" >&2; }
 trap 'on_error "$LINENO" "$BASH_COMMAND" "$?"' ERR
 
-os_field() {
-    # shellcheck source=/dev/null
-    (. /etc/os-release && printf '%s' "${!1:-}")
+# BEGIN UBUNTU CHECK
+check_ubuntu() {
+    unset ID VERSION_ID VERSION_CODENAME PRETTY_NAME
+    if [ -r /etc/os-release ]; then
+        # shellcheck source=/dev/null
+        . /etc/os-release
+    fi
+    os_name=${PRETTY_NAME:-${ID:-an unknown OS}${VERSION_ID:+ $VERSION_ID}}
+    case "${ID:-}:${VERSION_ID:-}" in
+        ubuntu:24.04|ubuntu:26.04) return 0 ;;
+    esac
+    printf '[err] Sokmo supports Ubuntu 24.04 and 26.04 LTS. This server runs %s.\n' "$os_name" >&2
+    return 2
 }
+# END UBUNTU CHECK
 
 usage() {
     cat <<'USAGE'
@@ -108,8 +120,7 @@ parse_args() {
 
 check_server() {
     [[ $EUID -eq 0 ]] || fail 2 "Run the installer as root (with sudo)."
-    [[ -r /etc/os-release && $(os_field ID) == ubuntu && $(os_field VERSION_ID) == 24.04 ]] ||
-        fail 2 "Sokmo supports Ubuntu 24.04 only."
+    check_ubuntu || exit 2
     [[ $(uname -m) == x86_64 ]] || fail 2 "Sokmo releases are built for x86_64; this server is $(uname -m)."
     local tool
     for tool in curl sha256sum tar openssl; do

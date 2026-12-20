@@ -63,7 +63,7 @@ printf '%s\n' "$accounts" | awk -F: -v u="$user" -v id="$uid" -v g="$gid" '
     $1 != u && ($3 == id || $4 == g) { exit 1 }
 ' || fail "Shared UID or group for $user"
 case "$(id -nG "$user")" in
-    "$user"|"$user sokmo-sites") ;;
+    "$user"|"$user sokmo-sites"|"sokmo-sites $user") ;;
     *) fail "Unexpected group memberships for $user" ;;
 esac
 if [ "$mark" = "$owner:pending" ]; then

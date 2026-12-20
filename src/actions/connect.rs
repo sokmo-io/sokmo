@@ -253,6 +253,8 @@ pub(crate) struct Report {
     disk_mb: u64,
     free_mb: u64,
     ubuntu: bool,
+    #[serde(default)]
+    os_name: String,
     x86_64: bool,
     systemd: bool,
     container: bool,
@@ -281,9 +283,8 @@ impl Report {
         }
     }
 
-    fn requirements(&self) -> [(&'static str, bool, &'static str); 10] {
+    fn requirements(&self) -> [(&'static str, bool, &'static str); 9] {
         [
-            ("Ubuntu 24.04", self.ubuntu, "Use Ubuntu 24.04."),
             ("x86-64 processor", self.x86_64, "Use an x86-64 server."),
             ("systemd", self.systemd, "Boot the server with systemd as PID 1."),
             (
@@ -319,11 +320,12 @@ impl Report {
     pub(crate) fn checks(&self, host_changed: bool) -> Vec<(&'static str, crate::models::StepStatus)> {
         use crate::models::StepStatus::{Failed, Ok, Skipped};
         let state = |passed| if passed { Ok } else { Failed };
-        let mut checks: Vec<_> = self
-            .requirements()
-            .into_iter()
-            .map(|(label, passed, _)| (label, state(passed)))
-            .collect();
+        let mut checks = vec![("Ubuntu 24.04 or 26.04", state(self.ubuntu))];
+        checks.extend(
+            self.requirements()
+                .into_iter()
+                .map(|(label, passed, _)| (label, state(passed))),
+        );
         checks.push(("Memory", state(self.ram_mb >= 900)));
         checks.push(("Ubuntu mirrors", state(self.mirrors && self.failed_mirrors.is_empty())));
         let installed = if !self.installed && checks.iter().any(|(_, status)| *status == Failed) {
@@ -339,12 +341,20 @@ impl Report {
     }
 
     pub(crate) fn failures(&self) -> Vec<String> {
-        let mut failures: Vec<_> = self
-            .requirements()
-            .into_iter()
-            .filter(|(_, ok, _)| !ok)
-            .map(|(_, _, hint)| hint.to_owned())
-            .collect();
+        let mut failures = Vec::new();
+        if !self.ubuntu {
+            let mut reason = "Sokmo supports Ubuntu 24.04 and 26.04 LTS.".to_owned();
+            if !self.os_name.is_empty() {
+                reason.push_str(&format!(" This server runs {}.", self.os_name));
+            }
+            failures.push(reason);
+        }
+        failures.extend(
+            self.requirements()
+                .into_iter()
+                .filter(|(_, ok, _)| !ok)
+                .map(|(_, _, hint)| hint.to_owned()),
+        );
         if self.ram_mb < 900 {
             failures.push(format!("Needs at least 1 GB of RAM (found {} MB)", self.ram_mb));
         }
@@ -371,7 +381,9 @@ impl Report {
                 return Err(laravel::abort(422));
             }
         }
-        if self.hostname.is_empty()
+        if self.os_name.len() > 128
+            || self.os_name.chars().any(char::is_control)
+            || self.hostname.is_empty()
             || self.hostname.len() > 253
             || !self
                 .hostname

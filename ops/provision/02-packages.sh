@@ -8,6 +8,7 @@
 # Run as root: ssh root@<ip> 'bash -s' < 02-packages.sh
 # Exit codes: 0 ok · 1 unexpected failure · 2 server not supported · 3 check failed
 set -Eeuo pipefail
+umask 022
 
 info() { printf '[info] %s\n' "$*"; }
 ok() { printf '[ok] %s\n' "$*"; }
@@ -21,13 +22,24 @@ fail() {
 on_error() { printf '[err] 02-packages: line %s: "%s" exited with %s\n' "$1" "$2" "$3" >&2; }
 trap 'on_error "$LINENO" "$BASH_COMMAND" "$?"' ERR
 
-os_field() {
-    # shellcheck source=/dev/null
-    (. /etc/os-release && printf '%s' "${!1:-}")
+# BEGIN UBUNTU CHECK
+check_ubuntu() {
+    unset ID VERSION_ID VERSION_CODENAME PRETTY_NAME
+    if [ -r /etc/os-release ]; then
+        # shellcheck source=/dev/null
+        . /etc/os-release
+    fi
+    os_name=${PRETTY_NAME:-${ID:-an unknown OS}${VERSION_ID:+ $VERSION_ID}}
+    case "${ID:-}:${VERSION_ID:-}" in
+        ubuntu:24.04|ubuntu:26.04) return 0 ;;
+    esac
+    printf '[err] Sokmo supports Ubuntu 24.04 and 26.04 LTS. This server runs %s.\n' "$os_name" >&2
+    return 2
 }
+# END UBUNTU CHECK
 
 [[ $EUID -eq 0 ]] || fail 2 "This step must run as root."
-[[ $(os_field ID) == ubuntu && $(os_field VERSION_ID) == 24.04 ]] || fail 2 "Sokmo supports Ubuntu 24.04 only."
+check_ubuntu || exit 2
 
 # No prompts: debconf answers with defaults, changed config files are kept (dpkg
 # and ucf), and needrestart only lists services instead of asking which to restart.
@@ -89,7 +101,9 @@ apt_update() {
 
 # fail2ban is configured in step 6 (it needs the SSH ports the firewall finds);
 # python3-systemd lets it read sshd's log from the journal.
-packages=(sudo ca-certificates curl gnupg tar unzip cron logrotate ufw unattended-upgrades needrestart
+sudo_package=sudo
+if [[ $VERSION_ID == 26.04 ]]; then sudo_package=sudo-rs; fi
+packages=("$sudo_package" ca-certificates curl gnupg tar unzip cron logrotate ufw unattended-upgrades needrestart
     fail2ban python3-systemd)
 
 # A fresh droplet runs cloud-init, which holds the apt lock while it installs updates.

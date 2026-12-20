@@ -292,7 +292,7 @@ impl Host for Accounts {
             ("/usr/bin/getent", "passwd") => Ok(self.passwd.borrow().clone()),
             ("/usr/bin/getent", "group") if args[1] == "site_1" => Ok(String::new()),
             ("/usr/bin/getent", "group") => Ok("site_1:x:1234:".into()),
-            ("/usr/bin/id", _) if self.joined.get() => Ok("site_1 sokmo-sites".into()),
+            ("/usr/bin/id", _) if self.joined.get() => Ok("sokmo-sites site_1".into()),
             ("/usr/bin/id", _) => Ok("site_1".into()),
             ("/usr/sbin/useradd", _) => {
                 assert_eq!(
