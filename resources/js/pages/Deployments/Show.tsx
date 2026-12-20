@@ -4,7 +4,6 @@ import { usePermissions } from '@/hooks/usePermissions';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { StatusPill } from '@/components/Badge';
-import { Kpi } from '@/components/Kpi';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { DeployRail, type RailEvent, type RailRelease } from '@/components/deploy/DeployRail';
@@ -385,11 +384,13 @@ export default function DeploymentsShow({
         if (slice) goToLines({ from: lineNumber(log, slice.from), to: lineNumber(log, slice.to) });
     }
 
-    // A succeeded deploy keeps its log folded away; a link to a line opens it.
+    // The log is the page's main content: open on wide screens. On a phone a succeeded deploy
+    // keeps it folded so the steps come first; a failed one, or a link to a line, opens it.
     const [logOpen, setLogOpen] = useState(
         () =>
             deployment.status !== 'succeeded' ||
-            (typeof window !== 'undefined' && parseLineHash(window.location.hash) !== null),
+            (typeof window !== 'undefined' &&
+                (parseLineHash(window.location.hash) !== null || window.matchMedia('(width >= 1024px)').matches)),
     );
     useEffect(() => {
         const open = () => setLogOpen(true);
@@ -622,55 +623,6 @@ export default function DeploymentsShow({
                     </Card>
                 )}
                 <DeployRail releases={releasesFor(deployment, site)} events={events} />
-
-                <section aria-label="Deploy numbers" className="grid grid-cols-2 gap-2 sm:gap-2.5 lg:grid-cols-4">
-                    <Kpi
-                        label="Status"
-                        tone={look.tone === 'done' ? 'neutral' : look.tone}
-                        value={look.label}
-                        alarm={deployment.status === 'failed'}
-                        foot={by}
-                    />
-                    {live && times.start !== null ? (
-                        <div className="min-w-0 rounded-lg border border-info-line bg-panel px-3.5 pt-[13px] pb-3">
-                            <p className="lbl flex items-center gap-[7px]">
-                                <i aria-hidden="true" className="size-1.5 rounded-full bg-info-fg animate-pulse-dot" />
-                                Elapsed
-                            </p>
-                            <p className="mt-3 text-[23px] leading-7 font-medium tracking-[-0.03em] text-fg">
-                                <Elapsed since={times.start} now={now} />
-                            </p>
-                            <p className="num mt-[7px] truncate text-[11px] text-fg-muted">
-                                {times.requested ? `started ${times.requested}` : 'running'}
-                            </p>
-                        </div>
-                    ) : (
-                        <Kpi
-                            label="Took"
-                            tone="neutral"
-                            value={deployment.duration_ms ? formatDuration(deployment.duration_ms) : '—'}
-                            foot={times.requested ? `started ${times.requested}` : undefined}
-                        />
-                    )}
-                    <Kpi
-                        label="Steps"
-                        tone={ordered.some((st) => st.status === 'failed') ? 'bad' : live ? 'info' : 'ok'}
-                        value={stepsDone}
-                        unit={`/${ordered.length}`}
-                        foot={
-                            ordered.find((st) => st.status === 'failed')?.label.toLowerCase() ??
-                            ordered.find((st) => st.status === 'running')?.label.toLowerCase() ??
-                            'done'
-                        }
-                    />
-                    <Kpi
-                        label="Release"
-                        tone="brand"
-                        mono
-                        value={shortSha(deployment.sha)}
-                        foot={deployment.previous_sha ? `was ${shortSha(deployment.previous_sha)}` : 'first release'}
-                    />
-                </section>
             </div>
 
             <Card as="section" aria-labelledby="steps-title">
