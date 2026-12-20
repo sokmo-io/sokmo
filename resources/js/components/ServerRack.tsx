@@ -1,10 +1,15 @@
-import { Link } from '@inertiajs/react';
+import { Link, router, useHttp } from '@inertiajs/react';
+import { useState } from 'react';
 
+import { useNow } from '@/hooks/useNow';
+import { usePermissions } from '@/hooks/usePermissions';
 import { cn } from '@/lib/cn';
 import { plural, shortSha } from '@/lib/format';
+import { handoff, type InstallCommand } from '@/lib/installCommand';
 import { lookFor, provisionLabels, runtimeLabel, siteStatus, tidyNote, type Tone } from '@/lib/status';
 import type { RecentCheck, ServerSummary, SiteUnit } from '@/types/models';
 
+import { Button } from './Button';
 import { CellGrid, type Cell, type CellState } from './charts';
 import { ProviderChip, providerName } from './icons/Chips';
 import { MiniMeter } from './Meters';
@@ -234,7 +239,8 @@ export function SiteHealthRows({ cells, highlight }: { cells: Cell[]; highlight?
     );
 }
 
-export const serverGrid = 'grid grid-cols-[repeat(auto-fit,minmax(min(100%,19rem),1fr))] gap-2.5 px-4 pt-1 pb-4';
+export const serverGrid =
+    'grid grid-cols-[repeat(auto-fit,minmax(min(100%,19rem),1fr))] items-start gap-2.5 px-4 pt-1 pb-4';
 
 /** A server as ServerCard reads it (the summary carries its provider). */
 export type ServerCardData = ServerSummary;
@@ -322,7 +328,13 @@ export function ServerCard({
                 </>
             )}
             {waiting && (
-                <p className="mt-2.5 rounded-md bg-raised px-2.5 py-2 text-[12px] text-fg-2">Waiting for setup</p>
+                <div className="mt-2.5 rounded-md bg-raised px-2.5 py-2 text-[12px] text-fg-2">
+                    {server.command_expires_at ? (
+                        <DraftStatus id={server.id} expiresAt={server.command_expires_at} />
+                    ) : (
+                        'Waiting for setup'
+                    )}
+                </div>
             )}
             {settingUp && (
                 <>
@@ -332,34 +344,79 @@ export function ServerCard({
                     <SetupBar total={total} done={done} className="mb-1" />
                 </>
             )}
-            <div className="relative z-10 my-3 min-h-8">
-                {cells.length > 0 && cells.length <= 5 ? (
-                    <SiteHealthRows cells={cells} />
-                ) : cells.length > 0 ? (
-                    <CellGrid cells={cells} size="small" label={`Sites on ${server.name}`} />
-                ) : (
-                    <p className="text-[11.5px] text-fg-subtle">
-                        {server.status === 'ready' ? 'No sites yet.' : 'Sites can move in once it is set up.'}
-                    </p>
-                )}
-            </div>
-            <div className="flex flex-col gap-[7px]">
-                <MiniMeter label="CPU" icon="cpu" percent={server.cpu_percent} />
-                <MiniMeter label="MEM" icon="memory" percent={server.mem_used_percent} />
-                <MiniMeter label="DISK" icon="disk" percent={server.disk_used_percent} />
-            </div>
-            <div className="mt-auto flex justify-between gap-2 pt-3 font-mono text-[10.5px] text-fg-subtle">
-                <span>
-                    {measured && server.metrics_at ? (
-                        <Time at={server.metrics_at} mode="short" prefix="measured " />
-                    ) : failed ? (
-                        'no metrics'
-                    ) : (
-                        'not measured yet'
-                    )}
-                </span>
-                {server.reboot_required && <span className="text-attention-fg">reboot needed</span>}
-            </div>
+            {/* A draft has nothing to measure or host yet: its status line is the whole card. */}
+            {!waiting && (
+                <>
+                    <div className="relative z-10 my-3 min-h-8">
+                        {cells.length > 0 && cells.length <= 5 ? (
+                            <SiteHealthRows cells={cells} />
+                        ) : cells.length > 0 ? (
+                            <CellGrid cells={cells} size="small" label={`Sites on ${server.name}`} />
+                        ) : (
+                            <p className="text-[11.5px] text-fg-subtle">
+                                {server.status === 'ready' ? 'No sites yet.' : 'Sites can move in once it is set up.'}
+                            </p>
+                        )}
+                    </div>
+                    <div className="flex flex-col gap-[7px]">
+                        <MiniMeter label="CPU" icon="cpu" percent={server.cpu_percent} />
+                        <MiniMeter label="MEM" icon="memory" percent={server.mem_used_percent} />
+                        <MiniMeter label="DISK" icon="disk" percent={server.disk_used_percent} />
+                    </div>
+                    <div className="mt-auto flex justify-between gap-2 pt-3 font-mono text-[10.5px] text-fg-subtle">
+                        <span>
+                            {measured && server.metrics_at ? (
+                                <Time at={server.metrics_at} mode="short" prefix="measured " />
+                            ) : failed ? (
+                                'no metrics'
+                            ) : (
+                                'not measured yet'
+                            )}
+                        </span>
+                        {server.reboot_required && <span className="text-attention-fg">reboot needed</span>}
+                    </div>
+                </>
+            )}
         </Component>
+    );
+}
+
+function DraftStatus({ id, expiresAt }: { id: string; expiresAt: string }) {
+    const now = useNow(1000);
+    const { manage } = usePermissions();
+    const minutes = Math.ceil((Date.parse(expiresAt) - now) / 60000);
+    if (minutes > 0) return <>Waiting for the command · expires in {minutes} min</>;
+
+    return (
+        <div className="flex flex-wrap items-center gap-2">
+            <span>Command expired · removed after 24 h</span>
+            {manage && <RenewCommand id={id} />}
+        </div>
+    );
+}
+
+function RenewCommand({ id }: { id: string }) {
+    const form = useHttp<Record<string, never>, InstallCommand>({});
+    const [error, setError] = useState(false);
+
+    async function renew() {
+        setError(false);
+        try {
+            const command = await form.post(`/servers/${id}/connect`);
+            if (!command) return;
+            handoff(command);
+            router.visit(`/servers/${command.id}`);
+        } catch {
+            setError(true);
+        }
+    }
+
+    return (
+        <>
+            <Button size="sm" className="relative z-10" loading={form.processing} onClick={renew}>
+                Get a new command
+            </Button>
+            {error && <span role="alert">Couldn’t get a new command. Reload the page and try again.</span>}
+        </>
     );
 }

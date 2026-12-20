@@ -7,14 +7,17 @@ import { expect, it, vi } from 'vite-plus/test';
 import type { ServerDetail } from '@/types/models';
 import Create from '@/pages/Servers/Create';
 import Show from '@/pages/Servers/Show';
-import { handoff } from '@/lib/installCommand';
+import { commandFor, handoff } from '@/lib/installCommand';
+import { ServerCard } from './ServerRack';
+
+const { member, post } = vi.hoisted(() => ({ member: { id: 'team', role: 'owner' }, post: vi.fn() }));
 
 vi.mock('@inertiajs/react', async (original) => ({
     ...(await original<typeof import('@inertiajs/react')>()),
     Link: 'a',
-    usePage: () => ({ props: {} }),
+    usePage: () => ({ props: { team: member, teams: [member] } }),
     usePoll: () => ({ start: vi.fn(), stop: vi.fn() }),
-    useHttp: (data: unknown) => ({ data, errors: {} }),
+    useHttp: (data: unknown) => ({ data, errors: {}, post }),
 }));
 const expires_at = '2099-01-01T01:00:00Z';
 const server: ServerDetail = {
@@ -165,4 +168,41 @@ it('continues the connection report with actual provisioning output in one check
         /Ubuntu 24.04.*?Panel SSH key.*?SSH connection.*?Connected to web.*?Install packages.*?running/s,
     );
     expect(list).not.toContain('animation-delay');
+});
+
+it('counts down unused commands and renews the expired draft at its original URL', async () => {
+    const draft = { ...server, sites: [], ip_address: '' };
+    const row = (command_expires_at: string) => <ServerCard server={{ ...draft, command_expires_at }} />;
+    const active = renderToStaticMarkup(row(new Date(Date.now() + 89_000).toISOString()));
+    expect(active).toContain('Waiting for the command · expires in 2 min');
+    expect(active).not.toContain('Get a new command');
+
+    const expired = row('2000-01-01T00:00:00Z');
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const visit = vi.spyOn(router, 'visit').mockImplementation(() => {});
+    const root = createRoot(document.body.appendChild(document.createElement('ul')));
+    try {
+        member.role = 'viewer';
+        const readOnly = renderToStaticMarkup(expired);
+        expect(readOnly).toContain('Command expired · removed after 24 h');
+        expect(readOnly).not.toContain('Get a new command');
+
+        member.role = 'admin';
+        act(() => root.render(expired));
+        const button = document.querySelector('button')!;
+        expect(button.textContent).toBe('Get a new command');
+        const command = { id: draft.id, command: 'curl ...', wget_command: 'wget ...', expires_at };
+        post.mockResolvedValueOnce(command);
+        await act(async () => button.click());
+        expect(post).toHaveBeenCalledWith('/servers/one/connect');
+        expect(commandFor(draft.id)).toEqual(command);
+        expect(visit).toHaveBeenCalledWith('/servers/one');
+    } finally {
+        member.role = 'owner';
+        handoff();
+        act(() => root.unmount());
+        document.body.replaceChildren();
+        visit.mockRestore();
+        vi.unstubAllGlobals();
+    }
 });

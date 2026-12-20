@@ -1,11 +1,13 @@
 use crate::models::{
-    AccessToken, AuditLog, ConnectToken, Provider, Server, ServerStatus, SshKey, Team, TeamRole, User,
+    AccessToken, ActorType, AuditLog, ConnectToken, POSTGRES_DEFAULT, Provider, Server, ServerStatus, SshKey, Team,
+    TeamRole, User,
 };
 use crate::notifications::is_public_ip;
 use crate::services::ssh_keys;
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::str::Uuid;
+use laravel::stream::TryStreamExt;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -49,17 +51,38 @@ pub(crate) fn validated_origin(raw: &str) -> laravel::Result<String> {
 pub async fn draft(
     user: &User,
     name: Option<&str>,
-    postgres_version: i16,
+    postgres_version: Option<i16>,
     provider: Option<Provider>,
 ) -> laravel::Result<Command> {
-    let keys = ssh_keys::generate("sokmo@bootstrap")?;
     laravel::db::transaction(async |_| {
+        lock_issuer(user).await?;
+        if let Some(candidate) = ConnectToken::unused_drafts()
+            .filter(ConnectToken::team_id.eq(user.current_team_id) & ConnectToken::user_id.eq(user.id))
+            .order_by(ConnectToken::id.desc())
+            .first()
+            .await?
+            && let Some((mut server, token)) = lock_draft(&candidate).await?
+        {
+            let use_hostname = token.use_hostname && name.is_none();
+            let detect_provider = token.detect_provider && provider.is_none();
+            token.delete().await?;
+            let name = name.unwrap_or(&server.name).to_owned();
+            update!(server {
+                name,
+                provider: provider.unwrap_or(server.provider),
+                postgres_version: postgres_version.unwrap_or(server.postgres_version),
+            })
+            .await?;
+            return issue(user, &server, use_hostname, detect_provider).await;
+        }
+
+        let keys = ssh_keys::generate("sokmo@bootstrap")?;
         let server = create!(Server {
             team_id: user.current_team_id,
             name: name.unwrap_or("new-server"),
             provider: provider.unwrap_or_default(),
             ip_address: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
-            postgres_version,
+            postgres_version: postgres_version.unwrap_or(POSTGRES_DEFAULT),
             ssh_private_key: keys.private_key,
             ssh_public_key: keys.public_key,
         })
@@ -69,8 +92,70 @@ pub async fn draft(
     .await
 }
 
+// Serialize requests even when the first draft doesn't exist yet. Always lock the issuer before the server.
+async fn lock_issuer(user: &User) -> laravel::Result<()> {
+    User::query()
+        .filter(User::id.eq(user.id))
+        .lock_for_update()
+        .value(User::id)
+        .await?
+        .or_abort(404)?;
+    Ok(())
+}
+
+// Reports, renewals and manual edits take this same server lock. Recheck the token and
+// related rows after acquiring it, in case something changed while we waited.
+async fn lock_draft(candidate: &ConnectToken) -> laravel::Result<Option<(Server, ConnectToken)>> {
+    let Some(server) = Server::query()
+        .filter(Server::id.eq(candidate.server_id))
+        .lock_for_update()
+        .first()
+        .await?
+    else {
+        return Ok(None);
+    };
+    let token = ConnectToken::unused_drafts()
+        .filter(ConnectToken::id.eq(candidate.id) & ConnectToken::server_id.eq(server.id))
+        .filter(ConnectToken::team_id.eq(candidate.team_id) & ConnectToken::user_id.eq(candidate.user_id))
+        .first()
+        .await?;
+    Ok(token.map(|token| (server, token)))
+}
+
+pub async fn expire_drafts() -> laravel::Result<()> {
+    let cutoff = laravel::now().minus(24.hours()).timestamp();
+    let mut candidates = ConnectToken::unused_drafts()
+        .filter(ConnectToken::expires_at.lt(cutoff))
+        .lazy_by_id(100);
+    while let Some(candidate) = candidates.try_next().await? {
+        laravel::db::transaction(async |_| {
+            let Some((server, token)) = lock_draft(&candidate).await? else {
+                return Ok(());
+            };
+            if token.expires_at >= cutoff {
+                return Ok(());
+            }
+            create!(AuditLog {
+                team_id: server.team_id,
+                actor_type: ActorType::Sokmo,
+                actor_name: "Sokmo",
+                action: "server.connect.expire",
+                target: &server.name,
+                result: "succeeded",
+                meta: Some(json!({"server": server.public_id})),
+            })
+            .await?;
+            server.delete().await?;
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
 pub async fn renew(user: &User, server: &Server) -> laravel::Result<Command> {
     laravel::db::transaction(async |_| {
+        lock_issuer(user).await?;
         let current = Server::query()
             .filter(Server::id.eq(server.id))
             .lock_for_update()

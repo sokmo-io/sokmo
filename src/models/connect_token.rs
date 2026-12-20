@@ -1,6 +1,9 @@
+use crate::models::{Server, ServerStatus};
+use laravel::db::{Builder, exists};
 use laravel::model::model;
 use laravel::time::Timestamp;
 use serde_json::Value;
+use std::net::{IpAddr, Ipv4Addr};
 
 #[model]
 pub struct ConnectToken {
@@ -22,6 +25,32 @@ pub struct ConnectToken {
 }
 
 impl ConnectToken {
+    /// Renewal replaces the unique token. Even after a failed report and renewal,
+    /// the size and address recorded on the server must keep it out of this set.
+    pub fn unused_drafts() -> Builder<Self> {
+        let draft = Server::query()
+            .filter(Server::id.eq(Self::server_id) & Server::team_id.eq(Self::team_id))
+            .filter(Server::status.eq(ServerStatus::Waiting))
+            .filter(Server::ip_address.eq(IpAddr::V4(Ipv4Addr::UNSPECIFIED)) & Server::size_label.eq(""))
+            .filter(
+                Server::host_key.is_null()
+                    & Server::host_key_fingerprint.is_null()
+                    & Server::host_key_trusted_at.is_null(),
+            )
+            .filter(Server::ssh_user.eq("root") & Server::console_access.eq(false))
+            .filter(Server::provision_step.eq(0) & Server::provision_error.is_null())
+            .filter(
+                Server::agent_phase.is_null() & Server::agent_version.is_null() & Server::agent_private_key.is_null(),
+            )
+            .doesnt_have(Server::sites)
+            .doesnt_have(Server::provision_steps)
+            .doesnt_have(Server::metrics)
+            .select_column(Server::id);
+        Self::query()
+            .filter(Self::used_at.is_null() & Self::report.is_null())
+            .filter(exists(draft))
+    }
+
     pub async fn for_server(id: u64) -> laravel::Result<Option<Self>> {
         Self::first_where(Self::server_id.eq(id)).await
     }

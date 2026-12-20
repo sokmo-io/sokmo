@@ -111,6 +111,7 @@ const verbs: Record<string, Verb> = {
     'site.setup': verb('set up', 'set up'),
     'server.create': verb('added the server', 'add the server'),
     'server.provision': verb('provisioned', 'provision'),
+    'server.connect.expire': verb('removed the unused draft', 'remove the unused draft'),
     'server.delete': verb('removed the server', 'remove the server'),
     'server.host_key': verb('re-trusted the host key of', 're-trust the host key of'),
     'environment.update': verb('changed the environment of', 'change the environment of'),

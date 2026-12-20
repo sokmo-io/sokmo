@@ -1,9 +1,9 @@
 mod support;
 
 use app::jobs::ProvisionServer;
-use app::models::{AccessToken, ConnectToken, Provider, Server, ServerStatus, SshKey, TeamRole, User};
+use app::models::{AccessToken, ConnectToken, Membership, Provider, Server, ServerStatus, SshKey, TeamRole, User};
 use app::services::ssh_keys;
-use laravel::model::{create, update};
+use laravel::model::{create, joined, update};
 use laravel::queue;
 use laravel::testing::prelude::*;
 use serde_json::Value;
@@ -57,6 +57,101 @@ fn report() -> Value {
         "host_key":key.trim(),"root_keys":[],"ram_mb":2048,"cpus":2,"disk_mb":20480,"free_mb":4096,
         "ubuntu":true,"x86_64":true,"systemd":true,"container":false,"panel":true,"mirrors":true,
         "root_login":true,"installed":true})
+}
+
+#[laravel::test(app=panel)]
+async fn requesting_another_command_rotates_the_token_at_the_same_url(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    let (server, original) = command(&app, &user).await?;
+    let response = app
+        .post("/servers/connect")
+        .acting_as(&user)
+        .json(json!({"name":"web","provider":"hetzner","postgres_version":17}))
+        .await;
+    response.assert_ok();
+    assert_eq!(response.json()["id"], server.public_id.to_string());
+    app.get("/servers")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("servers.0.command_expires_at", &response.json()["expires_at"])
+        .missing("servers.0.token_hash");
+
+    app.get(&original)
+        .header("x-forwarded-proto", "https")
+        .await
+        .assert_status(404);
+
+    app.travel(61.minutes());
+    let replacement = app.post("/servers/connect").acting_as(&user).json(json!({})).await;
+    replacement.assert_ok();
+    assert_ne!(replacement.json()["command"], response.json()["command"]);
+    assert_eq!(replacement.json()["id"], server.public_id.to_string());
+    let saved = Server::find_or_fail(server.id).await?;
+    assert_eq!(saved.ssh_public_key, server.ssh_public_key);
+    assert_eq!(saved.name, "web");
+    assert_eq!(saved.provider, Provider::Hetzner);
+    assert_eq!(saved.postgres_version, 17);
+    let token = ConnectToken::for_server(server.id).await?.unwrap();
+    assert!(!token.use_hostname && !token.detect_provider);
+    assert!(token.expires_at > laravel::now().timestamp());
+    assert_eq!(Server::query().count().await?, 1);
+    assert_eq!(ConnectToken::query().count().await?, 1);
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
+async fn drafts_belong_to_one_user_in_one_team(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let (mut other, own) = support::owner().await?;
+    let (first, _) = command(&app, &user).await?;
+    let (second, _) = command(&app, &other).await?;
+    other
+        .teams()
+        .attach((team.id, joined!(Membership { role: TeamRole::Admin })))
+        .await?;
+    update!(other {
+        current_team_id: team.id
+    })
+    .await?;
+    let (third, _) = command(&app, &other).await?;
+    assert_ne!(third.id, first.id);
+    assert_ne!(third.id, second.id);
+    assert_eq!(second.team_id, own.id);
+    assert_eq!(third.team_id, team.id);
+    assert_eq!(command(&app, &user).await?.0.id, first.id);
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
+async fn a_failed_report_protects_the_server_even_after_renewal(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    let (server, url) = command(&app, &user).await?;
+    let mut body = report();
+    body["host_key"] = json!("");
+    body["ipv4"] = Value::Null;
+    body["ipv6"] = Value::Null;
+    app.post(format!("{url}/report"))
+        .header("x-forwarded-proto", "https")
+        .json(body)
+        .await
+        .assert_ok()
+        .assert_json(json!({"retryable":true}));
+    app.post(format!("/servers/{}/connect", server.public_id))
+        .acting_as(&user)
+        .json(json!({}))
+        .await
+        .assert_ok();
+    app.get("/servers")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .missing("servers.0.command_expires_at");
+    assert_ne!(command(&app, &user).await?.0.id, server.id);
+    app.travel(26.hours());
+    app::actions::connect::expire_drafts().await?;
+    app.assert_model_exists(&server).await;
+    Ok(())
 }
 
 #[laravel::test(app=panel)]
@@ -373,7 +468,8 @@ async fn failed_checks_allow_the_same_command_until_success_or_original_expiry(
     let queue = queue::fake();
     let (user, _) = support::owner().await?;
     let (server, url) = command(&app, &user).await?;
-    let (_, expiring) = command(&app, &user).await?;
+    let (other, _) = support::owner().await?;
+    let (_, expiring) = command(&app, &other).await?;
     let mut body = report();
     body["ram_mb"] = json!(961);
     body["mirrors"] = json!(false);

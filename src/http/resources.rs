@@ -16,8 +16,8 @@ use crate::http::handlers::{
     agents, deployments, github_settings, notification_settings, servers, site_environments, sites,
 };
 use crate::models::{
-    ActorType, AuditLog, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_STRIP_LENGTH, Provider, Runtime,
-    Server, ServerMetric, ServerStatus, SetupStatus, Site, SiteStatus, short_sha,
+    ActorType, AuditLog, ConnectToken, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_STRIP_LENGTH,
+    Provider, Runtime, Server, ServerMetric, ServerStatus, SetupStatus, Site, SiteStatus, short_sha,
 };
 
 #[derive(Serialize)]
@@ -29,6 +29,8 @@ pub struct ServerCard {
     pub provider: Provider,
     pub status: ServerStatus,
     pub provision_step: i16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command_expires_at: Option<Timestamp>,
     /// The latest snapshot's 1-minute load per CPU, 0 to 100. The four metrics are left out when
     /// there is no snapshot from the last [`METRICS_FRESH_SECONDS`].
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -346,12 +348,27 @@ impl ServerCard {
             .get()
             .await?;
 
-        Ok(servers.into_iter().map(ServerCard::from).collect())
-    }
-}
+        let mut expiries = HashMap::new();
+        if servers.iter().any(|server| server.status == ServerStatus::Waiting) {
+            for token in ConnectToken::unused_drafts()
+                .filter(ConnectToken::team_id.eq(team_id))
+                .get()
+                .await?
+            {
+                expiries.insert(token.server_id, token.expires_at);
+            }
+        }
 
-impl From<Server> for ServerCard {
-    fn from(server: Server) -> Self {
+        Ok(servers
+            .into_iter()
+            .map(|server| {
+                let expires_at = expiries.remove(&server.id);
+                Self::new(server, expires_at)
+            })
+            .collect())
+    }
+
+    fn new(server: Server, command_expires_at: Option<Timestamp>) -> Self {
         let sites = server.sites.iter().map(SiteCard::from).collect();
         let now = laravel::now().timestamp();
         let fresh = server
@@ -371,6 +388,7 @@ impl From<Server> for ServerCard {
             provider: server.provider,
             status: server.status,
             provision_step: server.provision_step,
+            command_expires_at,
             cpu_percent: fresh.and_then(ServerMetric::cpu_percent),
             disk_used_percent: fresh.and_then(ServerMetric::disk_used_percent),
             mem_used_percent: fresh.and_then(|metric| metric.mem_used_percent),
@@ -729,6 +747,7 @@ fn target_of(entry: &AuditLog) -> Option<(TargetKind, TargetKey)> {
         // The target is the member's email address, which other members need not see linked.
         "two_factor.enable" | "two_factor.disable" => return Some((TargetKind::User, TargetKey::Unnamed)),
         _ if action.starts_with("site.") => TargetKind::Site,
+        "server.connect.expire" => return Some((TargetKind::Server, TargetKey::Unnamed)),
         _ if action.starts_with("server.") => TargetKind::Server,
         _ if action.starts_with("notification_channel.") => TargetKind::Channel,
         _ if action.starts_with("github.") => return Some((TargetKind::GitHubApp, TargetKey::Unnamed)),
@@ -841,6 +860,7 @@ fn describe(entry: &AuditLog) -> String {
         ("rollback", "queued") => format!("asked to roll {target} back to {sha}{over_mcp}."),
         ("rollback", "succeeded") => format!("rolled {target} back to {sha}."),
         ("rollback", _) => format!("couldn't roll {target} back to {sha}."),
+        ("server.connect.expire", _) => format!("removed the unused draft {target}."),
         ("server.connect.create", _) => format!("created an install command for {target}."),
         ("server.connect.use", "failed") => format!("reported failed setup checks for {target}."),
         ("server.connect.use", _) => format!("connected {target}."),

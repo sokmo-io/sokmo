@@ -487,7 +487,7 @@ impl PanelApi for Panel {
     }
 
     async fn create_connect_command(&self, caller: &Caller) -> Result<sokmo_mcp::ConnectCommand> {
-        use crate::models::{POSTGRES_DEFAULT, ServerPolicy};
+        use crate::models::ServerPolicy;
         use laravel::prelude::*;
         self.context
             .clone()
@@ -496,7 +496,7 @@ impl PanelApi for Panel {
                 if !user.can(ServerPolicy::create, ()).await.map_err(internal)? {
                     return Err(admin_required());
                 }
-                let command = actions::connect::draft(&user, None, POSTGRES_DEFAULT, None)
+                let command = actions::connect::draft(&user, None, None, None)
                     .await
                     .map_err(internal)?;
                 Ok(sokmo_mcp::ConnectCommand {

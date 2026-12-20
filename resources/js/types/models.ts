@@ -62,6 +62,7 @@ export interface ServerSummary {
     ip_address: string;
     size_label: string | null;
     status: ServerStatus;
+    command_expires_at?: Timestamp;
     /** Provision steps finished so far, 0 to 8. */
     provision_step: number;
     cpu_percent?: number | null;

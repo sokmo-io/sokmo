@@ -1,5 +1,5 @@
 use crate::actions::connect::{self, Report};
-use crate::models::{AccessToken, ConnectToken, POSTGRES_DEFAULT, Provider, Server, ServerPolicy, ServerStatus, User};
+use crate::models::{AccessToken, ConnectToken, Provider, Server, ServerPolicy, ServerStatus, User};
 use crate::services::ssh_keys;
 use laravel::prelude::*;
 use laravel::validation::invalid;
@@ -19,13 +19,7 @@ pub async fn store(Authenticated(user): Authenticated<User>, Valid(input): Valid
     if connect::origin().is_err() {
         invalid!(name => "Set APP_URL to the panel’s HTTPS domain first.");
     }
-    let command = connect::draft(
-        &user,
-        input.name.as_deref(),
-        input.postgres_version.unwrap_or(POSTGRES_DEFAULT),
-        input.provider,
-    )
-    .await?;
+    let command = connect::draft(&user, input.name.as_deref(), input.postgres_version, input.provider).await?;
     Ok(Json(command).with_header("cache-control", "no-store"))
 }
 

@@ -4,7 +4,7 @@ use laravel::container::Inject;
 use laravel::schedule::{self, Schedule};
 use laravel::time::ToSpan;
 
-use crate::actions::{health, metrics, recovery};
+use crate::actions::{connect, health, metrics, recovery};
 use crate::services::remote::Remote;
 
 #[schedule::tasks]
@@ -20,6 +20,12 @@ fn schedule(schedule: &mut Schedule) {
         .name("panel.recover-lost-runs")
         .every_minute()
         .without_overlapping_for(5.minutes());
+
+    schedule
+        .call(connect::expire_drafts)
+        .name("servers.expire-drafts")
+        .every_five_minutes()
+        .without_overlapping_for(10.minutes());
 
     schedule
         .call(collect_server_metrics)
