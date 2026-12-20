@@ -171,7 +171,12 @@ create_user() {
         usermod --password '*' "$user"
         info "Created user $user"
     fi
-    usermod --append --groups systemd-journal "$user"
+    # The panel reads server logs over SSH; it needs no systemd-journal membership,
+    # which would let anything running as this user read every service's logs.
+    if [[ " $(id -nG "$user") " == *" systemd-journal "* ]]; then
+        gpasswd --delete "$user" systemd-journal >/dev/null
+        info "Removed $user from systemd-journal"
+    fi
     refuse_symlinks "/home/$user" "/home/$user/.ssh" "$app_dir" "$app_dir/releases" "$app_dir/shared" \
         "$app_dir/shared/storage" "$app_dir/shared/storage/app" "$app_dir/shared/storage/logs" "$app_dir/shared/.env"
     install -d -m 750 -o "$user" -g "$user" "/home/$user"

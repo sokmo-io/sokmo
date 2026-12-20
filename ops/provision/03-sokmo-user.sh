@@ -53,8 +53,14 @@ fi
 # account (`!`) can be refused by sshd even with a valid key.
 usermod --password '*' "$user"
 
-# journalctl access, so `sokmo` can read its own sites' unit logs without root.
-usermod --append --groups systemd-journal "$user"
+# No systemd-journal membership: it would let every app running as this user
+# read every service's logs, other sites' and the panel's included. The panel
+# reads a site's logs over its own connection. Servers set up before this
+# change leave the group here.
+if [[ " $(id -nG "$user") " == *" systemd-journal "* ]]; then
+    gpasswd --delete "$user" systemd-journal >/dev/null
+    info "Removed $user from systemd-journal"
+fi
 
 # Apps run as sokmo and could plant a symlink here; root must not follow one
 # (chmod and chown would change the file it points to).
