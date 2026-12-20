@@ -143,7 +143,7 @@ Notes:
 
 - Every option produces the same release layout, so download, switch, health check and rollback stay one code path.
 - Builds on a server run as the site's user, never as root, and get a memory limit so a build cannot take the live site down.
-- Git hosts beyond GitHub (GitLab, Bitbucket, a plain git URL with a deploy key) become possible with server and build-server builds.
+- **Git providers beyond GitHub** (P1): GitLab (gitlab.com and self-managed), Bitbucket (Cloud and Data Center), Gitea and Forgejo (self-hosted), and any plain git URL with a deploy key. Each provider gets a connection (OAuth app or access token, plus the instance URL for self-hosted ones), webhooks for pushes, and a per-repository deploy key that Sokmo creates and removes. Builds come from Sokmo's builders, the provider's own CI (GitLab CI, Bitbucket Pipelines, Gitea or Forgejo Actions, all through the "Any CI" path), or the server.
 - For beginners, the site form picks the recommended option for the runtime and explains it in one line. For agents, the MCP tool is `deploy_site` with `build: "github" | "ci" | "server" | "build_server"`.
 
 ## Phase 3: everyday operations (P1)
