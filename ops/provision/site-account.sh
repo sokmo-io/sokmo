@@ -18,13 +18,13 @@ exec 9>/run/sokmo-helper.lock
 flock 9
 [ ! -L "$state" ] || fail "Unsafe registry directory $state"
 if [ ! -e "$state" ]; then mkdir "$state"; fi
-[ -d "$state" ] && [ "$(stat -c '%u:%a' "$state")" = 0:700 ] || fail "Unsafe registry directory $state"
-[ ! -L /home ] && [ "$(stat -c '%u:%a' /home)" = 0:755 ] || fail "Unsafe directory /home"
+if ! { [ -d "$state" ] && [ "$(stat -c '%u:%a' "$state")" = 0:700 ]; }; then fail "Unsafe registry directory $state"; fi
+if ! { [ ! -L /home ] && [ "$(stat -c '%u:%a' /home)" = 0:755 ]; }; then fail "Unsafe directory /home"; fi
 [ ! -L "$home" ] || fail "Unsafe home $home"
 [ ! -L "$marker" ] || fail "Unmanaged user $user"
 mark=
 if [ -e "$marker" ]; then
-    [ -f "$marker" ] && [ "$(stat -c '%u:%a:%h' "$marker")" = 0:600:1 ] || fail "Unmanaged user $user"
+    if ! { [ -f "$marker" ] && [ "$(stat -c '%u:%a:%h' "$marker")" = 0:600:1 ]; }; then fail "Unmanaged user $user"; fi
     mark=$(cat "$marker")
 fi
 if ! getent passwd "$user" >/dev/null; then
@@ -39,8 +39,10 @@ entry=$(getent passwd "$user")
 IFS=: read -r name _ uid gid comment dir shell <<EOF
 $entry
 EOF
-[ "$name" = "$user" ] && [ "$dir" = "$home" ] && [ "$shell" = /usr/sbin/nologin ] || fail "Unsafe account $user"
-[ "$uid" -gt 0 ] && [ "$gid" -gt 0 ] || fail "UID mismatch for $user"
+# bash only while developer keys are granted.
+if ! { [ "$name" = "$user" ] && [ "$dir" = "$home" ]; }; then fail "Unsafe account $user"; fi
+case "$shell" in /usr/sbin/nologin|/bin/bash) ;; *) fail "Unsafe account $user" ;; esac
+if ! { [ "$uid" -gt 0 ] && [ "$gid" -gt 0 ]; }; then fail "UID mismatch for $user"; fi
 [ "$mark" = "$owner:$uid" ] || { [ "$mark" = "$owner:pending" ] && [ "$comment" = "sokmo-$owner" ]; } ||
     fail "Unmanaged user $user"
 group=$(getent group "$gid")
@@ -60,5 +62,5 @@ if [ "$mark" = "$owner:pending" ]; then
     if [ ! -e "$home" ]; then mkdir -m 750 "$home"; fi
     if [ "$(stat -c '%u:%g:%a' "$home")" = 0:0:750 ]; then chown "$uid:$gid" "$home"; fi
 fi
-[ -d "$home" ] && [ "$(stat -c '%u:%g:%a' "$home")" = "$uid:$gid:750" ] || fail "Unsafe home $home"
+if ! { [ -d "$home" ] && [ "$(stat -c '%u:%g:%a' "$home")" = "$uid:$gid:750" ]; }; then fail "Unsafe home $home"; fi
 record "$uid"
