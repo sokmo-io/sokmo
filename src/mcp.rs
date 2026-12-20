@@ -21,8 +21,8 @@ use crate::actions;
 use crate::actions::deployments::{Actor, SiteBusy};
 use crate::models::{
     AccessToken, ActorType, AuditLog, Daemon, DaemonKind as Kind, Deployment, DeploymentStatus as Status,
-    DeploymentStep, HealthCheck, RELEASES_KEPT, Release, Runtime, Server, ServerStatus, Site, SiteStatus, StepStatus,
-    TokenScope, Trigger, User,
+    DeploymentStep, HealthCheck, OAuthGrant, RELEASES_KEPT, Release, Runtime, Server, ServerStatus, Site, SiteStatus,
+    StepStatus, TokenScope, Trigger, User,
 };
 use crate::services::remote::Remote;
 use crate::support::redact::Redactor;
@@ -50,7 +50,13 @@ pub struct Audit {
 pub struct Call {
     ip: Option<IpAddr>,
     /// The verified token's id and scope.
-    token: Mutex<Option<(u64, TokenScope)>>,
+    token: Mutex<Option<(Credential, TokenScope)>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Credential {
+    Personal(u64),
+    Grant(u64),
 }
 
 impl Call {
@@ -61,7 +67,7 @@ impl Call {
         }
     }
 
-    fn token(&self) -> Option<(u64, TokenScope)> {
+    fn token(&self) -> Option<(Credential, TokenScope)> {
         *self.token.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -71,11 +77,21 @@ impl Call {
 
     /// The token's id, so the agents page counts its calls even after a rename.
     fn token_id(&self) -> Option<u64> {
-        self.token().map(|(id, _)| id)
+        match self.token()? {
+            (Credential::Personal(id), _) => Some(id),
+            _ => None,
+        }
     }
 
-    fn set_token(&self, token: &AccessToken) {
-        *self.token.lock().unwrap_or_else(PoisonError::into_inner) = Some((token.id, token.scope));
+    fn grant_id(&self) -> Option<u64> {
+        match self.token()? {
+            (Credential::Grant(id), _) => Some(id),
+            _ => None,
+        }
+    }
+
+    fn set_token(&self, id: Credential, scope: TokenScope) {
+        *self.token.lock().unwrap_or_else(PoisonError::into_inner) = Some((id, scope));
     }
 }
 
@@ -266,6 +282,20 @@ fn admin_required() -> PanelError {
 }
 
 async fn admin_user(call: &Call, caller: &Caller) -> Result<User> {
+    if let Some(id) = call.grant_id() {
+        let grant = OAuthGrant::first_where(
+            OAuthGrant::id.eq(id)
+                & OAuthGrant::revoked_at.is_null()
+                & OAuthGrant::team_id.eq(team(caller))
+                & OAuthGrant::scope.eq(TokenScope::Admin),
+        )
+        .await
+        .map_err(internal)?
+        .ok_or_else(admin_required)?;
+        let mut user = User::find_or_fail(grant.user_id).await.map_err(internal)?;
+        user.current_team_id = grant.team_id;
+        return Ok(user);
+    }
     let token_id = call.token_id().ok_or_else(admin_required)?;
     let token = AccessToken::find(token_id)
         .await
@@ -798,19 +828,28 @@ impl TokenVerifier for Tokens {
         self.context
             .clone()
             .scope(async move {
-                let Some(mut found) = AccessToken::first_where(AccessToken::token_hash.eq(&hash)).await? else {
-                    return Ok(None);
-                };
-                update!(found {
-                    last_used_at: laravel::now()
-                })
-                .await?;
-                call.set_token(&found);
-
+                let (credential, team_id, token_name, scope) =
+                    if let Some(mut found) = AccessToken::first_where(AccessToken::token_hash.eq(&hash)).await? {
+                        update!(found {
+                            last_used_at: laravel::now()
+                        })
+                        .await?;
+                        (Credential::Personal(found.id), found.team_id, found.name, found.scope)
+                    } else if let Some(grant) = actions::oauth::verify(&hash).await? {
+                        (
+                            Credential::Grant(grant.id),
+                            grant.team_id,
+                            grant.client.name.clone(),
+                            grant.scope,
+                        )
+                    } else {
+                        return Ok(None);
+                    };
+                call.set_token(credential, scope);
                 Ok(Some(Caller {
-                    team_id: signed(found.team_id),
-                    token_name: found.name,
-                    scope: match found.scope {
+                    team_id: signed(team_id),
+                    token_name,
+                    scope: match scope {
                         TokenScope::Read => Scope::Read,
                         TokenScope::Deploy => Scope::Deploy,
                         TokenScope::Admin => Scope::Admin,
@@ -861,6 +900,7 @@ impl AuditSink for Audit {
                         // Nested, so the diary line (which shows the top-level values) stays short.
                         "call": {
                             "token_id": call.token_id(),
+                            "grant_id": call.grant_id(),
                             "token_name": entry.actor_name,
                             "required_scope": entry.tool.parse::<ToolName>().ok().map(|tool| tool.required_scope().to_string()),
                             "held_scope": call.scope(),

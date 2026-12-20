@@ -2,10 +2,10 @@ use laravel::auth::{Authenticate, RedirectIfAuthenticated};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    access_tokens, agents, audit_logs, connections, deployments, github_settings, overview, owner_setup, server_agents,
-    server_host_keys, server_maintenance, server_provisions, servers, sessions, settings, site_deployments,
-    site_environments, site_restarts, site_rollbacks, site_setups, site_sources, site_ssh_keys, sites, ssh_keys,
-    team_switches, teams, two_factor, two_factor_challenges,
+    access_tokens, agents, audit_logs, connections, deployments, github_settings, oauth, overview, owner_setup,
+    server_agents, server_host_keys, server_maintenance, server_provisions, servers, sessions, settings,
+    site_deployments, site_environments, site_restarts, site_rollbacks, site_setups, site_sources, site_ssh_keys,
+    sites, ssh_keys, team_switches, teams, two_factor, two_factor_challenges,
 };
 use crate::http::handlers::{notification_channel_tests, notification_channels, notification_settings};
 
@@ -63,7 +63,12 @@ pub fn routes(route: &mut Router) {
 
         route.get("/deployments/{deployment}", deployments::show);
 
+        route.middleware(oauth::no_store).group(|route| {
+            route.get("/oauth/authorize", oauth::authorizations::create);
+            route.post("/oauth/authorize", oauth::authorizations::store);
+        });
         route.get("/agents", agents::index);
+        route.delete("/agents/grants/{o_auth_grant}", oauth::grants::destroy);
         route.post("/agents/tokens", access_tokens::store);
         route.delete("/agents/tokens/{access_token}", access_tokens::destroy);
 

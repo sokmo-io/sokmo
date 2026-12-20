@@ -21,6 +21,10 @@ pub async fn handle(request: Request) -> laravel::Result<http::Response<McpBody>
         Arc::new(Tokens::new(context.clone(), Arc::clone(&call))),
         Arc::new(Audit::new(context, call)),
         McpConfig::default()
+            .with_resource_metadata(format!(
+                "{}/.well-known/oauth-protected-resource/mcp",
+                app_url.trim_end_matches('/')
+            ))
             .with_allowed_hosts(allowed_hosts(app_url))
             .with_allowed_origins(allowed_origins(app_url)),
     );

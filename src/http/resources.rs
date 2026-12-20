@@ -790,6 +790,10 @@ fn path_of(url: &str) -> String {
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub struct AuditDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub redirect_host: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grant_scope: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token_name: Option<String>,
@@ -818,6 +822,12 @@ impl AuditDetail {
         let over_mcp = entry.actor_type == ActorType::Agent;
 
         let detail = Self {
+            redirect_host: text(meta.and_then(|meta| meta.get("redirect_host"))),
+            grant_scope: entry
+                .action
+                .starts_with("oauth.")
+                .then(|| text(meta.and_then(|meta| meta.get("scope"))))
+                .flatten(),
             key: text(meta.and_then(|meta| meta.get("key"))),
             token_name: from_call("token_name").or_else(|| over_mcp.then(|| entry.actor_name.clone())),
             required_scope: from_call("required_scope").or_else(|| {
@@ -887,6 +897,9 @@ fn describe(entry: &AuditLog) -> String {
         ("set_env", "succeeded") => format!("changed the environment of {target}{over_mcp}."),
         ("list_env", "succeeded") => format!("listed the environment keys on {target}{over_mcp}."),
         ("environment.update", _) => format!("changed the environment of {target}."),
+        ("oauth.grant", _) => format!("connected {target}."),
+        ("oauth.revoke", _) => format!("disconnected {target}."),
+        ("oauth.refresh_reuse", _) => format!("blocked a reused refresh token for {target}."),
         ("token.create", _) => format!("created the access token {target}."),
         ("token.revoke", _) => format!("revoked the access token {target}."),
         ("profile.update", _) => "changed their name.".to_owned(),

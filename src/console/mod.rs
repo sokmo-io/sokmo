@@ -9,6 +9,8 @@ use crate::services::remote::Remote;
 
 #[schedule::tasks]
 fn schedule(schedule: &mut Schedule) {
+    schedule.call(crate::actions::oauth::prune).name("oauth.prune").daily();
+
     schedule
         .call(check_sites)
         .name("sites.health-checks")

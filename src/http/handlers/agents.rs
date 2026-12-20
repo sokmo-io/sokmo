@@ -8,7 +8,7 @@ use laravel::time::Timestamp;
 use serde::Serialize;
 
 use crate::http::daily::{self, CallDay};
-use crate::models::{AccessToken, AccessTokenPolicy, Team, TokenScope, User};
+use crate::models::{AccessToken, AccessTokenPolicy, OAuthGrant, OAuthToken, Team, TokenScope, User};
 
 #[derive(Serialize)]
 struct TokenRow {
@@ -140,12 +140,34 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         })
         .collect();
     let can_manage = user.can(AccessTokenPolicy::create, ()).await?;
-    let mcp_url = format!("{}/mcp", laravel::config().app.url.trim_end_matches('/'));
+    let mcp_url = crate::actions::oauth::resource();
+    let active = OAuthToken::query()
+        .filter(
+            OAuthToken::grant_id.eq(OAuthGrant::id)
+                & OAuthToken::revoked_at.is_null()
+                & OAuthToken::expires_at.gt(laravel::now().timestamp()),
+        )
+        .select_column(OAuthToken::id);
+    let grants: Vec<_> = OAuthGrant::query()
+        .filter(OAuthGrant::team_id.eq(team.id) & OAuthGrant::revoked_at.is_null())
+        .filter(laravel::db::exists(active))
+        .with((OAuthGrant::client, OAuthGrant::user))
+        .order_by(OAuthGrant::id.desc())
+        .get()
+        .await?
+        .into_iter()
+        .map(|grant| {
+            serde_json::json!({
+                "id":grant.public_id,"name":grant.client.name,"scope":grant.scope,
+                "workspace":team.name,"signed_in_by":grant.user.name,"last_used_at":grant.last_used_at
+            })
+        })
+        .collect();
 
     head::merge(Head::new().title("Agents"));
 
     Ok(inertia::render(
         "Agents/Index",
-        props! { tokens, mcp_url, tools => TOOLS, can_manage },
+        props! { tokens, grants, mcp_url, tools => TOOLS, can_manage },
     ))
 }

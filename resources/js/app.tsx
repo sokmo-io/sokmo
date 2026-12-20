@@ -14,7 +14,7 @@ if (typeof window !== 'undefined') {
 }
 
 /** Pages drawn without the panel's navbar. */
-const standalonePages = new Set(['Auth/Login', 'Auth/Owner', 'Auth/TwoFactorChallenge', 'Error']);
+const standalonePages = new Set(['OAuth/Authorize', 'Auth/Login', 'Auth/Owner', 'Auth/TwoFactorChallenge', 'Error']);
 
 void createInertiaApp({
     serverHead: true,

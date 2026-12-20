@@ -120,6 +120,7 @@ const verbs: Record<string, Verb> = {
     'env.update': verb('changed the environment of', 'change the environment of'),
     'env.set': verb('changed the environment of', 'change the environment of'),
     'env.delete': verb('removed a key from', 'remove a key from'),
+    'oauth.revoke': verb('disconnected', 'disconnect'),
     'token.create': verb('made the access token', 'make the access token'),
     'token.revoke': verb('revoked the access token', 'revoke the access token'),
     list_sites: verb('listed the sites', 'list the sites'),
@@ -129,6 +130,12 @@ const verbs: Record<string, Verb> = {
 };
 
 function sentence(entry: AuditEntry): string {
+    if (entry.action === 'oauth.grant') {
+        return `connected ${entry.target} with ${entry.meta?.grant_scope} access via ${entry.meta?.redirect_host}.`;
+    }
+    if (entry.action === 'oauth.refresh_reuse') {
+        return `blocked a reused refresh token for ${entry.target} and disconnected the app.`;
+    }
     const known = verbs[entry.action];
     const target = entry.target ?? '';
     const over = entry.actor_type === 'agent' ? ' over MCP' : '';

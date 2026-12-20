@@ -9,6 +9,7 @@ pub mod mcp;
 pub mod notification_channel_tests;
 pub mod notification_channels;
 pub mod notification_settings;
+pub mod oauth;
 pub mod overview;
 pub mod owner_setup;
 pub mod server_agents;

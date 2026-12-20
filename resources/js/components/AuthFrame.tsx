@@ -5,7 +5,7 @@ import { Logo } from '@/components/Logo';
 import { cn } from '@/lib/cn';
 
 /** What Sokmo does, in four lines: the account pages' right-hand column on wide screens. */
-const features: Array<{ icon: IconSource; title: string; text: string }> = [
+const FEATURES: Array<{ icon: IconSource; title: string; text: string }> = [
     {
         icon: 'github',
         title: 'Push to deploy',
@@ -35,16 +35,19 @@ const features: Array<{ icon: IconSource; title: string; text: string }> = [
 export function AuthFrame({
     children,
     aside = true,
+    features = aside,
     panel = true,
 }: {
     children: ReactNode;
-    /** Account page: narrow form column plus the feature column. False for error pages. */
+    /** Account page: narrow form column with full-width actions. False for error pages. */
     aside?: boolean;
+    /** Show what Sokmo does beside the form on wide screens. Off for a consent screen. */
+    features?: boolean;
     /** Put the content on a card. */
     panel?: boolean;
 }) {
     return (
-        <div className={cn('grid min-h-dvh grid-cols-1 bg-canvas text-fg', aside && 'lg:grid-cols-2')}>
+        <div className={cn('grid min-h-dvh grid-cols-1 bg-canvas text-fg', features && 'lg:grid-cols-2')}>
             <div className="flex min-w-0 flex-col px-4 max-sm:pt-[env(safe-area-inset-top)] max-sm:pb-[env(safe-area-inset-bottom)]">
                 <main
                     className={cn(
@@ -61,7 +64,7 @@ export function AuthFrame({
                     {panel ? <div className="plane flex flex-col p-6 sm:p-7">{children}</div> : children}
                 </main>
             </div>
-            {aside && (
+            {features && (
                 <aside
                     aria-label="What Sokmo does"
                     className="hidden flex-col justify-center border-l border-line bg-sunken px-14 py-16 lg:flex xl:px-20"
@@ -71,7 +74,7 @@ export function AuthFrame({
                             Deploy Laravel apps to your own servers, and keep them up.
                         </p>
                         <ul className="flex flex-col gap-5">
-                            {features.map((feature) => (
+                            {FEATURES.map((feature) => (
                                 <li key={feature.title} className="flex gap-3.5">
                                     <span
                                         aria-hidden="true"

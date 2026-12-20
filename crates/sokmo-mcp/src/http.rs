@@ -48,6 +48,8 @@ pub struct McpConfig {
     /// Requests without `Origin`, which is how CLI and desktop agents call, are not affected.
     /// The default is empty: no browser origin is allowed. `Origin: null` never matches.
     pub allowed_origins: Vec<String>,
+    /// Public RFC 9728 document advertised in bearer challenges.
+    pub resource_metadata: Option<String>,
 }
 
 impl Default for McpConfig {
@@ -55,11 +57,19 @@ impl Default for McpConfig {
         Self {
             allowed_hosts: vec!["localhost".into(), "127.0.0.1".into(), "::1".into()],
             allowed_origins: Vec::new(),
+            resource_metadata: None,
         }
     }
 }
 
 impl McpConfig {
+    /// Advertise this protected resource metadata URL to unauthenticated clients.
+    #[must_use]
+    pub fn with_resource_metadata(mut self, url: impl Into<String>) -> Self {
+        self.resource_metadata = Some(url.into());
+        self
+    }
+
     /// Answer only these hosts.
     #[must_use]
     pub fn with_allowed_hosts(mut self, hosts: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -88,6 +98,7 @@ pub struct McpService<P, V, A> {
     verifier: Arc<V>,
     allowed_hosts: Arc<[AllowedHost]>,
     allowed_origins: Arc<[Origin]>,
+    resource_metadata: Option<String>,
 }
 
 impl<P, V, A> Clone for McpService<P, V, A> {
@@ -97,6 +108,7 @@ impl<P, V, A> Clone for McpService<P, V, A> {
             verifier: Arc::clone(&self.verifier),
             allowed_hosts: Arc::clone(&self.allowed_hosts),
             allowed_origins: Arc::clone(&self.allowed_origins),
+            resource_metadata: self.resource_metadata.clone(),
         }
     }
 }
@@ -131,6 +143,7 @@ impl<P: PanelApi, V: TokenVerifier, A: AuditSink> McpService<P, V, A> {
             verifier,
             allowed_hosts,
             allowed_origins,
+            resource_metadata: config.resource_metadata,
         }
     }
 
@@ -161,7 +174,7 @@ impl<P: PanelApi, V: TokenVerifier, A: AuditSink> McpService<P, V, A> {
         }
         let verified = match bearer_token(request.headers()) {
             Ok(token) => self.verifier.verify(token).await,
-            Err(rejection) => return unauthorized(rejection),
+            Err(rejection) => return unauthorized(rejection, self.resource_metadata.as_deref()),
         };
         match verified {
             Ok(Some(caller)) => {
@@ -171,7 +184,7 @@ impl<P: PanelApi, V: TokenVerifier, A: AuditSink> McpService<P, V, A> {
                 request.extensions_mut().insert(caller);
                 self.inner.handle(request).await
             }
-            Ok(None) => unauthorized(Rejection::UnknownToken),
+            Ok(None) => unauthorized(Rejection::UnknownToken, self.resource_metadata.as_deref()),
             Err(error) => {
                 tracing::error!(%error, "MCP token check failed");
                 token_check_unavailable()
@@ -322,7 +335,7 @@ fn bearer_token(headers: &HeaderMap) -> Result<&str, Rejection> {
     Ok(token)
 }
 
-fn unauthorized(rejection: Rejection) -> Response<McpBody> {
+fn unauthorized(rejection: Rejection, metadata: Option<&str>) -> Response<McpBody> {
     let (challenge, error, message) = match rejection {
         Rejection::Missing => (
             r#"Bearer realm="sokmo""#,
@@ -342,9 +355,17 @@ fn unauthorized(rejection: Rejection) -> Response<McpBody> {
         ),
     };
     let mut response = json_response(StatusCode::UNAUTHORIZED, error, message);
-    response
-        .headers_mut()
-        .insert(WWW_AUTHENTICATE, HeaderValue::from_static(challenge));
+    let challenge = metadata
+        .and_then(|url| {
+            let error = if rejection == Rejection::Missing {
+                ""
+            } else {
+                r#", error="invalid_token""#
+            };
+            HeaderValue::from_str(&format!(r#"Bearer resource_metadata="{url}"{error}"#)).ok()
+        })
+        .unwrap_or_else(|| HeaderValue::from_static(challenge));
+    response.headers_mut().insert(WWW_AUTHENTICATE, challenge);
     response
 }
 

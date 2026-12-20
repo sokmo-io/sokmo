@@ -1,4 +1,3 @@
-import { FormLayout } from '@/layouts/FormLayout';
 import { ActionBar } from '@/components/ActionBar';
 import { router, useForm } from '@inertiajs/react';
 import { Check, Mcp, Plus, Token } from '@/components/icons';
@@ -8,9 +7,9 @@ import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { LineChart } from '@/components/charts';
-import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { Dialog } from '@/components/Dialog';
-import { Field, TextInput, ValidationMessage } from '@/components/Field';
+import { SCOPES, rank, ScopePicker } from '@/components/ScopePicker';
+import { Field, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Ident } from '@/components/Ident';
 import { Time } from '@/components/Time';
@@ -19,7 +18,7 @@ import { useFlash } from '@/hooks/useFlash';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { cn } from '@/lib/cn';
 import type { AccessToken, McpTool, TokenScope } from '@/types/models';
-import type { AgentsIndexPageProps } from '@/types/pages';
+import type { AgentsIndexPageProps, ConnectedApp } from '@/types/pages';
 
 /** A scope as E's tiny mono chip; admin is set in amber because it can change the most. */
 function Scope({ scope }: { scope: TokenScope }) {
@@ -35,22 +34,6 @@ function Scope({ scope }: { scope: TokenScope }) {
     );
 }
 
-const SCOPES: Array<{ value: TokenScope; label: string; description: string }> = [
-    { value: 'read', label: 'Read', description: 'List, status and logs' },
-    {
-        value: 'deploy',
-        label: 'Deploy',
-        description: 'Also deploy, roll back and restart processes',
-    },
-    {
-        value: 'admin',
-        label: 'Admin',
-        description: 'Also create sites and install commands, set environment keys and read Config values',
-    },
-];
-
-const rank: Record<TokenScope, number> = { read: 0, deploy: 1, admin: 2 };
-
 /** A token of `held` scope may call a tool that needs `needs`: each scope includes the ones below it. */
 function allows(held: TokenScope, needs: TokenScope): boolean {
     return (rank[held] ?? 0) >= (rank[needs] ?? 0);
@@ -61,7 +44,7 @@ interface TokenForm {
     scope: TokenScope;
 }
 
-export default function AgentsIndex({ tokens, mcp_url, tools, can_manage }: AgentsIndexPageProps) {
+export default function AgentsIndex({ grants, tokens, mcp_url, tools, can_manage }: AgentsIndexPageProps) {
     const canManage = can_manage === true;
     const { token: newToken } = useFlash();
     const form = useForm<TokenForm>({ name: '', scope: 'deploy' });
@@ -70,6 +53,8 @@ export default function AgentsIndex({ tokens, mcp_url, tools, can_manage }: Agen
     const focusError = useFocusFirstError(formRef, form.errors);
     const [revoking, setRevoking] = useState<string | null>(null);
     const [revokeError, setRevokeError] = useState<string | null>(null);
+    // Signing in covers most clients; a token is for CI and scripts, so its form opens on request.
+    const [making, setMaking] = useState(false);
 
     // A new token appears above the list; take the user to it so they copy it.
     useEffect(() => {
@@ -87,7 +72,10 @@ export default function AgentsIndex({ tokens, mcp_url, tools, can_manage }: Agen
         }
         form.post('/agents/tokens', {
             preserveScroll: true,
-            onSuccess: () => form.reset(),
+            onSuccess: () => {
+                form.reset();
+                setMaking(false);
+            },
             onError: focusError,
         });
     }
@@ -106,100 +94,58 @@ export default function AgentsIndex({ tokens, mcp_url, tools, can_manage }: Agen
 
     const used = tokens.filter((token) => token.last_used_at).length;
 
-    const inventory = (
-        <div className="flex min-w-0 flex-col gap-3.5">
-            <Card as="section" aria-labelledby="mcp-label">
-                <CardHeader
-                    id="mcp-label"
-                    title="MCP server"
-                    icon="mcp"
-                    description="the URL every client connects to"
-                    actions={
-                        <span className="num text-[11.5px] text-fg-muted">
-                            <b className="font-medium text-fg">{tools.length}</b> tools
-                        </span>
-                    }
-                />
-                <div className="flex items-center gap-2 px-4 pt-1 pb-4">
-                    <span className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md border border-line bg-sunken px-3 py-[7px]">
-                        <Mcp size={14} aria-hidden="true" className="shrink-0 text-accent-fg" />
-                        <code
-                            title={mcp_url}
-                            className="min-w-0 truncate font-mono text-[12.5px] leading-[18px] text-fg"
-                        >
-                            {mcp_url}
-                        </code>
-                    </span>
-                    <CopyButton value={mcp_url} label="Copy" />
-                </div>
-            </Card>
-
-            <Card as="section" aria-labelledby="tokens-title">
-                <CardHeader
-                    id="tokens-title"
-                    title="Tokens"
-                    icon="token"
-                    description="MCP access"
-                    actions={
-                        <span className="num text-[11.5px] text-fg-muted">
-                            <b className="font-medium text-fg">{tokens.length}</b> active
-                            {tokens.length > 0 && <> · {used} used</>}
-                        </span>
-                    }
-                />
-                {revokeError && (
-                    <div className="px-4 pt-1 pb-2">
-                        <FormAlert messages={[revokeError]} />
-                    </div>
+    const tokenForm = (
+        <form
+            ref={formRef}
+            onSubmit={submit}
+            className="flex flex-col gap-4 border-t border-line px-4 pt-3.5 pb-4"
+            noValidate
+        >
+            <Field label="Name" hint="Where it lives, like “laptop” or “CI”." error={form.errors.name}>
+                {({ id, describedBy, invalid }) => (
+                    <TextInput
+                        autoFocus
+                        id={id}
+                        aria-describedby={describedBy}
+                        aria-invalid={invalid}
+                        value={form.data.name}
+                        onChange={(event) => {
+                            form.setData('name', event.target.value);
+                            if (form.errors.name && event.target.value.trim()) {
+                                form.clearErrors('name');
+                            }
+                        }}
+                        autoComplete="off"
+                        mono
+                        required
+                    />
                 )}
-                {tokens.length === 0 ? (
-                    <EmptyState
-                        bare
-                        art="agents"
-                        title="No tokens yet"
-                        action={
-                            canManage && (
-                                <EmptyStateAction onClick={() => formRef.current?.querySelector('input')?.focus()}>
-                                    Name a token
-                                </EmptyStateAction>
-                            )
-                        }
-                    >
-                        {canManage
-                            ? 'Create a scoped token to connect your agent to this workspace.'
-                            : 'An owner or admin can make one for your agents.'}
-                    </EmptyState>
-                ) : (
-                    <ul className="flex flex-col px-2 pb-2">
-                        {tokens.map((token) => (
-                            <TokenRow
-                                key={token.id}
-                                token={token}
-                                revoke={
-                                    canManage && (
-                                        <RevokeButton
-                                            token={token}
-                                            busy={revoking === token.id}
-                                            disabled={revoking !== null && revoking !== token.id}
-                                            onConfirm={() => revoke(token.id, token.name)}
-                                        />
-                                    )
-                                }
-                            />
-                        ))}
-                    </ul>
-                )}
-            </Card>
-        </div>
+            </Field>
+            <ScopePicker
+                value={form.data.scope}
+                onChange={(value) => form.setData('scope', value)}
+                error={form.errors.scope}
+            />
+            <ActionBar
+                cancel={() => {
+                    form.reset();
+                    form.clearErrors();
+                    setMaking(false);
+                }}
+                busy={form.processing}
+            >
+                <Button type="submit" icon={Plus} loading={form.processing} loadingText="Creating…">
+                    Create token
+                </Button>
+            </ActionBar>
+        </form>
     );
+
     return (
         <SettingsLayout
             title="Agents"
             description={
-                <>
-                    Give Claude Code, Codex or any MCP client a token. They can list sites, read logs, deploy and roll
-                    back, as far as the token&apos;s scope allows, and everything they touch goes in the diary.
-                </>
+                <>Connect an MCP client and choose its access to this workspace. Each tool call appears in the Diary.</>
             }
         >
             {newToken && (
@@ -241,66 +187,151 @@ export default function AgentsIndex({ tokens, mcp_url, tools, can_manage }: Agen
 
             {!canManage && (
                 <Banner tone="info">
-                    Only owners and admins can make or revoke tokens. You can see which ones exist.
+                    Only owners and admins can connect apps or manage tokens. You can see which ones exist.
                 </Banner>
             )}
 
-            <FormLayout asideAt="2xl" aside={canManage && inventory}>
-                {canManage ? (
-                    <Card as="section" aria-labelledby="make-title">
-                        <CardHeader
-                            id="make-title"
-                            title="New token"
-                            icon="token"
-                            description="shown once, stored as a hash"
-                        />
-                        <form ref={formRef} onSubmit={submit} className="flex flex-col gap-4 px-4 pt-2 pb-4" noValidate>
-                            <Field label="Name" hint="Where it lives, like “laptop” or “CI”." error={form.errors.name}>
-                                {({ id, describedBy, invalid }) => (
-                                    <TextInput
-                                        id={id}
-                                        aria-describedby={describedBy}
-                                        aria-invalid={invalid}
-                                        value={form.data.name}
-                                        onChange={(event) => {
-                                            form.setData('name', event.target.value);
-                                            if (form.errors.name && event.target.value.trim()) {
-                                                form.clearErrors('name');
-                                            }
-                                        }}
-                                        autoComplete="off"
-                                        mono
-                                        required
-                                    />
-                                )}
-                            </Field>
-                            <ScopePicker
-                                value={form.data.scope}
-                                onChange={(value) => form.setData('scope', value)}
-                                error={form.errors.scope}
-                            />
-                            <ActionBar
-                                cancel={() => {
-                                    form.reset();
-                                    form.clearErrors();
-                                }}
-                                busy={form.processing}
-                            >
-                                <Button type="submit" icon={Plus} loading={form.processing} loadingText="Creating…">
-                                    Create token
-                                </Button>
-                            </ActionBar>
-                        </form>
-                    </Card>
-                ) : (
-                    inventory
-                )}
-            </FormLayout>
-
             <ConnectClient url={mcp_url} />
+
+            <Card as="section" aria-labelledby="apps-title">
+                <CardHeader id="apps-title" title="Connected apps" icon="agent" />
+                {grants.length ? (
+                    <ul className="divide-y divide-line-muted px-4 pb-3">
+                        {grants.map((grant) => (
+                            <AppRow key={grant.id} grant={grant} canManage={canManage} />
+                        ))}
+                    </ul>
+                ) : (
+                    <p className="px-4 pb-4 text-[12.5px] text-fg-muted">No apps connected to this workspace yet.</p>
+                )}
+            </Card>
+
+            <Card as="section" aria-labelledby="tokens-title">
+                <CardHeader
+                    id="tokens-title"
+                    title="Access tokens"
+                    icon="token"
+                    description="for CI and scripts that cannot sign in"
+                    actions={
+                        canManage && !making ? (
+                            <Button size="sm" icon={Plus} onClick={() => setMaking(true)}>
+                                New token
+                            </Button>
+                        ) : (
+                            <span className="num text-[11.5px] text-fg-muted">
+                                <b className="font-medium text-fg">{tokens.length}</b> active
+                                {tokens.length > 0 && <> · {used} used</>}
+                            </span>
+                        )
+                    }
+                />
+                {revokeError && (
+                    <div className="px-4 pt-1 pb-2">
+                        <FormAlert messages={[revokeError]} />
+                    </div>
+                )}
+                {making && tokenForm}
+                {tokens.length === 0 ? (
+                    !making && (
+                        <p className="border-t border-line px-4 py-3.5 text-[12.5px] text-fg-muted">
+                            No tokens. Clients that sign in above don’t need one.
+                        </p>
+                    )
+                ) : (
+                    <ul className="flex flex-col px-2 pb-2">
+                        {tokens.map((token) => (
+                            <TokenRow
+                                key={token.id}
+                                token={token}
+                                revoke={
+                                    canManage && (
+                                        <RevokeButton
+                                            token={token}
+                                            busy={revoking === token.id}
+                                            disabled={revoking !== null && revoking !== token.id}
+                                            onConfirm={() => revoke(token.id, token.name)}
+                                        />
+                                    )
+                                }
+                            />
+                        ))}
+                    </ul>
+                )}
+            </Card>
+            <Card as="section" aria-labelledby="mcp-label">
+                <CardHeader
+                    id="mcp-label"
+                    title="MCP server"
+                    icon="mcp"
+                    description="the URL every client connects to"
+                    actions={
+                        <span className="num text-[11.5px] text-fg-muted">
+                            <b className="font-medium text-fg">{tools.length}</b> tools
+                        </span>
+                    }
+                />
+                <div className="flex items-center gap-2 px-4 pt-1 pb-4">
+                    <span className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md border border-line bg-sunken px-3 py-[7px]">
+                        <Mcp size={14} aria-hidden="true" className="shrink-0 text-accent-fg" />
+                        <code
+                            title={mcp_url}
+                            className="min-w-0 truncate font-mono text-[12.5px] leading-[18px] text-fg"
+                        >
+                            {mcp_url}
+                        </code>
+                    </span>
+                    <CopyButton value={mcp_url} label="Copy" />
+                </div>
+            </Card>
 
             <ToolMatrix tools={tools} />
         </SettingsLayout>
+    );
+}
+
+function AppRow({ grant, canManage }: { grant: ConnectedApp; canManage: boolean }) {
+    const [open, setOpen] = useState(false);
+    const [busy, setBusy] = useState(false);
+    function disconnect() {
+        router.delete(`/agents/grants/${grant.id}`, {
+            preserveScroll: true,
+            onStart: () => setBusy(true),
+            onFinish: () => setBusy(false),
+        });
+    }
+    return (
+        <li className="flex flex-wrap items-center gap-3 py-2.5">
+            <div className="flex min-w-0 flex-1 flex-col gap-1 text-[12px] text-fg-muted">
+                <div className="flex items-center gap-2">
+                    <bdi className="truncate text-[13px] font-medium text-fg">{grant.name}</bdi>
+                    <Scope scope={grant.scope} />
+                </div>
+                <span className="wrap-anywhere">
+                    {grant.workspace} · signed in by {grant.signed_in_by}
+                </span>
+                {grant.last_used_at ? <Time at={grant.last_used_at} prefix="Last used " /> : 'Never used'}
+            </div>
+            {canManage && (
+                <>
+                    <Button size="sm" variant="danger" onClick={() => setOpen(true)} aria-haspopup="dialog">
+                        Disconnect
+                    </Button>
+                    <Dialog
+                        open={open}
+                        locked={busy}
+                        onClose={() => setOpen(false)}
+                        title={`Disconnect “${grant.name}”?`}
+                        description={`The app will lose access to ${grant.workspace} immediately. You can sign in again to reconnect.`}
+                    >
+                        <ActionBar busy={busy} focusCancel cancel={() => setOpen(false)}>
+                            <Button variant="destructive" loading={busy} onClick={disconnect}>
+                                Disconnect
+                            </Button>
+                        </ActionBar>
+                    </Dialog>
+                </>
+            )}
+        </li>
     );
 }
 
@@ -440,59 +471,17 @@ function RevokeButton({
     );
 }
 
-// --------------------------------------------------------------- scope picker
-
-/** Three radio rows. The selected row's fill stays inside the column: no bleed past the page's edge. */
-function ScopePicker({
-    value,
-    onChange,
-    error,
-}: {
-    value: TokenScope;
-    onChange: (value: TokenScope) => void;
-    error?: string;
-}) {
-    const id = useId();
-    return (
-        <fieldset className="flex flex-col gap-1.5" aria-describedby={error ? `${id}-error` : undefined}>
-            <legend className="mb-1.5 text-[12.5px] font-medium text-fg">Scope</legend>
-            <div className="flex flex-col gap-1">
-                {SCOPES.map((option) => (
-                    <label
-                        key={option.value}
-                        className="flex min-h-10 cursor-pointer items-start gap-2.5 rounded-md border border-line px-2.5 py-2 transition-colors duration-[120ms] hover:border-line-strong has-checked:border-accent-line has-checked:bg-accent-muted has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-(--color-ring)"
-                    >
-                        <input
-                            type="radio"
-                            name="scope"
-                            value={option.value}
-                            checked={value === option.value}
-                            onChange={() => onChange(option.value)}
-                            className="mt-0.5 size-4 shrink-0 accent-accent focus-visible:outline-none"
-                        />
-                        <span className="flex min-w-0 flex-col gap-0.5">
-                            <span className="text-[12.5px] font-medium text-fg">{option.label}</span>
-                            <span className="text-[12px] leading-snug text-fg-muted">{option.description}</span>
-                        </span>
-                    </label>
-                ))}
-            </div>
-            {error && <ValidationMessage id={`${id}-error`}>{error}</ValidationMessage>}
-        </fieldset>
-    );
-}
-
 // ------------------------------------------------------------ connect a client
 
 type ClientKey = 'claude' | 'codex' | 'json';
 
 const CLIENTS: Array<{ key: ClientKey; label: string; where: string }> = [
-    { key: 'claude', label: 'Claude Code', where: 'Run it in a terminal.' },
-    { key: 'codex', label: 'Codex', where: 'Add it to ~/.codex/config.toml.' },
+    { key: 'claude', label: 'Claude Code', where: 'Run in a terminal, then choose Authenticate.' },
+    { key: 'codex', label: 'Codex', where: 'Run in a terminal and follow the sign-in link.' },
     {
         key: 'json',
-        label: 'JSON',
-        where: 'For clients that read an mcpServers file (Cursor, Claude Desktop and others).',
+        label: 'Connector',
+        where: 'Paste this URL into a Claude or ChatGPT custom connector.',
     },
 ];
 
@@ -530,7 +519,13 @@ function ConnectClient({ url }: { url: string }) {
     const id = useId();
     const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
     const client = CLIENTS.find((item) => item.key === active) ?? CLIENTS[0];
-    const text = snippet(client.key, url);
+    const text =
+        client.key === 'claude'
+            ? `claude mcp add --transport http sokmo ${url}`
+            : client.key === 'codex'
+              ? `codex mcp add sokmo --url ${url} && codex mcp login sokmo`
+              : url;
+    const tokenText = snippet(client.key, url);
 
     function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
         const at = CLIENTS.findIndex((item) => item.key === active);
@@ -558,7 +553,7 @@ function ConnectClient({ url }: { url: string }) {
                 id="connect-title"
                 title="Connect a client"
                 icon="terminal"
-                description="Paste this, then put a token from above where it says YOUR_TOKEN."
+                description="Sign in through Sokmo to choose a workspace and access level."
             />
             <div className="flex flex-col gap-3 px-4 pb-4">
                 <div
@@ -614,6 +609,21 @@ function ConnectClient({ url }: { url: string }) {
                             <code>{text}</code>
                         </pre>
                     </div>
+                    <details key={client.key} className="text-[12px] text-fg-muted">
+                        <summary className="cursor-pointer py-1 font-medium text-fg-2">
+                            Use an access token instead
+                        </summary>
+                        <div className="flex items-center justify-between gap-2 py-2">
+                            <p>
+                                For CI and scripts, replace YOUR_TOKEN with an access token.
+                                {client.key === 'codex' && ' Add this to ~/.codex/config.toml.'}
+                            </p>
+                            <CopyButton value={tokenText} label="Copy" size="sm" />
+                        </div>
+                        <pre className="overflow-x-auto rounded-md border border-line bg-sunken p-3 font-mono text-[11.5px] text-fg">
+                            <code>{tokenText}</code>
+                        </pre>
+                    </details>
                 </div>
             </div>
         </Card>

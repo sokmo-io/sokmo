@@ -30,6 +30,7 @@ import type {
     SiteRow,
     SiteUnit,
     Timestamp,
+    TokenScope,
 } from './models';
 
 export interface LoginPageProps {
@@ -163,7 +164,17 @@ export interface DeploymentShowPageProps {
     can_deploy: boolean;
 }
 
+export interface ConnectedApp {
+    id: string;
+    name: string;
+    scope: TokenScope;
+    workspace: string;
+    signed_in_by: string;
+    last_used_at: Timestamp | null;
+}
+
 export interface AgentsIndexPageProps {
+    grants: ConnectedApp[];
     tokens: AccessToken[];
     mcp_url: string;
     tools: McpTool[];

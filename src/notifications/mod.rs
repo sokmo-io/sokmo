@@ -22,6 +22,7 @@ pub use config::NotificationSettings;
 pub use delivery::{DeliverNotification, Delivery, DeliveryStatus, MAX_ATTEMPTS, backoff};
 pub use events::{deploy_finished, provision_finished, server_disk_low, site_down, site_recovered, test_message};
 pub use monitor::{SiteMonitor, observe};
+pub(crate) use transport::is_local_name;
 pub use transport::{AlertEmail, is_public_ip, signature};
 
 /// What a channel can subscribe to.

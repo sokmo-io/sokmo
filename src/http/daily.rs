@@ -155,6 +155,7 @@ pub async fn calls_per_day(team_id: u64) -> laravel::Result<CallsPerDay> {
         "SELECT meta->'call'->>'token_id' AS token_id, actor_name, created_at::date AS day, COUNT(*) AS calls
         FROM audit_logs
         WHERE team_id = {team_id} AND actor_type = 'agent' AND created_at >= {since}
+            AND meta->'call'->>'grant_id' IS NULL
         GROUP BY 1, 2, 3"
     )
     .select_as()
