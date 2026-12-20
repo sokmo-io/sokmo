@@ -300,29 +300,32 @@ async fn audit_rows_link_to_targets_that_still_exist_in_the_team(app: Applicatio
     assert_eq!(link(0), (json!("user"), Value::Null, Value::Null));
     assert_eq!(link(1), (json!("site"), Value::Null, Value::Null));
     assert_eq!(link(2), (json!("server"), Value::Null, Value::Null));
-    assert_eq!(link(3), (json!("token"), json!(token.token.id), json!("/agents")));
+    assert_eq!(
+        link(3),
+        (json!("token"), json!(token.token.public_id), json!("/agents"))
+    );
     assert_eq!(
         link(4),
         (
             json!("server"),
-            json!(server.id),
-            json!(format!("/servers/{}", server.id))
+            json!(server.public_id),
+            json!(format!("/servers/{}", server.public_id))
         )
     );
     assert_eq!(
         link(5),
         (
             json!("site"),
-            json!(site.id),
-            json!(format!("/sites/{}/environment", site.id))
+            json!(site.public_id),
+            json!(format!("/sites/{}/environment", site.public_id))
         )
     );
     assert_eq!(
         link(6),
         (
             json!("deployment"),
-            json!(deployment.id),
-            json!(format!("/deployments/{}", deployment.id))
+            json!(deployment.public_id),
+            json!(format!("/deployments/{}", deployment.public_id))
         )
     );
 
@@ -331,17 +334,18 @@ async fn audit_rows_link_to_targets_that_still_exist_in_the_team(app: Applicatio
         .acting_as(&user)
         .await
         .assert_inertia()
-        .equals("diary.6.target_url", format!("/deployments/{}", deployment.id))
+        .equals("diary.6.target_url", format!("/deployments/{}", deployment.public_id))
         .equals("diary.0.target_type", "user")
         .etc();
 
-    // Once the deployment is gone, its row keeps the id but no link.
+    // Once the deployment is gone, its row has neither an id nor a link: only rows that exist
+    // have a public id, and the row id stays inside the panel.
     db::query!("DELETE FROM deployments WHERE id = {deployment.id}")
         .delete()
         .await?;
     let response = app.get("/audit").acting_as(&user).await;
     let entry = &prop(&response, "entries")[6];
-    assert_eq!(entry["target_id"], json!(deployment.id));
+    assert_eq!(entry["target_id"], Value::Null);
     assert_eq!(entry["target_url"], Value::Null);
 
     Ok(())
@@ -375,8 +379,8 @@ async fn a_denied_mcp_call_explains_itself_on_the_audit_page(app: Application) -
     assert_eq!(entry["action"], "deploy_site");
     assert_eq!(entry["result"], "denied");
     assert_eq!(entry["target_type"], "site");
-    assert_eq!(entry["target_id"], json!(site.id));
-    assert_eq!(entry["target_url"], json!(format!("/sites/{}", site.id)));
+    assert_eq!(entry["target_id"], json!(site.public_id));
+    assert_eq!(entry["target_url"], json!(format!("/sites/{}", site.public_id)));
     let meta = entry["meta"].as_object().cloned().unwrap_or_default();
     assert_eq!(meta.get("token_name"), Some(&json!("claude-read")), "{entry}");
     assert_eq!(meta.get("required_scope"), Some(&json!("deploy")), "{entry}");
@@ -479,7 +483,10 @@ async fn deploy_steps_have_times_and_a_typical_duration(app: Application) -> lar
     })
     .await?;
 
-    let response = app.get(format!("/deployments/{}", current.id)).acting_as(&user).await;
+    let response = app
+        .get(format!("/deployments/{}", current.public_id))
+        .acting_as(&user)
+        .await;
     response.assert_ok();
     let steps = &prop(&response, "steps");
 

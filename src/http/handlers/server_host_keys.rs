@@ -41,5 +41,5 @@ pub async fn destroy(Authenticated(user): Authenticated<User>, mut server: Serve
         ),
     )?;
 
-    Ok(redirect!(servers::show, server.id))
+    Ok(redirect!(servers::show, &server))
 }

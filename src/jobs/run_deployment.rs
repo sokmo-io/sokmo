@@ -9,6 +9,7 @@ use sokmo_engine::{
     RollbackPlan, run_deploy, run_rollback,
 };
 
+use crate::actions;
 use crate::actions::deployments::{DEPLOY_STEPS, ROLLBACK_IF_FAILED};
 use crate::config::sokmo::Sokmo;
 use crate::models::{
@@ -70,11 +71,25 @@ impl RunDeployment {
             redactor: Redactor::for_site(&site),
         };
 
-        let result = match remote.connect(&server).await {
+        let connection = remote.connect(&server).await;
+        let result = match &connection {
             Err(error) => Err(error.to_string()),
-            Ok(connection) if is_rollback => rollback(&connection, &*remote, &config, &site, &release, &mut sink).await,
-            Ok(connection) => deploy(&connection, &*remote, &github, &config, &site, &mut release, &mut sink).await,
+            Ok(connection) if is_rollback => rollback(connection, &*remote, &config, &site, &release, &mut sink).await,
+            Ok(connection) => deploy(connection, &*remote, &github, &config, &site, &mut release, &mut sink).await,
         };
+        // When the run got as far as restarting the units, read what they are now, so the site
+        // page is not stale. A run that stopped earlier left them as they were.
+        let restarted = sink
+            .steps
+            .iter()
+            .any(|step| step.key == "restart" && !matches!(step.status, StepStatus::Pending | StepStatus::Skipped));
+        if restarted
+            && let Ok(connection) = &connection
+            && let Err(error) = actions::sites::refresh_units(&*connection.runner, &site).await
+        {
+            tracing::warn!(site_id = site.id, %error, "could not read unit states after the deploy");
+        }
+        drop(connection);
 
         let (ending, stored) = match result {
             Ok(done) => done,

@@ -42,7 +42,7 @@ async fn a_new_token_is_stored_hashed_and_shown_once(app: Application) -> larave
         .has_flash("success")
         .has_count("tokens", 1)
         .first("tokens", |row| {
-            row.equals("id", token.id)
+            row.equals("id", token.public_id)
                 .equals("name", "Claude Code")
                 .equals("scope", "deploy")
                 .has("created_at")
@@ -93,7 +93,7 @@ async fn admins_can_revoke_a_token(app: Application) -> laravel::Result<()> {
         .create()
         .await?;
 
-    app.delete(format!("/agents/tokens/{}", token.id))
+    app.delete(format!("/agents/tokens/{}", token.public_id))
         .acting_as(&admin)
         .await
         .assert_redirect_to("/agents");

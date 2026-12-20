@@ -184,7 +184,7 @@ async fn the_site_page_has_uptime_per_day_for_the_last_90_days(app: Application)
     check(&neighbour, 500, now()).await?;
     check(&elsewhere, 500, now()).await?;
 
-    let response = app.get(format!("/sites/{}", site.id)).acting_as(&user).await;
+    let response = app.get(format!("/sites/{}", site.public_id)).acting_as(&user).await;
     response.assert_ok();
     let days = prop(&response, "uptime_days");
 
@@ -198,7 +198,7 @@ async fn the_site_page_has_uptime_per_day_for_the_last_90_days(app: Application)
     assert_eq!(days, Value::Array(expected));
 
     // Another team's site, and so its uptime, is not found.
-    app.get(format!("/sites/{}", elsewhere.id))
+    app.get(format!("/sites/{}", elsewhere.public_id))
         .acting_as(&user)
         .await
         .assert_not_found();
@@ -250,9 +250,12 @@ async fn the_site_page_has_the_latest_deploys_steps_as_the_deployment_page_has_t
     step(2, "migrate", StepStatus::Running, None).await?;
     step(3, "health_check", StepStatus::Pending, None).await?;
 
-    let site_page = app.get(format!("/sites/{}", site.id)).acting_as(&user).await;
+    let site_page = app.get(format!("/sites/{}", site.public_id)).acting_as(&user).await;
     site_page.assert_ok();
-    let deployment_page = app.get(format!("/deployments/{}", latest.id)).acting_as(&user).await;
+    let deployment_page = app
+        .get(format!("/deployments/{}", latest.public_id))
+        .acting_as(&user)
+        .await;
     deployment_page.assert_ok();
 
     let steps = prop(&site_page, "latest_steps");
@@ -285,7 +288,7 @@ async fn a_site_without_deploys_has_no_latest_steps(app: Application) -> laravel
     let (user, team) = support::owner().await?;
     let (site, _) = support::site_with_releases(&team, 1).await?;
 
-    let response = app.get(format!("/sites/{}", site.id)).acting_as(&user).await;
+    let response = app.get(format!("/sites/{}", site.public_id)).acting_as(&user).await;
     response.assert_ok();
 
     assert_eq!(prop(&response, "latest_steps"), json!([]));
@@ -508,7 +511,7 @@ async fn the_charts_run_as_many_queries_for_30_rows_as_for_3(app: Application) -
         .await?;
     add_days(&user, &team, &site, &releases[0], 0, 3).await?;
     let counter = query_counter();
-    let site_path = format!("/sites/{}", site.id);
+    let site_path = format!("/sites/{}", site.public_id);
 
     let few = [
         queries_for(&app, &user, "/", &counter).await,

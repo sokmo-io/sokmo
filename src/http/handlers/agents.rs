@@ -1,3 +1,4 @@
+use laravel::str::Uuid;
 use std::collections::HashSet;
 
 use laravel::head::{self, Head};
@@ -11,7 +12,7 @@ use crate::models::{AccessToken, AccessTokenPolicy, Team, TokenScope, User};
 
 #[derive(Serialize)]
 struct TokenRow {
-    id: u64,
+    id: Uuid,
     name: String,
     scope: TokenScope,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -90,7 +91,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
             let newest_of_name = names.insert(token.name.clone());
             TokenRow {
                 calls_per_day: calls.for_token(token.id, &token.name, newest_of_name),
-                id: token.id,
+                id: token.public_id,
                 name: token.name,
                 scope: token.scope,
                 last_used_at: token.last_used_at,

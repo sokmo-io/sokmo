@@ -71,9 +71,9 @@ export default function SitesIndex({ sites, can_deploy }: SitesIndexPageProps) {
     const searchRef = useRef<HTMLInputElement>(null);
     const sentinel = useRef<HTMLDivElement>(null);
     const [stuck, setStuck] = useState(false);
-    const [deploying, setDeploying] = useState<number | null>(null);
+    const [deploying, setDeploying] = useState<string | null>(null);
 
-    useLivePoll(busy, 4000, ['sites']);
+    useLivePoll(busy, 4000, ['sites', 'fleet']);
 
     useHotkey(
         '/',

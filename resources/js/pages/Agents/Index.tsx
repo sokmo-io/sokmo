@@ -66,7 +66,7 @@ export default function AgentsIndex({ tokens, mcp_url, tools, can_manage }: Agen
     const formRef = useRef<HTMLFormElement>(null);
     const newTokenRef = useRef<HTMLHeadingElement>(null);
     const focusError = useFocusFirstError(formRef, form.errors);
-    const [revoking, setRevoking] = useState<number | null>(null);
+    const [revoking, setRevoking] = useState<string | null>(null);
     const [revokeError, setRevokeError] = useState<string | null>(null);
 
     // A new token appears above the list; take the user to it so they copy it.
@@ -90,7 +90,7 @@ export default function AgentsIndex({ tokens, mcp_url, tools, can_manage }: Agen
         });
     }
 
-    function revoke(id: number, name: string) {
+    function revoke(id: string, name: string) {
         router.delete(`/agents/tokens/${id}`, {
             preserveScroll: true,
             onStart: () => {

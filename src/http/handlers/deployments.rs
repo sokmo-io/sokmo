@@ -1,3 +1,4 @@
+use laravel::str::Uuid;
 use std::collections::HashMap;
 
 use laravel::db;
@@ -14,7 +15,7 @@ use crate::models::{
 
 #[derive(Serialize)]
 struct DeploymentDetail {
-    id: u64,
+    id: Uuid,
     status: DeploymentStatus,
     trigger: Trigger,
     actor: String,
@@ -321,7 +322,7 @@ fn cause(deployment: &Deployment, steps: &[DeploymentStep]) -> Option<Cause> {
 impl From<Deployment> for DeploymentDetail {
     fn from(deployment: Deployment) -> Self {
         Self {
-            id: deployment.id,
+            id: deployment.public_id,
             duration_ms: deployment.duration_ms(),
             previous_sha: deployment
                 .previous_release

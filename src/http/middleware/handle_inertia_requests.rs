@@ -1,5 +1,6 @@
 use laravel::inertia::{self, Props, props};
 use laravel::prelude::*;
+use laravel::str::Uuid;
 use serde::Serialize;
 
 use crate::models::{Server, ServerStatus, Site, SiteStatus, Team, TeamRole, User};
@@ -21,7 +22,7 @@ impl inertia::Middleware for HandleInertiaRequests {
         };
 
         let team = Team::find(user.current_team_id).await?.map(|team| TeamSummary {
-            id: team.id,
+            id: team.public_id,
             name: team.name,
         });
         let teams: Vec<TeamOption> = user
@@ -32,7 +33,7 @@ impl inertia::Middleware for HandleInertiaRequests {
             .await?
             .into_iter()
             .map(|membership| TeamOption {
-                id: membership.model.id,
+                id: membership.model.public_id,
                 name: membership.model.name,
                 role: membership.join.role,
             })
@@ -73,14 +74,14 @@ struct UserSummary {
 
 #[derive(Serialize)]
 struct TeamSummary {
-    id: u64,
+    id: Uuid,
     name: String,
 }
 
 /// A team the user belongs to, for the team switcher.
 #[derive(Serialize)]
 struct TeamOption {
-    id: u64,
+    id: Uuid,
     name: String,
     role: TeamRole,
 }
@@ -102,7 +103,7 @@ struct Palette {
 
 #[derive(Serialize)]
 struct PaletteSite {
-    id: u64,
+    id: Uuid,
     domain: String,
     status: SiteStatus,
     server_name: String,
@@ -110,7 +111,7 @@ struct PaletteSite {
 
 #[derive(Serialize)]
 struct PaletteServer {
-    id: u64,
+    id: Uuid,
     name: String,
     status: ServerStatus,
 }
@@ -125,7 +126,7 @@ impl Palette {
             .await?
             .into_iter()
             .map(|site| PaletteSite {
-                id: site.id,
+                id: site.public_id,
                 server_name: site.server.name.clone(),
                 domain: site.domain,
                 status: site.status,
@@ -138,7 +139,7 @@ impl Palette {
             .await?
             .into_iter()
             .map(|server| PaletteServer {
-                id: server.id,
+                id: server.public_id,
                 name: server.name,
                 status: server.status,
             })

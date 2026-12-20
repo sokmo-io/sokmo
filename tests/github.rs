@@ -340,3 +340,46 @@ async fn installing_before_registering_goes_back_to_the_settings_page(app: Appli
 
     Ok(())
 }
+
+#[laravel::test]
+async fn a_release_from_a_commit_finds_its_build_anywhere_in_the_repository(_app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let (site, mut releases) = support::site_with_releases(&team, 1).await?;
+    let mut release = releases.remove(0);
+    assert_eq!(release.github_run_id, None);
+    let http = Arc::new(FakeHttpClient::new());
+    http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
+    http.respond(
+        200,
+        json!({
+            "total_count": 1,
+            "artifacts": [{
+                "id": 9300,
+                "name": release.artifact_name(),
+                "size_in_bytes": 1234,
+                "expired": false,
+                "archive_download_url": "https://api.github.com/repos/acme/app/actions/artifacts/9300/zip",
+                "workflow_run": { "id": 880, "head_branch": site.branch, "head_sha": release.sha },
+            }],
+        })
+        .to_string(),
+    );
+    http.redirect(302, "https://pipelines.actions.example/artifact.zip?sig=very-secret");
+    let github = GitHub::fake(Arc::clone(&http));
+
+    let url = github.artifact_url(&site, &mut release).await?;
+
+    assert!(url.expose().starts_with("https://pipelines.actions.example/"));
+    let release = Release::find_or_fail(release.id).await?;
+    assert_eq!(release.github_run_id, Some(880));
+    assert_eq!(release.github_artifact_id, Some(9300));
+    assert_eq!(release.artifact_size_bytes, Some(1234));
+    assert!(
+        http.requests()[1]
+            .url
+            .contains("/actions/artifacts?per_page=100&name=sokmo-")
+    );
+
+    Ok(())
+}

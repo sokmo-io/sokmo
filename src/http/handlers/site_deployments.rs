@@ -1,5 +1,6 @@
+use laravel::container::Inject;
 use laravel::inertia;
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::validation::invalid;
 
@@ -7,6 +8,7 @@ use crate::actions;
 use crate::actions::deployments::{Actor, SiteBusy};
 use crate::http::handlers::deployments;
 use crate::models::{Release, Site, SitePolicy, Trigger, User};
+use crate::services::github::GitHub;
 
 #[laravel::input]
 #[validate(authorize(SitePolicy::deploy, route))]
@@ -20,13 +22,14 @@ pub struct DeploySite {
 pub async fn store(
     Authenticated(user): Authenticated<User>,
     site: Site,
+    github: Inject<GitHub>,
     Valid(input): Valid<DeploySite>,
 ) -> laravel::Result<Redirect> {
     let release = match input.sha {
         Some(sha) => release_for(&site, sha).await?,
         None => match site.current_release_id {
             Some(id) => Release::find_or_fail(id).await?,
-            None => invalid!(sha => "This site has no release yet. Give the full commit SHA to deploy."),
+            None => latest_build(&site, &github).await?,
         },
     };
 
@@ -50,4 +53,36 @@ async fn release_for(site: &Site, sha: String) -> laravel::Result<Release> {
         }),
     )
     .await
+}
+
+/// A site that has shipped nothing yet deploys the newest build of its branch, so a site added
+/// after its last push does not wait for the next one.
+async fn latest_build(site: &Site, github: &GitHub) -> laravel::Result<Release> {
+    let build = match github.latest_build(site).await {
+        Ok(Some(build)) => build,
+        Ok(None) => invalid!(deploy => format!(
+            "No build of {} yet. Push to {} and Sokmo deploys it when the Sokmo build workflow succeeds.",
+            site.branch, site.branch
+        )),
+        Err(error) => invalid!(deploy => error.to_string()),
+    };
+
+    let mut release = Release::first_or_create(
+        Release::site_id.eq(site.id) & Release::sha.eq(&build.sha),
+        create!(Release {
+            path: format!("{}/releases/{}", site.base_dir(), build.sha),
+            message: format!("Latest build of {}", site.branch),
+            ..
+        }),
+    )
+    .await?;
+    update!(release {
+        github_installation_id: Some(build.installation_id),
+        github_run_id: Some(build.run_id),
+        github_artifact_id: Some(build.artifact.id),
+        artifact_size_bytes: i64::try_from(build.artifact.size_in_bytes).ok(),
+    })
+    .await?;
+
+    Ok(release)
 }

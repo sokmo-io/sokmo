@@ -15,7 +15,7 @@ pub async fn store(Authenticated(user): Authenticated<User>, server: Server) -> 
     }
 
     let name = server.name.clone();
-    let id = server.id;
+    let id = server.public_id;
     ProvisionServer { server }.dispatch().await?;
 
     AuditLog::user(&user, "server.provision", &name, "queued", None).await?;

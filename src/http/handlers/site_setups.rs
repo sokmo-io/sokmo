@@ -14,7 +14,7 @@ pub async fn store(Authenticated(user): Authenticated<User>, site: Site) -> lara
         invalid!(setup => "The setup is already running.");
     }
 
-    let (id, domain) = (site.id, site.domain.clone());
+    let (id, domain) = (site.public_id, site.domain.clone());
     SetUpSite { site }.dispatch().await?;
     AuditLog::user(&user, "site.setup", &domain, "queued", None).await?;
 

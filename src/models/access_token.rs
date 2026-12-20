@@ -1,6 +1,7 @@
 use laravel::auth::{Access, policy};
 use laravel::model::{BelongsTo, create, model};
 use laravel::prelude::*;
+use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -8,9 +9,12 @@ use sha2::{Digest, Sha256};
 use crate::models::{Team, TeamRole, User, team_access};
 
 /// A personal access token for the MCP endpoint. Only the SHA-256 hash is stored...
-#[model]
+#[model(route_key = "public_id")]
 pub struct AccessToken {
     pub id: u64,
+    /// The ID in URLs: a version 7 UUID the database assigns, so URLs do not reveal or walk row IDs.
+    #[default]
+    pub public_id: Uuid,
     pub team_id: u64,
     pub user_id: u64,
     pub name: String,

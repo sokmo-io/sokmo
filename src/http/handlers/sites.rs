@@ -3,6 +3,7 @@ use laravel::head::{self, Head};
 use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};
 use laravel::prelude::*;
+use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use laravel::validation::{Rule, Rules, invalid};
 use serde::Serialize;
@@ -27,7 +28,9 @@ const DEPLOYMENTS_SHOWN: u64 = 20;
 #[laravel::input(fills = Site)]
 #[validate(authorize(SitePolicy::create), rules = Self::rules)]
 pub struct NewSite {
-    pub server_id: u64,
+    /// The server's public ID, as the form's select sends it.
+    #[fill(skip)]
+    pub server_id: Uuid,
     #[transform(lowercase)]
     #[validate(
         required,
@@ -131,22 +134,24 @@ pub struct SiteSettings {
 impl NewSite {
     async fn rules(&self, request: &Request, rules: Rules) -> laravel::Result<Rules> {
         let user: User = request.user().await?.or_abort(401)?;
+        let server_id = Server::query()
+            .filter(Server::public_id.eq(self.server_id) & Server::team_id.eq(user.current_team_id))
+            .value(Server::id)
+            .await?
+            .unwrap_or_default();
 
         Ok(rules
             .field(
                 "server_id",
-                [Rule::exists(Server::id).filter(Server::team_id.eq(user.current_team_id))],
+                [Rule::exists(Server::public_id).filter(Server::team_id.eq(user.current_team_id))],
             )
-            .field(
-                "port",
-                [Rule::unique(Site::port).filter(Site::server_id.eq(self.server_id))],
-            ))
+            .field("port", [Rule::unique(Site::port).filter(Site::server_id.eq(server_id))]))
     }
 }
 
 #[derive(Serialize)]
 struct SiteRow {
-    id: u64,
+    id: Uuid,
     domain: String,
     runtime: Runtime,
     server_name: String,
@@ -163,7 +168,7 @@ struct SiteRow {
 
 #[derive(Serialize)]
 struct ServerOption {
-    id: u64,
+    id: Uuid,
     name: String,
     /// `provisioning`, `ready` or `failed`: a site on a server that is not ready waits for it...
     status: ServerStatus,
@@ -171,7 +176,7 @@ struct ServerOption {
 
 #[derive(Serialize)]
 struct DeploymentRow {
-    id: u64,
+    id: Uuid,
     sha: String,
     message: String,
     trigger: Trigger,
@@ -206,7 +211,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         .await?
         .into_iter()
         .map(|site| SiteRow {
-            id: site.id,
+            id: site.public_id,
             pulse: pulse_strip(&site),
             release_sha: release_sha(&site),
             last_deploy_at: site.latest_deployment.as_ref().map(|deployment| deployment.created_at),
@@ -233,7 +238,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         .await?
         .into_iter()
         .map(|server| ServerOption {
-            id: server.id,
+            id: server.public_id,
             name: server.name,
             status: server.status,
         })
@@ -257,7 +262,7 @@ pub async fn store(
     let (site, server) = db::transaction(async |_| {
         // Lock the server row so two new sites cannot take the same port...
         let server = Server::query()
-            .filter(Server::id.eq(input.server_id))
+            .filter(Server::public_id.eq(input.server_id) & Server::team_id.eq(user.current_team_id))
             .lock_for_update()
             .first_or_fail()
             .await?;
@@ -266,7 +271,7 @@ pub async fn store(
         // server must not share one (`a-b.com` and `a.b.com` would).
         let slug = SiteTarget::slug_for_domain(&input.domain);
         let taken = Site::query()
-            .filter(Site::server_id.eq(input.server_id))
+            .filter(Site::server_id.eq(server.id))
             .pluck(Site::domain)
             .await?
             .iter()
@@ -276,7 +281,7 @@ pub async fn store(
         }
         check_hostnames(
             None,
-            input.server_id,
+            server.id,
             user.current_team_id,
             &input.domain,
             &input.aliases,
@@ -286,11 +291,12 @@ pub async fn store(
 
         let port = match input.port {
             Some(port) => port,
-            None => next_free_port(input.server_id).await?,
+            None => next_free_port(server.id).await?,
         };
 
         let site = create!(Site {
             team_id: user.current_team_id,
+            server_id: server.id,
             port,
             health_path: input.health_path.as_deref().unwrap_or("/up"),
             ..&input
@@ -498,7 +504,7 @@ async fn next_free_port(server_id: u64) -> laravel::Result<i32> {
 impl From<Deployment> for DeploymentRow {
     fn from(deployment: Deployment) -> Self {
         Self {
-            id: deployment.id,
+            id: deployment.public_id,
             duration_ms: deployment.duration_ms(),
             sha: deployment.release.short_sha().to_owned(),
             message: deployment.release.message.clone(),

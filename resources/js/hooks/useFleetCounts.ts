@@ -2,11 +2,11 @@ import { usePage } from '@inertiajs/react';
 import { useMemo } from 'react';
 
 import type { Tone } from '@/lib/status';
-import type { FleetCountsProp, Id } from '@/types/models';
+import type { FleetCountsProp, PublicId } from '@/types/models';
 import type { FleetOverall } from '@/types/shared';
 
 export interface FleetSite {
-    id: Id;
+    id: PublicId;
     domain: string;
     status?: string;
 }
@@ -43,9 +43,9 @@ interface ServerLike {
 function asSites(list: unknown): FleetSite[] {
     return Array.isArray(list)
         ? (list as SiteLike[])
-              .filter((site) => typeof site?.id === 'number' && typeof site.domain === 'string')
+              .filter((site) => typeof site?.id === 'string' && typeof site.domain === 'string')
               .map((site) => ({
-                  id: site.id as Id,
+                  id: site.id as PublicId,
                   domain: site.domain as string,
                   status: typeof site.status === 'string' ? site.status : undefined,
               }))

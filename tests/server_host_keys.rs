@@ -175,15 +175,15 @@ async fn managers_can_re_trust_a_server(app: Application) -> laravel::Result<()>
     let pinned = Server::find_or_fail(server.id).await?;
     let old_fingerprint = pinned.host_key_fingerprint.clone().or_abort(500)?;
 
-    let page = app.get(format!("/servers/{}", server.id)).acting_as(&user).await;
+    let page = app.get(format!("/servers/{}", server.public_id)).acting_as(&user).await;
     let props = page.assert_ok().assert_inertia().page().props["server"].clone();
     assert_eq!(props["host_key_fingerprint"], json!(old_fingerprint));
     assert!(props.get("host_key").is_none());
 
-    app.delete(format!("/servers/{}/host-key", server.id))
+    app.delete(format!("/servers/{}/host-key", server.public_id))
         .acting_as(&user)
         .await
-        .assert_redirect_to(format!("/servers/{}", server.id));
+        .assert_redirect_to(format!("/servers/{}", server.public_id));
 
     let reset = Server::find_or_fail(server.id).await?;
     assert!(reset.host_key.is_none() && reset.host_key_fingerprint.is_none());
@@ -213,7 +213,7 @@ async fn deployers_cannot_re_trust_a_server(app: Application) -> laravel::Result
     let ssh = FakeSsh::new(&host_key());
     ssh.remote().connect(&server).await?;
 
-    app.delete(format!("/servers/{}/host-key", server.id))
+    app.delete(format!("/servers/{}/host-key", server.public_id))
         .acting_as(&deployer)
         .await
         .assert_forbidden();

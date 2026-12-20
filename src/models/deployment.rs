@@ -1,14 +1,18 @@
 use laravel::auth::{Access, policy};
 use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
 use laravel::prelude::*;
+use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::models::{Release, Site, Team, TeamRole, User, team_access};
 
-#[model]
+#[model(route_key = "public_id")]
 pub struct Deployment {
     pub id: u64,
+    /// The ID in URLs: a version 7 UUID the database assigns, so URLs do not reveal or walk row IDs.
+    #[default]
+    pub public_id: Uuid,
     pub team_id: u64,
     pub site_id: u64,
     pub release_id: u64,

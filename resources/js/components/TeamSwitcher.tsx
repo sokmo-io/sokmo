@@ -5,7 +5,7 @@ import { Check, ChevronsUpDown, Plus } from '@/components/icons';
 
 import { cn } from '@/lib/cn';
 import { initials } from '@/lib/format';
-import type { Id } from '@/types/models';
+import type { PublicId } from '@/types/models';
 import type { TeamOption, TeamRole } from '@/types/shared';
 
 import { Button } from './Button';
@@ -37,7 +37,7 @@ export function TeamSwitcher({ rail, tip }: TeamSwitcherProps) {
     const teams: TeamOption[] = page.props.teams ?? (team ? [{ ...team, role: 'owner' }] : []);
     const [open, setOpen] = useState(false);
     const [creating, setCreating] = useState(false);
-    const [switching, setSwitching] = useState<Id | null>(null);
+    const [switching, setSwitching] = useState<PublicId | null>(null);
     const [error, setError] = useState<string | null>(null);
     const menuId = useId();
     const rootRef = useRef<HTMLDivElement>(null);
@@ -70,7 +70,7 @@ export function TeamSwitcher({ rail, tip }: TeamSwitcherProps) {
         return null;
     }
 
-    function switchTo(id: Id) {
+    function switchTo(id: PublicId) {
         if (id === team?.id) {
             setOpen(false);
             return;

@@ -20,13 +20,13 @@ async fn every_page_lists_the_users_teams_with_their_role(app: Application) -> l
     join(&user, &other, TeamRole::Viewer).await?;
 
     let mut expected = vec![
-        json!({ "id": own.id, "name": own.name, "role": "owner" }),
-        json!({ "id": other.id, "name": other.name, "role": "viewer" }),
+        json!({ "id": own.public_id, "name": own.name, "role": "owner" }),
+        json!({ "id": other.public_id, "name": other.name, "role": "viewer" }),
     ];
     expected.sort_by_key(|team| {
         (
             team["name"].as_str().unwrap_or_default().to_owned(),
-            team["id"].as_u64(),
+            team["id"].as_str().unwrap_or_default().to_owned(),
         )
     });
 
@@ -37,7 +37,7 @@ async fn every_page_lists_the_users_teams_with_their_role(app: Application) -> l
         .assert_inertia()
         .component("Overview")
         .equals("teams", json!(expected))
-        .equals("team.id", own.id);
+        .equals("team.id", own.public_id);
 
     Ok(())
 }
@@ -48,7 +48,7 @@ async fn members_switch_to_another_of_their_teams(app: Application) -> laravel::
     let other = Team::factory().create().await?;
     join(&user, &other, TeamRole::Deployer).await?;
 
-    app.post(format!("/teams/{}/switch", other.id))
+    app.post(format!("/teams/{}/switch", other.public_id))
         .acting_as(&user)
         .await
         .assert_redirect_to("/");
@@ -60,7 +60,7 @@ async fn members_switch_to_another_of_their_teams(app: Application) -> laravel::
         .await
         .assert_ok()
         .assert_inertia()
-        .equals("team.id", other.id)
+        .equals("team.id", other.public_id)
         .equals("team.name", other.name.as_str());
 
     Ok(())
@@ -71,7 +71,7 @@ async fn a_team_the_user_is_not_in_is_not_found(app: Application) -> laravel::Re
     let (user, own) = support::owner().await?;
     let (_, stranger) = support::owner().await?;
 
-    app.post(format!("/teams/{}/switch", stranger.id))
+    app.post(format!("/teams/{}/switch", stranger.public_id))
         .acting_as(&user)
         .await
         .assert_not_found();
@@ -89,7 +89,7 @@ async fn a_team_the_user_is_not_in_is_not_found(app: Application) -> laravel::Re
 async fn guests_cannot_switch_or_create_teams(app: Application) -> laravel::Result<()> {
     let (_, team) = support::owner().await?;
 
-    app.post(format!("/teams/{}/switch", team.id))
+    app.post(format!("/teams/{}/switch", team.public_id))
         .await
         .assert_redirect_to("/login");
     app.post("/teams")

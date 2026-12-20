@@ -28,6 +28,14 @@ impl HttpClient for Transport {
     }
 }
 
+/// A branch's newest build, from [`GitHub::latest_build`].
+pub struct LatestBuild {
+    pub sha: String,
+    pub run_id: u64,
+    pub installation_id: u64,
+    pub artifact: sokmo_github::Artifact,
+}
+
 pub struct GitHub {
     client: GitHubClient<Transport>,
 }
@@ -86,13 +94,30 @@ impl GitHub {
         let artifact_id = match (release.github_artifact_id, release.github_run_id) {
             (Some(artifact_id), _) => artifact_id,
             (None, None) => {
-                return Err(laravel::Error::msg(format!(
-                    "Sokmo has no build for {}. Releases come from GitHub Actions: push the commit to {} and \
-                     Sokmo deploys the artifact {} when the workflow succeeds.",
-                    release.short_sha(),
-                    site.branch,
-                    release.artifact_name()
-                )));
+                let artifact = match self
+                    .client
+                    .find_repo_artifact(&token.token, &repo, &release.artifact_name())
+                    .await
+                {
+                    Err(sokmo_github::Error::ArtifactNotFound(_)) => {
+                        return Err(laravel::Error::msg(format!(
+                            "Sokmo has no build for {}. Releases come from GitHub Actions: push the commit to {} \
+                             and Sokmo deploys the artifact {} when the workflow succeeds.",
+                            release.short_sha(),
+                            site.branch,
+                            release.artifact_name()
+                        )));
+                    }
+                    result => result.map_err(github_error)?,
+                };
+                update!(release {
+                    github_installation_id: Some(installation_id),
+                    github_run_id: artifact.workflow_run.as_ref().map(|run| run.id),
+                    github_artifact_id: Some(artifact.id),
+                    artifact_size_bytes: i64::try_from(artifact.size_in_bytes).ok(),
+                })
+                .await?;
+                artifact.id
             }
             (None, Some(run_id)) => {
                 let artifact = self
@@ -113,6 +138,52 @@ impl GitHub {
             .artifact_download_url(&token.token, &repo, artifact_id)
             .await
             .map_err(github_error)
+    }
+
+    /// The newest successful build of the site's branch: the commit and the artifact Sokmo's build
+    /// workflow uploaded for it. `None` when the branch has no unexpired build yet.
+    ///
+    /// The error is written for a person: no app, the app not installed, or GitHub's answer.
+    pub async fn latest_build(&self, site: &Site) -> laravel::Result<Option<LatestBuild>> {
+        let Some(app) = GitHubApp::query()
+            .filter(GitHubApp::team_id.eq(site.team_id))
+            .first()
+            .await?
+        else {
+            return Err(laravel::Error::msg(
+                "This team has no GitHub App yet. Register one under Settings → GitHub first.",
+            ));
+        };
+        let Some(installation_id) = app.installation_id else {
+            return Err(laravel::Error::msg(format!(
+                "The GitHub App is not installed on {}. Install it from Settings → GitHub.",
+                site.repository
+            )));
+        };
+        let repo = RepoName::parse(&site.repository).map_err(github_error)?;
+        let auth = AppAuth::from_pem(app.jwt_issuer(), &Secret::new(app.private_key.as_str())).map_err(github_error)?;
+        let token = self
+            .client
+            .installation_token(&auth, installation_id, &TokenRequest::artifacts_for(&repo))
+            .await
+            .map_err(github_error)?;
+
+        let artifact = self
+            .client
+            .latest_branch_artifact(&token.token, &repo, "sokmo-", &site.branch)
+            .await
+            .map_err(github_error)?;
+
+        Ok(artifact.and_then(|artifact| {
+            let run = artifact.workflow_run.clone()?;
+            let sha = artifact.name.strip_prefix("sokmo-")?.to_owned();
+            Some(LatestBuild {
+                sha,
+                run_id: run.id,
+                installation_id,
+                artifact,
+            })
+        }))
     }
 
     /// Whether the workflow run uploaded the release's artifact. A successful run of another

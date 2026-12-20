@@ -1,3 +1,4 @@
+use laravel::str::Uuid;
 use std::net::IpAddr;
 
 use laravel::auth::{Access, policy};
@@ -13,9 +14,12 @@ use crate::models::{ServerMetric, Site, StepStatus, Team, TeamRole, User, team_a
 /// how many of them have finished...
 pub const PROVISION_STEPS: [(&str, &str); 7] = sokmo_engine::PROVISION_STEPS;
 
-#[model]
+#[model(route_key = "public_id")]
 pub struct Server {
     pub id: u64,
+    /// The ID in URLs: a version 7 UUID the database assigns, so URLs do not reveal or walk row IDs.
+    #[default]
+    pub public_id: Uuid,
     pub team_id: u64,
     pub name: String,
     pub ip_address: IpAddr,

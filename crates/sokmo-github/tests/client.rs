@@ -411,3 +411,87 @@ async fn a_download_location_must_be_an_https_redirect() {
         "{not_a_redirect:?}"
     );
 }
+
+fn built(id: u64, sha: &str, branch: &str, expired: bool) -> serde_json::Value {
+    let mut value = artifact(id, &format!("sokmo-{sha}"), expired);
+    value["workflow_run"]["head_branch"] = json!(branch);
+    value["workflow_run"]["head_sha"] = json!(sha);
+    value
+}
+
+const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const SHA_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const SHA_C: &str = "cccccccccccccccccccccccccccccccccccccccc";
+
+#[tokio::test]
+async fn the_latest_build_is_the_newest_unexpired_sokmo_artifact_on_the_branch() {
+    let client = client();
+    client.http().respond(
+        200,
+        json!({
+            "total_count": 5,
+            "artifacts": [
+                built(50, SHA_C, "main", true),
+                built(49, SHA_B, "feature", false),
+                artifact(48, "coverage", false),
+                built(47, SHA_A, "main", false),
+                built(46, SHA_B, "main", false)
+            ]
+        })
+        .to_string(),
+    );
+    let repo = RepoName::parse("acme/shop").unwrap();
+    let token = Secret::new("ghs_token");
+
+    let found = client
+        .latest_branch_artifact(&token, &repo, "sokmo-", "main")
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(found.id, 47);
+    assert_eq!(found.workflow_run.unwrap().head_sha.as_deref(), Some(SHA_A));
+    assert_eq!(
+        client.http().requests()[0].url,
+        "https://api.github.com/repos/acme/shop/actions/artifacts?per_page=100"
+    );
+}
+
+#[tokio::test]
+async fn a_branch_without_builds_has_no_latest_build() {
+    let client = client();
+    client.http().respond(
+        200,
+        json!({ "total_count": 1, "artifacts": [built(49, SHA_B, "feature", false)] }).to_string(),
+    );
+    let repo = RepoName::parse("acme/shop").unwrap();
+
+    let found = client
+        .latest_branch_artifact(&Secret::new("ghs_token"), &repo, "sokmo-", "main")
+        .await
+        .unwrap();
+
+    assert!(found.is_none());
+}
+
+#[tokio::test]
+async fn an_artifact_is_found_by_name_across_the_repository() {
+    let client = client();
+    let name = format!("sokmo-{SHA_A}");
+    client.http().respond(
+        200,
+        json!({ "total_count": 1, "artifacts": [built(47, SHA_A, "main", false)] }).to_string(),
+    );
+    let repo = RepoName::parse("acme/shop").unwrap();
+
+    let found = client
+        .find_repo_artifact(&Secret::new("ghs_token"), &repo, &name)
+        .await
+        .unwrap();
+
+    assert_eq!(found.id, 47);
+    assert_eq!(
+        client.http().requests()[0].url,
+        format!("https://api.github.com/repos/acme/shop/actions/artifacts?per_page=100&name={name}")
+    );
+}

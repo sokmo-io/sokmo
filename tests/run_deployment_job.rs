@@ -6,7 +6,8 @@ use app::actions;
 use app::actions::deployments::Actor;
 use app::jobs::RunDeployment;
 use app::models::{
-    AuditLog, Deployment, DeploymentStatus, DeploymentStep, Release, Site, SiteStatus, StepStatus, TeamRole, Trigger,
+    AuditLog, DaemonKind, DaemonStatus, Deployment, DeploymentStatus, DeploymentStep, Release, Site, SiteStatus,
+    StepStatus, TeamRole, Trigger,
 };
 use app::services::github::GitHub;
 use laravel::queue;
@@ -102,6 +103,7 @@ async fn a_passing_deploy_switches_the_site_to_the_release(app: Application) -> 
             "deploy.switch",
             "deploy.restart",
             "deploy.schedule_interrupt",
+            "site.status",
         ]
     );
     assert!(history[0].script.contains(&format!("/home/sokmo/{}", site.slug())));
@@ -158,7 +160,9 @@ async fn a_failed_health_check_rolls_the_site_back(app: Application) -> laravel:
     assert!(
         runner
             .history()
-            .last()
+            .iter()
+            .rev()
+            .find(|command| command.key != "site.status")
             .is_some_and(|command| command.key == "deploy.rollback" && command.script.contains(&releases[0].sha))
     );
 
@@ -214,6 +218,7 @@ async fn a_release_without_a_build_fails_before_touching_the_server(app: Applica
     let (site, releases) = support::site_with_releases(&team, 2).await?;
     let http = Arc::new(FakeHttpClient::new());
     http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
+    http.respond(200, r#"{"total_count":0,"artifacts":[]}"#);
     app.swap(GitHub::fake(http));
     let deployment = actions::deployments::deploy(&site, &releases[0], Trigger::Manual, Actor::User(&user)).await?;
 
@@ -241,7 +246,7 @@ async fn a_release_without_a_build_fails_before_touching_the_server(app: Applica
 
     // The download never ran a command, so the log starts with its error, not an empty `$ ` line.
     let page = app
-        .get(format!("/deployments/{}", deployment.id))
+        .get(format!("/deployments/{}", deployment.public_id))
         .acting_as(&user)
         .await;
     let log = page.assert_ok().assert_inertia().page().props["log"].clone();
@@ -302,7 +307,12 @@ async fn rolling_back_runs_the_engines_rollback_plan(app: Application) -> larave
     assert_eq!(deployment.status, DeploymentStatus::Succeeded);
     assert_eq!(
         runner.keys(),
-        ["deploy.switch", "deploy.restart", "deploy.schedule_interrupt"]
+        [
+            "deploy.switch",
+            "deploy.restart",
+            "deploy.schedule_interrupt",
+            "site.status"
+        ]
     );
     assert!(
         steps(&deployment)
@@ -333,7 +343,53 @@ async fn a_deployment_runs_only_once(app: Application) -> laravel::Result<()> {
     .await
     .assert_succeeded();
 
-    assert_eq!(runner.keys().len(), 6);
+    assert_eq!(runner.keys().len(), 7);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_deploy_records_what_the_units_are_running_afterwards(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (site, releases, deployment, _) = queued_deploy(&app).await?;
+    switch_from(&runner, &releases[0].sha);
+    for kind in DaemonKind::ALL {
+        laravel::model::create!(site.daemons() { kind, unit_name: kind.unit_name(&site.slug()) }).await?;
+    }
+    let workers = usize::try_from(site.workers).unwrap_or(0);
+    let mut states = vec!["active"; 1 + workers];
+    if let Some(last) = states.last_mut().filter(|_| workers > 0) {
+        *last = "failed";
+    }
+    states.push("active");
+    let answer = states
+        .iter()
+        .fold(FakeResponse::ok(), |answer, state| answer.stdout(*state));
+    runner.on_key("site.status", answer);
+
+    app.job(RunDeployment {
+        deployment: deployment.clone(),
+    })
+    .await
+    .assert_succeeded();
+
+    let daemons = site.daemons().get().await?;
+    let status = |kind| {
+        daemons
+            .iter()
+            .find(|daemon| daemon.kind == kind)
+            .map(|daemon| daemon.status)
+    };
+    assert_eq!(status(DaemonKind::Web), Some(DaemonStatus::Active));
+    assert_eq!(
+        status(DaemonKind::Worker),
+        Some(if workers > 0 {
+            DaemonStatus::Failed
+        } else {
+            DaemonStatus::Inactive
+        })
+    );
+    assert_eq!(status(DaemonKind::Scheduler), Some(DaemonStatus::Active));
 
     Ok(())
 }

@@ -136,7 +136,7 @@ async fn a_provisioning_server_shows_its_steps(app: Application) -> laravel::Res
     let owner = demo_owner(&app).await?;
     let server = Server::first_where(Server::name.eq("sg-prod-2")).await?.or_abort(404)?;
 
-    app.get(format!("/servers/{}", server.id))
+    app.get(format!("/servers/{}", server.public_id))
         .acting_as(&owner)
         .await
         .assert_ok()
@@ -214,14 +214,14 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
             server.has("id").equals("name", "sg-prod-1").equals("status", "ready")
         });
 
-    app.get(format!("/sites/{}", shop.id))
+    app.get(format!("/sites/{}", shop.public_id))
         .acting_as(&owner)
         .await
         .assert_ok()
         .assert_inertia()
         .component("Sites/Show")
         .scope("site", |site| {
-            site.equals("id", shop.id)
+            site.equals("id", shop.public_id)
                 .equals("domain", "shop.example.com")
                 .equals("repository", "asyraf/shop")
                 .equals("branch", "main")
@@ -276,7 +276,7 @@ async fn the_environment_page_shows_keys_but_never_values(app: Application) -> l
     let shop = site("shop.example.com").await?;
 
     let response = app
-        .get(format!("/sites/{}/environment", shop.id))
+        .get(format!("/sites/{}/environment", shop.public_id))
         .acting_as(&owner)
         .await;
 
@@ -287,7 +287,7 @@ async fn the_environment_page_shows_keys_but_never_values(app: Application) -> l
         .assert_inertia()
         .component("Sites/Environment")
         .scope("site", |site| {
-            site.equals("id", shop.id)
+            site.equals("id", shop.public_id)
                 .equals("domain", "shop.example.com")
                 .equals("port", 8001)
                 .etc()
@@ -306,8 +306,9 @@ async fn a_rolled_back_deployment_explains_the_cause(app: Application) -> larave
     let deployment = Deployment::first_where(Deployment::status.eq(DeploymentStatus::RolledBack))
         .await?
         .or_abort(404)?;
+    let site_public_id = Site::find_or_fail(deployment.site_id).await?.public_id;
 
-    app.get(format!("/deployments/{}", deployment.id))
+    app.get(format!("/deployments/{}", deployment.public_id))
         .acting_as(&owner)
         .await
         .assert_ok()
@@ -315,7 +316,7 @@ async fn a_rolled_back_deployment_explains_the_cause(app: Application) -> larave
         .component("Deployments/Show")
         .scope("deployment", |detail| {
             detail
-                .equals("id", deployment.id)
+                .equals("id", deployment.public_id)
                 .equals("status", "rolled_back")
                 .equals("trigger", "push")
                 .equals("actor", "GitHub")
@@ -328,7 +329,7 @@ async fn a_rolled_back_deployment_explains_the_cause(app: Application) -> larave
                 .has("created_at")
         })
         .scope("site", |site| {
-            site.equals("id", deployment.site_id)
+            site.equals("id", site_public_id)
                 .equals("domain", "shop.example.com")
                 .etc()
         })
@@ -402,8 +403,8 @@ async fn the_agents_and_audit_pages_render(app: Application) -> laravel::Result<
                 .equals("result", "running")
                 .has("created_at")
                 .equals("target_type", "server")
-                .equals("target_id", sg2.id)
-                .equals("target_url", format!("/servers/{}", sg2.id))
+                .equals("target_id", sg2.public_id)
+                .equals("target_url", format!("/servers/{}", sg2.public_id))
         });
 
     Ok(())
@@ -422,21 +423,21 @@ async fn the_pages_say_what_the_members_role_allows(app: Application) -> laravel
         let site = Site::factory().recycle(&team).create().await?;
         let deployment = Deployment::factory().recycle(&team).recycle(&site).create().await?;
 
-        app.get(format!("/sites/{}", site.id))
+        app.get(format!("/sites/{}", site.public_id))
             .acting_as(&user)
             .await
             .assert_ok()
             .assert_inertia()
             .equals("can_manage", can_manage)
             .equals("can_deploy", can_deploy);
-        app.get(format!("/deployments/{}", deployment.id))
+        app.get(format!("/deployments/{}", deployment.public_id))
             .acting_as(&user)
             .await
             .assert_ok()
             .assert_inertia()
             .equals("can_deploy", can_deploy)
             .missing("can_manage");
-        app.get(format!("/servers/{}", site.server_id))
+        app.get(format!("/servers/{}", support::server_public_id(site.server_id).await?))
             .acting_as(&user)
             .await
             .assert_ok()
@@ -451,7 +452,10 @@ async fn the_pages_say_what_the_members_role_allows(app: Application) -> laravel
             .equals("can_manage", can_manage)
             .missing("can_deploy");
 
-        for path in [format!("/sites/{}/environment", site.id), "/settings/github".to_owned()] {
+        for path in [
+            format!("/sites/{}/environment", site.public_id),
+            "/settings/github".to_owned(),
+        ] {
             let response = app.get(path).acting_as(&user).await;
             if can_manage {
                 response.assert_ok().assert_inertia().equals("can_manage", true);

@@ -86,7 +86,7 @@ pub async fn deploy_finished(
             title,
             text,
             severity,
-            url: Some(panel_url(&format!("/deployments/{}", deployment.id))),
+            url: Some(panel_url(&format!("/deployments/{}", deployment.public_id))),
             facts,
         },
     })
@@ -131,7 +131,7 @@ pub async fn provision_finished(server: &Server, outcome: &ProvisionOutcome) {
             title,
             text,
             severity,
-            url: Some(panel_url(&format!("/servers/{}", server.id))),
+            url: Some(panel_url(&format!("/servers/{}", server.public_id))),
             facts,
         },
     })
@@ -158,7 +158,7 @@ pub fn site_down(site: &Site, failures: u32, status_code: i32) -> Notice {
                 site.health_path
             ),
             severity: Severity::Danger,
-            url: Some(panel_url(&format!("/sites/{}", site.id))),
+            url: Some(panel_url(&format!("/sites/{}", site.public_id))),
             facts: vec![Fact::new("Site", site.domain.as_str()), Fact::new("Last answer", last)],
         },
     }
@@ -179,7 +179,7 @@ pub fn site_recovered(site: &Site, down_for: Option<Duration>) -> Notice {
             title: format!("{} is back up", site.domain),
             text,
             severity: Severity::Success,
-            url: Some(panel_url(&format!("/sites/{}", site.id))),
+            url: Some(panel_url(&format!("/sites/{}", site.public_id))),
             facts: vec![Fact::new("Site", site.domain.as_str())],
         },
     }
@@ -205,7 +205,7 @@ pub async fn server_disk_low(server: &Server, used_percent: u8, free_bytes: u64)
                 "The disk is {used_percent}% full, with {free_gb:.1} GB left. Clear old logs before deploys start failing."
             ),
             severity: Severity::Warning,
-            url: Some(panel_url(&format!("/servers/{}", server.id))),
+            url: Some(panel_url(&format!("/servers/{}", server.public_id))),
             facts: vec![
                 Fact::new("Server", server.name.as_str()),
                 Fact::new("Used", format!("{used_percent}%")),

@@ -14,7 +14,7 @@ async fn a_new_site_takes_aliases_a_www_redirect_workers_and_queues(app: Applica
     app.post("/sites")
         .acting_as(&user)
         .json(json!({
-            "server_id": server.id,
+            "server_id": server.public_id,
             "domain": "shop.example.com",
             "repository": "acme/shop",
             "branch": "main",
@@ -59,7 +59,7 @@ async fn a_site_without_the_new_fields_gets_one_worker_and_no_aliases(app: Appli
     app.post("/sites")
         .acting_as(&user)
         .form([
-            ("server_id", server.id.to_string().as_str()),
+            ("server_id", server.public_id.to_string().as_str()),
             ("domain", "blog.example.com"),
             ("repository", "acme/blog"),
             ("branch", "main"),
@@ -98,7 +98,7 @@ async fn aliases_and_queues_are_checked(app: Application) -> laravel::Result<()>
 
     let post = |extra: serde_json::Value| {
         let mut body = json!({
-            "server_id": server.id,
+            "server_id": server.public_id,
             "domain": "shop.example.com",
             "repository": "acme/shop",
             "branch": "main",
@@ -161,7 +161,7 @@ async fn saving_the_settings_sets_the_site_up_again(app: Application) -> laravel
     })
     .await?;
 
-    app.put(format!("/sites/{}", site.id))
+    app.put(format!("/sites/{}", site.public_id))
         .acting_as(&user)
         .json(json!({
             "aliases": ["shop.example.net"],
@@ -170,7 +170,7 @@ async fn saving_the_settings_sets_the_site_up_again(app: Application) -> laravel
             "queues": ["emails"],
         }))
         .await
-        .assert_redirect_to(format!("/sites/{}", site.id));
+        .assert_redirect_to(format!("/sites/{}", site.public_id));
 
     let site = Site::find_or_fail(site.id).await?;
     assert_eq!(site.aliases.0, ["shop.example.net"]);
@@ -182,7 +182,7 @@ async fn saving_the_settings_sets_the_site_up_again(app: Application) -> laravel
         .or_abort(404)?;
     assert_eq!(audit.target, site.domain);
 
-    let page = app.get(format!("/sites/{}", site.id)).acting_as(&user).await;
+    let page = app.get(format!("/sites/{}", site.public_id)).acting_as(&user).await;
     let props = page.assert_ok().assert_inertia().page().props["site"].clone();
     assert_eq!(props["aliases"], json!(["shop.example.net"]));
     assert_eq!(props["www_redirect"], json!(true));
@@ -199,7 +199,7 @@ async fn a_site_not_set_up_yet_is_only_saved(app: Application) -> laravel::Resul
     let (user, team) = support::owner().await?;
     let site = Site::factory().recycle(&team).create().await?;
 
-    app.put(format!("/sites/{}", site.id))
+    app.put(format!("/sites/{}", site.public_id))
         .acting_as(&user)
         .json(json!({ "workers": 4 }))
         .await
@@ -216,7 +216,7 @@ async fn only_managers_can_change_the_settings(app: Application) -> laravel::Res
     let (deployer, team) = support::member(TeamRole::Deployer).await?;
     let site = Site::factory().recycle(&team).create().await?;
 
-    app.put(format!("/sites/{}", site.id))
+    app.put(format!("/sites/{}", site.public_id))
         .acting_as(&deployer)
         .json(json!({ "workers": 4 }))
         .await
@@ -245,7 +245,7 @@ async fn the_new_site_page_says_which_servers_are_ready(app: Application) -> lar
     assert_eq!(
         servers,
         json!([
-            { "id": ready.id, "name": "a-ready", "status": "ready" },
+            { "id": ready.public_id, "name": "a-ready", "status": "ready" },
             { "id": servers[1]["id"], "name": "b-new", "status": "provisioning" },
         ])
     );

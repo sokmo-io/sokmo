@@ -130,14 +130,17 @@ pub fn restart_unit(site: &SiteTarget, kind: DaemonKind) -> laravel::Result<Remo
     })
 }
 
-/// The state of the web unit and every worker instance, one `systemctl is-active` line each.
+/// The state of the web unit and every worker instance, one `systemctl is-active` line each, then
+/// `active` or `inactive` for whether the scheduler's cron entry is installed.
 pub fn unit_states(site: &SiteTarget) -> RemoteCommand {
     let units = site.app_units();
+    let cron = DaemonKind::Scheduler.unit_name(site.slug());
     RemoteCommand {
         key: "site.status".to_owned(),
         script: format!(
-            "systemctl is-active {} || true\n",
-            units.iter().map(|unit| quote(unit)).collect::<Vec<_>>().join(" ")
+            "systemctl is-active {} || true\nif [ -f {} ]; then echo active; else echo inactive; fi\n",
+            units.iter().map(|unit| quote(unit)).collect::<Vec<_>>().join(" "),
+            quote(&cron)
         ),
         display: format!("systemctl is-active {}", units.join(" ")),
         stdin: None,

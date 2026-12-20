@@ -22,13 +22,13 @@ import {
     repositoryFrom,
     type Errors,
 } from '@/lib/validate';
-import type { Id, ServerOption } from '@/types/models';
+import type { PublicId, ServerOption } from '@/types/models';
 import type { SiteCreatePageProps } from '@/types/pages';
 
 type SiteRuntime = 'rust' | 'go';
 
 interface SiteForm extends SiteSettingsValue {
-    server_id: Id | '';
+    server_id: PublicId;
     domain: string;
     repository: string;
     branch: string;
@@ -70,12 +70,12 @@ function binaryFromRepository(repository: string): string {
 }
 
 export default function SitesCreate({ servers }: SiteCreatePageProps) {
-    const wanted = Number(useQueryParam('server'));
+    const wanted = useQueryParam('server') ?? '';
     // ⌘K's "Create a site for '…'" passes what was typed.
     const typedDomain = (useQueryParam('domain') ?? '').trim().toLowerCase();
     // A site can only go on a ready server; never preselect one that is setting up or failed.
     const ready = servers.filter(isReady);
-    const preselected: Id | '' =
+    const preselected: PublicId =
         ready.find((server) => server.id === wanted)?.id ?? (ready.length > 0 ? ready[0].id : '');
     const notReady = servers.length - ready.length;
     const [binaryTouched, setBinaryTouched] = useState(false);
@@ -199,7 +199,7 @@ export default function SitesCreate({ servers }: SiteCreatePageProps) {
                                         aria-describedby={describedBy}
                                         aria-invalid={invalid}
                                         value={form.data.server_id}
-                                        onChange={(event) => set('server_id', Number(event.target.value))}
+                                        onChange={(event) => set('server_id', event.target.value)}
                                         required
                                     >
                                         {form.data.server_id === '' && (

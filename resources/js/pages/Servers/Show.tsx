@@ -90,7 +90,7 @@ export default function ServersShow({
     const items = checklist(steps, waiting);
     const done = items.filter((item) => item.state === 'ok' || item.state === 'skipped').length;
 
-    useLivePoll(provisioning, 3000, ['server', 'steps', 'sites']);
+    useLivePoll(provisioning, 3000, ['server', 'steps', 'sites', 'fleet']);
 
     function provision() {
         router.post(

@@ -315,6 +315,79 @@ impl<C: HttpClient> GitHubClient<C> {
         pick_artifact(artifacts, name)
     }
 
+    /// Lists the repository's newest artifacts (`GET /repos/{owner}/{repo}/actions/artifacts`), one page of
+    /// up to 100, newest first. `name` filters on GitHub's side.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Api`], [`Error::Decode`] or [`Error::Transport`].
+    pub async fn list_repo_artifacts(
+        &self,
+        token: &Secret,
+        repo: &RepoName,
+        name: Option<&str>,
+    ) -> Result<Vec<Artifact>, Error> {
+        let per_page = PER_PAGE.to_string();
+        let mut query = vec![("per_page", per_page.as_str())];
+        if let Some(name) = name {
+            query.push(("name", name));
+        }
+        let url = self.url(&["repos", repo.owner(), repo.name(), "actions", "artifacts"], &query)?;
+
+        let response = self
+            .http
+            .send(self.request(Method::Get, url, Some(token.clone())))
+            .await?;
+        let page: ArtifactPage = decode(&expect_status(response, 200)?)?;
+
+        Ok(page.artifacts)
+    }
+
+    /// Finds the artifact named `name` anywhere in the repository, for a release whose workflow run
+    /// Sokmo never saw. When several match, the newest unexpired one wins.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::ArtifactNotFound`], [`Error::ArtifactExpired`], or the errors of
+    /// [`GitHubClient::list_repo_artifacts`].
+    pub async fn find_repo_artifact(&self, token: &Secret, repo: &RepoName, name: &str) -> Result<Artifact, Error> {
+        let artifacts = self.list_repo_artifacts(token, repo, Some(name)).await?;
+        pick_artifact(artifacts, name)
+    }
+
+    /// The newest unexpired artifact named `prefix` plus a 40-character commit SHA that a run on
+    /// `branch` uploaded: the latest build to deploy. `None` when the branch has none.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`GitHubClient::list_repo_artifacts`].
+    pub async fn latest_branch_artifact(
+        &self,
+        token: &Secret,
+        repo: &RepoName,
+        prefix: &str,
+        branch: &str,
+    ) -> Result<Option<Artifact>, Error> {
+        let artifacts = self.list_repo_artifacts(token, repo, None).await?;
+
+        Ok(artifacts
+            .into_iter()
+            .filter(|artifact| !artifact.expired)
+            .filter(|artifact| {
+                artifact
+                    .name
+                    .strip_prefix(prefix)
+                    .is_some_and(|sha| sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            })
+            .filter(|artifact| {
+                artifact
+                    .workflow_run
+                    .as_ref()
+                    .is_some_and(|run| run.head_branch.as_deref() == Some(branch))
+            })
+            .max_by_key(|artifact| artifact.id))
+    }
+
     /// Resolves an artifact's zip download URL (`GET /repos/{owner}/{repo}/actions/artifacts/{id}/zip`).
     ///
     /// GitHub answers `302` with a signed URL in `Location` that expires after one minute and needs no

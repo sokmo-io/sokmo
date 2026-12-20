@@ -144,10 +144,10 @@ async fn owners_start_provisioning_from_the_server_page(app: Application) -> lar
     let (user, team) = support::owner().await?;
     let server = Server::factory().provisioning(0).recycle(&team).create().await?;
 
-    app.post(format!("/servers/{}/provision", server.id))
+    app.post(format!("/servers/{}/provision", server.public_id))
         .acting_as(&user)
         .await
-        .assert_redirect_to(format!("/servers/{}", server.id));
+        .assert_redirect_to(format!("/servers/{}", server.public_id));
 
     queue.assert_pushed_where::<ProvisionServer>(|job| job.server.id == server.id);
 

@@ -1,3 +1,4 @@
+use laravel::str::Uuid;
 use std::net::IpAddr;
 
 use laravel::config::Section;
@@ -37,7 +38,7 @@ fn default_ssh_port() -> i32 {
 
 #[derive(Serialize)]
 struct ServerDetail {
-    id: u64,
+    id: Uuid,
     name: String,
     ip_address: IpAddr,
     ssh_port: i32,
@@ -206,7 +207,7 @@ impl ServerDetail {
             provision_error: server.provision_error,
             host_key_fingerprint: server.host_key_fingerprint,
             host_key_trusted_at: server.host_key_trusted_at,
-            id: server.id,
+            id: server.public_id,
             name: server.name,
             ip_address: server.ip_address,
             ssh_port: server.ssh_port,

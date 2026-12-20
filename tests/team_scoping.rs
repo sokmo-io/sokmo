@@ -25,28 +25,28 @@ async fn another_teams_records_are_not_found(app: Application) -> laravel::Resul
         .token;
 
     for path in [
-        format!("/servers/{}", server.id),
-        format!("/sites/{}", site.id),
-        format!("/sites/{}/environment", site.id),
-        format!("/deployments/{}", deployment.id),
+        format!("/servers/{}", server.public_id),
+        format!("/sites/{}", site.public_id),
+        format!("/sites/{}/environment", site.public_id),
+        format!("/deployments/{}", deployment.public_id),
     ] {
         app.get(&path).acting_as(&user).await.assert_not_found();
     }
 
-    app.post(format!("/sites/{}/deploy", site.id))
+    app.post(format!("/sites/{}/deploy", site.public_id))
         .acting_as(&user)
         .await
         .assert_not_found();
-    app.post(format!("/sites/{}/rollback", site.id))
+    app.post(format!("/sites/{}/rollback", site.public_id))
         .acting_as(&user)
         .await
         .assert_not_found();
-    app.post(format!("/sites/{}/environment", site.id))
+    app.post(format!("/sites/{}/environment", site.public_id))
         .acting_as(&user)
         .form([("key", "APP_DEBUG"), ("value", "true")])
         .await
         .assert_not_found();
-    app.delete(format!("/agents/tokens/{}", token.id))
+    app.delete(format!("/agents/tokens/{}", token.public_id))
         .acting_as(&user)
         .await
         .assert_not_found();
@@ -81,7 +81,7 @@ async fn lists_show_only_the_current_teams_records(app: Application) -> laravel:
         .assert_inertia()
         .component("Servers/Index")
         .has_count("servers", 1)
-        .equals("servers.0.id", mine.server_id);
+        .equals("servers.0.id", support::server_public_id(mine.server_id).await?);
 
     app.get("/sites/create")
         .acting_as(&user)
@@ -89,7 +89,7 @@ async fn lists_show_only_the_current_teams_records(app: Application) -> laravel:
         .assert_ok()
         .assert_inertia()
         .has_count("servers", 1)
-        .equals("servers.0.id", mine.server_id);
+        .equals("servers.0.id", support::server_public_id(mine.server_id).await?);
 
     Ok(())
 }
@@ -101,7 +101,7 @@ async fn a_user_who_left_the_team_sees_nothing(app: Application) -> laravel::Res
     let site = Site::factory().recycle(&team).create().await?;
 
     app.get("/sites").acting_as(&user).await.assert_forbidden();
-    app.get(format!("/sites/{}", site.id))
+    app.get(format!("/sites/{}", site.public_id))
         .acting_as(&user)
         .await
         .assert_not_found();
@@ -114,11 +114,11 @@ async fn viewers_can_look_but_not_deploy(app: Application) -> laravel::Result<()
     let (viewer, team) = support::member(TeamRole::Viewer).await?;
     let (site, _) = support::site_with_releases(&team, 1).await?;
 
-    app.get(format!("/sites/{}", site.id))
+    app.get(format!("/sites/{}", site.public_id))
         .acting_as(&viewer)
         .await
         .assert_ok();
-    app.post(format!("/sites/{}/deploy", site.id))
+    app.post(format!("/sites/{}/deploy", site.public_id))
         .acting_as(&viewer)
         .await
         .assert_forbidden();

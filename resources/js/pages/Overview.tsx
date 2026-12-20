@@ -345,7 +345,7 @@ function median(values: number[]): number | null {
 export default function Overview({ summary, servers, diary, deploys_per_day }: OverviewPageProps) {
     const fleet = useFleetCounts();
     const look = fleetLooks[fleet.overall] ?? fleetLooks.ok;
-    const [hl, setHl] = useState<number | null>(null);
+    const [hl, setHl] = useState<string | null>(null);
 
     usePoll(15000, { only: ['summary', 'servers', 'diary', 'fleet', 'counts', 'deploys_per_day'] });
 
@@ -788,13 +788,13 @@ function NeedsALook({
 }: {
     items: Attention[];
     slow: Located[];
-    onHover: (id: number | null) => void;
+    onHover: (id: string | null) => void;
     rowProps: (index: number) => object;
 }) {
-    const all: Array<Attention & { siteId?: number }> = [
+    const all: Array<Attention & { siteId?: string }> = [
         ...items.map((item) => ({
             ...item,
-            siteId: item.key.startsWith('site-') ? Number(item.key.slice(5)) : undefined,
+            siteId: item.key.startsWith('site-') ? item.key.slice(5) : undefined,
         })),
         ...slow.map(({ site, server }) => ({
             key: `slow-${site.id}`,

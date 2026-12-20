@@ -6,6 +6,9 @@
 
 export type Id = number;
 
+/** A row's ID in URLs: a version 7 UUID, so URLs do not reveal or walk row IDs. */
+export type PublicId = string;
+
 /** An ISO 8601 timestamp, as the backend serializes it. */
 export type Timestamp = string;
 
@@ -36,13 +39,13 @@ export interface RecentCheck {
 export interface TargetRef {
     /** 'site', 'server', 'deployment' or 'token'; other values are shown without a link. */
     target_type?: string | null;
-    target_id?: Id | null;
+    target_id?: PublicId | null;
     target_url?: string | null;
 }
 
 /** A site as one unit in a server rack. */
 export interface SiteUnit {
-    id: Id;
+    id: PublicId;
     domain: string;
     runtime: Runtime;
     status: SiteStatus;
@@ -54,7 +57,7 @@ export interface SiteUnit {
 }
 
 export interface ServerSummary {
-    id: Id;
+    id: PublicId;
     name: string;
     ip_address: string;
     size_label: string | null;
@@ -120,17 +123,17 @@ export interface DiaryEntry extends TargetRef {
 }
 
 export interface SiteRow {
-    id: Id;
+    id: PublicId;
     domain: string;
     runtime: Runtime;
     server_name: string;
     /** Links the server cell when sent. */
-    server_id?: Id | null;
+    server_id?: PublicId | null;
     status: SiteStatus;
     release_sha?: string | null;
     /** The serving release's commit message and deployment, when sent. */
     release_message?: string | null;
-    release_deployment_id?: Id | null;
+    release_deployment_id?: PublicId | null;
     /** `owner/name`, for the SHA's GitHub link. */
     repository?: string | null;
     last_deploy_at?: Timestamp | null;
@@ -140,14 +143,14 @@ export interface SiteRow {
 }
 
 export interface ServerOption {
-    id: Id;
+    id: PublicId;
     name: string;
     /** Only a ready server can take a site; the form shows the others disabled. */
     status?: ServerStatus | null;
 }
 
 export interface SiteDetail {
-    id: Id;
+    id: PublicId;
     domain: string;
     runtime: Runtime;
     status: SiteStatus;
@@ -156,7 +159,7 @@ export interface SiteDetail {
     binary_name?: string;
     port?: number;
     health_path?: string;
-    server_id?: Id;
+    server_id?: PublicId;
     server_name?: string;
     server_ip?: string;
     release_sha?: string | null;
@@ -177,7 +180,7 @@ export interface SiteDetail {
 }
 
 export interface DeploymentRow {
-    id: Id;
+    id: PublicId;
     sha: string;
     message: string;
     trigger: DeploymentTrigger;
@@ -243,7 +246,7 @@ export interface EnvKey {
 }
 
 export interface AccessToken {
-    id: Id;
+    id: PublicId;
     name: string;
     scope: TokenScope;
     last_used_at?: Timestamp | null;

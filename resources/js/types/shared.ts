@@ -1,4 +1,4 @@
-import type { FleetCountsProp, Id } from './models';
+import type { FleetCountsProp, Id, PublicId } from './models';
 
 /** The fleet's overall state: ok = every site up, deploying = a deploy is running,
  * failing = a site is down or a server failed, recovered = rolled back in the last 30 min. */
@@ -11,7 +11,7 @@ export interface AuthUser {
 }
 
 export interface Team {
-    id: Id;
+    id: PublicId;
     name: string;
 }
 
@@ -35,7 +35,7 @@ export interface FlashMessages {
 
 /** A site the command palette can jump to or deploy. */
 export interface PaletteSite {
-    id: Id;
+    id: PublicId;
     domain: string;
     status?: string;
     server_name?: string;
@@ -44,7 +44,7 @@ export interface PaletteSite {
 }
 
 export interface PaletteServer {
-    id: Id;
+    id: PublicId;
     name: string;
     status?: string;
     /** For "Copy the IP of …" and the SSH command. */

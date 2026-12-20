@@ -6,9 +6,10 @@ use laravel::model::create;
 use laravel::prelude::*;
 use laravel::time::ToSpan;
 
+use crate::actions;
 use crate::config::sokmo::Sokmo;
 use crate::jobs::CollectServerMetrics;
-use crate::models::{METRICS_KEPT_DAYS, Server, ServerMetric, ServerStatus};
+use crate::models::{METRICS_KEPT_DAYS, Server, ServerMetric, ServerStatus, Site};
 use crate::notifications;
 use crate::services::health_report::{self, Disk, FileSystem, Memory, Reboot, ReportError};
 use crate::services::remote::Remote;
@@ -56,6 +57,17 @@ pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> la
         let script = health_report::read_script(&dir, file).await?;
         let command = health_report::command(key, file, script, timeout);
         outputs.push((file, health_report::run(&*connection.runner, &command).await));
+    }
+    // The same connection reads each site's units, so the site pages show what is running.
+    let sites = Site::query()
+        .filter(Site::server_id.eq(server.id))
+        .order_by(Site::id)
+        .get()
+        .await?;
+    for site in &sites {
+        if let Err(error) = actions::sites::refresh_units(&*connection.runner, site).await {
+            tracing::warn!(site_id = site.id, %error, "could not read unit states");
+        }
     }
     drop(connection);
 

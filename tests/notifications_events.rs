@@ -123,7 +123,7 @@ async fn a_passing_deploy_reaches_only_its_subscribers(app: Application) -> lara
     let panel = laravel::config().app.url.trim_end_matches('/').to_owned();
     assert_eq!(
         sent[0].message.url,
-        Some(format!("{panel}/deployments/{}", deployment.id))
+        Some(format!("{panel}/deployments/{}", deployment.public_id))
     );
     assert!(deliveries(&wants_failure).await?.is_empty());
     assert!(deliveries(&elsewhere).await?.is_empty());

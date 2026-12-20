@@ -22,7 +22,7 @@ export default function ServersIndex({ servers }: ServersIndexPageProps) {
         (a, b) => (serverRank[a.status] ?? 3) - (serverRank[b.status] ?? 3) || a.name.localeCompare(b.name),
     );
 
-    useLivePoll(settingUp, 4000, ['servers']);
+    useLivePoll(settingUp, 4000, ['servers', 'fleet']);
     const nav = useListNav(ordered.map((server) => `/servers/${server.id}`));
 
     const sites = servers.flatMap((server) => server.sites ?? []);

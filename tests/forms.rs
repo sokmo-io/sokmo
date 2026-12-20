@@ -20,7 +20,7 @@ async fn owners_can_add_a_server(app: Application) -> laravel::Result<()> {
         .await;
 
     let server = Server::first_where(Server::name.eq("sg-prod-3")).await?.or_abort(404)?;
-    response.assert_redirect_to(format!("/servers/{}", server.id));
+    response.assert_redirect_to(format!("/servers/{}", server.public_id));
     assert_eq!(server.team_id, team.id);
     assert_eq!(server.ssh_port, 2222);
     assert_eq!(server.status, ServerStatus::Provisioning);
@@ -82,7 +82,7 @@ async fn format_errors_say_what_to_type(app: Application) -> laravel::Result<()>
         .acting_as(&user)
         .from("/sites/create")
         .form([
-            ("server_id", "1"),
+            ("server_id", "01a2922a-0000-7000-8000-000000000000"),
             ("domain", "https://shop.example.com/"),
             ("repository", "shop"),
             ("branch", "main"),
@@ -115,7 +115,13 @@ async fn owners_can_create_a_site_with_its_units(app: Application) -> laravel::R
         .post("/sites")
         .acting_as(&user)
         .form([
-            ("server_id", existing.server_id.to_string().as_str()),
+            (
+                "server_id",
+                support::server_public_id(existing.server_id)
+                    .await?
+                    .to_string()
+                    .as_str(),
+            ),
             ("domain", "Shop.Example.com"),
             ("repository", "asyraf/shop"),
             ("branch", "main"),
@@ -127,7 +133,7 @@ async fn owners_can_create_a_site_with_its_units(app: Application) -> laravel::R
     let site = Site::first_where(Site::domain.eq("shop.example.com"))
         .await?
         .or_abort(404)?;
-    response.assert_redirect_to(format!("/sites/{}", site.id));
+    response.assert_redirect_to(format!("/sites/{}", site.public_id));
     assert_eq!(site.team_id, team.id);
     assert_eq!(site.port, 8002);
     assert_eq!(site.health_path, "/up");
@@ -156,7 +162,7 @@ async fn a_site_on_a_server_still_provisioning_says_it_waits(app: Application) -
         .post("/sites")
         .acting_as(&user)
         .form([
-            ("server_id", server.id.to_string().as_str()),
+            ("server_id", server.public_id.to_string().as_str()),
             ("domain", "blog.example.com"),
             ("repository", "acme/blog"),
             ("branch", "main"),
@@ -167,13 +173,13 @@ async fn a_site_on_a_server_still_provisioning_says_it_waits(app: Application) -
     let site = Site::first_where(Site::domain.eq("blog.example.com"))
         .await?
         .or_abort(404)?;
-    response.assert_redirect_to(format!("/sites/{}", site.id));
+    response.assert_redirect_to(format!("/sites/{}", site.public_id));
 
     let message = format!(
         "blog.example.com is saved. It will be set up once {} is ready.",
         server.name
     );
-    app.get(format!("/sites/{}", site.id))
+    app.get(format!("/sites/{}", site.public_id))
         .acting_as(&user)
         .with_cookies_from(&response)
         .await
@@ -196,7 +202,7 @@ async fn a_site_cannot_use_another_teams_server_or_a_taken_port(app: Application
         .acting_as(&user)
         .from("/sites/create")
         .form([
-            ("server_id", theirs.id.to_string().as_str()),
+            ("server_id", theirs.public_id.to_string().as_str()),
             ("domain", "shop.example.com"),
             ("repository", "asyraf/shop"),
             ("branch", "main"),
@@ -210,7 +216,10 @@ async fn a_site_cannot_use_another_teams_server_or_a_taken_port(app: Application
         .acting_as(&user)
         .from("/sites/create")
         .form([
-            ("server_id", mine.server_id.to_string().as_str()),
+            (
+                "server_id",
+                support::server_public_id(mine.server_id).await?.to_string().as_str(),
+            ),
             ("domain", "shop.example.com"),
             ("repository", "asyraf/shop"),
             ("branch", "main"),
@@ -230,7 +239,7 @@ async fn a_site_cannot_use_another_teams_server_or_a_taken_port(app: Application
 async fn environment_values_are_stored_encrypted_and_never_shown(app: Application) -> laravel::Result<()> {
     let (user, team) = support::member(TeamRole::Admin).await?;
     let site = Site::factory().recycle(&team).create().await?;
-    let path = format!("/sites/{}/environment", site.id);
+    let path = format!("/sites/{}/environment", site.public_id);
 
     app.post(&path)
         .acting_as(&user)

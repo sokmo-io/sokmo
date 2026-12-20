@@ -433,7 +433,7 @@ async fn the_server_page_shows_the_latest_snapshot_and_a_day_of_history(app: App
     app.travel(5.hours());
     snapshot(&server, 50).await?;
 
-    app.get(format!("/servers/{}", server.id))
+    app.get(format!("/servers/{}", server.public_id))
         .acting_as(&user)
         .await
         .assert_ok()
@@ -468,7 +468,7 @@ async fn a_server_without_snapshots_has_no_metrics_prop(app: Application) -> lar
     let (user, team) = support::owner().await?;
     let server = Server::factory().recycle(&team).create().await?;
 
-    app.get(format!("/servers/{}", server.id))
+    app.get(format!("/servers/{}", server.public_id))
         .acting_as(&user)
         .await
         .assert_ok()
@@ -491,7 +491,7 @@ async fn the_panel_ip_warning_goes_away_once_it_is_set(app: Application) -> lara
     let (user, team) = support::owner().await?;
     let server = Server::factory().recycle(&team).create().await?;
 
-    app.get(format!("/servers/{}", server.id))
+    app.get(format!("/servers/{}", server.public_id))
         .acting_as(&user)
         .await
         .assert_ok()

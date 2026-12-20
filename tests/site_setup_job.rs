@@ -144,7 +144,7 @@ async fn saving_the_environment_keeps_the_servers_app_key(app: Application) -> l
     })
     .await?;
 
-    app.post(format!("/sites/{}/environment", site.id))
+    app.post(format!("/sites/{}/environment", site.public_id))
         .acting_as(&user)
         .form([("key", "MAIL_FROM_NAME"), ("value", "Sokmo")])
         .await
@@ -162,7 +162,7 @@ async fn saving_the_environment_keeps_the_servers_app_key(app: Application) -> l
     assert!(environment.contains("MAIL_FROM_NAME=Sokmo"));
 
     // The key is not shown anywhere.
-    app.get(format!("/sites/{}/environment", site.id))
+    app.get(format!("/sites/{}/environment", site.public_id))
         .acting_as(&user)
         .await
         .assert_dont_see("c2VydmVyLWdlbmVyYXRlZC1rZXk");

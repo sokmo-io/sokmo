@@ -153,7 +153,7 @@ const targetPaths: Record<string, string> = {
 };
 
 /** Where a row leads: the backend's URL, else its target type and id, else a site of that domain. */
-function linkFor(entry: AuditEntry, domains: Map<string, number>): string | null {
+function linkFor(entry: AuditEntry, domains: Map<string, string>): string | null {
     if (entry.target_url) {
         return entry.target_url;
     }

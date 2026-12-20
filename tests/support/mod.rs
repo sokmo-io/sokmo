@@ -147,3 +147,8 @@ pub async fn built_by_run(release: &mut Release, run_id: u64) -> laravel::Result
 
     Ok(())
 }
+
+/// A server's public ID, the one URLs and forms use, from its row ID.
+pub async fn server_public_id(server_id: u64) -> laravel::Result<laravel::str::Uuid> {
+    Ok(app::models::Server::find_or_fail(server_id).await?.public_id)
+}

@@ -96,7 +96,17 @@ export default function SitesShow({
     const setupStatus = site.setup_status ?? 'ok';
     const setupBusy = setupStatus === 'running' || setupStatus === 'pending';
 
-    useLivePoll(deploying || setupBusy, 3000, ['site', 'deployments', 'daemons', 'pulse']);
+    // Everything a deploy changes: the step list and the kept releases too, and the top bar's
+    // fleet summary, so nothing on the page is left showing the deploy as running.
+    useLivePoll(deploying || setupBusy, 3000, [
+        'site',
+        'deployments',
+        'daemons',
+        'pulse',
+        'latest_steps',
+        'releases_kept',
+        'fleet',
+    ]);
 
     function runSetup() {
         router.post(
@@ -687,7 +697,7 @@ function SiteTabs({
 }: {
     tab: string;
     onTab: (tab: SiteTab) => void;
-    siteId: number;
+    siteId: string;
     releases: number;
 }) {
     const tabs: Array<{ value: SiteTab | 'environment'; label: string; count?: number; keys?: string }> = [
@@ -1044,7 +1054,7 @@ interface SetupBannerProps {
     status: 'pending' | 'running' | 'failed';
     error?: string | null;
     serverName?: string;
-    serverId?: number;
+    serverId?: string;
     busy: boolean;
     actionError?: string | null;
     onRetry: () => void;

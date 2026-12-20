@@ -1,6 +1,7 @@
 //! Response structs shared by several pages. Pages get these, never whole models.
 
-use std::collections::{HashMap, HashSet};
+use laravel::str::Uuid;
+use std::collections::HashMap;
 use std::net::IpAddr;
 
 use laravel::db::{self, col};
@@ -21,7 +22,7 @@ use crate::models::{
 
 #[derive(Serialize)]
 pub struct ServerCard {
-    pub id: u64,
+    pub id: Uuid,
     pub name: String,
     pub ip_address: IpAddr,
     pub size_label: String,
@@ -202,7 +203,7 @@ impl From<ServerMetric> for MetricsSnapshot {
 
 #[derive(Serialize)]
 pub struct SiteCard {
-    pub id: u64,
+    pub id: Uuid,
     pub domain: String,
     pub runtime: Runtime,
     pub status: SiteStatus,
@@ -254,7 +255,7 @@ pub fn pulse_strip(site: &Site) -> Vec<PulseCheck> {
 /// A site as the site, environment and deployment pages show it...
 #[derive(Serialize)]
 pub struct SiteDetail {
-    pub id: u64,
+    pub id: Uuid,
     pub domain: String,
     pub repository: String,
     pub branch: String,
@@ -263,7 +264,7 @@ pub struct SiteDetail {
     pub port: i32,
     pub health_path: String,
     pub status: SiteStatus,
-    pub server_id: u64,
+    pub server_id: Uuid,
     pub server_name: String,
     pub server_ip: IpAddr,
     /// `pending`, `running`, `ok` or `failed`: whether the units, Caddy, cron and database are on
@@ -298,7 +299,7 @@ impl SiteDetail {
 impl From<&Site> for SiteDetail {
     fn from(site: &Site) -> Self {
         Self {
-            id: site.id,
+            id: site.public_id,
             domain: site.domain.clone(),
             repository: site.repository.clone(),
             branch: site.branch.clone(),
@@ -307,7 +308,7 @@ impl From<&Site> for SiteDetail {
             port: site.port,
             health_path: site.health_path.clone(),
             status: site.status,
-            server_id: site.server.id,
+            server_id: site.server.public_id,
             server_name: site.server.name.clone(),
             server_ip: site.server.ip_address,
             setup_status: site.setup_status,
@@ -353,7 +354,7 @@ impl From<Server> for ServerCard {
             .filter(|metric| metric.captured_at.diff_in_seconds(&now) <= METRICS_FRESH_SECONDS);
 
         Self {
-            id: server.id,
+            id: server.public_id,
             name: server.name,
             ip_address: server.ip_address,
             size_label: server.size_label,
@@ -385,7 +386,7 @@ impl SiteCard {
 impl From<&Site> for SiteCard {
     fn from(site: &Site) -> Self {
         Self {
-            id: site.id,
+            id: site.public_id,
             domain: site.domain.clone(),
             runtime: site.runtime,
             status: site.status,
@@ -468,8 +469,9 @@ impl DiaryEntry {
 pub struct AuditTarget {
     /// `deployment`, `site`, `server`, `token`, `notification_channel`, `github_app`, `team` or `user`.
     pub target_type: Option<&'static str>,
-    pub target_id: Option<u64>,
-    /// A path in the panel, such as `/deployments/12`.
+    /// The target's public ID, for a site, server, deployment or token that still exists.
+    pub target_id: Option<Uuid>,
+    /// A path in the panel, such as `/deployments/0193f2a1-…`.
     pub target_url: Option<String>,
 }
 
@@ -529,33 +531,34 @@ impl AuditTarget {
                 _ => None,
             })
             .collect();
-        let deployments: HashSet<u64> = if deployment_ids.is_empty() {
-            HashSet::new()
+        let deployments: HashMap<u64, Uuid> = if deployment_ids.is_empty() {
+            HashMap::new()
         } else {
             Deployment::query()
                 .filter(Deployment::team_id.eq(team_id) & Deployment::id.is_in(deployment_ids))
-                .pluck(Deployment::id)
+                .get()
                 .await?
                 .into_iter()
+                .map(|deployment| (deployment.id, deployment.public_id))
                 .collect()
         };
         let sites = if wants(&[TargetKind::Site, TargetKind::Environment]) {
-            Names::of("sites", "domain", team_id).await?
+            Names::of("sites", "domain", team_id, true).await?
         } else {
             Names::default()
         };
         let servers = if wants(&[TargetKind::Server]) {
-            Names::of("servers", "name", team_id).await?
+            Names::of("servers", "name", team_id, true).await?
         } else {
             Names::default()
         };
         let tokens = if wants(&[TargetKind::Token]) {
-            Names::of("access_tokens", "name", team_id).await?
+            Names::of("access_tokens", "name", team_id, true).await?
         } else {
             Names::default()
         };
         let channels = if wants(&[TargetKind::Channel]) {
-            Names::of("notification_channels", "name", team_id).await?
+            Names::of("notification_channels", "name", team_id, false).await?
         } else {
             Names::default()
         };
@@ -575,24 +578,23 @@ impl AuditTarget {
                 resolved.push(AuditTarget::default());
                 continue;
             };
-            let found = match kind {
+            // The target's public ID, or `None` for a kind without one: a notification channel
+            // or the GitHub App has a page but no ID in its URL.
+            let found: Option<Option<Uuid>> = match kind {
                 TargetKind::Deployment => match key {
-                    TargetKey::Id(id) => Some(id).filter(|id| deployments.contains(id)),
+                    TargetKey::Id(id) => deployments.get(&id).copied().map(Some),
                     _ => None,
                 },
                 TargetKind::Site | TargetKind::Environment => sites.find(&key),
                 TargetKind::Server => servers.find(&key),
                 TargetKind::Token => tokens.find(&key),
                 TargetKind::Channel => channels.find(&key),
-                TargetKind::GitHubApp => github_app,
+                TargetKind::GitHubApp => github_app.map(|_| None),
                 TargetKind::Team | TargetKind::User => None,
             };
-            let target_id = found.or(match key {
-                TargetKey::Id(id) => Some(id),
-                _ => None,
-            });
+            let target_id = found.flatten();
             let target_url = match found {
-                Some(id) => url_for(kind, id)?,
+                Some(public_id) => url_for(kind, public_id)?,
                 None => None,
             };
 
@@ -607,39 +609,65 @@ impl AuditTarget {
     }
 }
 
-/// The ids of a team's records by name, from one query.
+/// A team's records of one table, by id and by name, from one query, with each one's public ID
+/// when the table has them (notification channels do not).
 #[derive(Default)]
 struct Names {
-    ids: HashSet<u64>,
+    public_ids: HashMap<u64, Option<Uuid>>,
     by_name: HashMap<String, u64>,
 }
 
 impl Names {
-    async fn of(table: &'static str, name_column: &'static str, team_id: u64) -> laravel::Result<Self> {
-        let rows: Vec<(i64, String)> = db::table(table)
-            .select(["id", name_column])
-            .filter(col("team_id").eq(i64::try_from(team_id).unwrap_or(i64::MAX)))
-            // Oldest first, so a name used twice finds the newest record.
-            .order_by("id")
-            .get()
-            .await?;
-
+    async fn of(
+        table: &'static str,
+        name_column: &'static str,
+        team_id: u64,
+        with_public_id: bool,
+    ) -> laravel::Result<Self> {
+        let team = i64::try_from(team_id).unwrap_or(i64::MAX);
         let mut names = Self::default();
-        for (id, name) in rows {
-            let Ok(id) = u64::try_from(id) else { continue };
-            names.ids.insert(id);
-            names.by_name.insert(name, id);
+        let mut add = |id: i64, name: String, public_id: Option<Uuid>| {
+            if let Ok(id) = u64::try_from(id) {
+                names.public_ids.insert(id, public_id);
+                names.by_name.insert(name, id);
+            }
+        };
+
+        // Oldest first, so a name used twice finds the newest record.
+        if with_public_id {
+            let rows: Vec<(i64, String, Uuid)> = db::table(table)
+                .select(["id", name_column, "public_id"])
+                .filter(col("team_id").eq(team))
+                .order_by("id")
+                .get()
+                .await?;
+            for (id, name, public_id) in rows {
+                add(id, name, Some(public_id));
+            }
+        } else {
+            let rows: Vec<(i64, String)> = db::table(table)
+                .select(["id", name_column])
+                .filter(col("team_id").eq(team))
+                .order_by("id")
+                .get()
+                .await?;
+            for (id, name) in rows {
+                add(id, name, None);
+            }
         }
 
         Ok(names)
     }
 
-    fn find(&self, key: &TargetKey) -> Option<u64> {
-        match key {
-            TargetKey::Id(id) => self.ids.contains(id).then_some(*id),
-            TargetKey::Name(name) => self.by_name.get(name).copied(),
-            TargetKey::Unnamed => None,
-        }
+    /// The record's public ID (`Some(None)` when its table has none), or `None` when the team has
+    /// no such record.
+    fn find(&self, key: &TargetKey) -> Option<Option<Uuid>> {
+        let id = match key {
+            TargetKey::Id(id) => *id,
+            TargetKey::Name(name) => *self.by_name.get(name)?,
+            TargetKey::Unnamed => return None,
+        };
+        self.public_ids.get(&id).copied()
     }
 }
 
@@ -690,23 +718,24 @@ fn target_of(entry: &AuditLog) -> Option<(TargetKind, TargetKey)> {
     Some((kind, named()))
 }
 
-/// The panel page of a target that exists, as a path.
-fn url_for(kind: TargetKind, id: u64) -> laravel::Result<Option<String>> {
-    let url = match kind {
-        TargetKind::Deployment => route!(deployments::show, id)?,
-        TargetKind::Site => route!(sites::show, id)?,
-        TargetKind::Environment => route!(site_environments::edit, id)?,
-        TargetKind::Server => route!(servers::show, id)?,
-        TargetKind::Token => route!(agents::index)?,
-        TargetKind::Channel => route!(notification_settings::show)?,
-        TargetKind::GitHubApp => route!(github_settings::show)?,
-        TargetKind::Team | TargetKind::User => return Ok(None),
+/// The panel page of a target that exists, as a path. `public_id` is the target's, for the
+/// pages that have one in their URL.
+fn url_for(kind: TargetKind, public_id: Option<Uuid>) -> laravel::Result<Option<String>> {
+    let url = match (kind, public_id) {
+        (TargetKind::Deployment, Some(id)) => route!(deployments::show, id)?,
+        (TargetKind::Site, Some(id)) => route!(sites::show, id)?,
+        (TargetKind::Environment, Some(id)) => route!(site_environments::edit, id)?,
+        (TargetKind::Server, Some(id)) => route!(servers::show, id)?,
+        (TargetKind::Token, _) => route!(agents::index)?,
+        (TargetKind::Channel, _) => route!(notification_settings::show)?,
+        (TargetKind::GitHubApp, _) => route!(github_settings::show)?,
+        _ => return Ok(None),
     };
 
     Ok(Some(path_of(&url)))
 }
 
-/// `http://panel.test/sites/3` as `/sites/3`.
+/// `http://panel.test/sites/<id>` as `/sites/<id>`.
 fn path_of(url: &str) -> String {
     match url::Url::parse(url) {
         Ok(parsed) => match parsed.query() {

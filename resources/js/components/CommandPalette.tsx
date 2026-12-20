@@ -29,7 +29,7 @@ import { cn } from '@/lib/cn';
 import { trapTab } from '@/lib/focus';
 import { shortSha } from '@/lib/format';
 import { lookFor, serverStatus, siteStatus, type Tone } from '@/lib/status';
-import type { Id } from '@/types/models';
+import type { PublicId } from '@/types/models';
 import type { PaletteServer, PaletteSite } from '@/types/shared';
 
 import { Icon, type IconSource } from './Icon';
@@ -146,8 +146,8 @@ function recordRecent(item: Recent): void {
 
 // ------------------------------------------------- what the palette knows
 
-const seenSites = new Map<Id, PaletteSite>();
-const seenServers = new Map<Id, PaletteServer>();
+const seenSites = new Map<PublicId, PaletteSite>();
+const seenServers = new Map<PublicId, PaletteServer>();
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null;
@@ -158,7 +158,7 @@ function str(value: unknown): string | undefined {
 }
 
 function rememberSite(value: unknown, serverName?: string): void {
-    if (isRecord(value) && typeof value.id === 'number' && typeof value.domain === 'string') {
+    if (isRecord(value) && typeof value.id === 'string' && typeof value.domain === 'string') {
         const before = seenSites.get(value.id);
         seenSites.set(value.id, {
             id: value.id,
@@ -171,7 +171,7 @@ function rememberSite(value: unknown, serverName?: string): void {
 }
 
 function rememberServer(value: unknown): void {
-    if (isRecord(value) && typeof value.id === 'number' && typeof value.name === 'string') {
+    if (isRecord(value) && typeof value.id === 'string' && typeof value.name === 'string') {
         const before = seenServers.get(value.id);
         seenServers.set(value.id, {
             id: value.id,
@@ -208,7 +208,7 @@ function noteVisit(component: string, props: Record<string, unknown>): void {
     const site = isRecord(props.site) ? props.site : null;
     const server = isRecord(props.server) ? props.server : null;
     const deployment = isRecord(props.deployment) ? props.deployment : null;
-    if (component === 'Sites/Show' && site && typeof site.id === 'number' && typeof site.domain === 'string') {
+    if (component === 'Sites/Show' && site && typeof site.id === 'string' && typeof site.domain === 'string') {
         recordRecent({
             key: `site-${site.id}`,
             kind: 'site',
@@ -220,7 +220,7 @@ function noteVisit(component: string, props: Record<string, unknown>): void {
     } else if (
         component === 'Servers/Show' &&
         server &&
-        typeof server.id === 'number' &&
+        typeof server.id === 'string' &&
         typeof server.name === 'string'
     ) {
         recordRecent({
@@ -231,7 +231,7 @@ function noteVisit(component: string, props: Record<string, unknown>): void {
             href: `/servers/${server.id}`,
             tone: lookFor(serverStatus, str(server.status)).tone,
         });
-    } else if (component === 'Deployments/Show' && deployment && typeof deployment.id === 'number') {
+    } else if (component === 'Deployments/Show' && deployment && typeof deployment.id === 'string') {
         const domain = site && typeof site.domain === 'string' ? site.domain : 'a site';
         recordRecent({
             key: `deployment-${deployment.id}`,
@@ -429,8 +429,8 @@ export function CommandPalette() {
         }
         // The shared index is the whole team, fresh on every visit, so it wins over what this
         // session saw (which may hold deleted sites). Seen details (a SHA, an IP) fill its gaps.
-        const sites = new Map<Id, PaletteSite>();
-        const servers = new Map<Id, PaletteServer>();
+        const sites = new Map<PublicId, PaletteSite>();
+        const servers = new Map<PublicId, PaletteServer>();
         if (shared?.sites) {
             shared.sites.forEach((site) => sites.set(site.id, { ...seenSites.get(site.id), ...site }));
         } else {
@@ -458,7 +458,7 @@ export function CommandPalette() {
                 hint: recent.hint,
                 tone: recent.tone,
                 icon: recent.kind === 'deployment' ? 'deploy' : undefined,
-                site: recent.kind === 'site' ? sites.get(Number(recent.key.slice(5))) : undefined,
+                site: recent.kind === 'site' ? sites.get(recent.key.slice(5)) : undefined,
                 typedOnly: false,
                 run: visit(recent.href),
             });
