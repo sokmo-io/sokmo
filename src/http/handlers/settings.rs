@@ -5,6 +5,11 @@ use laravel::model::update;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 
+/// `/settings` has no page of its own: it opens the first section.
+pub async fn index() -> Redirect {
+    redirect!(show)
+}
+
 pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
     Team::current(&user).await?;
     let ssh_key_count = SshKey::query().filter(SshKey::user_id.eq(user.id)).count().await?;

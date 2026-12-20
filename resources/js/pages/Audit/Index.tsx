@@ -127,7 +127,35 @@ const verbs: Record<string, Verb> = {
     list_servers: verb('listed the servers', 'list the servers'),
     'team.switch': verb('switched to the team', 'switch to the team'),
     login: verb('signed in', 'sign in'),
+    deploy: verb('deployed', 'deploy'),
+    'environment.push': verb('pushed the environment to', 'push the environment to'),
+    'environment.reveal': verb('revealed a Config value on', 'reveal a Config value on'),
+    'server.connect.create': verb('made an install command for', 'make an install command for'),
+    create_connect_command: verb('made an install command for', 'make an install command for'),
+    'server.connect.use': verb('connected the server', 'connect the server'),
+    'server.agent': verb('installed the agent on', 'install the agent on'),
+    'agent.update': verb('updated the agent on', 'update the agent on'),
+    'server.postgres_restart': verb('restarted PostgreSQL on', 'restart PostgreSQL on'),
+    'ssh_key.create': verb('added the SSH key', 'add the SSH key'),
+    'ssh_key.delete': verb('removed the SSH key', 'remove the SSH key'),
+    'ssh_access.grant': verb('granted SSH access to', 'grant SSH access to'),
+    'ssh_access.revoke': verb('revoked SSH access to', 'revoke SSH access to'),
+    'github.register': verb('registered the GitHub App', 'register the GitHub App'),
+    'github.install': verb('installed the GitHub App', 'install the GitHub App'),
+    // The target is the account's email; the sentence already says whose account it is.
+    'two_factor.enable': verb('turned on two-factor sign-in', 'turn on two-factor sign-in'),
+    'two_factor.disable': verb('turned off two-factor sign-in', 'turn off two-factor sign-in'),
+    create_site: verb('created the site', 'create the site'),
+    site_status: verb('checked the status of', 'check the status of'),
+    deploy_log: verb('read the deploy log of', 'read the deploy log of'),
+    app_log: verb('read the app log of', 'read the app log of'),
+    list_repositories: verb('listed the GitHub repositories', 'list the GitHub repositories'),
+    list_branches: verb('listed the branches of', 'list the branches of'),
+    dns_status: verb('checked the DNS of', 'check the DNS of'),
 };
+
+/** Actions whose target would only repeat the person (their own email). */
+const untargeted = new Set(['two_factor.enable', 'two_factor.disable', 'login']);
 
 function sentence(entry: AuditEntry): string {
     if (entry.action === 'oauth.grant') {
@@ -137,7 +165,7 @@ function sentence(entry: AuditEntry): string {
         return `blocked a reused refresh token for ${entry.target} and disconnected the app.`;
     }
     const known = verbs[entry.action];
-    const target = entry.target ?? '';
+    const target = untargeted.has(entry.action) ? '' : (entry.target ?? '');
     const over = entry.actor_type === 'agent' ? ' over MCP' : '';
     const kind = resultKind(entry.result);
     if ((entry.action === 'environment.reveal' || entry.action === 'get_env') && entry.result === 'succeeded') {
