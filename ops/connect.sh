@@ -1,0 +1,181 @@
+#!/bin/sh
+# Inspect the host, authorize one temporary key, then let the panel take over.
+set -eu
+export LC_ALL=C
+umask 077
+panel_url='@PANEL@'
+server_url='@PANEL@/servers/@SERVER@'
+endpoint="$panel_url/connect/@TOKEN@"
+source_ip='@SOURCE@'
+key='@KEY@'
+keys=/root/.ssh/authorized_keys
+
+check() {
+    if "$1"; then
+        printf '[ok] %s\n' "$2"
+    else
+        printf '[fail] %s. %s\n' "$2" "$3"
+        passed=false
+    fi
+}
+
+# Read token-bearing URLs from stdin so they stay out of the process list.
+panel_wget() {
+    wget --no-config -q -t 1 --max-redirect=0 -i - "$@"
+}
+
+reachable() {
+    if command -v curl >/dev/null; then
+        printf 'url = "%s"\n' "$1" | curl -q -fs --max-time 15 --proto '=https' -o /dev/null -K -
+    else
+        printf '%s\n' "$1" | panel_wget -T 15 -O /dev/null
+    fi
+}
+
+send_report() {
+    if command -v curl >/dev/null; then
+        curl -q -fs --max-time 30 --proto '=https' -H 'Content-Type: application/json' --data-binary @- -K /dev/fd/3 3<<CONFIG
+url = "$endpoint/report"
+CONFIG
+    else
+        # wget requires a regular file for the request body.
+        report=$(mktemp) || return 1
+        trap 'rm -f "$report"' EXIT
+        cat > "$report" || return 1
+        printf '%s\n' "$endpoint/report" | panel_wget -T 30 -O - --header='Content-Type: application/json' --post-file="$report"
+    fi
+}
+
+# @APT_MIRRORS@
+
+# Prefer the address seen by the panel only if it belongs to this machine.
+addresses() {
+    ip -o address show scope global 2>/dev/null | awk '{split($4,a,"/"); print a[1]}'
+    if command -v cloud-init >/dev/null; then
+        cloud-init query ds.meta_data.public_ipv4 2>/dev/null || :
+    fi
+}
+
+install_key() {
+    [ ! -L /root/.ssh ] && [ ! -L "$keys" ] || return 1
+    mkdir -p /root/.ssh && touch "$keys" &&
+        chown root:root /root/.ssh "$keys" &&
+        chmod 700 /root/.ssh && chmod 600 "$keys" || return 1
+    if ! awk -v blob="$blob" '$1=="ssh-ed25519" && $2==blob {seen=1} END {exit !seen}' "$keys"; then
+        printf '\n%s\n' "$key" >> "$keys" || return 1
+    fi
+}
+
+main() {
+    if [ "$(id -u)" != 0 ]; then
+        echo '[fail] Run this command as root or use sudo bash.' >&2
+        exit 1
+    fi
+    passed=true
+    ubuntu=false
+    if [ -r /etc/os-release ] && (
+        # shellcheck source=/dev/null
+        . /etc/os-release
+        [ "$ID" = ubuntu ] && [ "$VERSION_ID" = 24.04 ]
+    ); then ubuntu=true; fi
+    check "$ubuntu" 'Ubuntu 24.04' 'Use a fresh Ubuntu 24.04 image.'
+    arch=false
+    if [ "$(uname -m)" = x86_64 ]; then arch=true; fi
+    check "$arch" 'x86-64' 'Choose an x86-64 machine.'
+    systemd=false
+    if [ "$(cat /proc/1/comm)" = systemd ]; then systemd=true; fi
+    check "$systemd" 'systemd is PID 1' 'Boot with systemd.'
+    container=false
+    if systemd-detect-virt --container --quiet 2>/dev/null || [ -d /proc/vz ] || [ -e /.dockerenv ]; then
+        container=true
+    fi
+    check "$(if "$container"; then echo false; else echo true; fi)" 'Outside a container' 'Use a VM instead of OpenVZ or LXC.'
+    ram=$(awk '/^MemTotal:/ {print int($2/1024)}' /proc/meminfo)
+    cpus=$(nproc)
+    disk=$(df -Pm / | awk 'NR==2 {print $2}')
+    free=$(df -Pm / | awk 'NR==2 {print $4}')
+    if [ "$ram" -ge 900 ]; then
+        printf '[ok] %s MB RAM\n' "$ram"
+    else
+        printf '[fail] Needs at least 1 GB of RAM (found %s MB)\n' "$ram"
+        passed=false
+    fi
+    enough=false
+    if [ "$free" -ge 2048 ]; then enough=true; fi
+    check "$enough" "$free MB free on /" 'Free at least 2 GB on /.'
+    panel=false
+    if reachable "$panel_url/up"; then panel=true; fi
+    check "$panel" 'Panel HTTPS' 'Allow outbound HTTPS to the panel.'
+    if check_apt_mirrors; then
+        mirrors=true
+        echo '[ok] Ubuntu mirrors'
+    else
+        mirrors=false
+        passed=false
+    fi
+    for service in nginx apache2 mysql postgresql; do
+        if systemctl is-active --quiet "$service" 2>/dev/null; then
+            printf '[warn] %s already runs here. A fresh server is recommended.\n' "$service"
+        fi
+    done
+
+    host=$(hostname | tr -cd 'a-zA-Z0-9._-')
+    ips=$(addresses)
+    ipv4=$(printf '%s\n' "$ips" | awk -F. -v src="$source_ip" '
+        NF==4 && /^[0-9.]+$/ && $1>0 && $1<224 && $1!=10 && $1!=127 &&
+        !($1==192 && $2==168) && !($1==172 && $2>=16 && $2<32) &&
+        !($1==169 && $2==254) && !($1==100 && $2>=64 && $2<128) {
+            if (!ip || $0==src) ip=$0
+        } END {if(ip) print "\"" ip "\""; else print "null"}')
+    ipv6=$(printf '%s\n' "$ips" | awk -v src="$source_ip" '/^[23][0-9a-fA-F:]*:/ && /^[0-9a-fA-F:]+$/ {
+        if (!ip || $0==src) ip=$0
+    } END {if(ip) print "\"" ip "\""; else print "null"}')
+    public=false
+    if [ "$ipv4$ipv6" != nullnull ]; then public=true; fi
+    check "$public" 'Public IP' 'Assign a public IP to the server.'
+
+    config=$(/usr/sbin/sshd -T -C user=root,host=localhost,addr=127.0.0.1 2>/dev/null || :)
+    ports=$(printf '%s\n' "$config" | awk '$1=="port" && $2~/^[0-9]+$/ {printf "%s%d",sep,$2;sep=","}')
+    ssh=false
+    if [ -n "$ports" ]; then ssh=true; fi
+    check "$ssh" "SSH ports $ports" 'Start OpenSSH and check sshd -T.'
+    host_key=$(awk '$1=="ssh-ed25519" && $2~/^[A-Za-z0-9+\/=]+$/ {print $1,$2; exit}' /etc/ssh/ssh_host_ed25519_key.pub 2>/dev/null || :)
+    has_key=false
+    if [ -n "$host_key" ]; then has_key=true; fi
+    check "$has_key" 'Ed25519 host key' 'Run ssh-keygen -A.'
+    root_login=false
+    if printf '%s\n' "$config" | grep -Eq '^permitrootlogin (yes|prohibit-password|without-password)$' &&
+        printf '%s\n' "$config" | grep -qx 'pubkeyauthentication yes'; then root_login=true; fi
+    check "$root_login" 'Root key login' 'Sokmo needs root key login during setup. Set PermitRootLogin prohibit-password and PubkeyAuthentication yes, then reload SSH.'
+
+    blob=$(printf '%s\n' "$key" | awk '{print $2}')
+    fingerprints=$(awk -v blob="$blob" '$1~/^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp[0-9]+)$/ && $2!=blob {print $1,$2}' "$keys" 2>/dev/null |
+        ssh-keygen -lf - -E sha256 2>/dev/null |
+        awk '$2~/^SHA256:/ {printf "%s\"%s\"",sep,$2;sep=","}')
+    installed=false
+    if "$passed"; then
+        # A saved copy of an expired script must not reinstall the retired key.
+        if ! reachable "$endpoint"; then
+            echo '[fail] Get a new command from the panel.'
+            exit 1
+        fi
+        if install_key; then installed=true; fi
+        check "$installed" 'Sokmo key added' 'Check permissions on /root/.ssh.'
+    fi
+
+    if ! reply=$(send_report <<REPORT
+{"hostname":"$host","ipv4":$ipv4,"ipv6":$ipv6,"ports":[$ports],"host_key":"$host_key","root_keys":[$fingerprints],
+"ram_mb":$ram,"cpus":$cpus,"disk_mb":$disk,"free_mb":$free,"ubuntu":$ubuntu,"x86_64":$arch,"systemd":$systemd,
+"container":$container,"panel":$panel,"mirrors":$mirrors,"failed_mirrors":[${failed_mirrors:-}],"root_login":$root_login,"installed":$installed}
+REPORT
+    ); then
+        echo '[fail] Could not send the report. Check HTTPS and retry if the command is still valid.'
+        exit 1
+    fi
+    case "$reply" in
+        *'"connected":true'*) printf 'Connected to Sokmo. Setup continues in your panel: %s\n' "$server_url" ;;
+        *'"retryable":true'*) echo '[fail] Fix the checks above and rerun this command before it expires.'; exit 1 ;;
+        *) echo '[fail] Check the server details in the panel before getting a new command.'; exit 1 ;;
+    esac
+}
+main

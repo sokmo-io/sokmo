@@ -10,7 +10,7 @@ use sokmo_engine::{ProvisionOutcome, ProvisionPlan, ProvisionScripts, ServerTarg
 use crate::actions::server_agents;
 use crate::config::sokmo::Sokmo;
 use crate::models::{ActorType, AuditLog, PROVISION_STEPS, ProvisionStep, Server, ServerStatus, StepStatus};
-use crate::models::{SshKey, Team, TeamRole};
+
 use crate::notifications;
 use crate::services::remote::Remote;
 use crate::services::step_log::{self, StepSink};
@@ -64,20 +64,7 @@ impl ProvisionServer {
                                 .ssh_public_key
                                 .as_deref()
                                 .and_then(crate::services::ssh_keys::fingerprint);
-                            let owners: Vec<_> = Team::find_or_fail(server.team_id)
-                                .await?
-                                .users()
-                                .joined()
-                                .get()
-                                .await?
-                                .into_iter()
-                                .filter(|member| member.join.role == TeamRole::Owner)
-                                .map(|member| member.model.id)
-                                .collect();
-                            let keys = SshKey::query()
-                                .filter(SshKey::user_id.is_in(owners))
-                                .pluck(SshKey::fingerprint)
-                                .await?;
+                            let keys = crate::actions::connect::owner_keys(&server).await?;
                             plan = plan.require_owner_key(keys, panel.as_deref());
                         }
                         let (observer, events) = step_log::channel();

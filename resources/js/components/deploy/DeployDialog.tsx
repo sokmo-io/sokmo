@@ -2,7 +2,8 @@ import { router } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/Button';
 import { Dialog } from '@/components/Dialog';
-import { FormAlert } from '@/components/FormAlert';
+import { formatDateTime } from '@/lib/format';
+import { Banner, FormAlert } from '@/components/FormAlert';
 import { panelConnected, panelUnavailable } from '@/lib/panelConnection';
 
 interface Plan {
@@ -11,6 +12,8 @@ interface Plan {
     branch: string;
     sha: string;
     message: string;
+    rolled_back_at: string | null;
+    failed_at: string | null;
     redeploy: boolean;
     live_sha: string | null;
 }
@@ -98,7 +101,19 @@ export function DeployDialog() {
                     <p>
                         {plan.server} · <code>{plan.branch}</code>
                     </p>
-                    <p className="font-medium">{plan.message}</p>
+                    <p className="font-medium whitespace-pre-wrap">{plan.message || 'Commit message unavailable'}</p>
+                    {plan.rolled_back_at ? (
+                        <Banner tone="warning">
+                            This commit failed its health check on {formatDateTime(plan.rolled_back_at)} and was rolled
+                            back
+                        </Banner>
+                    ) : (
+                        plan.failed_at && (
+                            <Banner tone="warning">
+                                This commit failed to deploy on {formatDateTime(plan.failed_at)}.
+                            </Banner>
+                        )
+                    )}
                     <code className="select-all rounded-md bg-sunken p-2 text-xs">{plan.sha}</code>
                     <p>
                         {plan.redeploy

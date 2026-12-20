@@ -38,7 +38,7 @@ beforeEach(() => {
     vi.useFakeTimers();
     vi.stubGlobal('window', Object.assign(new EventTarget(), { setTimeout, clearTimeout }));
     vi.stubGlobal('document', {
-        body: { append },
+        body: { prepend: append },
         querySelector: () => null,
         createElement: () => ({ append, remove, setAttribute: vi.fn() }),
     });
@@ -68,6 +68,7 @@ it('suppresses upstream HTML and retries the requested GET', () => {
     const button = append.mock.calls[0][0];
     expect(button.textContent).toBe('Try again');
     expect(append.mock.calls[1][0].textContent).toContain("Can't reach the Sokmo panel");
+    expect(append.mock.calls[1][0].className).not.toMatch(/fixed|absolute/);
     fire('finish', { visit: { url } });
     button.onclick();
     expect(visit).toHaveBeenCalledWith(url);

@@ -17,7 +17,7 @@ pub async fn handle(request: Request) -> laravel::Result<http::Response<McpBody>
     let app_url = &laravel::config().app.url;
     let call = Arc::new(Call::new(Some(request.ip())));
     let service = McpService::new(
-        Arc::new(Panel::new(context.clone())),
+        Arc::new(Panel::new(context.clone(), Arc::clone(&call))),
         Arc::new(Tokens::new(context.clone(), Arc::clone(&call))),
         Arc::new(Audit::new(context, call)),
         McpConfig::default()

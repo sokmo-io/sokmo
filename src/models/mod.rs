@@ -1,5 +1,6 @@
 mod access_token;
 mod audit_log;
+mod connect_token;
 mod daemon;
 mod deployment;
 mod github_app;
@@ -17,6 +18,7 @@ mod user;
 
 pub use access_token::{AccessToken, AccessTokenPolicy, NewToken, TokenScope};
 pub use audit_log::{ActorType, AuditLog};
+pub use connect_token::ConnectToken;
 pub use daemon::{Daemon, DaemonKind, DaemonStatus};
 pub use deployment::{
     Deployment, DeploymentFactory, DeploymentPolicy, DeploymentStatus, DeploymentStep, StepStatus, Trigger,

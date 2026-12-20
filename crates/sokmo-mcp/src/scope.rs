@@ -18,7 +18,7 @@ pub enum Scope {
     Read,
     /// Everything in `read`, plus deploy, roll back and restart.
     Deploy,
-    /// Everything in `deploy`, plus the admin tools planned for v0.2.
+    /// Everything in `deploy`, plus creating server connect commands.
     Admin,
 }
 
@@ -83,9 +83,13 @@ mod tests {
     }
 
     #[test]
-    fn deploy_and_admin_tokens_call_every_v0_1_tool() {
+    fn only_admin_can_create_connect_commands() {
         for tool in ToolName::ALL {
-            assert!(authorize(Scope::Deploy, tool), "{tool}");
+            assert_eq!(
+                authorize(Scope::Deploy, tool),
+                tool != ToolName::CreateConnectCommand,
+                "{tool}"
+            );
             assert!(authorize(Scope::Admin, tool), "{tool}");
         }
     }

@@ -159,6 +159,7 @@ async fn a_provisioning_server_shows_its_steps(app: Application) -> laravel::Res
                 .equals("tuning_error", serde_json::Value::Null)
                 .equals("agent_required", "0.6.0")
                 .equals("console_access", false)
+                .has("connection")
                 .equals("reboot_window", false)
                 .equals("postgres_restart_pending", false)
                 .equals("postgres_version", 18)
@@ -403,7 +404,7 @@ async fn the_agents_and_audit_pages_render(app: Application) -> laravel::Result<
             token.has("id").equals("name", "Claude Code").equals("scope", "deploy").has("last_used_at").has("created_at").has_count("calls_per_day", 14)
         })
         .equals("mcp_url", format!("{}/mcp", laravel::config().app.url.trim_end_matches('/')))
-        .has_count("tools", 8)
+        .has_count("tools", 9)
         .equals("tools.5", json!({ "name": "deploy_site", "scope": "deploy", "description": "Deploy a recorded release by its full SHA" }))
         .equals("can_manage", true);
 

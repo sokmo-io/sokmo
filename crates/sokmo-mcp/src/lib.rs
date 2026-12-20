@@ -41,9 +41,9 @@ pub use audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
 pub use auth::{TokenVerifier, VerifyError};
 pub use http::{McpBody, McpConfig, McpService};
 pub use panel::{
-    AppLog, Caller, Daemon, DaemonKind, DaemonRestarted, DeployLog, Deployment, DeploymentStarted, DeploymentStatus,
-    DeploymentStep, FailureKind, HealthCheck, MAX_APP_LOG_LINES, PanelApi, PanelError, Provider, Release, Runtime,
-    Server, ServerList, ServerStatus, Site, SiteList, SiteState, SiteStatus, StepStatus, Trigger,
+    AppLog, Caller, ConnectCommand, Daemon, DaemonKind, DaemonRestarted, DeployLog, Deployment, DeploymentStarted,
+    DeploymentStatus, DeploymentStep, FailureKind, HealthCheck, MAX_APP_LOG_LINES, PanelApi, PanelError, Provider,
+    Release, Runtime, Server, ServerList, ServerStatus, Site, SiteList, SiteState, SiteStatus, StepStatus, Trigger,
 };
 pub use scope::{ParseScopeError, Scope, authorize};
 pub use server::{FORBIDDEN, SokmoMcp};

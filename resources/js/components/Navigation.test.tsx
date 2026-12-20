@@ -36,7 +36,7 @@ it('keeps a saved server out of the running setup progress bar', () => {
         sites: [],
     };
     const waiting = renderToStaticMarkup(<ServerCard server={{ ...server, status: 'waiting' }} />);
-    expect(waiting).toContain('Waiting for its key');
+    expect(waiting).toContain('Waiting for setup');
     expect(waiting).not.toContain('Step 1 of 8');
     expect(renderToStaticMarkup(<ServerCard server={{ ...server, status: 'provisioning' }} />)).toContain(
         'Step 1 of 8, running',

@@ -297,3 +297,28 @@ async fn requests_from_another_browser_origin_are_refused(app: Application) -> l
 
     Ok(())
 }
+
+fn https_panel() -> Application {
+    app::testing::configure()
+        .with_env("APP_URL", "https://localhost")
+        .create()
+}
+
+#[laravel::test(app=https_panel)]
+async fn connect_tool_binds_the_draft_to_the_admin_tokens_user_and_team(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let token = AccessToken::issue(&user, "agent", TokenScope::Admin).await?;
+    let result = mcp(&app, Some(&token.plain_text), call("create_connect_command", json!({})))
+        .await
+        .json();
+    let command = &result["result"]["structuredContent"];
+    let curl = command["command"].as_str().unwrap();
+    assert!(curl.starts_with("curl -fsSL https://localhost/connect/"));
+    assert_eq!(command["wget_command"], curl.replacen("curl -fsSL", "wget -qO-", 1));
+    assert!(command["expires_at"].is_string());
+    let server = Server::first_where(Server::team_id.eq(team.id)).await?.or_abort(500)?;
+    let issued = app::models::ConnectToken::for_server(server.id).await?.or_abort(500)?;
+    assert_eq!(issued.user_id, user.id);
+    assert_eq!(issued.team_id, team.id);
+    Ok(())
+}

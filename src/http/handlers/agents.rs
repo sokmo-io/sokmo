@@ -30,7 +30,7 @@ struct Tool {
 }
 
 /// The v0.1 MCP tools, as `docs/mcp.md` lists them...
-const TOOLS: [Tool; 8] = [
+const TOOLS: [Tool; 9] = [
     Tool {
         name: "list_servers",
         scope: TokenScope::Read,
@@ -70,6 +70,11 @@ const TOOLS: [Tool; 8] = [
         name: "restart_daemon",
         scope: TokenScope::Deploy,
         description: "Restart the web server or a worker unit",
+    },
+    Tool {
+        name: "create_connect_command",
+        scope: TokenScope::Admin,
+        description: "Get a one-time command to connect a new server",
     },
 ];
 

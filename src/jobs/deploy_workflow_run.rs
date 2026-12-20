@@ -49,7 +49,13 @@ impl DeployWorkflowRun {
             }),
         )
         .await?;
+        let message = if self.message.is_empty() {
+            release.message.clone()
+        } else {
+            self.message
+        };
         update!(release {
+            message,
             github_installation_id: Some(self.installation_id),
             github_run_id: Some(self.run_id),
             github_artifact_id: Some(artifact.id),

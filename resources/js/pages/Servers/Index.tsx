@@ -65,8 +65,8 @@ export default function ServersIndex({ servers }: ServersIndexPageProps) {
                         )
                     }
                 >
-                    Paste the IP of a fresh Ubuntu 24.04 server. Sokmo sets it up with a deploy user, SSH keys only, a
-                    firewall, PostgreSQL and Caddy.
+                    Run one command on a fresh Ubuntu 24.04 server. Sokmo sets up SSH, the firewall, PostgreSQL and
+                    Caddy.
                 </EmptyState>
             ) : (
                 <Card as="section" aria-labelledby="servers-title">
@@ -85,7 +85,7 @@ export default function ServersIndex({ servers }: ServersIndexPageProps) {
                                         { key: 'ready', label: 'Ready', value: counts.ready, tone: 'ok' },
                                         {
                                             key: 'waiting',
-                                            label: 'Waiting for its key',
+                                            label: 'Waiting for setup',
                                             value: counts.waiting,
                                             tone: 'off',
                                         },

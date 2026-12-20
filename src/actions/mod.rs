@@ -1,4 +1,5 @@
 pub mod agent_updates;
+pub mod connect;
 pub mod deployments;
 pub mod environments;
 pub mod health;

@@ -30,6 +30,7 @@ use crate::support::redact::Redactor;
 type Result<T> = std::result::Result<T, PanelError>;
 
 pub struct Panel {
+    call: Arc<Call>,
     context: Context,
 }
 
@@ -79,8 +80,8 @@ impl Call {
 }
 
 impl Panel {
-    pub fn new(context: Context) -> Self {
-        Self { context }
+    pub fn new(context: Context, call: Arc<Call>) -> Self {
+        Self { context, call }
     }
 }
 
@@ -242,6 +243,38 @@ async fn kept_releases(site: &Site) -> Result<Vec<Release>> {
 }
 
 impl PanelApi for Panel {
+    async fn create_connect_command(&self, caller: &Caller) -> Result<sokmo_mcp::ConnectCommand> {
+        use crate::models::{POSTGRES_DEFAULT, ServerPolicy, User};
+        use laravel::prelude::*;
+        let denied = || PanelError::Conflict("An active admin token from an owner or admin is required.".into());
+        let token_id = self.call.token_id().ok_or_else(denied)?;
+        self.context
+            .clone()
+            .scope(async move {
+                let token = AccessToken::find(token_id)
+                    .await
+                    .map_err(internal)?
+                    .ok_or_else(denied)?;
+                let user = User::find_or_fail(token.user_id).await.map_err(internal)?;
+                if token.scope != TokenScope::Admin
+                    || team(caller) != token.team_id
+                    || user.current_team_id != token.team_id
+                    || !user.can(ServerPolicy::create, ()).await.map_err(internal)?
+                {
+                    return Err(denied());
+                }
+                let command = actions::connect::draft(&user, None, POSTGRES_DEFAULT)
+                    .await
+                    .map_err(internal)?;
+                Ok(sokmo_mcp::ConnectCommand {
+                    command: command.command,
+                    wget_command: command.wget_command,
+                    expires_at: time(command.expires_at),
+                })
+            })
+            .await
+    }
+
     async fn list_servers(&self, caller: &Caller) -> Result<Vec<sokmo_mcp::Server>> {
         let team = team(caller);
         self.context
@@ -259,7 +292,11 @@ impl PanelApi for Panel {
                     .map(|server| sokmo_mcp::Server {
                         id: signed(server.id),
                         name: server.name,
-                        ip_address: server.ip_address.to_string(),
+                        ip_address: if server.ip_address.is_unspecified() {
+                            String::new()
+                        } else {
+                            server.ip_address.to_string()
+                        },
                         provider: match server.provider {
                             crate::models::Provider::Digitalocean => sokmo_mcp::Provider::Digitalocean,
                             crate::models::Provider::Hetzner => sokmo_mcp::Provider::Hetzner,

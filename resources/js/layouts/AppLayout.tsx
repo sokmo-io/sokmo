@@ -110,6 +110,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                     <MobileBar drawerOpen={drawerOpen} onOpen={() => setDrawerOpen(true)} menuButton={menuButton} />
                     <MobileTabs />
 
+                    <div id="connection-notice" className="px-3 empty:hidden" />
                     <main
                         id="main"
                         tabIndex={-1}

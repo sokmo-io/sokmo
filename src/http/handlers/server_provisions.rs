@@ -3,8 +3,7 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 
 use crate::http::handlers::servers;
-use crate::jobs::ProvisionServer;
-use crate::models::{AuditLog, Server, ServerPolicy, ServerStatus, User};
+use crate::models::{AuditLog, ConnectToken, Server, ServerPolicy, ServerStatus, User};
 
 #[laravel::input]
 #[validate(authorize(ServerPolicy::provision, route))]
@@ -21,13 +20,32 @@ pub async fn store(
 ) -> laravel::Result<Redirect> {
     let id = server.public_id;
     let name = laravel::db::transaction(async |_| {
-        let mut current = Server::query()
+        let current = Server::query()
             .filter(Server::id.eq(server.id))
             .lock_for_update()
             .first_or_fail()
             .await?;
         if current.status == ServerStatus::Ready {
             invalid!(server => "This server is already provisioned.");
+        }
+        if current.ip_address.is_unspecified() {
+            invalid!(server => "Connect the server first.");
+        }
+        if let Some(token) = ConnectToken::for_server(current.id).await? {
+            if token
+                .report
+                .as_ref()
+                .and_then(|r| r["failures"].as_array())
+                .is_none_or(|errors| !errors.is_empty())
+            {
+                invalid!(server => "Fix the failed checks and run the connect command again.");
+            }
+            if current.status == ServerStatus::Waiting
+                && !input.console_access
+                && crate::actions::connect::owner_keys(&current).await?.is_empty()
+            {
+                invalid!(server => "Add an owner’s key in Settings or confirm console access.");
+            }
         }
         let address = format!("{}:{}", current.ip_address, current.ssh_port);
         if current.ip_address != server.ip_address
@@ -37,13 +55,8 @@ pub async fn store(
             invalid!(server => "The server address changed. Reload before starting setup.");
         }
         let console_access = current.console_access || input.console_access;
-        laravel::model::update!(current {
-            status: ServerStatus::Provisioning,
-            console_access
-        })
-        .await?;
         let name = current.name.clone();
-        ProvisionServer { server: current }.dispatch().await?;
+        crate::actions::connect::start(current, console_access).await?;
         AuditLog::user(
             &user,
             "server.provision",

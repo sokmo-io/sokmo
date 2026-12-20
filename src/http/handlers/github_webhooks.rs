@@ -76,13 +76,7 @@ pub async fn store(request: Request) -> Answer {
                     sha: run.head_sha.to_lowercase(),
                     run_id: run.id,
                     installation_id,
-                    message: run.head_commit.as_ref().map(|c| c.message.clone()).unwrap_or_else(|| {
-                        format!(
-                            "{} #{} on {branch}",
-                            run.name.as_deref().unwrap_or("Workflow"),
-                            run.run_number
-                        )
-                    }),
+                    message: run.head_commit.as_ref().map(|c| c.message.clone()).unwrap_or_default(),
                 }
                 .dispatch()
                 .await?;

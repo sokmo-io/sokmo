@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::actions::deployments::{self, Actor, SiteBusy};
 use crate::http::handlers;
-use crate::models::{Release, Site, SitePolicy, Trigger, User};
+use crate::models::{Deployment, DeploymentStatus, Release, Site, SitePolicy, Trigger, User};
 use crate::services::github::GitHub;
 
 #[laravel::query]
@@ -27,18 +27,38 @@ pub async fn show(
     let release = if let Some(sha) = input.sha {
         Some(site.releases().filter(Release::sha.eq(sha)).first_or_fail().await?)
     } else {
-        site.releases()
-            .filter(Release::github_artifact_id.is_not_null() | Release::github_run_id.is_not_null())
-            .order_by(Release::created_at.desc())
-            .order_by(Release::id.desc())
-            .first()
-            .await?
-            .or_else(|| site.current_release.as_ref().cloned())
+        deployments::deploy_target(&site).await?
     };
-    let (sha, message) = match release {
-        Some(release) => (release.sha, release.message),
+    let (sha, message, rolled_back_at, failed_at) = match release {
+        Some(release) => {
+            let prior = site
+                .deployments()
+                .filter(Deployment::release_id.eq(release.id))
+                .order_by(Deployment::id.desc());
+            let rolled_back = prior
+                .clone()
+                .filter(Deployment::status.eq(DeploymentStatus::RolledBack))
+                .first()
+                .await?;
+            let failed = prior
+                .filter(Deployment::status.eq(DeploymentStatus::Failed))
+                .first()
+                .await?;
+            let message = github.commit_message(&site, &release).await;
+            (
+                release.sha,
+                message,
+                rolled_back.map(|d| d.finished_at.unwrap_or(d.created_at)),
+                failed.map(|d| d.finished_at.unwrap_or(d.created_at)),
+            )
+        }
         None => match github.latest_build(&site).await {
-            Ok(Some(build)) => (build.sha, build.message),
+            Ok(Some(build)) => (build.sha, build.message, None, None),
+            Ok(None) if site.deployments().exists().await? => {
+                return Ok(Json(
+                    json!({"error":"No healthy or untried build yet. Choose a commit from Deployments to retry."}),
+                ));
+            }
             Ok(None) => {
                 return Ok(Json(
                     json!({"error":format!("No successful build of {} yet.",site.branch)}),
@@ -52,9 +72,11 @@ pub async fn show(
         },
     };
     let live = site.current_release.as_ref().map(|r| &r.sha);
-    Ok(Json(
-        json!({"site":site.domain,"server":site.server.name,"branch":site.branch,"sha":sha,"message":message,"redeploy":live==Some(&sha),"live_sha":live}),
-    ))
+    Ok(Json(json!({
+        "site":site.domain,"server":site.server.name,"branch":site.branch,
+        "sha":sha,"message":message,"redeploy":live==Some(&sha),"live_sha":live,
+        "rolled_back_at":rolled_back_at,"failed_at":failed_at
+    })))
 }
 
 #[laravel::input]

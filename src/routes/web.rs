@@ -2,7 +2,7 @@ use laravel::auth::{Authenticate, RedirectIfAuthenticated};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    access_tokens, agents, audit_logs, deployments, github_settings, overview, owner_setup, server_agents,
+    access_tokens, agents, audit_logs, connections, deployments, github_settings, overview, owner_setup, server_agents,
     server_host_keys, server_maintenance, server_provisions, servers, sessions, settings, site_deployments,
     site_environments, site_restarts, site_rollbacks, site_setups, site_ssh_keys, sites, ssh_keys, team_switches,
     teams, two_factor, two_factor_challenges,
@@ -30,6 +30,8 @@ pub fn routes(route: &mut Router) {
 
         route.get("/servers", servers::index);
         route.get("/servers/create", servers::create);
+        route.post("/servers/connect", connections::store);
+        route.post("/servers/{server}/connect", connections::update);
         route.post("/servers", servers::store);
         route.get("/servers/{server}", servers::show);
         route.put("/servers/{server}", servers::update);

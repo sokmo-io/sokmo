@@ -15,6 +15,8 @@ use crate::scope::Scope;
 /// One of Sokmo's MCP tools.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ToolName {
+    /// `create_connect_command`
+    CreateConnectCommand,
     /// `list_servers`
     ListServers,
     /// `list_sites`
@@ -35,7 +37,7 @@ pub enum ToolName {
 
 impl ToolName {
     /// Every tool, in the order of `docs/mcp.md`.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::ListServers,
         Self::ListSites,
         Self::SiteStatus,
@@ -44,12 +46,14 @@ impl ToolName {
         Self::DeploySite,
         Self::RollbackSite,
         Self::RestartDaemon,
+        Self::CreateConnectCommand,
     ];
 
     /// The name agents call.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::CreateConnectCommand => "create_connect_command",
             Self::ListServers => "list_servers",
             Self::ListSites => "list_sites",
             Self::SiteStatus => "site_status",
@@ -65,6 +69,7 @@ impl ToolName {
     #[must_use]
     pub const fn required_scope(self) -> Scope {
         match self {
+            Self::CreateConnectCommand => Scope::Admin,
             Self::ListServers | Self::ListSites | Self::SiteStatus | Self::DeployLog | Self::AppLog => Scope::Read,
             Self::DeploySite | Self::RollbackSite | Self::RestartDaemon => Scope::Deploy,
         }
@@ -74,6 +79,9 @@ impl ToolName {
     #[must_use]
     pub const fn description(self) -> &'static str {
         match self {
+            Self::CreateConnectCommand => {
+                "Create a new server using its hostname and PostgreSQL 18. Return curl and wget commands sharing one secret token and a one-hour expiry. Admin only. Run either command. Never log or share either one."
+            }
             Self::ListServers => {
                 "List the team's servers with their id, IP address, size and provisioning \
                  status (provisioning, ready or failed). Use a server id with list_sites. \
@@ -127,6 +135,9 @@ impl ToolName {
     pub fn definition(self) -> Tool {
         let tool = Tool::new(self.as_str(), self.description(), rmcp::model::JsonObject::new());
         let tool = match self {
+            Self::CreateConnectCommand => tool
+                .with_input_schema::<NoArguments>()
+                .with_output_schema::<crate::ConnectCommand>(),
             Self::ListServers => tool
                 .with_input_schema::<NoArguments>()
                 .with_output_schema::<ServerList>(),

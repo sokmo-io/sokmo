@@ -268,7 +268,7 @@ pub async fn store(
             .await?;
 
         if server.status == ServerStatus::Waiting {
-            invalid!(server_id => "This server is waiting for its key. Start setup first.");
+            invalid!(server_id => "Connect this server first.");
         }
         if server.switching_agent {
             invalid!(server_id => "Wait for the server to finish switching to the agent.");

@@ -25,6 +25,78 @@ os_field() {
     (. /etc/os-release && printf '%s' "${!1:-}")
 }
 
+# BEGIN APT MIRRORS
+# Also embedded in the panel's connect script. Keep this block POSIX sh.
+apt_mirrors() {
+    for file in /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list; do
+        if [ -r "$file" ]; then
+            cat "$file"
+            printf '\n\n'
+        fi
+    done | awk '
+        function emit(uri) {
+            if (uri !~ /^https?:\/\//) return
+            sub(/\/+$/, "", uri)
+            if (!seen[uri]++) print uri
+        }
+        function finish(    i) {
+            if (!disabled) for (i=1; i<=n; i++) emit(uris[i])
+            n=disabled=continuation=0
+        }
+        /^[[:space:]]*#/ { next }
+        /^[[:space:]]*$/ { finish(); next }
+        {
+            sub(/#.*/, "")
+            if ($0 !~ /^[[:space:]]/) continuation=0
+            if ($1=="deb" || $1=="deb-src") {
+                for (i=2; i<=NF; i++) if ($i ~ /^https?:\/\//) { emit($i); break }
+            } else if (tolower($1)=="enabled:") {
+                disabled=(tolower($2) ~ /^(no|false|0)$/)
+            } else if (tolower($1)=="uris:" || continuation) {
+                for (i=continuation ? 1 : 2; i<=NF; i++) uris[++n]=$i
+                continuation=1
+            }
+        }
+        END { finish() }
+    '
+}
+
+fetch_release() {
+    if command -v curl >/dev/null; then
+        curl -q -gfsL --max-time 10 --proto '=http,https' -o /dev/null "$1"
+    else
+        # Step 2 installs curl on minimal images.
+        timeout 10 wget -q -t 1 -O /dev/null "$1"
+    fi
+}
+
+check_apt_mirrors() {
+    failed_mirrors=
+    # shellcheck source=/dev/null
+    codename=$(. /etc/os-release && printf '%s' "${VERSION_CODENAME:-noble}")
+    uris=$(apt_mirrors)
+    if [ -z "$uris" ]; then
+        echo '[fail] No HTTP or HTTPS Ubuntu mirrors configured for apt.'
+        return 1
+    fi
+    if ! command -v curl >/dev/null && ! command -v wget >/dev/null; then
+        echo '[fail] Install curl or wget to check the Ubuntu mirrors.'
+        return 1
+    fi
+    while IFS= read -r uri; do
+        if ! fetch_release "$uri/dists/$codename/Release"; then
+            # Omit credentials and query strings from logs and the JSON report.
+            mirror=$(printf '%s\n' "$uri" | sed -E 's|^(https?://)[^/]*@|\1|; s/[?#].*//; s/[[:cntrl:]"\\]//g')
+            printf '[fail] Cannot reach apt mirror %s (dists/%s/Release).\n' "$mirror" "$codename"
+            failed_mirrors="$failed_mirrors${failed_mirrors:+,}\"$mirror\""
+        fi
+    done <<MIRRORS
+$uris
+MIRRORS
+    [ -z "$failed_mirrors" ]
+}
+# END APT MIRRORS
+
 info "Checking the server"
 
 [[ $EUID -eq 0 ]] || fail 2 "This step must run as root (it ran as $(id -un))."
@@ -49,12 +121,13 @@ mem_mb=$(awk '/^MemTotal:/ { printf "%d", $2 / 1024 }' /proc/meminfo)
 disk_free_mb=$(df -Pm / | awk 'NR == 2 { print $4 }')
 info "Host $(hostname), $cpus CPU, ${mem_mb} MB memory, ${disk_free_mb} MB free on /"
 ((disk_free_mb >= 2048)) || fail 2 "Only ${disk_free_mb} MB is free on /. Provisioning needs at least 2048 MB."
-((mem_mb >= 900)) || warn "Less than 1 GB of memory: PostgreSQL and the apps may run short."
+((mem_mb >= 900)) || fail 2 "Needs at least 1 GB of RAM (found $mem_mb MB)"
 
 # Every later step downloads from these hosts.
-for host in archive.ubuntu.com www.postgresql.org apt.postgresql.org dl.cloudsmith.io; do
+for host in www.postgresql.org apt.postgresql.org dl.cloudsmith.io; do
     getent hosts "$host" >/dev/null || fail 75 "Cannot resolve $host. Check the server's DNS and network."
 done
+check_apt_mirrors || exit 75
 if command -v curl >/dev/null; then
     for url in https://apt.postgresql.org/pub/repos/apt/ https://dl.cloudsmith.io/public/caddy/stable/gpg.key; do
         curl -fsS --max-time 15 -o /dev/null "$url" || fail 75 "Cannot reach $url over HTTPS."

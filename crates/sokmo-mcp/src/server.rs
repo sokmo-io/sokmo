@@ -32,8 +32,7 @@ const MAX_UNKNOWN_TOOL_NAME: usize = 64;
 const INSTRUCTIONS: &str = "Sokmo runs this team's servers and sites. Find ids with list_servers \
 and list_sites, check a site with site_status, deploy_log and app_log, and ship with deploy_site, \
 then follow deploy_log until the deploy finishes. Read tools work with any token; deploy_site, \
-rollback_site and restart_daemon need a token with the deploy scope. No tool returns secrets \
-such as .env values or keys, and every call is written to the team's audit log.";
+rollback_site and restart_daemon need a token with the deploy scope. Only admins can create a secret one-time install command with create_connect_command. Every call is audited.";
 
 /// Sokmo's MCP server.
 ///
@@ -78,6 +77,10 @@ impl<P: PanelApi, A: AuditSink> SokmoMcp<P, A> {
     async fn run(&self, tool: ToolName, caller: &Caller, arguments: JsonObject) -> Result<Value, PanelError> {
         let panel = self.panel.as_ref();
         match tool {
+            ToolName::CreateConnectCommand => {
+                let NoArguments {} = parse(arguments)?;
+                to_json(&panel.create_connect_command(caller).await?)
+            }
             ToolName::ListServers => {
                 let NoArguments {} = parse(arguments)?;
                 let servers = panel.list_servers(caller).await?;

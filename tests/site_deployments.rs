@@ -415,3 +415,120 @@ async fn rollback_skips_failures_and_rejects_a_stale_preview(app: Application) -
     queue.assert_nothing_pushed();
     Ok(())
 }
+
+#[laravel::test]
+async fn preview_skips_failed_attempts_and_warns_on_an_explicit_retry(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let (site, mut releases) = support::site_with_releases(&team, 3).await?;
+    for (i, release) in releases.iter_mut().enumerate() {
+        support::built_by_run(release, 901 + i as u64).await?;
+    }
+    for (release, status) in [
+        (&releases[0], DeploymentStatus::Succeeded),
+        (&releases[2], DeploymentStatus::RolledBack),
+    ] {
+        laravel::model::create!(Deployment {
+            team_id: team.id,
+            site_id: site.id,
+            release_id: release.id,
+            status,
+            trigger: Trigger::Manual,
+            actor: "owner"
+        })
+        .await?;
+    }
+    let url = format!("/sites/{}/deploy", site.public_id);
+    let plan = app.get(&url).acting_as(&user).await.json();
+    assert_eq!(plan["sha"], releases[1].sha);
+    assert!(plan["rolled_back_at"].is_null());
+    let retry = app
+        .get(format!("{url}?sha={}", releases[2].sha))
+        .acting_as(&user)
+        .await
+        .json();
+    assert!(retry["rolled_back_at"].is_string());
+    laravel::model::create!(Deployment {
+        team_id: team.id,
+        site_id: site.id,
+        release_id: releases[1].id,
+        status: DeploymentStatus::Failed,
+        trigger: Trigger::Manual,
+        actor: "owner"
+    })
+    .await?;
+    assert_eq!(app.get(&url).acting_as(&user).await.json()["sha"], releases[0].sha);
+    Ok(())
+}
+
+#[laravel::test]
+async fn preview_recovers_the_commit_message_for_a_workflow_title(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let (site, mut releases) = support::site_with_releases(&team, 1).await?;
+    let mut release = releases.pop().unwrap();
+    support::built_by_run(&mut release, 702).await?;
+    laravel::model::update!(release {
+        message: "Deploy #7 on main"
+    })
+    .await?;
+    let http = Arc::new(FakeHttpClient::new());
+    http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
+    let mut run: serde_json::Value = serde_json::from_str(&support::workflow_run_json(
+        702,
+        &release.sha,
+        &site.branch,
+        "push",
+        "success",
+        4242,
+    ))
+    .unwrap();
+    run["head_commit"] = json!({"message":"Fix the sign-in form"});
+    http.respond(200, run.to_string());
+    app.swap(GitHub::fake(http));
+    let preview = app
+        .get(format!("/sites/{}/deploy", site.public_id))
+        .acting_as(&user)
+        .await
+        .json();
+    assert_eq!(preview["message"], "Fix the sign-in form");
+    Ok(())
+}
+
+#[laravel::test]
+async fn github_fallback_does_not_suggest_a_failed_sha_again(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 0).await?;
+    support::github_app(&team).await?;
+    let failed = laravel::model::create!(Release {
+        site: &site,
+        sha: NEWEST,
+        message: "Unhealthy build",
+        path: format!("releases/{NEWEST}"),
+        github_run_id: Some(702u64)
+    })
+    .await?;
+    laravel::model::create!(Deployment {
+        team_id: team.id,
+        site: &site,
+        release: &failed,
+        trigger: Trigger::Manual,
+        actor: "Test",
+        status: DeploymentStatus::Failed
+    })
+    .await?;
+    let http = Arc::new(FakeHttpClient::new());
+    http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
+    http.respond(200, branch_artifacts(&site.branch));
+    http.respond(
+        200,
+        support::workflow_run_json(700, OLDEST, &site.branch, "push", "success", 4242),
+    );
+    app.swap(GitHub::fake(http));
+    let preview = app
+        .get(format!("/sites/{}/deploy", site.public_id))
+        .acting_as(&user)
+        .await
+        .json();
+    assert_eq!(preview["sha"], OLDEST);
+    Ok(())
+}

@@ -60,6 +60,33 @@ pub struct SiteBusy;
 #[error("The release changed. Reload the site and review the target again.")]
 pub struct ReleaseChanged;
 
+/// A release is eligible until tried, then only if its latest attempt succeeded here.
+pub async fn deploy_target(site: &Site) -> laravel::Result<Option<Release>> {
+    let latest = site
+        .deployments()
+        .group_by([Deployment::release_id])
+        .select_column(Deployment::id.max());
+    let unavailable = site
+        .deployments()
+        .filter(Deployment::id.is_in(latest) & Deployment::status.ne(DeploymentStatus::Succeeded))
+        .select_column(Deployment::release_id);
+    let eligible = site.releases().filter(Release::id.is_not_in(unavailable));
+
+    let newest = eligible
+        .order_by(Release::created_at.desc())
+        .order_by(Release::id.desc());
+    let build = newest
+        .clone()
+        .filter(Release::github_artifact_id.is_not_null() | Release::github_run_id.is_not_null())
+        .first()
+        .await?;
+    if build.is_some() {
+        return Ok(build);
+    }
+    // Legacy releases may still need their artifact IDs resolved through GitHub.
+    newest.first().await
+}
+
 /// Only a kept, previously healthy release older than the live one is a rollback target.
 pub async fn rollback_target(site: &Site) -> laravel::Result<Option<Release>> {
     let Some(current) = site.current_release_id else {

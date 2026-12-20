@@ -1,6 +1,7 @@
 import { Field, TextInput } from '@/components/Field';
-import { router, usePage, useForm, Link } from '@inertiajs/react';
-import { useState, type ReactNode } from 'react';
+import { router, useHttp, usePage, useForm, Link } from '@inertiajs/react';
+import { commandFor, handoff, type InstallCommand } from '@/lib/installCommand';
+import { useEffect, useState, type ReactNode } from 'react';
 
 import { ConfirmButton, CopyButton } from '@/components/Actions';
 import { Badge, StateLabel } from '@/components/Badge';
@@ -55,7 +56,7 @@ function checklist(steps: ProvisionStep[], waiting: boolean): TimelineItem[] {
 /** A one-liner to paste in a root shell on the new server. */
 function authorizeCommand(key: string): string {
     const quoted = `'${key.trim().replace(/'/g, `'\\''`)}'`;
-    return `mkdir -p /root/.ssh && echo ${quoted} >> /root/.ssh/authorized_keys && chmod 700 /root/.ssh && chmod 600 /root/.ssh/authorized_keys`;
+    return `mkdir -p /root/.ssh && chmod 700 /root/.ssh && touch /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys && (grep -Fqx ${quoted} /root/.ssh/authorized_keys || printf '\\n%s\\n' ${quoted} >> /root/.ssh/authorized_keys)`;
 }
 
 /*
@@ -86,14 +87,16 @@ export default function ServersShow({
     const hostKeyMismatch = failed && isHostKeyMismatch(server.provision_error);
     const waiting = server.status === 'waiting';
     const provisioning = server.status === 'provisioning';
+    const connection = server.connection;
+    const accessBlocked =
+        failed && Boolean(server.provision_error?.includes('Setup stopped before changing SSH passwords'));
     const accessCheck = server.provision_step < 4 && !server.console_access && (
-        <div className="grid gap-2 text-[13px]">
-            <p>
-                Step 4 turns off SSH passwords. Add a team owner’s key to{' '}
+        <Banner tone="warning" title="Before Sokmo turns off SSH passwords">
+            <p className="mb-2">
                 <Link className="underline" href="/settings/ssh-keys">
-                    SSH keys
+                    Add my SSH key
                 </Link>{' '}
-                and root’s authorized_keys. Test it in a new terminal. Otherwise, confirm console access.
+                to Settings and root’s authorized_keys. Test it in a new terminal, or confirm console access.
             </p>
             <label className="flex items-start gap-2">
                 <input
@@ -104,12 +107,17 @@ export default function ServersShow({
                 />
                 I have console access to this server from my provider
             </label>
-        </div>
+        </Banner>
     );
     const items = checklist(steps, waiting);
     const done = items.filter((item) => item.state === 'ok' || item.state === 'skipped').length;
 
-    useLivePoll(provisioning || server.switching_agent, 3000, ['server', 'steps', 'sites', 'fleet']);
+    useLivePoll(Boolean(waiting && connection?.active) || provisioning || server.switching_agent, 3000, [
+        'server',
+        'steps',
+        'sites',
+        'fleet',
+    ]);
 
     function provision() {
         router.post(
@@ -134,6 +142,68 @@ export default function ServersShow({
     const canRetrust = canManage && Boolean(server.host_key_fingerprint);
     const orderedSites = [...sites].sort((a, b) => siteRank(a) - siteRank(b) || a.domain.localeCompare(b.domain));
 
+    if (waiting && connection && (!connection.reported || connection.failures.length > 0)) {
+        return (
+            <>
+                <PageHeader
+                    icon="server"
+                    crumbs={[{ label: 'Servers', href: '/servers' }, { label: server.name }]}
+                    title="Connect your server"
+                />
+                {canManage ? (
+                    <Waiting key={server.id} server={server} />
+                ) : (
+                    <ReadOnlyNote>Waiting for an owner or admin to connect this server.</ReadOnlyNote>
+                )}
+            </>
+        );
+    }
+    if ((waiting && connection) || accessBlocked) {
+        return (
+            <>
+                <PageHeader
+                    icon="server"
+                    crumbs={[{ label: 'Servers', href: '/servers' }, { label: server.name }]}
+                    title={server.name}
+                    description={address}
+                    actions={waiting && canManage && <EditServer server={server} />}
+                />
+                {canManage ? (
+                    <section className="grid max-w-xl justify-items-start gap-3">
+                        {accessCheck}
+                        {accessBlocked && (
+                            <p className="text-ui text-attention-fg">
+                                No matching owner key found. Check both copies of your key.
+                            </p>
+                        )}
+                        {[...new Set(startMessages.filter(Boolean))].map((message) => (
+                            <p role="alert" key={message} className="text-ui text-attention-fg">
+                                {message}
+                            </p>
+                        ))}
+                        <Button variant="primary" loading={starting} onClick={provision}>
+                            Continue setup
+                        </Button>
+                        {waiting && (
+                            <details className="group">
+                                <Summary>Server options</Summary>
+                                <RemoveServerButton server={server} disabled={false} />
+                            </details>
+                        )}
+                    </section>
+                ) : (
+                    <ReadOnlyNote>An owner or admin needs to confirm access.</ReadOnlyNote>
+                )}
+            </>
+        );
+    }
+    const unreachable =
+        failed &&
+        server.provision_step === 0 &&
+        !hostKeyMismatch &&
+        /timed out|connection refused|no route to host|network is unreachable|connect to host|connection reset/i.test(
+            server.provision_error ?? '',
+        );
     const menu: MenuItem[] = [
         {
             label: 'Copy SSH command',
@@ -211,7 +281,7 @@ export default function ServersShow({
                 actions={
                     <>
                         {waiting && canManage && <EditServer server={server} />}
-                        {ready && canManage && (
+                        {ready && canManage && sites.length > 0 && (
                             <Button href={`/sites/create?server=${server.id}`} icon="site" variant="primary">
                                 Add a site
                             </Button>
@@ -220,6 +290,21 @@ export default function ServersShow({
                     </>
                 }
             />
+
+            {ready && sites.length === 0 && (
+                <Card>
+                    <CardHeader
+                        title="Ready for your first site"
+                        actions={
+                            canManage && (
+                                <Button href={`/sites/create?server=${server.id}`} icon="site" variant="primary">
+                                    Add a site on {server.name}
+                                </Button>
+                            )
+                        }
+                    />
+                </Card>
+            )}
 
             {waiting && (
                 <Card as="section" aria-labelledby="access-title">
@@ -297,7 +382,9 @@ export default function ServersShow({
                             hostKeyMismatch
                                 ? 'Stopped: this server’s identity changed'
                                 : failed
-                                  ? 'Setup hit a wall'
+                                  ? unreachable
+                                      ? 'Couldn’t reach your server over SSH'
+                                      : 'Setup stopped'
                                   : 'Setting up the server'
                         }
                         actions={
@@ -311,7 +398,9 @@ export default function ServersShow({
                             {hostKeyMismatch
                                 ? 'The server answered with a different SSH host key than the one Sokmo trusted, so nothing was sent to it. Read “SSH host key” below before you retry.'
                                 : failed
-                                  ? 'One step failed, so setup stopped there. Fix what it needs on the server, then retry: setup resumes at the step that failed.'
+                                  ? unreachable
+                                      ? `Allow SSH from the panel through your provider’s firewall on port ${server.ssh_port ?? 22}. Check that SSH is running, then retry.`
+                                      : 'One step failed, so setup stopped there. Fix what it needs on the server, then retry: setup resumes at the step that failed.'
                                   : 'This takes a few minutes. You can leave this page; setup keeps going and every step is logged.'}
                         </p>
                         <SetupBar total={items.length} done={done} failed={failed} />
@@ -337,7 +426,6 @@ export default function ServersShow({
                         <div className="flex flex-col items-start gap-3 border-t border-line px-4 py-3.5">
                             {canManage ? (
                                 <>
-                                    {accessCheck}
                                     <FormAlert title="Couldn’t retry" messages={startMessages} />
                                     <div className="flex flex-wrap gap-2">
                                         {hostKeyMismatch && (
@@ -352,7 +440,7 @@ export default function ServersShow({
                                             loading={starting}
                                             loadingText="Retrying…"
                                         >
-                                            Retry provisioning
+                                            Retry
                                         </Button>
                                     </div>
                                 </>
@@ -464,28 +552,29 @@ export default function ServersShow({
 
             {ready && <Health metrics={metrics} onFix={canManage ? setFix : undefined} siteCount={sites.length} />}
 
-            <Card as="section" aria-labelledby="sites-title">
-                <CardHeader
-                    id="sites-title"
-                    title="Sites on this server"
-                    icon="site"
-                    description={sites.length > 0 ? `${plural(sites.length, 'site')} · problems first` : undefined}
-                    actions={
-                        ready &&
-                        canManage &&
-                        sites.length > 0 && (
-                            <Button
-                                href={`/sites/create?server=${server.id}`}
-                                size="sm"
-                                variant="invisible"
-                                icon={Plus}
-                            >
-                                Add a site
-                            </Button>
-                        )
-                    }
-                />
-                {sites.length > 0 ? (
+            {sites.length > 0 && (
+                <Card as="section" aria-labelledby="sites-title">
+                    <CardHeader
+                        id="sites-title"
+                        title="Sites on this server"
+                        icon="site"
+                        description={sites.length > 0 ? `${plural(sites.length, 'site')} · problems first` : undefined}
+                        actions={
+                            ready &&
+                            canManage &&
+                            sites.length > 0 && (
+                                <Button
+                                    href={`/sites/create?server=${server.id}`}
+                                    size="sm"
+                                    variant="invisible"
+                                    icon={Plus}
+                                >
+                                    Add a site
+                                </Button>
+                            )
+                        }
+                    />
+
                     <>
                         <div className="px-4 pb-3">
                             <CellGrid
@@ -503,27 +592,8 @@ export default function ServersShow({
                             ))}
                         </ul>
                     </>
-                ) : (
-                    <EmptyState
-                        bare
-                        art={ready ? 'sites' : undefined}
-                        level="h3"
-                        title="No sites yet"
-                        action={
-                            ready &&
-                            canManage && (
-                                <Button href={`/sites/create?server=${server.id}`} variant="primary" icon="site">
-                                    Create a site
-                                </Button>
-                            )
-                        }
-                    >
-                        {ready
-                            ? 'Point a domain and a GitHub repo at it; Rust and Go apps are supported.'
-                            : 'Once setup finishes, you can point a domain and a GitHub repo at it.'}
-                    </EmptyState>
-                )}
-            </Card>
+                </Card>
+            )}
 
             {(server.provision_started || server.host_key_fingerprint || hostKeyMismatch) && (
                 <HostKeyCard server={server} mismatch={hostKeyMismatch} canManage={canManage} />
@@ -1480,7 +1550,11 @@ function HostKeyCard({ server, mismatch, canManage }: { server: ServerDetail; mi
                                     If you rebuilt the server, re-trust its key with the button below. If you didn’t,
                                     stop and find out why the key changed.
                                 </li>
-                                <li>Retry provisioning, or the deploy that failed.</li>
+                                <li>
+                                    {server.connection
+                                        ? 'Get a new command.'
+                                        : 'Retry provisioning, or the deploy that failed.'}
+                                </li>
                             </ol>
                         </Banner>
                     </div>
@@ -1494,7 +1568,7 @@ function HostKeyCard({ server, mismatch, canManage }: { server: ServerDetail; mi
                         <div className="flex flex-wrap items-start gap-2">
                             <code
                                 aria-labelledby="fingerprint-label"
-                                className="min-w-0 flex-[1_1_260px] rounded-md border border-line bg-code px-3 py-2 font-mono text-[11.5px] leading-relaxed break-all text-code-fg"
+                                className="min-w-0 flex-[1_1_260px] select-all rounded-md border border-line bg-code px-3 py-2 font-mono text-[11.5px] leading-relaxed break-all text-code-fg"
                             >
                                 {fingerprint}
                             </code>
@@ -1673,13 +1747,13 @@ function ReadOnlyNote({ children }: { children: ReactNode }) {
 }
 
 /** A long single line (a key, a command) that wraps, with a copy button beside it (under it on phones). */
-function CommandBox({ value, label }: { value: string; label: string }) {
+function CommandBox({ value, label, primary = false }: { value: string; label: string; primary?: boolean }) {
     return (
         <div className="flex flex-wrap items-start gap-2">
-            <code className="min-w-0 flex-[1_1_260px] rounded-md border border-line bg-code px-3 py-2 font-mono text-[11.5px] leading-relaxed break-all text-code-fg">
+            <code className="min-w-0 flex-[1_1_260px] select-all rounded-md border border-line bg-code px-3 py-2 font-mono text-[11.5px] leading-relaxed break-all text-code-fg">
                 {value}
             </code>
-            <CopyButton value={value} label={label} />
+            <CopyButton value={value} label={label} variant={primary ? 'primary' : 'default'} />
         </div>
     );
 }
@@ -1688,9 +1762,109 @@ function PublicKey({ value }: { value: string }) {
     return <CommandBox value={value.trim()} label="Copy key" />;
 }
 
-function EditServer({ server }: { server: ServerDetail }) {
+function Waiting({ server }: { server: ServerDetail }) {
+    const [command, setCommand] = useState(() => commandFor(server.id));
+    const [now, setNow] = useState(() => Date.now());
+    const [error, setError] = useState('');
+    const renew = useHttp<Record<string, never>, InstallCommand>({});
+    useEffect(() => {
+        handoff();
+        const timer = window.setInterval(() => setNow(Date.now()), 10000);
+        return () => window.clearInterval(timer);
+    }, []);
+    const state = server.connection;
+    if (!state) return null;
+    const minutes = Math.floor((Date.parse(state.expires_at) - now) / 60000);
+    const expired = Date.parse(state.expires_at) <= now;
+    const currentCommand = command?.expires_at === state.expires_at ? command : undefined;
+    async function replace() {
+        setError('');
+        try {
+            const next = await renew.post(`/servers/${server.id}/connect`);
+            setCommand(next);
+            setNow(Date.now());
+            router.reload({ only: ['server'] });
+        } catch {
+            setError('Couldn’t get a new command. Reload the page and try again.');
+        }
+    }
+    return (
+        <Card className="max-w-2xl">
+            <div className="grid gap-3 p-5 text-ui">
+                {state.reported && (
+                    <Banner tone="warning" title="Fix these checks first">
+                        <ul className="list-disc pl-4">
+                            {state.failures.map((hint) => (
+                                <li key={hint}>{hint}</li>
+                            ))}
+                        </ul>
+                    </Banner>
+                )}
+                {state.active && !expired ? (
+                    <>
+                        {state.reported ? (
+                            <p>After fixing the checks, run the same command again.</p>
+                        ) : currentCommand ? (
+                            <p>
+                                Run it on your new server as root, or as a user with sudo. You can paste it in your
+                                provider&apos;s web console.
+                            </p>
+                        ) : (
+                            <p>Already ran the command? Leave this page open. Otherwise, get a new one.</p>
+                        )}
+                        {currentCommand && (
+                            <div className="grid gap-1">
+                                <CommandBox value={currentCommand.command} label="Copy" primary />
+                                <details>
+                                    <summary className="w-fit cursor-pointer py-1 text-xs text-fg-muted hover:text-fg">
+                                        No curl? Use wget instead
+                                    </summary>
+                                    <CommandBox value={currentCommand.wget_command} label="Copy" />
+                                </details>
+                            </div>
+                        )}
+                        <p role="status">
+                            Waiting for your server…{' '}
+                            <span className="text-fg-muted">Token expires in {minutes > 0 ? minutes : '<1'} min</span>
+                        </p>
+                    </>
+                ) : (
+                    <p role="status">{expired ? 'Token expired' : 'This command is no longer valid.'}</p>
+                )}
+                <div>
+                    <Button variant="invisible" loading={renew.processing} onClick={replace}>
+                        Get a new command
+                    </Button>
+                </div>
+                {error && <p role="alert">{error}</p>}
+            </div>
+            {!state.reported && (
+                <details className="group border-t border-line">
+                    <Summary>Can&apos;t run commands on it? Add Sokmo&apos;s key by hand</Summary>
+                    <div className="grid justify-items-start gap-3 px-4 pb-4 text-ui">
+                        <p>Enter the IP address and SSH port. This cancels the command.</p>
+                        <EditServer server={server} manual />
+                    </div>
+                </details>
+            )}
+            {state.host_changed && server.host_key_fingerprint && <HostKeyCard server={server} mismatch canManage />}
+            <details className="group border-t border-line">
+                <Summary>Server options</Summary>
+                <div className="flex gap-2 px-4 pb-4">
+                    {state.reported && <EditServer server={server} />}
+                    <RemoveServerButton server={server} disabled={false} />
+                </div>
+            </details>
+        </Card>
+    );
+}
+function EditServer({ server, manual = false }: { server: ServerDetail; manual?: boolean }) {
     const [open, setOpen] = useState(false);
-    const form = useForm({ name: server.name, ip_address: server.ip_address, ssh_port: String(server.ssh_port) });
+    const form = useForm({
+        name: server.name,
+        ip_address: server.ip_address === '0.0.0.0' ? '' : server.ip_address,
+        ssh_port: String(server.ssh_port),
+    });
     const close = () => {
         setOpen(false);
         form.reset();
@@ -1698,7 +1872,7 @@ function EditServer({ server }: { server: ServerDetail }) {
     };
     return (
         <>
-            <Button onClick={() => setOpen(true)}>Edit</Button>
+            <Button onClick={() => setOpen(true)}>{manual ? 'Enter server details' : 'Edit'}</Button>
             <Dialog open={open} title="Edit server" onClose={close} locked={form.processing}>
                 <form
                     className="grid gap-4"

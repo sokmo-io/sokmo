@@ -130,6 +130,7 @@ fn fixture() -> Fixture {
         .with_site(2, site_status(site(20, "other.example.com", 9)), Vec::new())
         .with_journal(10, DaemonKind::Web, journal);
     let verifier = InMemoryVerifier::new()
+        .with_token("sokmo_admin", caller(1, "admin", Scope::Admin))
         .with_token(READ_TOKEN, caller(1, "claude-read", Scope::Read))
         .with_token(DEPLOY_TOKEN, caller(1, "claude-deploy", Scope::Deploy))
         .with_token(OTHER_TEAM_TOKEN, caller(2, "other-agent", Scope::Deploy));
@@ -230,6 +231,7 @@ async fn tools_list_returns_the_v0_1_tools_with_schemas() {
         names,
         [
             "app_log",
+            "create_connect_command",
             "deploy_log",
             "deploy_site",
             "list_servers",
@@ -749,4 +751,34 @@ async fn requests_without_an_origin_or_from_an_allowed_one_are_served() {
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "origin {origin}");
     }
     assert_eq!(audit.entries().len(), 2);
+}
+
+#[tokio::test]
+async fn connect_commands_require_admin_and_return_an_expiry() {
+    let fixture = fixture();
+    for token in [READ_TOKEN, DEPLOY_TOKEN] {
+        let (_, body) = post(
+            &fixture.service,
+            Some(token),
+            call(501, "create_connect_command", json!({})),
+        )
+        .await;
+        assert_eq!(body["error"]["data"]["required_scope"], "admin");
+    }
+    let (_, body) = post(
+        &fixture.service,
+        Some("sokmo_admin"),
+        call(502, "create_connect_command", json!({})),
+    )
+    .await;
+    let command = &body["result"]["structuredContent"];
+    assert_eq!(
+        command["command"],
+        "curl -fsSL https://panel.test/connect/example | sudo bash"
+    );
+    assert_eq!(
+        command["wget_command"],
+        "wget -qO- https://panel.test/connect/example | sudo bash"
+    );
+    assert!(command["expires_at"].is_string());
 }

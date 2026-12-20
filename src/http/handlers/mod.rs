@@ -1,6 +1,7 @@
 pub mod access_tokens;
 pub mod agents;
 pub mod audit_logs;
+pub mod connections;
 pub mod deployments;
 pub mod github_settings;
 pub mod github_webhooks;

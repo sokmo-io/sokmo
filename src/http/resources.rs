@@ -24,7 +24,7 @@ use crate::models::{
 pub struct ServerCard {
     pub id: Uuid,
     pub name: String,
-    pub ip_address: IpAddr,
+    pub ip_address: String,
     pub size_label: String,
     pub provider: Provider,
     pub status: ServerStatus,
@@ -362,7 +362,11 @@ impl From<Server> for ServerCard {
         Self {
             id: server.public_id,
             name: server.name,
-            ip_address: server.ip_address,
+            ip_address: if server.ip_address.is_unspecified() {
+                String::new()
+            } else {
+                server.ip_address.to_string()
+            },
             size_label: server.size_label,
             provider: server.provider,
             status: server.status,
@@ -834,6 +838,11 @@ fn describe(entry: &AuditLog) -> String {
         ("rollback", "queued") => format!("asked to roll {target} back to {sha}{over_mcp}."),
         ("rollback", "succeeded") => format!("rolled {target} back to {sha}."),
         ("rollback", _) => format!("couldn't roll {target} back to {sha}."),
+        ("server.connect.create", _) => format!("created an install command for {target}."),
+        ("server.connect.use", "failed") => format!("reported failed setup checks for {target}."),
+        ("server.connect.use", _) => format!("connected {target}."),
+        ("create_connect_command", "succeeded") => "created a server install command over MCP.".to_owned(),
+        ("create_connect_command", _) => "couldn’t create a server install command over MCP.".to_owned(),
         ("server.create", _) => format!("added the server {target}."),
         ("team.create", _) => format!("created the team {target}."),
         ("server.agent", "succeeded") => format!("switched {target} to the Sokmo agent."),

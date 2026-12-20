@@ -1,0 +1,410 @@
+mod support;
+
+use app::jobs::ProvisionServer;
+use app::models::{AccessToken, ConnectToken, Server, ServerStatus, SshKey, TeamRole, User};
+use app::services::ssh_keys;
+use laravel::model::{create, update};
+use laravel::queue;
+use laravel::testing::prelude::*;
+use serde_json::Value;
+
+fn panel() -> Application {
+    app::testing::configure()
+        .with_env("APP_URL", "https://panel.test")
+        .create()
+}
+
+async fn command(app: &Application, user: &User) -> laravel::Result<(Server, String)> {
+    let response = app
+        .post("/servers/connect")
+        .acting_as(user)
+        .json(json!({"name":"","postgres_version":18}))
+        .await;
+    response.assert_ok().assert_header_contains("cache-control", "no-store");
+    let body = response.json();
+    let raw = body["command"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("curl -fsSL https://panel.test/connect/")
+        .unwrap()
+        .strip_suffix(" | sudo bash")
+        .unwrap();
+    assert_eq!(
+        body["wget_command"],
+        format!("wget -qO- https://panel.test/connect/{raw} | sudo bash")
+    );
+    let token = ConnectToken::first_where(ConnectToken::token_hash.eq(AccessToken::hash(raw)))
+        .await?
+        .or_abort(500)?;
+    assert_eq!(token.team_id, user.current_team_id);
+    assert_eq!(token.user_id, user.id);
+    assert_ne!(raw, token.token_hash);
+    assert!(token.used_at.is_none());
+    let server = Server::find_or_fail(token.server_id).await?;
+    assert_eq!(server.status, ServerStatus::Waiting);
+    assert_eq!(server.public_id.to_string(), body["id"]);
+    app.assert_database_has(
+        "audit_logs",
+        json!({"action":"server.connect.create","team_id":user.current_team_id}),
+    )
+    .await;
+    Ok((server, format!("/connect/{raw}")))
+}
+
+fn report() -> Value {
+    let key = ssh_keys::generate("").unwrap().public_key;
+    json!({"hostname":"Node1","ipv4":"203.0.113.4","ipv6":"2001:db8::1","ports":[2222,22],
+        "host_key":key.trim(),"root_keys":[],"ram_mb":2048,"cpus":2,"disk_mb":20480,"free_mb":4096,
+        "ubuntu":true,"x86_64":true,"systemd":true,"container":false,"panel":true,"mirrors":true,
+        "root_login":true,"installed":true})
+}
+
+#[laravel::test(app=panel)]
+async fn command_is_scoped_revocable_and_expires(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    let (other, _) = support::owner().await?;
+    let (viewer, _) = support::member(TeamRole::Viewer).await?;
+    app.post("/servers/connect")
+        .acting_as(&viewer)
+        .json(json!({}))
+        .await
+        .assert_status(403);
+    let (server, url) = command(&app, &user).await?;
+    app.get(&url)
+        .header("x-forwarded-proto", "http")
+        .await
+        .assert_status(404);
+    let script = app
+        .get(&url)
+        .header("x-forwarded-proto", "https")
+        .header("user-agent", "curl/8.5.0")
+        .await;
+    script
+        .assert_ok()
+        .assert_header("content-type", "text/x-shellscript")
+        .assert_header_contains("cache-control", "no-store");
+    assert!(
+        script
+            .text()
+            .contains(&format!("https://panel.test/servers/{}", server.public_id))
+    );
+    assert!(script.text().contains(url.trim_start_matches("/connect/")));
+    assert!(!script.text().contains("PRIVATE KEY"));
+    let wget = app
+        .get(&url)
+        .header("x-forwarded-proto", "https")
+        .header("user-agent", "Wget/1.21.4")
+        .await;
+    wget.assert_ok();
+    assert_eq!(wget.text(), script.text());
+    let renew = format!("/servers/{}/connect", server.public_id);
+    app.post(&renew)
+        .acting_as(&other)
+        .json(json!({}))
+        .await
+        .assert_status(404);
+    let replacement = app.post(&renew).acting_as(&user).json(json!({})).await.json();
+    let next = replacement["command"]
+        .as_str()
+        .unwrap()
+        .split_whitespace()
+        .nth(2)
+        .unwrap()
+        .trim_start_matches("https://panel.test");
+    app.get(next).header("x-forwarded-proto", "https").await.assert_ok();
+    app.get(&url)
+        .header("x-forwarded-proto", "https")
+        .await
+        .assert_status(404);
+    app.travel(61.minutes());
+    for path in [url.as_str(), next, "/connect/unknown"] {
+        let missing = app.get(path).header("x-forwarded-proto", "https").await;
+        missing.assert_status(404);
+        assert_eq!(missing.text(), "Not found");
+        app.post(format!("{path}/report"))
+            .header("x-forwarded-proto", "https")
+            .json(json!({}))
+            .await
+            .assert_status(404);
+    }
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
+async fn a_report_cannot_cross_teams(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    let (_, other) = support::owner().await?;
+    let (mut server, url) = command(&app, &user).await?;
+    update!(server { team_id: other.id }).await?;
+    app.get(&url)
+        .header("x-forwarded-proto", "https")
+        .await
+        .assert_status(404);
+    app.post(format!("{url}/report"))
+        .header("x-forwarded-proto", "https")
+        .json(report())
+        .await
+        .assert_status(404);
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
+async fn validated_report_pins_once_and_starts_for_matching_owner(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, _) = support::owner().await?;
+    let (server, url) = command(&app, &user).await?;
+    let endpoint = format!("{url}/report");
+    let mut body = report();
+    for (field, bad) in [
+        ("host_key", json!("ssh-ed25519 AAAA")),
+        ("ports", json!([0])),
+        ("ipv4", json!("127.0.0.1")),
+        ("root_keys", json!(["secret"])),
+        ("failed_mirrors", json!(["https://user:password@private.test/ubuntu"])),
+    ] {
+        let mut invalid = body.clone();
+        invalid[field] = bad;
+        app.post(&endpoint)
+            .header("x-forwarded-proto", "https")
+            .json(invalid)
+            .await
+            .assert_status(422);
+    }
+    let key = ssh_keys::generate("owner")?.public_key;
+    let fingerprint = ssh_keys::fingerprint(&key).unwrap();
+    create!(SshKey {
+        user_id: user.id,
+        name: "Owner",
+        public_key: key,
+        fingerprint: &fingerprint
+    })
+    .await?;
+    body["root_keys"] = json!([fingerprint]);
+    let result = app
+        .post(&endpoint)
+        .header("x-forwarded-proto", "https")
+        .json(body.clone())
+        .await;
+    result.assert_ok();
+    assert_eq!(result.json()["proceed"], true);
+    let saved = Server::find_or_fail(server.id).await?;
+    assert_eq!(saved.host_key.as_deref(), body["host_key"].as_str());
+    assert!(saved.host_key_trusted_at.is_some());
+    assert_eq!(saved.name, "node1");
+    assert_eq!(saved.ip_address.to_string(), "203.0.113.4");
+    assert_eq!(saved.ssh_port, 2222);
+    assert_eq!(saved.status, ServerStatus::Provisioning);
+    assert!(!saved.console_access);
+    app.get(&url)
+        .header("x-forwarded-proto", "https")
+        .await
+        .assert_status(404);
+    app.post(&endpoint)
+        .header("x-forwarded-proto", "https")
+        .json(body)
+        .await
+        .assert_status(404);
+    queue.assert_pushed_times::<ProvisionServer>(1);
+    app.assert_database_has(
+        "audit_logs",
+        json!({"action":"server.connect.use","team_id":user.current_team_id}),
+    )
+    .await;
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
+async fn failed_checks_block_even_console_override_and_missing_owner_requires_confirmation(
+    app: Application,
+) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, _) = support::owner().await?;
+    for failed in [true, false] {
+        let (server, url) = command(&app, &user).await?;
+        let mut body = report();
+        if failed {
+            body["ram_mb"] = json!(512);
+        }
+        let response = app
+            .post(format!("{url}/report"))
+            .header("x-forwarded-proto", "https")
+            .json(body)
+            .await;
+        response.assert_ok();
+        assert_eq!(response.json()["proceed"], false);
+        let saved = Server::find_or_fail(server.id).await?;
+        assert_eq!(saved.status, ServerStatus::Waiting);
+        let token = ConnectToken::for_server(server.id).await?.unwrap();
+        assert_eq!(token.used_at.is_none(), failed);
+        assert_eq!(response.json()["retryable"], failed);
+        assert_eq!(
+            token.report.unwrap()["failures"].as_array().unwrap().len(),
+            usize::from(failed)
+        );
+        app.post(format!("/servers/{}/provision", server.public_id))
+            .acting_as(&user)
+            .json(json!({"console_access":false,"address":"203.0.113.4:2222"}))
+            .await
+            .assert_status(422);
+        queue.assert_nothing_pushed();
+        let start = app
+            .post(format!("/servers/{}/provision", server.public_id))
+            .acting_as(&user)
+            .json(json!({"console_access":true,"address":"203.0.113.4:2222"}))
+            .await;
+        if failed {
+            start.assert_status(422);
+            queue.assert_nothing_pushed();
+        } else {
+            start.assert_redirect();
+            queue.assert_pushed_times::<ProvisionServer>(1);
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
+async fn failed_checks_allow_the_same_command_until_success_or_original_expiry(
+    app: Application,
+) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, _) = support::owner().await?;
+    let (server, url) = command(&app, &user).await?;
+    let (_, expiring) = command(&app, &user).await?;
+    let mut body = report();
+    body["ram_mb"] = json!(961);
+    body["mirrors"] = json!(false);
+    body["failed_mirrors"] = json!(["http://mirrors.digitalocean.com/ubuntu"]);
+    body["installed"] = json!(false);
+    app.travel(55.minutes());
+    for path in [&url, &expiring] {
+        app.post(format!("{path}/report"))
+            .header("x-forwarded-proto", "https")
+            .json(body.clone())
+            .await
+            .assert_ok()
+            .assert_json(json!({"connected":false,"retryable":true}));
+        app.get(path).header("x-forwarded-proto", "https").await.assert_ok();
+    }
+    app.get(format!("/servers/{}", server.public_id))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("server.connection.active", true)
+        .equals("server.connection.reported", true)
+        .equals(
+            "server.connection.failures",
+            json!(["Cannot reach apt mirror http://mirrors.digitalocean.com/ubuntu."]),
+        );
+
+    body["mirrors"] = json!(true);
+    body["failed_mirrors"] = json!([]);
+    body["installed"] = json!(true);
+    app.post(format!("{url}/report"))
+        .header("x-forwarded-proto", "https")
+        .json(body.clone())
+        .await
+        .assert_ok()
+        .assert_json(json!({"connected":true,"retryable":false,"proceed":false}));
+    let token = ConnectToken::for_server(server.id).await?.unwrap();
+    assert_eq!(token.report.unwrap()["failures"], json!([]));
+    app.get(&url)
+        .header("x-forwarded-proto", "https")
+        .await
+        .assert_status(404);
+    app.travel(6.minutes());
+    app.post(format!("{expiring}/report"))
+        .header("x-forwarded-proto", "https")
+        .json(body)
+        .await
+        .assert_status(404);
+    queue.assert_nothing_pushed();
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
+async fn a_changed_host_key_consumes_the_retry_and_preserves_the_pin(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    let (server, url) = command(&app, &user).await?;
+    let mut first = report();
+    first["root_login"] = json!(false);
+    first["installed"] = json!(false);
+    app.post(format!("{url}/report"))
+        .header("x-forwarded-proto", "https")
+        .json(first.clone())
+        .await
+        .assert_ok();
+    app.post(format!("{url}/report"))
+        .header("x-forwarded-proto", "https")
+        .json(report())
+        .await
+        .assert_ok()
+        .assert_json(json!({"connected":false,"retryable":false}));
+    let saved = Server::find_or_fail(server.id).await?;
+    assert_eq!(saved.host_key.as_deref(), first["host_key"].as_str());
+    app.get(&url)
+        .header("x-forwarded-proto", "https")
+        .await
+        .assert_status(404);
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
+async fn manual_connection_keeps_the_draft_key_and_revokes_the_command(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    let (server, url) = command(&app, &user).await?;
+    app.put(format!("/servers/{}", server.public_id))
+        .acting_as(&user)
+        .form([("name", "manual"), ("ip_address", "203.0.113.6"), ("ssh_port", "22")])
+        .await
+        .assert_redirect();
+    let updated = Server::find_or_fail(server.id).await?;
+    assert_eq!(updated.ssh_public_key, server.ssh_public_key);
+    assert_eq!(updated.status, ServerStatus::Waiting);
+    app.get(url)
+        .header("x-forwarded-proto", "https")
+        .await
+        .assert_status(404);
+    assert!(ConnectToken::for_server(server.id).await?.is_none());
+    Ok(())
+}
+
+fn public_routes() -> Application {
+    app::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([
+            ("CACHE_STORE", "memory"),
+            ("SESSION_DRIVER", "memory"),
+            ("APP_URL", "https://panel.test"),
+        ])
+        .create()
+}
+
+#[laravel::test(app=public_routes)]
+async fn public_routes_throttle_by_ip_before_looking_up_tokens(app: Application) -> laravel::Result<()> {
+    let path = "/connect/unknown";
+    let post = "/connect/unknown/report";
+    for i in 0..31 {
+        let response = app.get(path).header("x-forwarded-proto", "https").await;
+        if i == 30 {
+            response.assert_status(429);
+        } else {
+            response.assert_status(404);
+            assert_eq!(response.text(), "Not found");
+        }
+        if i <= 20 {
+            let report = app
+                .post(post)
+                .header("x-forwarded-proto", "https")
+                .json(json!({}))
+                .await;
+            report.assert_status(if i == 20 { 429 } else { 404 });
+        }
+    }
+    app.get(path)
+        .header("x-forwarded-proto", "https")
+        .header("x-forwarded-for", "203.0.113.17")
+        .await
+        .assert_status(404);
+    Ok(())
+}

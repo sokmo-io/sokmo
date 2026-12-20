@@ -142,6 +142,13 @@ impl InMemoryPanel {
 }
 
 impl PanelApi for InMemoryPanel {
+    async fn create_connect_command(&self, _caller: &Caller) -> Result<crate::ConnectCommand, PanelError> {
+        Ok(crate::ConnectCommand {
+            command: "curl -fsSL https://panel.test/connect/example | sudo bash".into(),
+            wget_command: "wget -qO- https://panel.test/connect/example | sudo bash".into(),
+            expires_at: "2030-01-01T00:00:00Z".into(),
+        })
+    }
     async fn list_servers(&self, caller: &Caller) -> Result<Vec<Server>, PanelError> {
         Ok(lock(&self.state)
             .servers

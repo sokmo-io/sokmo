@@ -111,10 +111,15 @@ impl GitHub {
                     }
                     result => result.map_err(github_error)?,
                 };
-                let (run_id, _) = self
+                let (run_id, message) = self
                     .trusted_run(&token.token, &repo, &artifact, &release.sha, &site.branch)
                     .await?;
                 update!(release {
+                    message: if message.is_empty() {
+                        release.message.clone()
+                    } else {
+                        message
+                    },
                     github_installation_id: Some(installation_id),
                     github_run_id: Some(run_id),
                     github_artifact_id: Some(artifact.id),
@@ -146,7 +151,7 @@ impl GitHub {
             .map_err(github_error)
     }
 
-    /// The newest successful build of the site's branch: the commit and the artifact Sokmo's build
+    /// The newest unrecorded successful build of the site's branch: the commit and the artifact Sokmo's build
     /// workflow uploaded for it. `None` when the branch has no unexpired build yet.
     ///
     /// The error is written for a person: no app, the app not installed, or GitHub's answer.
@@ -180,9 +185,27 @@ impl GitHub {
             .await
             .map_err(github_error)?;
 
+        let candidates: Vec<_> = builds
+            .iter()
+            .filter_map(|artifact| artifact.name.strip_prefix("sokmo-"))
+            .collect();
+        let known = site
+            .releases()
+            .filter(Release::sha.is_in(candidates))
+            .pluck(Release::sha)
+            .await?;
         // The newest build that passes the same checks a webhook would. A few at most are looked at, so a
         // repository full of untrusted runs cannot make this slow.
-        for artifact in builds.into_iter().take(5) {
+        for artifact in builds
+            .into_iter()
+            .filter(|artifact| {
+                artifact
+                    .name
+                    .strip_prefix("sokmo-")
+                    .is_some_and(|sha| !known.iter().any(|recorded| recorded == sha))
+            })
+            .take(5)
+        {
             let Some(sha) = artifact.name.strip_prefix("sokmo-").map(str::to_owned) else {
                 continue;
             };
@@ -248,11 +271,40 @@ impl GitHub {
 
         Ok((
             run.id,
-            run.head_commit
-                .as_ref()
-                .map(|c| c.message.clone())
-                .unwrap_or_else(|| format!("Build #{} on {branch}", run.run_number)),
+            run.head_commit.as_ref().map(|c| c.message.clone()).unwrap_or_default(),
         ))
+    }
+
+    /// Older webhook records used a workflow title when the event omitted head_commit.
+    pub async fn commit_message(&self, site: &Site, release: &Release) -> String {
+        let message = release.message.trim();
+        let title = message
+            .rsplit_once(" #")
+            .and_then(|(_, tail)| tail.split_once(" on "))
+            .is_some_and(|(number, _)| number.parse::<u64>().is_ok());
+        if !title && !message.is_empty() {
+            return message.to_owned();
+        }
+        self.run_message(site, release).await.unwrap_or_default()
+    }
+
+    async fn run_message(&self, site: &Site, release: &Release) -> Option<String> {
+        let run_id = release.github_run_id?;
+        let app = GitHubApp::first_where(GitHubApp::team_id.eq(site.team_id))
+            .await
+            .ok()??;
+        let repo = RepoName::parse(&site.repository).ok()?;
+        let auth = AppAuth::from_pem(app.jwt_issuer(), &Secret::new(app.private_key.as_str())).ok()?;
+        let token = self
+            .client
+            .installation_token(&auth, app.installation_id?, &TokenRequest::artifacts_for(&repo))
+            .await
+            .ok()?;
+        let details = self.client.get_workflow_run(&token.token, &repo, run_id).await.ok()?;
+        if details.run.head_sha != release.sha {
+            return None;
+        }
+        Some(details.run.head_commit?.message)
     }
 
     /// Whether the workflow run uploaded the release's artifact. A successful run of another

@@ -59,7 +59,7 @@ function isReady(server: ServerOption): boolean {
 }
 
 const serverState: Record<string, string> = {
-    waiting: 'Waiting for its key',
+    waiting: 'Waiting for setup',
     provisioning: 'still setting up',
     failed: 'setup failed',
 };

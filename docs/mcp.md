@@ -18,6 +18,7 @@ Sokmo has its own MCP server, built with the `rmcp` crate (the official Rust SDK
 | `restart_daemon` | v0.1 | deploy | Restart the web server or a worker unit |
 | `server_metrics` | v0.2 | read | CPU, memory, disk |
 | `run_command` | v0.2 | deploy | Run one allowlisted app command (`migrate --force`, `cache:clear`, …) |
+| `create_connect_command` | v0.1 | admin | Create a draft with PostgreSQL 18 and return `command` (curl), `wget_command` and `expires_at`. Both commands use the same one-time token. |
 | `set_env` | v0.2 | admin | Change `.env` keys; values are never echoed back |
 | `create_database` | v0.2 | admin | Create a PostgreSQL database and user |
 
@@ -26,4 +27,4 @@ Sokmo has its own MCP server, built with the `rmcp` crate (the official Rust SDK
 - Each token has one scope, `read`, `deploy` or `admin`, and each level includes the ones before it.
 - Tokens are stored hashed and shown once.
 - They can be revoked from the panel.
-- No tool returns secret values: no `.env` values, keys or connection passwords.
+- Treat the install command as a secret. It expires in one hour or on the first report. Keep it out of logs and chat transcripts.

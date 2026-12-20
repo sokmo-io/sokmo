@@ -1,0 +1,361 @@
+use crate::models::{
+    AccessToken, AuditLog, ConnectToken, Provider, Server, ServerStatus, SshKey, Team, TeamRole, User,
+};
+use crate::notifications::is_public_ip;
+use crate::services::ssh_keys;
+use laravel::model::{create, update};
+use laravel::prelude::*;
+use laravel::str::Uuid;
+use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+#[derive(Serialize)]
+pub struct Command {
+    pub id: Uuid,
+    pub command: String,
+    pub wget_command: String,
+    pub expires_at: Timestamp,
+}
+
+pub fn origin() -> laravel::Result<String> {
+    validated_origin(&laravel::config().app.url)
+}
+
+pub(crate) fn validated_origin(raw: &str) -> laravel::Result<String> {
+    let url = url::Url::parse(raw)
+        .ok()
+        .filter(|u| {
+            u.scheme() == "https"
+                && u.host().is_some()
+                && u.path() == "/"
+                && u.username().is_empty()
+                && u.password().is_none()
+                && u.query().is_none()
+                && u.fragment().is_none()
+        })
+        .ok_or_else(|| laravel::Error::msg("Set APP_URL to the panel’s HTTPS origin."))?;
+    let origin = url.origin().ascii_serialization();
+    if !origin
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b":/.-".contains(&b))
+    {
+        return Err(laravel::Error::msg("Use an HTTPS panel domain."));
+    }
+    Ok(origin)
+}
+
+pub async fn draft(user: &User, name: Option<&str>, postgres_version: i16) -> laravel::Result<Command> {
+    let keys = ssh_keys::generate("sokmo@bootstrap")?;
+    laravel::db::transaction(async |_| {
+        let server = create!(Server {
+            team_id: user.current_team_id,
+            name: name.unwrap_or("new-server"),
+            provider: Provider::Custom,
+            ip_address: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            postgres_version,
+            ssh_private_key: keys.private_key,
+            ssh_public_key: keys.public_key,
+        })
+        .await?;
+        issue(user, &server, name.is_none()).await
+    })
+    .await
+}
+
+pub async fn renew(user: &User, server: &Server) -> laravel::Result<Command> {
+    laravel::db::transaction(async |_| {
+        let current = Server::query()
+            .filter(Server::id.eq(server.id))
+            .lock_for_update()
+            .first_or_fail()
+            .await?;
+        let token = ConnectToken::for_server(current.id).await?.or_abort(404)?;
+        if current.status != ServerStatus::Waiting
+            || token.team_id != user.current_team_id
+            || current.team_id != token.team_id
+        {
+            return Err(laravel::abort(404));
+        }
+        let use_hostname = token.use_hostname;
+        token.delete().await?;
+        issue(user, &current, use_hostname).await
+    })
+    .await
+}
+
+async fn issue(user: &User, server: &Server, use_hostname: bool) -> laravel::Result<Command> {
+    let panel = origin()?;
+    let secret = laravel::str::random(48);
+    let expires_at = laravel::now().plus(1.hours()).timestamp();
+    let token = create!(ConnectToken {
+        server_id: server.id,
+        team_id: server.team_id,
+        user_id: user.id,
+        token_hash: AccessToken::hash(&secret),
+        expires_at,
+        use_hostname,
+    })
+    .await?;
+    AuditLog::user(
+        user,
+        "server.connect.create",
+        &server.name,
+        "succeeded",
+        Some(serde_json::json!({"server":server.public_id})),
+    )
+    .await?;
+    let url = format!("{panel}/connect/{secret}");
+    Ok(Command {
+        id: server.public_id,
+        command: format!("curl -fsSL {url} | sudo bash"),
+        wget_command: format!("wget -qO- {url} | sudo bash"),
+        expires_at: token.expires_at,
+    })
+}
+
+pub async fn owner_keys(server: &Server) -> laravel::Result<Vec<String>> {
+    let owners: Vec<_> = Team::find_or_fail(server.team_id)
+        .await?
+        .users()
+        .joined()
+        .get()
+        .await?
+        .into_iter()
+        .filter(|m| m.join.role == TeamRole::Owner)
+        .map(|m| m.model.id)
+        .collect();
+    let mut keys = SshKey::query()
+        .filter(SshKey::user_id.is_in(owners))
+        .pluck(SshKey::fingerprint)
+        .await?;
+    let panel = server.ssh_public_key.as_deref().and_then(ssh_keys::fingerprint);
+    keys.retain(|key| panel.as_ref().is_some_and(|own| key != own));
+    Ok(keys)
+}
+
+pub async fn start(mut server: Server, console_access: bool) -> laravel::Result<()> {
+    update!(server {
+        status: ServerStatus::Provisioning,
+        console_access
+    })
+    .await?;
+    crate::jobs::ProvisionServer { server }.dispatch().await?;
+    Ok(())
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Report {
+    hostname: String,
+    ipv4: Option<Ipv4Addr>,
+    ipv6: Option<Ipv6Addr>,
+    ports: Vec<u16>,
+    host_key: String,
+    root_keys: Vec<String>,
+    ram_mb: u32,
+    cpus: u32,
+    disk_mb: u64,
+    free_mb: u64,
+    ubuntu: bool,
+    x86_64: bool,
+    systemd: bool,
+    container: bool,
+    panel: bool,
+    mirrors: bool,
+    #[serde(default)]
+    failed_mirrors: Vec<String>,
+    root_login: bool,
+    installed: bool,
+}
+
+impl Report {
+    pub(crate) fn failures(&self) -> Vec<String> {
+        let mut failures: Vec<_> = [
+            (self.ubuntu, "Use Ubuntu 24.04."),
+            (self.x86_64, "Use an x86-64 server."),
+            (self.systemd, "Boot the server with systemd as PID 1."),
+            (!self.container, "Use a virtual machine instead of a container."),
+            (self.free_mb >= 2048, "Free at least 2 GB on /."),
+            (self.panel, "Allow outbound HTTPS to the panel."),
+            (
+                self.ipv4.is_some() || self.ipv6.is_some(),
+                "Assign a public IP to the server.",
+            ),
+            (!self.ports.is_empty(), "Start OpenSSH and check the SSH port."),
+            (
+                !self.host_key.is_empty(),
+                "Generate an Ed25519 host key with ssh-keygen -A.",
+            ),
+            (
+                self.root_login,
+                "Allow root key login during setup. Set PermitRootLogin prohibit-password and reload SSH.",
+            ),
+        ]
+        .into_iter()
+        .filter(|(ok, _)| !ok)
+        .map(|(_, hint)| hint.to_owned())
+        .collect();
+        if self.ram_mb < 900 {
+            failures.push(format!("Needs at least 1 GB of RAM (found {} MB)", self.ram_mb));
+        }
+        if !self.mirrors && self.failed_mirrors.is_empty() {
+            failures.push("Check the Ubuntu mirrors configured for apt.".to_owned());
+        }
+        for uri in &self.failed_mirrors {
+            failures.push(format!("Cannot reach apt mirror {uri}."));
+        }
+        if failures.is_empty() && !self.installed {
+            failures.push("Check permissions on /root/.ssh.".to_owned());
+        }
+        failures
+    }
+    pub(crate) fn validate(&self) -> laravel::Result<()> {
+        for uri in &self.failed_mirrors {
+            let url = url::Url::parse(uri).map_err(|_| laravel::abort(422))?;
+            if !matches!(url.scheme(), "http" | "https")
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.query().is_some()
+                || url.fragment().is_some()
+            {
+                return Err(laravel::abort(422));
+            }
+        }
+        if self.hostname.is_empty()
+            || self.hostname.len() > 253
+            || !self
+                .hostname
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            || self.cpus == 0
+            || self.free_mb > self.disk_mb
+            || self.ports.len() > 64
+            || self.ports.contains(&0)
+            || self.ipv4.is_some_and(|ip| !is_public_ip(ip.into()))
+            || self.ipv6.is_some_and(|ip| !is_public_ip(ip.into()))
+            || self.root_keys.len() > 256
+            || self.root_keys.iter().any(|k| {
+                k.len() != 50
+                    || !k.starts_with("SHA256:")
+                    || !k[7..].bytes().all(|b| b.is_ascii_alphanumeric() || b"+/".contains(&b))
+            })
+        {
+            return Err(laravel::abort(422));
+        }
+        if !self.host_key.is_empty() {
+            let key = ssh_key::PublicKey::from_openssh(&self.host_key).map_err(|_| laravel::abort(422))?;
+            if key.algorithm() != ssh_key::Algorithm::Ed25519
+                || !key.comment().is_empty()
+                || key.to_openssh().ok().as_ref() != Some(&self.host_key)
+            {
+                return Err(laravel::abort(422));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Called with the draft locked so only one successful report can consume its token.
+pub(crate) async fn record(
+    report: Report,
+    mut token: ConnectToken,
+    mut server: Server,
+    user: &User,
+    source: IpAddr,
+) -> laravel::Result<Value> {
+    report.validate()?;
+    let mut failures = report.failures();
+    let host_changed =
+        !report.host_key.is_empty() && server.host_key.as_ref().is_some_and(|old| old != &report.host_key);
+    if host_changed {
+        failures.push("The SSH host key changed. Verify the server before getting a new command.".to_owned());
+    }
+    let v4 = report.ipv4.map(IpAddr::V4);
+    let v6 = report.ipv6.map(IpAddr::V6);
+    let ip = if v6 == Some(source) {
+        source
+    } else {
+        v4.or(v6).unwrap_or(server.ip_address)
+    };
+    let port = i32::from(report.ports.first().copied().unwrap_or(22));
+    let name = if token.use_hostname {
+        let name = report.hostname.to_ascii_lowercase().replace(['.', '_'], "-");
+        name.trim_start_matches('-').chars().take(64).collect::<String>()
+    } else {
+        server.name.clone()
+    };
+    if name.is_empty() {
+        return Err(laravel::abort(422));
+    }
+    if !report.host_key.is_empty() && server.host_key.is_none() {
+        update!(server {
+            host_key: Some(report.host_key.as_str()),
+            host_key_fingerprint: ssh_keys::fingerprint(&report.host_key),
+            host_key_trusted_at: Some(laravel::now().timestamp())
+        })
+        .await?;
+    }
+    update!(server {
+        name: &name,
+        ip_address: ip,
+        ssh_port: port,
+        size_label: format!(
+            "{} MB · {} vCPU · {} GB",
+            report.ram_mb,
+            report.cpus,
+            report.disk_mb / 1024
+        )
+    })
+    .await?;
+    let access = owner_keys(&server).await?.iter().any(|k| report.root_keys.contains(k));
+    let proceed = failures.is_empty() && access;
+    let retryable = !failures.is_empty() && !host_changed;
+    update!(token {
+        report: Some(json!({"facts":report,"failures":failures,"host_changed":host_changed})),
+        used_at: (!retryable).then(|| laravel::now().timestamp())
+    })
+    .await?;
+    AuditLog::user(
+        user,
+        "server.connect.use",
+        &name,
+        if failures.is_empty() { "succeeded" } else { "failed" },
+        Some(json!({"server":server.public_id,"source":source,"queued":proceed})),
+    )
+    .await?;
+    if proceed {
+        start(server, false).await?;
+    }
+    Ok(json!({"proceed":proceed,"connected":failures.is_empty(),"retryable":retryable}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reports_require_public_addresses_valid_keys_and_full_checks() {
+        let key = ssh_keys::generate("").unwrap().public_key;
+        let mut report: Report = serde_json::from_value(json!({"hostname":"web","ipv4":"203.0.113.9","ports":[22],
+           "host_key":key,"root_keys":[],"ram_mb":1024,"cpus":1,"disk_mb":8192,"free_mb":2048,
+           "ubuntu":true,"x86_64":true,"systemd":true,"container":false,"panel":true,"mirrors":true,
+           "root_login":true,"installed":true}))
+        .unwrap();
+        report.validate().unwrap();
+        assert!(report.failures().is_empty());
+        report.ram_mb = 900;
+        assert!(report.failures().is_empty());
+        report.ram_mb = 899;
+        assert_eq!(report.failures(), ["Needs at least 1 GB of RAM (found 899 MB)"]);
+        report.free_mb = 2047;
+        report.root_login = false;
+        report.installed = false;
+        assert_eq!(report.failures().len(), 3);
+        report.ipv4 = Some(Ipv4Addr::LOCALHOST);
+        assert!(report.validate().is_err());
+        report.ipv4 = None;
+        report.host_key.push_str("\nssh-ed25519 AAAA");
+        assert!(report.validate().is_err());
+    }
+}

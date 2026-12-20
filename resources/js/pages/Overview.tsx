@@ -129,7 +129,7 @@ function headline(fleet: FleetCounts, summary: OverviewSummary, sites: Located[]
         };
     }
     if (total === 0 && fleet.serversWaiting > 0 && fleet.serversWaiting === summary.servers_total) {
-        return { title: 'Not set up yet', lead: 'Open a server to add its key and start setup.', tone: 'neutral' };
+        return { title: 'Not set up yet', lead: 'Open a server to finish connecting it.', tone: 'neutral' };
     }
     if (total === 0) {
         return summary.servers_total === 0
@@ -1214,7 +1214,7 @@ function ServerCard({ server, ...keys }: { server: ServerSummary } & Record<stri
                 </>
             )}
             {waiting && (
-                <p className="mt-2.5 rounded-md bg-raised px-2.5 py-2 text-[12px] text-fg-2">Waiting for its key</p>
+                <p className="mt-2.5 rounded-md bg-raised px-2.5 py-2 text-[12px] text-fg-2">Waiting for setup</p>
             )}
             {settingUp && (
                 <>
@@ -1302,7 +1302,7 @@ function SetupChecklist({
                     ? readyServers > 0
                         ? `${plural(readyServers, 'server')} ready.`
                         : waiting
-                          ? 'Waiting for its key'
+                          ? 'Waiting for setup'
                           : 'Not set up yet.'
                     : 'Ubuntu 24.04 with root SSH. Sokmo installs a deploy user, a firewall, PostgreSQL and Caddy.',
             href: waiting ? `/servers/${waiting}` : servers ? '/servers' : '/servers/create',

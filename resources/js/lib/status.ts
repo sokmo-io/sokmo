@@ -132,7 +132,7 @@ export const siteStatus: Record<SiteStatus, StatusLook> = {
 };
 
 export const serverStatus: Record<ServerStatus, StatusLook> = {
-    waiting: { label: 'Waiting for its key', tone: 'neutral', icon: 'ssh-key' },
+    waiting: { label: 'Waiting for setup', tone: 'neutral', icon: 'ssh-key' },
     ready: { label: 'Ready', tone: 'ok', icon: 'badge-up' },
     provisioning: { label: 'Setting up', tone: 'info', icon: 'badge-deploying' },
     failed: { label: 'Setup failed', tone: 'bad', icon: 'badge-failed' },

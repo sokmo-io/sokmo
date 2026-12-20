@@ -129,7 +129,7 @@ function useHints(): { hints: Record<Hint, StatusHint | null>; counts: Record<Hi
         serversHint = {
             tone: 'neutral',
             short: `${fleet.serversWaiting} waiting`,
-            spoken: `${plural(fleet.serversWaiting, 'server')} waiting for a key`,
+            spoken: `${plural(fleet.serversWaiting, 'server')} waiting for setup`,
         };
     }
 

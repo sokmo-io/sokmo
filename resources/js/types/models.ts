@@ -80,6 +80,13 @@ export interface ServerSummary {
 }
 
 export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
+    connection?: {
+        expires_at: string;
+        reported: boolean;
+        active: boolean;
+        host_changed?: boolean;
+        failures: string[];
+    } | null;
     ssh_port?: number;
     created_at?: Timestamp;
     /** Sokmo's public key for this server: the line to add to root's authorized_keys. */

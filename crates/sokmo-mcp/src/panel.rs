@@ -4,8 +4,7 @@
 //! receives the [`Caller`], so an implementation must scope each query to `caller.team_id` and
 //! answer [`PanelError::NotFound`] for records of other teams.
 //!
-//! The types here are what agents see. They carry no secrets: no `.env` values, SSH keys,
-//! database passwords or token hashes. Keep it that way when adding fields.
+//! Keep credentials out of tool results except the requested one-time install command.
 
 use std::error::Error as StdError;
 use std::future::Future;
@@ -29,10 +28,27 @@ pub struct Caller {
 /// The largest number of journal lines [`PanelApi::app_log`] is asked for.
 pub const MAX_APP_LOG_LINES: u32 = 500;
 
+/// Treat the command as a one-time credential. Never log it.
+#[derive(Serialize, JsonSchema)]
+pub struct ConnectCommand {
+    /// Run this command on the new host with curl.
+    pub command: String,
+    /// Alternative for hosts without curl. Uses the same one-time token.
+    pub wget_command: String,
+    /// Expiration time in UTC.
+    pub expires_at: String,
+}
+
 /// Panel operations behind the MCP tools.
 ///
 /// The methods return `impl Future + Send`, so an implementation may write them as `async fn`.
 pub trait PanelApi: Send + Sync + 'static {
+    /// Create a draft with default settings, using the hostname on first contact.
+    fn create_connect_command(
+        &self,
+        caller: &Caller,
+    ) -> impl Future<Output = Result<ConnectCommand, PanelError>> + Send;
+
     /// The team's servers.
     fn list_servers(&self, caller: &Caller) -> impl Future<Output = Result<Vec<Server>, PanelError>> + Send;
 

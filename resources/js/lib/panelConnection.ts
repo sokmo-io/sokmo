@@ -19,7 +19,7 @@ export function panelUnavailable(read: () => void) {
         banner = document.createElement('div');
         banner.setAttribute('role', 'alert');
         banner.className =
-            'fixed inset-x-3 top-3 z-[100] mx-auto flex max-w-xl items-center justify-between gap-3 rounded-lg border border-attention-line bg-panel px-4 py-3 text-ui text-fg shadow-overlay';
+            'mx-auto my-2 flex w-full max-w-xl items-center justify-between gap-3 rounded-lg border border-attention-line bg-panel px-4 py-3 text-ui text-fg shadow-overlay';
         banner.textContent = "Can't reach the Sokmo panel. Your apps keep running. Retrying…";
         const button = document.createElement('button');
         button.type = 'button';
@@ -27,6 +27,7 @@ export function panelUnavailable(read: () => void) {
         button.textContent = 'Try again';
         button.onclick = tryAgain;
         banner.append(button);
+        const slot = document.querySelector('#connection-notice') ?? document.body;
         const dialog = document.querySelector('dialog[open]');
         if (dialog) {
             const notice = banner;
@@ -34,11 +35,11 @@ export function panelUnavailable(read: () => void) {
             dialog.addEventListener(
                 'close',
                 () => {
-                    if (banner === notice) document.body.append(notice);
+                    if (banner === notice) slot.prepend(notice);
                 },
                 { once: true },
             );
-        } else document.body.append(banner);
+        } else slot.prepend(banner);
     }
     retry ??= read;
     timer ??= window.setTimeout(tryAgain, delay);

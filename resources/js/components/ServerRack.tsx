@@ -238,7 +238,7 @@ export function ServerCard({
     );
     const cells = own.map((site) => siteCell(site));
     const dot = waiting ? 'bg-fg-subtle' : failed ? 'bg-danger-fg' : settingUp ? 'bg-info-fg' : 'bg-success-fg';
-    const stateText = waiting ? 'Waiting for its key' : failed ? 'Setup failed' : settingUp ? 'Setting up' : 'Ready';
+    const stateText = waiting ? 'Waiting for setup' : failed ? 'Setup failed' : settingUp ? 'Setting up' : 'Ready';
     const provider = providerName(server.provider);
     const step = provisionLabels[Math.min(done, total - 1)];
 
@@ -296,7 +296,7 @@ export function ServerCard({
                 </>
             )}
             {waiting && (
-                <p className="mt-2.5 rounded-md bg-raised px-2.5 py-2 text-[12px] text-fg-2">Waiting for its key</p>
+                <p className="mt-2.5 rounded-md bg-raised px-2.5 py-2 text-[12px] text-fg-2">Waiting for setup</p>
             )}
             {settingUp && (
                 <>

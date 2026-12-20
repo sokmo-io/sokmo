@@ -146,11 +146,12 @@ export function ConfirmButton({
 interface CopyButtonProps {
     value: string;
     label?: string;
+    variant?: ButtonVariant;
     className?: string;
 }
 
 /** Copies a value and says so. */
-export function CopyButton({ value, label = 'Copy', className }: CopyButtonProps) {
+export function CopyButton({ value, label = 'Copy', variant = 'default', className }: CopyButtonProps) {
     const [copied, setCopied] = useState(false);
 
     useEffect(() => {
@@ -162,8 +163,10 @@ export function CopyButton({ value, label = 'Copy', className }: CopyButtonProps
     }, [copied]);
 
     return (
-        <button
-            type="button"
+        <Button
+            variant={variant}
+            icon={copied ? Check : Copy}
+            className={className}
             onClick={() => {
                 if (!navigator.clipboard) {
                     notify('error', 'This browser blocked the clipboard. Select the text and copy it by hand.');
@@ -174,16 +177,7 @@ export function CopyButton({ value, label = 'Copy', className }: CopyButtonProps
                     () => notify('error', 'Couldn’t reach the clipboard. Select the text and copy it by hand.'),
                 );
             }}
-            className={cn(
-                'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-line-strong/70 bg-subtle px-2.5 ui-press text-[12.5px] font-medium text-fg hover:border-line-strong hover:bg-raised light:bg-panel light:hover:bg-subtle pointer-coarse:h-10',
-                className,
-            )}
         >
-            {copied ? (
-                <Check size={14} strokeWidth={2} aria-hidden="true" className="shrink-0 text-success-fg" />
-            ) : (
-                <Copy size={14} strokeWidth={1.75} aria-hidden="true" className="shrink-0 text-fg-2" />
-            )}
             {/* Both labels share one cell so the button never changes width. */}
             <span className="grid">
                 <span className={cn('[grid-area:1/1]', copied && 'invisible')}>{label}</span>
@@ -194,6 +188,6 @@ export function CopyButton({ value, label = 'Copy', className }: CopyButtonProps
             <span role="status" className="sr-only">
                 {copied ? 'Copied to the clipboard' : ''}
             </span>
-        </button>
+        </Button>
     );
 }

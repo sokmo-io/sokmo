@@ -13,8 +13,8 @@ use serde::Serialize;
 use crate::config::sokmo::Sokmo;
 use crate::http::resources::{ServerCard, ServerMetrics, SiteCard};
 use crate::models::{
-    AuditLog, POSTGRES_DEFAULT, POSTGRES_VERSIONS, PROVISION_STEPS, Provider, Server, ServerPolicy, ServerStatus, Site,
-    StepStatus, Team, User,
+    AuditLog, ConnectToken, POSTGRES_DEFAULT, POSTGRES_VERSIONS, PROVISION_STEPS, Provider, Server, ServerPolicy,
+    ServerStatus, Site, StepStatus, Team, User,
 };
 use crate::services::ssh_keys;
 
@@ -43,7 +43,17 @@ fn default_ssh_port() -> i32 {
 }
 
 #[derive(Serialize)]
+struct ConnectionState {
+    expires_at: Timestamp,
+    reported: bool,
+    active: bool,
+    host_changed: bool,
+    failures: Vec<String>,
+}
+
+#[derive(Serialize)]
 struct ServerDetail {
+    connection: Option<ConnectionState>,
     id: Uuid,
     name: String,
     ip_address: IpAddr,
@@ -165,6 +175,20 @@ pub async fn update(
         if current.status != ServerStatus::Waiting {
             invalid!(server => "Setup has started. You can no longer edit this server.");
         }
+        if input.ip_address.is_unspecified() {
+            invalid!(ip_address => "Enter the server’s IP address.");
+        }
+        if let Some(mut token) = ConnectToken::for_server(current.id).await? {
+            if token.report.is_none() {
+                token.delete().await?;
+            } else {
+                update!(token {
+                    used_at: token.used_at.or_else(|| Some(laravel::now().timestamp())),
+                    use_hostname: token.use_hostname && input.name == current.name
+                })
+                .await?;
+            }
+        }
         update!(current {
             name: &input.name,
             ip_address: input.ip_address,
@@ -218,12 +242,30 @@ pub async fn show(
     let panel_ip_missing = config.panel_ip().is_none();
     let can_manage = user.can(ServerPolicy::provision, &server).await?;
 
+    let connection = if !provision_started {
+        ConnectToken::for_server(server.id).await?.map(|token| ConnectionState {
+            expires_at: token.expires_at,
+            reported: token.report.is_some(),
+            active: token.used_at.is_none() && token.expires_at > laravel::now().timestamp(),
+            host_changed: token.report.as_ref().is_some_and(|r| r["host_changed"] == true),
+            failures: token
+                .report
+                .as_ref()
+                .and_then(|r| r["failures"].as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect(),
+        })
+    } else {
+        None
+    };
     head::merge(Head::new().title(&server.name));
 
     Ok(inertia::render(
         "Servers/Show",
         props! {
-            server => ServerDetail::new(server, provision_started),
+            server => ServerDetail::new(server, provision_started, connection),
             steps,
             sites,
             if let Some(metrics) = &metrics {
@@ -266,8 +308,9 @@ fn provision_steps(server: &Server) -> Vec<ProvisionStepRow> {
 }
 
 impl ServerDetail {
-    fn new(server: Server, provision_started: bool) -> Self {
+    fn new(server: Server, provision_started: bool, connection: Option<ConnectionState>) -> Self {
         Self {
+            connection,
             public_key: server.ssh_public_key,
             provision_started,
             console_access: server.console_access,
