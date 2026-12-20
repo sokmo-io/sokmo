@@ -401,7 +401,16 @@ mod tests {
 
     #[test]
     fn reported_providers_require_exact_enum_names() {
-        for id in ["digitalocean", "hetzner", "aws", "vultr", "akamai", "google", "upcloud", "alibaba"] {
+        for id in [
+            "digitalocean",
+            "hetzner",
+            "aws",
+            "vultr",
+            "akamai",
+            "google",
+            "upcloud",
+            "alibaba",
+        ] {
             let provider = reported_provider(json!(id)).unwrap();
             assert_eq!(json!(provider), id);
         }
