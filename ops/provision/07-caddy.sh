@@ -123,11 +123,31 @@ info "$(caddy version)"
 
 install -d -m 755 "$sites_dir"
 
+# Caddy's admin API can rewrite every site's routing, and its default address,
+# localhost:2019, is open to every process on the server, sites included. Serve
+# it on a Unix socket in a directory only the caddy user can enter, so only
+# Caddy itself (systemctl reload runs as caddy) and root can reach it.
+admin_socket=/run/caddy/admin.sock
+dropin_dir=/etc/systemd/system/caddy.service.d
+dropin=$dropin_dir/10-sokmo-admin.conf
+dropin_wanted=$(printf '%s\n[Service]\nRuntimeDirectory=caddy\nRuntimeDirectoryMode=0700\n' "$marker")
+restart_caddy=
+if [[ ! -f $dropin || $(<"$dropin") != "$dropin_wanted" ]]; then
+    install -d -m 755 "$dropin_dir"
+    printf '%s\n' "$dropin_wanted" >"$dropin"
+    chmod 644 "$dropin"
+    systemctl daemon-reload
+    info "Wrote $dropin"
+    restart_caddy=1
+fi
+
 desired=$(
     printf '%s Edits are overwritten on the next provision.\n' "$marker"
+    printf '{\n\tadmin unix/%s\n' "$admin_socket"
     if [[ -n $email ]]; then
-        printf '{\n\temail %s\n}\n\n' "$email"
+        printf '\temail %s\n' "$email"
     fi
+    printf '}\n\n'
     printf '# One file per site, written by Sokmo when a site is created.\n'
     printf 'import %s/*.caddy\n' "$sites_dir"
 )
@@ -161,12 +181,29 @@ fi
 if [[ -n $previous ]]; then rm -f "$previous"; fi
 
 systemctl enable caddy.service >/dev/null
-if systemctl is-active --quiet caddy.service; then
-    systemctl reload caddy.service
-else
+# A reload cannot move the admin API from TCP to the socket (it would look for
+# the new socket), so the first run on a server restarts Caddy once instead.
+if grep -q . < <(ss -Htln 'sport = :2019' 2>/dev/null); then
+    restart_caddy=1
+fi
+if ! systemctl is-active --quiet caddy.service; then
     systemctl start caddy.service
+elif [[ -n $restart_caddy ]]; then
+    info "Restarting Caddy to move its admin API to $admin_socket"
+    systemctl restart caddy.service
+else
+    systemctl reload caddy.service
 fi
 systemctl is-active --quiet caddy.service || fail 3 "Caddy is not running. See: journalctl -u caddy -n 50"
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    [[ -S $admin_socket ]] && break
+    sleep 0.5
+done
+[[ -S $admin_socket ]] || fail 3 "Caddy's admin socket $admin_socket did not appear. See: journalctl -u caddy -n 50"
+if grep -q . < <(ss -Htln 'sport = :2019' 2>/dev/null); then
+    fail 3 "Something still listens on port 2019, so Caddy's admin API may be open to local processes."
+fi
+info "Caddy's admin API is on $admin_socket, reachable by root and the caddy user only"
 
 # Caddy's logs. By default they go to stderr, so to the journal, which step 2
 # caps at 500 MB. A site that logs to a file (`output file /var/log/caddy/...`)
