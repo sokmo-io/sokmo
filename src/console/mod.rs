@@ -4,7 +4,7 @@ use laravel::container::Inject;
 use laravel::schedule::{self, Schedule};
 use laravel::time::ToSpan;
 
-use crate::actions::{health, metrics};
+use crate::actions::{health, metrics, recovery};
 use crate::services::remote::Remote;
 
 #[schedule::tasks]
@@ -12,6 +12,12 @@ fn schedule(schedule: &mut Schedule) {
     schedule
         .call(check_sites)
         .name("sites.health-checks")
+        .every_minute()
+        .without_overlapping_for(5.minutes());
+
+    schedule
+        .call(recover_lost_runs)
+        .name("panel.recover-lost-runs")
         .every_minute()
         .without_overlapping_for(5.minutes());
 
@@ -31,4 +37,14 @@ pub async fn check_sites(remote: Inject<dyn Remote>) -> laravel::Result<()> {
 /// gets its own queued job.
 pub async fn collect_server_metrics() -> laravel::Result<()> {
     metrics::collect_all().await
+}
+
+/// Deploys, site setups and provisioning runs that a dead queue worker left marked as running, every
+/// minute. See [`recovery`].
+pub async fn recover_lost_runs() -> laravel::Result<()> {
+    let recovered = recovery::recover_lost_runs().await?;
+    if recovered != recovery::Recovered::default() {
+        tracing::warn!(?recovered, "marked runs the panel lost track of as failed");
+    }
+    Ok(())
 }
