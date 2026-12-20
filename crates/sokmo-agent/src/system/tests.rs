@@ -61,6 +61,8 @@ struct Machine {
     invalid_peer: Cell<bool>,
     deny_root_keys: Cell<bool>,
     root_login_no: Cell<bool>,
+    guard_enabled: Cell<bool>,
+    live_rules: RefCell<String>,
 }
 
 impl Host for Machine {
@@ -102,6 +104,23 @@ impl Host for Machine {
             bail!("rejected {call}")
         }
         let output = match (program, args[0]) {
+            ("/usr/sbin/nft", "-c") => {
+                assert_eq!(args, ["-c", "-f", guard::RULES]);
+                ""
+            }
+            ("/usr/sbin/nft", "-f") => {
+                assert_eq!(args, ["-f", guard::RULES]);
+                self.live_rules.replace(self.config(guard::RULES)?.unwrap());
+                ""
+            }
+            ("/usr/sbin/nft", "-n") => {
+                assert_eq!(args, ["-n", "list", "table", "inet", "sokmo_guard"]);
+                return Ok(self.live_rules.borrow().clone());
+            }
+            (SYSTEMCTL, "enable" | "disable") if args[1] == "sokmo-guard.service" => {
+                self.guard_enabled.set(args[0] == "enable");
+                ""
+            }
             ("/usr/sbin/useradd", _) => {
                 assert_eq!(args.last(), Some(&"shop"));
                 self.shop.set(true);
@@ -262,6 +281,7 @@ impl Host for Machine {
             }
             (SYSTEMCTL, "is-enabled" | "is-active") => {
                 let on = match args[1] {
+                    "sokmo-guard.service" => self.guard_enabled.get(),
                     "app-1-scheduler.timer" => self.timer.get(),
                     name => !name.contains("worker@") || name.ends_with("@1.service") || name.ends_with("@2.service"),
                 };
@@ -737,6 +757,7 @@ fn friendly_sites_share_only_a_verified_account_and_keep_independent_grants() ->
     apply(&host, first.clone(), &[])?;
     let one = [read(1)?];
     assert!(host.shop.get() && host.joined.get());
+    assert!(host.live_rules.borrow().contains("elements = { 1236 }"));
     let mut wrong = one.clone();
     wrong[0].uid += 1;
     assert!(apply(&host, second.clone(), &wrong).is_err());
@@ -813,6 +834,7 @@ fn friendly_sites_share_only_a_verified_account_and_keep_independent_grants() ->
     reconcile(&host, &both[0], &both, None)?;
     assert!(!host.exists(&files1.web.path)?);
     unregister(&host, &both, 1)?;
+    assert!(host.live_rules.borrow().contains("elements = { 1236 }"));
     assert!(!host.exists(&registry::removing(1))?);
     assert_eq!(
         host.config(IDENT)?.unwrap(),
@@ -839,8 +861,11 @@ fn friendly_sites_share_only_a_verified_account_and_keep_independent_grants() ->
     host.reject.set("/usr/bin/pkill");
     assert!(unregister(&host, &remaining, 2).is_err());
     assert!(!host.joined.get() && host.exists(&registry::removing(2))?);
+    assert!(host.live_rules.borrow().contains("elements = { 1236 }"));
     host.reject.set("");
     unregister(&host, &remaining, 2)?;
+    assert!(!host.live_rules.borrow().contains("elements"));
+    assert_eq!(*host.live_rules.borrow(), host.config(guard::RULES)?.unwrap());
     assert!(host.shop.get() && !host.exists(path)? && !host.exists(&registry::path(2))?);
     assert!(!host.exists("/var/lib/sokmo/account.shop")?);
     assert!(host.exists("/var/lib/sokmo/sites/shop.retired")?);
@@ -933,5 +958,98 @@ fn removal_checks_first_and_can_finish_after_the_registry_entry_is_gone() -> Res
     host.save(&path, b"cron")?;
     crate::unregister(&host, &[], 1)?;
     assert!(!host.exists(&path)?);
+    Ok(())
+}
+
+#[test]
+fn metadata_guard_rebuilds_the_uid_set_and_repairs_lost_rules() -> Result<()> {
+    let (host, first) = upgrade();
+    let second = registry::Record {
+        site: crate::tests::spec(2),
+        user: "site_2".into(),
+        uid: 1235,
+        installed: Default::default(),
+    };
+    host.save(CONFIGURED_STAMP, b"0.7.0\n")?;
+    guard(&host, [&second, &first, &first])?;
+    let rules = host.config(guard::RULES)?.unwrap();
+    assert_eq!(*host.live_rules.borrow(), rules);
+    assert!(rules.contains("destroy table inet sokmo_guard\ntable inet sokmo_guard"));
+    assert!(rules.contains("set site_uids { type uid; elements = { 1234, 1235 }; }"));
+    assert!(rules.contains("type filter hook output priority -1; policy accept;"));
+    assert!(rules.contains("ip daddr { 169.254.169.254, 100.100.100.200 } meta skuid @site_uids reject"));
+    assert!(rules.contains("ip6 daddr fd00:ec2::254 meta skuid @site_uids reject"));
+    assert!(!rules.contains("flush") && !rules.contains("skgid") && !rules.contains("ufw"));
+    let unit = host.config(guard::UNIT)?.unwrap();
+    assert!(unit.contains("Before=network-pre.target sysinit.target"));
+    assert!(unit.contains(&format!("ExecStart=/usr/sbin/nft -f {}", guard::RULES)));
+    assert!(host.guard_enabled.get());
+    assert!(!configured(&host));
+    host.save(CONFIGURED_STAMP, env!("CARGO_PKG_VERSION").as_bytes())?;
+    assert!(configured(&host));
+
+    host.live_rules.replace(rules.replace("1234, 1235", "1235,\n\t1234"));
+    assert!(configured(&host));
+    host.live_rules.replace(rules.replace("1234, 1235", "1235"));
+    assert!(!configured(&host));
+    host.live_rules.borrow_mut().clear();
+    assert!(!configured(&host));
+    host.calls.borrow_mut().clear();
+    guard(&host, [&first, &second])?;
+    assert_eq!(*host.live_rules.borrow(), rules);
+    assert!(configured(&host));
+    assert!(
+        !host
+            .calls
+            .borrow()
+            .iter()
+            .any(|call| call.starts_with("write ") || call.contains("systemctl enable"))
+    );
+    host.guard_enabled.set(false);
+    assert!(!configured(&host));
+    guard(&host, [&first, &second])?;
+    assert!(configured(&host));
+    Ok(())
+}
+
+#[test]
+fn metadata_failure_restores_boot_files_and_leaves_the_live_table_in_place() -> Result<()> {
+    for failure in ["nft -c", "systemctl daemon-reload", "systemctl enable", "nft -f"] {
+        let (host, record) = upgrade();
+        host.install(guard::RULES, Some("old rules"))?;
+        host.install(guard::UNIT, Some("old unit"))?;
+        host.live_rules.replace("old rules".into());
+        let before = host.files.borrow().clone();
+        host.save(CONFIGURED_STAMP, env!("CARGO_PKG_VERSION").as_bytes())?;
+        host.reject.set(failure);
+        let error = guard(&host, [&record]).unwrap_err();
+        assert!(format!("{error:#}").contains(failure));
+        assert_eq!(*host.files.borrow(), before);
+        assert_eq!(*host.live_rules.borrow(), "old rules");
+        assert!(!host.guard_enabled.get());
+        assert!(!configured(&host));
+    }
+    Ok(())
+}
+
+#[test]
+fn metadata_failure_blocks_new_account_access_until_retry() -> Result<()> {
+    let host = Machine::default();
+    let mut site = crate::tests::spec(1);
+    site.user = Some("shop".into());
+    site.database = Some("shop".into());
+    guard(&host, [])?;
+    let empty = host.config(guard::RULES)?.unwrap();
+    host.reject.set("nft -f");
+    assert!(crate::apply(&host, site.clone(), &[]).is_err());
+    assert!(host.shop.get() && !host.joined.get());
+    assert!(!host.exists(&registry::path(1))?);
+    assert_eq!(*host.live_rules.borrow(), empty);
+    assert_eq!(host.config(guard::RULES)?.unwrap(), empty);
+    assert!(host.guard_enabled.get());
+    host.reject.set("");
+    crate::apply(&host, site, &[])?;
+    assert!(host.joined.get());
+    assert!(host.live_rules.borrow().contains("elements = { 1236 }"));
     Ok(())
 }

@@ -255,6 +255,11 @@ struct Accounts {
 }
 
 impl Host for Accounts {
+    fn check_directory(&self, path: &str) -> Result<()> {
+        assert_eq!(path, "/etc/systemd/system");
+        Ok(())
+    }
+
     fn config(&self, path: &str) -> Result<Option<String>> {
         Ok(self.files.borrow().get(path).cloned())
     }
@@ -267,7 +272,9 @@ impl Host for Accounts {
     }
 
     fn install(&self, path: &str, text: Option<&str>) -> Result<()> {
-        assert!(text.is_none());
+        if let Some(text) = text {
+            return self.save(path, text.as_bytes());
+        }
         self.files.borrow_mut().remove(path);
         Ok(())
     }
@@ -279,6 +286,8 @@ impl Host for Accounts {
 
     fn run(&self, program: &str, args: &[&str], _: &[u8], _: &[i32]) -> Result<String> {
         match (program, args[0]) {
+            (SYSTEMCTL, "is-enabled") => Ok("enabled".into()),
+            (SYSTEMCTL, "daemon-reload") | ("/usr/sbin/nft", "-c" | "-f") => Ok(String::new()),
             ("/usr/sbin/runuser", _) => Ok(String::new()),
             ("/usr/bin/getent", "passwd") => Ok(self.passwd.borrow().clone()),
             ("/usr/bin/getent", "group") if args[1] == "site_1" => Ok(String::new()),

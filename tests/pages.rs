@@ -157,7 +157,7 @@ async fn a_provisioning_server_shows_its_steps(app: Application) -> laravel::Res
                 .equals("agent_version", serde_json::Value::Null)
                 .equals("agent_update_error", serde_json::Value::Null)
                 .equals("tuning_error", serde_json::Value::Null)
-                .equals("agent_required", "0.7.0")
+                .equals("agent_required", "0.7.1")
                 .equals("console_access", false)
                 .has("connection")
                 .equals("reboot_window", false)

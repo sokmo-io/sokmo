@@ -104,7 +104,7 @@ PIN
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q -o Dir::Etc::sourcelist=sources.list.d/sokmo.list -o Dir::Etc::sourceparts=- \
     -o APT::Get::List-Cleanup=0 >/dev/null || fail "Cannot read https://apt.sokmo.io."
-apt-get install -y -q sokmo-agent >/dev/null || fail "Cannot install sokmo-agent from apt.sokmo.io."
+apt-get install -y -q nftables sokmo-agent >/dev/null || fail "Cannot install nftables and sokmo-agent."
 helper=/usr/sbin/sokmo-agent
 [[ -x $helper && $(stat -c '%u:%a' "$helper") == 0:755 ]] || fail "Unexpected $helper."
 

@@ -3,6 +3,13 @@
 # remove keeps them, so the agent can still log in to put the agent back.
 set -eu
 if [ "${1:-}" = purge ]; then
+    if [ -f /etc/systemd/system/sokmo-guard.service ]; then
+        systemctl disable sokmo-guard.service
+        rm -f /etc/systemd/system/sokmo-guard.service
+        systemctl daemon-reload
+    fi
+    if command -v nft >/dev/null; then nft destroy table inet sokmo_guard; fi
+    rm -f /etc/sokmo-guard.nft
     rm -f /etc/ssh/sshd_config.d/90-sokmo.conf /etc/sudoers.d/sokmo
     if systemctl is-active --quiet ssh.service; then systemctl reload ssh.service || true; fi
 fi

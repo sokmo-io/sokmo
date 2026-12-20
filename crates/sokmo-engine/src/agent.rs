@@ -218,7 +218,7 @@ pub fn version() -> RemoteCommand {
 /// The oldest sokmo-agent this panel works with. A server with an older one is updated from
 /// apt.sokmo.io by the panel itself (`update`); raise this whenever the panel starts using a new
 /// helper operation or setting.
-pub const REQUIRED_AGENT: (u64, u64, u64) = (0, 7, 0);
+pub const REQUIRED_AGENT: (u64, u64, u64) = (0, 7, 1);
 
 /// The version in `sokmo-agent 0.3.0 protocol 1`, the output of [`version`].
 pub fn parse_version(output: &str) -> Option<(u64, u64, u64)> {

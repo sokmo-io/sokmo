@@ -14,8 +14,10 @@ use crate::host::{Host, System, metadata, read, remove, replace};
 use crate::{SYSTEMCTL, account, enable_site, postgres, registry};
 use sokmo_engine::database::ownership_sql;
 
+mod guard;
 mod postgres_config;
 mod tuning;
+pub use guard::guard;
 pub use postgres_config::{peer, pending, restart};
 use tuning::Tuning;
 
@@ -72,8 +74,12 @@ Unattended-Upgrade::Origins-Pattern { \"origin=Sokmo,codename=stable\"; };
 pub const CONFIGURED_STAMP: &str = "/var/lib/sokmo/configured";
 
 /// Whether security setup finished for this agent version.
-pub fn configured() -> bool {
-    read(CONFIGURED_STAMP)
+pub fn configured(host: &impl Host) -> bool {
+    stamped(host) && guard::installed(host).unwrap_or(false)
+}
+
+fn stamped(host: &impl Host) -> bool {
+    host.config(CONFIGURED_STAMP)
         .ok()
         .flatten()
         .is_some_and(|stamp| stamp.trim() == env!("CARGO_PKG_VERSION"))
@@ -185,7 +191,8 @@ fn security() -> Result<Vec<registry::Record>> {
     crate::host::private_dir(registry::DIR)?;
     let records = registry::load()?;
     peer(&System, &records)?;
-    if !configured() {
+    guard(&System, &records)?;
+    if !stamped(&System) {
         System.save(CONFIGURED_STAMP, format!("{}\n", env!("CARGO_PKG_VERSION")).as_bytes())?;
     }
     Ok(records)

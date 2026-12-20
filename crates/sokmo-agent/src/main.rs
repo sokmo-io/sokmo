@@ -52,7 +52,7 @@ fn main() -> Result<()> {
     match args.as_slice() {
         ["version"] if data.is_empty() => {
             // Keep the protocol line last for older panels.
-            let state = if system::configured() {
+            let state = if system::configured(&System) {
                 "configured"
             } else {
                 "unconfigured"
@@ -319,6 +319,7 @@ fn register(host: &impl Host, spec: SiteSpec, records: &[Record], import: bool) 
         uid,
         installed: Default::default(),
     };
+    system::guard(host, records.iter().chain([&record]))?;
     if old.is_none() {
         record.save(host)?;
     }
@@ -638,6 +639,7 @@ fn unregister(host: &impl Host, records: &[Record], id: u64) -> Result<()> {
         )?;
     } else {
         retire_account(host, record)?;
+        system::guard(host, records.iter().filter(|r| r.site.id != id))?;
     }
     host.install(&registry::keys_version_path(id), None)?;
     host.install(&registry::path(id), None)?;
