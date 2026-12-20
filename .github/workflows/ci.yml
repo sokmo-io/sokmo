@@ -1,16 +1,30 @@
 name: CI
 
+# Commits that only change documentation run nothing: the checks below cannot fail on them, and
+# private repositories pay for every minute.
 on:
     push:
         branches: [main]
+        paths-ignore:
+            - 'docs/**'
+            - '**/*.md'
+            - 'design/**'
+            - 'LICENSE'
     pull_request:
+        paths-ignore:
+            - 'docs/**'
+            - '**/*.md'
+            - 'design/**'
+            - 'LICENSE'
 
 permissions:
     contents: read
 
+# A newer push to the same branch or pull request cancels the run still going: only the latest
+# commit's result matters.
 concurrency:
     group: ${{ github.workflow }}-${{ github.ref }}
-    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    cancel-in-progress: true
 
 jobs:
     rust:
