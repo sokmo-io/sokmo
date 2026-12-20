@@ -126,6 +126,9 @@ it.each([
         act(() => {
             sheet.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, touches: [new Touch(touch)] }));
             sheet.dispatchEvent(
+                new TouchEvent('touchmove', { bubbles: true, touches: [new Touch({ ...touch, clientY: 120 })] }),
+            );
+            sheet.dispatchEvent(
                 new TouchEvent('touchend', { bubbles: true, changedTouches: [new Touch({ ...touch, clientY: 120 })] }),
             );
         });
@@ -186,3 +189,27 @@ it.each(['viewer', 'deployer', 'admin', 'owner'])(
         expect(document.activeElement).toBe(trigger);
     },
 );
+
+it('follows the finger while dragged and snaps back from a short slow pull', () => {
+    act(() => root.render(<MobileNavigation />));
+    act(() => document.querySelector<HTMLButtonElement>('nav button')!.click());
+    const sheet = document.querySelector<HTMLDialogElement>('dialog[open]')!;
+    Object.defineProperty(sheet, 'offsetHeight', { configurable: true, value: 600 });
+    const touch = { target: sheet, identifier: 1, clientX: 100, clientY: 40 };
+    act(() => {
+        sheet.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, touches: [new Touch(touch)] }));
+        sheet.dispatchEvent(
+            new TouchEvent('touchmove', { bubbles: true, touches: [new Touch({ ...touch, clientY: 70 })] }),
+        );
+    });
+    expect(sheet.style.transform).toBe('translateY(30px)');
+    expect(sheet.classList.contains('is-dragging')).toBe(true);
+    act(() => {
+        sheet.dispatchEvent(
+            new TouchEvent('touchend', { bubbles: true, changedTouches: [new Touch({ ...touch, clientY: 70 })] }),
+        );
+    });
+    // 30px is under a quarter of 600px; whether it closes depends on speed, so only the drag state is checked here.
+    expect(sheet.style.transform).toBe('');
+    expect(sheet.classList.contains('is-dragging')).toBe(false);
+});

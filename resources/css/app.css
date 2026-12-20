@@ -162,6 +162,8 @@
     --ease-*: initial;
     --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
     --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+    /* iOS-like drawer curve (Ionic), for the phone sheet. */
+    --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
     --default-transition-timing-function: ease;
 
     --dur-press: 160ms;
@@ -169,6 +171,8 @@
     --dur-menu: 180ms;
     --dur-modal: 240ms;
     --dur-exit: 140ms;
+    --dur-sheet: 280ms;
+    --dur-sheet-exit: 220ms;
     --dur-reveal: 280ms;
 
     --animate-pulse-dot: pulse-dot 2s var(--ease-in-out) infinite;
@@ -1205,10 +1209,39 @@ html[data-input='keyboard'] .ui-press:active {
         overflow-wrap: anywhere;
         text-align: left;
     }
+    /* The sheet rises from the bottom and sinks back, a little quicker out.
+       It follows the finger while dragged (Dialog.tsx sets the transform). */
+    .mobile-sheet {
+        transition:
+            transform var(--dur-sheet) var(--ease-drawer),
+            opacity var(--dur-sheet) var(--ease-drawer),
+            overlay var(--dur-sheet) allow-discrete,
+            display var(--dur-sheet) allow-discrete;
+    }
+    .mobile-sheet:not([open]) {
+        /* Under reduced motion --motion is 0: no slide, a fade only. */
+        opacity: var(--motion);
+        transform: translateY(calc(100% * var(--motion)));
+        transition:
+            transform var(--dur-sheet-exit) var(--ease-drawer),
+            opacity var(--dur-sheet-exit) var(--ease-drawer),
+            overlay var(--dur-sheet-exit) allow-discrete,
+            display var(--dur-sheet-exit) allow-discrete;
+    }
+    .mobile-sheet.is-dragging {
+        transition: none;
+    }
     @starting-style {
         .mobile-sheet[open] {
+            opacity: var(--motion);
             transform: translateY(calc(100% * var(--motion)));
         }
+    }
+    .mobile-sheet::backdrop {
+        transition:
+            opacity var(--dur-sheet) ease,
+            overlay var(--dur-sheet-exit) allow-discrete,
+            display var(--dur-sheet-exit) allow-discrete;
     }
     .mobile-sheet::backdrop {
         touch-action: none;

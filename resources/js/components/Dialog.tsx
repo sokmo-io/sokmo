@@ -1,8 +1,11 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 
 import { cn } from '@/lib/cn';
 import { trapTab } from '@/lib/focus';
 import type { IconSource } from './Icon';
+
+/** Matches --dur-sheet-exit in app.css: how long the content outlives the close. */
+const EXIT_MS = 220;
 
 interface DialogProps {
     open: boolean;
@@ -26,7 +29,12 @@ interface DialogProps {
 export function Dialog({ open, onClose, title, description, children, locked = false, className }: DialogProps) {
     const ref = useRef<HTMLDialogElement>(null);
     const returnTo = useRef<HTMLElement | null>(null);
-    const swipe = useRef<{ x: number; y: number } | null>(null);
+    const swipe = useRef<{ x: number; y: number; at: number; dy: number; dragging: boolean } | null>(null);
+    // Content stays while the sheet slides away, then goes.
+    const [shown, setShown] = useState(open);
+    if (open && !shown) {
+        setShown(true);
+    }
     const titleId = useId();
     const descriptionId = useId();
 
@@ -43,6 +51,10 @@ export function Dialog({ open, onClose, title, description, children, locked = f
         } else if (!open && dialog.open) {
             dialog.close();
             returnTo.current?.focus({ preventScroll: true });
+        }
+        if (!open) {
+            const timer = window.setTimeout(() => setShown(false), EXIT_MS);
+            return () => window.clearTimeout(timer);
         }
     }, [open]);
 
@@ -70,18 +82,45 @@ export function Dialog({ open, onClose, title, description, children, locked = f
                     event.currentTarget.scrollTop <= 0 &&
                     !locked &&
                     window.matchMedia('(width < 1024px)').matches
-                        ? { x: touch.clientX, y: touch.clientY }
+                        ? { x: touch.clientX, y: touch.clientY, at: event.timeStamp, dy: 0, dragging: false }
                         : null;
+            }}
+            onTouchMove={(event) => {
+                const start = swipe.current;
+                // A second finger never takes over the drag.
+                if (!start || event.touches.length > 1) return;
+                const touch = event.touches[0];
+                const dx = touch.clientX - start.x;
+                const dy = touch.clientY - start.y;
+                if (!start.dragging) {
+                    // Only a downward pull from the top drags; anything else scrolls.
+                    if (dy <= 4 || Math.abs(dx) > dy) {
+                        if (Math.abs(dy) > 4 || Math.abs(dx) > 4) swipe.current = null;
+                        return;
+                    }
+                    start.dragging = true;
+                    event.currentTarget.classList.add('is-dragging');
+                }
+                start.dy = dy;
+                // Past the top it moves less the further it goes (friction, not a wall).
+                const offset = dy >= 0 ? dy : -Math.sqrt(-dy) * 2;
+                event.currentTarget.style.transform = `translateY(${offset}px)`;
             }}
             onTouchEnd={(event) => {
                 const start = swipe.current;
                 swipe.current = null;
-                const touch = event.changedTouches[0];
-                if (!locked && start && touch.clientY - start.y > Math.max(56, Math.abs(touch.clientX - start.x)))
-                    onClose();
+                if (!start?.dragging) return;
+                const sheet = event.currentTarget;
+                sheet.classList.remove('is-dragging');
+                sheet.style.transform = '';
+                // A quick flick is enough; a slow pull must pass a quarter of the sheet.
+                const velocity = start.dy / Math.max(1, event.timeStamp - start.at);
+                if (!locked && (start.dy > sheet.offsetHeight * 0.25 || (start.dy > 12 && velocity > 0.11))) onClose();
             }}
-            onTouchCancel={() => {
+            onTouchCancel={(event) => {
                 swipe.current = null;
+                event.currentTarget.classList.remove('is-dragging');
+                event.currentTarget.style.transform = '';
             }}
             onClick={(event) => {
                 if (event.target === event.currentTarget && !locked) {
@@ -93,7 +132,7 @@ export function Dialog({ open, onClose, title, description, children, locked = f
                 className,
             )}
         >
-            {open && (
+            {(open || shown) && (
                 <div className="flex flex-col gap-4 p-4 sm:p-5">
                     <div
                         aria-hidden="true"
