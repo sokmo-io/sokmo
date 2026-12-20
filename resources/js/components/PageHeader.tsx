@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom';
 import { cn } from '@/lib/cn';
 
 import { CrumbSwitcher, type SwitchItem } from './CrumbSwitcher';
-import type { IconSource } from './Icon';
+import { Icon, type IconSource } from './Icon';
 import { useTopbarSlot } from './TopbarSlot';
 
 export interface Crumb {
@@ -30,9 +30,21 @@ interface PageHeaderProps {
 }
 
 function Crumbs({ crumbs, className }: { crumbs: Crumb[]; className?: string }) {
+    // Back goes one level up: the nearest crumb with a link before the current page.
+    const parent = crumbs.slice(0, -1).findLast((crumb) => crumb.href);
     return (
-        <nav aria-label="Breadcrumb" className={className}>
-            <ol className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px] text-fg-muted">
+        <nav aria-label="Breadcrumb" className={cn('flex min-w-0 items-center gap-2', className)}>
+            {parent?.href && (
+                <Link
+                    href={parent.href}
+                    aria-label={`Back to ${parent.label}`}
+                    title={`Back to ${parent.label}`}
+                    className="-ml-1 grid size-7 shrink-0 place-items-center rounded-md text-fg-muted transition-colors duration-[120ms] hover:bg-hover hover:text-fg"
+                >
+                    <Icon name="arrow-left" size={16} />
+                </Link>
+            )}
+            <ol className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px] text-fg-muted">
                 {crumbs.map((crumb, index) => (
                     <li
                         key={`${crumb.label}-${index}`}
