@@ -109,7 +109,7 @@ pub struct SiteTarget {
     pub user: String,
     /// The site's directory on the server, `/home/<user>/<slug>`, such as
     /// `/home/site_12/app-example-com`. Its last part is the site's slug, which names the systemd
-    /// units, the Caddy file and the cron file (see `ops/templates/README.md`), so it may only
+    /// units, the Caddy file and the timer (see `ops/templates/README.md`), so it may only
     /// hold lowercase letters, digits and hyphens. [`SiteTarget::slug_for_domain`] makes one.
     pub base_dir: String,
     /// The port the app listens on, on `127.0.0.1`.
@@ -271,6 +271,16 @@ impl SiteTarget {
     /// The web server's systemd unit, `<slug>-web.service`.
     pub fn web_unit(&self) -> String {
         format!("{}-web.service", self.slug())
+    }
+
+    /// The scheduler runs once each time its timer fires.
+    pub fn scheduler_unit(&self) -> String {
+        format!("{}-scheduler.service", self.slug())
+    }
+
+    /// The timer stays active across deploys.
+    pub fn scheduler_timer(&self) -> String {
+        format!("{}-scheduler.timer", self.slug())
     }
 
     /// The queue workers' template unit, `<slug>-worker@.service`.

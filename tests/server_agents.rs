@@ -1,10 +1,10 @@
 mod support;
 
 use app::jobs::{SetUpSite, SwitchServerAgent};
-use app::models::{Server, SetupStatus, Site, TeamRole};
+use app::models::{DaemonKind, Server, SetupStatus, Site, TeamRole};
 use app::services::remote::Remote;
 use app::services::ssh_keys;
-use laravel::model::update;
+use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use sokmo_engine::FakeResponse;
 
@@ -59,14 +59,24 @@ async fn switches_only_after_registering_existing_sites(app: Application) -> lar
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-agent 0.4.0 protocol 1 configured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.5.0 protocol 1 configured"),
     );
     let (server, site) = existing().await?;
+    let scheduler = create!(site.daemons() {
+        kind: DaemonKind::Scheduler,
+        unit_name: format!("/etc/cron.d/sokmo-{}", site.slug())
+    })
+    .await?;
     app.job(SwitchServerAgent { server: server.clone() })
         .await
         .assert_succeeded();
     let saved = Server::find_or_fail(server.id).await?;
     assert_eq!(saved.ssh_user, "sokmo");
+    app.assert_database_has(
+        "daemons",
+        json!({"id": scheduler.id, "unit_name": site.target()?.scheduler_timer()}),
+    )
+    .await;
     assert!(saved.ssh_private_key.is_none());
     assert!(saved.agent_private_key.is_some() && saved.agent_private_key != server.ssh_private_key);
     assert_eq!(
@@ -87,7 +97,7 @@ async fn an_import_failure_keeps_root_and_reports_the_reason(app: Application) -
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-agent 0.4.0 protocol 1 configured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.5.0 protocol 1 configured"),
     );
     runner.on_key("site.apply", FakeResponse::exit(1).stderr("Unmanaged unit"));
     let (server, _) = existing().await?;
@@ -178,7 +188,7 @@ fn compatible(app: &Application) -> sokmo_engine::FakeRunner {
     let runner = support::FakeRemote::new().install(app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-agent 0.4.0 protocol 1 configured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.5.0 protocol 1 configured"),
     );
     runner
 }
@@ -278,5 +288,92 @@ async fn a_setup_that_yielded_to_the_switch_is_queued_again(app: Application) ->
     assert_eq!(Site::find_or_fail(site.id).await?.setup_status, SetupStatus::Ok);
     assert!(site.databases().exists().await?);
     assert_eq!(runner.keys().last().unwrap(), "site.env");
+    Ok(())
+}
+
+#[laravel::test]
+async fn maintenance_requires_a_manager_and_an_agent(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (admin, team) = support::member(TeamRole::Admin).await?;
+    let mut server = Server::factory().recycle(&team).create().await?;
+    let url = format!("/servers/{}/maintenance", server.public_id);
+    let on = [("operation", "enable_reboots")];
+    app.post(url.clone()).form(on).await.assert_redirect();
+    let (other, _) = support::owner().await?;
+    app.post(url.clone())
+        .acting_as(&other)
+        .form(on)
+        .await
+        .assert_not_found();
+    let (deployer, other_team) = support::member(TeamRole::Deployer).await?;
+    let other_server = Server::factory().recycle(&other_team).create().await?;
+    app.post(format!("/servers/{}/maintenance", other_server.public_id))
+        .acting_as(&deployer)
+        .form(on)
+        .await
+        .assert_forbidden();
+    app.post(url.clone())
+        .acting_as(&admin)
+        .form(on)
+        .await
+        .assert_invalid(&["operation"]);
+    assert!(!server.reboot_window);
+    let keys = ssh_keys::generate("agent")?;
+    update!(server {
+        ssh_user: "sokmo",
+        agent_private_key: &keys.private_key,
+        ssh_public_key: None::<String>,
+        ssh_private_key: None::<String>
+    })
+    .await?;
+    app.post(url.clone())
+        .acting_as(&admin)
+        .form([("operation", "invalid")])
+        .await
+        .assert_invalid(&["operation"]);
+    let restart = [("operation", "restart_postgres")];
+    app.post(url.clone())
+        .acting_as(&admin)
+        .form(restart)
+        .await
+        .assert_invalid(&["operation"]);
+    assert!(runner.keys().is_empty());
+    app.post(url.clone())
+        .acting_as(&admin)
+        .form(on)
+        .await
+        .assert_redirect_to(format!("/servers/{}", server.public_id));
+    assert!(Server::find_or_fail(server.id).await?.reboot_window);
+    assert!(runner.history()[0].script.ends_with("reboot-window on"));
+    app.assert_database_has(
+        "audit_logs",
+        json!({"action":"server.reboot_window","result":"succeeded","target":server.name}),
+    )
+    .await;
+    update!(server {
+        postgres_restart_pending: true
+    })
+    .await?;
+    app.post(url.clone())
+        .acting_as(&admin)
+        .form(restart)
+        .await
+        .assert_redirect();
+    assert!(!Server::find_or_fail(server.id).await?.postgres_restart_pending);
+    assert!(runner.history()[1].script.ends_with("postgres restart"));
+    app.assert_database_has(
+        "audit_logs",
+        json!({"action":"server.postgres_restart","result":"succeeded"}),
+    )
+    .await;
+    runner.on_key("agent.reboot_window", FakeResponse::exit(1));
+    app.post(url)
+        .acting_as(&admin)
+        .form([("operation", "disable_reboots")])
+        .await
+        .assert_invalid(&["operation"]);
+    assert!(Server::find_or_fail(server.id).await?.reboot_window);
+    app.assert_database_has("audit_logs", json!({"action":"server.reboot_window","result":"failed"}))
+        .await;
     Ok(())
 }

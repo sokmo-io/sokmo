@@ -1,0 +1,57 @@
+# Managed by Sokmo: {{domain}} queue workers. Edits are overwritten when the site changes.
+# Installed as /etc/systemd/system/{{site}}-worker@.service, a template: each worker
+# is an instance, {{site}}-worker@1.service, {{site}}-worker@2.service, and so on.
+[Unit]
+Description={{domain}} queue worker %i (Sokmo)
+After=network-online.target postgresql.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User={{user}}
+Group={{user}}
+WorkingDirectory={{base_dir}}/current
+# The app reads its .env itself, as the site's user (see the web unit).
+ExecStart={{base_dir}}/current/{{binary}} queue:work{{queue_args}}
+# A worker exits after `queue:restart` (and runs the code it started with), so
+# systemd must always start it again.
+Restart=always
+RestartSec=5
+# On SIGTERM the worker stops claiming jobs and finishes the ones it holds.
+# Keep this above twice the longest job timeout (60 s by default).
+KillSignal=SIGTERM
+TimeoutStopSec={{worker_stop_timeout}}
+# Every instance logs under one tag: journalctl -t {{site}}-worker
+SyslogIdentifier={{site}}-worker
+
+NoNewPrivileges=yes
+UMask=0027
+ProtectSystem=strict
+ReadWritePaths=/home/{{user}}
+ProtectHome=tmpfs
+BindPaths=/home/{{user}}
+# One runaway process cannot take the whole server: it is stopped at 75% of
+# the memory and 512 tasks, and the other sites and PostgreSQL keep running.
+MemoryMax=75%
+TasksMax=512
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

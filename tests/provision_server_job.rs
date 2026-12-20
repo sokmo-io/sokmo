@@ -29,7 +29,7 @@ async fn provisioning_bootstraps_root_and_verifies_the_agent(app: Application) -
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-agent 0.4.0 protocol 1 configured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.5.0 protocol 1 configured"),
     );
     runner.on_key(
         "provision.postgresql",
@@ -104,7 +104,7 @@ async fn a_failed_step_stops_provisioning_and_a_retry_continues_there(app: Appli
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-agent 0.4.0 protocol 1 configured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.5.0 protocol 1 configured"),
     );
     runner.on_key(
         "provision.postgresql",
@@ -138,7 +138,7 @@ async fn a_failed_step_stops_provisioning_and_a_retry_continues_there(app: Appli
     let retry = support::FakeRemote::new().install(&app);
     retry.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-agent 0.4.0 protocol 1 configured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.5.0 protocol 1 configured"),
     );
     app.job(ProvisionServer { server: failed }).await.assert_succeeded();
 
@@ -213,7 +213,7 @@ async fn the_panel_ip_reaches_the_firewall_step(app: Application) -> laravel::Re
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-agent 0.4.0 protocol 1 configured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.5.0 protocol 1 configured"),
     );
     let server = new_server().await?;
 
@@ -235,7 +235,7 @@ async fn without_a_panel_ip_the_variable_is_not_sent(app: Application) -> larave
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-agent 0.4.0 protocol 1 configured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.5.0 protocol 1 configured"),
     );
     let server = new_server().await?;
 
@@ -255,7 +255,7 @@ async fn a_panel_ip_that_is_not_an_address_stops_before_any_step(app: Applicatio
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-agent 0.4.0 protocol 1 configured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.5.0 protocol 1 configured"),
     );
     let server = new_server().await?;
 
@@ -321,7 +321,7 @@ async fn retry_finishes_provisioning_with_only_the_enrolled_agent(app: Applicati
         let runner = support::FakeRemote::new().install(&app);
         runner.on_key(
             "agent.version",
-            FakeResponse::ok().stdout("sokmo-agent 0.4.0 protocol 1 configured"),
+            FakeResponse::ok().stdout("sokmo-agent 0.5.0 protocol 1 configured"),
         );
         app.job(ProvisionServer { server: server.clone() })
             .await

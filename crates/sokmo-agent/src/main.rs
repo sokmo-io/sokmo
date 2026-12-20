@@ -13,7 +13,7 @@ use std::fs::OpenOptions;
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 
-use host::{Host, System, account, private_dir, remove};
+use host::{Host, System, account, private_dir};
 use registry::{Record, check_files, render, validate};
 
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
@@ -48,17 +48,29 @@ fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let data = input(io::stdin().lock())?;
-    // These run without the lock: the package's postinst runs `configure` while `update` holds
-    // apt, and neither touches the site registry.
+    // Bootstrap holds the main lock across apt. Its postinst takes only the configure lock.
     match args.as_slice() {
         ["version"] if data.is_empty() => {
-            // The last word says whether this version's `configure` finished.
+            // Keep the protocol line last for older panels.
             let state = if system::configured() {
                 "configured"
             } else {
                 "unconfigured"
             };
+            if let Ok(pending) = system::pending(&System) {
+                println!("postgres_restart_pending={pending}");
+            }
+            if let Ok(enabled) = system::reboot_enabled(&System) {
+                println!("reboot_window={enabled}");
+            }
+            println!("tuning_errors={}", system::tuning_errors(&System).len());
             println!("sokmo-agent {} protocol {PROTOCOL} {state}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        ["tuning", "status"] if data.is_empty() => {
+            for failure in system::tuning_errors(&System) {
+                println!("{failure}");
+            }
             return Ok(());
         }
         ["configure"] if data.is_empty() => return system::configure(),
@@ -73,6 +85,15 @@ fn main() -> Result<()> {
         .custom_flags(libc::O_NOFOLLOW)
         .open("/run/sokmo-agent.lock")?;
     lock.lock()?;
+    let _configure = system::configure_lock()?;
+    if data.is_empty() {
+        match args.as_slice() {
+            ["reboot-window", "on"] => return system::reboot_window(&System, true),
+            ["reboot-window", "off"] => return system::reboot_window(&System, false),
+            ["postgres", "restart"] => return system::restart(&System),
+            _ => {}
+        }
+    }
     private_dir("/var/lib/sokmo")?;
     if args == ["retirement"] && data.is_empty() {
         let retiring = host::read("/var/lib/sokmo/retiring")?;
@@ -98,28 +119,18 @@ fn main() -> Result<()> {
     let site = validate(&record.site, &records, registry::panel_port()?)?;
     account(&System, &site.user, Some(record.uid), None, false)?;
     let files = render(&site)?;
-    let status = matches!(args.as_slice(), ["unit", _, "is-active", "all"]);
-    let cron = check_files(&site, &files, registry::Access::Registered { status })?;
+    let legacy = check_files(&System, &site, &files, registry::Access::Registered(record))?;
     if args[0] == "db" {
         return create_database(&System, record, &data);
     }
     if args.as_slice() == ["site", "keys", args[2]] {
-        // Held across the sshd check and the shell change, so `configure` cannot swap the sshd
-        // rule in between.
-        let _configure = system::configure_lock()?;
         return site_keys(&System, id, &site, record.uid, serde_json::from_slice(&data)?);
     }
     ensure!(data.is_empty(), "Unexpected input");
     match args.as_slice() {
-        ["unit", _, verb, kind] => {
-            unit(&System, &site, verb, kind)?;
-            if status {
-                println!("{}", if cron { "active" } else { "inactive" });
-            }
-            Ok(())
-        }
+        ["unit", _, verb, kind] => unit(&System, &site, verb, kind),
         ["journal", _, kind, lines] => journal(&System, &site, record.uid, kind, lines.parse()?),
-        ["site", "remove", _] => unregister(&System, id, &site, &files),
+        ["site", "remove", _] => unregister(&System, id, &site, &files, legacy),
         _ => bail!("Unknown operation"),
     }
 }
@@ -171,24 +182,24 @@ fn apply(host: &impl Host, spec: SiteSpec, records: &[Record]) -> Result<()> {
     let before = previous.as_ref().unwrap_or(&site);
     let access = if import {
         registry::Access::Import
-    } else if old.is_some() {
-        registry::Access::Update(&files)
+    } else if let Some(record) = old {
+        registry::Access::Update(record, &files)
     } else {
         registry::Access::Create
     };
-    check_files(before, &render(before)?, access)?;
-    let record = register(host, spec, &site.user, old, import)?;
+    let legacy = check_files(host, before, &render(before)?, access)?;
+    let mut record = register(host, spec, &site.user, old, import)?;
     caddy(host, &files.caddy, true)?;
-    for file in [&files.web, &files.worker, &files.cron] {
-        host.install(&file.path, Some(&file.contents))?;
-    }
-    if old.is_some() {
-        record.save(host)?;
+    for file in [&files.web, &files.worker, &files.scheduler, &files.timer] {
+        if host.config(&file.path)?.as_ref() != Some(&file.contents) {
+            host.install(&file.path, Some(&file.contents))?;
+        }
     }
     host.exec(SYSTEMCTL, &["daemon-reload"])?;
-    stop_excess(host, &site)?;
+    enable_site(host, &site, legacy.as_deref())?;
+    record.remember(&files);
+    record.save(host)?;
     let units = site.app_units();
-    systemctl(host, &["enable"], &units)?;
     systemctl(host, &["try-restart"], &units)?;
     // Only the site user may resolve paths below its home.
     let current = format!("{}/current", site.base_dir);
@@ -227,6 +238,7 @@ fn register(host: &impl Host, spec: SiteSpec, user: &str, old: Option<&Record>, 
         site: spec,
         user: user.into(),
         uid,
+        installed: Default::default(),
     };
     if old.is_none() {
         record.save(host)?;
@@ -235,6 +247,33 @@ fn register(host: &impl Host, spec: SiteSpec, user: &str, old: Option<&Record>, 
     // A bootstrap interrupted after usermod must already recognize every group member.
     host::grant_access(host, user)?;
     Ok(record)
+}
+
+fn enable_site(host: &impl Host, site: &SiteTarget, legacy: Option<&str>) -> Result<()> {
+    stop_excess(host, site)?;
+    let units = site.app_units();
+    let mut disabled = Vec::new();
+    for name in units {
+        if host.run(SYSTEMCTL, &["is-enabled", &name], &[], &[0, 1, 4])?.trim() != "enabled" {
+            disabled.push(name);
+        }
+    }
+    if !disabled.is_empty() {
+        systemctl(host, &["enable"], &disabled)?;
+    }
+    let timer = site.scheduler_timer();
+    let start_timer = || {
+        if host.run(SYSTEMCTL, &["is-enabled", &timer], &[], &[0, 1, 4])?.trim() != "enabled"
+            || host.run(SYSTEMCTL, &["is-active", &timer], &[], &[0, 3, 4])?.trim() != "active"
+        {
+            host.exec(SYSTEMCTL, &["enable", "--now", &timer])?;
+        }
+        Ok(())
+    };
+    match legacy {
+        Some(path) => system::change(host, [(path, None)], start_timer),
+        None => start_timer(),
+    }
 }
 
 fn stop_excess(host: &impl Host, site: &SiteTarget) -> Result<()> {
@@ -333,7 +372,7 @@ fn end_sessions(host: &impl Host, user: &str, uid: u32) -> Result<()> {
 }
 
 /// Site users never get a crontab: on a site with developer keys, a revoked developer could
-/// otherwise leave a job behind. Sokmo's own schedule lives in /etc/cron.d. cron reads
+/// otherwise leave a job behind. Sokmo uses systemd timers. cron reads
 /// /etc/cron.deny only when there is no /etc/cron.allow, which allows listed users alone.
 fn deny_cron(host: &impl Host, user: &str) -> Result<()> {
     let path = "/etc/cron.deny";
@@ -351,33 +390,38 @@ fn deny_cron(host: &impl Host, user: &str) -> Result<()> {
 }
 
 fn caddy(host: &impl Host, file: &SiteFile, install: bool) -> Result<()> {
-    let old = host.config(&file.path)?;
-    host.install(&file.path, install.then_some(file.contents.as_str()))?;
-    let result = host
-        .exec(
-            "/usr/bin/caddy",
-            &["validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"],
-        )
-        .and_then(|_| host.exec(SYSTEMCTL, &["reload", "caddy"]));
-    if let Err(e) = result {
-        host.install(&file.path, old.as_deref())?;
-        return Err(e.context("Caddy rejected the change, previous file restored"));
-    }
+    system::change(host, [(&*file.path, install.then_some(file.contents.as_str()))], || {
+        reload_caddy(host)
+    })
+}
+
+fn reload_caddy(host: &impl Host) -> Result<()> {
+    host.exec(
+        "/usr/bin/caddy",
+        &["validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"],
+    )?;
+    host.exec(SYSTEMCTL, &["reload", "caddy"])?;
     Ok(())
 }
 
-fn unregister(host: &impl Host, id: u64, site: &SiteTarget, files: &SiteFiles) -> Result<()> {
+fn unregister(host: &impl Host, id: u64, site: &SiteTarget, files: &SiteFiles, legacy: Option<String>) -> Result<()> {
+    if let Some(path) = legacy {
+        host.install(&path, None)?;
+    } else {
+        host.exec(SYSTEMCTL, &["disable", "--now", &site.scheduler_timer()])?;
+        host.exec(SYSTEMCTL, &["stop", &site.scheduler_unit()])?;
+    }
     systemctl(host, &["disable", "--now"], &site.app_units())?;
     caddy(host, &files.caddy, false)?;
-    for file in [&files.web, &files.worker, &files.cron] {
+    for file in [&files.web, &files.worker, &files.scheduler, &files.timer] {
         host.install(&file.path, None)?;
     }
     host.exec(SYSTEMCTL, &["daemon-reload"])?;
     host.install(&format!("{KEYS_DIR}/{}", site.user), None)?;
-    remove(&registry::keys_version_path(id))?;
+    host.install(&registry::keys_version_path(id), None)?;
     host.exec("/usr/sbin/usermod", &["--shell", "/usr/sbin/nologin", &site.user])?;
     host.exec("/usr/bin/gpasswd", &["--delete", &site.user, "sokmo-sites"])?;
-    remove(&registry::path(id))
+    host.install(&registry::path(id), None)
 }
 
 fn systemctl(host: &impl Host, options: &[&str], units: &[String]) -> Result<()> {
@@ -391,6 +435,11 @@ fn unit(host: &impl Host, site: &SiteTarget, verb: &str, kind: &str) -> Result<(
     let units = match kind {
         "web" => vec![site.web_unit()],
         "workers" => site.worker_units(),
+        "all" if verb == "is-active" => {
+            let mut names = site.app_units();
+            names.push(site.scheduler_timer());
+            names
+        }
         "all" => site.app_units(),
         _ => bail!("Unknown unit"),
     };

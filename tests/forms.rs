@@ -169,7 +169,7 @@ async fn owners_can_create_a_site_with_its_units(app: Application) -> laravel::R
     let kinds: Vec<DaemonKind> = units.iter().map(|daemon| daemon.kind).collect();
     assert_eq!(kinds, DaemonKind::ALL);
     assert_eq!(units[0].unit_name, "shop-example-com-web.service");
-    assert_eq!(units[2].unit_name, "/etc/cron.d/sokmo-shop-example-com");
+    assert_eq!(units[2].unit_name, "shop-example-com-scheduler.timer");
     queue.assert_pushed_where::<app::jobs::SetUpSite>(|job| job.site.id == site.id);
 
     Ok(())

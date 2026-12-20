@@ -56,7 +56,7 @@ pub fn ownership_sql(name: &str, owner: &str, create: bool) -> Result<String, &'
     let missing = if create {
         format!(
             r#"  ELSE
-    EXECUTE format('CREATE ROLE %I LOGIN', '{name}');
+    EXECUTE format('CREATE ROLE %I LOGIN CONNECTION LIMIT 31', '{name}');
     EXECUTE format('COMMENT ON ROLE %I IS %L', '{name}', '{mark}');"#
         )
     } else {
@@ -70,6 +70,9 @@ BEGIN
     SELECT shobj_description(oid, 'pg_authid') INTO note FROM pg_roles WHERE rolname = '{name}';
     IF note IS DISTINCT FROM '{mark}' THEN
       RAISE EXCEPTION 'A PostgreSQL role named {name} already exists on this server and Sokmo did not make it for this site. Remove or rename it, then run the setup again.';
+    END IF;
+    IF EXISTS (SELECT FROM pg_roles WHERE rolname = '{name}' AND rolconnlimit <> 31) THEN
+      EXECUTE format('ALTER ROLE %I CONNECTION LIMIT 31', '{name}');
     END IF;
 {missing}
   END IF;

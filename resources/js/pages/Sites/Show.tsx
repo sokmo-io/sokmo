@@ -55,7 +55,7 @@ function daemonLook(daemon: Daemon) {
 const daemonLabel: Record<Daemon['kind'], string> = {
     web: 'Web server',
     worker: 'Queue worker',
-    scheduler: 'Scheduler (cron)',
+    scheduler: 'Scheduler (timer)',
 };
 
 /** Errors the deploy and rollback actions can come back with. */
@@ -1085,7 +1085,7 @@ interface SetupBannerProps {
     canManage: boolean;
 }
 
-/** Where the site's units, Caddy block, cron and database are, until they are all on the server. */
+/** Where the site's units, Caddy block, timer and database are, until they are all on the server. */
 function SetupBanner({ status, error, serverName, serverId, busy, actionError, onRetry, canManage }: SetupBannerProps) {
     const failed = status === 'failed';
     const hostKey = failed && isHostKeyMismatch(error);
@@ -1116,9 +1116,9 @@ function SetupBanner({ status, error, serverName, serverId, busy, actionError, o
                 </h2>
                 <p className="text-sm text-fg">
                     {failed
-                        ? 'Couldn’t put the systemd units, Caddy block, cron entry or database on the server. Fix the cause, then retry.'
+                        ? 'Couldn’t put the systemd units, Caddy block, timer or database on the server. Fix the cause, then retry.'
                         : status === 'running'
-                          ? 'Writing the systemd units, the Caddy block, the cron entry and the database. Deploys work once this is done.'
+                          ? 'Writing the systemd units, the Caddy block, the timer and the database. Deploys work once this is done.'
                           : `It starts as soon as the server${on} is ready. Deploys work once it is done.`}
                 </p>
                 {failed && error && (

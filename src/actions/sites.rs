@@ -44,7 +44,7 @@ pub async fn restart(remote: &dyn Remote, site: &Site, kind: DaemonKind) -> lara
     Ok(state)
 }
 
-/// Reads the state of the site's web unit, worker instances and scheduler cron entry over an open
+/// Reads the state of the site's web unit, worker instances and scheduler timer over an open
 /// connection, and stores it on the site's daemon rows. Workers are `active` only when every
 /// instance is, and `failed` when any instance failed.
 pub async fn refresh_units(connection: &Connection, site: &Site) -> laravel::Result<()> {

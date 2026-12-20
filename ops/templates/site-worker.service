@@ -11,6 +11,7 @@ StartLimitIntervalSec=0
 Type=exec
 User={{user}}
 Group={{user}}
+Environment=DB_MAX_CONNECTIONS=2
 WorkingDirectory={{base_dir}}/current
 # The app reads its .env itself, as the site's user (see the web unit).
 ExecStart={{base_dir}}/current/{{binary}} queue:work{{queue_args}}
@@ -18,6 +19,8 @@ ExecStart={{base_dir}}/current/{{binary}} queue:work{{queue_args}}
 # systemd must always start it again.
 Restart=always
 RestartSec=5
+RestartSteps=5
+RestartMaxDelaySec=60s
 # On SIGTERM the worker stops claiming jobs and finishes the ones it holds.
 # Keep this above twice the longest job timeout (60 s by default).
 KillSignal=SIGTERM
@@ -31,9 +34,15 @@ ProtectSystem=strict
 ReadWritePaths=/home/{{user}}
 ProtectHome=tmpfs
 BindPaths=/home/{{user}}
-# One runaway process cannot take the whole server: it is stopped at 75% of
-# the memory and 512 tasks, and the other sites and PostgreSQL keep running.
+Slice=sokmo-sites.slice
+MemoryHigh=70%
 MemoryMax=75%
+OOMScoreAdjust=500
+IPAddressDeny=169.254.169.254/32
+LimitNOFILE=65536
+ProtectProc=invisible
+CPUWeight=50
+IOWeight=50
 TasksMax=512
 PrivateTmp=yes
 PrivateDevices=yes
@@ -51,6 +60,7 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 CapabilityBoundingSet=
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
 SystemCallErrorNumber=EPERM
 
 [Install]

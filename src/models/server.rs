@@ -55,12 +55,17 @@ pub struct Server {
     pub agent_error: Option<String>,
     /// The sokmo-agent version the server last reported.
     pub agent_version: Option<String>,
-    /// When the panel last tried to update the agent.
+    /// When the panel last tried an agent update or configuration retry.
     pub agent_update_tried_at: Option<Timestamp>,
     /// Why the last agent update failed.
     pub agent_update_error: Option<String>,
+    pub tuning_error: Option<String>,
     #[default]
     pub switching_agent: bool,
+    #[default]
+    pub reboot_window: bool,
+    #[default]
+    pub postgres_restart_pending: bool,
     /// The OpenSSH public half of `ssh_private_key`, for `root`'s `authorized_keys`...
     pub ssh_public_key: Option<String>,
     /// Why the last provisioning run stopped, when it failed...

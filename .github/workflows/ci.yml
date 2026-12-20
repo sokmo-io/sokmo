@@ -157,17 +157,17 @@ jobs:
                   render ops/templates/site-web.service > "$units/app-example-com-web.service"
                   render ops/templates/site-worker.service > "$units/app-example-com-worker@.service"
                   render ops/templates/Caddyfile.site > "$units/app-example-com.caddy"
-                  render ops/templates/cron.scheduler > "$units/sokmo-app-example-com"
+                  render ops/templates/site-scheduler.service > "$units/app-example-com-scheduler.service"
+                  render ops/templates/site-scheduler.timer > "$units/app-example-com-scheduler.timer"
                   if grep -n '{{' "$units"/*; then
                       echo "::error::A template still holds a placeholder after rendering."
                       exit 1
                   fi
-                  [ "$(tail -c 1 "$units/sokmo-app-example-com" | wc -l)" -eq 1 ] ||
-                      { echo "::error::cron.scheduler must end with a newline (cron skips a last line without one)."; exit 1; }
                   # The units run as the site's own user, which site setup creates.
                   id site_1 >/dev/null 2>&1 || sudo useradd --system --user-group --no-create-home site_1
                   systemd-analyze --version | head -n 1
                   # The worker is a template unit; check it as instance 1, the name the engine enables.
                   systemd-analyze verify "$units/app-example-com-web.service" \
+                      "$units/app-example-com-scheduler.service" "$units/app-example-com-scheduler.timer" \
                       "$units/app-example-com-worker@.service:app-example-com-worker@1.service"
                   systemd-analyze security --offline=yes "$units/app-example-com-web.service" || true

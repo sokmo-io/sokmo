@@ -1,0 +1,53 @@
+# Managed by Sokmo.
+[Unit]
+Description={{domain}} scheduler (Sokmo)
+After=network-online.target postgresql.service
+Wants=network-online.target
+ConditionPathExists={{base_dir}}/current
+
+[Service]
+Type=oneshot
+# Runs over a minute delay the next tick because the timer never starts a second copy. Queue long jobs.
+TimeoutStartSec=10min
+User={{user}}
+Group={{user}}
+Environment=DB_MAX_CONNECTIONS=2
+WorkingDirectory={{base_dir}}/current
+ExecStart={{base_dir}}/current/{{binary}} schedule:run
+TimeoutStopSec={{worker_stop_timeout}}
+SyslogIdentifier={{site}}-scheduler
+
+NoNewPrivileges=yes
+UMask=0027
+ProtectSystem=strict
+ReadWritePaths=/home/{{user}}
+ProtectHome=tmpfs
+BindPaths=/home/{{user}}
+Slice=sokmo-sites.slice
+MemoryHigh=70%
+MemoryMax=75%
+OOMScoreAdjust=500
+IPAddressDeny=169.254.169.254/32
+LimitNOFILE=65536
+ProtectProc=invisible
+CPUWeight=50
+IOWeight=50
+TasksMax=512
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM

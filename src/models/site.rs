@@ -34,7 +34,7 @@ pub struct Site {
     pub status: SiteStatus,
     #[serde(skip)]
     pub environment: Option<Encrypted<String>>,
-    /// Whether the units, Caddy block, cron entry and database are on the server yet...
+    /// Whether the units, Caddy block, timer and database are on the server yet...
     #[default]
     pub setup_status: SetupStatus,
     pub setup_error: Option<String>,
@@ -123,7 +123,7 @@ impl Site {
     }
 
     /// The domain as a slug, such as `shop-example-com`. It names the units, the Caddy file and the
-    /// cron file on the server...
+    /// timer on the server...
     pub fn slug(&self) -> String {
         SiteTarget::slug_for_domain(&self.domain)
     }

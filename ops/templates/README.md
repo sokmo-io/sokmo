@@ -6,16 +6,16 @@ The agent embeds these templates and renders them locally on the server. For ser
 
 | Placeholder | Used in | Value | Must match |
 |---|---|---|---|
-| `{{site}}` | all | The site's slug: unit names, the Caddy file name, the cron file name, journal tags | `^[a-z0-9][a-z0-9-]{0,62}$` (no dots: cron ignores files in `/etc/cron.d` whose names contain one) |
-| `{{domain}}` | all | The site's domain, such as `app.example.com`. The health check uses it | a lowercase hostname, `^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$` |
+| `{{site}}` | all | The site's slug: unit names, the Caddy file name, the timer name, journal tags | `^[a-z0-9][a-z0-9-]{0,62}$` |
+| `{{domain}}` | services and Caddy | The site's domain, such as `app.example.com`. The health check uses it | a lowercase hostname, `^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$` |
 | `{{addresses}}` | `Caddyfile.site` | The domain, then its aliases, joined by `, `: `app.example.com, app.example.net` | each a hostname as for `{{domain}}` (no `*` wildcards), at most 20 aliases, no name twice |
 | `{{redirects}}` | `Caddyfile.site` | Empty, or a second site block that sends the `www` counterpart of the domain (`www.` added, or removed when the domain starts with it) to the domain with a 301, keeping the path and query | the engine builds it from the checked domain; the counterpart must be a valid hostname that is not also an alias |
-| `{{user}}` | units, cron | The site's own Unix user, `site_<id>`, created by site setup | `^site_[0-9]{1,18}$` |
-| `{{base_dir}}` | units, cron | The site's directory, `/home/{{user}}/{{site}}` | an absolute path of `[A-Za-z0-9/_.-]` characters, no trailing slash |
-| `{{binary}}` | units, cron | The binary's file name inside a release (`sites.binary_name`) | `^[A-Za-z0-9._-]+$`, not `.` or `..` |
+| `{{user}}` | services | The site's own Unix user, `site_<id>`, created by site setup | `^site_[0-9]{1,18}$` |
+| `{{base_dir}}` | services | The site's directory, `/home/{{user}}/{{site}}` | an absolute path of `[A-Za-z0-9/_.-]` characters, no trailing slash |
+| `{{binary}}` | services | The binary's file name inside a release (`sites.binary_name`) | `^[A-Za-z0-9._-]+$`, not `.` or `..` |
 | `{{port}}` | `site-web.service`, `Caddyfile.site` | The port the app listens on, on `127.0.0.1` | an integer from 1024 to 65535, unique on the server |
 | `{{queue_args}}` | `site-worker.service` | Empty, or ` --queue=high,default`: the queues to work, in priority order | each name `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` (no `,`, no `:`, no `%`), at most 10, no name twice |
-| `{{worker_stop_timeout}}` | `site-worker.service` | Seconds systemd waits for the worker to finish its jobs before killing it | an integer; `150` unless the app's longest job `timeout` is over 60 s, then more than twice that timeout |
+| `{{worker_stop_timeout}}` | worker and scheduler services | Seconds systemd waits for the worker to finish its jobs before killing it | an integer; `150` unless the app's longest job `timeout` is over 60 s, then more than twice that timeout |
 
 Values are inserted unescaped, so the engine must check each against the pattern above before rendering, and must refuse to write a file that still contains `{{` after rendering.
 
@@ -23,10 +23,13 @@ Values are inserted unescaped, so the engine must check each against the pattern
 
 | Template | Installed as | Owner, mode | Then |
 |---|---|---|---|
-| `site-web.service` | `/etc/systemd/system/{{site}}-web.service` | root, 644 | `systemctl daemon-reload && systemctl enable --now {{site}}-web` |
+| `site-web.service` | `/etc/systemd/system/{{site}}-web.service` | root, 644 | `systemctl daemon-reload && systemctl enable {{site}}-web` |
 | `site-worker.service` | `/etc/systemd/system/{{site}}-worker@.service`, a template unit | root, 644 | `systemctl daemon-reload && systemctl enable {{site}}-worker@1.service … {{site}}-worker@N.service` for N workers (1 to 8); instances above N are stopped and disabled, and the agent refuses a conflicting legacy unit. Only the old root setup removes legacy units |
 | `Caddyfile.site` | `/etc/caddy/sites/{{site}}.caddy` | root, 644 | `caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile && systemctl reload caddy` |
-| `cron.scheduler` | `/etc/cron.d/sokmo-{{site}}` | root, 644 | nothing: cron reads `/etc/cron.d` every minute. The file must end with a newline. The line does nothing until the first deploy creates `current/` (`[ ! -d …/current ] ||`); after that, `MAILTO=""` and the `{ …; } 2>&1` group send all output to the journal |
+| `site-scheduler.service` | `/etc/systemd/system/{{site}}-scheduler.service` | root, 644 | The timer starts this oneshot if `current` exists. Logs use `{{site}}-scheduler`. |
+| `site-scheduler.timer` | `/etc/systemd/system/{{site}}-scheduler.timer` | root, 644 | `systemctl daemon-reload && systemctl enable --now {{site}}-scheduler.timer` |
+
+The timer fires at second zero of each minute with one-second accuracy. A run longer than a minute delays the next run because the timer never starts a second copy. Missed minutes are skipped. The oneshot has `TimeoutStartSec=10min` to stop hung runs. Put long jobs on the queue. The panel reads the timer state. Deploys leave the timer alone. The agent removes a legacy cron file only when it matches the old rendering exactly. It records the five rendered files in the private registry so future upgrades can distinguish its own previous output from local edits. Configure upgrades each site independently. If an upgrade fails, the previous files remain usable, including a matching 0.4.0 cron job. Configure enables services without restarting running applications. New service settings apply on their next deploy or restart.
 
 Write each file to a temporary name in the same directory and `mv` it into place, so a half-written file is never read. For Caddy, validate before reloading; if validation fails, put the previous file back.
 
@@ -62,7 +65,7 @@ Caddy serves the aliases exactly like the domain and gets a certificate for each
   shared/storage/                 owner {{user}}; app/ and logs/ inside
 ```
 
-- **The units are `Type=exec`.** `systemctl start` and `restart` fail at once when the binary cannot be run (missing, not executable, built for another architecture), so the deploy's restart step fails instead of the health check timing out.
+- **Web and worker services are `Type=exec`.** `systemctl start` and `restart` fail at once when the binary cannot be run (missing, not executable, built for another architecture), so the deploy's restart step fails instead of the health check timing out.
 - **The site user creates storage.** Systemd binds only `/home/{{user}}` into its private view of `/home`. The mount source is an account home beneath root-owned `/home`. A site controls everything below that boundary, so the manager must never bind a storage path there.
 - **The app runs from `current/`.** `WorkingDirectory=` is how Laravel finds `public/`, `resources/` and `storage/`, and the `.env` it reads itself. `APP_BASE_PATH` is not needed.
 - **The app loads `.env` from its release as the site user.** The service manager must never read the site-owned link with `EnvironmentFile=`. Confirm both Rust and Go pick up the release link on startup.
@@ -96,6 +99,10 @@ The panel should warn when someone saves `APP_DEBUG=true`: debug pages show erro
 
 ## Hardening notes
 
-The units use systemd sandboxing that a Laravel for Rust or Go app does not notice: a read-only system with write access to the site’s own home (`ProtectSystem=strict`), a private `/tmp`, no new privileges, no capabilities, and a system call filter (`@system-service`, denied calls fail with `EPERM` instead of killing the process). `MemoryDenyWriteExecute=` is left off because it breaks JIT-compiling libraries.
+Web sets `DB_MAX_CONNECTIONS=10`. Each worker and scheduler gets 2. These process values override the app environment file. Eight workers, web and scheduler leave three spare connections under the site role limit of 31.
+
+All three services share `sokmo-sites.slice` on agent servers. Each starts reclaiming memory at 70% of RAM and is capped at 75%, with OOM score adjustment +500. Web CPU and I/O weights are 100, background services 50. Web and worker restart delays grow from 5 to 60 seconds in five steps. Each service limits open files to 65536, hides other users’ processes and denies the metadata address 169.254.169.254/32. All three units share one Unix user, so stopping one must leave the others’ shared memory and IPC objects intact. Check that cgroup BPF is available on the target host.
+
+The units use systemd sandboxing that a Laravel for Rust or Go app does not notice: a read-only system with write access to the site’s own home (`ProtectSystem=strict`), a private `/tmp`, no new privileges, no capabilities, and a system call filter (`@system-service` first, then subtract `@privileged` and `@resources`, denied calls fail with `EPERM` instead of killing the process). `MemoryDenyWriteExecute=` is left off because it breaks JIT-compiling libraries.
 
 If an app fails with "Operation not permitted" or "Read-only file system", check `journalctl -u {{site}}-web` and the `SystemCallFilter=` and `ReadWritePaths=` lines first.

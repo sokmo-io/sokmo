@@ -143,19 +143,18 @@ pub fn restart_unit(site: &SiteTarget, kind: DaemonKind, agent: bool) -> laravel
 }
 
 /// The state of the web unit and every worker instance, one `systemctl is-active` line each, then
-/// `active` or `inactive` for whether the scheduler's cron entry is installed.
+/// the state of the scheduler timer.
 pub fn unit_states(site: &SiteTarget, agent: bool) -> RemoteCommand {
-    let units = site.app_units();
-    let cron = DaemonKind::Scheduler.unit_name(site.slug());
+    let mut units = site.app_units();
+    units.push(site.scheduler_timer());
     RemoteCommand {
         key: "site.status".to_owned(),
         script: if agent {
             format!("{HELPER} unit {} is-active all", &site.user[5..])
         } else {
             format!(
-                "systemctl is-active {} || true\nif [ -f {} ]; then echo active; else echo inactive; fi\n",
-                units.iter().map(|unit| quote(unit)).collect::<Vec<_>>().join(" "),
-                quote(&cron)
+                "systemctl is-active {} || true\n",
+                units.iter().map(|unit| quote(unit)).collect::<Vec<_>>().join(" ")
             )
         },
         display: format!("systemctl is-active {}", units.join(" ")),
@@ -194,7 +193,7 @@ fn units(site: &SiteTarget, kind: DaemonKind) -> laravel::Result<Vec<String>> {
         DaemonKind::Web => Ok(vec![site.web_unit()]),
         DaemonKind::Worker => Ok(site.worker_units()),
         DaemonKind::Scheduler => Err(laravel::Error::msg(
-            "The scheduler runs from cron every minute, so there is nothing to restart.",
+            "The systemd timer runs the scheduler every minute. It picks up the current release automatically.",
         )),
     }
 }
@@ -218,6 +217,8 @@ mod tests {
             "{sql}"
         );
         assert!(sql.contains("Sokmo did not make it for this site"), "{sql}");
+        assert!(sql.contains("CREATE ROLE %I LOGIN CONNECTION LIMIT 31"));
+        assert!(sql.contains("ALTER ROLE %I CONNECTION LIMIT 31"));
         assert!(sql.contains(")\\gexec\n"), "{sql}");
         assert!(create_database("site_12", "Pw123abc", "x'; DROP ROLE postgres; --").is_err());
         assert!(is_identifier(&database_name(u64::MAX)));
@@ -262,6 +263,7 @@ mod agent_tests {
             journal(&site, DaemonKind::Worker, 10, true).script,
             format!("{HELPER} journal 42 worker 10")
         );
+        assert!(unit_states(&site, false).script.contains("'app-scheduler.timer'"));
         let restart = restart_unit(&site, DaemonKind::Worker, true).unwrap();
         assert!(restart.script.contains(&format!("{HELPER} unit 42 restart workers")));
         assert!(restart.script.contains(&format!("{HELPER} unit 42 is-active workers")));

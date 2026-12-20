@@ -251,7 +251,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
 }
 
 /// Records the site and its three units, then queues the setup that puts them, the Caddy block,
-/// the cron entry and the database on the server...
+/// the timer and the database on the server...
 pub async fn store(
     Authenticated(user): Authenticated<User>,
     Valid(input): Valid<NewSite>,
@@ -328,7 +328,7 @@ pub async fn store(
     // A site on a server that is still provisioning is set up when provisioning ends.
     let message = if server.status == ServerStatus::Ready {
         format!(
-            "Setting up {} on its server: units, Caddy, cron and a database.",
+            "Setting up services, Caddy, the scheduler and a database for {}.",
             site.domain
         )
     } else {

@@ -1,7 +1,7 @@
 use super::*;
 use std::cell::RefCell;
 
-fn spec(id: u64) -> SiteSpec {
+pub(crate) fn spec(id: u64) -> SiteSpec {
     SiteSpec {
         id,
         owner: format!("owner-{id}"),
@@ -55,6 +55,7 @@ fn binds_identity_and_reserves_all_hostnames() {
         site: spec(1),
         user: "site_1".into(),
         uid: 1234,
+        installed: Default::default(),
     }];
     assert!(validate(&spec(2), &records, None).is_ok());
     assert!(validate(&SiteSpec { workers: 3, ..spec(1) }, &records, None).is_ok());
@@ -91,11 +92,16 @@ fn binds_identity_and_reserves_all_hostnames() {
 #[test]
 fn embeds_site_templates_without_privileged_mounts_inside_the_home() {
     let files = render(&spec(7).target().unwrap()).unwrap();
-    assert_eq!(files.cron.path, "/etc/cron.d/sokmo-app-7");
-    assert!(files.cron.contents.contains("site_7 "));
+    assert_eq!(files.timer.path, "/etc/systemd/system/app-7-scheduler.timer");
+    assert!(
+        files
+            .scheduler
+            .contents
+            .contains("ConditionPathExists=/home/site_7/app-7/current")
+    );
     assert!(files.caddy.contents.contains("127.0.0.1:8107"));
     assert!(files.worker.contents.contains("--queue=high,default"));
-    for file in [files.web, files.worker] {
+    for file in [files.web, files.worker, files.scheduler] {
         assert!(file.contents.contains("User=site_7\n"));
         assert!(file.contents.contains("BindPaths=/home/site_7\n"));
         assert!(!file.contents.contains("\nEnvironmentFile="));
@@ -187,6 +193,7 @@ fn postgres_receives_only_checked_sql_over_stdin() {
         site: spec(1),
         user: "site_1".into(),
         uid: 1234,
+        installed: Default::default(),
     };
     create_database(&Postgres, &record, br#"{"password":"secret"}"#).unwrap();
     assert!(create_database(&Postgres, &record, br#"{"password":"secret","user":"postgres"}"#).is_err());

@@ -1,0 +1,582 @@
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+};
+
+use super::*;
+
+#[test]
+fn the_sudoers_rule_allows_only_the_helper_and_dash() {
+    let rules: Vec<_> = SUDOERS.lines().filter(|line| line.starts_with("sokmo")).collect();
+    assert_eq!(
+        rules,
+        [
+            "sokmo ALL=(root) NOPASSWD: NOSETENV: /usr/sbin/sokmo-agent",
+            "sokmo ALL=(%sokmo-sites) NOPASSWD: NOSETENV: /usr/bin/dash",
+        ]
+    );
+}
+
+#[test]
+fn the_pin_lets_sokmo_supply_only_the_helper_and_nobody_else_supply_it() {
+    let stanzas: Vec<_> = APT_PIN.split("\n\n").collect();
+    assert_eq!(stanzas.len(), 3);
+    assert!(
+        stanzas[0].contains("Package: sokmo-agent")
+            && stanzas[0].contains("Pin: origin apt.sokmo.io")
+            && stanzas[0].contains("500")
+    );
+    assert!(
+        stanzas[1].contains("Package: sokmo-agent")
+            && stanzas[1].contains("Pin: version *")
+            && stanzas[1].contains("-1")
+    );
+    assert!(stanzas[2].contains("Package: *") && stanzas[2].contains("-1"));
+}
+
+#[test]
+fn the_sshd_rule_ends_its_match_blocks() {
+    assert!(SSHD_CONF.trim_end().ends_with("Match all"));
+    assert_eq!(
+        SSHD_CONF
+            .matches("AuthorizedKeysFile /etc/ssh/sokmo/authorized_keys/%u")
+            .count(),
+        2
+    );
+}
+
+#[derive(Default)]
+struct Machine {
+    files: RefCell<HashMap<String, String>>,
+    calls: RefCell<Vec<String>>,
+    reject: Cell<&'static str>,
+    timer: Cell<bool>,
+    swap: Cell<Option<&'static str>>,
+    pending: Cell<bool>,
+    preload: Cell<&'static str>,
+    override_preload: Cell<bool>,
+    deny_root_keys: Cell<bool>,
+}
+
+impl Host for Machine {
+    fn check_directory(&self, _: &str) -> Result<()> {
+        Ok(())
+    }
+    fn config(&self, path: &str) -> Result<Option<String>> {
+        Ok(self.files.borrow().get(path).cloned())
+    }
+    fn exists(&self, path: &str) -> Result<bool> {
+        Ok(path.ends_with("pg_stat_statements.so") || self.files.borrow().contains_key(path))
+    }
+    fn install(&self, path: &str, content: Option<&str>) -> Result<()> {
+        self.calls.borrow_mut().push(format!("write {path}"));
+        if let Some(text) = content {
+            self.files.borrow_mut().insert(path.into(), text.into());
+        } else {
+            self.files.borrow_mut().remove(path);
+        }
+        Ok(())
+    }
+    fn save(&self, path: &str, data: &[u8]) -> Result<()> {
+        ensure!(path != self.reject.get(), "Could not save\n{path}");
+        self.install(path, Some(std::str::from_utf8(data)?))
+    }
+    fn check_home(&self, _: &str, _: u32, _: u32, _: bool) -> Result<()> {
+        Ok(())
+    }
+    fn run(&self, program: &str, args: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
+        let call = format!("{program} {}", args.join(" "));
+        self.calls.borrow_mut().push(call.clone());
+        if !self.reject.get().is_empty() && call.contains(self.reject.get()) {
+            bail!("rejected {call}")
+        }
+        let output = match (program, args[0]) {
+            ("/usr/bin/getent", "passwd") if args.get(1) == Some(&"site_2") => {
+                "site_2:x:1235:1235::/home/site_2:/bin/bash"
+            }
+            ("/usr/bin/getent", "group") if args[1] == "1235" => "site_2:x:1235:",
+            ("/usr/bin/id", _) if args[1] == "site_2" => "site_2 sokmo-sites",
+            ("/usr/bin/getent", "passwd") => "site_1:x:1234:1234::/home/site_1:/bin/bash",
+            ("/usr/bin/getent", "group") => "site_1:x:1234:",
+            ("/usr/bin/id", _) => "site_1 sokmo-sites",
+            ("/usr/bin/cat", _) => "MemTotal: 4194304 kB",
+            ("/usr/bin/df", _) => "Size\n60000000000",
+            ("/usr/sbin/swapon", "--show=NAME") => self.swap.get().unwrap_or("/dev/sda2"),
+            ("/usr/bin/dash", "-ec") => {
+                assert!(call.contains("mkswap"));
+                assert_eq!(args[3], "2048");
+                ""
+            }
+            ("/usr/sbin/swapon", "/swapfile") => {
+                self.swap.set(Some("/swapfile"));
+                ""
+            }
+            ("/usr/sbin/sshd", "-t") => "",
+            ("/usr/sbin/sysctl", _) => "10",
+            ("/usr/bin/pg_lsclusters", _) => "17 main 5433 down postgres\n18 main 5432 online postgres /data",
+            ("/usr/sbin/runuser", _) if args.contains(&"pg-config") => {
+                let path = PG;
+                assert_eq!(args[7], "/etc/postgresql/18/main/conf.d");
+                return match args[8] {
+                    "read" => Ok(self.config(path)?.map(|s| format!("+{s}")).unwrap_or_default()),
+                    "write" => {
+                        self.save(path, input)?;
+                        Ok(String::new())
+                    }
+                    "remove" => {
+                        self.install(path, None)?;
+                        Ok(String::new())
+                    }
+                    _ => panic!(),
+                };
+            }
+            ("/usr/sbin/runuser", _) if args.contains(&"-C") => {
+                if !self.override_preload.get()
+                    && let Some(contents) = self.config(PG)?
+                {
+                    return Ok(contents
+                        .lines()
+                        .find_map(|line| line.strip_prefix("shared_preload_libraries = "))
+                        .unwrap()
+                        .to_owned());
+                }
+                self.preload.get()
+            }
+            ("/usr/sbin/runuser", _) if args.contains(&"-XAtq") => {
+                if self.pending.get() {
+                    "t"
+                } else {
+                    "f"
+                }
+            }
+            ("/usr/sbin/runuser", _) => {
+                assert!(std::str::from_utf8(input)?.contains("ALTER ROLE %I CONNECTION LIMIT 31"));
+                ""
+            }
+            ("/usr/bin/pg_ctlcluster", _) => {
+                self.pending.set(args[2] == "reload");
+                ""
+            }
+            ("/usr/sbin/sshd", "-T") if args[2] == "user=root,host=localhost,addr=127.0.0.1" => {
+                if self.deny_root_keys.get() {
+                    "pubkeyauthentication no"
+                } else {
+                    "pubkeyauthentication yes"
+                }
+            }
+            ("/usr/sbin/sshd", "-T") => "authorizedkeysfile /etc/ssh/sokmo/authorized_keys/%u",
+            ("/usr/bin/apt-config", _) => {
+                if reboot_enabled(self)? {
+                    REBOOT
+                } else {
+                    "Unattended-Upgrade::Automatic-Reboot \"false\";"
+                }
+            }
+            (SYSTEMCTL, "is-enabled" | "is-active") => {
+                let on = match args[1] {
+                    "app-1-scheduler.timer" => self.timer.get(),
+                    name => !name.contains("worker@") || name.ends_with("@1.service") || name.ends_with("@2.service"),
+                };
+                match (args[0], on) {
+                    ("is-enabled", true) => "enabled",
+                    ("is-enabled", false) => "disabled",
+                    (_, true) => "active",
+                    _ => "inactive",
+                }
+            }
+            (SYSTEMCTL, "disable") if args.last().unwrap().ends_with(".timer") => {
+                self.timer.set(false);
+                ""
+            }
+            (SYSTEMCTL, "enable") => {
+                self.timer.set(true);
+                ""
+            }
+            ("/usr/sbin/usermod" | "/usr/bin/gpasswd", _) => "",
+            (SYSTEMCTL, _) | ("/usr/bin/perl", _) | ("/usr/bin/caddy", _) => "",
+            _ => panic!("Unexpected {call}"),
+        };
+        Ok(output.into())
+    }
+}
+
+const PG: &str = "/etc/postgresql/18/main/conf.d/50-sokmo.conf";
+const OLD_CADDY: &str =
+    "{\n\tadmin unix//run/caddy/admin.sock\n\temail ops@example.com\n}\n\nimport /etc/caddy/sites/*.caddy\n";
+
+fn upgrade() -> (Machine, registry::Record) {
+    let host = Machine::default();
+    let spec = crate::tests::spec(1);
+    let site = spec.target().unwrap();
+    let files = registry::previous(&site).unwrap();
+    let cron = sokmo_engine::site::legacy_cron(&site).unwrap();
+    for f in [files.web, files.worker, files.caddy, cron] {
+        host.install(&f.path, Some(&f.contents)).unwrap();
+    }
+    host.install(CADDY, Some(OLD_CADDY)).unwrap();
+    let record = serde_json::from_value(serde_json::json!({"site":spec,"user":"site_1","uid":1234})).unwrap();
+    (host, record)
+}
+
+#[test]
+fn upgrades_registered_sites_without_restarting_apps_and_changes_nothing_twice() -> Result<()> {
+    let (host, record) = upgrade();
+    let site = record.site.target()?;
+    let files = registry::render(&site)?;
+    registry::check_files(&host, &site, &files, registry::Access::Import)?;
+    configure_server(&host, Ok((vec![record.clone()], None)));
+    assert!(tuning_errors(&host).is_empty());
+    registry::check_files(&host, &site, &files, registry::Access::Registered(&record))?;
+    assert!(!host.exists("/etc/cron.d/sokmo-app-1")?);
+    assert!(host.timer.get() && host.pending.get());
+    assert_eq!(host.config(SLICE)?.unwrap(), Tuning::new(4096, 0).slice());
+    let global = host.config(CADDY)?.unwrap();
+    for line in [
+        "admin unix//run/caddy/admin.sock",
+        "email ops@example.com",
+        "grace_period 10s",
+        "read_header 10s",
+        "idle 2m",
+        "import /etc/caddy/sites/*.caddy",
+    ] {
+        assert!(global.contains(line));
+    }
+    let history = host.calls.borrow().join("\n");
+    assert!(history.contains("daemon-reload"));
+    assert!(history.contains("enable --now app-1-scheduler.timer"));
+    assert!(history.contains("restart systemd-journald.service"));
+    assert!(!history.contains("restart app-") && !history.contains("main restart"));
+    assert!(!history.contains("mkswap"));
+    assert!(history.find("caddy validate").unwrap() < history.find("reload caddy").unwrap());
+    let saved: registry::Record = serde_json::from_str(&host.config(&registry::path(1))?.unwrap())?;
+    assert_eq!(saved.installed.len(), 5);
+    host.calls.borrow_mut().clear();
+    configure_server(&host, Ok((vec![saved], None)));
+    assert!(host.calls.borrow().iter().all(|line| !line.starts_with("write ")
+        && !line.contains(" reload")
+        && !line.contains("daemon-reload")
+        && !line.contains("systemctl restart")));
+    restart(&host)?;
+    assert!(restart(&host).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_server_without_sites_restarts_postgres_with_the_new_settings() -> Result<()> {
+    let host = Machine::default();
+    host.install(CADDY, Some(OLD_CADDY))?;
+    configure_server(&host, Ok((Vec::new(), None)));
+    let history = host.calls.borrow().join("\n");
+    assert!(history.find("18 main reload").unwrap() < history.find("18 main restart").unwrap());
+    assert!(!host.pending.get());
+    Ok(())
+}
+
+#[test]
+fn edited_files_and_failed_caddy_reloads_leave_the_previous_site_in_place() -> Result<()> {
+    for path in [
+        "/etc/cron.d/sokmo-app-1",
+        "/etc/systemd/system/app-1-worker@.service",
+        "/etc/systemd/system/app-1-scheduler.timer",
+        "/etc/caddy/sites/app-1.caddy",
+        "",
+    ] {
+        let (host, mut record) = upgrade();
+        if path.is_empty() {
+            let mut previous = registry::previous(&record.site.target()?)?;
+            previous.caddy.contents.push_str("# Earlier version\n");
+            host.install(&previous.caddy.path, Some(&previous.caddy.contents))?;
+            record.remember(&previous);
+            host.reject.set("reload caddy");
+        } else {
+            host.install(path, Some("local changes"))?;
+        }
+        let before = host.files.borrow().clone();
+        assert!(reconcile(&host, &record, &[], None).is_err());
+        assert_eq!(*host.files.borrow(), before);
+        assert!(!host.timer.get());
+    }
+    Ok(())
+}
+
+#[test]
+fn ssh_pg_and_apt_restore_rejected_changes() -> Result<()> {
+    let host = Machine::default();
+    host.install(SSH_KEYS_ONLY, Some("old"))?;
+    host.reject.set("sshd -t");
+    assert!(ssh(&host).is_err());
+    assert_eq!(host.config(SSH_KEYS_ONLY)?.unwrap(), "old");
+    assert!(!host.exists(SSHD_CONF_PATH)?);
+    assert!(!host.calls.borrow().iter().any(|s| s.contains("reload ssh")));
+    host.reject.set("");
+    host.deny_root_keys.set(true);
+    assert!(ssh(&host).is_err());
+    assert_eq!(host.config(SSH_KEYS_ONLY)?.unwrap(), "old");
+    assert!(!host.exists(SSHD_CONF_PATH)?);
+    host.deny_root_keys.set(false);
+    ssh(&host)?;
+    assert!(!SSH_POLICY.contains("PermitRootLogin") && !SSH_POLICY.contains("MaxAuthTries"));
+    host.reject.set("main reload");
+    assert!(postgres_config::configure(&host, &Tuning::new(1024, 0)).is_err());
+    assert!(!host.exists(PG)?);
+    assert!(!host.pending.get());
+    host.reject.set("apt-config");
+    assert!(reboot_window(&host, true).is_err());
+    assert!(!reboot_enabled(&host)?);
+    host.reject.set("");
+    reboot_window(&host, true)?;
+    assert!(reboot_enabled(&host)?);
+    assert!(REBOOT.contains("\"03:30\""));
+    reboot_window(&host, false)?;
+    assert!(!host.exists(REBOOT_PATH)?);
+    Ok(())
+}
+
+#[test]
+fn provision_and_configure_agree() {
+    let packages = include_str!("../../../../ops/provision/02-packages.sh");
+    assert!(packages.contains(NEEDRESTART));
+    assert!(packages.contains(JOURNAL.trim_end()));
+    assert!(include_str!("../../../../ops/provision/04-ssh-keys-only.sh").contains(SSH_POLICY.trim_end()));
+    for v in ["17", "18", "19"] {
+        let config = postgres_config::settings(v, &Tuning::new(4096, 60_000_000_000), "pg_stat_statements");
+        assert_eq!(config.contains("effective_io_concurrency = 200"), v == "17");
+        for setting in [
+            "max_connections = 150",
+            "shared_buffers = 768MB",
+            "work_mem = 8MB",
+            "maintenance_work_mem = 256MB",
+            "effective_cache_size = 2048MB",
+            "max_wal_size = 2GB",
+            "random_page_cost = 1.1",
+            "wal_compression = zstd",
+            "jit = off",
+            "checkpoint_timeout = 15min",
+            "log_min_duration_statement = 500ms",
+            "log_temp_files = 10MB",
+            "log_lock_waits = on",
+            "track_io_timing = on",
+            "shared_preload_libraries = 'pg_stat_statements'",
+            "idle_in_transaction_session_timeout = 10min",
+        ] {
+            assert!(config.contains(setting), "{setting}");
+        }
+    }
+}
+
+#[test]
+fn swap_is_created_once_and_the_boot_entry_is_unique() -> Result<()> {
+    let host = Machine::default();
+    host.swap.set(Some(""));
+    host.install("/etc/fstab", Some("# root"))?;
+    let t = Tuning::new(4096, 0);
+    t.swap(&host)?;
+    t.swap(&host)?;
+    assert_eq!(
+        host.config("/etc/fstab")?.unwrap(),
+        "# root\n/swapfile none swap sw 0 0\n"
+    );
+    assert_eq!(
+        host.calls
+            .borrow()
+            .iter()
+            .filter(|call| call.contains("mkswap"))
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn old_cron_job_survives_a_failed_timer_start() -> Result<()> {
+    let (host, record) = upgrade();
+    let before = host.files.borrow().clone();
+    host.reject.set("enable --now");
+    assert!(reconcile(&host, &record, &[], None).is_err());
+    assert_eq!(*host.files.borrow(), before);
+    assert!(
+        host.calls
+            .borrow()
+            .iter()
+            .any(|call| call.contains("disable --now app-1-scheduler.timer"))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_failed_registry_write_restores_cron_and_reports_one_line() -> Result<()> {
+    let (host, record) = upgrade();
+    host.reject.set("/var/lib/sokmo/sites/1.json");
+    configure_server(&host, Ok((vec![record.clone()], None)));
+    assert_eq!(
+        tuning_errors(&host),
+        ["site 1: Could not save /var/lib/sokmo/sites/1.json"]
+    );
+    assert!(!host.timer.get());
+    let site = record.site.target()?;
+    let files = registry::render(&site)?;
+    assert!(registry::check_files(&host, &site, &files, registry::Access::Registered(&record))?.is_some());
+    Ok(())
+}
+
+#[test]
+fn a_previous_recorded_rendering_can_be_refreshed() -> Result<()> {
+    let (host, mut record) = upgrade();
+    let mut old = registry::previous(&record.site.target()?)?;
+    old.web.contents.push_str("# Earlier agent release\n");
+    host.install(&old.web.path, Some(&old.web.contents))?;
+    record.remember(&old);
+    reconcile(&host, &record, &[], None)?;
+    assert_ne!(host.config(&old.web.path)?.unwrap(), old.web.contents);
+    Ok(())
+}
+
+#[test]
+fn failures_are_isolated_and_cleared_on_retry() -> Result<()> {
+    let (host, first) = upgrade();
+    let files = registry::previous(&first.site.target()?)?;
+    host.install(&files.web.path, Some("edited"))?;
+    let second = registry::Record {
+        site: crate::tests::spec(2),
+        user: "site_2".into(),
+        uid: 1235,
+        installed: Default::default(),
+    };
+    let site = second.site.target()?;
+    let old = registry::previous(&site)?;
+    for f in [old.web, old.worker, old.caddy, sokmo_engine::site::legacy_cron(&site)?] {
+        host.install(&f.path, Some(&f.contents))?;
+    }
+    host.reject.set("sysctl");
+    configure_server(&host, Ok((vec![first.clone(), second], None)));
+    let report: TuningReport = serde_json::from_str(&host.config(TUNING_STATUS)?.unwrap())?;
+    assert_eq!(report.version, env!("CARGO_PKG_VERSION"));
+    let errors = tuning_errors(&host);
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors[0].starts_with("sysctl:"));
+    assert!(errors[1].starts_with("site 1:"));
+    assert!(host.calls.borrow().iter().any(|call| call.contains("swapon")));
+    assert!(host.exists(SLICE)? && host.exists(PG)?);
+    assert_eq!(host.config(&files.web.path)?.unwrap(), "edited");
+    assert!(host.exists("/etc/cron.d/sokmo-app-1")?);
+    assert!(!host.exists(&files.timer.path)?);
+    assert!(host.exists(&registry::render(&site)?.timer.path)?);
+    assert!(!host.exists("/etc/cron.d/sokmo-app-2")?);
+
+    host.reject.set("");
+    host.install(&files.web.path, Some(&files.web.contents))?;
+    let saved = serde_json::from_str(&host.config(&registry::path(2))?.unwrap())?;
+    configure_server(&host, Ok((vec![first, saved], None)));
+    assert!(tuning_errors(&host).is_empty());
+    assert!(host.exists(&files.timer.path)?);
+    Ok(())
+}
+
+#[test]
+fn a_cron_site_can_be_removed_after_a_failed_upgrade() -> Result<()> {
+    let (host, record) = upgrade();
+    record.save(&host)?;
+    let site = record.site.target()?;
+    let files = registry::render(&site)?;
+    host.reject.set("enable --now");
+    configure_server(&host, Ok((vec![record.clone()], None)));
+    assert_eq!(tuning_errors(&host).len(), 1);
+    host.reject.set("scheduler");
+    let legacy = registry::check_files(&host, &site, &files, registry::Access::Registered(&record))?;
+    crate::unregister(&host, record.site.id, &site, &files, legacy)?;
+    assert!(!host.exists(&registry::path(1))?);
+    assert!(!host.exists("/etc/cron.d/sokmo-app-1")?);
+    Ok(())
+}
+
+#[test]
+fn registered_access_requires_a_complete_known_rendering() -> Result<()> {
+    let (host, mut record) = upgrade();
+    let site = record.site.target()?;
+    let files = registry::render(&site)?;
+    let check =
+        |record: &registry::Record| registry::check_files(&host, &site, &files, registry::Access::Registered(record));
+    let cron = check(&record)?.unwrap();
+    host.install(&cron, None)?;
+    assert!(check(&record).is_err());
+    let mut saved = registry::previous(&site)?;
+    saved.web.contents.push_str("# Previous release\n");
+    for file in registry::all(&saved) {
+        host.install(&file.path, Some(&file.contents))?;
+    }
+    assert!(check(&record).is_err());
+    record.remember(&saved);
+    assert!(check(&record)?.is_none());
+    host.install(&files.web.path, Some(&files.web.contents))?;
+    assert!(check(&record).is_err());
+    host.install(&files.worker.path, Some(&files.worker.contents))?;
+    assert!(check(&record)?.is_none());
+    host.install(&files.scheduler.path, Some("edited"))?;
+    assert!(check(&record).is_err());
+    Ok(())
+}
+
+#[test]
+fn preserves_postgres_extensions_and_reports_later_overrides() -> Result<()> {
+    let host = Machine::default();
+    host.install(CADDY, Some(OLD_CADDY))?;
+    host.preload.set("'timescaledb'");
+    configure_server(&host, Ok((vec![], None)));
+    assert!(tuning_errors(&host).is_empty());
+    assert!(
+        host.config(PG)?
+            .unwrap()
+            .contains("shared_preload_libraries = 'timescaledb,pg_stat_statements'")
+    );
+    host.calls.borrow_mut().clear();
+    configure_server(&host, Ok((vec![], None)));
+    assert!(!host.calls.borrow().iter().any(|line| line.starts_with("write ")));
+    host.preload.set(" 'timescaledb' , \"auto_explain\", timescaledb ");
+    host.override_preload.set(true);
+    configure_server(&host, Ok((vec![], None)));
+    assert!(
+        host.config(PG)?
+            .unwrap()
+            .contains("'timescaledb,auto_explain,pg_stat_statements'")
+    );
+    assert_eq!(
+        tuning_errors(&host),
+        ["PostgreSQL: shared_preload_libraries is set by another file; pg_stat_statements not loaded"]
+    );
+    Ok(())
+}
+
+#[test]
+fn caddy_preserves_other_global_options_and_custom_servers() -> Result<()> {
+    let host = Machine::default();
+    let options = "email ops@example.com\n\tacme_dns cloudflare {env.CF}\n\tlog { output file /var/log/caddy/x.log }";
+    let initial = OLD_CADDY.replace("email ops@example.com", options);
+    host.install(CADDY, Some(&initial))?;
+    tune_caddy(&host)?;
+    let updated = host.config(CADDY)?.unwrap();
+    assert!(updated.contains(options) && updated.contains(SERVERS));
+    host.calls.borrow_mut().clear();
+    tune_caddy(&host)?;
+    assert!(host.calls.borrow().is_empty());
+
+    let commented = updated.replace("grace_period 10s", "grace_period 30s # drain");
+    let (edited, warning) = caddyfile(&commented)?;
+    assert!(!warning);
+    assert_eq!(edited, commented.replace("30s # drain", "10s # drain"));
+    let custom = "  servers {\n    trusted_proxies static private_ranges\n    grace_period 1s\n  }\n";
+    let changed = updated
+        .replace(SERVERS, custom)
+        .replace("grace_period 10s", "grace_period 2m");
+    host.install(CADDY, Some(&changed))?;
+    configure_server(&host, Ok((vec![], None)));
+    assert_eq!(host.config(CADDY)?.unwrap(), updated.replace(SERVERS, custom));
+    assert_eq!(
+        tuning_errors(&host),
+        ["Caddy: Caddy servers block managed by someone else; timeouts not applied"]
+    );
+    host.install(CADDY, Some("{\n\tadmin off\n}\n"))?;
+    configure_server(&host, Ok((vec![], None)));
+    assert_eq!(tuning_errors(&host), ["Caddy: Expected Sokmo's Caddy admin socket"]);
+    assert_eq!(host.config(CADDY)?.unwrap(), "{\n\tadmin off\n}\n");
+    Ok(())
+}

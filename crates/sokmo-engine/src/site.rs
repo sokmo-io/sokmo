@@ -1,7 +1,7 @@
 //! Setting a site up on a server (US-2), and saving its `.env` (US-5).
 //!
 //! The files come from `ops/templates/`: the web and worker units, the Caddy site block and the
-//! scheduler's cron entry. [`SiteTemplates::render`] fills their `{{placeholders}}` from a checked
+//! scheduler timer and service. [`SiteTemplates::render`] fills their `{{placeholders}}` from a checked
 //! [`SiteTarget`], and [`SitePlan`] installs them after [`root_account`]:
 //!
 //! 1. `user`: the site's own Unix user, `site_<id>`, with its home at mode 750.
@@ -15,10 +15,10 @@
 //!    instances are started.
 //! 4. `caddy`: `/etc/caddy/sites/<slug>.caddy`, checked with `caddy validate` (the previous file
 //!    comes back if Caddy rejects it), then `systemctl reload caddy`.
-//! 5. `scheduler`: `/etc/cron.d/sokmo-<slug>`.
+//! 5. Install and enable the scheduler timer.
 //!
 //! Each file is written to a hidden temporary name in the same directory and renamed into place,
-//! so systemd, Caddy and cron never read half a file.
+//! so systemd and Caddy never read half a file.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -63,7 +63,7 @@ pub enum TemplateError {
     Invalid(#[from] ValidationError),
 }
 
-/// The four site templates from `ops/templates/`.
+/// The five site templates from `ops/templates/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SiteTemplates {
     /// `site-web.service`.
@@ -72,8 +72,10 @@ pub struct SiteTemplates {
     pub worker: String,
     /// `Caddyfile.site`.
     pub caddy: String,
-    /// `cron.scheduler`.
-    pub cron: String,
+    /// Scheduler oneshot.
+    pub scheduler: String,
+    /// Scheduler timer.
+    pub timer: String,
 }
 
 /// One rendered file and where it goes.
@@ -85,7 +87,7 @@ pub struct SiteFile {
     pub contents: String,
 }
 
-/// The four rendered files for one site.
+/// The five rendered files for one site.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SiteFiles {
     /// `/etc/systemd/system/<slug>-web.service`.
@@ -94,12 +96,33 @@ pub struct SiteFiles {
     pub worker: SiteFile,
     /// `/etc/caddy/sites/<slug>.caddy`.
     pub caddy: SiteFile,
-    /// `/etc/cron.d/sokmo-<slug>`.
-    pub cron: SiteFile,
+    /// Scheduler oneshot.
+    pub scheduler: SiteFile,
+    /// Scheduler timer.
+    pub timer: SiteFile,
+}
+
+/// Match the old job byte for byte before removing it during a timer migration.
+pub fn legacy_cron(site: &SiteTarget) -> Result<SiteFile, TemplateError> {
+    site.validate()?;
+    Ok(SiteFile {
+        path: format!("/etc/cron.d/sokmo-{}", site.slug()),
+        contents: render_template(
+            "cron.scheduler",
+            include_str!("legacy/cron.scheduler"),
+            &[
+                ("site", site.slug()),
+                ("domain", &site.domain),
+                ("user", &site.user),
+                ("base_dir", &site.base_dir),
+                ("binary", &site.binary_name),
+            ],
+        )?,
+    })
 }
 
 impl SiteTemplates {
-    /// Reads the four templates from `dir`, such as the repository's `ops/templates/`.
+    /// Reads the five templates from `dir`, such as the repository's `ops/templates/`.
     pub fn from_dir(dir: &Path) -> Result<Self, TemplateError> {
         let read = |name: &str| {
             let path = dir.join(name);
@@ -109,7 +132,8 @@ impl SiteTemplates {
             web: read("site-web.service")?,
             worker: read("site-worker.service")?,
             caddy: read("Caddyfile.site")?,
-            cron: read("cron.scheduler")?,
+            scheduler: read("site-scheduler.service")?,
+            timer: read("site-scheduler.timer")?,
         })
     }
 
@@ -146,7 +170,6 @@ impl SiteTemplates {
         ];
         let file = |template: &'static str, text: &str, path: String| -> Result<SiteFile, TemplateError> {
             let mut contents = render_template(template, text, &values)?;
-            // cron ignores a last line without a newline; the others do not mind one.
             if !contents.ends_with('\n') {
                 contents.push('\n');
             }
@@ -164,7 +187,16 @@ impl SiteTemplates {
                 format!("/etc/systemd/system/{}", site.worker_template_unit()),
             )?,
             caddy: file("Caddyfile.site", &self.caddy, format!("/etc/caddy/sites/{slug}.caddy"))?,
-            cron: file("cron.scheduler", &self.cron, format!("/etc/cron.d/sokmo-{slug}"))?,
+            scheduler: file(
+                "site-scheduler.service",
+                &self.scheduler,
+                format!("/etc/systemd/system/{}", site.scheduler_unit()),
+            )?,
+            timer: file(
+                "site-scheduler.timer",
+                &self.timer,
+                format!("/etc/systemd/system/{}", site.scheduler_timer()),
+            )?,
         })
     }
 }
@@ -289,20 +321,38 @@ echo {done}
             "set -eu\ntarget={target}\nbackup={backup}\nmkdir -p /etc/caddy/sites\n\
              if [ -f \"$target\" ]; then cp -p \"$target\" \"$backup\"; else rm -f \"$backup\"; fi\n\
              {write}\
-             if ! caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile; then\n  \
+             if ! caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile || ! systemctl reload caddy; then\n  \
              if [ -f \"$backup\" ]; then mv -f \"$backup\" \"$target\"; else rm -f \"$target\"; fi\n  \
              echo 'Caddy rejected the site file, so the previous one was put back.' >&2\n  exit 3\nfi\n\
-             rm -f \"$backup\"\nsystemctl reload caddy\necho {done}\n",
+             rm -f \"$backup\"\necho {done}\n",
             target = quote(&files.caddy.path),
             backup = quote(&hidden_sibling(&files.caddy.path, "sokmo-old")),
             write = write_file(&files.caddy),
             done = quote(&format!("Caddy now serves {}", site.hostnames().join(", "))),
         );
 
-        let cron = format!(
-            "set -eu\n{}echo {}\n",
-            write_file(&files.cron),
-            quote(&format!("Installed {}", files.cron.path)),
+        let cron = legacy_cron(site).map_err(|_| ValidationError::Registration)?;
+        let scheduler = format!(
+            r#"set -eu
+old={}
+if [ -e "$old" ] || [ -L "$old" ]; then
+  test -f "$old" && test ! -L "$old" && test "$(stat -c %u "$old")" = 0 && printf %s {} | cmp -s - "$old" || {{ echo "Unexpected cron file $old" >&2; exit 3; }}
+fi
+{}{}systemctl daemon-reload
+backup={}
+if [ -f "$old" ]; then mv -f "$old" "$backup"; fi
+if ! systemctl enable --now {}; then
+  if [ -f "$backup" ]; then mv -f "$backup" "$old"; fi
+  exit 3
+fi
+rm -f "$backup"
+"#,
+            quote(&cron.path),
+            quote(&cron.contents),
+            write_file(&files.scheduler),
+            write_file(&files.timer),
+            quote(&hidden_sibling(&cron.path, "sokmo-old")),
+            quote(&site.scheduler_timer())
         );
 
         let as_root = |script: String| {
@@ -349,9 +399,9 @@ echo {done}
             ),
             (
                 "scheduler",
-                "Add the scheduler's cron entry",
-                as_root(cron),
-                format!("install {}", files.cron.path),
+                "Add the scheduler timer and service",
+                as_root(scheduler),
+                format!("install {} and enable {}", files.scheduler.path, files.timer.path),
                 None,
             ),
         ];
@@ -550,7 +600,8 @@ mod tests {
             web: "ExecStart={{base_dir}}/current/{{binary}} # {{site}} {{port}}\nWorkingDirectory={{base_dir}}/current\n".into(),
             worker: "ExecStart={{base_dir}}/current/{{binary}} queue:work{{queue_args}}\nTimeoutStopSec={{worker_stop_timeout}}\n".into(),
             caddy: "{{addresses}} {\n\treverse_proxy 127.0.0.1:{{port}}\n}\n{{redirects}}".into(),
-            cron: "* * * * * sokmo cd {{base_dir}}/current && ./{{binary}} schedule:run 2>&1 | systemd-cat -t {{site}}-scheduler".into(),
+            scheduler: "ExecStart={{base_dir}}/current/{{binary}} schedule:run".into(),
+            timer: "OnCalendar=*:*:00".into(),
         }
     }
 
@@ -560,7 +611,7 @@ mod tests {
         assert_eq!(files.web.path, "/etc/systemd/system/app-example-com-web.service");
         assert_eq!(files.worker.path, "/etc/systemd/system/app-example-com-worker@.service");
         assert_eq!(files.caddy.path, "/etc/caddy/sites/app-example-com.caddy");
-        assert_eq!(files.cron.path, "/etc/cron.d/sokmo-app-example-com");
+        assert_eq!(files.timer.path, "/etc/systemd/system/app-example-com-scheduler.timer");
         assert!(
             files
                 .web
@@ -573,7 +624,7 @@ mod tests {
             files.caddy.contents,
             "app.example.com {\n\treverse_proxy 127.0.0.1:8001\n}\n"
         );
-        assert!(files.cron.contents.ends_with("-t app-example-com-scheduler\n"));
+        assert!(files.scheduler.contents.ends_with("app schedule:run\n"));
     }
 
     #[test]
@@ -758,10 +809,49 @@ mod tests {
             return;
         }
         let files = SiteTemplates::from_dir(&dir).unwrap().render(&site(), 150).unwrap();
-        for file in [&files.web, &files.worker, &files.caddy, &files.cron] {
+        for file in [&files.web, &files.worker, &files.caddy, &files.scheduler, &files.timer] {
             assert!(!file.contents.contains("{{"), "{}", file.path);
         }
         assert!(files.web.contents.contains("SERVER_PORT=8001"));
+        assert!(
+            files
+                .timer
+                .contents
+                .contains("OnCalendar=*:*:00\nAccuracySec=1s\nPersistent=false")
+        );
+        assert!(files.scheduler.contents.contains("Type=oneshot"));
+        assert!(files.scheduler.contents.contains("TimeoutStartSec=10min"));
+        assert!(
+            files
+                .scheduler
+                .contents
+                .contains("ExecStart=/home/site_1/app-example-com/current/app schedule:run")
+        );
+        for (unit, connections, weight) in [(&files.web, 10, 100), (&files.worker, 2, 50), (&files.scheduler, 2, 50)] {
+            let text = &unit.contents;
+            assert!(text.contains(&format!("Environment=DB_MAX_CONNECTIONS={connections}\n")));
+            assert!(text.contains(&format!("CPUWeight={weight}\nIOWeight={weight}")));
+            for line in [
+                "Slice=sokmo-sites.slice",
+                "MemoryHigh=70%",
+                "MemoryMax=75%",
+                "IPAddressDeny=169.254.169.254/32",
+                "OOMScoreAdjust=500",
+                "LimitNOFILE=65536",
+                "ProtectProc=invisible",
+                "SystemCallFilter=@system-service\nSystemCallFilter=~@privileged @resources",
+            ] {
+                assert!(text.contains(line), "{line}");
+            }
+            assert_eq!(
+                text.contains("RestartSteps=5\nRestartMaxDelaySec=60s"),
+                unit != &files.scheduler
+            );
+        }
+        let plan = SitePlan::new(&server("root"), &site(), &files, None).unwrap();
+        let script = &plan.commands()[3].script;
+        assert!(script.contains("cmp -s"));
+        assert!(script.contains("systemctl enable --now 'app-example-com-scheduler.timer'"));
     }
 
     #[tokio::test]

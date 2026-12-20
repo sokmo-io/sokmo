@@ -29,6 +29,6 @@ pub async fn store(Authenticated(user): Authenticated<User>, server: Server) -> 
         Ok(())
     })
     .await?;
-    inertia::flash("success", "Switching to the Sokmo agent. Root SSH login stays enabled.")?;
+    inertia::flash("success", "Switching to the Sokmo agent. SSH will use keys only.")?;
     Ok(redirect!(servers::show, server.public_id))
 }

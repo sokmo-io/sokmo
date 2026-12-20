@@ -14,7 +14,7 @@ use crate::services::remote::{Connection, Remote};
 use crate::support::redact::Redactor;
 
 /// Puts a new site on its server: a PostgreSQL role and database, the systemd units, the Caddy
-/// site block, the scheduler's cron entry, and the first `shared/.env`.
+/// site block, the scheduler's timer, and the first `shared/.env`.
 ///
 /// It shares the site's lock with deploys: it does not start while a deploy is queued or running,
 /// and no deploy starts while it runs.

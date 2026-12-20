@@ -353,7 +353,8 @@ export default function ServersShow({
                         {server.ssh_user === 'sokmo' && !server.public_key ? (
                             <>
                                 <p>
-                                    Sokmo connects as <InlineCode>sokmo</InlineCode>. Root SSH login remains enabled.
+                                    Sokmo connects as <InlineCode>sokmo</InlineCode>. SSH uses keys only. Your server
+                                    controls root access.
                                 </p>
                                 <p>
                                     Sokmo agent <InlineCode>{server.agent_version ?? 'not checked yet'}</InlineCode>
@@ -375,8 +376,8 @@ export default function ServersShow({
                                 ) : (
                                     <p>
                                         Sokmo connects as root. Switching replaces the panel’s root key with a
-                                        restricted agent key and reapplies each site’s services. Your own SSH keys stay
-                                        in place.
+                                        restricted agent key and reapplies each site’s services. SSH will accept keys
+                                        only. Your own SSH keys stay in place.
                                     </p>
                                 )}
                                 <FormAlert
@@ -413,6 +414,8 @@ export default function ServersShow({
                     </div>
                 </Card>
             )}
+
+            {ready && <Maintenance server={server} canManage={canManage} />}
 
             {panel_ip_missing && server.status !== 'provisioning' && (
                 <section aria-labelledby="panel-ip-title">
@@ -1328,6 +1331,81 @@ function StepOutput({ output, open }: { output: string; open: boolean }) {
                 {output}
             </pre>
         </details>
+    );
+}
+
+function Maintenance({ server, canManage }: { server: ServerDetail; canManage: boolean }) {
+    const [busy, setBusy] = useState(false);
+    const errors = usePage().props.errors as Record<string, string | undefined> | undefined;
+    const enrolled = server.ssh_user === 'sokmo' && !server.public_key && !server.switching_agent;
+    function apply(operation: 'enable_reboots' | 'disable_reboots' | 'restart_postgres') {
+        router.post(
+            `/servers/${server.id}/maintenance`,
+            { operation },
+            {
+                preserveScroll: true,
+                onStart: () => setBusy(true),
+                onFinish: () => setBusy(false),
+            },
+        );
+    }
+    return (
+        <Card>
+            <CardHeader title="Server maintenance" />
+            <div className="flex flex-col items-start gap-3 px-4 pb-4 text-[13px] text-fg-muted">
+                {server.tuning_error && (
+                    <Banner tone="warning" title="Some server settings need attention">
+                        <span className="block font-mono whitespace-pre-wrap [overflow-wrap:anywhere]">
+                            {server.tuning_error}
+                        </span>
+                        Review the listed settings with your server administrator. Sokmo retries every hour.
+                    </Banner>
+                )}
+                <p>Restart for kernel updates at 03:30 (server time) when needed</p>
+                {!enrolled ? (
+                    <p>Available after switching to the Sokmo agent.</p>
+                ) : (
+                    <>
+                        <p>
+                            <strong>{server.reboot_window ? 'On' : 'Off'}</strong> · Ubuntu can also request a reboot
+                            for other security updates. All sites go offline briefly during a reboot.
+                        </p>
+                        {canManage && (
+                            <Button
+                                loading={busy}
+                                onClick={() => apply(server.reboot_window ? 'disable_reboots' : 'enable_reboots')}
+                            >
+                                {server.reboot_window ? 'Turn off automatic reboots' : 'Turn on automatic reboots'}
+                            </Button>
+                        )}
+                        {server.postgres_restart_pending && (
+                            <>
+                                <Banner tone="warning" title="PostgreSQL restart needed">
+                                    Database settings will take effect at the next restart. Choose a quiet time because
+                                    restarting disconnects all sites on this server.
+                                </Banner>
+                                {canManage && (
+                                    <ConfirmButton
+                                        question={`Restart PostgreSQL on ${server.name}?`}
+                                        description="This closes all active database connections and interrupts transactions."
+                                        confirmLabel="Restart PostgreSQL"
+                                        busyLabel="Restarting…"
+                                        busy={busy}
+                                        onConfirm={() => apply('restart_postgres')}
+                                    >
+                                        Restart PostgreSQL
+                                    </ConfirmButton>
+                                )}
+                            </>
+                        )}
+                        {!canManage && (
+                            <ReadOnlyNote>Only owners and admins can change maintenance settings.</ReadOnlyNote>
+                        )}
+                        <FormAlert title="Couldn’t apply the change" messages={[errors?.operation]} />
+                    </>
+                )}
+            </div>
+        </Card>
     );
 }
 

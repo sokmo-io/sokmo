@@ -321,7 +321,7 @@
             <h3>Env, processes and Postgres</h3>
             <ul class="ticks">
               <li>Edit <code>.env</code> in the panel. It is stored encrypted and written with mode 600.</li>
-              <li>The web server and <code>queue:work</code> under systemd, with status and the last 200 log lines. The scheduler runs from cron, as the official guides describe.</li>
+              <li>The web server and <code>queue:work</code> under systemd, with status and the last 200 log lines. A systemd timer runs the scheduler every minute.</li>
               <li>A PostgreSQL database and user for each site, with <code>DATABASE_URL</code> filled in.</li>
             </ul>
           </article>

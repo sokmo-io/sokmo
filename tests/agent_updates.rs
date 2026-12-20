@@ -59,13 +59,13 @@ fn helper(runner: &FakeRunner, before: &str, after: &str, update_works: bool) {
 async fn an_old_helper_is_updated_and_the_diary_says_so(app: Application) -> laravel::Result<()> {
     let remote = support::FakeRemote::new();
     let runner = remote.runner();
-    helper(&runner, "0.3.0", "0.4.0", true);
+    helper(&runner, "0.4.0", "0.5.0", true);
     let mut server = agent_server().await?;
     let connection = remote.connect(&server).await?;
 
-    assert_eq!(keep_current(&connection, &mut server).await?, Some((0, 4, 0)));
+    assert_eq!(keep_current(&connection, &mut server).await?, Some((0, 5, 0)));
     let saved = Server::find_or_fail(server.id).await?;
-    assert_eq!(saved.agent_version.as_deref(), Some("0.4.0"));
+    assert_eq!(saved.agent_version.as_deref(), Some("0.5.0"));
     assert_eq!(saved.agent_update_error, None);
     assert_eq!(runner.keys(), ["agent.version", "agent.update", "agent.version"]);
     app.assert_database_has(
@@ -81,11 +81,11 @@ async fn an_old_helper_is_updated_and_the_diary_says_so(app: Application) -> lar
 async fn a_current_helper_is_left_alone(_app: Application) -> laravel::Result<()> {
     let remote = support::FakeRemote::new();
     let runner = remote.runner();
-    helper(&runner, "0.4.0", "0.4.0", true);
+    helper(&runner, "0.5.0", "0.5.0", true);
     let mut server = agent_server().await?;
     let connection = remote.connect(&server).await?;
 
-    assert_eq!(keep_current(&connection, &mut server).await?, Some((0, 4, 0)));
+    assert_eq!(keep_current(&connection, &mut server).await?, Some((0, 5, 0)));
     assert_eq!(runner.keys(), ["agent.version"]);
 
     Ok(())
@@ -102,7 +102,7 @@ async fn a_failed_update_is_reported_and_retried_hourly(app: Application) -> lar
     assert_eq!(keep_current(&connection, &mut server).await?, Some((0, 2, 0)));
     let saved = Server::find_or_fail(server.id).await?;
     let error = saved.agent_update_error.clone().unwrap_or_default();
-    assert!(error.contains("older than the 0.4.0"), "{error}");
+    assert!(error.contains("older than the 0.5.0"), "{error}");
     assert!(error.contains("Unable to locate package"), "{error}");
     app.assert_database_has(
         "audit_logs",
@@ -153,16 +153,16 @@ async fn settings_a_failed_postinst_left_out_are_applied_again(app: Application)
             }
             configure
         },
-        FakeResponse::ok().stdout("sokmo-agent 0.4.0 is configured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.5.0 is configured"),
     );
     let state = configured.clone();
     runner.on(
         move |command| command.key == "agent.version" && !state.load(Ordering::SeqCst),
-        FakeResponse::ok().stdout("sokmo-agent 0.4.0 protocol 1 unconfigured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.5.0 protocol 1 unconfigured"),
     );
     runner.on(
         |command| command.key == "agent.version",
-        FakeResponse::ok().stdout("sokmo-agent 0.4.0 protocol 1 configured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.5.0 protocol 1 configured"),
     );
     let mut server = agent_server().await?;
     let connection = remote.connect(&server).await?;
@@ -176,5 +176,67 @@ async fn settings_a_failed_postinst_left_out_are_applied_again(app: Application)
     )
     .await;
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn metrics_report_maintenance_without_restarting_postgres(_app: Application) -> laravel::Result<()> {
+    let remote = support::FakeRemote::new();
+    let runner = remote.runner();
+    runner.on_key(
+        "agent.version",
+        FakeResponse::ok()
+            .stdout("postgres_restart_pending=true\nreboot_window=true\nsokmo-agent 0.5.0 protocol 1 configured"),
+    );
+    let mut server = agent_server().await?;
+    let connection = remote.connect(&server).await?;
+    keep_current(&connection, &mut server).await?;
+    let saved = Server::find_or_fail(server.id).await?;
+    assert!(saved.reboot_window && saved.postgres_restart_pending);
+    assert_eq!(runner.keys(), ["agent.version"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn tuning_warnings_are_retried_hourly_and_cleared_on_success(app: Application) -> laravel::Result<()> {
+    let remote = support::FakeRemote::new();
+    let runner = remote.runner();
+    let repaired = Arc::new(AtomicBool::new(false));
+    let done = repaired.clone();
+    runner.on(
+        move |command| command.key == "agent.version" && done.load(Ordering::SeqCst),
+        FakeResponse::ok().stdout("tuning_errors=0\nsokmo-agent 0.5.0 protocol 1 configured"),
+    );
+    runner.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout("tuning_errors=2\nsokmo-agent 0.5.0 protocol 1 configured"),
+    );
+    let warnings = "site 2: edited unit\nswap: insufficient space";
+    runner.on_key("agent.tuning_status", FakeResponse::ok().stdout(warnings));
+    let mut server = agent_server().await?;
+    let connection = remote.connect(&server).await?;
+    keep_current(&connection, &mut server).await?;
+    let mut server = Server::find_or_fail(server.id).await?;
+    assert_eq!(server.tuning_error.as_deref(), Some(warnings));
+    assert!(server.agent_update_error.is_none());
+    assert_eq!(
+        runner.keys(),
+        [
+            "agent.version",
+            "agent.configure",
+            "agent.version",
+            "agent.tuning_status"
+        ]
+    );
+
+    app.travel_to(laravel::now().plus(5.minutes()));
+    keep_current(&connection, &mut server).await?;
+    assert_eq!(runner.keys().iter().filter(|key| *key == "agent.configure").count(), 1);
+    app.travel_to(laravel::now().plus(61.minutes()));
+    keep_current(&connection, &mut server).await?;
+    assert_eq!(runner.keys().iter().filter(|key| *key == "agent.configure").count(), 2);
+    repaired.store(true, Ordering::SeqCst);
+    keep_current(&connection, &mut server).await?;
+    assert!(Server::find_or_fail(server.id).await?.tuning_error.is_none());
     Ok(())
 }

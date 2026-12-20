@@ -273,7 +273,7 @@ pub struct SiteDetail {
     pub server_id: Uuid,
     pub server_name: String,
     pub server_ip: IpAddr,
-    /// `pending`, `running`, `ok` or `failed`: whether the units, Caddy, cron and database are on
+    /// `pending`, `running`, `ok` or `failed`: whether the units, Caddy, timer and database are on
     /// the server yet...
     pub setup_status: SetupStatus,
     #[serde(skip_serializing_if = "Option::is_none")]

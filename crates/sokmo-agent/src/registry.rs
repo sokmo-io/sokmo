@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 
@@ -5,19 +6,26 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sokmo_engine::{SiteFiles, SiteTarget, SiteTemplates, WORKER_STOP_SECS, agent::SiteSpec};
 
-use crate::host::{Host, metadata, read};
+use crate::host::{Host, read};
 
 pub const DIR: &str = "/var/lib/sokmo/sites";
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
     pub site: SiteSpec,
     pub user: String,
     pub uid: u32,
+    // Exact bytes from the last successful installation. No secrets live in these files.
+    #[serde(default)]
+    pub installed: BTreeMap<String, String>,
 }
 
 impl Record {
+    pub fn remember(&mut self, files: &SiteFiles) {
+        self.installed = all(files).map(|f| (f.path.clone(), f.contents.clone())).into();
+    }
+
     pub fn save(&self, host: &impl Host) -> Result<()> {
         host.save(&path(self.site.id), &serde_json::to_vec(self)?)
     }
@@ -91,13 +99,17 @@ pub fn panel_port() -> Result<Option<u16>> {
 }
 
 pub fn render(site: &SiteTarget) -> Result<SiteFiles> {
-    let templates = SiteTemplates {
+    templates().render(site, WORKER_STOP_SECS).map_err(Into::into)
+}
+
+fn templates() -> SiteTemplates {
+    SiteTemplates {
         web: include_str!("../../../ops/templates/site-web.service").into(),
         worker: include_str!("../../../ops/templates/site-worker.service").into(),
-        cron: include_str!("../../../ops/templates/cron.scheduler").into(),
+        scheduler: include_str!("../../../ops/templates/site-scheduler.service").into(),
+        timer: include_str!("../../../ops/templates/site-scheduler.timer").into(),
         caddy: include_str!("../../../ops/templates/Caddyfile.site").into(),
-    };
-    Ok(templates.render(site, WORKER_STOP_SECS)?)
+    }
 }
 
 // The root bootstrap authorizes imports. The agent cannot claim a pre-existing
@@ -115,47 +127,92 @@ pub fn check_parents() -> Result<()> {
         "/etc/caddy/sites",
         "/etc/cron.d",
     ] {
-        let m = fs::symlink_metadata(dir).with_context(|| dir)?;
-        ensure!(
-            m.is_dir() && m.uid() == 0 && m.mode() & 0o022 == 0,
-            "Unsafe directory {dir}"
-        );
+        crate::host::System.check_directory(dir)?;
     }
     Ok(())
+}
+
+pub fn all(files: &SiteFiles) -> [&sokmo_engine::SiteFile; 5] {
+    [&files.web, &files.worker, &files.scheduler, &files.timer, &files.caddy]
+}
+
+// 0.4.0 did not store its renderings. Keep its two units frozen for in-place upgrades.
+pub fn previous(site: &SiteTarget) -> Result<SiteFiles> {
+    Ok(SiteTemplates {
+        web: include_str!("legacy/site-web.service").into(),
+        worker: include_str!("legacy/site-worker.service").into(),
+        ..templates()
+    }
+    .render(site, WORKER_STOP_SECS)?)
 }
 
 pub enum Access<'a> {
     Create,
     Import,
-    Update(&'a SiteFiles),
-    Registered { status: bool },
+    Update(&'a Record, &'a SiteFiles),
+    Registered(&'a Record),
 }
 
-pub fn check_files(site: &SiteTarget, files: &SiteFiles, access: Access<'_>) -> Result<bool> {
-    let mut cron = true;
-    for file in [&files.web, &files.worker, &files.caddy, &files.cron] {
-        let Some(text) = read(&file.path)? else {
+/// Return the path of a verified pre-timer job, if present.
+pub fn check_files(
+    host: &impl Host,
+    site: &SiteTarget,
+    files: &SiteFiles,
+    access: Access<'_>,
+) -> Result<Option<String>> {
+    let cron = sokmo_engine::site::legacy_cron(site)?;
+    let legacy = host.config(&cron.path)?;
+    if let Some(text) = &legacy {
+        ensure!(
+            !matches!(access, Access::Create) && text == &cron.contents,
+            "Unmanaged or modified file {}",
+            cron.path
+        );
+    }
+    let old = previous(site)?;
+    let mut current = legacy.is_none();
+    let mut installed = legacy.is_none();
+    let mut pre_timer = legacy.is_some();
+    for (file, prior) in all(files).into_iter().zip(all(&old)) {
+        let content = host.config(&file.path)?;
+        let timer_file = file.path == files.scheduler.path || file.path == files.timer.path;
+        let Some(text) = content else {
             match access {
-                Access::Create | Access::Update(_) => continue,
-                Access::Registered { status: true } if file.path == files.cron.path => {
-                    cron = false;
+                Access::Create | Access::Update(..) => continue,
+                Access::Registered(record) if pre_timer && record.installed.is_empty() && timer_file => {
+                    continue;
+                }
+                Access::Import if legacy.is_some() && timer_file => {
                     continue;
                 }
                 _ => anyhow::bail!("Missing managed file {}", file.path),
             }
         };
-        // If an update was interrupted, a file may already have its requested contents.
-        let updated = matches!(access,Access::Update(new) if [&new.web,&new.worker,&new.caddy,&new.cron]
-            .iter().any(|next|next.path==file.path && next.contents==text));
-        ensure!(
-            !matches!(access, Access::Create) && (updated || matches_template(&text, &file.contents, site)),
-            "Unmanaged or modified file {}",
-            file.path
-        );
+        let previous = prior.contents == text;
+        let managed = match access {
+            Access::Create => false,
+            Access::Registered(record) => {
+                // Accept one complete generation, never a mix of old and new files.
+                current &= text == file.contents;
+                installed &= record.installed.get(&file.path) == Some(&text);
+                pre_timer &= record.installed.is_empty() && !timer_file && previous;
+                current || installed || pre_timer
+            }
+            Access::Import => text == file.contents || previous,
+            Access::Update(record, next) => {
+                text == file.contents
+                    || record.installed.get(&file.path) == Some(&text)
+                    || (record.installed.is_empty() && previous)
+                    || all(next).iter().any(|f| f.path == file.path && f.contents == text)
+            }
+        };
+        ensure!(managed, "Unmanaged or modified file {}", file.path);
     }
     let slug = site.slug();
     let mut names = vec![
         site.web_unit(),
+        site.scheduler_unit(),
+        site.scheduler_timer(),
         site.worker_template_unit(),
         format!("{slug}-worker.service"),
     ];
@@ -168,33 +225,11 @@ pub fn check_files(site: &SiteTarget, files: &SiteFiles, access: Access<'_>) -> 
             "/usr/local/lib/systemd/system",
         ] {
             let path = format!("{dir}/{name}");
-            if path != files.web.path && path != files.worker.path {
-                ensure!(metadata(&path)?.is_none(), "Unmanaged unit {path}");
+            if !all(files).iter().any(|f| f.path == path) {
+                ensure!(!host.exists(&path)?, "Unmanaged unit {path}");
             }
-            ensure!(
-                metadata(&format!("{path}.d"))?.is_none(),
-                "Unexpected overrides for {name}"
-            );
+            ensure!(!host.exists(&format!("{path}.d"))?, "Unexpected overrides for {name}");
         }
     }
-    Ok(cron)
-}
-
-fn matches_template(text: &str, expected: &str, site: &SiteTarget) -> bool {
-    if text == expected {
-        return true;
-    }
-    // The previous release mounted paths below a site-writable directory.
-    let home = format!("/home/{}", site.user);
-    let base = &site.base_dir;
-    let mounts = format!("ReadWritePaths={home}\nProtectHome=tmpfs\nBindPaths={home}\n");
-    let legacy = format!(
-        "ReadWritePaths={base}/shared/storage\n\
-         # Other users' homes are hidden: /home is empty except this site's directory.\n\
-         ProtectHome=tmpfs\nBindReadOnlyPaths={base}\nBindPaths={base}/shared/storage\n"
-    );
-    text == expected.replace(&mounts, &legacy).replace(
-        "# Hardening. Only the site's own home is visible under /home.",
-        "# Hardening. The app may write only to its shared storage directory.",
-    )
+    Ok(legacy.map(|_| cron.path))
 }

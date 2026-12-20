@@ -41,13 +41,13 @@ impl DaemonKind {
     pub const ALL: [DaemonKind; 3] = [Self::Web, Self::Worker, Self::Scheduler];
 
     /// The unit's name on the server, as `ops/templates` installs it: the web service, the workers'
-    /// template unit (each worker is an instance, `<slug>-worker@1.service`, ...), and a cron entry
+    /// template unit (each worker is an instance, `<slug>-worker@1.service`, ...), and a timer
     /// for the scheduler...
     pub fn unit_name(self, slug: &str) -> String {
         match self {
             Self::Web => format!("{slug}-web.service"),
             Self::Worker => format!("{slug}-worker@.service"),
-            Self::Scheduler => format!("/etc/cron.d/sokmo-{slug}"),
+            Self::Scheduler => format!("{slug}-scheduler.timer"),
         }
     }
 

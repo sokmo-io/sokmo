@@ -185,7 +185,7 @@ Each item comes with its UI and its MCP tools.
 
 **Scheduler and cron**
 
-- Move from cron to systemd timers, so the scheduler gets the same sandbox and environment as the app.
+- Implemented systemd scheduler timers and sandboxed oneshots on 20 Dec 2026.
 - A heartbeat: last run, exit code, duration, and an alert when runs are missed.
 - Custom jobs: a preset or custom schedule, "Run now", a timeout, overlap prevention and a history.
 
@@ -217,7 +217,7 @@ Each item comes with its UI and its MCP tools.
 
 - Choose whether to keep or drop the database.
 - A backup is taken first.
-- Units, Caddy block, cron entry and files are removed.
+- Units, Caddy block, scheduler timer and files are removed.
 
 **PostgreSQL major upgrade**
 
@@ -302,3 +302,20 @@ UX and flows apply to every step below.
 5. Phase 4.
 
 Each step is tested on a fresh droplet as well as by the test suite, as in the first real-server test.
+
+## Server tuning (20 Dec 2026)
+
+Implemented in agent 0.5.0, pending fresh Ubuntu and in-place upgrade verification. Protocol 1 stays compatible. Postinst and panel retries reconcile server settings and registered site files. Running apps adopt service changes at the next deploy or restart.
+
+- **P0-1** Web, worker and scheduler pools are 10, 2 and 2. The [role connection limit](https://www.postgresql.org/docs/current/sql-createrole.html) is 31. The Laravel for Rust and Go database guides describe the environment variable. Keep cluster headroom when adding sites.
+- **P0-2 and P0-3** A shared slice reserves database and OS memory. Individual services keep a 75% cap, start reclaim at 70%, prefer app processes for OOM and block the metadata address. See [systemd resource control](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html) and [PostgreSQL memory overcommit](https://www.postgresql.org/docs/current/kernel-resources.html#LINUX-MEMORY-OVERCOMMIT).
+- **P0-4** PUBLIC database access was already revoked.
+- **P1-1** The agent sizes memory, connections and WAL, sets SSD costs, timeouts, diagnostics, pg_stat_statements and JIT off. Only PostgreSQL 17 gets the concurrency override. A validated reload leaves startup settings pending for an audited operator restart. See [resources](https://www.postgresql.org/docs/current/runtime-config-resource.html), [planner](https://www.postgresql.org/docs/current/runtime-config-query.html), [logging](https://www.postgresql.org/docs/current/runtime-config-logging.html), [statistics](https://www.postgresql.org/docs/current/pgstatstatements.html) and [PostgreSQL 18 changes](https://www.postgresql.org/docs/18/release-18.html).
+- **P1-2** Deferred [PgBouncer](https://www.pgbouncer.org/features.html). Rust and Go already pool connections.
+- **P1-3** Automatic needrestart excludes site services and PostgreSQL. See [Ubuntu 24.04 release notes](https://documentation.ubuntu.com/release-notes/24.04/#services-restart-on-unattended-upgrade).
+- **P1-4 and P1-5** A [timer](https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html) replaces site cron. Its oneshot shares worker hardening, file limits, weights and syscall restrictions. Web and workers get progressive restart delays. See [Ubuntu systemd.exec](https://manpages.ubuntu.com/manpages/noble/man5/systemd.exec.5.html), [systemd.service](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html) and [Go file limits](https://go.dev/doc/go1.19).
+- **P1-6** Fill missing swap with 1 GiB on 2 GiB servers and 2 GiB elsewhere. Keep existing swap and set swappiness to 10. See [In defence of swap](https://chrisdown.name/2018/01/02/in-defence-of-swap.html).
+- **P1-7** Bound Caddy drain, header and idle times while retaining the admin socket and ACME address. See [Caddy global options](https://caddyserver.com/docs/caddyfile/options) and [Let’s Encrypt OCSP retirement](https://letsencrypt.org/2024/12/05/ending-ocsp/).
+- **P1-8** SSH limits login attempts and grace time, disables X11 and agent forwarding and checks idle connections. Keep TCP tunnels, developer logins and fail2ban. [Per-source penalties arrived in OpenSSH 9.8](https://www.openssh.com/txt/release-9.8).
+- **P1-9** Keep journal size caps and stop forwarding a second copy to syslog. The Ubuntu droplet had both rsyslog and forwarding enabled.
+- **P1-10** Owners and admins can enable audited unattended reboots at 03:30 server time. Default off. Ubuntu may request a reboot for packages besides the kernel. [Livepatch](https://ubuntu.com/security/livepatch) remains optional.

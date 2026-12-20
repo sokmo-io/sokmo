@@ -10,6 +10,19 @@ use tempfile::NamedTempFile;
 pub trait Host {
     fn run(&self, program: &str, args: &[&str], input: &[u8], allowed: &[i32]) -> Result<String>;
 
+    fn check_directory(&self, path: &str) -> Result<()> {
+        let m = fs::symlink_metadata(path).with_context(|| path.to_owned())?;
+        ensure!(
+            m.is_dir() && m.uid() == 0 && m.mode() & 0o022 == 0,
+            "Unsafe directory {path}"
+        );
+        Ok(())
+    }
+
+    fn exists(&self, path: &str) -> Result<bool> {
+        Ok(metadata(path)?.is_some())
+    }
+
     fn config(&self, path: &str) -> Result<Option<String>> {
         read(path)
     }
@@ -28,7 +41,7 @@ pub trait Host {
     /// Kills every process in the user's login slice (`user-<uid>.slice`: SSH sessions, what
     /// they started, and the user's own systemd) at once, with cgroup v2's `cgroup.kill`. No
     /// process can dodge it by forking or by hiding its owner. A site's units run in
-    /// `system.slice` and are not touched.
+    /// `sokmo-sites.slice` and are not touched.
     fn kill_user_slice(&self, uid: u32) -> Result<()> {
         let kill = format!("/sys/fs/cgroup/user.slice/user-{uid}.slice/cgroup.kill");
         match fs::write(&kill, "1") {
@@ -167,7 +180,9 @@ pub fn private_dir(path: &str) -> Result<()> {
         m.is_dir() && m.uid() == 0 && m.mode() & 0o022 == 0,
         "Unsafe registry directory {path}"
     );
-    fs::set_permissions(path, Permissions::from_mode(0o700))?;
+    if m.mode() & 0o7777 != 0o700 {
+        fs::set_permissions(path, Permissions::from_mode(0o700))?;
+    }
     Ok(())
 }
 

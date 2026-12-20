@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Sokmo provision step 2/8: packages.
 # Updates the server, installs the base packages Sokmo uses, and sets up the
-# base system: unattended security upgrades (never an automatic reboot),
-# needrestart without prompts, a size cap on the journal, and a swap file on
-# small servers. Safe to rerun.
+# base system: unattended security upgrades (automatic reboot off by default),
+# needrestart without prompts, a size cap on the journal, and swap on
+# servers without it. Safe to rerun.
 #
 # Run as root: ssh root@<ip> 'bash -s' < 02-packages.sh
 # Exit codes: 0 ok · 1 unexpected failure · 2 server not supported · 3 check failed
@@ -151,26 +151,26 @@ Unattended-Upgrade::Remove-New-Unused-Dependencies "true";'
 
     local config
     config=$(apt-config dump 2>/dev/null || true)
-    grep -Fqx 'Unattended-Upgrade::Automatic-Reboot "false";' <<<"$config" ||
-        fail 3 "apt does not read Unattended-Upgrade::Automatic-Reboot \"false\". Check /etc/apt/apt.conf.d/ for a later file that overrides it."
+    local reboot=false
+    if [[ -f /etc/apt/apt.conf.d/53sokmo-reboot ]]; then reboot=true; fi
+    grep -Fqx "Unattended-Upgrade::Automatic-Reboot \"$reboot\";" <<<"$config" ||
+        fail 3 "Another apt file overrides the Sokmo reboot policy."
     grep -Fqx 'APT::Periodic::Unattended-Upgrade "1";' <<<"$config" ||
         fail 3 "apt does not read APT::Periodic::Unattended-Upgrade \"1\". Check /etc/apt/apt.conf.d/ for a later file that overrides it."
     systemctl is-active --quiet unattended-upgrades.service || fail 3 "unattended-upgrades is not running."
     systemctl is-active --quiet cron.service || fail 3 "cron is not running."
-    ok "Unattended security upgrades on (no automatic reboot)"
+    ok "Unattended security upgrades on (automatic reboot: $reboot)"
 }
 
-# needrestart runs after every apt run, unattended upgrades included. Ubuntu
-# 24.04's default can ask which services to restart; list mode never asks and
-# never restarts anything behind the panel's back (health/reboot-required.sh
-# reports what still runs old libraries). Kernel hints go to stderr, no prompt.
+# Apply library fixes without interrupting site traffic or the database.
 setup_needrestart() {
     local content
     content=$(
         cat <<'EOF'
 # Managed by Sokmo. Edits are overwritten on the next provision.
-# List services that need a restart; never prompt and never restart them.
-$nrconf{restart} = 'l';
+$nrconf{restart} = 'a';
+$nrconf{override_rc}{qr(^[a-z0-9-]+-(web|worker@\d+|scheduler)\.service$)} = 0;
+$nrconf{override_rc}{qr(^postgresql)} = 0;
 # Print kernel and microcode hints without waiting for a key press.
 $nrconf{kernelhints} = -1;
 $nrconf{ucodehints} = 0;
@@ -179,7 +179,7 @@ EOF
     write_config /etc/needrestart/conf.d/50-sokmo.conf "$content"
     perl -c /etc/needrestart/conf.d/50-sokmo.conf >/dev/null 2>&1 ||
         fail 3 "/etc/needrestart/conf.d/50-sokmo.conf is not valid Perl."
-    ok "needrestart lists services, never prompts"
+    ok "needrestart automatic except for sites and PostgreSQL"
 }
 
 # The journal keeps growing with every deploy and app log line; cap it. The cap
@@ -189,7 +189,8 @@ setup_journald() {
     write_config /etc/systemd/journald.conf.d/60-sokmo.conf '# Managed by Sokmo. Edits are overwritten on the next provision.
 [Journal]
 SystemMaxUse=500M
-SystemMaxFileSize=50M'
+SystemMaxFileSize=50M
+ForwardToSyslog=no'
     if [[ -n $config_written ]]; then systemctl restart systemd-journald.service; fi
     systemctl is-active --quiet systemd-journald.service || fail 3 "systemd-journald is not running."
     # logrotate rotates /var/log (auth.log, fail2ban.log); Ubuntu runs it from a timer.
@@ -199,7 +200,7 @@ SystemMaxFileSize=50M'
 
 # Small droplets (1 or 2 GB) run out of memory during a busy deploy or a large
 # query. A swap file makes that a slowdown instead of the OOM killer. Swap that
-# already exists, of any kind, is left alone; so is a server with 3 GB or more.
+# already exists, of any kind, is left alone.
 swap_file=/swapfile
 setup_swap() {
     local mem_mb size_mb free_mb
@@ -216,13 +217,9 @@ vm.swappiness = 10'
         ensure_swap_in_fstab
         return 0
     fi
-    if ((mem_mb >= 3000)); then
-        info "No swap, and none added: ${mem_mb} MB of memory is enough."
-        return 0
-    fi
-    # 1 GB servers get 2 GB of swap, 2 GB servers 1 GB.
-    if ((mem_mb < 1500)); then size_mb=2048; else size_mb=1024; fi
+    if ((mem_mb >= 1500 && mem_mb < 3000)); then size_mb=1024; else size_mb=2048; fi
 
+    if [[ -L $swap_file ]]; then warn "Skipping symlink $swap_file"; return 0; fi
     if [[ -e $swap_file ]]; then
         # Left by an earlier run, or made by hand: use it only if it is a swap file.
         if [[ $(blkid -o value -s TYPE "$swap_file" 2>/dev/null || true) != swap ]]; then

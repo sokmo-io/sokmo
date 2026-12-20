@@ -41,6 +41,9 @@ source_list=/etc/apt/sources.list.d/caddy-stable.list
 [[ $(os_field ID) == ubuntu && $(os_field VERSION_ID) == 24.04 ]] || fail 2 "Sokmo supports Ubuntu 24.04 only."
 
 email=${SOKMO_ACME_EMAIL:-}
+if [[ -z $email && -f $caddyfile ]] && grep -qF "$marker" "$caddyfile"; then
+    email=$(awk '$1 == "email" { print $2; exit }' "$caddyfile")
+fi
 # No spaces, quotes or braces: the address goes into the Caddyfile as one token.
 # shellcheck disable=SC2016 # the backtick is a literal character here
 email_re='^[^[:space:]@{}"`]+@[^[:space:]@{}"`]+\.[^[:space:]@{}"`]+$'
@@ -147,12 +150,20 @@ desired=$(
     if [[ -n $email ]]; then
         printf '\temail %s\n' "$email"
     fi
-    printf '}\n\n'
+    printf '\tgrace_period 10s\n\tservers {\n\t\ttimeouts {\n\t\t\tread_header 10s\n\t\t\tidle 2m\n\t\t}\n\t}\n}\n\n'
     printf '# One file per site, written by Sokmo when a site is created.\n'
     printf 'import %s/*.caddy\n' "$sites_dir"
 )
 
 previous=
+changed=
+restore_caddyfile() {
+    if [[ -n $changed ]]; then
+        if [[ -n $previous ]]; then mv -f "$previous" "$caddyfile"; else rm -f "$caddyfile"; fi
+    fi
+    rm -rf "$work"
+}
+trap restore_caddyfile EXIT
 if [[ -f $caddyfile && $(<"$caddyfile") == "$desired" ]]; then
     info "Caddyfile is up to date"
 else
@@ -168,17 +179,13 @@ else
     printf '%s\n' "$desired" >"$caddyfile.sokmo-new"
     chmod 644 "$caddyfile.sokmo-new"
     mv -f "$caddyfile.sokmo-new" "$caddyfile"
+    changed=1
     info "Wrote $caddyfile"
 fi
 
 if ! check=$(caddy validate --config "$caddyfile" --adapter caddyfile 2>&1); then
-    if [[ -n $previous ]]; then
-        mv -f "$previous" "$caddyfile"
-        fail 3 "Caddy rejected the new Caddyfile, so the previous one is back: ${check##*$'\n'}"
-    fi
-    fail 3 "Caddy rejects the current config; a file in $sites_dir may be broken: ${check##*$'\n'}"
+    fail 3 "Caddy rejects the config. Check $sites_dir and the global options. ${check##*$'\n'}"
 fi
-if [[ -n $previous ]]; then rm -f "$previous"; fi
 
 systemctl enable caddy.service >/dev/null
 # A reload cannot move the admin API from TCP to the socket (it would look for
@@ -191,7 +198,7 @@ if ! systemctl is-active --quiet caddy.service; then
 elif [[ -n $restart_caddy ]]; then
     info "Restarting Caddy to move its admin API to $admin_socket"
     systemctl restart caddy.service
-else
+elif [[ -n $changed ]]; then
     systemctl reload caddy.service
 fi
 systemctl is-active --quiet caddy.service || fail 3 "Caddy is not running. See: journalctl -u caddy -n 50"
@@ -203,6 +210,8 @@ done
 if grep -q . < <(ss -Htln 'sport = :2019' 2>/dev/null); then
     fail 3 "Something still listens on port 2019, so Caddy's admin API may be open to local processes."
 fi
+changed=
+if [[ -n $previous ]]; then rm -f "$previous"; fi
 info "Caddy's admin API is on $admin_socket, reachable by root and the caddy user only"
 
 # Caddy's logs. By default they go to stderr, so to the journal, which step 2

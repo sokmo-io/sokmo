@@ -9,7 +9,7 @@ ops/
   provision/01-connect.sh … 08-agent.sh   one script per provision step
   provision/health/*.sh                    read-only checks the panel runs later (disk, memory, reboot)
   sokmo-agent                             Linux x86_64 binary added when packaging the panel
-  templates/                               systemd units, Caddy site block, cron entry for each site
+  templates/                               systemd services, scheduler timer and Caddy site block
   install.sh                               one-line installer for the panel itself
   github-actions/deploy-rust.yml           release build workflow for Laravel for Rust apps
   github-actions/deploy-go.yml             release build workflow for Laravel for Go apps
@@ -22,13 +22,13 @@ The panel runs steps 1–7 as root using `ProvisionPlan`. Step 8 installs the So
 | Script | Step | What it does | Input |
 |---|---|---|---|
 | `01-connect.sh` | connect | Checks root, Ubuntu 24.04, x86_64, systemd, 2 GB free disk, DNS and HTTPS to the package repositories. Warns about a container, an unsynchronized clock or a pending reboot. Prints the host's CPU, memory and disk. Changes nothing. | |
-| `02-packages.sh` | packages | Waits for cloud-init and for running `apt-daily` / `unattended-upgrades` jobs, runs `apt-get update` (3 tries) and `upgrade`, installs `sudo ca-certificates curl gnupg tar unzip cron logrotate ufw unattended-upgrades needrestart fail2ban python3-systemd`. Then sets up the base system (see [Base system](#base-system-step-2)): daily unattended security upgrades with automatic reboot off, needrestart in list mode, the journal capped at 500 MB, and a swap file on servers under 3 GB of memory. | |
+| `02-packages.sh` | packages | Waits for cloud-init and for running `apt-daily` / `unattended-upgrades` jobs, runs `apt-get update` (3 tries) and `upgrade`, installs `sudo ca-certificates curl gnupg tar unzip cron logrotate ufw unattended-upgrades needrestart fail2ban python3-systemd`. Then sets up the base system (see [Base system](#base-system-step-2)): daily unattended security upgrades with automatic reboot off, automatic needrestart with site and PostgreSQL exclusions, a 500 MB journal without syslog forwarding, and a swap file if needed. | |
 | `03-sokmo-user.sh` | sokmo user | Creates `sokmo`, the account the panel logs in as once the server runs through the Sokmo agent: no password, no key in its home (step 8 authorizes the agent key in a root-owned file), only its own group. Records its uid in `/var/lib/sokmo/agent-uid` so step 8 adopts nothing else. Sites never run as it: each gets its own `site_<id>` user. | none |
-| `04-ssh-keys-only.sh` | SSH keys only | Writes `/etc/ssh/sshd_config.d/00-sokmo.conf`: no password or keyboard-interactive login, root by key only. | |
+| `04-ssh-keys-only.sh` | SSH keys only | Writes `/etc/ssh/sshd_config.d/00-sokmo.conf`: public keys enabled, passwords, empty passwords and keyboard-interactive login disabled, 30-second login grace, keepalives every 300 seconds with two unanswered probes allowed, and no X11 or agent forwarding. The administrator controls `PermitRootLogin` and `MaxAuthTries`. | |
 | `05-postgresql.sh` | PostgreSQL | Adds the PGDG apt repository (the key file must hold exactly one key, with the published fingerprint), installs `postgresql-<version>`, checks the `<version>/main` cluster answers on port 5432, fails unless it listens on localhost only, stores SCRAM passwords, and `pg_hba.conf` allows nothing but peer on the local socket and SCRAM from 127.0.0.1 and ::1, and lets unattended-upgrades install PGDG's minor releases (see [PostgreSQL versions](#postgresql-versions-step-5)). | `SOKMO_POSTGRES_VERSION`: 17, 18 or 19 (18 when unset) |
 | `06-firewall.sh` | firewall | ufw: allow SSH, 80/tcp, 443/tcp and 443/udp (HTTP/3), then deny the rest of incoming. Then fail2ban's `sshd` jail on the same SSH ports (see [fail2ban](#fail2ban-step-6)). | `SOKMO_PANEL_IP` (optional) |
-| `07-caddy.sh` | Caddy | Installs Caddy from its official apt repository (key fingerprint checked as in step 5, source line written by the script); `/etc/caddy/Caddyfile` imports `/etc/caddy/sites/*.caddy` and moves Caddy's admin API from `localhost:2019`, which every local process could reach, to the Unix socket `/run/caddy/admin.sock` in a directory only the `caddy` user can enter (a systemd drop-in, `RuntimeDirectory=caddy` mode 0700; the first run restarts Caddy once). Creates `/var/log/caddy` and warns when logrotate also rotates it (see [Caddy logs](#caddy-logs-step-7)). | `SOKMO_ACME_EMAIL` (optional) |
-| `08-agent.sh` | Agent | Adds https://apt.sokmo.io (its key is installed only if the fingerprint is `8597670E85292A56A2DAFC9F4B466E8DF9B596A7`), pins it to `sokmo-agent` alone, lets unattended-upgrades update it, installs `sokmo-agent`, creates the restricted agent account and key file, checks sudoers and the SSH configuration, and reloads SSH. | `SOKMO_APT_KEY` (from `ops/provision/sokmo-archive-keyring.asc`), `SOKMO_AGENT_KEY`, optional `SOKMO_IMPORTS` |
+| `07-caddy.sh` | Caddy | Installs Caddy from its official apt repository (key fingerprint checked as in step 5, source line written by the script); `/etc/caddy/Caddyfile` imports `/etc/caddy/sites/*.caddy` and moves Caddy's admin API from `localhost:2019`, which every local process could reach, to the Unix socket `/run/caddy/admin.sock` in a directory only the `caddy` user can enter (a systemd drop-in, `RuntimeDirectory=caddy` mode 0700; the first run restarts Caddy once). Sets a 10 s grace period, 10 s header timeout and 2 min idle timeout. Creates `/var/log/caddy` and warns when logrotate also rotates it (see [Caddy logs](#caddy-logs-step-7)). | `SOKMO_ACME_EMAIL` (optional) |
+| `08-agent.sh` | Agent | Adds https://apt.sokmo.io (its key is installed only if the fingerprint is `8597670E85292A56A2DAFC9F4B466E8DF9B596A7`), pins it to `sokmo-agent` alone, lets unattended-upgrades update it, installs `sokmo-agent`, creates the restricted agent account and key file, runs configure for server tuning and site migration, checks sudoers and validates SSH before reload. | `SOKMO_APT_KEY` (from `ops/provision/sokmo-archive-keyring.asc`), `SOKMO_AGENT_KEY`, optional `SOKMO_IMPORTS` |
 
 Run one of steps 1–7 by streaming it to `bash` on the server, with any input in the environment:
 
@@ -39,27 +39,48 @@ ssh root@203.0.113.10 'bash -s' < ops/provision/03-sokmo-user.sh
 
 The engine must quote input values for the remote shell (they pass through `ssh`'s command line).
 
-apt runs without prompts: `DEBIAN_FRONTEND=noninteractive`, `--force-confdef --force-confold` and `UCF_FORCE_CONFFOLD=1` keep changed config files, and `NEEDRESTART_MODE=l` makes Ubuntu 24.04's needrestart list services instead of asking which to restart (so nothing is restarted behind the panel's back; a reboot is suggested when needed). Each apt command waits up to 10 minutes for the dpkg lock.
+apt runs without prompts: `DEBIAN_FRONTEND=noninteractive`, `--force-confdef --force-confold` and `UCF_FORCE_CONFFOLD=1` keep changed config files, and `NEEDRESTART_MODE=l` makes Ubuntu 24.04's needrestart list services instead of asking which to restart (this override applies only during these provisioning commands). Each apt command waits up to 10 minutes for the dpkg lock.
 
 The engine stops a step after 20 minutes, and a dropped SSH connection can leave apt running or cut off. So steps 2, 5 and 7 first finish what an earlier run left: `dpkg --configure -a` (retried while another apt holds the lock, up to 5 minutes), then `apt-get -f install`. Step 2 also waits up to 10 minutes for cloud-init and 5 for a running `apt-daily` or `unattended-upgrades` job. On a slow droplet these waits plus the upgrade can pass 20 minutes; the rerun then picks up where the last one stopped.
 
 ### Agent enrollment and recovery
 
-New servers switch automatically. On a ready server using root, an owner or admin can choose **Switch to the Sokmo agent**. Make sure you have your own working administrator key or console access. The switch restarts running services and retires the panel’s bootstrap key from the standard `authorized_keys` files for `root` and `sokmo`. Other keys and root SSH policy stay in place. If a provider supplies keys through another mechanism, check that mechanism separately.
+New servers switch automatically. On a ready server using root, an owner or admin can choose **Switch to the Sokmo agent**. Make sure you have your own working administrator key or console access. The switch restarts running services and retires the panel’s bootstrap key from the standard `authorized_keys` files for `root` and `sokmo`. Other keys stay in place. Enrollment and upgrades enforce the same key-only SSH policy as step 04, including the forwarding and timeout settings. An administrator’s `PermitRootLogin no` still takes precedence. If a provider supplies keys through another mechanism, check that mechanism separately.
 
 `sokmo-agent` is a signed package from https://apt.sokmo.io (built and published by [sokmo-io/apt](https://github.com/sokmo-io/apt)), for amd64 and arm64. The panel never sends the binary. Each server trusts the repository key only after checking its fingerprint, only for `sokmo-agent` (an apt pin).
 
 **Keeping every server current.** Three things keep the agent up to date on every server, with nobody running scripts by hand:
 
-- The package's `postinst` runs `sokmo-agent configure` after every install and upgrade. It writes the sshd rule (`/etc/ssh/sshd_config.d/90-sokmo.conf`, put back if sshd rejects it), sudoers (checked with `visudo`) and the root-owned key directories, so a new helper always brings the settings it needs.
+- The package's `postinst` runs `sokmo-agent configure` after every install and upgrade. It writes the SSH policy (`00-sokmo.conf`), the key file rule (`/etc/ssh/sshd_config.d/90-sokmo.conf`, put back if sshd rejects it), sudoers (checked with `visudo`) and the root-owned key directories, so a new helper always brings the settings it needs.
 - unattended-upgrades installs new agent packages within a day.
 - The panel needs at least the agent version in `sokmo_engine::agent::REQUIRED_AGENT`. Every five minutes, with the metrics, it reads each agent server's version and runs `sokmo-agent update` (apt, Sokmo's repository only) when it is older, at most once an hour per server. The server page shows the version and any failure, and the diary records each update.
 
-The root script installs `/usr/sbin/sokmo-agent` (root, 0755, from the package; a copy left in `/usr/local/sbin` by an earlier version is removed), `/etc/sudoers.d/sokmo` (0440) and a restricted public key outside the agent’s home. The panel reconnects with a fresh per-server key, checks protocol 1, and applies the sites before committing the new login. The server page shows errors. Retry after fixing any collision or mismatch. Existing site imports require root approval by ID and owner, a matching account and home, and all four managed files matching the current or previous templates. Review unexpected files with an administrator. Never grant the agent broader sudo to work around a failure.
+Agent 0.5.0 keeps protocol 1. The `configured` stamp means the required security setup succeeded. This includes apt trust settings, SSH drop-ins, sudoers and removal of the legacy helper. Before reloading SSH, the agent checks the configuration, root public key authentication and the agent’s authorized keys path. A failed security change fails package configuration.
+
+**Tuning warnings.** Swap, sysctl, PostgreSQL, needrestart, journald, Caddy, the shared slice and each site run independently. A failed step prints a warning and leaves apt usable. The agent atomically replaces `/var/lib/sokmo/tuning.json` (root, 0600) with its version and the current failures. Run `sudo sokmo-agent tuning status` to read one warning per line. The panel reads `tuning_errors` from `version`, shows the details in **Server maintenance** and retries `configure` at most hourly. Correct the listed settings or restore edited files, then wait for the retry or run `sudo sokmo-agent configure`. Successful steps disappear from the report.
+
+The agent checks each site’s account, unit collisions, overrides and file contents. If a site fails, its previous files stay in place and other sites continue. Normal operations accept a complete current rendering, the exact last installation recorded in the private registry, or the original 0.4.0 files with their matching cron job when no installation has been recorded. A local edit still blocks that site. `site apply` installs current templates. During migration, the agent enables the timer and retires the matching cron job, restoring cron if startup fails. **Running web and worker processes keep running.** New limits apply on the next deploy or restart.
+
+The agent requires `admin unix//run/caddy/admin.sock` and sets the global `grace_period` to 10 seconds. It adds the header and idle timeouts only when there is no `servers` block. It preserves custom blocks with a warning and keeps other options and imports. Caddy changes are validated before reload.
+
+PostgreSQL tuning goes in `/etc/postgresql/<version>/main/conf.d/50-sokmo.conf` for the online main cluster on 5432. The agent reads `shared_preload_libraries` with `postgres -C`, keeps existing extensions in order, appends `pg_stat_statements` if needed and checks for its library. If a later file overrides the list, include `pg_stat_statements` there to clear the warning. The agent reloads changes and can restart a cluster with no registered sites. With registered sites, the five-minute version check reports pending changes from `pg_settings`. Owners and admins can choose **Restart PostgreSQL** during a quiet period or wait for a planned reboot. A restart disconnects clients. The agent checks the pending flag again and the panel audits the result.
+
+The database and app budgets share MemTotal. The nearest GiB selects the tier, so kernel reservations on a 4 GiB machine do not push it into the 2 GiB tier. Buffers use 15% through 2 GiB, 20% through 4 GiB and 25% above that, rounded down in 128 MiB blocks with a 128 MiB minimum. Cache is half of RAM. Maintenance memory is one sixteenth, capped at 1 GiB. Work memory uses a quarter of remaining RAM divided by connections, with the research table as the minimum per tier.
+
+| RAM (GiB) | Buffers (MiB) | Connections | Work (MiB) | Site slice max (MiB) | New swap (GiB) |
+|---|---|---|---|---|---|
+| 1 | 128 | 100 | 4 | 512 | 2 |
+| 2 | 256 | 100 | 4 | 1408 | 1 |
+| 4 | 768 | 150 | 8 | 2944 | 2 |
+| 8 | 2048 | 200 | 16 | 5760 | 2 |
+
+The slice keeps 384 MiB plus shared buffers outside the site budget, with at least 256 MiB for sites and a high watermark at 90%. Each marked database role is limited to 31 concurrent connections. This is a per-role ceiling. When sizing a server, leave room for reserved connections, administration and other sites. The WAL target rises from 1 to 2 GiB at the 4 GiB tier if the PostgreSQL disk holds at least 50 GB.
+
+The root script installs `/usr/sbin/sokmo-agent` (root, 0755, from the package; a copy left in `/usr/local/sbin` by an earlier version is removed), `/etc/sudoers.d/sokmo` (0440) and a restricted public key outside the agent’s home. The panel reconnects with a fresh per-server key, checks protocol 1, and applies the sites before committing the new login. The server page shows errors. Retry after fixing any collision or mismatch. Existing site imports require root approval by ID and owner, a matching account and home, and all five managed files matching current templates or the four files from 0.4.0 matching their frozen renderings. Review unexpected files with an administrator. Never grant the agent broader sudo to work around a failure.
 
 If the connection drops during the final key removal, check which key is still authorized before retrying. Restore only the panel’s bootstrap public key from the server page if needed. The panel retains the encrypted candidate during this transition. Once switched, verify that the old key fails on both accounts, your own login still works, and `sudo -l -U sokmo` lists only the agent as root and dash as members of `sokmo-sites`. Keep that group exclusive to managed site users.
 
-The agent reads at most 64 KiB of JSON. `site apply` accepts the settings in `sokmo_engine::agent::SiteSpec`. `db create <id>` accepts a JSON object containing a password. `version`, `unit <id> restart|start|stop|is-active web|workers|all`, `journal <id> web|worker|scheduler <lines>` and `site remove <id>` take no stdin. Removal unregisters the site and revokes group access while retaining the Unix account, home and database. The panel never runs package updates, firewall changes or arbitrary root scripts through this interface.
+Server-level operations include `reboot-window on|off` and `postgres restart`. The agent reads at most 64 KiB of JSON. `site apply` accepts the settings in `sokmo_engine::agent::SiteSpec`. `db create <id>` accepts a JSON object containing a password. `version`, `unit <id> restart|start|stop|is-active web|workers|all`, `journal <id> web|worker|scheduler <lines>` and `site remove <id>` take no stdin. Removal unregisters the site and revokes group access while retaining the Unix account, home and database. The panel can update the agent package through this interface. It cannot upgrade other packages, change the firewall or run arbitrary root scripts.
 
 ### Live log lines
 
@@ -90,7 +111,7 @@ Turning off SSH passwords is the one step that could lock someone out. The scrip
 
 1. stops with exit 2, changing nothing, unless the account running it has a valid key: root, or under `sudo` the user who ran it (`SUDO_USER`). It reads the key files from sshd's own `AuthorizedKeysFile`. A key for `sokmo` alone is not enough, because the person or panel running the step logs in as that account again;
 2. writes `00-sokmo.conf`, which sorts before cloud-init's `50-cloud-init.conf` (sshd keeps the first value it reads for each option);
-3. runs `sshd -t`, then reads the effective config for that account with `sshd -T -C user=…,addr=…`, so `Match` blocks count. If either fails, if another file or a `Match` block still turns passwords on, or if `AuthenticationMethods` needs more than a key (such as `publickey,keyboard-interactive`, which would lock everyone out), it restores the previous file and exits 3. Any other failure after the write also restores it;
+3. runs `sshd -t`, verifies `pubkeyauthentication yes` for root, then reads the effective config for that account with `sshd -T -C user=…,addr=…`, so `Match` blocks count. If either fails, if another file or a `Match` block still turns passwords on, or if `AuthenticationMethods` needs more than a key (such as `publickey,keyboard-interactive`, which would lock everyone out), it restores the previous file and exits 3. Any other failure after the write also restores it;
 4. reloads `ssh.service` only when it is running and the file changed. A reload does not end open sessions.
 
 ### Base system (step 2)
@@ -101,12 +122,12 @@ Step 2 writes only its own files, each marked `Managed by Sokmo` and replaced on
 |---|---|
 | `/etc/apt/apt.conf.d/20auto-upgrades` | Package lists and unattended upgrades daily, autoclean weekly. |
 | `/etc/apt/apt.conf.d/52-sokmo-unattended-upgrades` | `Automatic-Reboot "false"`, and removal of unused kernels and new unused dependencies (so `/boot` does not fill). Ubuntu's own `50unattended-upgrades` keeps the origins to the security pocket. The step checks with `apt-config dump` that apt reads the settings, and exits 3 when a later file overrides them. |
-| `/etc/needrestart/conf.d/50-sokmo.conf` | `$nrconf{restart} = 'l'`: after any apt run, unattended ones included, needrestart lists services that still run replaced libraries and never prompts or restarts them. Kernel hints go to stderr without waiting for a key. `health/reboot-required.sh` reports what is left. |
-| `/etc/systemd/journald.conf.d/60-sokmo.conf` | `SystemMaxUse=500M`, `SystemMaxFileSize=50M`. journald is restarted only when the file changes. `logrotate.timer` is turned on for `/var/log` (auth, fail2ban). |
+| `/etc/needrestart/conf.d/50-sokmo.conf` | Automatically restarts services using replaced libraries, excluding PostgreSQL and Sokmo web, worker and scheduler units. |
+| `/etc/systemd/journald.conf.d/60-sokmo.conf` | `SystemMaxUse=500M`, `SystemMaxFileSize=50M`, `ForwardToSyslog=no`. journald is restarted only when the file changes. `logrotate.timer` is turned on for `/var/log` (auth, fail2ban). |
 | `/etc/sysctl.d/60-sokmo-swap.conf` | `vm.swappiness = 10`: swap only under real memory pressure. |
-| `/swapfile` and its `/etc/fstab` line | Only when the server has **no swap at all** and under 3000 MB of memory: 2 GB of swap below 1500 MB of memory (1 GB droplets), 1 GB otherwise (2 GB droplets). Skipped, with a `[warn]`, when fewer than swap + 2 GB would stay free on `/`, or when the kernel refuses it (containers). It is built as `/swapfile.sokmo-new` (mode 600) and renamed after `mkswap`, so a cut-off run never leaves a half-made swap file. An existing `/swapfile` that is not a swap file is left alone. |
+| `/swapfile` and its `/etc/fstab` line | Only when the server has **no active swap**. Allocate 1 GiB for 1500–2999 MiB of RAM, otherwise 2 GiB. Keep existing swap at its original size. Skipped, with a `[warn]`, when fewer than swap + 2 GB would stay free on `/`, or when the kernel refuses it (containers). It is built as `/swapfile.sokmo-new` (mode 600) and renamed after `mkswap`, so a cut-off run never leaves a half-made swap file. An existing `/swapfile` that is not a swap file is left alone. |
 
-Unattended upgrades never reboot. The step prints a `[warn]` when `/var/run/reboot-required` exists, and the panel can read the same state later with `health/reboot-required.sh`.
+Automatic reboots default to off. On an enrolled server an owner or admin can opt in to 03:30 server time. The agent adds or removes `/etc/apt/apt.conf.d/53sokmo-reboot` and verifies apt’s effective policy. The panel audits each change. This follows Ubuntu’s reboot-required signal, which can include updates beyond kernels. The step prints a `[warn]` when `/var/run/reboot-required` exists, and the panel can read the same state later with `health/reboot-required.sh`.
 
 ### fail2ban (step 6)
 
@@ -134,13 +155,9 @@ Minor releases (18.7 to 18.8) keep the data format and carry the security fixes,
 
 Caddy logs to stderr by default, so into the journal that step 2 caps. A site block that logs to a file should write under `/var/log/caddy/` (created by step 7, owned by `caddy`) and leave Caddy's own rolling on: 100 MiB per file, 10 files, 90 days, compressed. logrotate must not rotate the same files: it would rename the file Caddy holds open, and a `*.log` glob also matches Caddy's rolled backups (`access-<time>-size.log`). So step 7 adds no logrotate rule; it warns when a logrotate file mentions `/var/log/caddy`, and when a Caddy file uses `roll_disabled` with nothing else rotating it.
 
-### The panel connects as root
+### Root access before enrollment
 
-Decision: the panel provisions **and deploys** as `root`, with its own key (`src/services/remote.rs`, `SSH_USER = "root"`). It writes units, Caddy and cron files as root, runs `systemctl`, and drops to `sokmo` with `runuser` for file work and app commands. So:
-
-- step 4 keeps root key login (`PermitRootLogin prohibit-password`) and only turns off passwords; nothing in `ops/` turns off root key auth;
-- the panel's key must be in **root's** `authorized_keys` (DigitalOcean adds it when the droplet is created; on a custom server, add it by hand), and step 4 refuses to run when the account running it, root here, has no key;
-- step 3 also authorizes the key for `sokmo`, but the panel does not log in as `sokmo` today, and `sokmo` has **no sudo rights**: the apps run as `sokmo` (the scheduler outside any sandbox), so sudo for it would make every app root. The engine's `sudo -n` paths for a non-root SSH user therefore only work for a user who already has passwordless sudo, such as `ubuntu` on some clouds.
+Provisioning uses the panel key in root’s `authorized_keys`. Step 04 verifies key access before tightening authentication. TCP forwarding remains available under the existing SSH policy. The restricted agent and site keys retain their own forwarding restrictions. On older servers still using root, existing cron rows keep their names until the switch reapplies the sites. New site setup via root installs the same timer and service and checks any old cron job before removing it. The shared memory budget and maintenance controls arrive with enrollment.
 
 ### Firewall and SSH rate limits
 
@@ -229,9 +246,9 @@ See [`templates/README.md`](templates/README.md) for the placeholders, where eac
 | Template | Becomes |
 |---|---|
 | `site-web.service` | `<site>-web.service`: the app's HTTP server on `127.0.0.1:<port>`, restarted always, stopped with `SIGTERM` and 30 s to finish (the framework's own limit is 20 s) |
-| `site-worker.service` | `<site>-worker.service`: `queue:work`, restarted always (including after `queue:restart`), with a stop timeout above twice the longest job timeout |
+| `site-worker.service` | `<site>-worker@.service`: `queue:work`, restarted always (including after `queue:restart`), with a stop timeout above twice the longest job timeout |
 | `Caddyfile.site` | `/etc/caddy/sites/<site>.caddy`: automatic HTTPS, compression, `reverse_proxy` with upstream keep-alive below the app's 75 s idle timeout, HSTS and `Referrer-Policy` |
-| `cron.scheduler` | `/etc/cron.d/sokmo-<site>`: `schedule:run` every minute from `current/` (nothing until the first deploy creates it), output to the journal |
+| `site-scheduler.service`, `site-scheduler.timer` | Run `schedule:run` once per minute under the worker sandbox when a current release exists. |
 
 ## Panel installer
 

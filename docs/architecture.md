@@ -15,7 +15,7 @@
                          App server (Ubuntu 24.04)
                          ├─ Caddy :443 ─▶ 127.0.0.1:<port>
                          ├─ systemd: <site>-web, <site>-worker@1…N
-                         ├─ cron: <site> schedule:run every minute
+                         ├─ systemd timer → scheduler oneshot every minute
                          └─ PostgreSQL (app data)
 
  GitHub push ─▶ Actions builds binary + public/ ─▶ artifact
@@ -24,9 +24,17 @@
 
 ## Server access
 
-The server row selects a single SSH identity. Existing rows default to `root`. Provisioning ends with agent enrollment, also available as an audited owner/admin action on ready servers. Both connections use the same pinned host key. The panel stages an encrypted Ed25519 key per server, checks the agent version over the new connection, registers each site, retires its old bootstrap key and saves `ssh_user = sokmo`. A failed switch keeps root selected and reports the error. Human root login remains available under the server’s existing SSH policy.
+The server row selects a single SSH identity. Existing rows default to `root`. Provisioning ends with agent enrollment, also available as an audited owner/admin action on ready servers. Both connections use the same pinned host key. The panel stages an encrypted Ed25519 key per server, checks the agent version over the new connection, registers each site, retires its old bootstrap key and saves `ssh_user = sokmo`. A failed switch keeps root selected and reports the error. Enrollment and upgrades enforce key-only SSH, restrict forwarding and set login and keepalive timeouts. The agent checks that root public key authentication remains enabled and leaves `PermitRootLogin` and `MaxAuthTries` to the administrator.
 
 The agent runs health checks directly. It may run `/usr/bin/dash` as any member of `sokmo-sites`, which deliberately gives the panel control of all managed sites. Each site retains a private primary group. The agent can run only `/usr/sbin/sokmo-agent` (the signed `sokmo-agent` package from apt.sokmo.io) as root. Its typed operations validate site settings, derive paths and unit names, and serialize changes under `/run/sokmo-agent.lock`. A root-only registry in `/var/lib/sokmo/sites/<id>.json` binds the UID, public ID, slug, hostnames, port and service settings. PostgreSQL uses the same ownership mark on both paths. Journal queries combine the site UID with trusted unit names or the scheduler tag.
+
+Agent 0.5.0 keeps protocol 1. The package and panel run `configure` under a second lock shared with site operations. Bootstrap can hold the main lock across apt without deadlocking postinst. Required security setup controls the configured stamp and the package result. Tuning runs each step independently. The root-only `/var/lib/sokmo/tuning.json` records the version and one line per failure. The panel checks `tuning_errors` on the version response, fetches `tuning status` for Server maintenance, clears `servers.tuning_error` at zero and shares the hourly retry limit with package updates.
+
+Each site upgrades independently. The agent accepts the current files, its exact recorded installation or, for a 0.4.0 record without saved contents, the frozen units, Caddy site and matching cron job. A failed upgrade restores that site’s files. New limits apply on the next deploy or restart. Existing root-mode cron rows keep their names until enrollment reapplies the sites and switches the login. The timer never overlaps runs and the scheduler times out after ten minutes. All three services share a Unix user and leave its IPC objects intact on exit.
+
+Caddy tuning preserves other global options and warns about custom `servers` blocks. PostgreSQL tuning appends `pg_stat_statements` to the effective preload list and warns if a later setting overrides it.
+
+The server owns the reboot policy and PostgreSQL restart state. The panel caches both from version checks. Owners and admins can opt in to unattended reboots at 03:30 server time or confirm a pending PostgreSQL restart. The panel records each result in the diary. Configure validates and reloads the running cluster. It can restart PostgreSQL automatically when the registry is empty. With registered sites, startup settings wait for manual confirmation or the next server restart.
 
 See [agent enrollment and recovery](../ops/README.md#agent-enrollment-and-recovery) for the bootstrap trust model and upgrade checks.
 

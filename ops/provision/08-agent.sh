@@ -103,5 +103,5 @@ helper=/usr/sbin/sokmo-agent
 # (checked with visudo). It runs
 # from the package's postinst too; running it here also covers a server whose
 # package was already current, where apt runs no postinst.
-"$helper" configure </dev/null || fail "sokmo-agent could not set up sshd and sudoers."
-printf '[ok] Agent installed. Root SSH login is unchanged.\n'
+"$helper" configure </dev/null || fail "sokmo-agent could not apply the required security settings."
+printf '[ok] Agent installed. SSH uses keys only. Check Server maintenance for tuning warnings.\n'

@@ -67,8 +67,11 @@ struct ServerDetail {
     agent_version: Option<String>,
     /// Why the last agent update failed.
     agent_update_error: Option<String>,
+    tuning_error: Option<String>,
     /// The oldest agent this panel works with, such as 0.3.0.
     agent_required: String,
+    reboot_window: bool,
+    postgres_restart_pending: bool,
     /// The pinned SSH host key's `SHA256:...` fingerprint, once Sokmo has connected...
     #[serde(skip_serializing_if = "Option::is_none")]
     host_key_fingerprint: Option<String>,
@@ -235,6 +238,9 @@ impl ServerDetail {
             agent_error: server.agent_error,
             agent_version: server.agent_version,
             agent_update_error: server.agent_update_error,
+            tuning_error: server.tuning_error,
+            reboot_window: server.reboot_window,
+            postgres_restart_pending: server.postgres_restart_pending,
             agent_required: {
                 let (major, minor, patch) = sokmo_engine::agent::REQUIRED_AGENT;
                 format!("{major}.{minor}.{patch}")

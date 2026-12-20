@@ -2,7 +2,7 @@
 use laravel::model::update;
 use sokmo_engine::agent;
 
-use crate::models::{AgentPhase, Deployment, DeploymentStatus, Server, SetupStatus, Site};
+use crate::models::{AgentPhase, Daemon, DaemonKind, Deployment, DeploymentStatus, Server, SetupStatus, Site};
 use crate::services::{
     commands::require,
     remote::{Connection, Remote},
@@ -42,7 +42,7 @@ pub async fn enroll(remote: &dyn Remote, server: &mut Server) -> laravel::Result
     }
     let mut imports = Vec::new();
     let mut applications = Vec::new();
-    for site in sites {
+    for site in &sites {
         if site.setup_status == SetupStatus::Running {
             return Err(laravel::Error::msg("Wait for site setup to finish before switching."));
         }
@@ -78,9 +78,19 @@ pub async fn enroll(remote: &dyn Remote, server: &mut Server) -> laravel::Result
     }
 
     // From here on even a lost SSH reply or failed database commit leaves a usable login.
-    update!(server {
-        ssh_user: agent::USER,
-        agent_phase: Some(AgentPhase::Verified),
+    laravel::db::transaction(async |_| {
+        for site in &sites {
+            update!(site.daemons().filter(Daemon::kind.eq(DaemonKind::Scheduler)) {
+                unit_name: DaemonKind::Scheduler.unit_name(&site.slug())
+            })
+            .await?;
+        }
+        update!(server {
+            ssh_user: agent::USER,
+            agent_phase: Some(AgentPhase::Verified),
+        })
+        .await?;
+        Ok(())
     })
     .await?;
     retire(remote, server).await

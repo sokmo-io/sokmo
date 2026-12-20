@@ -182,7 +182,7 @@ pub fn version() -> RemoteCommand {
 /// The oldest sokmo-agent this panel works with. A server with an older one is updated from
 /// apt.sokmo.io by the panel itself (`update`); raise this whenever the panel starts using a new
 /// helper operation or setting.
-pub const REQUIRED_AGENT: (u64, u64, u64) = (0, 4, 0);
+pub const REQUIRED_AGENT: (u64, u64, u64) = (0, 5, 0);
 
 /// The version in `sokmo-agent 0.3.0 protocol 1`, the output of [`version`].
 pub fn parse_version(output: &str) -> Option<(u64, u64, u64)> {
@@ -206,7 +206,7 @@ pub fn parse_protocol(output: &str) -> Option<u32> {
     }
 }
 
-/// Whether the agent reports that its `configure` finished: the last word of `version`'s line,
+/// Whether required security setup finished: the last word of `version`'s line,
 /// `configured`. Helpers before 0.3.0 do not say; they count as not configured.
 pub fn is_configured(output: &str) -> bool {
     output
@@ -217,14 +217,48 @@ pub fn is_configured(output: &str) -> bool {
 }
 
 /// Applies the server settings this agent version needs (`sokmo-agent configure`), as the
-/// package's postinst does. The panel runs it when a postinst failed.
+/// package's postinst does. The panel retries failed security or tuning steps.
 pub fn configure() -> RemoteCommand {
     RemoteCommand {
         key: "agent.configure".into(),
         script: format!("{HELPER} configure"),
-        display: "Apply the sshd rule, sudoers and key directories".into(),
+        display: "Apply server settings and refresh site files".into(),
         stdin: None,
         timeout: std::time::Duration::from_secs(120),
+    }
+}
+
+/// Read the last configure run's tuning failures.
+pub fn tuning_status() -> RemoteCommand {
+    RemoteCommand {
+        key: "agent.tuning_status".into(),
+        script: format!("{HELPER} tuning status"),
+        display: "Read server tuning warnings".into(),
+        stdin: None,
+        timeout: std::time::Duration::from_secs(30),
+    }
+}
+
+/// Select a fixed agent operation. No user input becomes part of the shell command.
+pub fn reboot_window(enabled: bool) -> RemoteCommand {
+    let value = if enabled { "on" } else { "off" };
+    RemoteCommand {
+        key: "agent.reboot_window".into(),
+        script: format!("{HELPER} reboot-window {value}"),
+        display: format!("Turn automatic reboots {value}"),
+        stdin: None,
+        timeout: std::time::Duration::from_secs(30),
+    }
+}
+
+/// Apply pending PostgreSQL settings during an operator-chosen outage.
+pub fn postgres_restart() -> RemoteCommand {
+    RemoteCommand {
+        key: "agent.postgres_restart".into(),
+        script: format!("{HELPER} postgres restart"),
+        display: "Restart PostgreSQL".into(),
+        stdin: None,
+        timeout: std::time::Duration::from_secs(180),
     }
 }
 

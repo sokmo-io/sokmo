@@ -11,6 +11,7 @@ pub mod notification_settings;
 pub mod overview;
 pub mod server_agents;
 pub mod server_host_keys;
+pub mod server_maintenance;
 pub mod server_provisions;
 pub mod servers;
 pub mod sessions;

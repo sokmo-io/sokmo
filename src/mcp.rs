@@ -526,7 +526,7 @@ impl PanelApi for Panel {
                 let site = find_site(&caller, site_id).await?;
                 if daemon == DaemonKind::Scheduler {
                     return Err(PanelError::InvalidInput(
-                        "The scheduler runs from cron every minute, so there is nothing to restart.".to_owned(),
+                        "The systemd timer runs the scheduler every minute. It picks up the current release automatically.".to_owned(),
                     ));
                 }
                 let remote = laravel::resolve::<dyn Remote>().await.map_err(internal)?;

@@ -10,7 +10,14 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail, ensure};
 
-use crate::host::{metadata, read, remove, replace};
+use crate::host::{Host, System, metadata, read, remove, replace};
+use crate::{SYSTEMCTL, account, enable_site, postgres, registry};
+use sokmo_engine::database::ownership_sql;
+
+mod postgres_config;
+mod tuning;
+pub use postgres_config::{pending, restart};
+use tuning::Tuning;
 
 /// sshd reads the agent's and site users' keys only from root-owned files.
 pub const SSHD_CONF_PATH: &str = "/etc/ssh/sshd_config.d/90-sokmo.conf";
@@ -61,11 +68,10 @@ pub const APT_UPGRADES: &str = "// Sokmo: keep sokmo-agent current. Only this or
 Unattended-Upgrade::Origins-Pattern { \"origin=Sokmo,codename=stable\"; };
 ";
 
-/// Written at the end of a successful `configure` with the agent version, so `version` can tell
-/// a server whose settings were applied from one where the package's postinst failed.
+/// Only required security settings gate the configured stamp.
 pub const CONFIGURED_STAMP: &str = "/var/lib/sokmo/configured";
 
-/// Whether `configure` finished for this agent version.
+/// Whether security setup finished for this agent version.
 pub fn configured() -> bool {
     read(CONFIGURED_STAMP)
         .ok()
@@ -98,13 +104,14 @@ fn root_dir(path: &str) -> Result<()> {
     }
     let m = fs::symlink_metadata(path)?;
     ensure!(m.is_dir() && m.uid() == 0, "{path} is not a root-owned directory");
-    fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    if m.mode() & 0o7777 != 0o755 {
+        fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    }
     Ok(())
 }
 
-/// Serializes `configure` runs (the package's postinst, the panel, the bootstrap) and the check in
-/// `site keys` that sshd reads keys from root-owned files. It is not the agent's main lock: the
-/// bootstrap holds that one around `apt install`, whose postinst runs `configure`.
+/// Site operations take both locks. Configure takes only this one because the
+/// bootstrap holds the main lock across apt and its postinst.
 pub fn configure_lock() -> Result<fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     let file = fs::OpenOptions::new()
@@ -118,11 +125,25 @@ pub fn configure_lock() -> Result<fs::File> {
     Ok(file)
 }
 
-/// Writes the sshd rule, sudoers and key directories, and removes what earlier versions left.
-/// Safe to run any number of times; it changes only what differs and keeps SSH working: a rule
-/// sshd rejects is put back as it was.
+/// Reconcile server settings and every registered site after installation or upgrade.
 pub fn configure() -> Result<()> {
     let _lock = configure_lock()?;
+    crate::host::private_dir("/var/lib/sokmo")?;
+    if let Err(error) = security() {
+        remove(CONFIGURED_STAMP)?;
+        return Err(error);
+    }
+    let sites = (|| {
+        crate::host::private_dir(registry::DIR)?;
+        registry::check_parents()?;
+        Ok((registry::load()?, registry::panel_port()?))
+    })();
+    configure_server(&System, sites);
+    println!("sokmo-agent {} is configured", env!("CARGO_PKG_VERSION"));
+    Ok(())
+}
+
+fn security() -> Result<()> {
     root_dir("/etc/ssh/sokmo")?;
     root_dir("/etc/ssh/sokmo/authorized_keys")?;
 
@@ -137,44 +158,7 @@ pub fn configure() -> Result<()> {
         }
     }
 
-    let current = read(SSHD_CONF_PATH)?;
-    let legacy = read(LEGACY_SSHD_CONF)?;
-    if current.as_deref() != Some(SSHD_CONF) || legacy.is_some() {
-        replace(SSHD_CONF_PATH, SSHD_CONF.as_bytes(), 0o644)?;
-        remove(LEGACY_SSHD_CONF)?;
-        let checked = run("/usr/sbin/sshd", &["-t"]).and_then(|_| {
-            let effective = run(
-                "/usr/sbin/sshd",
-                &["-T", "-C", "user=sokmo,host=localhost,addr=127.0.0.1"],
-            )?;
-            ensure!(
-                effective
-                    .lines()
-                    .any(|line| line == "authorizedkeysfile /etc/ssh/sokmo/authorized_keys/%u"),
-                "another SSH rule overrides the agent's key file"
-            );
-            Ok(())
-        });
-        if let Err(error) = checked {
-            match &current {
-                Some(text) => replace(SSHD_CONF_PATH, text.as_bytes(), 0o644)?,
-                None => remove(SSHD_CONF_PATH)?,
-            }
-            if let Some(text) = &legacy {
-                replace(LEGACY_SSHD_CONF, text.as_bytes(), 0o644)?;
-            }
-            return Err(error.context("sshd rejected the Sokmo rule; the previous one is back"));
-        }
-        // Ubuntu 24.04 may start sshd from its socket; then each login reads the new file anyway.
-        if Command::new("/usr/bin/systemctl")
-            .args(["is-active", "--quiet", "ssh.service"])
-            .status()
-            .is_ok_and(|status| status.success())
-        {
-            run("/usr/bin/systemctl", &["reload", "ssh.service"])?;
-        }
-        println!("Updated {SSHD_CONF_PATH}");
-    }
+    ssh(&System)?;
 
     // The sudoers rule names the agent, so it exists only once the agent account does.
     let agent = Command::new("/usr/bin/getent")
@@ -199,13 +183,9 @@ pub fn configure() -> Result<()> {
         println!("Removed {LEGACY_HELPER}");
     }
 
-    crate::host::private_dir("/var/lib/sokmo")?;
-    replace(
-        CONFIGURED_STAMP,
-        format!("{}\n", env!("CARGO_PKG_VERSION")).as_bytes(),
-        0o600,
-    )?;
-    println!("sokmo-agent {} is configured", env!("CARGO_PKG_VERSION"));
+    if !configured() {
+        System.save(CONFIGURED_STAMP, format!("{}\n", env!("CARGO_PKG_VERSION")).as_bytes())?;
+    }
     Ok(())
 }
 
@@ -246,46 +226,368 @@ pub fn update() -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod tests;
 
-    #[test]
-    fn the_sudoers_rule_allows_only_the_helper_and_dash() {
-        let rules: Vec<_> = SUDOERS.lines().filter(|line| line.starts_with("sokmo")).collect();
-        assert_eq!(
-            rules,
-            [
-                "sokmo ALL=(root) NOPASSWD: NOSETENV: /usr/sbin/sokmo-agent",
-                "sokmo ALL=(%sokmo-sites) NOPASSWD: NOSETENV: /usr/bin/dash",
-            ]
+const SSH_KEYS_ONLY: &str = "/etc/ssh/sshd_config.d/00-sokmo.conf";
+const SSH_POLICY: &str = "# Managed by Sokmo: key login only. Edits are overwritten on the next provision.
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+LoginGraceTime 30
+X11Forwarding no
+AllowAgentForwarding no
+ClientAliveInterval 300
+ClientAliveCountMax 2
+";
+const NEEDRESTART: &str = r"# Managed by Sokmo. Edits are overwritten on the next provision.
+$nrconf{restart} = 'a';
+$nrconf{override_rc}{qr(^[a-z0-9-]+-(web|worker@\d+|scheduler)\.service$)} = 0;
+$nrconf{override_rc}{qr(^postgresql)} = 0;
+# Print kernel and microcode hints without waiting for a key press.
+$nrconf{kernelhints} = -1;
+$nrconf{ucodehints} = 0;
+";
+const JOURNAL: &str = "# Managed by Sokmo. Edits are overwritten on the next provision.
+[Journal]
+SystemMaxUse=500M
+SystemMaxFileSize=50M
+ForwardToSyslog=no
+";
+const REBOOT_PATH: &str = "/etc/apt/apt.conf.d/53sokmo-reboot";
+const REBOOT: &str = "Unattended-Upgrade::Automatic-Reboot \"true\";
+Unattended-Upgrade::Automatic-Reboot-Time \"03:30\";
+";
+const CADDY: &str = "/etc/caddy/Caddyfile";
+const SLICE: &str = "/etc/systemd/system/sokmo-sites.slice";
+
+pub fn reboot_enabled(host: &impl Host) -> Result<bool> {
+    Ok(host.config(REBOOT_PATH)?.as_deref() == Some(REBOOT))
+}
+
+pub fn reboot_window(host: &impl Host, enabled: bool) -> Result<()> {
+    change(host, [(REBOOT_PATH, enabled.then_some(REBOOT))], || {
+        let config = host.exec("/usr/bin/apt-config", &["dump"])?;
+        let expected = if enabled {
+            REBOOT
+        } else {
+            "Unattended-Upgrade::Automatic-Reboot \"false\";"
+        };
+        ensure!(
+            expected.lines().all(|line| config.lines().any(|s| s == line)),
+            "Another apt rule overrides the reboot window"
         );
+        Ok(())
+    })
+}
+
+/// Validate the whole set together. For example, every site shares one Caddy configuration.
+pub fn change<'a>(
+    host: &impl Host,
+    files: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+    apply: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    install_files(host, files, |changed| if changed { apply() } else { Ok(()) })
+}
+
+fn install_files<'a>(
+    host: &impl Host,
+    files: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+    apply: impl FnOnce(bool) -> Result<()>,
+) -> Result<()> {
+    let mut before = Vec::new();
+    let result = (|| {
+        for (path, next) in files {
+            let old = host.config(path)?;
+            if old.as_deref() != next {
+                before.push((path, old));
+                host.install(path, next)?;
+            }
+        }
+        apply(!before.is_empty())
+    })();
+    if let Err(error) = result {
+        for (path, old) in before.into_iter().rev() {
+            host.install(path, old.as_deref())
+                .with_context(|| format!("Failed to restore {path} after {error}"))?;
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn ssh(host: &impl Host) -> Result<()> {
+    change(
+        host,
+        [
+            (SSH_KEYS_ONLY, Some(SSH_POLICY)),
+            (SSHD_CONF_PATH, Some(SSHD_CONF)),
+            (LEGACY_SSHD_CONF, None),
+        ],
+        || {
+            host.exec("/usr/sbin/sshd", &["-t"])?;
+            let root = host.exec(
+                "/usr/sbin/sshd",
+                &["-T", "-C", "user=root,host=localhost,addr=127.0.0.1"],
+            )?;
+            ensure!(
+                root.lines().any(|line| line == "pubkeyauthentication yes"),
+                "Public key authentication is disabled for root"
+            );
+            let effective = host.exec(
+                "/usr/sbin/sshd",
+                &["-T", "-C", "user=sokmo,host=localhost,addr=127.0.0.1"],
+            )?;
+            ensure!(
+                effective
+                    .lines()
+                    .any(|line| line == "authorizedkeysfile /etc/ssh/sokmo/authorized_keys/%u"),
+                "another SSH rule overrides the agent's key file"
+            );
+            if host
+                .run(SYSTEMCTL, &["is-active", "ssh.service"], &[], &[0, 3, 4])?
+                .trim()
+                == "active"
+            {
+                host.exec(SYSTEMCTL, &["reload", "ssh.service"])?;
+            }
+            Ok(())
+        },
+    )
+}
+
+const TUNING_STATUS: &str = "/var/lib/sokmo/tuning.json";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct TuningReport {
+    version: String,
+    failures: Vec<String>,
+}
+
+impl TuningReport {
+    fn step(&mut self, name: &str, result: Result<()>) {
+        if let Err(error) = result {
+            let line = format!("{name}: {error:#}").replace(['\r', '\n'], " ");
+            eprintln!("{line}");
+            self.failures.push(line);
+        }
     }
 
-    #[test]
-    fn the_pin_lets_sokmo_supply_only_the_helper_and_nobody_else_supply_it() {
-        let stanzas: Vec<_> = APT_PIN.split("\n\n").collect();
-        assert_eq!(stanzas.len(), 3);
-        assert!(
-            stanzas[0].contains("Package: sokmo-agent")
-                && stanzas[0].contains("Pin: origin apt.sokmo.io")
-                && stanzas[0].contains("500")
-        );
-        assert!(
-            stanzas[1].contains("Package: sokmo-agent")
-                && stanzas[1].contains("Pin: version *")
-                && stanzas[1].contains("-1")
-        );
-        assert!(stanzas[2].contains("Package: *") && stanzas[2].contains("-1"));
+    fn save(&self, host: &impl Host) -> Result<()> {
+        let json = serde_json::to_string(self)?;
+        if host.config(TUNING_STATUS)?.as_deref() != Some(&json) {
+            host.save(TUNING_STATUS, json.as_bytes())?;
+        }
+        Ok(())
     }
+}
 
-    #[test]
-    fn the_sshd_rule_ends_its_match_blocks() {
-        assert!(SSHD_CONF.trim_end().ends_with("Match all"));
-        assert_eq!(
-            SSHD_CONF
-                .matches("AuthorizedKeysFile /etc/ssh/sokmo/authorized_keys/%u")
-                .count(),
-            2
-        );
+pub fn tuning_errors(host: &impl Host) -> Vec<String> {
+    let read_report = || -> Result<TuningReport> {
+        let text = host.config(TUNING_STATUS)?.context("Missing tuning report")?;
+        Ok(serde_json::from_str(&text)?)
+    };
+    match read_report() {
+        Ok(report) => report.failures,
+        Err(error) => vec![format!("tuning status: {error}")],
     }
+}
+
+fn configure_server(host: &impl Host, sites: Result<(Vec<registry::Record>, Option<u16>)>) {
+    let mut report = TuningReport {
+        version: env!("CARGO_PKG_VERSION").into(),
+        failures: Vec::new(),
+    };
+    report.step("sysctl", Tuning::sysctl(host));
+    report.step(
+        "swap",
+        Tuning::memory(host).and_then(|ram| Tuning::new(ram, 0).swap(host)),
+    );
+    let empty = sites.as_ref().is_ok_and(|(records, _)| records.is_empty());
+    report.step("PostgreSQL", tune_postgres(host, empty));
+    let path = "/etc/needrestart/conf.d/50-sokmo.conf";
+    report.step(
+        "needrestart",
+        change(host, [(path, Some(NEEDRESTART))], || {
+            host.exec("/usr/bin/perl", &["-c", path])?;
+            Ok(())
+        }),
+    );
+    report.step(
+        "journald",
+        change(
+            host,
+            [("/etc/systemd/journald.conf.d/60-sokmo.conf", Some(JOURNAL))],
+            || {
+                host.exec(SYSTEMCTL, &["restart", "systemd-journald.service"])?;
+                Ok(())
+            },
+        ),
+    );
+    report.step("Caddy", tune_caddy(host));
+    report.step(
+        "slice",
+        Tuning::memory(host).and_then(|ram| {
+            host.check_directory("/etc/systemd/system")?;
+            let slice = Tuning::new(ram, 0).slice();
+            change(host, [(SLICE, Some(slice.as_str()))], || {
+                host.exec(SYSTEMCTL, &["daemon-reload"])?;
+                Ok(())
+            })
+        }),
+    );
+    match sites {
+        Ok((records, port)) => {
+            for record in &records {
+                report.step(
+                    &format!("site {}", record.site.id),
+                    reconcile(host, record, &records, port),
+                );
+            }
+        }
+        Err(error) => report.step("registry", Err(error)),
+    }
+    if let Err(error) = report.save(host) {
+        eprintln!("Cannot save tuning report: {error:#}");
+    }
+}
+
+fn tune_postgres(host: &impl Host, empty: bool) -> Result<()> {
+    postgres_config::configure(host, &Tuning::detect(host)?)?;
+    // With sites, the owner chooses when to interrupt connections.
+    if empty && postgres_config::pending(host)? {
+        postgres_config::restart(host)?;
+        println!("PostgreSQL restarted with the new settings");
+    }
+    Ok(())
+}
+
+const SERVERS: &str = "\tservers {\n\t\ttimeouts {\n\t\t\tread_header 10s\n\t\t\tidle 2m\n\t\t}\n\t}\n";
+
+fn tune_caddy(host: &impl Host) -> Result<()> {
+    host.check_directory("/etc/caddy")?;
+    host.check_directory("/etc/caddy/sites")?;
+    let current = host.config(CADDY)?.context("Missing Caddyfile")?;
+    let (next, custom) = caddyfile(&current)?;
+    change(host, [(CADDY, Some(next.as_str()))], || crate::reload_caddy(host))?;
+    ensure!(
+        !custom,
+        "Caddy servers block managed by someone else; timeouts not applied"
+    );
+    Ok(())
+}
+
+fn caddyfile(current: &str) -> Result<(String, bool)> {
+    let mut lines = current.split_inclusive('\n');
+    let mut next = String::new();
+    for line in lines.by_ref() {
+        next.push_str(line);
+        let code = line.split('#').next().unwrap_or_default().trim();
+        if !code.is_empty() {
+            ensure!(code == "{", "Missing Caddy global block");
+            break;
+        }
+    }
+    let mut depth = 0usize;
+    let mut admin = false;
+    let mut grace = false;
+    let mut servers = false;
+    let mut custom = false;
+    while let Some(line) = lines.next() {
+        let code = line.split('#').next().unwrap_or_default().trim();
+        if depth == 0 {
+            match code.split_whitespace().next() {
+                Some("}") => {
+                    ensure!(admin, "Expected Sokmo's Caddy admin socket");
+                    if !grace {
+                        next.push_str("\tgrace_period 10s\n");
+                    }
+                    if !servers {
+                        next.push_str(SERVERS);
+                    }
+                    next.push_str(line);
+                    next.extend(lines);
+                    return Ok((next, custom));
+                }
+                Some("admin") => admin = code == "admin unix//run/caddy/admin.sock",
+                Some("grace_period") => {
+                    next.push_str(&line.replacen(code, "grace_period 10s", 1));
+                    grace = true;
+                    continue;
+                }
+                Some("servers") => {
+                    servers = true;
+                    let mut block = std::iter::once(line).chain(lines.clone());
+                    custom |= !SERVERS
+                        .split_inclusive('\n')
+                        .all(|expected| block.next() == Some(expected));
+                }
+                _ => {}
+            }
+        }
+        // Only standalone braces open blocks. Caddy placeholders contain their own braces.
+        for token in code.split_whitespace() {
+            match token {
+                "{" => depth += 1,
+                "}" => depth = depth.checked_sub(1).context("Unexpected Caddy closing brace")?,
+                _ => {}
+            }
+        }
+        next.push_str(line);
+    }
+    bail!("Unexpected Caddy global block")
+}
+
+fn reconcile(
+    host: &impl Host,
+    record: &registry::Record,
+    records: &[registry::Record],
+    port: Option<u16>,
+) -> Result<()> {
+    let site = registry::validate(&record.site, records, port)?;
+    account(host, &site.user, Some(record.uid), None, false)?;
+    let files = registry::render(&site)?;
+    let legacy = registry::check_files(host, &site, &files, registry::Access::Update(record, &files))?;
+    postgres(
+        host,
+        &ownership_sql(&site.user, &record.site.owner, false).map_err(anyhow::Error::msg)?,
+    )?;
+
+    let mut updated = record.clone();
+    updated.remember(&files);
+    let mut reloaded = false;
+    let mut caddy_reloaded = false;
+    let caddy_changed = host.config(&files.caddy.path)?.as_ref() != Some(&files.caddy.contents);
+    let managed = registry::all(&files).map(|f| (f.path.as_str(), Some(f.contents.as_str())));
+    let cron = legacy.as_deref().map(|path| (path, None));
+    let result = install_files(host, managed.into_iter().chain(cron), |changed| {
+        if changed {
+            host.exec(SYSTEMCTL, &["daemon-reload"])?;
+            reloaded = true;
+            if caddy_changed {
+                crate::reload_caddy(host)?;
+                caddy_reloaded = true;
+            }
+        }
+        let result = enable_site(host, &site, None).and_then(|()| {
+            if updated.installed != record.installed {
+                updated.save(host)?;
+            }
+            Ok(())
+        });
+        // An unsuccessful enable --now may already have installed the boot symlink.
+        if result.is_err() && legacy.is_some() {
+            host.exec(SYSTEMCTL, &["disable", "--now", &site.scheduler_timer()])?;
+        }
+        result
+    });
+    if result.is_err() {
+        if reloaded {
+            host.exec(SYSTEMCTL, &["daemon-reload"])?;
+        }
+        if caddy_reloaded {
+            crate::reload_caddy(host)?;
+        }
+    }
+    result
 }

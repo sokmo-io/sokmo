@@ -25,7 +25,7 @@ export type LogKind = 'info' | 'warn' | 'err' | 'ok';
 export type DaemonKind = 'web' | 'worker' | 'scheduler';
 /** The daemons POST /sites/{site}/restart accepts; without one, both restart. */
 export type RestartableDaemon = Extract<DaemonKind, 'web' | 'worker'>;
-/** Whether the site's units, Caddy block, cron and database are on the server yet. */
+/** Whether the site's units, Caddy block, timer and database are on the server yet. */
 export type SetupStatus = 'pending' | 'running' | 'ok' | 'failed';
 
 /** One recent health check in a list row (up to 24, oldest first). */
@@ -97,6 +97,9 @@ export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
     agent_update_error?: string | null;
     /** The oldest sokmo-agent this panel works with. */
     agent_required?: string;
+    tuning_error: string | null;
+    reboot_window: boolean;
+    postgres_restart_pending: boolean;
     /** The pinned SSH host key's `SHA256:…` fingerprint, once Sokmo has connected. */
     host_key_fingerprint?: string | null;
     host_key_trusted_at?: Timestamp | null;

@@ -25,8 +25,11 @@ fn label(version: (u64, u64, u64)) -> String {
 #[derive(Clone, Copy)]
 struct Reported {
     version: (u64, u64, u64),
-    /// Whether `configure` finished for this version (its postinst, or a later run).
+    /// Whether security setup finished for this version (its postinst, or a later run).
     configured: bool,
+    tuning_errors: Option<usize>,
+    reboot_window: Option<bool>,
+    postgres_restart_pending: Option<bool>,
 }
 
 async fn read(connection: &Connection) -> laravel::Result<Option<Reported>> {
@@ -35,9 +38,15 @@ async fn read(connection: &Connection) -> laravel::Result<Option<Reported>> {
         return Ok(None);
     }
     let text = output.lines.join("\n");
+    let flag = |key: &str| text.lines().find_map(|line| line.strip_prefix(key)?.parse().ok());
     Ok(agent::parse_version(&text).map(|version| Reported {
         version,
         configured: agent::is_configured(&text),
+        tuning_errors: text
+            .lines()
+            .find_map(|line| line.strip_prefix("tuning_errors=")?.parse().ok()),
+        reboot_window: flag("reboot_window="),
+        postgres_restart_pending: flag("postgres_restart_pending="),
     }))
 }
 
@@ -52,7 +61,7 @@ fn last_words(lines: &[String]) -> String {
 }
 
 /// Reads the server's agent version and updates the agent when it is older than the panel
-/// needs, or applies its settings again (`configure`) when its package's postinst did not finish.
+/// needs, or retries `configure` after a security failure or tuning warning.
 /// Returns the version the server runs afterwards. Servers still on root are left alone.
 pub async fn keep_current(connection: &Connection, server: &mut Server) -> laravel::Result<Option<(u64, u64, u64)>> {
     if server.ssh_user != agent::USER {
@@ -94,8 +103,10 @@ pub async fn keep_current(connection: &Connection, server: &mut Server) -> larav
         )
         .await?;
     }
-    // Right after an update, or once an hour.
-    if helper.version >= agent::REQUIRED_AGENT && !helper.configured && (due || updated_now) {
+    // Postinst just tried tuning on an update. Only security failures need an immediate retry.
+    let retry_security = !helper.configured && (due || updated_now);
+    let retry_tuning = helper.tuning_errors.is_some_and(|count| count > 0) && due && !updated_now;
+    if helper.version >= agent::REQUIRED_AGENT && (retry_security || retry_tuning) {
         update!(server {
             agent_update_tried_at: Some(laravel::now())
         })
@@ -128,7 +139,7 @@ pub async fn keep_current(connection: &Connection, server: &mut Server) -> larav
         ))
     } else if !helper.configured {
         Some(format!(
-            "sokmo-agent {} is installed but its server settings (sshd rule, sudoers) are not applied. {}",
+            "sokmo-agent {} is installed but its server settings are not applied. {}",
             label(helper.version),
             match &failure {
                 Some(reason) => format!("Applying them failed: {reason}"),
@@ -145,10 +156,35 @@ pub async fn keep_current(connection: &Connection, server: &mut Server) -> larav
         (Some(new), None, Some(old)) if same_problem(old, new) => Some(old.clone()),
         _ => error,
     };
-    if server.agent_version.as_deref() != Some(label(helper.version).as_str()) || server.agent_update_error != error {
+    let tuning_error = match helper.tuning_errors {
+        Some(0) => None,
+        Some(count) => {
+            let status = capture(&*connection.runner, &agent::tuning_status()).await?;
+            let lines = status.lines.join("\n");
+            if status.succeeded && !lines.trim().is_empty() {
+                Some(lines)
+            } else {
+                Some(format!("Could not read details for {count} tuning warnings."))
+            }
+        }
+        None => server.tuning_error.clone(),
+    };
+    let reboot_window = helper.reboot_window.unwrap_or(server.reboot_window);
+    let postgres_restart_pending = helper
+        .postgres_restart_pending
+        .unwrap_or(server.postgres_restart_pending);
+    if reboot_window != server.reboot_window
+        || postgres_restart_pending != server.postgres_restart_pending
+        || server.agent_version.as_deref() != Some(label(helper.version).as_str())
+        || server.agent_update_error != error
+        || server.tuning_error != tuning_error
+    {
         update!(server {
             agent_version: Some(label(helper.version)),
             agent_update_error: error,
+            tuning_error,
+            reboot_window,
+            postgres_restart_pending,
         })
         .await?;
     }

@@ -116,8 +116,8 @@ impl ToolName {
                  token with the deploy scope."
             }
             Self::RestartDaemon => {
-                "Restart one of the site's systemd units: web (the app server), worker (the \
-                 queue worker) or scheduler. Returns the unit's state after the restart; check \
+                "Restart the web server or queue workers. The scheduler timer picks up each \
+                 release automatically. Returns the unit's state after the restart. Check \
                  app_log if it is not active. Needs a token with the deploy scope."
             }
         }
@@ -289,7 +289,7 @@ pub(crate) struct RollbackSiteArguments {
 pub(crate) struct RestartDaemonArguments {
     /// The site's id, from `list_sites`.
     pub site_id: i64,
-    /// Which unit to restart: web, worker or scheduler.
+    /// Which unit to restart, web or worker. The scheduler runs automatically.
     pub daemon: DaemonKind,
 }
 

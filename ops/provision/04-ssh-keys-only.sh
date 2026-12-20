@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Sokmo provision step 4/8: SSH keys only.
 # Turns off SSH password login, for root and everyone else. Key login stays on,
-# for root too (root may log in with a key, never with a password). Safe to rerun.
+# subject to the administrator's root login policy. Safe to rerun.
 #
 # It never locks you out: it stops before changing anything unless the account
 # running it (root, or the user who ran sudo) has an authorized key, validates
@@ -90,7 +90,11 @@ PubkeyAuthentication yes
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitEmptyPasswords no
-PermitRootLogin prohibit-password'
+LoginGraceTime 30
+X11Forwarding no
+AllowAgentForwarding no
+ClientAliveInterval 300
+ClientAliveCountMax 2'
 
 changed=
 backup=
@@ -140,7 +144,8 @@ require_setting() {
 require_setting 'pubkeyauthentication yes'
 require_setting 'passwordauthentication no'
 require_setting 'kbdinteractiveauthentication no'
-require_setting 'permitrootlogin (prohibit-password|without-password)'
+root_config=$("$sshd" -T -C user=root,host=localhost,addr=127.0.0.1) || rejected "Could not check root SSH settings."
+grep -Fxq 'pubkeyauthentication yes' <<<"$root_config" || rejected "Public key authentication is disabled for root."
 
 # AuthenticationMethods can demand a password or a code on top of the key
 # (such as "publickey,keyboard-interactive"). With those off, nobody could log in.
