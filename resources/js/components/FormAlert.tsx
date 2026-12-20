@@ -111,7 +111,9 @@ export function Banner({
                 {children && <div className="text-fg">{children}</div>}
             </div>
             {actions && (
-                <div className="ml-auto flex flex-wrap items-center justify-end gap-2 max-sm:pl-9">{actions}</div>
+                <div className="ml-auto flex flex-wrap items-center justify-end gap-2 max-sm:basis-full max-sm:pl-9">
+                    {actions}
+                </div>
             )}
         </div>
     );

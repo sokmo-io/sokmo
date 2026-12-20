@@ -34,15 +34,29 @@ export function DeploymentDiagnosis({
             role={down ? 'alert' : 'status'}
             icon={restored ? 'rollback' : 'alert'}
             actions={
-                <span className="flex flex-col gap-2">
+                // Phones: side by side, sharing the row. Wider screens: stacked at the right.
+                <span className="flex gap-2 max-sm:w-full sm:flex-col">
                     {(down || server) && serverId && (
-                        <Button size="sm" variant="default" href={`/servers/${serverId}`} icon="server">
+                        <Button
+                            size="sm"
+                            variant="default"
+                            href={`/servers/${serverId}`}
+                            icon="server"
+                            className="max-sm:flex-1"
+                        >
                             View server
                         </Button>
                     )}
                     {showLog && (
-                        <Button size="sm" variant="default" href={`/deployments/${deployment.id}`} icon="logs">
-                            See the deploy log
+                        <Button
+                            size="sm"
+                            variant="default"
+                            href={`/deployments/${deployment.id}`}
+                            icon="logs"
+                            className="max-sm:flex-1"
+                        >
+                            <span className="sm:hidden">Deploy log</span>
+                            <span className="max-sm:hidden">See the deploy log</span>
                         </Button>
                     )}
                 </span>
