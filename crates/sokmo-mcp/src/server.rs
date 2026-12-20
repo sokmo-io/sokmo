@@ -17,8 +17,9 @@ use crate::audit::{AuditEntry, AuditOutcome, AuditSink};
 use crate::panel::{Caller, DaemonKind, FailureKind, MAX_APP_LOG_LINES, PanelApi, PanelError, ServerList, SiteList};
 use crate::scope::authorize;
 use crate::tools::{
-    AppLogArguments, DEFAULT_APP_LOG_LINES, DeployLogArguments, DeploySiteArguments, ListSitesArguments, NoArguments,
-    RestartDaemonArguments, RollbackSiteArguments, SiteArguments, ToolName, is_commit_sha,
+    AppLogArguments, BranchArguments, DEFAULT_APP_LOG_LINES, DeployLogArguments, DeploySiteArguments, DnsArguments,
+    ListSitesArguments, NoArguments, RestartDaemonArguments, RollbackSiteArguments, SearchArguments, SiteArguments,
+    ToolName, is_commit_sha,
 };
 
 /// The JSON-RPC error code of a call the token's scope does not allow.
@@ -32,7 +33,7 @@ const MAX_UNKNOWN_TOOL_NAME: usize = 64;
 const INSTRUCTIONS: &str = "Sokmo runs this team's servers and sites. Find ids with list_servers \
 and list_sites, check a site with site_status, deploy_log and app_log, and ship with deploy_site, \
 then follow deploy_log until the deploy finishes. Read tools work with any token; deploy_site, \
-rollback_site and restart_daemon need a token with the deploy scope. Only admins can create a secret one-time install command with create_connect_command. Every call is audited.";
+rollback_site and restart_daemon need a token with the deploy scope. Use list_repositories, list_branches and dns_status before create_site (admin only). Only admins can create a secret one-time install command with create_connect_command. Every call is audited.";
 
 /// Sokmo's MCP server.
 ///
@@ -77,6 +78,26 @@ impl<P: PanelApi, A: AuditSink> SokmoMcp<P, A> {
     async fn run(&self, tool: ToolName, caller: &Caller, arguments: JsonObject) -> Result<Value, PanelError> {
         let panel = self.panel.as_ref();
         match tool {
+            ToolName::ListRepositories => {
+                let input: SearchArguments = parse(arguments)?;
+                to_json(
+                    &panel
+                        .list_repositories(caller, input.search.as_deref().unwrap_or_default())
+                        .await?,
+                )
+            }
+            ToolName::ListBranches => {
+                let input: BranchArguments = parse(arguments)?;
+                to_json(&panel.list_branches(caller, &input.repository).await?)
+            }
+            ToolName::DnsStatus => {
+                let input: DnsArguments = parse(arguments)?;
+                to_json(&panel.dns_status(caller, input.server_id, &input.domain).await?)
+            }
+            ToolName::CreateSite => {
+                let input: crate::NewSite = parse(arguments)?;
+                to_json(&panel.create_site(caller, input).await?)
+            }
             ToolName::CreateConnectCommand => {
                 let NoArguments {} = parse(arguments)?;
                 to_json(&panel.create_connect_command(caller).await?)

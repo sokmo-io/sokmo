@@ -77,6 +77,7 @@ export interface SitesIndexPageProps {
 }
 
 export interface SiteCreatePageProps {
+    github_connected: boolean;
     servers: ServerOption[];
 }
 

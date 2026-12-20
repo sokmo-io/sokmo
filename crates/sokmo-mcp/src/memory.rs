@@ -142,6 +142,31 @@ impl InMemoryPanel {
 }
 
 impl PanelApi for InMemoryPanel {
+    async fn list_repositories(&self, _: &Caller, _: &str) -> Result<crate::RepositoryList, PanelError> {
+        Ok(crate::RepositoryList { repositories: vec![] })
+    }
+    async fn list_branches(&self, _: &Caller, _: &str) -> Result<crate::BranchList, PanelError> {
+        Err(PanelError::NotFound("No GitHub installation".into()))
+    }
+    async fn dns_status(&self, caller: &Caller, server_id: i64, domain: &str) -> Result<crate::DnsStatus, PanelError> {
+        let server = self
+            .list_servers(caller)
+            .await?
+            .into_iter()
+            .find(|s| s.id == server_id)
+            .ok_or_else(|| PanelError::NotFound("Unknown server".into()))?;
+        let value: std::net::IpAddr = server.ip_address.parse().map_err(PanelError::internal)?;
+        Ok(crate::DnsStatus {
+            addresses: vec![],
+            status: "missing".into(),
+            name: domain.into(),
+            value,
+            record_type: if value.is_ipv4() { "A" } else { "AAAA" }.into(),
+        })
+    }
+    async fn create_site(&self, _: &Caller, _: crate::NewSite) -> Result<crate::SiteCreated, PanelError> {
+        Err(PanelError::Conflict("No server setup in memory".into()))
+    }
     async fn create_connect_command(&self, _caller: &Caller) -> Result<crate::ConnectCommand, PanelError> {
         Ok(crate::ConnectCommand {
             command: "curl -fsSL https://panel.test/connect/example | sudo bash".into(),

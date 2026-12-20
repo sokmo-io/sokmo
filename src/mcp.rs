@@ -22,7 +22,7 @@ use crate::actions::deployments::{Actor, SiteBusy};
 use crate::models::{
     AccessToken, ActorType, AuditLog, Daemon, DaemonKind as Kind, Deployment, DeploymentStatus as Status,
     DeploymentStep, HealthCheck, RELEASES_KEPT, Release, Runtime, Server, ServerStatus, Site, SiteStatus, StepStatus,
-    TokenScope, Trigger,
+    TokenScope, Trigger, User,
 };
 use crate::services::remote::Remote;
 use crate::support::redact::Redactor;
@@ -242,26 +242,175 @@ async fn kept_releases(site: &Site) -> Result<Vec<Release>> {
         .map_err(internal)
 }
 
+fn lookup_error(error: laravel::Error) -> PanelError {
+    match error.status().as_u16() {
+        404 => PanelError::NotFound("Repository not available to this team.".into()),
+        409 => PanelError::Conflict("Connect GitHub first.".into()),
+        422 => PanelError::InvalidInput("Check the repository or domain.".into()),
+        429 => PanelError::Conflict("Check GitHub access or try again later.".into()),
+        _ => internal(error),
+    }
+}
+
+async fn team_server(caller: &Caller, server_id: i64) -> Result<Server> {
+    Server::query()
+        .filter(Server::team_id.eq(team(caller)) & Server::id.eq(id(server_id)))
+        .first()
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| PanelError::NotFound("Server not found in this team.".into()))
+}
+
+fn admin_required() -> PanelError {
+    PanelError::Conflict("An active admin token from an owner or admin is required.".into())
+}
+
+async fn admin_user(call: &Call, caller: &Caller) -> Result<User> {
+    let token_id = call.token_id().ok_or_else(admin_required)?;
+    let token = AccessToken::find(token_id)
+        .await
+        .map_err(internal)?
+        .ok_or_else(admin_required)?;
+    let user = User::find_or_fail(token.user_id).await.map_err(internal)?;
+    if token.scope != TokenScope::Admin || team(caller) != token.team_id || user.current_team_id != token.team_id {
+        return Err(admin_required());
+    }
+    Ok(user)
+}
+
 impl PanelApi for Panel {
-    async fn create_connect_command(&self, caller: &Caller) -> Result<sokmo_mcp::ConnectCommand> {
-        use crate::models::{POSTGRES_DEFAULT, ServerPolicy, User};
+    async fn list_repositories(&self, caller: &Caller, search: &str) -> Result<sokmo_mcp::RepositoryList> {
+        self.context
+            .clone()
+            .scope(async {
+                let github = laravel::resolve::<crate::services::github::GitHub>()
+                    .await
+                    .map_err(internal)?;
+                let catalog = github
+                    .repositories(team(caller), false, search)
+                    .await
+                    .map_err(lookup_error)?;
+                Ok(sokmo_mcp::RepositoryList {
+                    repositories: catalog
+                        .repositories
+                        .into_iter()
+                        .map(|r| sokmo_mcp::Repository {
+                            full_name: r.full_name,
+                            private: r.private,
+                            default_branch: r.default_branch,
+                            pushed_at: r.pushed_at,
+                        })
+                        .collect(),
+                })
+            })
+            .await
+    }
+
+    async fn list_branches(&self, caller: &Caller, repository: &str) -> Result<sokmo_mcp::BranchList> {
+        self.context
+            .clone()
+            .scope(async {
+                let github = laravel::resolve::<crate::services::github::GitHub>()
+                    .await
+                    .map_err(internal)?;
+                let branches = github.branches(team(caller), repository).await.map_err(lookup_error)?;
+                Ok(sokmo_mcp::BranchList { branches })
+            })
+            .await
+    }
+
+    async fn dns_status(&self, caller: &Caller, server_id: i64, domain: &str) -> Result<sokmo_mcp::DnsStatus> {
+        use crate::services::dns;
+        self.context
+            .clone()
+            .scope(async {
+                let server = team_server(caller, server_id).await?;
+                let resolver = laravel::resolve::<dyn dns::Resolver>().await.map_err(internal)?;
+                let answer = dns::status(&*resolver, &domain.to_ascii_lowercase(), server.ip_address)
+                    .await
+                    .map_err(lookup_error)?;
+                Ok(sokmo_mcp::DnsStatus {
+                    addresses: answer.addresses,
+                    status: answer.status.into(),
+                    name: answer.name,
+                    record_type: answer.record_type.into(),
+                    value: answer.value,
+                })
+            })
+            .await
+    }
+
+    async fn create_site(&self, caller: &Caller, site: sokmo_mcp::NewSite) -> Result<sokmo_mcp::SiteCreated> {
+        use crate::actions::sites::NewSite;
+        use crate::models::SitePolicy;
         use laravel::prelude::*;
-        let denied = || PanelError::Conflict("An active admin token from an owner or admin is required.".into());
-        let token_id = self.call.token_id().ok_or_else(denied)?;
+        use laravel::validation::Validate;
         self.context
             .clone()
             .scope(async move {
-                let token = AccessToken::find(token_id)
-                    .await
-                    .map_err(internal)?
-                    .ok_or_else(denied)?;
-                let user = User::find_or_fail(token.user_id).await.map_err(internal)?;
-                if token.scope != TokenScope::Admin
-                    || team(caller) != token.team_id
-                    || user.current_team_id != token.team_id
-                    || !user.can(ServerPolicy::create, ()).await.map_err(internal)?
-                {
-                    return Err(denied());
+                let user = admin_user(&self.call, caller).await?;
+                if !user.can(SitePolicy::create, ()).await.map_err(internal)? {
+                    return Err(admin_required());
+                }
+                let server = team_server(caller, site.server_id).await?;
+                if server.status != ServerStatus::Ready {
+                    return Err(PanelError::Conflict("Choose a ready server.".into()));
+                }
+                let input = NewSite {
+                    server_id: server.public_id,
+                    domain: site.domain.to_ascii_lowercase(),
+                    repository: site.repository,
+                    branch: site.branch,
+                    runtime: match site.runtime.as_str() {
+                        "rust" => Runtime::Rust,
+                        "go" => Runtime::Go,
+                        _ => return Err(PanelError::InvalidInput("Use rust or go.".into())),
+                    },
+                    binary_name: site.binary_name,
+                    port: site.port,
+                    health_path: site.health_path,
+                    aliases: site
+                        .aliases
+                        .into_iter()
+                        .map(|alias| alias.to_ascii_lowercase())
+                        .collect(),
+                    www_redirect: site.www_redirect,
+                    workers: site.workers.unwrap_or(1),
+                    queues: site.queues,
+                };
+                let invalid = |error: laravel::Error| {
+                    if let Some(errors) = error.downcast_ref::<laravel::validation::InvalidInput>() {
+                        PanelError::InvalidInput(
+                            errors
+                                .errors()
+                                .values()
+                                .flatten()
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .join(" "),
+                        )
+                    } else {
+                        internal(error)
+                    }
+                };
+                input.validate().await.map_err(|e| invalid(e.into()))?;
+                let (site, _) = actions::sites::create(team(caller), input).await.map_err(invalid)?;
+                Ok(sokmo_mcp::SiteCreated {
+                    site_id: signed(site.id),
+                })
+            })
+            .await
+    }
+
+    async fn create_connect_command(&self, caller: &Caller) -> Result<sokmo_mcp::ConnectCommand> {
+        use crate::models::{POSTGRES_DEFAULT, ServerPolicy};
+        use laravel::prelude::*;
+        self.context
+            .clone()
+            .scope(async move {
+                let user = admin_user(&self.call, caller).await?;
+                if !user.can(ServerPolicy::create, ()).await.map_err(internal)? {
+                    return Err(admin_required());
                 }
                 let command = actions::connect::draft(&user, None, POSTGRES_DEFAULT)
                     .await

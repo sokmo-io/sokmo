@@ -1,8 +1,14 @@
-//! A site's units on its server: restarts and journals.
+//! Site creation, unit restarts and journals.
 
-use laravel::model::update;
+use laravel::db;
+use laravel::model::{create, update};
+use laravel::prelude::*;
+use laravel::str::Uuid;
+use laravel::validation::{Rule, Rules, invalid};
+use sokmo_engine::{SiteTarget, www_counterpart};
 
-use crate::models::{Daemon, DaemonKind, DaemonStatus, Server, Site};
+use crate::jobs::SetUpSite;
+use crate::models::{Daemon, DaemonKind, DaemonStatus, Runtime, Server, ServerStatus, Site, SitePolicy, User};
 use crate::services::commands;
 use crate::services::remote::Connection;
 use crate::services::remote::Remote;
@@ -113,4 +119,229 @@ pub async fn journal(remote: &dyn Remote, site: &Site, kind: DaemonKind, lines: 
         .filter(|line| line.as_str() != "-- No entries --")
         .map(|line| redactor.redact(line))
         .collect())
+}
+
+#[laravel::input(fills = Site)]
+#[validate(authorize(SitePolicy::create), rules = Self::rules)]
+pub struct NewSite {
+    /// The server's public ID, as the form's select sends it.
+    #[fill(skip)]
+    pub server_id: Uuid,
+    #[transform(lowercase)]
+    #[validate(
+        required,
+        max_length(253),
+        regex(r"\A([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\z")
+            .message("Enter a domain without https:// or a path, like shop.example.com."),
+        unique(Site::domain)
+    )]
+    pub domain: String,
+    #[validate(required, max_length(200), regex(r"\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z").message("Enter the repository as owner/name, like acme/shop."))]
+    pub repository: String,
+    #[validate(required, max_length(200), regex(r"\A[A-Za-z0-9._/-]+\z").message("Enter a branch name, like main."))]
+    pub branch: String,
+    #[validate(one_of([Runtime::Rust, Runtime::Go]))]
+    pub runtime: Runtime,
+    #[validate(required, max_length(64), regex(r"\A[A-Za-z0-9_][A-Za-z0-9_-]*\z").message("Use letters, digits, dashes and underscores. Start with a letter, digit or underscore."))]
+    pub binary_name: String,
+    /// The local port the app listens on. Without one, the server's next free port is taken...
+    #[fill(skip)]
+    #[validate(between(1024, 65535))]
+    pub port: Option<i32>,
+    #[fill(skip)]
+    #[validate(max_length(200), regex(r"\A/[A-Za-z0-9/_.-]*\z").message("Enter a path that starts with /, like /up."))]
+    pub health_path: Option<String>,
+    /// Other domains that serve the same app, such as `shop.example.net`. No wildcards...
+    #[serde(default)]
+    #[transform(lowercase)]
+    #[validate(
+        max_items(20),
+        distinct,
+        each(
+            max_length(253),
+            regex(r"\A([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\z")
+                .message("Enter each alias as a domain without https:// or a path, like shop.example.net.")
+        )
+    )]
+    pub aliases: Vec<String>,
+    /// Redirect `www.<domain>` to the domain (or the apex to a `www.` domain)...
+    #[serde(default)]
+    pub www_redirect: bool,
+    /// How many queue worker processes run...
+    #[serde(default = "one_worker")]
+    #[validate(between(1, 8))]
+    pub workers: i16,
+    /// The queues the workers take jobs from, in priority order (`--queue=high,default`)...
+    #[serde(default)]
+    #[validate(
+        max_items(10),
+        distinct,
+        each(
+            max_length(64),
+            regex(r"\A[A-Za-z0-9][A-Za-z0-9._-]*\z")
+                .message("Use letters, digits, dots, dashes and underscores, like high or emails.")
+        )
+    )]
+    pub queues: Vec<String>,
+}
+
+pub(crate) fn one_worker() -> i16 {
+    1
+}
+
+impl NewSite {
+    async fn rules(&self, request: &Request, rules: Rules) -> laravel::Result<Rules> {
+        let user: User = request.user().await?.or_abort(401)?;
+        let server_id = Server::query()
+            .filter(Server::public_id.eq(self.server_id) & Server::team_id.eq(user.current_team_id))
+            .value(Server::id)
+            .await?
+            .unwrap_or_default();
+
+        Ok(rules
+            .field(
+                "server_id",
+                [Rule::exists(Server::public_id).filter(Server::team_id.eq(user.current_team_id))],
+            )
+            .field("port", [Rule::unique(Site::port).filter(Site::server_id.eq(server_id))]))
+    }
+}
+
+const FIRST_PORT: i32 = 8001;
+
+pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Server)> {
+    db::transaction(async |_| {
+        // Lock the server row so two new sites cannot take the same port...
+        let server = Server::query()
+            .filter(Server::public_id.eq(input.server_id) & Server::team_id.eq(team_id))
+            .lock_for_update()
+            .first_or_fail()
+            .await?;
+
+        if server.status == ServerStatus::Waiting {
+            invalid!(server_id => "Connect this server first.");
+        }
+        if server.switching_agent {
+            invalid!(server_id => "Wait for the server to finish switching to the agent.");
+        }
+        // The slug names the site's directory, units and database on the server, so two sites of a
+        // server must not share one (`a-b.com` and `a.b.com` would).
+        let slug = SiteTarget::slug_for_domain(&input.domain);
+        let taken = Site::query()
+            .filter(Site::server_id.eq(server.id))
+            .pluck(Site::domain)
+            .await?
+            .iter()
+            .any(|domain| SiteTarget::slug_for_domain(domain) == slug);
+        if taken {
+            invalid!(domain => "Another site on this server uses the same name on disk. Pick a different domain.");
+        }
+        check_hostnames(
+            None,
+            server.id,
+            team_id,
+            &input.domain,
+            &input.aliases,
+            input.www_redirect,
+        )
+        .await?;
+
+        let port = match input.port {
+            Some(port) => port,
+            None => next_free_port(server.id).await?,
+        };
+
+        check_port(port)?;
+        if input.port.is_some()
+            && Site::query()
+                .filter(Site::server_id.eq(server.id) & Site::port.eq(port))
+                .exists()
+                .await?
+        {
+            invalid!(port => "Another site on this server uses this port. Pick another.");
+        }
+
+        let site = create!(Site {
+            team_id: team_id,
+            server_id: server.id,
+            port,
+            health_path: input.health_path.as_deref().unwrap_or("/up"),
+            ..&input
+        })
+        .await?;
+
+        for kind in DaemonKind::ALL {
+            create!(site.daemons() { kind, unit_name: kind.unit_name(&site.slug()) }).await?;
+        }
+
+        // Dispatched inside the transaction, it is pushed once the site is committed.
+        SetUpSite { site: site.clone() }.dispatch().await?;
+
+        Ok((site, server))
+    })
+    .await
+}
+
+/// Refuses host names a site cannot have: an alias that repeats the domain or the `www` redirect,
+/// a redirect with no valid counterpart, or a name another site already answers on, on the same
+/// server (Caddy would refuse two blocks for it) or in the same team.
+pub(crate) async fn check_hostnames(
+    site_id: Option<u64>,
+    server_id: u64,
+    team_id: u64,
+    domain: &str,
+    aliases: &[String],
+    www_redirect: bool,
+) -> laravel::Result<()> {
+    if let Some(index) = aliases.iter().position(|alias| alias == domain) {
+        invalid!(format!("aliases.{index}") => "This is the site's own domain.");
+    }
+    let redirect = www_redirect.then(|| www_counterpart(domain));
+    if let Some(from) = &redirect {
+        if sokmo_engine::target::validate_domain(from).is_err() {
+            invalid!(www_redirect => format!("{domain} has no www counterpart to redirect."));
+        }
+        if aliases.contains(from) {
+            invalid!(www_redirect => format!("{from} is an alias, so it cannot also redirect."));
+        }
+    }
+
+    let mut others = Site::query().filter(Site::server_id.eq(server_id) | Site::team_id.eq(team_id));
+    if let Some(id) = site_id {
+        others = others.filter(Site::id.ne(id));
+    }
+    let used: Vec<String> = others.get().await?.iter().flat_map(Site::hostnames).collect();
+
+    if site_id.is_none() && used.iter().any(|name| name == domain) {
+        invalid!(domain => "Another site already answers on this domain.");
+    }
+    if let Some(index) = aliases.iter().position(|alias| used.contains(alias)) {
+        invalid!(format!("aliases.{index}") => "Another site already answers on this domain.");
+    }
+    if let Some(from) = redirect.filter(|from| used.contains(from)) {
+        invalid!(www_redirect => format!("Another site already answers on {from}."));
+    }
+
+    Ok(())
+}
+
+pub(crate) fn check_port(port: i32) -> laravel::Result<()> {
+    let Ok(port) = u16::try_from(port) else {
+        invalid!(port => "Pick a port between 1024 and 65535.");
+    };
+    if let Err(error) = sokmo_engine::agent::validate_port(port) {
+        invalid!(port => format!("{error}. Pick another port."));
+    }
+    Ok(())
+}
+
+async fn next_free_port(server_id: u64) -> laravel::Result<i32> {
+    let highest: Option<i32> = Site::query()
+        .filter(Site::server_id.eq(server_id))
+        .max(Site::port)
+        .await?;
+
+    let next = highest.map_or(FIRST_PORT, |highest| highest.max(FIRST_PORT - 1) + 1);
+
+    Ok(next)
 }

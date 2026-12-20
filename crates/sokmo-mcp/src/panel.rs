@@ -43,6 +43,31 @@ pub struct ConnectCommand {
 ///
 /// The methods return `impl Future + Send`, so an implementation may write them as `async fn`.
 pub trait PanelApi: Send + Sync + 'static {
+    /// Search installation repositories.
+    fn list_repositories(
+        &self,
+        caller: &Caller,
+        search: &str,
+    ) -> impl Future<Output = Result<RepositoryList, PanelError>> + Send;
+    /// List the team's branches.
+    fn list_branches(
+        &self,
+        caller: &Caller,
+        repository: &str,
+    ) -> impl Future<Output = Result<BranchList, PanelError>> + Send;
+    /// Compare A and AAAA answers with a team server.
+    fn dns_status(
+        &self,
+        caller: &Caller,
+        server_id: i64,
+        domain: &str,
+    ) -> impl Future<Output = Result<DnsStatus, PanelError>> + Send;
+    /// Queue a site's setup.
+    fn create_site(
+        &self,
+        caller: &Caller,
+        site: NewSite,
+    ) -> impl Future<Output = Result<SiteCreated, PanelError>> + Send;
     /// Create a draft with default settings, using the hostname on first contact.
     fn create_connect_command(
         &self,
@@ -501,4 +526,86 @@ pub struct DaemonRestarted {
     pub unit_name: String,
     /// The unit's state after the restart, such as `active`.
     pub status: String,
+}
+
+/// A repository the team's GitHub installation can read.
+#[derive(Serialize, JsonSchema)]
+pub struct Repository {
+    /// Owner/name.
+    pub full_name: String,
+    /// Whether private.
+    pub private: bool,
+    /// Default deploy branch.
+    pub default_branch: String,
+    /// Latest push time.
+    pub pushed_at: Option<String>,
+}
+
+/// Results of list_repositories.
+#[derive(Serialize, JsonSchema)]
+pub struct RepositoryList {
+    /// Matching repositories, newest pushes first.
+    pub repositories: Vec<Repository>,
+}
+
+/// Results of list_branches.
+#[derive(Serialize, JsonSchema)]
+pub struct BranchList {
+    /// Branch names.
+    pub branches: Vec<String>,
+}
+
+/// Observed addresses and the record to set.
+#[derive(Serialize, JsonSchema)]
+pub struct DnsStatus {
+    /// All observed A and AAAA answers.
+    pub addresses: Vec<std::net::IpAddr>,
+    /// matches, elsewhere or missing.
+    pub status: String,
+    /// A or AAAA.
+    pub record_type: String,
+    /// Record name.
+    pub name: String,
+    /// Server IP.
+    pub value: std::net::IpAddr,
+}
+
+/// Inputs for site setup.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewSite {
+    /// Ready server from list_servers.
+    pub server_id: i64,
+    /// Host name without a scheme.
+    pub domain: String,
+    /// Owner/name.
+    pub repository: String,
+    /// Deploy branch.
+    pub branch: String,
+    /// rust or go.
+    pub runtime: String,
+    /// Executable in release.tar.gz.
+    pub binary_name: String,
+    /// Local port. Defaults to automatic.
+    pub port: Option<i32>,
+    /// Health endpoint. Defaults to /up.
+    pub health_path: Option<String>,
+    /// Additional domains.
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    /// Redirect the www counterpart.
+    #[serde(default)]
+    pub www_redirect: bool,
+    /// Number of queue workers.
+    pub workers: Option<i16>,
+    /// Worker queue names.
+    #[serde(default)]
+    pub queues: Vec<String>,
+}
+
+/// A newly queued site.
+#[derive(Serialize, JsonSchema)]
+pub struct SiteCreated {
+    /// Site id for site_status.
+    pub site_id: i64,
 }

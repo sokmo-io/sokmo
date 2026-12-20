@@ -14,6 +14,7 @@ async-trait = "0.1"
 base64ct = { version = "1.8", features = ["alloc"] }
 bytes = "1"
 hex = "0.4"
+toml = "1"
 http = "1"
 laravel-rust = { version = "0.4", features = ["database-postgres", "redis", "sqs"] }
 mimalloc = "0.1"

@@ -30,7 +30,7 @@ struct Tool {
 }
 
 /// The v0.1 MCP tools, as `docs/mcp.md` lists them...
-const TOOLS: [Tool; 9] = [
+const TOOLS: [Tool; 13] = [
     Tool {
         name: "list_servers",
         scope: TokenScope::Read,
@@ -75,6 +75,26 @@ const TOOLS: [Tool; 9] = [
         name: "create_connect_command",
         scope: TokenScope::Admin,
         description: "Get a one-time command to connect a new server",
+    },
+    Tool {
+        name: "list_repositories",
+        scope: TokenScope::Read,
+        description: "Search repositories on the team’s GitHub installation by owner or name",
+    },
+    Tool {
+        name: "list_branches",
+        scope: TokenScope::Read,
+        description: "List branches of an accessible repository by owner/name",
+    },
+    Tool {
+        name: "dns_status",
+        scope: TokenScope::Read,
+        description: "Compare a domain’s A and AAAA records with a team server and show the record to set",
+    },
+    Tool {
+        name: "create_site",
+        scope: TokenScope::Admin,
+        description: "Create a site on a ready server and queue setup. Admin only",
     },
 ];
 

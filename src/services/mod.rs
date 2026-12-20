@@ -1,4 +1,5 @@
 pub mod commands;
+pub mod dns;
 pub mod github;
 pub mod health_report;
 pub mod remote;

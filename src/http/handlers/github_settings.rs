@@ -16,6 +16,7 @@ use sokmo_github::{AppManifest, Secret, registration_url};
 use crate::models::{AuditLog, GitHubApp, GitHubAppPolicy, User};
 use crate::services::github::GitHub;
 
+const SITE_RETURN: &str = "github.new_site";
 const STATE_KEY: &str = "github.manifest_state";
 
 /// How long a manifest `state` stays valid. GitHub's own `code` lasts one hour too.
@@ -47,6 +48,10 @@ fn fail(message: impl Into<String>) -> laravel::Result<Redirect> {
 
 #[laravel::query]
 pub struct Organization {
+    pub new_site: Option<bool>,
+    pub server: Option<laravel::str::Uuid>,
+    #[validate(max_length(253))]
+    pub domain: Option<String>,
     /// Register the app on this organization instead of the owner's own account.
     #[validate(max_length(39), regex(r"\A[A-Za-z0-9](-?[A-Za-z0-9])*\z"))]
     pub organization: Option<String>,
@@ -80,6 +85,24 @@ pub async fn show(
     session: Session,
 ) -> laravel::Result<Page> {
     user.authorize(GitHubAppPolicy::manage, ()).await?;
+
+    if query.new_site == Some(true) {
+        let mut params = url::form_urlencoded::Serializer::new(String::new());
+        if let Some(id) = query.server {
+            params.append_pair("server", &id.to_string());
+        }
+        if let Some(domain) = query.domain {
+            params.append_pair("domain", &domain);
+        }
+        session.put(
+            SITE_RETURN,
+            (
+                user.current_team_id,
+                now_seconds() + STATE_LIFETIME_SECONDS,
+                params.finish(),
+            ),
+        );
+    }
 
     let app = GitHubApp::first_where(GitHubApp::team_id.eq(user.current_team_id))
         .await?
@@ -179,6 +202,7 @@ pub async fn callback(
 pub async fn installed(
     Authenticated(user): Authenticated<User>,
     Query(query): Query<Installed>,
+    session: Session,
 ) -> laravel::Result<Redirect> {
     user.authorize(GitHubAppPolicy::manage, ()).await?;
 
@@ -196,6 +220,16 @@ pub async fn installed(
         "The GitHub App is installed. Pushes to a site's branch now deploy it.",
     )?;
 
+    if let Some((team, expiry, params)) = session.pull::<(u64, u64, String)>(SITE_RETURN)
+        && team == user.current_team_id
+        && expiry > now_seconds()
+    {
+        return Ok(Redirect::to(if params.is_empty() {
+            "/sites/create".into()
+        } else {
+            format!("/sites/create?{params}")
+        }));
+    }
     Ok(redirect!(show))
 }
 

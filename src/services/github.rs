@@ -3,6 +3,9 @@
 //! The container holds one [`GitHub`] over `reqwest`. Tests swap in [`GitHub::fake`], which answers
 //! from the crate's `FakeHttpClient`, so the code below runs unchanged in tests.
 
+mod discovery;
+pub use discovery::{Catalog, Detection};
+
 use std::sync::Arc;
 
 use laravel::container::singleton;

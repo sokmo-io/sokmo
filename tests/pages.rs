@@ -226,7 +226,7 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
         .component("Sites/Create")
         .has_count("servers", 2)
         .first("servers", |server| {
-            server.has("id").equals("name", "sg-prod-1").equals("status", "ready")
+            server.has("id").equals("name", "sg-prod-1").equals("status", "ready").has("ip_address")
         });
 
     app.get(format!("/sites/{}", shop.public_id))
@@ -404,7 +404,7 @@ async fn the_agents_and_audit_pages_render(app: Application) -> laravel::Result<
             token.has("id").equals("name", "Claude Code").equals("scope", "deploy").has("last_used_at").has("created_at").has_count("calls_per_day", 14)
         })
         .equals("mcp_url", format!("{}/mcp", laravel::config().app.url.trim_end_matches('/')))
-        .has_count("tools", 9)
+        .has_count("tools", 13)
         .equals("tools.5", json!({ "name": "deploy_site", "scope": "deploy", "description": "Deploy a recorded release by its full SHA" }))
         .equals("can_manage", true);
 

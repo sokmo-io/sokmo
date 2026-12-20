@@ -15,6 +15,14 @@ use crate::scope::Scope;
 /// One of Sokmo's MCP tools.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ToolName {
+    /// `list_repositories`
+    ListRepositories,
+    /// `list_branches`
+    ListBranches,
+    /// `dns_status`
+    DnsStatus,
+    /// `create_site`
+    CreateSite,
     /// `create_connect_command`
     CreateConnectCommand,
     /// `list_servers`
@@ -37,7 +45,7 @@ pub enum ToolName {
 
 impl ToolName {
     /// Every tool, in the order of `docs/mcp.md`.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 13] = [
         Self::ListServers,
         Self::ListSites,
         Self::SiteStatus,
@@ -47,12 +55,20 @@ impl ToolName {
         Self::RollbackSite,
         Self::RestartDaemon,
         Self::CreateConnectCommand,
+        Self::ListRepositories,
+        Self::ListBranches,
+        Self::DnsStatus,
+        Self::CreateSite,
     ];
 
     /// The name agents call.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::ListRepositories => "list_repositories",
+            Self::ListBranches => "list_branches",
+            Self::DnsStatus => "dns_status",
+            Self::CreateSite => "create_site",
             Self::CreateConnectCommand => "create_connect_command",
             Self::ListServers => "list_servers",
             Self::ListSites => "list_sites",
@@ -69,7 +85,8 @@ impl ToolName {
     #[must_use]
     pub const fn required_scope(self) -> Scope {
         match self {
-            Self::CreateConnectCommand => Scope::Admin,
+            Self::CreateSite | Self::CreateConnectCommand => Scope::Admin,
+            Self::ListRepositories | Self::ListBranches | Self::DnsStatus => Scope::Read,
             Self::ListServers | Self::ListSites | Self::SiteStatus | Self::DeployLog | Self::AppLog => Scope::Read,
             Self::DeploySite | Self::RollbackSite | Self::RestartDaemon => Scope::Deploy,
         }
@@ -79,6 +96,10 @@ impl ToolName {
     #[must_use]
     pub const fn description(self) -> &'static str {
         match self {
+            Self::ListRepositories => "Search repositories on the team’s GitHub installation by owner or name",
+            Self::ListBranches => "List branches of an accessible repository by owner/name",
+            Self::DnsStatus => "Compare a domain’s A and AAAA records with a team server and show the record to set",
+            Self::CreateSite => "Create a site on a ready server and queue setup. Admin only",
             Self::CreateConnectCommand => {
                 "Create a new server using its hostname and PostgreSQL 18. Return curl and wget commands sharing one secret token and a one-hour expiry. Admin only. Run either command. Never log or share either one."
             }
@@ -135,6 +156,18 @@ impl ToolName {
     pub fn definition(self) -> Tool {
         let tool = Tool::new(self.as_str(), self.description(), rmcp::model::JsonObject::new());
         let tool = match self {
+            Self::ListRepositories => tool
+                .with_input_schema::<SearchArguments>()
+                .with_output_schema::<crate::RepositoryList>(),
+            Self::ListBranches => tool
+                .with_input_schema::<BranchArguments>()
+                .with_output_schema::<crate::BranchList>(),
+            Self::DnsStatus => tool
+                .with_input_schema::<DnsArguments>()
+                .with_output_schema::<crate::DnsStatus>(),
+            Self::CreateSite => tool
+                .with_input_schema::<crate::NewSite>()
+                .with_output_schema::<crate::SiteCreated>(),
             Self::CreateConnectCommand => tool
                 .with_input_schema::<NoArguments>()
                 .with_output_schema::<crate::ConnectCommand>(),
@@ -167,7 +200,10 @@ impl ToolName {
     }
 
     fn annotations(self) -> ToolAnnotations {
-        let hints = ToolAnnotations::new().open_world(false);
+        let hints = ToolAnnotations::new().open_world(matches!(
+            self,
+            Self::ListRepositories | Self::ListBranches | Self::DnsStatus
+        ));
         match self.required_scope() {
             Scope::Read => hints.read_only(true),
             Scope::Deploy | Scope::Admin => hints.read_only(false).destructive(true).idempotent(false),
@@ -225,6 +261,23 @@ pub fn tool_catalog() -> Vec<ToolInfo> {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct NoArguments {}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SearchArguments {
+    pub search: Option<String>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BranchArguments {
+    pub repository: String,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DnsArguments {
+    pub server_id: i64,
+    pub domain: String,
+}
 
 /// Arguments of `list_sites`.
 #[derive(Debug, Deserialize, JsonSchema)]

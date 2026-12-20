@@ -1,6 +1,16 @@
 import { useForm } from '@inertiajs/react';
-import { useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 
+import {
+    RepositoryPicker,
+    GitHubError,
+    DnsHelp,
+    WorkflowHelp,
+    useLookup,
+    temporaryAddress,
+    type Detection,
+    type Repository,
+} from '@/components/SiteSource';
 import { ChevronRight } from '@/components/icons';
 
 import { Button } from '@/components/Button';
@@ -11,17 +21,7 @@ import { PageHeader } from '@/components/PageHeader';
 import { hasSettingsError, SiteSettingsFields, type SiteSettingsValue } from '@/components/SiteSettingsFields';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useQueryParam } from '@/hooks/useQueryParam';
-import {
-    checkDomain,
-    checkPath,
-    checkPort,
-    checkRepository,
-    checkRequired,
-    compact,
-    domainFrom,
-    repositoryFrom,
-    type Errors,
-} from '@/lib/validate';
+import { checkDomain, checkPath, checkPort, checkRequired, compact, domainFrom, type Errors } from '@/lib/validate';
 import type { PublicId, ServerOption } from '@/types/models';
 import type { SiteCreatePageProps } from '@/types/pages';
 
@@ -45,7 +45,7 @@ function check(data: SiteForm): Errors<SiteField> {
     return compact<SiteField>({
         server_id: data.server_id === '' ? 'Pick the server this site runs on.' : undefined,
         domain: checkDomain(data.domain),
-        repository: checkRepository(data.repository),
+        repository: checkRequired(data.repository, 'a GitHub repository'),
         branch: checkRequired(data.branch, 'the branch to deploy, like main'),
         binary_name: checkRequired(data.binary_name, 'the name of the binary your CI builds'),
         port: checkPort(data.port, { min: 1024, max: 65535 }),
@@ -67,25 +67,30 @@ const serverState: Record<string, string> = {
 /** "acme/shop-api" → "shop-api". */
 function binaryFromRepository(repository: string): string {
     const name = repository.split('/').pop() ?? '';
-    return name.replace(/\.git$/, '').trim();
+    return name
+        .replace(/\.git$/, '')
+        .replace(/[^a-zA-Z0-9_-]/g, '-')
+        .replace(/^-+/, '')
+        .slice(0, 64);
 }
 
-export default function SitesCreate({ servers }: SiteCreatePageProps) {
+export default function SitesCreate({ servers, github_connected }: SiteCreatePageProps) {
     const wanted = useQueryParam('server') ?? '';
     // ⌘K's "Create a site for '…'" passes what was typed.
     const typedDomain = (useQueryParam('domain') ?? '').trim().toLowerCase();
     // A site can only go on a ready server; never preselect one that is setting up or failed.
     const ready = servers.filter(isReady);
     const preselected: PublicId =
-        ready.find((server) => server.id === wanted)?.id ?? (ready.length > 0 ? ready[0].id : '');
-    const notReady = servers.length - ready.length;
+        ready.find((server) => server.id === wanted)?.id ?? (ready.length === 1 ? ready[0].id : '');
+    const [editing, setEditing] = useState(false);
+    const [runtimeTouched, setRuntimeTouched] = useState(false);
     const [binaryTouched, setBinaryTouched] = useState(false);
 
     const form = useForm<SiteForm>({
         server_id: preselected,
         domain: typedDomain,
         repository: '',
-        branch: 'main',
+        branch: '',
         runtime: 'rust',
         binary_name: '',
         port: '',
@@ -95,12 +100,40 @@ export default function SitesCreate({ servers }: SiteCreatePageProps) {
         workers: 1,
         queues: [],
     });
+    const { repository, branch, server_id, domain } = form.data;
+    const branches = useLookup<{ branches: string[] }>(
+        repository ? 'branches?' + new URLSearchParams({ repository }) : null,
+    );
+    const source = useLookup<Detection>(
+        repository && branch ? 'source?' + new URLSearchParams({ repository, branch }) : null,
+    );
+    const ip = ready.find((server) => server.id === server_id)?.ip_address ?? '';
+    const runtime = runtimeTouched ? form.data.runtime : (source.data?.runtime ?? form.data.runtime);
+    const binary_name = binaryTouched
+        ? form.data.binary_name
+        : (source.data?.binary ?? binaryFromRepository(repository));
+    const values = { ...form.data, runtime, binary_name };
+    const showFields = editing || form.errors.binary_name || form.errors.runtime;
+    const hasBranch = branches.data?.branches.includes(branch);
+    function choose(repo: Repository) {
+        setEditing(false);
+        setRuntimeTouched(false);
+        setBinaryTouched(false);
+        form.clearErrors('repository', 'branch', 'runtime', 'binary_name');
+        form.setData((data) => ({
+            ...data,
+            repository: repo.full_name,
+            branch: repo.default_branch,
+            runtime: 'rust',
+            binary_name: '',
+        }));
+    }
     const formRef = useRef<HTMLFormElement>(null);
     const focusError = useFocusFirstError(formRef, form.errors);
     const errors = form.errors as Record<string, string | undefined>;
     const [advancedOpen, setAdvancedOpen] = useState(false);
     // An error inside Advanced keeps it open in the same render, so focus can reach the field.
-    const advancedError = hasSettingsError(errors);
+    const advancedError = hasSettingsError(errors) || !!errors.port || !!errors.health_path;
 
     function changeSettings(next: SiteSettingsValue) {
         const changed = (Object.keys(next) as Array<keyof SiteSettingsValue>).filter(
@@ -130,25 +163,30 @@ export default function SitesCreate({ servers }: SiteCreatePageProps) {
 
     function submit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
-        const problems = check(form.data);
+        if (!hasBranch || source.loading || form.processing) return;
+        const problems = check(values);
         if (Object.keys(problems).length > 0) {
+            if (problems.port || problems.health_path) setAdvancedOpen(true);
             form.clearErrors();
             form.setError(problems as Record<SiteField, string>);
             focusError();
             return;
         }
-        form.transform(({ port, ...rest }) => (port === '' ? rest : { ...rest, port }));
+        form.transform(({ port, ...rest }) => ({ ...rest, runtime, binary_name, ...(port === '' ? {} : { port }) }));
         form.post('/sites', { onError: focusError });
     }
 
-    if (servers.length === 0) {
+    const header = (
+        <PageHeader
+            icon="site"
+            crumbs={[{ label: 'Sites', href: '/sites' }, { label: 'New site' }]}
+            title="Create a site"
+        />
+    );
+    if (!servers.length) {
         return (
             <>
-                <PageHeader
-                    icon="site"
-                    crumbs={[{ label: 'Sites', href: '/sites' }, { label: 'New site' }]}
-                    title="Create a site"
-                />
+                {header}
                 <EmptyState
                     art="servers"
                     title="Add a server first"
@@ -158,40 +196,185 @@ export default function SitesCreate({ servers }: SiteCreatePageProps) {
                         </Button>
                     }
                 >
-                    A site runs on one of your servers. Add a server, wait for setup to finish, then come back here.
+                    Your site needs a server to run on.
                 </EmptyState>
+            </>
+        );
+    }
+    if (!github_connected) {
+        const query = new URLSearchParams({ new_site: 'true' });
+        if (server_id) query.set('server', server_id);
+        if (domain) query.set('domain', domain);
+        return (
+            <>
+                {header}
+                <EmptyState
+                    title="Deploy from GitHub"
+                    action={
+                        <Button href={'/settings/github?' + query} icon="github" variant="primary">
+                            Connect GitHub
+                        </Button>
+                    }
+                >
+                    Choose which repositories Sokmo can read. You’ll return here to pick one.
+                </EmptyState>
+            </>
+        );
+    }
+    if (!repository) {
+        return (
+            <>
+                {header}
+                <div className="w-full max-w-2xl">
+                    <RepositoryPicker choose={choose} />
+                </div>
             </>
         );
     }
 
     return (
         <>
-            <PageHeader
-                icon="site"
-                crumbs={[{ label: 'Sites', href: '/sites' }, { label: 'New site' }]}
-                title="Create a site"
-                description="Point a domain and a GitHub repo at a server. CI builds the binary; Sokmo downloads it, switches it in and checks its health."
-            />
-
+            {header}
             <div className="flex flex-wrap items-start gap-4">
-                <Card as="section" aria-labelledby="site-details-title" className="min-w-0 flex-[999_1_520px]">
-                    <CardHeader
-                        id="site-details-title"
-                        title="Site details"
-                        icon="site"
-                        description="server, domain, repository and runtime"
-                    />
+                <Card
+                    as="section"
+                    aria-labelledby="site-details-title"
+                    className="min-w-0 max-w-2xl flex-[999_1_520px]"
+                >
+                    <CardHeader id="site-details-title" title="Site details" icon="site" />
                     <form ref={formRef} onSubmit={submit} className="flex flex-col" noValidate>
                         <div className="flex flex-col gap-5 border-t border-line px-4 pt-4 pb-5">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
+                                <span className="font-mono text-fg [overflow-wrap:anywhere]">{repository}</span>
+                                <Button size="sm" onClick={() => set('repository', '')}>
+                                    Change repository
+                                </Button>
+                            </div>
+                            {errors.repository && (
+                                <p role="alert" className="text-xs text-danger-fg">
+                                    {errors.repository}
+                                </p>
+                            )}
+                            <Field label="Branch" error={errors.branch}>
+                                {({ id, invalid, describedBy }) => (
+                                    <Select
+                                        id={id}
+                                        aria-invalid={invalid}
+                                        aria-describedby={describedBy}
+                                        disabled={!branches.data?.branches.length}
+                                        value={hasBranch ? branch : ''}
+                                        onChange={(e) => set('branch', e.target.value)}
+                                    >
+                                        {!hasBranch && (
+                                            <option disabled value="">
+                                                {branches.loading
+                                                    ? 'Loading branches…'
+                                                    : branches.data?.branches.length
+                                                      ? 'Choose a branch'
+                                                      : 'No branches'}
+                                            </option>
+                                        )}
+                                        {branches.data?.branches.map((name) => (
+                                            <option key={name} value={name}>
+                                                {name}
+                                            </option>
+                                        ))}
+                                    </Select>
+                                )}
+                            </Field>
+                            {branches.error && <GitHubError status={branches.error} retry={branches.retry} />}
+                            {branches.data?.branches.length === 0 && (
+                                <p className="text-xs text-fg-muted">
+                                    Push your first commit to GitHub.{' '}
+                                    <Button size="sm" onClick={branches.retry}>
+                                        Check again
+                                    </Button>
+                                </p>
+                            )}
+                            {source.loading ? (
+                                <p role="status" className="text-xs text-fg-muted">
+                                    Checking the build…
+                                </p>
+                            ) : (
+                                <>
+                                    {(source.error || source.data?.workflow === null) && (
+                                        <div className="text-xs text-fg-muted">
+                                            Couldn’t check the workflow.{' '}
+                                            <Button size="sm" onClick={source.retry}>
+                                                Try again
+                                            </Button>
+                                        </div>
+                                    )}
+                                    {!showFields && source.data?.runtime && (
+                                        <div className="flex flex-wrap items-center gap-2 rounded-md bg-sunken px-3 py-2 text-xs text-fg-muted">
+                                            <span className="text-fg">{runtime === 'go' ? 'Go' : 'Rust'}</span>
+                                            {source.data.binary && (
+                                                <code className="min-w-0 [overflow-wrap:anywhere]">{binary_name}</code>
+                                            )}
+                                            <Button
+                                                className="ml-auto"
+                                                variant="invisible"
+                                                size="sm"
+                                                onClick={() => setEditing(true)}
+                                            >
+                                                Change
+                                            </Button>
+                                        </div>
+                                    )}
+                                    {(showFields || !source.data?.runtime) && (
+                                        <Choice<SiteRuntime>
+                                            legend="Runtime"
+                                            name="runtime"
+                                            value={runtime}
+                                            onChange={(value) => {
+                                                setRuntimeTouched(true);
+                                                form.setData('runtime', value);
+                                            }}
+                                            error={form.errors.runtime}
+                                            options={[
+                                                {
+                                                    value: 'rust',
+                                                    label: 'Rust',
+                                                    description: 'Laravel for Rust',
+                                                },
+                                                { value: 'go', label: 'Go', description: 'Laravel for Go' },
+                                            ]}
+                                        />
+                                    )}
+                                    {(showFields || !source.data?.binary) && (
+                                        <Field
+                                            label="Binary name"
+                                            hint="The file your CI build produces."
+                                            error={form.errors.binary_name}
+                                        >
+                                            {({ id, describedBy, invalid }) => (
+                                                <TextInput
+                                                    id={id}
+                                                    mono
+                                                    aria-describedby={describedBy}
+                                                    aria-invalid={invalid}
+                                                    value={binary_name}
+                                                    onChange={(event) => {
+                                                        setBinaryTouched(true);
+                                                        set('binary_name', event.target.value.trim());
+                                                    }}
+                                                    autoComplete="off"
+                                                    autoCapitalize="none"
+                                                    spellCheck={false}
+                                                    required
+                                                />
+                                            )}
+                                        </Field>
+                                    )}
+                                </>
+                            )}
                             <Field
                                 label="Server"
                                 error={form.errors.server_id}
                                 hint={
                                     ready.length === 0
                                         ? 'None of your servers is ready yet. Open Servers to finish setup.'
-                                        : notReady > 0
-                                          ? 'Only ready servers can take a site. The others are listed with their state.'
-                                          : undefined
+                                        : undefined
                                 }
                             >
                                 {({ id, describedBy, invalid }) => (
@@ -200,7 +383,13 @@ export default function SitesCreate({ servers }: SiteCreatePageProps) {
                                         aria-describedby={describedBy}
                                         aria-invalid={invalid}
                                         value={form.data.server_id}
-                                        onChange={(event) => set('server_id', event.target.value)}
+                                        onChange={(event) => {
+                                            const next = event.target.value;
+                                            const address = ready.find((s) => s.id === next)?.ip_address;
+                                            if (ip && address && domain === temporaryAddress(ip))
+                                                set('domain', temporaryAddress(address));
+                                            set('server_id', next);
+                                        }}
                                         required
                                     >
                                         {form.data.server_id === '' && (
@@ -219,11 +408,7 @@ export default function SitesCreate({ servers }: SiteCreatePageProps) {
                                 )}
                             </Field>
 
-                            <Field
-                                label="Domain"
-                                hint="Point its DNS at the server. Caddy gets the HTTPS certificate."
-                                error={form.errors.domain}
-                            >
+                            <Field label="Domain" error={form.errors.domain}>
                                 {({ id, describedBy, invalid }) => (
                                     <TextInput
                                         id={id}
@@ -249,136 +434,12 @@ export default function SitesCreate({ servers }: SiteCreatePageProps) {
                                 )}
                             </Field>
 
-                            <div className="grid grid-cols-1 gap-5 sm:grid-cols-[minmax(0,1fr)_180px]">
-                                <Field label="GitHub repository" hint="owner/name" error={form.errors.repository}>
-                                    {({ id, describedBy, invalid }) => (
-                                        <TextInput
-                                            id={id}
-                                            mono
-                                            aria-describedby={describedBy}
-                                            aria-invalid={invalid}
-                                            value={form.data.repository}
-                                            onChange={(event) => {
-                                                const repository = event.target.value.trim();
-                                                set('repository', repository);
-                                                if (!binaryTouched) {
-                                                    set('binary_name', binaryFromRepository(repository));
-                                                }
-                                            }}
-                                            onBlur={(event) => {
-                                                const repository = repositoryFrom(event.target.value);
-                                                if (repository !== form.data.repository) {
-                                                    form.setData((data) => ({
-                                                        ...data,
-                                                        repository,
-                                                        binary_name: binaryTouched
-                                                            ? data.binary_name
-                                                            : binaryFromRepository(repository),
-                                                    }));
-                                                }
-                                            }}
-                                            placeholder="acme/shop"
-                                            autoComplete="off"
-                                            autoCapitalize="none"
-                                            spellCheck={false}
-                                            required
-                                        />
-                                    )}
-                                </Field>
-                                <Field label="Branch" error={form.errors.branch}>
-                                    {({ id, describedBy, invalid }) => (
-                                        <TextInput
-                                            id={id}
-                                            mono
-                                            aria-describedby={describedBy}
-                                            aria-invalid={invalid}
-                                            value={form.data.branch}
-                                            onChange={(event) => set('branch', event.target.value.trim())}
-                                            autoComplete="off"
-                                            autoCapitalize="none"
-                                            spellCheck={false}
-                                            required
-                                        />
-                                    )}
-                                </Field>
-                            </div>
-
-                            <Choice<SiteRuntime>
-                                legend="Runtime"
-                                name="runtime"
-                                value={form.data.runtime}
-                                onChange={(value) => form.setData('runtime', value)}
-                                error={form.errors.runtime}
-                                options={[
-                                    {
-                                        value: 'rust',
-                                        label: 'Rust',
-                                        description: 'Laravel for Rust, or any Rust binary',
-                                    },
-                                    { value: 'go', label: 'Go', description: 'Laravel for Go, or any Go binary' },
-                                ]}
+                            <DnsHelp
+                                server={server_id}
+                                domain={domain}
+                                ip={ip}
+                                fill={(value) => set('domain', value)}
                             />
-
-                            <div className="grid grid-cols-1 gap-5 sm:grid-cols-[minmax(0,1fr)_140px_160px]">
-                                <Field
-                                    label="Binary name"
-                                    hint="The file your CI build produces."
-                                    error={form.errors.binary_name}
-                                >
-                                    {({ id, describedBy, invalid }) => (
-                                        <TextInput
-                                            id={id}
-                                            mono
-                                            aria-describedby={describedBy}
-                                            aria-invalid={invalid}
-                                            value={form.data.binary_name}
-                                            onChange={(event) => {
-                                                setBinaryTouched(true);
-                                                set('binary_name', event.target.value.trim());
-                                            }}
-                                            autoComplete="off"
-                                            autoCapitalize="none"
-                                            spellCheck={false}
-                                            required
-                                        />
-                                    )}
-                                </Field>
-                                <Field label="Port" hint="Leave empty to pick a free one." error={form.errors.port}>
-                                    {({ id, describedBy, invalid }) => (
-                                        <TextInput
-                                            id={id}
-                                            mono
-                                            type="number"
-                                            inputMode="numeric"
-                                            min={1024}
-                                            max={65535}
-                                            aria-describedby={describedBy}
-                                            aria-invalid={invalid}
-                                            value={form.data.port}
-                                            placeholder="auto"
-                                            onChange={(event) =>
-                                                set('port', event.target.value === '' ? '' : Number(event.target.value))
-                                            }
-                                        />
-                                    )}
-                                </Field>
-                                <Field label="Health path" error={form.errors.health_path}>
-                                    {({ id, describedBy, invalid }) => (
-                                        <TextInput
-                                            id={id}
-                                            mono
-                                            aria-describedby={describedBy}
-                                            aria-invalid={invalid}
-                                            value={form.data.health_path}
-                                            onChange={(event) => set('health_path', event.target.value.trim())}
-                                            autoComplete="off"
-                                            spellCheck={false}
-                                            required
-                                        />
-                                    )}
-                                </Field>
-                            </div>
-
                             <details
                                 open={advancedOpen || advancedError}
                                 onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
@@ -393,7 +454,7 @@ export default function SitesCreate({ servers }: SiteCreatePageProps) {
                                     <span className="flex min-w-0 flex-col gap-0.5">
                                         <span className="text-[12.5px] font-medium text-fg">Advanced</span>
                                         <span className="text-[11.5px] text-fg-muted">
-                                            Aliases, www redirect, queue workers and queues. You can change them later.
+                                            Port, health path, aliases, redirects and workers
                                         </span>
                                     </span>
                                     {advancedError && (
@@ -403,6 +464,54 @@ export default function SitesCreate({ servers }: SiteCreatePageProps) {
                                     )}
                                 </summary>
                                 <div className="border-t border-line px-3 pt-4 pb-4">
+                                    <div className="mb-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                                        <Field
+                                            label="Port"
+                                            hint="Leave empty for a free local port."
+                                            error={form.errors.port}
+                                        >
+                                            {({ id, describedBy, invalid }) => (
+                                                <TextInput
+                                                    id={id}
+                                                    mono
+                                                    type="number"
+                                                    inputMode="numeric"
+                                                    min={1024}
+                                                    max={65535}
+                                                    aria-describedby={describedBy}
+                                                    aria-invalid={invalid}
+                                                    value={form.data.port}
+                                                    placeholder="auto"
+                                                    onChange={(event) =>
+                                                        set(
+                                                            'port',
+                                                            event.target.value === '' ? '' : Number(event.target.value),
+                                                        )
+                                                    }
+                                                />
+                                            )}
+                                        </Field>
+                                        <Field
+                                            label="Health path"
+                                            hint="Must return HTTP 200 without sign-in."
+                                            error={form.errors.health_path}
+                                        >
+                                            {({ id, describedBy, invalid }) => (
+                                                <TextInput
+                                                    id={id}
+                                                    mono
+                                                    aria-describedby={describedBy}
+                                                    aria-invalid={invalid}
+                                                    value={form.data.health_path}
+                                                    onChange={(event) => set('health_path', event.target.value.trim())}
+                                                    autoComplete="off"
+                                                    spellCheck={false}
+                                                    required
+                                                />
+                                            )}
+                                        </Field>
+                                    </div>
+
                                     <SiteSettingsFields
                                         domain={form.data.domain}
                                         value={{
@@ -423,6 +532,7 @@ export default function SitesCreate({ servers }: SiteCreatePageProps) {
                                 type="submit"
                                 icon="site"
                                 variant="primary"
+                                disabled={!hasBranch || source.loading || !ready.length}
                                 loading={form.processing}
                                 loadingText="Creating…"
                             >
@@ -435,45 +545,16 @@ export default function SitesCreate({ servers }: SiteCreatePageProps) {
                     </form>
                 </Card>
 
-                <Card as="aside" aria-labelledby="how-title" className="min-w-0 flex-[1_1_300px]">
-                    <CardHeader
-                        id="how-title"
-                        title="How a deploy works"
-                        icon="deploy"
-                        description="three steps, every push"
+                {source.data?.workflow === false && (
+                    <WorkflowHelp
+                        repository={repository}
+                        branch={branch}
+                        binary_name={binary_name}
+                        runtime={runtime}
+                        command={source.data.go_command}
                     />
-                    <ol className="flex flex-col gap-3.5 border-t border-line p-4 text-[12.5px] leading-snug text-fg-muted">
-                        <HowStep n={1} icon="github">
-                            You push to the branch. GitHub Actions builds the binary.
-                        </HowStep>
-                        <HowStep n={2} icon="server">
-                            Sokmo downloads it, runs migrations and switches it in.
-                        </HowStep>
-                        <HowStep n={3} icon="health">
-                            Sokmo checks{' '}
-                            <code className="rounded-[4px] border border-line bg-subtle px-1 font-mono text-[11.5px] text-fg">
-                                {form.data.health_path || '/up'}
-                            </code>
-                            . If it fails, the deploy rolls back automatically.
-                        </HowStep>
-                    </ol>
-                </Card>
+                )}
             </div>
         </>
-    );
-}
-
-function HowStep({ n, icon, children }: { n: number; icon: 'github' | 'server' | 'health'; children: ReactNode }) {
-    return (
-        <li className="flex items-start gap-3">
-            <span
-                className="num grid size-[22px] shrink-0 place-items-center rounded-full border border-line-strong text-[10.5px] text-fg-muted"
-                data-step={icon}
-            >
-                <span aria-hidden="true">{n}</span>
-                <span className="sr-only">Step {n}:</span>
-            </span>
-            <span className="pt-0.5">{children}</span>
-        </li>
     );
 }

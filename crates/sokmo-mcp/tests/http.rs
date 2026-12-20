@@ -232,8 +232,12 @@ async fn tools_list_returns_the_v0_1_tools_with_schemas() {
         [
             "app_log",
             "create_connect_command",
+            "create_site",
             "deploy_log",
             "deploy_site",
+            "dns_status",
+            "list_branches",
+            "list_repositories",
             "list_servers",
             "list_sites",
             "restart_daemon",
@@ -781,4 +785,40 @@ async fn connect_commands_require_admin_and_return_an_expiry() {
         "wget -qO- https://panel.test/connect/example | sudo bash"
     );
     assert!(command["expires_at"].is_string());
+}
+
+#[tokio::test]
+async fn discovery_is_read_only_and_site_creation_requires_admin() {
+    let fixture = fixture();
+    let (_, body) = post(
+        &fixture.service,
+        Some(READ_TOKEN),
+        call(510, "list_repositories", json!({"search":"shop"})),
+    )
+    .await;
+    assert_eq!(body["result"]["structuredContent"]["repositories"], json!([]));
+    let (_, body) = post(
+        &fixture.service,
+        Some(READ_TOKEN),
+        call(511, "list_branches", json!({"repository":"acme/shop"})),
+    )
+    .await;
+    assert_eq!(body["result"]["isError"], true);
+    let query = json!({"server_id":1,"domain":"shop.test"});
+    let (_, body) = post(
+        &fixture.service,
+        Some(READ_TOKEN),
+        call(512, "dns_status", query.clone()),
+    )
+    .await;
+    assert_eq!(body["result"]["structuredContent"]["value"], "203.0.113.10");
+    let (_, body) = post(&fixture.service, Some(OTHER_TEAM_TOKEN), call(513, "dns_status", query)).await;
+    assert_eq!(body["result"]["isError"], true);
+    let (_, body) = post(
+        &fixture.service,
+        Some(DEPLOY_TOKEN),
+        call(514, "create_site", json!({})),
+    )
+    .await;
+    assert_eq!(body["error"]["data"]["required_scope"], "admin");
 }

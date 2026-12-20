@@ -322,3 +322,35 @@ async fn connect_tool_binds_the_draft_to_the_admin_tokens_user_and_team(app: App
     assert_eq!(issued.team_id, team.id);
     Ok(())
 }
+
+#[laravel::test]
+async fn an_admin_creates_a_site_with_form_defaults_and_the_same_validation(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    let mine = Server::factory().recycle(&team).create().await?;
+    let foreign = Server::factory().create().await?;
+    let token = AccessToken::issue(&user, "site-admin", TokenScope::Admin).await?;
+    let request = |server_id, binary: &str| {
+        call(
+            "create_site",
+            json!({
+                "server_id":server_id,"binary_name":binary,"repository":"acme/shop","branch":"stable",
+                "domain":"shop.test","runtime":"go"
+            }),
+        )
+    };
+    for bad in [request(foreign.id, "app"), request(mine.id, "../app")] {
+        let body = mcp(&app, Some(&token.plain_text), bad).await.json();
+        assert_eq!(body["result"]["isError"], true, "{body}");
+    }
+    queue.assert_nothing_pushed();
+    let result = mcp(&app, Some(&token.plain_text), request(mine.id, "shop"))
+        .await
+        .json();
+    let site = Site::query().filter(Site::team_id.eq(team.id)).first_or_fail().await?;
+    assert_eq!(result["result"]["structuredContent"]["site_id"], site.id);
+    assert_eq!((site.server_id, site.port, site.workers), (mine.id, 8001, 1));
+    assert_eq!(site.health_path, "/up");
+    queue.assert_pushed_where::<app::jobs::SetUpSite>(|job| job.site.id == site.id);
+    Ok(())
+}

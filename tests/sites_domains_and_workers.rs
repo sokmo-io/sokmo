@@ -234,7 +234,7 @@ async fn the_new_site_page_says_which_servers_are_ready(app: Application) -> lar
         .state(|server, _| server.name("a-ready"))
         .create()
         .await?;
-    Server::factory()
+    let pending = Server::factory()
         .recycle(&team)
         .state(|server, _| server.name("b-new").status(ServerStatus::Provisioning))
         .create()
@@ -245,8 +245,8 @@ async fn the_new_site_page_says_which_servers_are_ready(app: Application) -> lar
     assert_eq!(
         servers,
         json!([
-            { "id": ready.public_id, "name": "a-ready", "status": "ready" },
-            { "id": servers[1]["id"], "name": "b-new", "status": "provisioning" },
+            { "id": ready.public_id, "ip_address":ready.ip_address, "name": "a-ready", "status": "ready" },
+            { "id": pending.public_id,"ip_address":pending.ip_address, "name": "b-new", "status": "provisioning" },
         ])
     );
 

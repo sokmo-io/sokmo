@@ -169,6 +169,7 @@ export interface SiteRow {
 }
 
 export interface ServerOption {
+    ip_address: string;
     id: PublicId;
     name: string;
     /** Only a ready server can take a site; the form shows the others disabled. */

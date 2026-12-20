@@ -43,7 +43,7 @@ const SCOPES: Array<{ value: TokenScope; label: string; description: string }> =
     {
         value: 'admin',
         label: 'Admin',
-        description: 'Also create install commands for new servers',
+        description: 'Also create sites and server install commands',
     },
 ];
 

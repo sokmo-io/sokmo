@@ -23,6 +23,7 @@ pub mod site_environments;
 pub mod site_restarts;
 pub mod site_rollbacks;
 pub mod site_setups;
+pub mod site_sources;
 pub mod site_ssh_keys;
 pub mod sites;
 pub mod ssh_keys;

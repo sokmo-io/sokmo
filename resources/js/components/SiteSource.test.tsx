@@ -1,0 +1,100 @@
+import { renderToStaticMarkup as render } from 'react-dom/server';
+import { beforeEach, expect, it, vi } from 'vite-plus/test';
+import Create from '@/pages/Sites/Create';
+import { DnsAnswer, RepositoryRows, temporaryAddress, workflowFile, type Detection } from './SiteSource';
+
+const state = vi.hoisted(() => ({
+    url: '/sites/create',
+    selected: false,
+    detection: { runtime: 'go', binary: 'api', go_command: 'api', workflow: false } as Detection,
+}));
+
+vi.mock('@inertiajs/react', () => ({
+    Link: 'a',
+    usePage: () => ({ url: state.url, props: {} }),
+    useForm: (data: object) => ({
+        data: state.selected ? { ...data, repository: 'acme/shop', branch: 'trunk' } : data,
+        errors: {},
+    }),
+}));
+vi.mock('./SiteSource', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('./SiteSource')>()),
+    useLookup: (path: string | null) => ({
+        data: !path ? undefined : path.startsWith('branches') ? { branches: ['main', 'trunk'] } : state.detection,
+    }),
+}));
+const server = { id: 'one', name: 'web', ip_address: '203.0.113.8', status: 'ready' as const };
+const second = { ...server, id: 'two', name: 'web-2' };
+beforeEach(() => {
+    state.url = '/sites/create';
+    state.selected = false;
+    state.detection = { runtime: 'go', binary: 'api', go_command: 'api', workflow: false };
+});
+it('keeps the server and domain through Connect GitHub', () => {
+    state.url += '?server=two&domain=shop.test';
+    const html = render(<Create servers={[server, second]} github_connected={false} />);
+    expect(html).toContain('Connect GitHub');
+    expect(html).toContain('/settings/github?new_site=true&amp;server=two&amp;domain=shop.test');
+    expect(html).not.toContain('Create site');
+});
+it('starts with a searchable picker and labels private repositories and push times', () => {
+    const html = render(<Create servers={[server]} github_connected />);
+    expect(html).toContain('Search repositories');
+    expect(html).not.toContain('Binary name');
+    const rows = render(
+        <RepositoryRows
+            choose={vi.fn()}
+            repositories={[
+                { full_name: 'acme/shop', private: true, pushed_at: '2026-10-10T10:00:00Z', default_branch: 'trunk' },
+            ]}
+        />,
+    );
+    expect(rows).toContain('acme/shop');
+    expect(rows).toContain('Private');
+    expect(rows).toContain('Pushed');
+});
+it('selects the repo default and only ready server, hiding detected fields and advanced defaults', () => {
+    state.selected = true;
+    const html = render(<Create github_connected servers={[server, { ...second, status: 'failed' }]} />);
+    expect(html).toContain('value="trunk" selected=""');
+    expect(html).toContain('value="one" selected=""');
+    expect(html).toContain('>Change<');
+    expect(html).not.toContain('Binary name');
+    expect(html).toContain('Use a temporary address');
+    expect(html).toMatch(/<details[^>]*>.*?Advanced.*?>Port<.*?placeholder="auto".*?Health path.*?value="\/up"/s);
+    expect(html).toContain('This repo needs a build workflow');
+    expect(html).toContain('https://github.com/acme/shop/new/trunk?filename=.github/workflows/sokmo.yml');
+    expect(html).toContain('Create site');
+});
+it('offers editable fallbacks, respects a server link and avoids guessing between servers', () => {
+    state.selected = true;
+    state.detection = { runtime: null, binary: null, go_command: null, workflow: true };
+    const view = () => render(<Create github_connected servers={[server, second]} />);
+    expect(view()).toContain('Pick a ready server');
+    state.url += '?server=two';
+    const html = view();
+    expect(html).toContain('value="two" selected=""');
+    expect(html).toContain('Binary name');
+    expect(html).toContain('value="shop"');
+    expect(html).not.toContain('needs a build workflow');
+});
+it('fills both release templates and respects Go command paths and binary overrides', () => {
+    const input = { repository: 'acme/shop', branch: 'release/web', binary_name: 'shop' };
+    for (const runtime of ['go', 'rust'] as const) {
+        const yaml = workflowFile({ ...input, runtime, command: 'api' });
+        expect(yaml).toContain("branches: ['release/web']");
+        expect(yaml).toContain("BINARY_NAME: 'shop'");
+        expect(yaml).toContain('name: sokmo-${{ github.sha }}');
+        expect(yaml).toContain('path: dist/release.tar.gz');
+        expect(yaml).toContain(runtime === 'go' ? './cmd/api' : 'resources/views');
+    }
+    expect(workflowFile({ ...input, runtime: 'go', binary_name: 'unsafe\nname' })).toBe('');
+});
+it('shows the observed records, the exact record to copy and the temporary hostname', () => {
+    const record = { name: 'app.test', record_type: 'A' as const, value: server.ip_address, addresses: ['192.0.2.1'] };
+    expect(temporaryAddress(record.value)).toBe('203-0-113-8.sslip.io');
+    const view = (status: 'missing' | 'elsewhere' | 'matches') => render(<DnsAnswer answer={{ ...record, status }} />);
+    expect(view('missing')).toMatch(/No record yet.*?>A<.*?app.test.*?203.0.113.8.*?Copy/s);
+    expect(view('elsewhere')).toContain('Points elsewhere (192.0.2.1)');
+    expect(view('matches')).toContain('Points to 203.0.113.8 ✓');
+});
