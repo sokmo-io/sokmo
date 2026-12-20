@@ -13,8 +13,6 @@ pub struct Diagnosis {
     disks: Vec<Disk>,
     postgres: Postgres,
     app_log: Vec<String>,
-    #[serde(skip)]
-    pub(crate) answered_5xx: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -25,9 +23,27 @@ struct Unit {
     sub_state: String,
     result: String,
     n_restarts: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    restarted_since: Option<bool>,
     exec_main_status: i32,
+}
+
+impl Unit {
+    fn is_crashing(&self) -> bool {
+        // Result and NRestarts can survive a successful rollback restart.
+        match self.active_state.as_str() {
+            "failed" => true,
+            "activating" | "deactivating" => self.sub_state == "auto-restart",
+            "inactive" => !matches!(self.result.as_str(), "" | "success"),
+            _ => false,
+        }
+    }
+
+    fn crash_message(&self) -> String {
+        match (self.result.as_str(), self.exec_main_status) {
+            (_, 0) => "The new release crashed on start".into(),
+            ("signal" | "core-dump", signal) => format!("The new release was killed by signal {signal}"),
+            (_, status) => format!("The new release crashed on start (exit status {status})"),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -98,7 +114,6 @@ impl Diagnosis {
                 sub_state: field("SubState=")?.into(),
                 result: field("Result=")?.into(),
                 n_restarts: field("NRestarts=")?.parse().ok()?,
-                restarted_since: field("RestartedSince=").and_then(|value| value.parse().ok()),
                 exec_main_status: field("ExecMainStatus=")?.parse().ok()?,
             })
         });
@@ -171,7 +186,6 @@ impl Diagnosis {
             disks: mounts,
             postgres,
             app_log,
-            answered_5xx: false,
         })
     }
 }
@@ -211,6 +225,26 @@ impl Cause {
         match self {
             Self::Server(items) | Self::App(items) => items,
             Self::Unknown => &[],
+        }
+    }
+
+    pub(crate) fn add_health_response(&mut self, path: &str, status: u16) {
+        let finding = match status {
+            200..=299 => return,
+            500..=599 => Finding::new(
+                "The new release answered 5xx",
+                "Check the app log for the failing request.",
+            ),
+            _ if matches!(self, Self::Unknown) => Finding::new(
+                format!("{path} answered {status}"),
+                "Check the site's health path and that the app serves it.",
+            ),
+            _ => return,
+        };
+        match self {
+            Self::Server(_) => {}
+            Self::App(items) => items.push(finding),
+            Self::Unknown => *self = Self::App(vec![finding]),
         }
     }
 }
@@ -275,27 +309,14 @@ pub fn classify(d: &Diagnosis) -> Cause {
             "Check for a memory leak and review worker memory use.",
         ));
     }
-    for unit in units {
-        if matches!(unit.result.as_str(), "exit-code" | "signal" | "core-dump")
-            || (unit.n_restarts > 0 && unit.restarted_since != Some(false))
-        {
-            let finding = Finding::new(
-                format!(
-                    "The new release crashed on start (exit status {})",
-                    unit.exec_main_status
-                ),
-                "Check the app and worker logs for startup errors.",
-            );
-            if !findings.contains(&finding) {
-                findings.push(finding);
-            }
+    for unit in units.filter(|unit| unit.is_crashing()) {
+        let finding = Finding::new(
+            unit.crash_message(),
+            "Check the app and worker logs for startup errors.",
+        );
+        if !findings.contains(&finding) {
+            findings.push(finding);
         }
-    }
-    if d.answered_5xx {
-        findings.push(Finding::new(
-            "The new release answered 5xx",
-            "Check the app log for the failing request.",
-        ));
     }
     if findings.is_empty() {
         Cause::Unknown
@@ -310,7 +331,6 @@ pub(crate) async fn inspect(
     agent: bool,
     root: bool,
     since: u64,
-    answered_5xx: bool,
 ) -> Option<Cause> {
     let mut command = crate::agent::site_diagnose(site.user[5..].parse().ok()?, since);
     if root {
@@ -330,12 +350,11 @@ pub(crate) async fn inspect(
     if !running.wait().await.ok()?.success() {
         return None;
     }
-    let mut diagnosis = if root {
+    let diagnosis = if root {
         Diagnosis::from_report(&output)?
     } else {
         Diagnosis::parse(&output).ok()?
     };
-    diagnosis.answered_5xx = answered_5xx;
     Some(classify(&diagnosis))
 }
 
@@ -394,6 +413,7 @@ mod tests {
     #[test]
     fn journal_patterns_are_case_insensitive_and_win_over_crashes() {
         let mut d = healthy();
+        d.web.active_state = "failed".into();
         d.web.result = "signal".into();
         for (line, expected) in [
             ("FATAL: too many connections", "PostgreSQL has no free connection slots"),
@@ -446,21 +466,55 @@ mod tests {
     }
 
     #[test]
-    fn startup_crashes_restarts_and_http_errors() {
+    fn only_current_failure_states_count_as_crashes() {
         let mut d = healthy();
-        let message = "The new release crashed on start (exit status 7)";
-        d.web.exec_main_status = 7;
-        for result in ["exit-code", "signal", "core-dump"] {
-            d.web.result = result.into();
-            app(&d, message);
-        }
-        d.web.result = "success".into();
-        d.web.n_restarts = 1;
-        app(&d, message);
-        d.web.restarted_since = Some(false);
+        d.web.result = "exit-code".into();
+        d.web.n_restarts = 5;
+        d.web.exec_main_status = 3;
         assert_eq!(classify(&d), Cause::Unknown);
-        d.web.n_restarts = 0;
-        d.answered_5xx = true;
-        app(&d, "The new release answered 5xx");
+        for (state, sub_state) in [("activating", "start"), ("deactivating", "stop")] {
+            d.web.active_state = state.into();
+            d.web.sub_state = sub_state.into();
+            assert_eq!(classify(&d), Cause::Unknown);
+            d.web.sub_state = "auto-restart".into();
+            app(&d, "The new release crashed on start (exit status 3)");
+        }
+        d.web.active_state = "inactive".into();
+        d.web.sub_state = "dead".into();
+        app(&d, "The new release crashed on start (exit status 3)");
+        d.web.result = "success".into();
+        assert_eq!(classify(&d), Cause::Unknown);
+    }
+
+    #[test]
+    fn failed_workers_report_signals_and_omit_zero_statuses() {
+        let mut d = healthy();
+        d.workers[0].active_state = "failed".into();
+        d.workers[0].sub_state = "failed".into();
+        for result in ["exit-code", "signal", "core-dump"] {
+            d.workers[0].result = result.into();
+            app(&d, "The new release crashed on start");
+        }
+        d.workers[0].exec_main_status = 9;
+        for result in ["signal", "core-dump"] {
+            d.workers[0].result = result.into();
+            app(&d, "The new release was killed by signal 9");
+        }
+    }
+
+    #[test]
+    fn health_path_advice_only_applies_when_no_other_finding_explains_the_failure() {
+        for status in [301, 401, 404] {
+            let mut cause = Cause::Unknown;
+            cause.add_health_response("/ready", status);
+            assert_eq!(cause.findings()[0].message, format!("/ready answered {status}"));
+        }
+        let mut cause = Cause::Unknown;
+        cause.add_health_response("/ready", 204);
+        assert_eq!(cause, Cause::Unknown);
+        cause.add_health_response("/ready", 503);
+        cause.add_health_response("/ready", 404);
+        assert_eq!(cause.findings().len(), 1);
+        assert_eq!(cause.findings()[0].message, "The new release answered 5xx");
     }
 }

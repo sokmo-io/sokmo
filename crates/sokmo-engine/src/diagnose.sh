@@ -9,15 +9,7 @@ web=$1
 if [ -z "$uid" ]; then uid=$(id -u "$role"); fi
 
 for unit do
-    properties=$(systemctl show -p Id,ActiveState,SubState,Result,NRestarts,ExecMainStatus -- "$unit")
-    printf '%s\n' "$properties"
-    # A failed restart can leave an older process and its restart counter in place.
-    if [ -n "$since" ] && printf '%s\n' "$properties" | grep -q '^NRestarts=[1-9]'; then
-        started=$(systemctl show -p ExecMainStartTimestamp --value -- "$unit" || true)
-        if [ -n "$started" ] && seconds=$(date -d "$started" +%s 2>/dev/null); then
-            if [ "$seconds" -lt "$since" ]; then echo 'RestartedSince=false'; fi
-        fi
-    fi
+    systemctl show -p Id,ActiveState,SubState,Result,NRestarts,ExecMainStatus -- "$unit"
     echo
 done
 echo '[memory]'

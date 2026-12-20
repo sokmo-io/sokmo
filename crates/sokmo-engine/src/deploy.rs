@@ -342,10 +342,10 @@ where
     for index in 3..7 {
         let planned = &steps[index];
         let started = step::start(observer, planned);
-        let mut answered_5xx = false;
+        let mut last_status = None;
         let result = if planned.key == keys::HEALTH_CHECK {
             let check = health_check(plan.site(), &plan.options, health, observer, planned).await;
-            answered_5xx = check.answered_5xx;
+            last_status = check.last_status;
             check.result
         } else {
             let run = step::run_command(runner, observer, planned, &commands[index]).await;
@@ -371,7 +371,7 @@ where
             Cause::Unknown
         } else {
             plan.scripts
-                .diagnose(runner, observer, planned, since, answered_5xx, false)
+                .diagnose(runner, observer, planned, since, last_status, false)
                 .await
         };
         step::finish(observer, planned, started, &result);
@@ -677,7 +677,7 @@ fn previous_release(control: &[String], new_sha: &str) -> Option<String> {
 
 struct HealthReport {
     result: Result<(), String>,
-    answered_5xx: bool,
+    last_status: Option<u16>,
 }
 
 /// Polls the health URL until it answers `200` or the time runs out.
@@ -692,7 +692,7 @@ where
     H: HealthChecker + ?Sized,
     O: Observer + ?Sized,
 {
-    let mut answered_5xx = false;
+    let mut last_status = None;
     let url = site.health_url();
     let deadline = Instant::now() + options.health_timeout;
     let needed = options.health_passes.max(1);
@@ -704,6 +704,7 @@ where
         let remaining = deadline.saturating_duration_since(Instant::now());
         let last = match tokio::time::timeout(remaining.max(Duration::from_millis(1)), health.check(&url)).await {
             Ok(Ok(response)) if response.is_up() => {
+                last_status = Some(response.status);
                 in_a_row += 1;
                 ever_up = true;
                 step::say(
@@ -723,7 +724,7 @@ where
                 in_a_row = 0;
                 let last = match other {
                     Ok(Ok(response)) => {
-                        answered_5xx |= (500..600).contains(&response.status);
+                        last_status = Some(response.status);
                         format!("answered {}", response.status)
                     }
                     Ok(Err(error)) => error.to_string(),
@@ -746,7 +747,7 @@ where
         }
         tokio::time::sleep(options.health_interval).await;
     };
-    HealthReport { result, answered_5xx }
+    HealthReport { result, last_status }
 }
 
 /// A curl config file line that sets `url`. Inside double quotes, curl reads `\\` and `\"` as
@@ -811,7 +812,7 @@ impl Scripts {
         let check = health_check(&self.site, options, health, observer, planned).await;
         if let Err(error) = check.result {
             let cause = self
-                .diagnose(runner, observer, planned, since, check.answered_5xx, true)
+                .diagnose(runner, observer, planned, since, check.last_status, true)
                 .await;
             return Err((format!("{RESTORED_FAILED}. {error}"), cause));
         }
@@ -825,14 +826,18 @@ impl Scripts {
         observer: &mut (impl Observer + ?Sized),
         planned: &PlannedStep,
         since: u64,
-        answered_5xx: bool,
+        last_status: Option<u16>,
         restored: bool,
     ) -> Cause {
-        let Some(mut cause) = diagnosis::inspect(runner, &self.site, self.agent, self.root, since, answered_5xx).await
-        else {
-            step::say(observer, planned, "Diagnosis unavailable.".into());
-            return Cause::Unknown;
-        };
+        let mut cause = diagnosis::inspect(runner, &self.site, self.agent, self.root, since)
+            .await
+            .unwrap_or_else(|| {
+                step::say(observer, planned, "Diagnosis unavailable.".into());
+                Cause::Unknown
+            });
+        if let Some(status) = last_status {
+            cause.add_health_response(&self.site.health_path, status);
+        }
         if restored && let Cause::App(findings) = &mut cause {
             for finding in findings {
                 finding.message = finding.message.replace("The new release", "The previous release");

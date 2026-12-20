@@ -1503,6 +1503,76 @@ async fn a_failing_previous_release_gets_a_fresh_diagnosis() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_running_previous_release_with_stale_failures_reports_only_the_health_path() {
+    let runner = fake_server();
+    let mut report: serde_json::Value = serde_json::from_str(HEALTHY).unwrap();
+    report["web"]["Result"] = "exit-code".into();
+    report["web"]["NRestarts"] = 5.into();
+    let restored = report.to_string();
+    report["web"]["ActiveState"] = "activating".into();
+    report["web"]["SubState"] = "auto-restart".into();
+    report["web"]["ExecMainStatus"] = 3.into();
+    runner.on_script("--since 12345", FakeResponse::ok().stdout(report.to_string()));
+    runner.on_key("site.diagnose", FakeResponse::ok().stdout(restored));
+
+    let mut plan = agent_plan();
+    plan.options.health_interval = plan.options.health_timeout;
+    let health = FakeHealthChecker::new([FakeHealth::Status(502), FakeHealth::Status(404)]);
+    let mut events = vec![];
+    let outcome = run_deploy(&plan, &runner, &health, &mut |e| events.push(e)).await;
+    let DeployOutcome::RolledBack {
+        restored_healthy,
+        cause,
+        ..
+    } = outcome
+    else {
+        panic!("expected rollback, got {outcome:?}");
+    };
+    assert!(!restored_healthy);
+    assert_eq!(
+        cause,
+        Cause::App(vec![Finding {
+            message: "/up answered 404".into(),
+            action: "Check the site's health path and that the app serves it.".into(),
+        }])
+    );
+    assert!(events.iter().any(|event| matches!(event, StepEvent::Output { line, .. }
+        if line.text == "The new release crashed on start (exit status 3)")));
+}
+
+#[tokio::test(start_paused = true)]
+async fn rollback_uses_the_last_http_answer_even_if_later_requests_time_out() {
+    let runner = fake_server();
+    runner.on_key("site.diagnose", FakeResponse::ok().stdout(HEALTHY));
+    let mut site = site(Runtime::Rust);
+    site.health_path = "/ready".into();
+    let plan = RollbackPlan::new(&server("sokmo"), site, NEW, fast()).unwrap();
+    let health = FakeHealthChecker::new([
+        FakeHealth::Status(503),
+        FakeHealth::Status(401),
+        FakeHealth::Error("timed out".into()),
+    ]);
+    let outcome = run_rollback(&plan, &runner, &health, &mut |_| {}).await;
+    assert!(matches!(outcome, RollbackOutcome::Failed {cause: Cause::App(items), ..}
+        if items.len() == 1 && items[0].message == "/ready answered 401"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_crash_after_rollback_names_the_previous_release_and_takes_priority_over_a_404() {
+    let runner = fake_server();
+    let mut report: serde_json::Value = serde_json::from_str(HEALTHY).unwrap();
+    report["web"]["ActiveState"] = "failed".into();
+    report["web"]["SubState"] = "failed".into();
+    report["web"]["Result"] = "signal".into();
+    report["web"]["ExecMainStatus"] = 9.into();
+    runner.on_key("site.diagnose", FakeResponse::ok().stdout(report.to_string()));
+    let plan = RollbackPlan::new(&server("sokmo"), site(Runtime::Rust), NEW, fast()).unwrap();
+    let outcome = run_rollback(&plan, &runner, &FakeHealthChecker::always(404), &mut |_| {}).await;
+    assert!(matches!(outcome, RollbackOutcome::Failed {cause: Cause::App(items), ..}
+        if items.len() == 1 && items[0].message == "The previous release was killed by signal 9"));
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_old_agent_or_invalid_json_cannot_stop_rollback() {
     for response in [
         FakeResponse::exit(1).stderr("Unknown operation"),
