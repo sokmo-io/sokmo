@@ -297,6 +297,20 @@ pub enum Provider {
     Hetzner,
     /// An AWS EC2 instance.
     Aws,
+    /// A Vultr server.
+    Vultr,
+    /// An Akamai (Linode) server.
+    Akamai,
+    /// A Google Cloud instance.
+    Google,
+    /// An UpCloud server.
+    Upcloud,
+    /// A Hostinger server.
+    Hostinger,
+    /// A Contabo server.
+    Contabo,
+    /// An OVHcloud server.
+    Ovh,
     /// A server the team brought itself.
     Custom,
 }

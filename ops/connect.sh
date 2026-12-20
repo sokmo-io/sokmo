@@ -48,6 +48,21 @@ CONFIG
 
 # @APT_MIRRORS@
 
+detect_provider() {
+    for field in sys_vendor product_name bios_vendor; do
+        case $(cat "/sys/class/dmi/id/$field" 2>/dev/null | tr '[:upper:]' '[:lower:]') in
+            *digitalocean*) echo digitalocean; return ;;
+            *hetzner*) echo hetzner; return ;;
+            *amazon*) echo aws; return ;;
+            *vultr*) echo vultr; return ;;
+            *linode*|*akamai*) echo akamai; return ;;
+            *google*) echo google; return ;;
+            *upcloud*) echo upcloud; return ;;
+        esac
+    done
+    echo custom
+}
+
 # Prefer the address seen by the panel only if it belongs to this machine.
 addresses() {
     ip -o address show scope global 2>/dev/null | awk '{split($4,a,"/"); print a[1]}'
@@ -120,6 +135,7 @@ main() {
     done
 
     host=$(hostname | tr -cd 'a-zA-Z0-9._-')
+    provider=$(detect_provider)
     ips=$(addresses)
     ipv4=$(printf '%s\n' "$ips" | awk -F. -v src="$source_ip" '
         NF==4 && /^[0-9.]+$/ && $1>0 && $1<224 && $1!=10 && $1!=127 &&
@@ -164,7 +180,7 @@ main() {
     fi
 
     if ! reply=$(send_report <<REPORT
-{"hostname":"$host","ipv4":$ipv4,"ipv6":$ipv6,"ports":[$ports],"host_key":"$host_key","root_keys":[$fingerprints],
+{"hostname":"$host","provider":"$provider","ipv4":$ipv4,"ipv6":$ipv6,"ports":[$ports],"host_key":"$host_key","root_keys":[$fingerprints],
 "ram_mb":$ram,"cpus":$cpus,"disk_mb":$disk,"free_mb":$free,"ubuntu":$ubuntu,"x86_64":$arch,"systemd":$systemd,
 "container":$container,"panel":$panel,"mirrors":$mirrors,"failed_mirrors":[${failed_mirrors:-}],"root_login":$root_login,"installed":$installed}
 REPORT

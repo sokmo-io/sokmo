@@ -496,7 +496,7 @@ impl PanelApi for Panel {
                 if !user.can(ServerPolicy::create, ()).await.map_err(internal)? {
                     return Err(admin_required());
                 }
-                let command = actions::connect::draft(&user, None, POSTGRES_DEFAULT)
+                let command = actions::connect::draft(&user, None, POSTGRES_DEFAULT, None)
                     .await
                     .map_err(internal)?;
                 Ok(sokmo_mcp::ConnectCommand {
@@ -534,6 +534,13 @@ impl PanelApi for Panel {
                             crate::models::Provider::Digitalocean => sokmo_mcp::Provider::Digitalocean,
                             crate::models::Provider::Hetzner => sokmo_mcp::Provider::Hetzner,
                             crate::models::Provider::Aws => sokmo_mcp::Provider::Aws,
+                            crate::models::Provider::Vultr => sokmo_mcp::Provider::Vultr,
+                            crate::models::Provider::Akamai => sokmo_mcp::Provider::Akamai,
+                            crate::models::Provider::Google => sokmo_mcp::Provider::Google,
+                            crate::models::Provider::Upcloud => sokmo_mcp::Provider::Upcloud,
+                            crate::models::Provider::Hostinger => sokmo_mcp::Provider::Hostinger,
+                            crate::models::Provider::Contabo => sokmo_mcp::Provider::Contabo,
+                            crate::models::Provider::Ovh => sokmo_mcp::Provider::Ovh,
                             crate::models::Provider::Custom => sokmo_mcp::Provider::Custom,
                         },
                         size_label: Some(server.size_label).filter(|label| !label.is_empty()),

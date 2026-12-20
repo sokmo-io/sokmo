@@ -1,7 +1,7 @@
 mod support;
 
 use app::jobs::ProvisionServer;
-use app::models::{AccessToken, ConnectToken, Server, ServerStatus, SshKey, TeamRole, User};
+use app::models::{AccessToken, ConnectToken, Provider, Server, ServerStatus, SshKey, TeamRole, User};
 use app::services::ssh_keys;
 use laravel::model::{create, update};
 use laravel::queue;
@@ -18,7 +18,7 @@ async fn command(app: &Application, user: &User) -> laravel::Result<(Server, Str
     let response = app
         .post("/servers/connect")
         .acting_as(user)
-        .json(json!({"name":"","postgres_version":18}))
+        .json(json!({"name":"","provider":"","postgres_version":18}))
         .await;
     response.assert_ok().assert_header_contains("cache-control", "no-store");
     let body = response.json();
@@ -180,6 +180,7 @@ async fn validated_report_pins_once_and_starts_for_matching_owner(app: Applicati
     })
     .await?;
     body["root_keys"] = json!([fingerprint]);
+    body["provider"] = json!("google");
     let result = app
         .post(&endpoint)
         .header("x-forwarded-proto", "https")
@@ -191,6 +192,7 @@ async fn validated_report_pins_once_and_starts_for_matching_owner(app: Applicati
     assert_eq!(saved.host_key.as_deref(), body["host_key"].as_str());
     assert!(saved.host_key_trusted_at.is_some());
     assert_eq!(saved.name, "node1");
+    assert_eq!(saved.provider, Provider::Google);
     assert_eq!(saved.ip_address.to_string(), "203.0.113.4");
     assert_eq!(saved.ssh_port, 2222);
     assert_eq!(saved.status, ServerStatus::Provisioning);
@@ -210,6 +212,107 @@ async fn validated_report_pins_once_and_starts_for_matching_owner(app: Applicati
         json!({"action":"server.connect.use","team_id":user.current_team_id}),
     )
     .await;
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
+async fn a_manual_provider_survives_command_renewal(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    let created = app
+        .post("/servers/connect")
+        .acting_as(&user)
+        .json(json!({"provider":"custom"}))
+        .await;
+    created.assert_ok();
+    let id = created.json()["id"].as_str().unwrap().to_owned();
+    let renewed = app
+        .post(format!("/servers/{id}/connect"))
+        .acting_as(&user)
+        .json(json!({}))
+        .await;
+    renewed.assert_ok();
+    let command = renewed.json();
+    let url = command["command"]
+        .as_str()
+        .unwrap()
+        .split_whitespace()
+        .nth(2)
+        .unwrap()
+        .strip_prefix("https://panel.test")
+        .unwrap();
+    let mut body = report();
+    body["provider"] = json!("hetzner");
+    app.post(format!("{url}/report"))
+        .header("x-forwarded-proto", "https")
+        .json(body)
+        .await
+        .assert_ok();
+    app.get(format!("/servers/{id}"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("server.provider", "custom");
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
+async fn provider_corrections_survive_another_report(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    let (server, url) = command(&app, &user).await?;
+    let path = format!("/servers/{}", server.public_id);
+    let mut body = report();
+    body["ram_mb"] = json!(512);
+    body["provider"] = json!("aws; untrusted");
+    let send = |body| {
+        app.post(format!("{url}/report"))
+            .header("x-forwarded-proto", "https")
+            .json(body)
+    };
+    send(body.clone()).await.assert_ok();
+    let token = ConnectToken::for_server(server.id).await?.unwrap();
+    assert_eq!(token.report.unwrap()["facts"]["provider"], "custom");
+    assert_eq!(Server::find_or_fail(server.id).await?.provider, Provider::Custom);
+
+    body["provider"] = json!("vultr");
+    send(body.clone()).await.assert_ok();
+    app.get(&path)
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("server.provider", "vultr");
+    let edit = |provider| {
+        app.put(&path).acting_as(&user).from(&path).form([
+            ("name", "node1"),
+            ("ip_address", "203.0.113.4"),
+            ("ssh_port", "2222"),
+            ("provider", provider),
+        ])
+    };
+    edit("unknown").await.assert_redirect_back_with_errors(&["provider"]);
+    for (choice, expected) in [("akamai", Provider::Akamai), ("custom", Provider::Custom)] {
+        edit(choice).await.assert_redirect_to(&path);
+        assert_eq!(Server::find_or_fail(server.id).await?.provider, expected);
+        send(body.clone()).await.assert_ok();
+        assert_eq!(Server::find_or_fail(server.id).await?.provider, expected);
+    }
+    let mut ready = Server::find_or_fail(server.id).await?;
+    update!(ready {
+        status: ServerStatus::Ready
+    })
+    .await?;
+    edit("upcloud").await.assert_redirect_to(&path);
+    assert_eq!(Server::find_or_fail(server.id).await?.provider, Provider::Upcloud);
+    app.put(&path)
+        .acting_as(&user)
+        .from(&path)
+        .form([
+            ("name", "node1"),
+            ("ip_address", "203.0.113.5"),
+            ("ssh_port", "2222"),
+            ("provider", "aws"),
+        ])
+        .await
+        .assert_redirect_back_with_errors(&["server"]);
     Ok(())
 }
 

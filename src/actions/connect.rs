@@ -46,20 +46,25 @@ pub(crate) fn validated_origin(raw: &str) -> laravel::Result<String> {
     Ok(origin)
 }
 
-pub async fn draft(user: &User, name: Option<&str>, postgres_version: i16) -> laravel::Result<Command> {
+pub async fn draft(
+    user: &User,
+    name: Option<&str>,
+    postgres_version: i16,
+    provider: Option<Provider>,
+) -> laravel::Result<Command> {
     let keys = ssh_keys::generate("sokmo@bootstrap")?;
     laravel::db::transaction(async |_| {
         let server = create!(Server {
             team_id: user.current_team_id,
             name: name.unwrap_or("new-server"),
-            provider: Provider::Custom,
+            provider: provider.unwrap_or_default(),
             ip_address: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             postgres_version,
             ssh_private_key: keys.private_key,
             ssh_public_key: keys.public_key,
         })
         .await?;
-        issue(user, &server, name.is_none()).await
+        issue(user, &server, name.is_none(), provider.is_none()).await
     })
     .await
 }
@@ -79,13 +84,14 @@ pub async fn renew(user: &User, server: &Server) -> laravel::Result<Command> {
             return Err(laravel::abort(404));
         }
         let use_hostname = token.use_hostname;
+        let detect_provider = token.detect_provider;
         token.delete().await?;
-        issue(user, &current, use_hostname).await
+        issue(user, &current, use_hostname, detect_provider).await
     })
     .await
 }
 
-async fn issue(user: &User, server: &Server, use_hostname: bool) -> laravel::Result<Command> {
+async fn issue(user: &User, server: &Server, use_hostname: bool, detect_provider: bool) -> laravel::Result<Command> {
     let panel = origin()?;
     let secret = laravel::str::random(48);
     let expires_at = laravel::now().plus(1.hours()).timestamp();
@@ -96,6 +102,7 @@ async fn issue(user: &User, server: &Server, use_hostname: bool) -> laravel::Res
         token_hash: AccessToken::hash(&secret),
         expires_at,
         use_hostname,
+        detect_provider,
     })
     .await?;
     AuditLog::user(
@@ -149,6 +156,8 @@ pub async fn start(mut server: Server, console_access: bool) -> laravel::Result<
 #[serde(deny_unknown_fields)]
 pub(crate) struct Report {
     hostname: String,
+    #[serde(default, deserialize_with = "reported_provider")]
+    provider: Provider,
     ipv4: Option<Ipv4Addr>,
     ipv6: Option<Ipv6Addr>,
     ports: Vec<u16>,
@@ -170,7 +179,23 @@ pub(crate) struct Report {
     installed: bool,
 }
 
+fn reported_provider<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Provider, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(match value {
+        Value::String(_) => serde_json::from_value(value).unwrap_or_default(),
+        _ => Provider::Custom,
+    })
+}
+
 impl Report {
+    fn provider_for(&self, current: Provider, detect: bool) -> Provider {
+        if detect && current == Provider::Custom {
+            self.provider
+        } else {
+            current
+        }
+    }
+
     fn requirements(&self) -> [(&'static str, bool, &'static str); 10] {
         [
             ("Ubuntu 24.04", self.ubuntu, "Use Ubuntu 24.04."),
@@ -337,6 +362,7 @@ pub(crate) async fn record(
     }
     update!(server {
         name: &name,
+        provider: report.provider_for(server.provider, token.detect_provider),
         ip_address: ip,
         ssh_port: port,
         size_label: format!(
@@ -372,6 +398,24 @@ pub(crate) async fn record(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reported_providers_require_exact_enum_names() {
+        for id in ["digitalocean", "hetzner", "aws", "vultr", "akamai", "google", "upcloud"] {
+            let provider = reported_provider(json!(id)).unwrap();
+            assert_eq!(json!(provider), id);
+        }
+        for value in [
+            json!("Amazon"),
+            json!("AWS"),
+            json!("aws "),
+            json!({"aws":null}),
+            Value::Null,
+        ] {
+            assert_eq!(reported_provider(value).unwrap(), Provider::Custom);
+        }
+    }
+
     #[test]
     fn reports_require_public_addresses_valid_keys_and_full_checks() {
         let key = ssh_keys::generate("").unwrap().public_key;
@@ -380,6 +424,11 @@ mod tests {
            "ubuntu":true,"x86_64":true,"systemd":true,"container":false,"panel":true,"mirrors":true,
            "root_login":true,"installed":true}))
         .unwrap();
+        assert_eq!(report.provider, Provider::Custom);
+        report.provider = Provider::Google;
+        assert_eq!(report.provider_for(Provider::Custom, true), Provider::Google);
+        assert_eq!(report.provider_for(Provider::Hetzner, false), Provider::Hetzner);
+        assert_eq!(report.provider_for(Provider::Custom, false), Provider::Custom);
         report.validate().unwrap();
         assert!(report.failures().is_empty());
         report.ram_mb = 900;

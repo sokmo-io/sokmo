@@ -13,7 +13,7 @@ export type PublicId = string;
 export type Timestamp = string;
 
 export type ServerStatus = 'waiting' | 'provisioning' | 'ready' | 'failed';
-export type ServerProvider = 'digitalocean' | 'hetzner' | 'aws' | 'custom';
+export type ServerProvider = (typeof import('@/components/icons/Chips').providerChoices)[number];
 export type SiteStatus = 'up' | 'down' | 'deploying' | 'waiting';
 export type Runtime = 'rust' | 'go' | 'php';
 export type DeploymentStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'rolled_back';

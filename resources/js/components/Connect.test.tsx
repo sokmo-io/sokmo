@@ -1,3 +1,7 @@
+// @vitest-environment happy-dom
+import { router } from '@inertiajs/react';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it, vi } from 'vite-plus/test';
 import type { ServerDetail } from '@/types/models';
@@ -5,12 +9,11 @@ import Create from '@/pages/Servers/Create';
 import Show from '@/pages/Servers/Show';
 import { handoff } from '@/lib/installCommand';
 
-vi.mock('@inertiajs/react', () => ({
+vi.mock('@inertiajs/react', async (original) => ({
+    ...(await original<typeof import('@inertiajs/react')>()),
     Link: 'a',
-    router: {},
     usePage: () => ({ props: {} }),
     usePoll: () => ({ start: vi.fn(), stop: vi.fn() }),
-    useForm: (data: unknown) => ({ data, errors: {} }),
     useHttp: (data: unknown) => ({ data, errors: {} }),
 }));
 const expires_at = '2099-01-01T01:00:00Z';
@@ -35,9 +38,46 @@ const server: ServerDetail = {
 function view(changes: Partial<ServerDetail>) {
     return renderToStaticMarkup(<Show server={{ ...server, ...changes }} sites={[]} steps={[]} can_manage />);
 }
-it('asks for an optional name and keeps PostgreSQL 18 in Advanced', () => {
+it('opens with the detected provider and submits the selected correction', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const put = vi.spyOn(router, 'put').mockImplementation(() => {});
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    try {
+        const connection = { expires_at, reported: true, active: false, failures: [] };
+        act(() =>
+            root.render(
+                <Show server={{ ...server, connection, provider: 'google' }} sites={[]} steps={[]} can_manage />,
+            ),
+        );
+        const edit = [...document.querySelectorAll('button')].find((button) => button.textContent === 'Edit');
+        act(() => edit!.click());
+        const select = document.querySelector<HTMLSelectElement>('dialog[open] select[name="provider"]')!;
+        expect(select.value).toBe('google');
+        expect(select.selectedOptions[0].textContent).toBe('Google Cloud');
+        act(() => {
+            select.value = 'hetzner';
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+        act(() => select.form!.requestSubmit());
+        expect(put).toHaveBeenCalledWith(
+            '/servers/one',
+            expect.objectContaining({ provider: 'hetzner' }),
+            expect.anything(),
+        );
+    } finally {
+        act(() => root.unmount());
+        document.body.replaceChildren();
+        put.mockRestore();
+        vi.unstubAllGlobals();
+    }
+});
+it('offers optional provider logos, an optional name, and PostgreSQL 18 in Advanced', () => {
     const html = renderToStaticMarkup(<Create postgres_default={18} postgres_versions={[19, 18, 17]} />);
-    expect(html.match(/<input/g)).toHaveLength(1);
+    // 11 provider choices (none picked: Sokmo detects it) and the name field.
+    expect(html.match(/<input/g)).toHaveLength(12);
+    expect(html).not.toContain('checked=""');
+    expect(html).toContain('Sokmo detects it if you skip');
+    expect(html).toMatch(/DigitalOcean.*?Hetzner.*?Own server/s);
     expect(html).toMatch(/>Cancel<.*?>Get the install command<.*?<aside.*?Before you start/s);
     expect(html).toContain('<details>');
     expect(html).toContain('selected="">18');

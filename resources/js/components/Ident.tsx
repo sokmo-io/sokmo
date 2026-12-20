@@ -81,7 +81,7 @@ const kindLabel: Record<IdentKind, string> = {
 };
 
 const iconButton =
-    'relative z-[1] inline-grid size-4 shrink-0 place-items-center rounded-sm text-fg-subtle transition-[opacity,color] duration-100 hover:bg-hover hover:text-fg pointer-coarse:size-7';
+    'tap-compact relative z-[1] inline-grid size-4 shrink-0 place-items-center rounded-sm text-fg-subtle transition-[opacity,color] duration-100 hover:bg-hover hover:text-fg pointer-coarse:size-7';
 
 /**
  * A machine identifier (SHA, IP, unit, domain) in mono that does something:

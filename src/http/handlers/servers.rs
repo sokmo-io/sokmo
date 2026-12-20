@@ -27,7 +27,6 @@ pub struct NewServer {
     #[serde(default = "default_ssh_port")]
     #[validate(between(1, 65535))]
     pub ssh_port: i32,
-    #[validate(one_of([Provider::Digitalocean, Provider::Hetzner, Provider::Aws, Provider::Custom]))]
     pub provider: Provider,
     #[fill(skip)]
     #[validate(max_length(64))]
@@ -155,6 +154,7 @@ pub async fn store(
 #[laravel::input]
 #[validate(authorize(ServerPolicy::provision, route))]
 pub struct EditServer {
+    provider: Option<Provider>,
     #[validate(required, max_length(64), regex(r"\A[a-z0-9][a-z0-9-]*\z").message("Use lowercase letters, digits and dashes."))]
     name: String,
     ip_address: IpAddr,
@@ -173,18 +173,26 @@ pub async fn update(
             .lock_for_update()
             .first_or_fail()
             .await?;
-        if current.status != ServerStatus::Waiting {
+        let connection_changed =
+            input.name != current.name || input.ip_address != current.ip_address || input.ssh_port != current.ssh_port;
+        let provider_only = !connection_changed && input.provider.is_some();
+        if current.status != ServerStatus::Waiting && !(current.status == ServerStatus::Ready && provider_only) {
             invalid!(server => "Setup has started. You can no longer edit this server.");
         }
         if input.ip_address.is_unspecified() {
             invalid!(ip_address => "Enter the server’s IP address.");
         }
-        if let Some(mut token) = ConnectToken::for_server(current.id).await? {
-            if token.report.is_none() {
+        if current.status == ServerStatus::Waiting
+            && let Some(mut token) = ConnectToken::for_server(current.id).await?
+        {
+            if provider_only {
+                update!(token { detect_provider: false }).await?;
+            } else if token.report.is_none() {
                 token.delete().await?;
             } else {
                 update!(token {
                     used_at: token.used_at.or_else(|| Some(laravel::now().timestamp())),
+                    detect_provider: token.detect_provider && input.provider.is_none(),
                     use_hostname: token.use_hostname && input.name == current.name
                 })
                 .await?;
@@ -192,6 +200,7 @@ pub async fn update(
         }
         update!(current {
             name: &input.name,
+            provider: input.provider.unwrap_or(current.provider),
             ip_address: input.ip_address,
             ssh_port: input.ssh_port
         })

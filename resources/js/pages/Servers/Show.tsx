@@ -2,7 +2,7 @@ import { StatusChip } from '@/components/SettingsNav';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { FormLayout, Context } from '@/layouts/FormLayout';
 import { ActionBar } from '@/components/ActionBar';
-import { Field, TextInput } from '@/components/Field';
+import { Field, Select, TextInput } from '@/components/Field';
 import { router, useHttp, usePage, useForm, Link } from '@inertiajs/react';
 import { commandFor, handoff, type InstallCommand } from '@/lib/installCommand';
 import { useRef, useEffect, useState, type ReactNode } from 'react';
@@ -17,7 +17,7 @@ import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { StepChecklist, type ChecklistItem } from '@/components/Steps';
 import { ChevronRight, Plus } from '@/components/icons';
-import { ProviderChip, providerName, RuntimeChip } from '@/components/icons/Chips';
+import { ProviderChip, providerChoices, ProviderMark, providerName, RuntimeChip } from '@/components/icons/Chips';
 import { copyText, Ident, sshCommand } from '@/components/Ident';
 import { Kpi, type KpiTone } from '@/components/Kpi';
 import { Menu, type MenuItem } from '@/components/Menu';
@@ -302,7 +302,7 @@ export default function ServersShow({
                 }
                 actions={
                     <>
-                        {waiting && canManage && <EditServer server={server} />}
+                        {canManage && (waiting || ready) && <EditServer server={server} />}
                         <Menu label={`More actions for ${server.name}`} items={menu} />
                         {ready && canManage && sites.length > 0 && (
                             <Button href={`/sites/create?server=${server.id}`} icon="site" variant="primary">
@@ -1646,8 +1646,12 @@ function StepNumber({ n }: { n: number }) {
 /** A disclosure row that reads like a box header, with a turning chevron. */
 function Summary({ children }: { children: ReactNode }) {
     return (
-        <summary className="focus-inset flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-lg px-4 text-title text-fg hover:bg-hover [&::-webkit-details-marker]:hidden">
-            <ChevronRight size={16} aria-hidden="true" className="ui-chevron shrink-0 text-fg-2 group-open:rotate-90" />
+        <summary className="focus-inset flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-lg px-4 py-2 text-ui font-medium text-fg-2 hover:bg-hover hover:text-fg [&::-webkit-details-marker]:hidden">
+            <ChevronRight
+                size={14}
+                aria-hidden="true"
+                className="ui-chevron shrink-0 text-fg-subtle group-open:rotate-90"
+            />
             {children}
         </summary>
     );
@@ -1849,8 +1853,10 @@ function Waiting({ server, reveal }: { server: ServerDetail; reveal: boolean }) 
 }
 function EditServer({ server, manual = false }: { server: ServerDetail; manual?: boolean }) {
     const [open, setOpen] = useState(false);
+    const waiting = server.status === 'waiting';
     const form = useForm({
         name: server.name,
+        provider: server.provider,
         ip_address: server.ip_address === '0.0.0.0' ? '' : server.ip_address,
         ssh_port: String(server.ssh_port),
     });
@@ -1863,8 +1869,8 @@ function EditServer({ server, manual = false }: { server: ServerDetail; manual?:
     };
     return (
         <>
-            <Button variant="default" onClick={() => setOpen(true)}>
-                {manual ? 'Enter server details' : 'Edit'}
+            <Button size="sm" variant="default" onClick={() => setOpen(true)}>
+                {manual ? 'Enter server details' : waiting ? 'Edit' : 'Edit provider'}
             </Button>
             <Dialog open={open} title="Edit server" onClose={close} locked={form.processing}>
                 <form
@@ -1882,34 +1888,66 @@ function EditServer({ server, manual = false }: { server: ServerDetail; manual?:
                         });
                     }}
                 >
-                    {(
-                        [
-                            ['name', 'Name'],
-                            ['ip_address', 'IP address'],
-                            ['ssh_port', 'SSH port'],
-                        ] as const
-                    ).map(([key, label]) => (
-                        <Field key={key} label={label} error={form.errors[key]}>
-                            {({ id, describedBy, invalid }) => (
-                                <TextInput
+                    <Field label="Provider" error={form.errors.provider}>
+                        {({ id, describedBy, invalid }) => (
+                            <div className="relative w-fit">
+                                <ProviderMark
+                                    provider={form.data.provider}
+                                    size={16}
+                                    className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2"
+                                />
+                                <Select
                                     id={id}
+                                    name="provider"
                                     aria-describedby={describedBy}
                                     aria-invalid={invalid}
-                                    type={key === 'ssh_port' ? 'number' : 'text'}
-                                    required
-                                    value={form.data[key]}
-                                    onChange={(e) => form.setData(key, e.target.value)}
-                                />
-                            )}
-                        </Field>
-                    ))}
+                                    className="pl-9"
+                                    value={form.data.provider}
+                                    onChange={(e) =>
+                                        form.setData('provider', e.target.value as ServerDetail['provider'])
+                                    }
+                                >
+                                    {providerChoices.map((choice) => (
+                                        <option key={choice} value={choice}>
+                                            {providerName(choice)}
+                                        </option>
+                                    ))}
+                                </Select>
+                            </div>
+                        )}
+                    </Field>
+                    {waiting &&
+                        (
+                            [
+                                ['name', 'Name'],
+                                ['ip_address', 'IP address'],
+                                ['ssh_port', 'SSH port'],
+                            ] as const
+                        ).map(([key, label]) => (
+                            <Field key={key} label={label} error={form.errors[key]}>
+                                {({ id, describedBy, invalid }) => (
+                                    <TextInput
+                                        id={id}
+                                        aria-describedby={describedBy}
+                                        aria-invalid={invalid}
+                                        type={key === 'ssh_port' ? 'number' : 'text'}
+                                        required
+                                        value={form.data[key]}
+                                        onChange={(e) => form.setData(key, e.target.value)}
+                                    />
+                                )}
+                            </Field>
+                        ))}
                     <FormAlert
                         messages={Object.entries(form.errors)
                             .filter(([key]) => key === 'server')
                             .map(([, value]) => value)}
                     />
-                    <ActionBar cancel={close} busy={form.processing}>
-                        <Button type="submit" loading={form.processing}>
+                    <ActionBar>
+                        <Button size="sm" variant="default" onClick={close} disabled={form.processing}>
+                            Cancel
+                        </Button>
+                        <Button size="sm" type="submit" loading={form.processing}>
                             Save changes
                         </Button>
                     </ActionBar>

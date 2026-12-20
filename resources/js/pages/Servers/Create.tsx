@@ -1,5 +1,5 @@
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
-import { BrandMark } from '@/components/icons/Chips';
+import { BrandMark, ProviderMark, providerChoices, providerName } from '@/components/icons/Chips';
 import { Icon } from '@/components/Icon';
 import type { ReactNode } from 'react';
 import { FormLayout, Context } from '@/layouts/FormLayout';
@@ -18,8 +18,10 @@ interface ServersCreateProps {
 }
 
 export default function ServersCreate({ postgres_versions, postgres_default }: ServersCreateProps) {
-    const form = useHttp<{ name: string; postgres_version: number }, InstallCommand>({
+    const form = useHttp<{ name: string; provider?: string; postgres_version: number }, InstallCommand>({
         name: '',
+        // Left out until one is picked: the install command then reads it from the machine.
+        provider: undefined,
         postgres_version: postgres_default,
     });
     const [error, setError] = useState('');
@@ -84,6 +86,40 @@ export default function ServersCreate({ postgres_versions, postgres_default }: S
                             void submit();
                         }}
                     >
+                        <fieldset>
+                            <legend className="mb-2 flex w-full flex-wrap items-baseline justify-between gap-x-2 text-[12.5px] font-medium text-fg">
+                                Where is it hosted?
+                                <span className="text-[12px] font-normal text-fg-muted">
+                                    Optional · Sokmo detects it if you skip
+                                </span>
+                            </legend>
+                            <div
+                                role="radiogroup"
+                                aria-label="Server provider"
+                                className="grid grid-cols-3 gap-2 sm:grid-cols-4 xl:grid-cols-6"
+                            >
+                                {providerChoices.map((choice) => (
+                                    <label
+                                        key={choice}
+                                        className="ui-lift flex h-[72px] cursor-pointer flex-col items-center justify-center gap-1.5 rounded-lg border border-line bg-subtle px-1 text-center text-[11.5px] leading-tight text-fg-2 transition-[border-color,background-color,color] duration-150 hover:border-line-strong has-checked:border-accent-line has-checked:bg-accent-muted has-checked:text-fg has-focus-visible:outline-2 has-focus-visible:outline-accent-fg"
+                                    >
+                                        <input
+                                            className="sr-only"
+                                            type="radio"
+                                            name="provider"
+                                            value={choice}
+                                            checked={form.data.provider === choice}
+                                            onChange={() => form.setData('provider', choice)}
+                                        />
+                                        <ProviderMark provider={choice} />
+                                        {providerName(choice)}
+                                    </label>
+                                ))}
+                            </div>
+                            {form.errors.provider && (
+                                <p className="mt-1.5 text-ui text-danger-fg">{form.errors.provider}</p>
+                            )}
+                        </fieldset>
                         <Field label="Name (optional)" error={form.errors.name}>
                             {({ id, describedBy, invalid }) => (
                                 <TextInput

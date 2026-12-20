@@ -1,5 +1,8 @@
 import {
     SiAkamai,
+    SiContabo,
+    SiHostinger,
+    SiOvh,
     SiCaddy,
     SiDigitalocean,
     SiGo,
@@ -26,7 +29,11 @@ const providers: Record<string, Brand> = {
     akamai: { name: 'Akamai', mark: SiAkamai },
     linode: { name: 'Linode', mark: SiAkamai },
     googlecloud: { name: 'Google Cloud', mark: SiGooglecloud },
+    google: { name: 'Google Cloud', mark: SiGooglecloud },
     upcloud: { name: 'UpCloud', mark: SiUpcloud },
+    hostinger: { name: 'Hostinger', mark: SiHostinger },
+    contabo: { name: 'Contabo', mark: SiContabo },
+    ovh: { name: 'OVHcloud', mark: SiOvh },
     aws: { name: 'AWS', mark: Cloud },
     custom: { name: 'Own server', mark: Server },
 };
@@ -75,4 +82,48 @@ export function RuntimeChip({ runtime, className }: { runtime: string; className
 export function BrandMark({ name, size = 16, className }: { name: string; size?: number; className?: string }) {
     const Mark = brand(software, name, Terminal).mark;
     return <Mark aria-hidden="true" focusable="false" size={size} className={cn('shrink-0', className)} />;
+}
+
+/** The providers a server can be on, in the order the Add server picker shows them. */
+export const providerChoices = [
+    'digitalocean',
+    'hetzner',
+    'vultr',
+    'aws',
+    'akamai',
+    'google',
+    'hostinger',
+    'contabo',
+    'ovh',
+    'upcloud',
+    'custom',
+] as const;
+
+/** A provider's mark in its brand colour (the neutral glyph for AWS and own servers). Decorative. */
+export function ProviderMark({
+    provider,
+    size = 20,
+    className,
+}: {
+    provider: string;
+    size?: number;
+    className?: string;
+}) {
+    const Mark = brand(providers, provider, Server).mark;
+    const branded = provider !== 'aws' && provider !== 'custom';
+    return (
+        <Mark
+            aria-hidden="true"
+            focusable="false"
+            size={size}
+            {...(branded ? { color: 'default' } : {})}
+            // OVHcloud's navy disappears on a dark canvas: lift it there only.
+            className={cn(
+                'shrink-0',
+                !branded && 'text-fg-2',
+                provider === 'ovh' && 'dark:brightness-[2.2]',
+                className,
+            )}
+        />
+    );
 }

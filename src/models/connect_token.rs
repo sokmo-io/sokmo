@@ -11,6 +11,8 @@ pub struct ConnectToken {
     #[serde(skip)]
     pub token_hash: String,
     pub use_hostname: bool,
+    #[default]
+    pub detect_provider: bool,
     pub expires_at: Timestamp,
     pub used_at: Option<Timestamp>,
     #[serde(skip)]

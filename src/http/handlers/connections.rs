@@ -1,5 +1,5 @@
 use crate::actions::connect::{self, Report};
-use crate::models::{AccessToken, ConnectToken, POSTGRES_DEFAULT, Server, ServerPolicy, ServerStatus, User};
+use crate::models::{AccessToken, ConnectToken, POSTGRES_DEFAULT, Provider, Server, ServerPolicy, ServerStatus, User};
 use crate::services::ssh_keys;
 use laravel::prelude::*;
 use laravel::validation::invalid;
@@ -10,6 +10,7 @@ use std::net::IpAddr;
 pub struct Draft {
     #[validate(max_length(64), regex(r"\A[a-z0-9][a-z0-9-]*\z").message("Use lowercase letters, digits and dashes."))]
     name: Option<String>,
+    provider: Option<Provider>,
     #[validate(between(17, 19))]
     postgres_version: Option<i16>,
 }
@@ -22,6 +23,7 @@ pub async fn store(Authenticated(user): Authenticated<User>, Valid(input): Valid
         &user,
         input.name.as_deref(),
         input.postgres_version.unwrap_or(POSTGRES_DEFAULT),
+        input.provider,
     )
     .await?;
     Ok(Json(command).with_header("cache-control", "no-store"))
@@ -170,6 +172,40 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn provider_detection_reads_only_local_dmi_fields() {
+        let script = include_str!("../../../ops/connect.sh")
+            .strip_suffix("main\n")
+            .unwrap()
+            .replace("/sys/class/dmi/id", ".");
+        for (field, vendor, expected) in [
+            ("sys_vendor", "DigitalOcean", "digitalocean"),
+            ("product_name", "Hetzner Cloud", "hetzner"),
+            ("sys_vendor", "Amazon EC2", "aws"),
+            ("bios_vendor", "Amazon", "aws"),
+            ("sys_vendor", "Vultr", "vultr"),
+            ("sys_vendor", "Linode", "akamai"),
+            ("product_name", "Akamai", "akamai"),
+            ("product_name", "Google Compute Engine", "google"),
+            ("sys_vendor", "UpCloud", "upcloud"),
+            ("sys_vendor", "QEMU", "custom"),
+            ("", "", "custom"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            if !field.is_empty() {
+                std::fs::write(dir.path().join(field), vendor).unwrap();
+            }
+            let output = std::process::Command::new("sh")
+                .current_dir(dir.path())
+                .args(["-c", &format!("{script}\ndetect_provider")])
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), expected, "{vendor}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn rendered_script_checks_droplet_memory_and_apt_mirrors_before_installing_once() {
         use std::{fs, process::Command};
         let dir = tempfile::tempdir().unwrap();
@@ -181,6 +217,7 @@ mod tests {
         fs::write(root.join("host.pub"), ssh_keys::generate("host").unwrap().public_key).unwrap();
         fs::write(root.join("os"), "ID=ubuntu\nVERSION_ID=24.04\nVERSION_CODENAME=noble\n").unwrap();
         fs::write(root.join("init"), "systemd\n").unwrap();
+        fs::write(root.join("sys_vendor"), "DigitalOcean\n").unwrap();
         fs::write(
             root.join("ubuntu.sources"),
             "Types: deb
@@ -215,6 +252,7 @@ deb [arch=amd64 signed-by=/etc/apt/key] http://security.ubuntu.com/ubuntu/ noble
         )
         .unwrap()
         .replace("/root/.ssh", "./.ssh")
+        .replace("/sys/class/dmi/id", ".")
         .replace("/etc/ssh/ssh_host_ed25519_key.pub", "host.pub")
         .replace("/etc/os-release", "./os")
         .replace("/etc/apt/sources.list.d/ubuntu.sources", "ubuntu.sources")
@@ -332,6 +370,7 @@ fi
             }
             assert_eq!(report.failures().is_empty(), passed);
             let report = serde_json::to_value(&report).unwrap();
+            assert_eq!(report["provider"], "digitalocean");
             assert_eq!(report["mirrors"], down.is_empty());
             assert_eq!(report["ram_mb"], ram);
             assert_eq!(

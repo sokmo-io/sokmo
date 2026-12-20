@@ -172,7 +172,7 @@ export function PageHeader({
                         </div>
                     )}
                 </div>
-                {actions && <ActionBar className={cn('sm:w-auto', actionsClassName)}>{actions}</ActionBar>}
+                {actions && <ActionBar className={cn('page-actions sm:w-auto', actionsClassName)}>{actions}</ActionBar>}
             </div>
         </header>
     );
