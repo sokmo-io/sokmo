@@ -159,7 +159,36 @@ server_version=$(runuser -u postgres -- psql -p 5432 -XAtc 'SHOW server_version'
     fail 3 "PostgreSQL on port 5432 is not answering as version $pg_version (got '${server_version:-no answer}')."
 listen=$(runuser -u postgres -- psql -p 5432 -XAtc 'SHOW listen_addresses')
 info "PostgreSQL $server_version listening on $listen:5432"
-[[ $listen == localhost || $listen == 127.0.0.1 ]] ||
-    warn "listen_addresses is '$listen'. The firewall (step 6) still blocks port 5432 from outside."
+case $listen in
+    localhost | 127.0.0.1 | ::1 | "localhost,127.0.0.1" | "127.0.0.1,::1" | "localhost,::1") ;;
+    *) fail 3 "PostgreSQL listens on '$listen'. Sites reach it on 127.0.0.1, so set listen_addresses = 'localhost' in /etc/postgresql/$pg_version/main/postgresql.conf and run this step again." ;;
+esac
+
+# Passwords are stored as SCRAM, and every rule in pg_hba.conf either uses the
+# local socket with peer, or loopback with SCRAM. A trust, md5 or password rule,
+# or one for another address, would let more in than Sokmo expects.
+encryption=$(runuser -u postgres -- psql -p 5432 -XAtc 'SHOW password_encryption')
+[[ $encryption == scram-sha-256 ]] ||
+    fail 3 "password_encryption is '$encryption', not scram-sha-256. Set it back in postgresql.conf and run this step again."
+rules=$(runuser -u postgres -- psql -p 5432 -XAt -F ' ' -c \
+    "SELECT line_number, type, coalesce(address, '-'), auth_method, coalesce(error, '') FROM pg_hba_file_rules ORDER BY line_number")
+loose=
+while read -r line type address method error; do
+    [[ -n $line ]] || continue
+    if [[ -n $error ]]; then
+        loose+=" line $line has an error ($error);"
+    elif [[ $type == local ]]; then
+        [[ $method == peer || $method == scram-sha-256 || $method == reject ]] || loose+=" line $line uses $method;"
+    elif [[ $method == reject ]]; then
+        :
+    elif [[ $address != 127.0.0.1 && $address != ::1 ]]; then
+        loose+=" line $line allows $address;"
+    elif [[ $method != scram-sha-256 ]]; then
+        loose+=" line $line uses $method;"
+    fi
+done <<<"$rules"
+[[ -z $loose ]] ||
+    fail 3 "/etc/postgresql/$pg_version/main/pg_hba.conf lets more in than Sokmo expects:$loose use peer for the local socket and scram-sha-256 for 127.0.0.1 and ::1 only."
+info "PostgreSQL accepts the local socket (peer) and loopback with SCRAM passwords only"
 
 ok "PostgreSQL $pg_version ready"
