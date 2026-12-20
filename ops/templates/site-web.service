@@ -16,11 +16,12 @@ Group={{user}}
 # systemd resolves the `current` symlink when the service starts, so each
 # restart runs the release that `current` points to at that moment.
 WorkingDirectory={{base_dir}}/current
-# Production defaults. The site's .env overrides them.
-Environment=APP_ENV=production APP_DEBUG=false SERVER_SHUTDOWN_TIMEOUT=20
-EnvironmentFile={{base_dir}}/shared/.env
-# Set on the command line, not in Environment=, because the .env file would
-# override them there: Caddy proxies to exactly this address.
+# The app reads its .env itself, from current/.env (a link to shared/.env), as
+# the site's user. No EnvironmentFile=: systemd would read that file as root,
+# and the site owns it, so a link to a root-only file would leak it into the app.
+# Variables set here win over .env.
+Environment=SERVER_SHUTDOWN_TIMEOUT=20
+# Caddy proxies to exactly this address.
 ExecStart=/usr/bin/env SERVER_HOST=127.0.0.1 SERVER_PORT={{port}} {{base_dir}}/current/{{binary}}
 Restart=always
 RestartSec=5

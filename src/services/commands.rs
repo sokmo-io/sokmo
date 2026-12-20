@@ -120,14 +120,18 @@ GRANT ALL ON DATABASE "{name}" TO "{name}";
 }
 
 /// Prints the `APP_KEY=` line of the site's `shared/.env`, if it has one. Its output is a secret:
-/// read it, never log it.
+/// read it, never log it. It reads as the site's user, never as root: the site owns the file, so
+/// it could be a link to a file only root may read.
 pub fn read_app_key(site: &SiteTarget) -> RemoteCommand {
+    let body = format!(
+        // grep exits 1 for no match, which is fine, and 2 when it cannot read the file, which must
+        // fail the command: the caller would otherwise save a new .env without the server's key.
+        "set -eu\nf={}/shared/.env\nif [ -f \"$f\" ]; then\n  line=$(grep -E '^APP_KEY=' \"$f\" || [ $? -eq 1 ])\n  printf '%s\\n' \"$line\" | tail -n 1\nfi\n",
+        quote(&site.base_dir)
+    );
     RemoteCommand {
         key: "site.app_key".to_owned(),
-        script: format!(
-            "set -eu\nf={}/shared/.env\nif [ -f \"$f\" ]; then grep -E '^APP_KEY=' \"$f\" | tail -n 1 || true; fi\n",
-            quote(&site.base_dir)
-        ),
+        script: format!("set -eu\nexec runuser -u {} -- sh -c {}\n", site.user, quote(&body)),
         display: "read APP_KEY from shared/.env (not shown)".to_owned(),
         stdin: None,
         timeout: Duration::from_secs(30),

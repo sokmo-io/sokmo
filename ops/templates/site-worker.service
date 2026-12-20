@@ -12,8 +12,7 @@ Type=exec
 User={{user}}
 Group={{user}}
 WorkingDirectory={{base_dir}}/current
-Environment=APP_ENV=production APP_DEBUG=false
-EnvironmentFile={{base_dir}}/shared/.env
+# The app reads its .env itself, as the site's user (see the web unit).
 ExecStart={{base_dir}}/current/{{binary}} queue:work{{queue_args}}
 # A worker exits after `queue:restart` (and runs the code it started with), so
 # systemd must always start it again.
