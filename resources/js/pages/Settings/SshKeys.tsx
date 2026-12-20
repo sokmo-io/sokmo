@@ -1,4 +1,4 @@
-import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
+import { EmptyState } from '@/components/EmptyState';
 import { FormLayout, Context } from '@/layouts/FormLayout';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { ActionBar } from '@/components/ActionBar';
@@ -16,13 +16,7 @@ import type { SettingsSshKeysPageProps, SshKeyRow } from '@/types/pages';
 export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
     const form = useForm({ name: '', public_key: '' });
     const formRef = useRef<HTMLFormElement>(null);
-    const nameRef = useRef<HTMLInputElement>(null);
     const focusError = useFocusFirstError(formRef, form.errors);
-
-    const focusName = () => {
-        nameRef.current?.scrollIntoView({ block: 'center' });
-        nameRef.current?.focus({ preventScroll: true });
-    };
 
     const submit = (event: FormEvent) => {
         event.preventDefault();
@@ -57,14 +51,8 @@ export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
                 <Card as="section" aria-labelledby="keys-title">
                     <CardHeader id="keys-title" title="Your keys" icon="ssh-key" description={`${keys.length} of 20`} />
                     {keys.length === 0 ? (
-                        <EmptyState
-                            bare
-                            art="keys"
-                            title="No SSH keys"
-                            level="h3"
-                            action={<EmptyStateAction onClick={focusName}>Add a key</EmptyStateAction>}
-                        >
-                            Save a public key so an admin can grant you SSH access to a site.
+                        <EmptyState bare art="keys" title="No SSH keys" level="h3">
+                            Save a public key below so an admin can grant you SSH access to a site.
                         </EmptyState>
                     ) : (
                         <ul className="divide-y divide-line-muted border-t border-line">
@@ -104,7 +92,6 @@ export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
                         <Field label="Name" hint="Where the key lives, such as MacBook or CI." error={form.errors.name}>
                             {({ id, describedBy, invalid }) => (
                                 <TextInput
-                                    ref={nameRef}
                                     id={id}
                                     aria-describedby={describedBy}
                                     aria-invalid={invalid}
@@ -141,10 +128,14 @@ export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
                         </Field>
                         <div>
                             <ActionBar
-                                cancel={() => {
-                                    form.reset();
-                                    form.clearErrors();
-                                }}
+                                cancel={
+                                    form.isDirty
+                                        ? () => {
+                                              form.reset();
+                                              form.clearErrors();
+                                          }
+                                        : undefined
+                                }
                                 busy={form.processing}
                             >
                                 <Button type="submit" variant="primary" loading={form.processing}>

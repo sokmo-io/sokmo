@@ -1,6 +1,7 @@
 import { CopyButton } from '@/components/Actions';
 import { AuthFrame } from '@/components/AuthFrame';
-import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
+import { Button } from '@/components/Button';
+import { EmptyArt } from '@/components/illustrations';
 import type { ErrorPageProps } from '@/types/pages';
 
 interface ErrorCopy {
@@ -49,19 +50,17 @@ export default function Error({ status, error, request_id }: ErrorPageProps) {
 
     return (
         <AuthFrame aside={false} panel={false}>
-            <EmptyState
-                bare
-                level="h1"
-                art={code >= 500 ? 'server-error' : 'not-found'}
-                title={
-                    <>
-                        Error {code} · {copy.title}
-                    </>
-                }
-                action={<EmptyStateAction href="/">Back to the overview</EmptyStateAction>}
-            >
-                {copy.body}
-            </EmptyState>
+            <section className="flex flex-col items-center gap-5 text-center">
+                <EmptyArt name={code >= 500 ? 'server-error' : 'not-found'} />
+                <div className="flex max-w-[44ch] flex-col gap-1.5">
+                    <p className="num text-[12px] text-fg-subtle">Error {code}</p>
+                    <h1 className="text-[18px] leading-snug font-semibold tracking-[-0.015em] text-balance text-fg">
+                        {copy.title}
+                    </h1>
+                    <p className="text-[13px] leading-relaxed text-pretty text-fg-muted">{copy.body}</p>
+                </div>
+                <Button href="/">Back to the overview</Button>
+            </section>
             {request_id && code >= 500 && <RequestId id={request_id} />}
         </AuthFrame>
     );
@@ -70,7 +69,7 @@ export default function Error({ status, error, request_id }: ErrorPageProps) {
 /** The id of the request that failed, to quote when reporting it: it finds the log line. */
 function RequestId({ id }: { id: string }) {
     return (
-        <div className="flex w-full flex-col gap-1.5 px-4">
+        <div className="mx-auto flex w-full max-w-md flex-col gap-1.5">
             <span className="lbl">Request ID, to quote if you report this</span>
             <div className="flex flex-wrap items-center gap-2">
                 <code className="min-w-0 flex-[1_1_200px] rounded-md border border-line bg-panel px-3 py-[7px] font-mono text-[12px] leading-[18px] break-all text-fg">
