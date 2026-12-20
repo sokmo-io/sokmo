@@ -1,13 +1,14 @@
 import { router, useForm } from '@inertiajs/react';
-import type { FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
+import { Dialog } from '@/components/Dialog';
 import { Field, TextArea, TextInput } from '@/components/Field';
 import { PageHeader } from '@/components/PageHeader';
 import { SettingsNav } from '@/components/SettingsNav';
 import { Time } from '@/components/Time';
-import type { SettingsSshKeysPageProps } from '@/types/pages';
+import type { SettingsSshKeysPageProps, SshKeyRow } from '@/types/pages';
 
 export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
     const form = useForm({ name: '', public_key: '' });
@@ -16,11 +17,17 @@ export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
         event.preventDefault();
         form.post('/settings/ssh-keys', { preserveScroll: true, onSuccess: () => form.reset() });
     };
-    const remove = (id: string, name: string) => {
-        if (window.confirm(`Remove ${name}? It stops working on every server at once.`)) {
-            router.delete(`/settings/ssh-keys/${id}`, { preserveScroll: true });
-        }
-    };
+    const [removing, setRemoving] = useState<SshKeyRow | null>(null);
+    const [busy, setBusy] = useState(false);
+    const remove = (key: SshKeyRow) =>
+        router.delete(`/settings/ssh-keys/${key.id}`, {
+            preserveScroll: true,
+            onStart: () => setBusy(true),
+            onFinish: () => {
+                setBusy(false);
+                setRemoving(null);
+            },
+        });
 
     return (
         <>
@@ -52,7 +59,7 @@ export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
                                     {key.sites === 1 ? '1 site' : `${key.sites} sites`}
                                 </span>
                                 <Time at={key.created_at} mode="date" className="font-mono text-[11px] text-fg-muted" />
-                                <Button size="sm" variant="danger" onClick={() => remove(key.id, key.name)}>
+                                <Button size="sm" variant="danger" onClick={() => setRemoving(key)}>
                                     Remove
                                 </Button>
                             </li>
@@ -102,6 +109,33 @@ export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
                     </div>
                 </form>
             </Card>
+            <Dialog
+                open={removing !== null}
+                onClose={() => setRemoving(null)}
+                locked={busy}
+                icon="ssh-key"
+                title={`Remove ${removing?.name ?? 'this key'}?`}
+                description={
+                    removing && removing.sites > 0
+                        ? `It stops working on ${removing.sites === 1 ? 'the 1 site' : `all ${removing.sites} sites`} it can log in to at once, and open sessions there are closed.`
+                        : 'No site uses it yet.'
+                }
+            >
+                <div className="flex justify-end gap-2">
+                    <Button onClick={() => setRemoving(null)} disabled={busy}>
+                        Keep it
+                    </Button>
+                    <Button
+                        variant="danger"
+                        loading={busy}
+                        loadingText="Removing…"
+                        onClick={() => removing && remove(removing)}
+                        data-autofocus
+                    >
+                        Remove key
+                    </Button>
+                </div>
+            </Dialog>
         </>
     );
 }

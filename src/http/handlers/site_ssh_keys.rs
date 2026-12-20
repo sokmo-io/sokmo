@@ -52,8 +52,14 @@ pub async fn store(
         granted_by_id: Some(user.id),
     })
     .await?;
+    let mut site = site;
+    site_keys::changed(&mut site).await?;
     if let Err(error) = site_keys::sync(&*remote, &site).await {
+        // Take the grant back. The server may have the key already (a command that timed out
+        // after writing), so the list without it is sent too, now or by the next reconcile.
         grant.delete().await?;
+        site_keys::changed(&mut site).await?;
+        let _ = site_keys::sync(&*remote, &site).await;
         AuditLog::user(
             &user,
             "ssh_access.grant",
@@ -94,6 +100,8 @@ pub async fn destroy(
         return Ok(redirect!(sites::show, &site));
     };
     grant.delete().await?;
+    let mut site = site;
+    site_keys::changed(&mut site).await?;
     let result = site_keys::sync(&*remote, &site).await;
 
     AuditLog::user(
@@ -109,11 +117,11 @@ pub async fn destroy(
             "success",
             format!("{} can no longer log in to this site.", ssh_key.name),
         )?,
-        // The grant stays removed: the next successful sync (or setup) takes the key off.
+        // The grant stays removed; Sokmo retries every five minutes until the server has it.
         Err(error) => inertia::flash(
             "error",
             format!(
-                "Removed {} here, but the server could not be updated: {error}. Try again.",
+                "Removed {} here, but the server could not be updated yet: {error}. Sokmo retries every five minutes until it is.",
                 ssh_key.name
             ),
         )?,
@@ -134,6 +142,10 @@ pub struct SshAccess {
     pub keys: Vec<KeyOption>,
     /// Team members' keys that are not granted yet (only for owners and admins).
     pub available: Vec<KeyOption>,
+    /// The server does not have the latest grants yet; Sokmo retries every five minutes.
+    pub pending: bool,
+    /// Why the last attempt failed.
+    pub error: Option<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -195,6 +207,8 @@ impl SshAccess {
             agent: server.ssh_user == sokmo_engine::agent::USER,
             keys,
             available,
+            pending: site.ssh_keys_synced_version < site.ssh_keys_version,
+            error: site.ssh_keys_error.clone(),
         })
     }
 }

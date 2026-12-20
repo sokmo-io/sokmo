@@ -64,6 +64,11 @@ impl FakeRemote {
     }
 
     /// Swaps this remote into the app and returns the runner for scripting and assertions.
+    /// The runner this remote answers with; clones share rules and history.
+    pub fn runner(&self) -> sokmo_engine::FakeRunner {
+        self.runner.clone()
+    }
+
     pub fn install(self, app: &laravel::Application) -> sokmo_engine::FakeRunner {
         let runner = self.runner.clone();
         app.swap_as(std::sync::Arc::new(self) as std::sync::Arc<dyn app::services::remote::Remote>);

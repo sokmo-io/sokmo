@@ -50,6 +50,14 @@ pub struct Site {
     /// The queues the workers take jobs from, in priority order. Empty: the default queue...
     #[default]
     pub queues: Json<Vec<String>>,
+    /// Raised on every SSH key grant or revoke.
+    #[default]
+    pub ssh_keys_version: i64,
+    /// The `ssh_keys_version` whose key list the server last accepted.
+    #[default]
+    pub ssh_keys_synced_version: i64,
+    /// Why the server could not be brought in step with the granted keys.
+    pub ssh_keys_error: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

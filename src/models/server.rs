@@ -53,6 +53,12 @@ pub struct Server {
     pub agent_private_key: Option<Encrypted<String>>,
     pub agent_phase: Option<AgentPhase>,
     pub agent_error: Option<String>,
+    /// The sokmo-helper version the server last reported.
+    pub helper_version: Option<String>,
+    /// When the panel last tried to update the helper.
+    pub helper_update_tried_at: Option<Timestamp>,
+    /// Why the last helper update failed.
+    pub helper_error: Option<String>,
     #[default]
     pub switching_agent: bool,
     /// The OpenSSH public half of `ssh_private_key`, for `root`'s `authorized_keys`...

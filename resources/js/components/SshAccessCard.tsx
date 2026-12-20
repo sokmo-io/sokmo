@@ -1,12 +1,13 @@
 import { router, useForm } from '@inertiajs/react';
-import type { FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 
 import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
+import { Dialog } from '@/components/Dialog';
 import { Field, Select } from '@/components/Field';
 import { Banner } from '@/components/FormAlert';
-import type { SshAccess } from '@/types/pages';
+import type { SshAccess, SshKeyOption } from '@/types/pages';
 
 /** The site's developer SSH access: who may log in as its Unix user, and how. */
 export function SshAccessCard({
@@ -26,7 +27,17 @@ export function SshAccessCard({
         event.preventDefault();
         form.post(`/sites/${siteId}/ssh-keys`, { preserveScroll: true });
     };
-    const revoke = (id: string) => router.delete(`/sites/${siteId}/ssh-keys/${id}`, { preserveScroll: true });
+    const [revoking, setRevoking] = useState<SshKeyOption | null>(null);
+    const [busy, setBusy] = useState(false);
+    const revoke = (key: SshKeyOption) =>
+        router.delete(`/sites/${siteId}/ssh-keys/${key.id}`, {
+            preserveScroll: true,
+            onStart: () => setBusy(true),
+            onFinish: () => {
+                setBusy(false);
+                setRevoking(null);
+            },
+        });
 
     return (
         <Card as="section" aria-labelledby="ssh-access-title" className="mt-3.5">
@@ -37,6 +48,12 @@ export function SshAccessCard({
                 description={`log in as ${access.user}, this site's own user`}
             />
             <div className="flex flex-col gap-3 px-4 pt-1 pb-4">
+                {access.pending && (
+                    <Banner tone="warning" title="The server does not have the latest change yet">
+                        Sokmo retries every five minutes until it does
+                        {access.error ? `. Last attempt: ${access.error}` : '.'}
+                    </Banner>
+                )}
                 {!access.agent ? (
                     <Banner tone="info">
                         Developer keys need the server to run through the Sokmo agent. Use{' '}
@@ -68,7 +85,7 @@ export function SshAccessCard({
                                         </div>
                                     </div>
                                     {canManage && (
-                                        <Button size="sm" variant="danger" onClick={() => revoke(key.id)}>
+                                        <Button size="sm" variant="danger" onClick={() => setRevoking(key)}>
                                             Remove
                                         </Button>
                                     )}
@@ -109,6 +126,29 @@ export function SshAccessCard({
                         </p>
                     ))}
             </div>
+            <Dialog
+                open={revoking !== null}
+                onClose={() => setRevoking(null)}
+                locked={busy}
+                icon="ssh-key"
+                title={`Remove ${revoking?.name ?? 'this key'} from this site?`}
+                description={`${revoking?.owner ?? 'Its owner'} can no longer log in as ${access.user}, and every open SSH session as ${access.user} is closed.`}
+            >
+                <div className="flex justify-end gap-2">
+                    <Button onClick={() => setRevoking(null)} disabled={busy}>
+                        Keep access
+                    </Button>
+                    <Button
+                        variant="danger"
+                        loading={busy}
+                        loadingText="Removing…"
+                        onClick={() => revoking && revoke(revoking)}
+                        data-autofocus
+                    >
+                        Remove access
+                    </Button>
+                </div>
+            </Dialog>
         </Card>
     );
 }

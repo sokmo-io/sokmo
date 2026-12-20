@@ -119,6 +119,10 @@ export interface SshAccess {
     keys: SshKeyOption[];
     /** Team members' keys not granted yet; empty for people who cannot grant. */
     available: SshKeyOption[];
+    /** The server does not have the latest grants yet; Sokmo retries every five minutes. */
+    pending?: boolean;
+    /** Why the last attempt failed. */
+    error?: string | null;
 }
 
 /** One of your SSH keys on Settings → SSH keys. */

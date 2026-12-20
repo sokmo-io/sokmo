@@ -351,9 +351,25 @@ export default function ServersShow({
                         aria-live="polite"
                     >
                         {server.ssh_user === 'sokmo-agent' && !server.public_key ? (
-                            <p>
-                                Sokmo connects as <InlineCode>sokmo-agent</InlineCode>. Root SSH login remains enabled.
-                            </p>
+                            <>
+                                <p>
+                                    Sokmo connects as <InlineCode>sokmo-agent</InlineCode>. Root SSH login remains
+                                    enabled.
+                                </p>
+                                <p>
+                                    Agent{' '}
+                                    <InlineCode>sokmo-helper {server.helper_version ?? '(not checked yet)'}</InlineCode>
+                                    {server.helper_version && !server.helper_error ? (
+                                        ', kept current from apt.sokmo.io.'
+                                    ) : (
+                                        <>
+                                            . Sokmo checks it every five minutes and updates it to at least{' '}
+                                            <InlineCode>{server.helper_required}</InlineCode>.
+                                        </>
+                                    )}
+                                </p>
+                                <FormAlert title="Couldn’t update the agent" messages={[server.helper_error]} />
+                            </>
                         ) : (
                             <>
                                 {server.ssh_user === 'sokmo-agent' ? (

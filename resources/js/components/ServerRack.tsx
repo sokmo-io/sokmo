@@ -266,6 +266,19 @@ export function ServerCard({
             </div>
             <p className="mt-[3px] flex min-w-0 items-center gap-1.5 font-mono text-[11px] text-fg-subtle">
                 <span className="truncate">{[server.size_label, server.ip_address].filter(Boolean).join(' · ')}</span>
+                {server.agent_version && (
+                    <span
+                        className={cn('shrink-0', server.agent_needs_attention && 'text-attention-fg')}
+                        title={
+                            server.agent_needs_attention
+                                ? 'The agent needs attention: open the server to see why.'
+                                : 'The Sokmo agent on this server, kept current automatically.'
+                        }
+                    >
+                        · agent {server.agent_version}
+                        {server.agent_needs_attention && <span className="sr-only"> needs attention</span>}
+                    </span>
+                )}
                 {provider && (
                     <span className="ml-auto inline-flex shrink-0 items-center gap-1.5 max-[380px]:hidden">
                         <ProviderChip provider={server.provider} />

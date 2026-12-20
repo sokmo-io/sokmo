@@ -1,0 +1,27 @@
+name: apt.sokmo.io index
+
+# Servers refuse apt.sokmo.io once its signed index passes Valid-Until, which
+# stops sokmo-helper updates everywhere. sokmo-io/apt re-signs it weekly; this
+# fails loudly, every day, when fewer than 14 days are left, so a stopped
+# schedule there cannot go unnoticed.
+on:
+    schedule:
+        - cron: '41 6 * * *'
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+jobs:
+    valid-until:
+        runs-on: ubuntu-24.04
+        timeout-minutes: 5
+        steps:
+            - name: Check Valid-Until
+              run: |
+                  until=$(curl -fsS https://apt.sokmo.io/dists/stable/InRelease | sed -n 's/^Valid-Until: //p')
+                  [ -n "$until" ] || { echo "::error::apt.sokmo.io's index has no Valid-Until."; exit 1; }
+                  left=$(( ( $(date -u -d "$until" +%s) - $(date -u +%s) ) / 86400 ))
+                  echo "apt.sokmo.io's index is valid for $left more days."
+                  [ "$left" -ge 14 ] ||
+                      { echo "::error::apt.sokmo.io's index expires in $left days. Run the Resign workflow in sokmo-io/apt."; exit 1; }

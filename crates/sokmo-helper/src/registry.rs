@@ -27,6 +27,11 @@ pub fn path(id: u64) -> String {
     format!("{DIR}/{id}.json")
 }
 
+/// The panel version of the site's SSH key list the helper applied last.
+pub fn keys_version_path(id: u64) -> String {
+    format!("{DIR}/{id}.keys-version")
+}
+
 pub fn load() -> Result<Vec<Record>> {
     let mut records = Vec::new();
     for entry in fs::read_dir(DIR)? {

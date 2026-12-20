@@ -63,6 +63,12 @@ struct ServerDetail {
     ssh_user: String,
     switching_agent: bool,
     agent_error: Option<String>,
+    /// The sokmo-helper version the server last reported.
+    helper_version: Option<String>,
+    /// Why the last helper update failed.
+    helper_error: Option<String>,
+    /// The oldest helper this panel works with, such as 0.3.0.
+    helper_required: String,
     /// The pinned SSH host key's `SHA256:...` fingerprint, once Sokmo has connected...
     #[serde(skip_serializing_if = "Option::is_none")]
     host_key_fingerprint: Option<String>,
@@ -227,6 +233,12 @@ impl ServerDetail {
             ssh_user: server.ssh_user,
             switching_agent: server.switching_agent,
             agent_error: server.agent_error,
+            helper_version: server.helper_version,
+            helper_error: server.helper_error,
+            helper_required: {
+                let (major, minor, patch) = sokmo_engine::agent::REQUIRED_HELPER;
+                format!("{major}.{minor}.{patch}")
+            },
             host_key_fingerprint: server.host_key_fingerprint,
             host_key_trusted_at: server.host_key_trusted_at,
             id: server.public_id,

@@ -68,12 +68,14 @@ pub async fn store(
         Ok(parsed) => parsed,
         Err(reason) => invalid!(public_key => reason),
     };
-    let existing = SshKey::query().filter(SshKey::user_id.eq(user.id));
-    if existing.clone().count().await? >= MAX_KEYS {
+    if SshKey::query().filter(SshKey::user_id.eq(user.id)).count().await? >= MAX_KEYS {
         invalid!(public_key => format!("You can keep up to {MAX_KEYS} keys. Remove one first."));
     }
-    if existing
-        .filter(SshKey::fingerprint.eq(&parsed.fingerprint))
+    // Per person, not across Sokmo: public keys are public, so a global rule would let anyone
+    // register someone else's key first and lock them out. Two grants of the same key line on a
+    // site are sent once, and revoking one leaves the other's access, as it should.
+    if SshKey::query()
+        .filter(SshKey::user_id.eq(user.id) & SshKey::fingerprint.eq(&parsed.fingerprint))
         .exists()
         .await?
     {
@@ -124,7 +126,8 @@ pub async fn destroy(
     ssh_key.delete().await?;
 
     let mut failed = Vec::new();
-    for site in Site::query().filter(Site::id.is_in(site_ids)).get().await? {
+    for mut site in Site::query().filter(Site::id.is_in(site_ids)).get().await? {
+        site_keys::changed(&mut site).await?;
         if let Err(error) = site_keys::sync(&*remote, &site).await {
             failed.push(format!("{}: {error}", site.domain));
         }
@@ -145,7 +148,7 @@ pub async fn destroy(
         inertia::flash(
             "error",
             format!(
-                "Removed {name}, but some servers could not be reached. Run setup again on: {}",
+                "Removed {name}. Some servers could not be updated yet; Sokmo retries every five minutes: {}",
                 failed.join("; ")
             ),
         )?;

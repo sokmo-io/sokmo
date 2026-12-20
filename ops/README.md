@@ -47,7 +47,13 @@ The engine stops a step after 20 minutes, and a dropped SSH connection can leave
 
 New servers switch automatically. On a ready server using root, an owner or admin can choose **Switch to the Sokmo agent**. Make sure you have your own working administrator key or console access. The switch restarts running services and retires the panel’s bootstrap key from the standard `authorized_keys` files for `root` and `sokmo`. Other keys and root SSH policy stay in place. If a provider supplies keys through another mechanism, check that mechanism separately.
 
-`sokmo-helper` is a signed package from https://apt.sokmo.io (built and published by [sokmo-io/apt](https://github.com/sokmo-io/apt)), for amd64 and arm64. The panel never sends the binary. Each server trusts the repository key only after checking its fingerprint, only for `sokmo-helper` (an apt pin), and unattended-upgrades installs new helper versions by itself.
+`sokmo-helper` is a signed package from https://apt.sokmo.io (built and published by [sokmo-io/apt](https://github.com/sokmo-io/apt)), for amd64 and arm64. The panel never sends the binary. Each server trusts the repository key only after checking its fingerprint, only for `sokmo-helper` (an apt pin).
+
+**Keeping every server current.** Three things keep the agent up to date on every server, with nobody running scripts by hand:
+
+- The package's `postinst` runs `sokmo-helper configure` after every install and upgrade. It writes the sshd rule (`/etc/ssh/sshd_config.d/90-sokmo.conf`, put back if sshd rejects it), sudoers (checked with `visudo`) and the root-owned key directories, so a new helper always brings the settings it needs.
+- unattended-upgrades installs new helper packages within a day.
+- The panel needs at least the helper version in `sokmo_engine::agent::REQUIRED_HELPER`. Every five minutes, with the metrics, it reads each agent server's version and runs `sokmo-helper update` (apt, Sokmo's repository only) when it is older, at most once an hour per server. The server page shows the version and any failure, and the diary records each update.
 
 The root script installs `/usr/sbin/sokmo-helper` (root, 0755, from the package; a copy left in `/usr/local/sbin` by an earlier version is removed), `/etc/sudoers.d/sokmo` (0440) and a restricted public key outside the agent’s home. The panel reconnects with a fresh per-server key, checks protocol 1, and applies the sites before committing the new login. The server page shows errors. Retry after fixing any collision or mismatch. Existing site imports require root approval by ID and owner, a matching account and home, and all four managed files matching the current or previous templates. Review unexpected files with an administrator. Never grant the agent broader sudo to work around a failure.
 

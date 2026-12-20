@@ -320,3 +320,166 @@ fn import_approval_alone_cannot_claim_an_existing_account() {
     }
     assert!(!host.joined.get());
 }
+
+#[test]
+fn site_keys_close_open_sessions_only_when_a_key_is_taken_away() {
+    const A: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHGyPZOZ7RwcsKpAgGTF20qbMR/+iyB0Ro2LjbvrAfBv a@laptop";
+    const B: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKgJOUNrHbxyABo7DqCDM1/zAFBkOxENaJvCSzg3Vve1 b@laptop";
+    struct Keys {
+        files: RefCell<std::collections::HashMap<String, String>>,
+        calls: RefCell<Vec<String>>,
+        sshd_reads_root_file: bool,
+        /// Processes left in the login slice after each check, popped one check at a time.
+        sessions: RefCell<Vec<usize>>,
+        kills: RefCell<usize>,
+    }
+    impl Host for Keys {
+        fn config(&self, path: &str) -> Result<Option<String>> {
+            Ok(self.files.borrow().get(path).cloned())
+        }
+        fn install(&self, path: &str, text: Option<&str>) -> Result<()> {
+            match text {
+                Some(text) => self.files.borrow_mut().insert(path.to_owned(), text.to_owned()),
+                None => self.files.borrow_mut().remove(path),
+            };
+            Ok(())
+        }
+        fn save(&self, path: &str, data: &[u8]) -> Result<()> {
+            self.install(path, Some(std::str::from_utf8(data).unwrap()))
+        }
+        fn run(&self, program: &str, args: &[&str], _: &[u8], _: &[i32]) -> Result<String> {
+            self.calls.borrow_mut().push(format!("{program} {}", args.join(" ")));
+            if program == "/usr/sbin/sshd" && self.sshd_reads_root_file {
+                return Ok("authorizedkeysfile /etc/ssh/sokmo/authorized_keys/%u\n".into());
+            }
+            Ok(String::new())
+        }
+        fn kill_user_slice(&self, uid: u32) -> Result<()> {
+            assert_eq!(uid, 1001);
+            *self.kills.borrow_mut() += 1;
+            Ok(())
+        }
+        fn user_slice_processes(&self, _: u32) -> Result<usize> {
+            Ok(self.sessions.borrow_mut().pop().unwrap_or_default())
+        }
+    }
+    let host = Keys {
+        files: RefCell::new(Default::default()),
+        calls: RefCell::new(Vec::new()),
+        sshd_reads_root_file: true,
+        sessions: RefCell::new(Vec::new()),
+        kills: RefCell::new(0),
+    };
+    let site = spec(1).target().unwrap();
+    let version = std::cell::Cell::new(0u64);
+    let keys = |list: &[&str]| {
+        version.set(version.get() + 1);
+        SiteKeys {
+            version: version.get(),
+            keys: list.iter().map(|key| (*key).to_owned()).collect(),
+        }
+    };
+    let key_file = "/etc/ssh/sokmo/authorized_keys/site_1";
+    let called = |needle: &str| host.calls.borrow().iter().any(|call| call.contains(needle));
+
+    site_keys(&host, 1, &site, 1001, keys(&[A, B])).unwrap();
+    let file = host.files.borrow().get(key_file).cloned().unwrap();
+    assert!(
+        file.lines().all(|line| line.starts_with("restrict,pty ssh-ed25519 ")),
+        "{file}"
+    );
+    assert!(called("/usr/sbin/usermod --shell /bin/bash site_1"));
+    assert!(called("/usr/sbin/sshd -T -C user=site_1,host=localhost,addr=127.0.0.1"));
+    assert_eq!(
+        host.files.borrow().get("/etc/cron.deny").map(String::as_str),
+        Some("site_1\n")
+    );
+    assert!(!called("loginctl") && !called("crontab"));
+
+    // The same keys again: nobody is thrown out, and cron.deny does not grow.
+    site_keys(&host, 1, &site, 1001, keys(&[B, A])).unwrap();
+    assert!(!called("loginctl"));
+    assert_eq!(
+        host.files.borrow().get("/etc/cron.deny").map(String::as_str),
+        Some("site_1\n")
+    );
+
+    // One taken away: the crontab goes, sessions end, and the slice is killed until it is empty.
+    *host.sessions.borrow_mut() = vec![0, 2];
+    site_keys(&host, 1, &site, 1001, keys(&[B])).unwrap();
+    assert!(called("/usr/bin/crontab -r -u site_1"));
+    assert!(called("/usr/bin/loginctl terminate-user site_1"));
+    assert_eq!(*host.kills.borrow(), 2);
+
+    // A slow request with an older list is ignored: it must not put A back.
+    let stale = SiteKeys {
+        version: 1,
+        keys: vec![A.to_owned(), B.to_owned()],
+    };
+    site_keys(&host, 1, &site, 1001, stale).unwrap();
+    let file = host.files.borrow().get(key_file).cloned().unwrap();
+    assert!(!file.contains("a@laptop"), "{file}");
+
+    // None left: the file goes and the shell is nologin again.
+    host.calls.borrow_mut().clear();
+    site_keys(&host, 1, &site, 1001, keys(&[])).unwrap();
+    assert!(!host.files.borrow().contains_key(key_file));
+    assert!(called("/usr/sbin/usermod --shell /usr/sbin/nologin site_1"));
+
+    // A request with options is refused before anything is written.
+    let before = host.files.borrow().clone();
+    assert!(
+        site_keys(
+            &host,
+            1,
+            &site,
+            1001,
+            keys(&["command=\"sh\" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHGyPZOZ7Rwcs"])
+        )
+        .is_err()
+    );
+    assert_eq!(*host.files.borrow(), before);
+}
+
+#[test]
+fn site_keys_refuse_a_shell_while_sshd_reads_keys_from_home() {
+    struct OldSshd(RefCell<Vec<String>>);
+    impl Host for OldSshd {
+        fn config(&self, _: &str) -> Result<Option<String>> {
+            Ok(None)
+        }
+        fn install(&self, path: &str, _: Option<&str>) -> Result<()> {
+            panic!("wrote {path}")
+        }
+        fn run(&self, program: &str, args: &[&str], _: &[u8], _: &[i32]) -> Result<String> {
+            self.0.borrow_mut().push(format!("{program} {}", args.join(" ")));
+            Ok("authorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2\n".into())
+        }
+    }
+    let host = OldSshd(RefCell::new(Vec::new()));
+    let site = spec(1).target().unwrap();
+    let request = SiteKeys {
+        version: 1,
+        keys: vec!["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHGyPZOZ7RwcsKpAgGTF20qbMR/+iyB0Ro2LjbvrAfBv".into()],
+    };
+    let error = site_keys(&host, 1, &site, 1001, request).unwrap_err().to_string();
+    assert!(error.contains("sokmo-helper configure"), "{error}");
+    assert!(host.0.borrow().iter().all(|call| !call.contains("usermod")));
+}
+
+#[test]
+fn ending_sessions_fails_when_a_session_will_not_die() {
+    struct Stuck;
+    impl Host for Stuck {
+        fn run(&self, _: &str, _: &[&str], _: &[u8], _: &[i32]) -> Result<String> {
+            Ok(String::new())
+        }
+        fn kill_user_slice(&self, _: u32) -> Result<()> {
+            Ok(())
+        }
+        fn user_slice_processes(&self, _: u32) -> Result<usize> {
+            Ok(1)
+        }
+    }
+    assert!(end_sessions(&Stuck, "site_1", 1001).is_err());
+}

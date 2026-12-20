@@ -1,5 +1,6 @@
 mod host;
 mod registry;
+mod system;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
@@ -47,6 +48,23 @@ fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let data = input(io::stdin().lock())?;
+    // These run without the lock: the package's postinst runs `configure` while `update` holds
+    // apt, and neither touches the site registry.
+    match args.as_slice() {
+        ["version"] if data.is_empty() => {
+            // The last word says whether this version's `configure` finished.
+            let state = if system::configured() {
+                "configured"
+            } else {
+                "unconfigured"
+            };
+            println!("sokmo-helper {} protocol {PROTOCOL} {state}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        ["configure"] if data.is_empty() => return system::configure(),
+        ["update"] if data.is_empty() => return system::update(),
+        _ => {}
+    }
     let lock = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -55,10 +73,6 @@ fn main() -> Result<()> {
         .custom_flags(libc::O_NOFOLLOW)
         .open("/run/sokmo-helper.lock")?;
     lock.lock()?;
-    if args == ["version"] && data.is_empty() {
-        println!("sokmo-helper {} protocol {PROTOCOL}", env!("CARGO_PKG_VERSION"));
-        return Ok(());
-    }
     private_dir("/var/lib/sokmo")?;
     if args == ["retirement"] && data.is_empty() {
         let retiring = host::read("/var/lib/sokmo/retiring")?;
@@ -90,7 +104,10 @@ fn main() -> Result<()> {
         return create_database(&System, record, &data);
     }
     if args.as_slice() == ["site", "keys", args[2]] {
-        return site_keys(&System, &site, serde_json::from_slice(&data)?);
+        // Held across the sshd check and the shell change, so `configure` cannot swap the sshd
+        // rule in between.
+        let _configure = system::configure_lock()?;
+        return site_keys(&System, id, &site, record.uid, serde_json::from_slice(&data)?);
     }
     ensure!(data.is_empty(), "Unexpected input");
     match args.as_slice() {
@@ -237,26 +254,100 @@ fn stop_excess(host: &impl Host, site: &SiteTarget) -> Result<()> {
 }
 
 /// Root-owned, so the site cannot add keys for itself: sshd reads site users' keys only from here
-/// (`Match Group sokmo-sites` in 08-agent.sh). A site with keys gets a login shell; one without
-/// goes back to nologin.
-fn site_keys(host: &impl Host, site: &SiteTarget, request: SiteKeys) -> Result<()> {
+/// (`Match Group sokmo-sites`, written by `configure`). A site with keys gets a login shell; one
+/// without goes back to nologin. Taking a key away also ends every open login session of the
+/// user and clears its crontab, so a revoked developer leaves nothing running.
+fn site_keys(host: &impl Host, id: u64, site: &SiteTarget, uid: u32, request: SiteKeys) -> Result<()> {
     request.validate()?;
+    // Requests run one at a time under the helper's lock; an older list than the last one
+    // applied came from a slow request and must not undo a later revoke.
+    let stamp = registry::keys_version_path(id);
+    let applied: u64 = host
+        .config(&stamp)?
+        .and_then(|text| text.trim().parse().ok())
+        .unwrap_or(0);
+    if request.version < applied {
+        println!(
+            "Key list version {applied} is already applied; ignored the older version {}",
+            request.version
+        );
+        return Ok(());
+    }
     let path = format!("{KEYS_DIR}/{}", site.user);
-    let shell = if request.keys.is_empty() {
+    let before = host.config(&path)?.unwrap_or_default();
+    let revoked = before
+        .lines()
+        .filter_map(|line| line.split_once(' ').map(|(_, key)| key))
+        .any(|key| !request.keys.iter().any(|kept| kept == key));
+
+    if request.keys.is_empty() {
         host.install(&path, None)?;
-        "/usr/sbin/nologin"
+        host.exec("/usr/sbin/usermod", &["--shell", "/usr/sbin/nologin", &site.user])?;
     } else {
-        let lines: String = request
-            .keys
-            .iter()
-            .map(|key| format!("no-port-forwarding,no-agent-forwarding,no-X11-forwarding {key}\n"))
-            .collect();
+        // A login shell only while sshd reads this user's keys from the root-owned file: with the
+        // default ~/.ssh/authorized_keys the site's own code could add a key.
+        let effective = host.exec(
+            "/usr/sbin/sshd",
+            &["-T", "-C", &format!("user={},host=localhost,addr=127.0.0.1", site.user)],
+        )?;
+        ensure!(
+            effective
+                .lines()
+                .any(|line| line == "authorizedkeysfile /etc/ssh/sokmo/authorized_keys/%u"),
+            "sshd does not read {}'s keys from {KEYS_DIR}. Run `sokmo-helper configure` first.",
+            site.user
+        );
+        deny_cron(host, &site.user)?;
+        // `restrict` turns off every forwarding, ~/.ssh/rc and anything added to OpenSSH later;
+        // `pty` gives the developer a terminal back.
+        let lines: String = request.keys.iter().map(|key| format!("restrict,pty {key}\n")).collect();
         host.install(&path, Some(&lines))?;
-        "/bin/bash"
-    };
-    host.exec("/usr/sbin/usermod", &["--shell", shell, &site.user])?;
+        host.exec("/usr/sbin/usermod", &["--shell", "/bin/bash", &site.user])?;
+    }
+
+    if revoked {
+        // Exit 1: the user had no crontab.
+        host.run("/usr/bin/crontab", &["-r", "-u", &site.user], &[], &[0, 1])?;
+        end_sessions(host, &site.user, uid)?;
+        println!("Closed open SSH sessions of {}", site.user);
+    }
+    host.save(&stamp, format!("{}\n", request.version).as_bytes())?;
     println!("{} key(s) may log in as {}", request.keys.len(), site.user);
     Ok(())
+}
+
+/// Ends every login session of `user` and checks that none is left. logind is asked first, then
+/// the kernel kills the user's whole login slice, so a failing logind cannot keep a revoked shell
+/// open.
+fn end_sessions(host: &impl Host, user: &str, uid: u32) -> Result<()> {
+    // Exit 1: not logged in, or logind is unavailable; the slice check below decides.
+    host.run("/usr/bin/loginctl", &["terminate-user", user], &[], &[0, 1])?;
+    for _ in 0..20 {
+        host.kill_user_slice(uid)?;
+        if host.user_slice_processes(uid)? == 0 {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    anyhow::bail!("Some login sessions of {user} did not end")
+}
+
+/// Site users never get a crontab: on a site with developer keys, a revoked developer could
+/// otherwise leave a job behind. Sokmo's own schedule lives in /etc/cron.d. cron reads
+/// /etc/cron.deny only when there is no /etc/cron.allow, which allows listed users alone.
+fn deny_cron(host: &impl Host, user: &str) -> Result<()> {
+    let path = "/etc/cron.deny";
+    let current = host.config(path)?.unwrap_or_default();
+    if current.lines().any(|line| line.trim() == user) {
+        return Ok(());
+    }
+    let mut next = current;
+    if !next.is_empty() && !next.ends_with('\n') {
+        next.push('\n');
+    }
+    next.push_str(user);
+    next.push('\n');
+    host.install(path, Some(&next))
 }
 
 fn caddy(host: &impl Host, file: &SiteFile, install: bool) -> Result<()> {
@@ -283,6 +374,7 @@ fn unregister(host: &impl Host, id: u64, site: &SiteTarget, files: &SiteFiles) -
     }
     host.exec(SYSTEMCTL, &["daemon-reload"])?;
     host.install(&format!("{KEYS_DIR}/{}", site.user), None)?;
+    remove(&registry::keys_version_path(id))?;
     host.exec("/usr/sbin/usermod", &["--shell", "/usr/sbin/nologin", &site.user])?;
     host.exec("/usr/bin/gpasswd", &["--delete", &site.user, "sokmo-sites"])?;
     remove(&registry::path(id))

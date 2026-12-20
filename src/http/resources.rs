@@ -42,6 +42,12 @@ pub struct ServerCard {
     pub reboot_required: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metrics_at: Option<Timestamp>,
+    /// The sokmo-helper version on a server run through the agent; missing on root servers and
+    /// before the first check.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_version: Option<String>,
+    /// The agent is out of date or its settings are not applied (the server page says why).
+    pub agent_needs_attention: bool,
     pub sites: Vec<SiteCard>,
 }
 
@@ -366,6 +372,10 @@ impl From<Server> for ServerCard {
             mem_used_percent: fresh.and_then(|metric| metric.mem_used_percent),
             reboot_required: fresh.and_then(|metric| metric.reboot_required),
             metrics_at: fresh.map(|metric| metric.captured_at),
+            agent_version: (server.ssh_user == sokmo_engine::agent::USER)
+                .then(|| server.helper_version.clone())
+                .flatten(),
+            agent_needs_attention: server.ssh_user == sokmo_engine::agent::USER && server.helper_error.is_some(),
             sites,
         }
     }

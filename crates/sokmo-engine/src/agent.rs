@@ -179,6 +179,80 @@ pub fn version() -> RemoteCommand {
     }
 }
 
+/// The oldest sokmo-helper this panel works with. A server with an older one is updated from
+/// apt.sokmo.io by the panel itself (`update`); raise this whenever the panel starts using a new
+/// helper operation or setting.
+pub const REQUIRED_HELPER: (u64, u64, u64) = (0, 3, 0);
+
+/// The version in `sokmo-helper 0.3.0 protocol 1`, the output of [`version`].
+pub fn parse_version(output: &str) -> Option<(u64, u64, u64)> {
+    let line = output.lines().rev().find(|line| line.starts_with("sokmo-helper "))?;
+    let mut numbers = line
+        .split_whitespace()
+        .nth(1)?
+        .split('.')
+        .map(|part| part.parse::<u64>().ok());
+    let version = (numbers.next()??, numbers.next()??, numbers.next()??);
+    numbers.next().is_none().then_some(version)
+}
+
+/// Whether the helper reports that its `configure` finished: the last word of `version`'s line,
+/// `configured`. Helpers before 0.3.0 do not say; they count as not configured.
+pub fn is_configured(output: &str) -> bool {
+    output
+        .lines()
+        .rev()
+        .find(|line| line.starts_with("sokmo-helper "))
+        .is_some_and(|line| line.split_whitespace().nth(4) == Some("configured"))
+}
+
+/// Applies the server settings this helper version needs (`sokmo-helper configure`), as the
+/// package's postinst does. The panel runs it when a postinst failed.
+pub fn configure() -> RemoteCommand {
+    RemoteCommand {
+        key: "agent.configure".into(),
+        script: format!("{HELPER} configure"),
+        display: "Apply the sshd rule, sudoers and key directories".into(),
+        stdin: None,
+        timeout: std::time::Duration::from_secs(120),
+    }
+}
+
+/// Upgrades sokmo-helper from apt.sokmo.io (`sokmo-helper update`). Its package then rewrites
+/// the server settings that version needs.
+pub fn update() -> RemoteCommand {
+    RemoteCommand {
+        key: "agent.update".into(),
+        script: format!("{HELPER} update"),
+        display: "Update sokmo-helper from apt.sokmo.io".into(),
+        stdin: None,
+        // apt may wait up to 2 minutes for another apt run to finish, then download and install.
+        timeout: std::time::Duration::from_secs(600),
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_version_and_compares_it() {
+        assert_eq!(parse_version("sokmo-helper 0.3.0 protocol 1\n"), Some((0, 3, 0)));
+        assert_eq!(parse_version("noise\nsokmo-helper 1.12.4 protocol 1"), Some((1, 12, 4)));
+        assert_eq!(parse_version("sokmo-helper 0.3 protocol 1"), None);
+        assert_eq!(parse_version("sokmo-helper 0.3.0.1 protocol 1"), None);
+        assert_eq!(parse_version("Unknown operation"), None);
+        assert_eq!(
+            parse_version("sokmo-helper 0.3.0 protocol 1 configured"),
+            Some((0, 3, 0))
+        );
+        assert!(is_configured("sokmo-helper 0.3.0 protocol 1 configured"));
+        assert!(!is_configured("sokmo-helper 0.3.0 protocol 1 unconfigured"));
+        assert!(!is_configured("sokmo-helper 0.2.0 protocol 1"));
+        assert!(parse_version("sokmo-helper 0.2.0 protocol 1").unwrap() < REQUIRED_HELPER);
+    }
+}
+
 /// The most developer SSH keys one site accepts.
 pub const MAX_SITE_KEYS: usize = 50;
 
@@ -218,6 +292,9 @@ pub fn is_ssh_key_line(line: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SiteKeys {
+    /// The panel's version of the site's grants. The helper refuses a list older than the one it
+    /// applied last, so a slow request can never put back a key a later one took away.
+    pub version: u64,
     /// One `type base64 [comment]` line per key.
     pub keys: Vec<String>,
 }
@@ -236,9 +313,10 @@ impl SiteKeys {
     }
 }
 
-/// Replaces the developer keys of site `id` with `keys` (empty takes SSH access away).
-pub fn site_keys(id: u64, keys: Vec<String>) -> Result<RemoteCommand, ValidationError> {
-    let request = SiteKeys { keys };
+/// Replaces the developer keys of site `id` with `keys` (empty takes SSH access away), as of the
+/// panel's grants `version`.
+pub fn site_keys(id: u64, version: u64, keys: Vec<String>) -> Result<RemoteCommand, ValidationError> {
+    let request = SiteKeys { version, keys };
     request.validate()?;
     Ok(RemoteCommand {
         key: "site.keys".into(),
@@ -269,6 +347,7 @@ mod key_tests {
             assert!(!is_ssh_key_line(&bad), "{bad}");
         }
         let many = SiteKeys {
+            version: 1,
             keys: vec![format!("ssh-ed25519 {blob}"); MAX_SITE_KEYS + 1],
         };
         assert_eq!(many.validate(), Err(ValidationError::TooManySshKeys(MAX_SITE_KEYS)));

@@ -1,12 +1,21 @@
 mod support;
 
 use app::models::{Server, Site, SiteSshKey, SshKey, TeamRole};
+use app::services::remote::Remote;
 use app::services::ssh_keys;
 use laravel::model::update;
 use laravel::testing::prelude::*;
 use sokmo_engine::FakeRunner;
 
 const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHGyPZOZ7RwcsKpAgGTF20qbMR/+iyB0Ro2LjbvrAfBv dev@laptop";
+
+/// The fake server reports a helper new enough for site keys.
+fn current_helper(runner: &FakeRunner) {
+    runner.on_key(
+        "agent.version",
+        sokmo_engine::FakeResponse::ok().stdout("sokmo-helper 0.3.0 protocol 1 configured"),
+    );
+}
 
 /// A site in `team` whose server runs through the Sokmo agent.
 async fn agent_site(team: &app::models::Team) -> laravel::Result<Site> {
@@ -21,6 +30,17 @@ async fn agent_site(team: &app::models::Team) -> laravel::Result<Site> {
     })
     .await?;
     Ok(site)
+}
+
+fn sent_version(runner: &FakeRunner) -> u64 {
+    let command = runner
+        .history()
+        .into_iter()
+        .rev()
+        .find(|command| command.key == "site.keys")
+        .expect("a site.keys command");
+    let body: serde_json::Value = serde_json::from_slice(&command.stdin.unwrap()).unwrap();
+    body["version"].as_u64().unwrap()
 }
 
 fn sent_keys(runner: &FakeRunner) -> Vec<String> {
@@ -72,6 +92,7 @@ async fn a_pasted_key_is_stored_as_one_line_with_its_fingerprint(app: Applicatio
 #[laravel::test]
 async fn granting_and_revoking_write_the_sites_keys_through_the_helper(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);
+    current_helper(&runner);
     let (owner, team) = support::owner().await?;
     let site = agent_site(&team).await?;
     let key = laravel::model::create!(SshKey {
@@ -117,6 +138,7 @@ async fn granting_and_revoking_write_the_sites_keys_through_the_helper(app: Appl
 #[laravel::test]
 async fn deleting_a_key_takes_it_off_every_site(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);
+    current_helper(&runner);
     let (owner, team) = support::owner().await?;
     let site = agent_site(&team).await?;
     let key = laravel::model::create!(SshKey {
@@ -191,6 +213,103 @@ async fn only_managers_grant_and_only_team_keys_or_agent_servers(app: Applicatio
             .await?
     );
     assert!(runner.history().iter().all(|command| command.key != "site.keys"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_server_whose_helper_cannot_be_updated_gets_no_keys(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key(
+        "agent.version",
+        sokmo_engine::FakeResponse::ok().stdout("sokmo-helper 0.1.0 protocol 1"),
+    );
+    runner.on_key(
+        "agent.update",
+        sokmo_engine::FakeResponse::exit(100).stderr("E: Could not get lock /var/lib/dpkg/lock-frontend"),
+    );
+    let (owner, team) = support::owner().await?;
+    let site = agent_site(&team).await?;
+    let key = laravel::model::create!(SshKey {
+        user_id: owner.id,
+        name: "MacBook",
+        public_key: KEY,
+        fingerprint: "SHA256:test",
+    })
+    .await?;
+
+    app.post(format!("/sites/{}/ssh-keys", site.public_id))
+        .acting_as(&owner)
+        .json(serde_json::json!({ "ssh_key": key.public_id.to_string() }))
+        .await
+        .assert_invalid(&["ssh_key"]);
+    assert!(
+        !SiteSshKey::query()
+            .filter(SiteSshKey::site_id.eq(site.id))
+            .exists()
+            .await?
+    );
+    assert!(runner.history().iter().all(|command| command.key != "site.keys"));
+    let server = Server::find_or_fail(site.server_id).await?;
+    assert!(server.helper_error.unwrap_or_default().contains("Could not get lock"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_revoke_the_server_missed_is_applied_by_the_next_reconcile(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let mut site = agent_site(&team).await?;
+    let key = laravel::model::create!(SshKey {
+        user_id: owner.id,
+        name: "MacBook",
+        public_key: KEY,
+        fingerprint: "SHA256:test",
+    })
+    .await?;
+    laravel::model::create!(SiteSshKey {
+        site_id: site.id,
+        ssh_key_id: key.id,
+        granted_by_id: Some(owner.id),
+    })
+    .await?;
+    // The server has the key, from an earlier sync.
+    laravel::model::update!(site {
+        ssh_keys_version: 1,
+        ssh_keys_synced_version: 1,
+    })
+    .await?;
+
+    // The server cannot be reached: the revoke is recorded anyway.
+    support::FakeRemote::new()
+        .refusing("Connection timed out")
+        .install(&app);
+    app.delete(format!("/sites/{}/ssh-keys/{}", site.public_id, key.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_redirect();
+    assert!(
+        !SiteSshKey::query()
+            .filter(SiteSshKey::site_id.eq(site.id))
+            .exists()
+            .await?
+    );
+    let behind = Site::find_or_fail(site.id).await?;
+    assert!(behind.ssh_keys_synced_version < behind.ssh_keys_version);
+    assert!(behind.ssh_keys_error.unwrap_or_default().contains("timed out"));
+
+    // Five minutes later the server answers: the reconcile sends the list without the key.
+    let remote = support::FakeRemote::new();
+    let runner = remote.runner();
+    current_helper(&runner);
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    let connection = remote.connect(&server).await?;
+    app::actions::site_keys::reconcile(&connection, &mut server).await?;
+    assert_eq!(sent_keys(&runner), Vec::<String>::new());
+    assert_eq!(sent_version(&runner), 2);
+    let caught_up = Site::find_or_fail(site.id).await?;
+    assert_eq!(caught_up.ssh_keys_synced_version, caught_up.ssh_keys_version);
+    assert_eq!(caught_up.ssh_keys_error, None);
 
     Ok(())
 }

@@ -1,10 +1,17 @@
 //! Developer SSH access to a site: the keys that may log in as the site's own Unix user.
+//!
+//! The panel's grants are the truth. Every grant or revoke raises `sites.ssh_keys_version`; a
+//! sync sends the whole current list and records the version it read once the server accepted
+//! it. A sync that fails, or one that lost a race with a newer change, leaves the versions apart,
+//! and [`reconcile`] (run with the metrics every five minutes) tries again until they match. So
+//! a revoke always reaches the server in the end, even if it could not right away.
 
+use laravel::model::update;
 use sokmo_engine::agent;
 
 use crate::models::{Server, Site, SiteSshKey, SshKey};
 use crate::services::commands::require;
-use crate::services::remote::Remote;
+use crate::services::remote::{Connection, Remote};
 
 /// The public key lines granted to `site`, oldest grant first.
 pub async fn granted_lines(site: &Site) -> laravel::Result<Vec<String>> {
@@ -18,26 +25,92 @@ pub async fn granted_lines(site: &Site) -> laravel::Result<Vec<String>> {
         return Ok(Vec::new());
     }
     let keys = SshKey::query().filter(SshKey::id.is_in(ids.clone())).get().await?;
-    Ok(ids
+    let mut lines: Vec<String> = Vec::with_capacity(ids.len());
+    for line in ids
         .iter()
         .filter_map(|id| keys.iter().find(|key| key.id == *id))
         .map(|key| key.public_key.clone())
-        .collect())
+    {
+        // Two people may have granted the same key; the server needs it once.
+        if !lines.contains(&line) {
+            lines.push(line);
+        }
+    }
+    Ok(lines)
 }
 
-/// Writes the site's granted keys to its server. Only servers run by the Sokmo agent can: the
-/// keys go to a root-owned file through the helper, never to a file the site could change.
-pub async fn sync(remote: &dyn Remote, site: &Site) -> laravel::Result<usize> {
-    let server = Server::find_or_fail(site.server_id).await?;
+/// Records that the site's grants changed. Atomic, so two changes at once never share a version.
+pub async fn changed(site: &mut Site) -> laravel::Result<()> {
+    update!(site { ssh_keys_version += 1 }).await?;
+    Ok(())
+}
+
+/// Brings one site's server in step with its grants over `connection`.
+pub async fn sync_over(connection: &Connection, server: &mut Server, site: &Site) -> laravel::Result<usize> {
     if server.ssh_user != agent::USER {
         return Err(laravel::Error::msg(
             "Switch this server to the Sokmo agent first (server page), then grant SSH access.",
         ));
     }
-    let lines = granted_lines(site).await?;
+    // The helper first: an update can take minutes, and the list must be read after it.
+    let helper = crate::actions::agent_updates::keep_current(connection, server).await?;
+    if helper.is_none_or(|found| found < agent::REQUIRED_HELPER) || server.helper_error.is_some() {
+        return Err(laravel::Error::msg(server.helper_error.clone().unwrap_or_else(|| {
+            "This server's sokmo-helper is too old for SSH access. Sokmo updates it within the hour.".to_owned()
+        })));
+    }
+    // The version is read before the list. The helper refuses a version older than the last it
+    // applied, so if a later change was applied meanwhile this list is ignored, never applied
+    // over it.
+    let site = Site::find_or_fail(site.id).await?;
+    let version = site.ssh_keys_version;
+    let lines = granted_lines(&site).await?;
     let count = lines.len();
-    let command = agent::site_keys(site.id, lines)?;
-    let connection = remote.connect(&server).await?;
-    require(&connection, &command).await?;
+    let version_sent = u64::try_from(version).unwrap_or_default();
+    require(connection, &agent::site_keys(site.id, version_sent, lines)?).await?;
+    Site::query()
+        .filter(Site::id.eq(site.id) & Site::ssh_keys_synced_version.lt(version))
+        .update()
+        .ssh_keys_synced_version(version)
+        .ssh_keys_error(None::<String>)
+        .await?;
     Ok(count)
+}
+
+/// Connects to the site's server and brings it in step. On failure the reason is kept on the
+/// site, and [`reconcile`] retries.
+pub async fn sync(remote: &dyn Remote, site: &Site) -> laravel::Result<usize> {
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    let result = match remote.connect(&server).await {
+        Ok(connection) => sync_over(&connection, &mut server, site).await,
+        Err(error) => Err(error),
+    };
+    if let Err(error) = &result {
+        Site::query()
+            .filter(Site::id.eq(site.id))
+            .update()
+            .ssh_keys_error(Some(error.to_string()))
+            .await?;
+    }
+    result
+}
+
+/// Retries every site on `server` whose grants the server does not have yet.
+pub async fn reconcile(connection: &Connection, server: &mut Server) -> laravel::Result<()> {
+    let behind = Site::query()
+        .filter(Site::server_id.eq(server.id))
+        .get()
+        .await?
+        .into_iter()
+        .filter(|site| site.ssh_keys_synced_version < site.ssh_keys_version);
+    for site in behind {
+        if let Err(error) = sync_over(connection, server, &site).await {
+            Site::query()
+                .filter(Site::id.eq(site.id))
+                .update()
+                .ssh_keys_error(Some(error.to_string()))
+                .await?;
+        }
+    }
+    Ok(())
 }

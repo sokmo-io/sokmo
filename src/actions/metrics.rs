@@ -51,6 +51,16 @@ pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> la
         }
     };
 
+    // Servers on the agent get the sokmo-helper this panel needs before anything else runs.
+    let mut current = server.clone();
+    if let Err(error) = actions::agent_updates::keep_current(&connection, &mut current).await {
+        tracing::warn!(server_id = server.id, %error, "could not check the sokmo-helper version");
+    }
+    // SSH key grants or revokes the server did not get yet.
+    if let Err(error) = actions::site_keys::reconcile(&connection, &mut current).await {
+        tracing::warn!(server_id = server.id, %error, "could not bring SSH keys in step");
+    }
+
     let dir = laravel::config().app.base_path.join("ops/provision/health");
     let mut outputs = Vec::with_capacity(health_report::SCRIPTS.len());
     for (key, file, timeout) in health_report::SCRIPTS {

@@ -25,6 +25,39 @@ pub trait Host {
         replace(path, data, 0o600)
     }
 
+    /// Kills every process in the user's login slice (`user-<uid>.slice`: SSH sessions, what
+    /// they started, and the user's own systemd) at once, with cgroup v2's `cgroup.kill`. No
+    /// process can dodge it by forking or by hiding its owner. A site's units run in
+    /// `system.slice` and are not touched.
+    fn kill_user_slice(&self, uid: u32) -> Result<()> {
+        let kill = format!("/sys/fs/cgroup/user.slice/user-{uid}.slice/cgroup.kill");
+        match fs::write(&kill, "1") {
+            Ok(()) => Ok(()),
+            // No slice: the user has no session.
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error).with_context(|| kill),
+        }
+    }
+
+    /// How many processes are left in the user's login slice, in every cgroup below it.
+    fn user_slice_processes(&self, uid: u32) -> Result<usize> {
+        fn count(dir: &Path) -> Result<usize> {
+            let mut total = match fs::read_to_string(dir.join("cgroup.procs")) {
+                Ok(text) => text.lines().filter(|line| !line.trim().is_empty()).count(),
+                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(0),
+                Err(error) => return Err(error.into()),
+            };
+            for entry in fs::read_dir(dir)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    total += count(&entry.path())?;
+                }
+            }
+            Ok(total)
+        }
+        count(Path::new(&format!("/sys/fs/cgroup/user.slice/user-{uid}.slice")))
+    }
+
     fn check_home(&self, home: &str, uid: u32, gid: u32, creating: bool) -> Result<()> {
         if creating {
             if metadata(home)?.is_none() {

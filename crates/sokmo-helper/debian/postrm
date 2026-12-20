@@ -1,0 +1,8 @@
+#!/bin/sh
+# `apt-get purge sokmo-helper` takes away what the package added. A plain
+# remove keeps them, so the agent can still log in to put the helper back.
+set -eu
+if [ "${1:-}" = purge ]; then
+    rm -f /etc/ssh/sshd_config.d/90-sokmo.conf /etc/sudoers.d/sokmo
+    if systemctl is-active --quiet ssh.service; then systemctl reload ssh.service || true; fi
+fi
