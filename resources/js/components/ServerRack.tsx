@@ -138,7 +138,7 @@ export function RackUnit({ site, server }: { site: SiteUnit; server?: string }) 
             >
                 <i aria-hidden="true" className={cn('size-[7px] shrink-0 rounded-full', toneDot[cellTone[state]])} />
                 <span className="flex min-w-0 flex-auto flex-col gap-0.5">
-                    <span className="truncate text-[13px] font-medium text-fg" title={site.domain}>
+                    <span className="lg:truncate text-[13px] font-medium text-fg" title={site.domain}>
                         {site.domain}
                     </span>
                     <span className="truncate font-mono text-[11px] text-fg-subtle">
@@ -146,7 +146,7 @@ export function RackUnit({ site, server }: { site: SiteUnit; server?: string }) 
                         {server && ` · ${server}`}
                     </span>
                 </span>
-                <span className="flex shrink-0 items-center gap-4">
+                <span className="flex shrink-0 items-center gap-4 max-lg:flex-col max-lg:items-end max-lg:gap-1">
                     {site.status !== 'up' || state === 'warn' ? (
                         <StateWord tone={cellTone[state]} label={label} />
                     ) : (
@@ -219,7 +219,7 @@ export function SiteHealthRows({ cells, highlight }: { cells: Cell[]; highlight?
                             highlight === cell.id && 'bg-hover',
                         )}
                     >
-                        <div className="min-w-0 flex-[1_1_140px] [overflow-wrap:anywhere]">
+                        <div className="min-w-0 flex-[1_1_140px] max-lg:basis-full [overflow-wrap:anywhere]">
                             <span className="font-medium">{cell.name}</span>
                             {cell.place && <p className="text-fg-muted">{cell.place}</p>}
                         </div>
@@ -282,7 +282,7 @@ export function ServerCard({
                 <span aria-hidden="true" className={cn('size-[7px] shrink-0 rounded-full', dot)} />
                 <Link
                     href={`/servers/${server.id}`}
-                    className="stretch-link min-w-0 truncate font-mono text-[12.5px] font-medium text-fg"
+                    className="stretch-link min-w-0 lg:truncate font-mono text-[12.5px] font-medium text-fg"
                     title={server.name}
                 >
                     {server.name}

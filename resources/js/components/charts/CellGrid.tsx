@@ -155,10 +155,10 @@ export function CellGrid({
                 role="group"
                 aria-label={label}
                 className={cn(
-                    'grid',
+                    'grid max-lg:grid-cols-[repeat(auto-fill,minmax(44px,1fr))]',
                     size === 'fluid'
-                        ? 'grid-cols-[repeat(auto-fill,minmax(20px,1fr))] gap-1.5 sm:grid-cols-[repeat(auto-fill,minmax(24px,1fr))]'
-                        : 'grid-cols-[repeat(auto-fill,14px)] gap-1',
+                        ? 'gap-1.5 lg:grid-cols-[repeat(auto-fill,minmax(24px,1fr))]'
+                        : 'lg:grid-cols-[repeat(auto-fill,14px)] gap-1',
                     entering && 'ui-cells-in',
                 )}
                 onPointerLeave={() => setTip(null)}

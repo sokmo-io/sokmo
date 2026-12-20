@@ -77,14 +77,14 @@ export function CrumbSwitcher({
                     );
                     setOpen(!open);
                 }}
-                className="grid size-5 place-items-center rounded-sm text-fg-subtle transition-colors duration-[120ms] hover:bg-hover hover:text-fg aria-expanded:bg-hover aria-expanded:text-fg pointer-coarse:size-8"
+                className="grid size-5 shrink-0 place-items-center rounded-sm text-fg-subtle transition-colors duration-[120ms] hover:bg-hover hover:text-fg aria-expanded:bg-hover aria-expanded:text-fg max-lg:size-8 max-lg:rounded-md max-lg:border max-lg:border-line pointer-coarse:size-8"
             >
                 <ChevronDown size={13} strokeWidth={2} aria-hidden="true" />
             </button>
             {open && (
                 <div
                     ref={boxRef}
-                    className="ui-popover origin-top-left absolute top-[calc(100%+4px)] left-0 z-40 flex w-[min(280px,calc(100vw-2rem))] flex-col rounded-lg border border-line-strong bg-overlay shadow-[0_8px_24px_-6px_var(--s-shadow-strong)]"
+                    className="ui-popover origin-top-left max-lg:fixed max-lg:inset-x-4 max-lg:top-[calc(var(--header-height)+0.5rem)] max-lg:w-auto lg:absolute lg:top-[calc(100%+4px)] lg:left-0 z-40 flex w-[min(280px,calc(100vw-2rem))] flex-col rounded-lg border border-line-strong bg-overlay shadow-[0_8px_24px_-6px_var(--s-shadow-strong)]"
                     onKeyDown={(event) => {
                         if (event.key === 'Escape') {
                             event.preventDefault();

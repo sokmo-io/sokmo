@@ -604,7 +604,7 @@
  * Motion components. Who animates is decided by how often it is seen:
  * the command palette, shortcuts and J/K list movement never animate;
  * hover and list states are a quick colour change; menus, dialogs, toasts
- * and the drawer get standard motion; a page's first visit may draw its
+ * and the sheet get standard motion; a page's first visit may draw its
  * charts and cells in. Only transform, opacity and clip-path move.
  */
 @layer components {
@@ -679,58 +679,6 @@
     .ui-palette,
     .ui-palette::backdrop {
         transition: none;
-    }
-
-    /*
-     * The phone and tablet menu: a drawer from the left, in over 240 ms and
-     * out over 180 ms, both ease-out. With reduced motion it only fades.
-     */
-    .ui-drawer {
-        position: fixed;
-        inset: 0 auto 0 0;
-        margin: 0;
-        width: min(288px, calc(100vw - 48px));
-        max-width: none;
-        height: 100dvh;
-        max-height: none;
-        padding: 0;
-        overflow: visible;
-        transform: none;
-        transition:
-            transform 180ms var(--ease-out),
-            opacity 180ms var(--ease-out),
-            overlay 180ms allow-discrete,
-            display 180ms allow-discrete;
-    }
-    .ui-drawer[open] {
-        transition-duration: var(--dur-modal);
-    }
-    .ui-drawer:not([open]) {
-        transform: translateX(calc(-105% * var(--motion)));
-        /* 1 normally (it slides); 0 under reduced motion (it fades instead). */
-        opacity: var(--motion);
-    }
-    @starting-style {
-        .ui-drawer[open] {
-            transform: translateX(calc(-105% * var(--motion)));
-            opacity: var(--motion);
-        }
-    }
-    .ui-drawer::backdrop {
-        background: var(--s-backdrop);
-        opacity: 1;
-        transition:
-            opacity var(--dur-modal) ease,
-            overlay 180ms allow-discrete,
-            display 180ms allow-discrete;
-    }
-    .ui-drawer:not([open])::backdrop {
-        opacity: 0;
-    }
-    @starting-style {
-        .ui-drawer[open]::backdrop {
-            opacity: 0;
-        }
     }
 
     /* Scrolling stays put behind an open modal, without the page jumping. */
@@ -1140,7 +1088,7 @@
  * Never animate what the keyboard started (Emil's first rule). The root
  * carries data-input="keyboard" after a key press and "pointer" after a
  * pointer press or move (see app.tsx). With the keyboard, J/K rows, pages,
- * menus, dialogs, the drawer and disclosures change at once. Unlayered, so
+ * menus, dialogs, the sheet and disclosures change at once. Unlayered, so
  * it wins over Tailwind's transition utilities.
  */
 html[data-input='keyboard'] .ui-page {
@@ -1149,8 +1097,6 @@ html[data-input='keyboard'] .ui-page {
 html[data-input='keyboard'] .ui-popover,
 html[data-input='keyboard'] .ui-dialog,
 html[data-input='keyboard'] .ui-dialog::backdrop,
-html[data-input='keyboard'] .ui-drawer,
-html[data-input='keyboard'] .ui-drawer::backdrop,
 html[data-input='keyboard'] .ui-enter,
 html[data-input='keyboard'] .ui-chevron,
 html[data-input='keyboard'] .ui-lift,
@@ -1169,6 +1115,137 @@ html[data-input='keyboard'] .ui-press:active {
     }
 }
 
+@media (width < 1024px) {
+    :root {
+        --tabs-height: calc(56px + env(safe-area-inset-bottom));
+        --header-height: calc(52px + env(safe-area-inset-top));
+        --page-bottom: calc(var(--tabs-height) + 1.5rem);
+        scroll-padding-block: var(--header-height) var(--page-bottom);
+    }
+    html:has(.action-bar.sticky) {
+        scroll-padding-bottom: calc(var(--tabs-height) + 5rem);
+    }
+    html:has(.site-actions) {
+        --page-bottom: calc(var(--tabs-height) + 5rem);
+    }
+    .mobile-header {
+        height: var(--header-height);
+        padding-top: env(safe-area-inset-top);
+    }
+    .mobile-tabs {
+        height: var(--tabs-height);
+        padding-bottom: env(safe-area-inset-bottom);
+    }
+    .mobile-tabs [aria-current] {
+        box-shadow: inset 0 2px var(--color-accent-fg);
+    }
+    .action-bar.sticky,
+    .site-actions {
+        bottom: var(--tabs-height);
+        padding-block: 0.5rem;
+    }
+    .site-actions {
+        position: fixed;
+        inset-inline: 0;
+        z-index: 30;
+        width: 100%;
+        padding-inline: 1rem;
+        border-top: 1px solid var(--color-line);
+        background: var(--color-panel);
+    }
+    .mobile-sheet {
+        position: fixed;
+        inset: auto 0 0;
+        width: 100%;
+        max-width: none;
+        max-height: calc(100dvh - env(safe-area-inset-top) - 1rem);
+        margin: 0;
+        overscroll-behavior: contain;
+        border-radius: 1rem 1rem 0 0;
+        border-width: 1px 0 0;
+        padding-bottom: env(safe-area-inset-bottom);
+        white-space: normal;
+        overflow-wrap: anywhere;
+        text-align: left;
+    }
+    @starting-style {
+        .mobile-sheet[open] {
+            transform: translateY(calc(100% * var(--motion)));
+        }
+    }
+    .mobile-sheet::backdrop {
+        touch-action: none;
+    }
+    .mobile-sheet .action-bar {
+        position: sticky;
+        bottom: 0;
+        z-index: 1;
+        padding-block: 0.5rem;
+        background: var(--color-overlay);
+    }
+    .mobile-sheet h2 {
+        font-size: 1rem;
+    }
+    .more-sheet > div {
+        gap: 0.75rem;
+    }
+    .more-sheet h2 {
+        padding: 0.25rem 0.5rem;
+    }
+    body {
+        overflow-wrap: anywhere;
+    }
+    :is(
+        button,
+        summary,
+        a:not(.stretch-link),
+        [role='button'],
+        [role='option'],
+        label:has(input:is([type='checkbox'], [type='radio']))
+    ):not(.tap-compact) {
+        min-height: 44px;
+        min-width: 44px;
+    }
+    :is(button, a, summary, label:has(input)):active {
+        opacity: 0.72;
+    }
+    :is(input:not([type='checkbox'], [type='radio'], [type='hidden']), textarea, select) {
+        min-height: 44px;
+        font-size: 16px;
+    }
+    select {
+        height: 44px;
+        appearance: none;
+        padding-right: 2rem;
+        background-image:
+            linear-gradient(45deg, transparent 50%, currentColor 50%),
+            linear-gradient(135deg, currentColor 50%, transparent 50%);
+        background-position:
+            right 16px center,
+            right 11px center;
+        background-size: 5px 5px;
+        background-repeat: no-repeat;
+    }
+    /* Small visible control, full 44px hit area. */
+    .tap-compact {
+        position: relative;
+        min-height: 0;
+        min-width: 0;
+    }
+    .tap-compact::after {
+        content: '';
+        position: absolute;
+        inset: -6px -2px;
+    }
+    p > a:not(.stretch-link) {
+        display: inline-block;
+        align-content: center;
+    }
+    .action-bar {
+        flex-wrap: nowrap;
+    }
+}
+
 @media (width < 40rem) {
     .action-bar > :is(a, button) {
         flex: 1 1 0;
@@ -1178,6 +1255,7 @@ html[data-input='keyboard'] .ui-press:active {
         padding: 0.5rem;
         white-space: normal;
         text-align: center;
+        line-height: 1.3;
         overflow-wrap: anywhere;
     }
     .action-bar {

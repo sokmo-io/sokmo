@@ -318,9 +318,9 @@ function TokenRow({ token, revoke }: { token: AccessToken; revoke: ReactNode }) 
             >
                 <Token size={14} />
             </span>
-            <span className="flex min-w-0 flex-[1_1_180px] flex-col gap-[3px]">
+            <span className="flex min-w-0 flex-[1_1_180px] max-lg:basis-[calc(100%-2.5rem)] flex-col gap-[3px]">
                 <span className="flex min-w-0 items-center gap-2">
-                    <span className="truncate font-mono text-[12.5px] font-medium text-fg" title={token.name}>
+                    <span className="lg:truncate font-mono text-[12.5px] font-medium text-fg" title={token.name}>
                         {token.name}
                     </span>
                     <Scope scope={token.scope} />
@@ -328,7 +328,7 @@ function TokenRow({ token, revoke }: { token: AccessToken; revoke: ReactNode }) 
                 <TokenMeta token={token} />
             </span>
             {calls && (
-                <span className="w-24 shrink-0 max-sm:hidden">
+                <span className="w-24 shrink-0 max-lg:hidden">
                     <LineChart
                         points={calls.map((day) => ({
                             v: day.count,
@@ -341,7 +341,7 @@ function TokenRow({ token, revoke }: { token: AccessToken; revoke: ReactNode }) 
                     />
                 </span>
             )}
-            <span className="flex shrink-0 flex-col items-end gap-[3px] text-right font-mono text-[11px] text-fg-muted max-sm:order-last max-sm:w-full max-sm:flex-row max-sm:items-center max-sm:justify-between max-sm:pl-10">
+            <span className="flex shrink-0 flex-col items-end gap-[3px] text-right font-mono text-[11px] text-fg-muted max-lg:ml-10 max-lg:items-start max-lg:text-left">
                 <span className={cn(recent && 'text-accent-fg')}>
                     {token.last_used_at ? (
                         <>
@@ -359,7 +359,7 @@ function TokenRow({ token, revoke }: { token: AccessToken; revoke: ReactNode }) 
                 </span>
                 <Time at={token.created_at} mode="date" prefix="made " className="text-fg-subtle" />
             </span>
-            {revoke}
+            <div className="ml-auto">{revoke}</div>
         </li>
     );
 }
@@ -604,7 +604,7 @@ function ConnectClient({ url }: { url: string }) {
                     <pre
                         tabIndex={0}
                         aria-label={`${client.label} configuration`}
-                        className="overflow-x-auto rounded-md border border-line bg-sunken px-3 py-3 font-mono text-[11.5px] leading-[18px] text-fg"
+                        className="lg:overflow-x-auto max-lg:whitespace-pre-wrap rounded-md border border-line bg-sunken px-3 py-3 font-mono text-[11.5px] leading-[18px] text-fg"
                     >
                         <code>{text}</code>
                     </pre>
@@ -627,7 +627,21 @@ function ToolMatrix({ tools }: { tools: McpTool[] }) {
                 description="MCP tools, and which token scopes may call each one."
             />
             <div className="px-4 pb-2">
-                <table className="w-full border-collapse text-left">
+                <ul className="divide-y divide-line-muted lg:hidden">
+                    {tools.map((tool) => (
+                        <li key={tool.name} className="py-3 text-xs text-fg-muted">
+                            <code className="font-medium text-fg">{tool.name}</code>
+                            <p className="my-1">{tool.description}</p>
+                            <span>
+                                Allowed scopes ·{' '}
+                                {SCOPES.filter((scope) => allows(scope.value, tool.scope))
+                                    .map((scope) => scope.label)
+                                    .join(', ')}
+                            </span>
+                        </li>
+                    ))}
+                </ul>
+                <table className="hidden w-full border-collapse text-left lg:table">
                     <thead>
                         <tr className="lbl border-b border-line">
                             <th scope="col" className="py-2 pr-4 font-medium">

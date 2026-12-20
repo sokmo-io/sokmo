@@ -468,7 +468,8 @@ function ChannelCard({ channel, eventTypes, types, label, canManage, onTested }:
                     </span>
                 </div>
                 {canManage && (
-                    <div className="flex items-center gap-2 max-sm:order-last max-sm:w-full">
+                    <div className="ml-auto flex items-center justify-end gap-2">
+                        <Menu label={`More actions for ${channel.name}`} items={menuItems} />
                         <Button
                             variant="default"
                             size="sm"
@@ -480,7 +481,6 @@ function ChannelCard({ channel, eventTypes, types, label, canManage, onTested }:
                         >
                             Send test
                         </Button>
-                        <Menu label={`More actions for ${channel.name}`} items={menuItems} />
                     </div>
                 )}
             </div>

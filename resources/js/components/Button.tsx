@@ -25,7 +25,7 @@ function shownIcon(icon: IconSource | undefined): IconSource | undefined {
     return icon;
 }
 
-// Control heights: 26, 32 and 40 px. Phones get at least 36-40 px to hit.
+// Control heights: 26, 32 and 40 px. Mobile controls have a 44px minimum in app.css.
 const sizes: Record<ButtonSize, string> = {
     sm: 'h-[26px] gap-1.5 px-2.5 text-[12px] pointer-coarse:h-9',
     md: 'h-8 gap-[7px] px-3 text-[12.5px] pointer-coarse:h-10',

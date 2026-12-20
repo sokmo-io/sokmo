@@ -432,7 +432,7 @@ export default function AuditIndex({ entries }: AuditIndexPageProps) {
                                     <section key={day.key} aria-labelledby={`day-${day.key}`} className="flex flex-col">
                                         <h2
                                             id={`day-${day.key}`}
-                                            className="sticky top-[52px] z-10 -mx-2 flex items-center justify-between rounded-t-lg bg-panel px-4 pt-3.5 pb-1.5"
+                                            className="sticky top-[52px] max-lg:top-[var(--header-height)] z-10 -mx-2 flex items-center justify-between rounded-t-lg bg-panel px-4 pt-3.5 pb-1.5"
                                         >
                                             <span className="lbl">{day.label}</span>
                                             <span className="lbl num tracking-normal normal-case">
@@ -489,7 +489,7 @@ function Segmented<T extends string>({
         <div
             role="group"
             aria-label={label}
-            className="flex max-w-full items-center gap-[3px] overflow-x-auto rounded-[7px] border border-line bg-sunken p-[3px] [scrollbar-width:none] max-sm:w-full"
+            className="flex max-w-full items-center gap-[3px] flex-wrap rounded-[7px] border border-line bg-sunken p-[3px] [scrollbar-width:none] max-sm:w-full"
         >
             <Filter size={14} aria-hidden="true" className="mx-1 shrink-0 text-fg-2 max-sm:hidden" />
             {options.map((option) => (
@@ -499,7 +499,7 @@ function Segmented<T extends string>({
                     aria-pressed={value === option.value}
                     onClick={() => onChange(option.value)}
                     className={cn(
-                        'flex h-6 shrink-0 items-center rounded-[5px] px-2.5 text-[12px] font-medium whitespace-nowrap transition-colors duration-[120ms] focus-inset pointer-coarse:h-8 max-sm:flex-1 max-sm:justify-center',
+                        'flex h-6 shrink-0 items-center rounded-[5px] px-2.5 text-[12px] font-medium whitespace-nowrap transition-colors duration-[120ms] focus-inset pointer-coarse:h-8 max-sm:flex-auto max-sm:justify-center',
                         value === option.value
                             ? 'bg-raised text-fg shadow-[inset_0_0_0_1px_var(--color-line-strong)] light:bg-panel'
                             : 'text-fg-muted hover:text-fg',
@@ -546,7 +546,7 @@ function DiaryRow({ entry, href, open, onToggle, fresh, ...keys }: DiaryRowProps
 
     return (
         <li {...keys} className={cn('kbd-row relative rounded-md', fresh && 'ui-new-row')}>
-            <div className="ui-lift grid grid-cols-[28px_minmax(0,1fr)_auto] items-start gap-x-[11px] rounded-md px-2 py-[9px] hover:bg-hover">
+            <div className="ui-lift grid grid-cols-[28px_minmax(0,1fr)] lg:grid-cols-[28px_minmax(0,1fr)_auto] items-start gap-x-[11px] rounded-md px-2 py-[9px] hover:bg-hover">
                 <DiaryChip entry={{ actor_type: entry.actor_type, text }} />
                 <div className="min-w-0">
                     <p className="text-[12.5px] leading-[1.35] text-fg [overflow-wrap:anywhere]">
@@ -593,7 +593,11 @@ function DiaryRow({ entry, href, open, onToggle, fresh, ...keys }: DiaryRowProps
                         )}
                     </div>
                 </div>
-                <Time at={entry.created_at} mode="short" className="num pt-px text-[11px] text-fg-subtle" />
+                <Time
+                    at={entry.created_at}
+                    mode="short"
+                    className="num max-lg:col-start-2 pt-px text-[11px] text-fg-subtle"
+                />
             </div>
             {expandable && open && <DeniedDetails id={detailsId} entry={entry} />}
         </li>

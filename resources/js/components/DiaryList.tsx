@@ -24,7 +24,7 @@ function metaText(meta: DiaryMeta | null | undefined): string {
 // A host, a server name or a SHA: anything with a dot or a dash between word characters.
 const IDENT = /([\w-]+(?:[.-][\w-]+)+)/g;
 
-/** Keeps identifiers in a sentence ("sg-prod-2", "shop.example.com") on one line. */
+/** Keeps identifiers in a sentence ("sg-prod-2", "shop.example.com") together when they fit. */
 export function noBreakIdents(text: string): ReactNode {
     const parts = text.split(IDENT);
     if (parts.length === 1) {
@@ -32,7 +32,7 @@ export function noBreakIdents(text: string): ReactNode {
     }
     return parts.map((part, index) =>
         index % 2 === 1 ? (
-            <span key={index} className="whitespace-nowrap">
+            <span key={index} className="inline-block max-w-full align-bottom [overflow-wrap:anywhere]">
                 {part}
             </span>
         ) : (
@@ -98,7 +98,7 @@ export function DiaryList({ entries, className }: { entries: DiaryEntry[]; class
                     <li
                         key={entry.id}
                         className={cn(
-                            'relative grid grid-cols-[28px_minmax(0,1fr)_auto] items-start gap-x-[11px] rounded-md px-2 py-[9px] transition-colors duration-[120ms] hover:bg-hover',
+                            'relative grid grid-cols-[28px_minmax(0,1fr)] lg:grid-cols-[28px_minmax(0,1fr)_auto] items-start gap-x-[11px] rounded-md px-2 py-[9px] transition-colors duration-[120ms] hover:bg-hover',
                             fresh.has(entry.id) && 'ui-new-row',
                         )}
                     >
@@ -120,7 +120,11 @@ export function DiaryList({ entries, className }: { entries: DiaryEntry[]; class
                                 </p>
                             )}
                         </div>
-                        <Time at={entry.time} mode="short" className="num pt-px text-[11px] text-fg-subtle" />
+                        <Time
+                            at={entry.time}
+                            mode="short"
+                            className="num max-lg:col-start-2 pt-px text-[11px] text-fg-subtle"
+                        />
                     </li>
                 );
             })}

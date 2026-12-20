@@ -1,7 +1,7 @@
 import { Link, usePage } from '@inertiajs/react';
 import { useCallback, useEffect, useState, type FocusEvent, type PointerEvent } from 'react';
 
-import { PanelLeftClose, PanelLeftOpen, Search, X } from '@/components/icons';
+import { PanelLeftClose, PanelLeftOpen, Search } from '@/components/icons';
 import { AccountMenu } from './AccountMenu';
 import { useFleetCounts } from '@/hooks/useFleetCounts';
 import { cn } from '@/lib/cn';
@@ -20,7 +20,7 @@ import { Tooltip } from './Tooltip';
  * The panel's navigation, as direction E: the logo, the team, then tiny mono
  * uppercase section labels (Fleet, Record, Panel) over links with 1.5px line
  * icons, counts and a red badge when something is broken. Drawn full width
- * in the desktop sidebar and the phone drawer, and as an icon rail when the
+ * in the desktop sidebar, and as an icon rail when the
  * desktop sidebar is collapsed. Search lives in the top bar (⌘K).
  */
 
@@ -79,7 +79,7 @@ const groups: NavGroup[] = [
     },
 ];
 
-function isCurrent(link: NavLink, path: string, query: string): boolean {
+export function isCurrent(link: NavLink, path: string, query: string): boolean {
     if (link.href === '/') {
         return path === '/';
     }
@@ -95,6 +95,8 @@ function isCurrent(link: NavLink, path: string, query: string): boolean {
     return link.match.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
 }
 
+export const mainTabs = groups.flatMap((group) => (group.label === null || group.label === 'Fleet' ? group.links : []));
+
 interface StatusHint {
     tone: 'bad' | 'info' | 'neutral';
     /** The badge text, e.g. "3". */
@@ -104,7 +106,7 @@ interface StatusHint {
 }
 
 /** A red count when something is broken, a blue one when something is moving. Quiet when all is well. */
-function useHints(): { hints: Record<Hint, StatusHint | null>; counts: Record<Hint, number | null> } {
+export function useHints(): { hints: Record<Hint, StatusHint | null>; counts: Record<Hint, number | null> } {
     const fleet = useFleetCounts();
     const { down, deploying, serversFailed: failed, serversSettingUp: settingUp } = fleet;
 
@@ -207,26 +209,7 @@ function useRailTip(enabled: boolean) {
 
 // ------------------------------------------------------------------ sidebar
 
-type AppSidebarProps =
-    | {
-          /** The desktop sidebar: full, or folded to an icon rail. */
-          variant: 'sidebar';
-          rail: boolean;
-          onToggleRail: () => void;
-      }
-    | {
-          /** The phone and tablet drawer. */
-          variant: 'drawer';
-          onClose: () => void;
-      };
-
-export function AppSidebar(props: AppSidebarProps) {
-    const rail = props.variant === 'sidebar' && props.rail;
-    const idPrefix = props.variant;
-    const visibleGroups =
-        props.variant === 'drawer'
-            ? groups.filter((group) => group.label === 'Record' || group.label === 'Panel')
-            : groups;
+export function AppSidebar({ rail, onToggleRail }: { rail: boolean; onToggleRail: () => void }) {
     const page = usePage();
     const [path, query = ''] = page.url.split('?');
     const user = page.props.auth?.user ?? null;
@@ -254,31 +237,19 @@ export function AppSidebar(props: AppSidebarProps) {
                         <Logo size={22} />
                     </Link>
                 )}
-                {props.variant === 'sidebar' && (
-                    <button
-                        type="button"
-                        className={iconButton}
-                        onClick={props.onToggleRail}
-                        aria-label={rail ? 'Expand sidebar' : 'Collapse sidebar'}
-                        aria-expanded={!rail}
-                        aria-keyshortcuts="Meta+B Control+B ["
-                        title={rail ? undefined : 'Collapse sidebar (⌘B)'}
-                        {...bind('Expand sidebar  ⌘B')}
-                    >
-                        {rail ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
-                    </button>
-                )}
-                {props.variant === 'drawer' && (
-                    <button
-                        type="button"
-                        data-autofocus
-                        onClick={props.onClose}
-                        aria-label="Close menu"
-                        className={iconButton}
-                    >
-                        <X size={16} aria-hidden="true" />
-                    </button>
-                )}
+
+                <button
+                    type="button"
+                    className={iconButton}
+                    onClick={onToggleRail}
+                    aria-label={rail ? 'Expand sidebar' : 'Collapse sidebar'}
+                    aria-expanded={!rail}
+                    aria-keyshortcuts="Meta+B Control+B ["
+                    title={rail ? undefined : 'Collapse sidebar (⌘B)'}
+                    {...bind('Expand sidebar  ⌘B')}
+                >
+                    {rail ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+                </button>
             </div>
 
             {/* Team */}
@@ -288,31 +259,17 @@ export function AppSidebar(props: AppSidebarProps) {
                 </div>
             )}
 
-            {/* Search: only in the drawer and the rail; the full sidebar has it in the top bar */}
-            {(props.variant === 'drawer' || rail) && (
-                <div className={cn('mt-2 shrink-0', rail ? 'flex justify-center px-2' : 'px-2.5')}>
+            {rail && (
+                <div className="mt-2 flex shrink-0 justify-center px-2">
                     <button
                         type="button"
                         onClick={() => openPalette()}
                         aria-keyshortcuts="Meta+K Control+K"
-                        aria-label={rail ? 'Search' : undefined}
-                        className={cn(
-                            'ui-press flex h-8 items-center gap-2 rounded-md border border-line bg-panel text-[12.5px] text-fg-muted hover:border-line-strong hover:text-fg-2 pointer-coarse:h-10',
-                            rail ? 'w-8 justify-center border-transparent bg-transparent' : 'w-full px-2.5',
-                        )}
+                        aria-label="Search"
+                        className={iconButton}
                         {...bind(shortcut ? `Search  ${shortcut}` : 'Search')}
                     >
-                        <Search size={16} aria-hidden="true" className="shrink-0 text-fg-2" />
-                        {!rail && (
-                            <>
-                                <span>Search sites, servers, deploys…</span>
-                                {shortcut && (
-                                    <kbd className="ml-auto rounded-[4px] border border-line-strong/60 bg-subtle px-1.5 py-0.5 font-mono text-[10.5px] text-fg-muted pointer-coarse:hidden">
-                                        {shortcut}
-                                    </kbd>
-                                )}
-                            </>
-                        )}
+                        <Search size={16} aria-hidden="true" />
                     </button>
                 </div>
             )}
@@ -322,8 +279,8 @@ export function AppSidebar(props: AppSidebarProps) {
                 aria-label="Main"
                 className="mt-2 min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-2.5 pb-3"
             >
-                {visibleGroups.map((group, index) => {
-                    const headingId = `${idPrefix}-group-${index}`;
+                {groups.map((group, index) => {
+                    const headingId = `sidebar-group-${index}`;
                     return (
                         <div key={group.label ?? 'top'} className={cn(group.label && 'mt-3.5')}>
                             {group.label &&

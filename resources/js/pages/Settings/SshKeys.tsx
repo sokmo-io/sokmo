@@ -70,9 +70,9 @@ export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
                         <ul className="divide-y divide-line-muted border-t border-line">
                             {keys.map((key) => (
                                 <li key={key.id} className="flex flex-wrap items-center gap-3 px-4 py-2.5">
-                                    <div className="min-w-0 flex-[1_1_150px]">
+                                    <div className="min-w-0 flex-[1_1_150px] max-lg:basis-full">
                                         <div className="text-[13px]">{key.name}</div>
-                                        <div className="truncate font-mono text-[11px] text-fg-muted">
+                                        <div className="lg:truncate font-mono text-[11px] text-fg-muted">
                                             {key.fingerprint}
                                         </div>
                                     </div>
@@ -84,7 +84,12 @@ export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
                                         mode="date"
                                         className="font-mono text-[11px] text-fg-muted"
                                     />
-                                    <Button size="sm" variant="danger" onClick={() => setRemoving(key)}>
+                                    <Button
+                                        className="ml-auto"
+                                        size="sm"
+                                        variant="danger"
+                                        onClick={() => setRemoving(key)}
+                                    >
                                         Remove
                                     </Button>
                                 </li>

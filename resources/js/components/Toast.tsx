@@ -258,7 +258,7 @@ export function ToastViewport() {
                 data-edge={top ? 'top' : 'bottom'}
                 className={cn(
                     'pointer-events-none fixed right-4 left-4 z-50 flex flex-col items-end gap-2 sm:left-auto sm:w-[380px]',
-                    top ? 'top-4' : 'bottom-4',
+                    top ? 'top-4 max-lg:top-[var(--header-height)]' : 'bottom-4 max-lg:bottom-[var(--page-bottom)]',
                 )}
             >
                 {items.map((toast) => (

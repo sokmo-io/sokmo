@@ -56,6 +56,7 @@ export function TeamSwitcher({ rail, tip }: TeamSwitcherProps) {
         };
         const onKey = (event: KeyboardEvent) => {
             if (event.key === 'Escape') {
+                event.preventDefault();
                 setOpen(false);
                 rootRef.current?.querySelector<HTMLElement>('button')?.focus();
             }
@@ -181,7 +182,7 @@ export function TeamSwitcher({ rail, tip }: TeamSwitcherProps) {
                     {open && (
                         <div
                             id={menuId}
-                            className="ui-popover origin-top absolute top-full right-0 left-0 z-30 mt-1 rounded-lg bg-overlay p-1 shadow-overlay"
+                            className="ui-popover origin-top max-lg:static lg:absolute top-full right-0 left-0 z-30 mt-1 rounded-lg bg-overlay p-1 shadow-overlay"
                         >
                             {list}
                         </div>

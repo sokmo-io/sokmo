@@ -2,7 +2,7 @@ import { markDeploys, passed as ok, type ChartCheck } from '@/lib/health';
 import { FormLayout, Context } from '@/layouts/FormLayout';
 import { ActionBar } from '@/components/ActionBar';
 import { Link, router, useForm, usePage } from '@inertiajs/react';
-import { Globe } from '@/components/icons';
+import { ExternalLink, Globe } from '@/components/icons';
 import { useLayoutEffect, useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { ConfirmButton } from '@/components/Actions';
@@ -278,7 +278,21 @@ export default function SitesShow({
                         >
                             <Globe size={16} />
                         </span>
-                        <span className="min-w-0 [overflow-wrap:anywhere]">{site.domain}</span>
+                        <a
+                            href={`https://${site.domain}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title={`Open ${site.domain} in a new tab`}
+                            className="group/domain tap-compact min-w-0 [overflow-wrap:anywhere] decoration-fg-subtle/50 underline-offset-[5px] hover:underline"
+                        >
+                            {site.domain}
+                            <ExternalLink
+                                size={15}
+                                aria-hidden="true"
+                                className="ml-1.5 inline-block align-[0.05em] text-fg-subtle transition-colors group-hover/domain:text-fg"
+                            />
+                            <span className="sr-only"> (opens in a new tab)</span>
+                        </a>
                     </span>
                 }
                 badge={
@@ -288,14 +302,14 @@ export default function SitesShow({
                     </StatusPill>
                 }
                 description={
-                    <span className="flex flex-wrap items-center gap-x-3.5 gap-y-1 font-mono text-[11.5px] text-fg-muted sm:pl-14">
+                    <span className="flex flex-wrap items-center gap-x-3.5 gap-y-1 font-mono text-[11.5px] text-fg-muted lg:pl-14">
                         <RuntimeChip runtime={site.runtime} className="text-[11.5px]" />
                         {site.server_name && (
-                            <span className="inline-flex items-center gap-1.5">
+                            <span className="inline-flex max-lg:flex-wrap items-center gap-1.5">
                                 {site.server_id ? (
                                     <Link
                                         href={`/servers/${site.server_id}`}
-                                        className="text-fg-2 hover:text-accent-fg hover:underline"
+                                        className="inline-flex items-center text-fg-2 hover:text-accent-fg hover:underline"
                                     >
                                         {site.server_name}
                                     </Link>
@@ -328,19 +342,13 @@ export default function SitesShow({
                         {site.port && <span>port {site.port}</span>}
                     </span>
                 }
-                actionsClassName={
-                    dirty
-                        ? 'max-sm:hidden'
-                        : canDeploy
-                          ? 'max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-30 max-sm:border-t max-sm:border-line max-sm:bg-(--s-topbar) max-sm:backdrop-blur-md max-sm:px-4 max-sm:pt-2 max-sm:pb-[max(0.5rem,env(safe-area-inset-bottom))]'
-                          : undefined
-                }
+                actionsClassName={dirty ? 'max-lg:hidden' : canDeploy ? 'site-actions' : undefined}
                 actions={
                     <>
                         {canDeploy && (
                             <>
                                 <span
-                                    className="grid max-sm:flex-1 max-sm:[&>button]:min-h-11"
+                                    className="grid max-sm:flex-1"
                                     tabIndex={rollback_target ? undefined : 0}
                                     title={!rollback_target ? 'No previous healthy release is available.' : undefined}
                                 >
@@ -813,32 +821,29 @@ function ReleaseLineage({
                     <li
                         key={deployment.id}
                         className={cn(
-                            'relative grid grid-cols-[88px_minmax(0,1fr)_36px] items-center gap-x-3 gap-y-1 rounded-md px-2 py-[9px] transition-colors duration-[120ms] hover:bg-hover sm:grid-cols-[96px_112px_minmax(0,1fr)_48px]',
+                            'relative grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 rounded-md px-2 py-[9px] transition-colors duration-[120ms] hover:bg-hover sm:grid-cols-[96px_112px_minmax(0,1fr)_48px]',
                             state === 'live' &&
                                 'bg-accent-muted shadow-[inset_2px_0_0_var(--color-accent-fg)] hover:bg-accent-muted',
                         )}
                     >
-                        <span
-                            title={deployment.sha}
-                            className="row-span-2 font-mono text-[12px] font-medium text-fg sm:row-span-1"
-                        >
+                        <span title={deployment.sha} className="font-mono text-[12px] font-medium text-fg">
                             {shortSha(deployment.sha)}
                         </span>
-                        <span className="col-start-2 row-start-2 sm:col-start-auto sm:row-start-auto">
+                        <span className="col-start-2 row-start-1 sm:col-start-auto sm:row-start-auto">
                             <StatusPill tone={tone}>{word}</StatusPill>
                         </span>
-                        <span className="col-start-2 row-start-1 min-w-0 sm:col-start-auto sm:row-start-auto">
+                        <span className="max-sm:col-span-full max-sm:row-start-2 min-w-0">
                             <Link
                                 href={`/deployments/${deployment.id}`}
                                 className={cn(
-                                    'stretch-link block truncate text-[12.5px]',
+                                    'stretch-link block sm:truncate text-[12.5px]',
                                     state === 'rolled-back' ? 'text-fg-muted line-through' : 'text-fg',
                                 )}
                                 title={deployment.message}
                             >
                                 {deployment.message}
                             </Link>
-                            <small className="block truncate font-mono text-[10.5px] text-fg-subtle max-sm:hidden">
+                            <small className="block sm:truncate font-mono text-[11px] text-fg-subtle">
                                 {byWhom(deployment.trigger, deployment.actor)}
                                 {deployment.duration_ms !== null &&
                                     deployment.duration_ms !== undefined &&
@@ -848,7 +853,7 @@ function ReleaseLineage({
                         <Time
                             at={deployment.created_at}
                             mode="short"
-                            className="num row-span-2 text-right text-[11px] text-fg-subtle sm:row-span-1"
+                            className="num text-right text-[11px] text-fg-subtle max-sm:col-start-3 max-sm:row-start-1"
                         />
                     </li>
                 );

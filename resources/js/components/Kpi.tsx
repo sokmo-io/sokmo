@@ -63,7 +63,7 @@ export function Kpi({
     return (
         <div
             className={cn(
-                'ui-lift min-w-0 rounded-lg border bg-panel px-3.5 pt-[13px] pb-3',
+                'ui-lift min-w-0 rounded-lg border bg-panel px-3.5 pt-[13px] pb-3 max-sm:px-3 max-sm:pt-2.5 max-sm:pb-2.5',
                 alarm ? 'border-danger-line bg-danger-muted' : 'border-line hover:border-line-strong hover:bg-subtle',
                 className,
             )}
@@ -76,7 +76,7 @@ export function Kpi({
                 )}
                 <span className="truncate">{label}</span>
             </p>
-            <p className="mt-3 flex items-baseline gap-1.5 whitespace-nowrap">
+            <p className="mt-3 flex items-baseline gap-1.5 whitespace-nowrap max-sm:mt-1.5">
                 {typeof value === 'number' ? (
                     <CountUp
                         value={value}
@@ -99,7 +99,7 @@ export function Kpi({
                 )}
                 {unit && <small className="num text-[11.5px] text-fg-subtle">{unit}</small>}
             </p>
-            {foot && <p className="num mt-[7px] truncate text-[11px] text-fg-muted">{foot}</p>}
+            {foot && <p className="num mt-[7px] truncate text-[11px] text-fg-muted max-sm:mt-1">{foot}</p>}
         </div>
     );
 }

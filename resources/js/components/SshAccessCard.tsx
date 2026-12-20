@@ -75,18 +75,21 @@ export function SshAccessCard({
 
                 {access.keys.length > 0 && (
                     <>
-                        <div className="flex items-center gap-2 font-mono text-[12px]">
-                            <code className="truncate">{command}</code>
+                        <div className="flex max-lg:flex-wrap max-lg:justify-end items-center gap-2 font-mono text-[12px]">
+                            <code className="lg:truncate max-lg:w-full">{command}</code>
                             <CopyButton value={command} label="Copy SSH command" />
                         </div>
                         <ul className="divide-y divide-border rounded-md border border-border">
                             {access.keys.map((key) => (
-                                <li key={key.id} className="flex items-center gap-3 px-3 py-2">
+                                <li
+                                    key={key.id}
+                                    className="flex max-lg:flex-col max-lg:items-end max-lg:*:first:w-full items-center gap-3 px-3 py-2"
+                                >
                                     <div className="min-w-0 flex-1">
                                         <div className="text-[13px]">
                                             {key.name} <span className="text-fg-muted">· {key.owner}</span>
                                         </div>
-                                        <div className="truncate font-mono text-[11px] text-fg-muted">
+                                        <div className="lg:truncate font-mono text-[11px] text-fg-muted">
                                             {key.fingerprint}
                                         </div>
                                     </div>

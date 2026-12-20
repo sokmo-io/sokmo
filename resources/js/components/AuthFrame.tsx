@@ -21,13 +21,13 @@ export function AuthFrame({
                 aside && 'lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]',
             )}
         >
-            <div className="flex min-w-0 flex-col px-4 py-6 sm:px-10 lg:px-14">
+            <div className="flex min-w-0 flex-col px-4 py-6 max-lg:pt-[calc(1.5rem+env(safe-area-inset-top))] max-lg:pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:px-10 lg:px-14">
                 <a href="/" className="self-start rounded-md" aria-label="Sokmo">
                     <Logo size={22} />
                 </a>
                 <main
                     className={cn(
-                        'flex w-full flex-1 flex-col justify-start pt-12 pb-10 sm:pt-16 lg:justify-center lg:py-16',
+                        'flex w-full flex-1 flex-col justify-center pt-6 pb-16 lg:pt-16 lg:pb-10 lg:py-16',
                         aside ? 'mx-auto max-w-[400px]' : 'mx-auto max-w-3xl',
                     )}
                 >

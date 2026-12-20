@@ -12,8 +12,6 @@ const themes: ThemeChoice[] = ['light', 'dark', 'system'];
 const item = 'flex min-h-10 w-full items-center gap-2 rounded-md px-2 hover:bg-hover';
 
 export function AccountMenu({ user, rail, tip }: { user: AuthUser; rail: boolean; tip: object }) {
-    const [theme, setTheme] = useTheme();
-    const [pending, setPending] = useState(false);
     const id = useId();
     const { panel_version } = usePage().props;
     const menu = useRef<HTMLDivElement>(null);
@@ -56,45 +54,66 @@ export function AccountMenu({ user, rail, tip }: { user: AuthUser; rail: boolean
                 <Link className={item} href="/settings/security" onClick={close}>
                     Security
                 </Link>
-                <fieldset className="mx-2 my-2">
-                    <legend className="mb-1.5 text-xs text-fg-muted">Theme</legend>
-                    <div className="grid grid-cols-3 rounded-md bg-sunken p-0.5">
-                        {themes.map((choice) => (
-                            <label key={choice} className="cursor-pointer">
-                                <input
-                                    className="peer sr-only"
-                                    type="radio"
-                                    name={id}
-                                    value={choice}
-                                    checked={theme === choice}
-                                    onChange={() => setTheme(choice)}
-                                />
-                                <span className="grid min-h-9 place-items-center rounded-sm text-xs text-fg-muted capitalize peer-checked:bg-raised peer-checked:text-fg peer-focus-visible:outline-2 peer-focus-visible:outline-accent-fg">
-                                    {choice[0].toUpperCase() + choice.slice(1)}
-                                </span>
-                            </label>
-                        ))}
-                    </div>
-                </fieldset>
+                <ThemePicker />
                 <Link href="/settings/about" onClick={close} className={cn(item, 'font-mono text-xs text-fg-muted')}>
                     Sokmo v{panel_version}
                 </Link>
                 <div className="mt-1 border-t border-line pt-1">
-                    <Link
-                        href="/logout"
-                        method="post"
-                        as="button"
-                        disabled={pending}
-                        aria-busy={pending}
-                        onStart={() => setPending(true)}
-                        onFinish={() => setPending(false)}
-                        className={item}
-                    >
-                        <LogOut size={16} />
-                        Sign out
-                    </Link>
+                    <SignOut />
                 </div>
             </div>
         </div>
+    );
+}
+
+export function ThemePicker() {
+    const [theme, setTheme] = useTheme();
+    const id = useId();
+    return (
+        <div className="mx-2 my-2 flex items-center justify-between gap-3">
+            <span id={`${id}-label`} className="text-xs text-fg-muted">
+                Theme
+            </span>
+            <div
+                role="radiogroup"
+                aria-labelledby={`${id}-label`}
+                className="grid w-48 grid-cols-3 rounded-md bg-sunken p-0.5"
+            >
+                {themes.map((choice) => (
+                    <label key={choice} className="tap-compact cursor-pointer">
+                        <input
+                            className="peer sr-only"
+                            type="radio"
+                            name={id}
+                            value={choice}
+                            checked={theme === choice}
+                            onChange={() => setTheme(choice)}
+                        />
+                        <span className="grid h-7 place-items-center rounded-sm text-xs text-fg-muted capitalize peer-checked:bg-raised peer-checked:text-fg peer-checked:shadow-xs peer-focus-visible:outline-2 peer-focus-visible:outline-accent-fg">
+                            {choice[0].toUpperCase() + choice.slice(1)}
+                        </span>
+                    </label>
+                ))}
+            </div>
+        </div>
+    );
+}
+
+export function SignOut() {
+    const [pending, setPending] = useState(false);
+    return (
+        <Link
+            href="/logout"
+            method="post"
+            as="button"
+            disabled={pending}
+            aria-busy={pending}
+            onStart={() => setPending(true)}
+            onFinish={() => setPending(false)}
+            className={item}
+        >
+            <LogOut size={16} />
+            Sign out
+        </Link>
     );
 }

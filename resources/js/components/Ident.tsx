@@ -107,7 +107,7 @@ export function Ident({
     const what = label ?? kindLabel[kind];
     const reveal = showCopy
         ? ''
-        : 'opacity-0 group-hover/ident:opacity-100 group-focus-within/ident:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100';
+        : 'lg:opacity-0 group-hover/ident:opacity-100 group-focus-within/ident:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100';
 
     const onCopy = (event: MouseEvent, text: string, key: string) => {
         event.preventDefault();
@@ -119,7 +119,7 @@ export function Ident({
     const text = href ? (
         <Link
             href={href}
-            className="relative z-[1] rounded-sm underline-offset-4 hover:text-accent-fg hover:underline"
+            className="relative z-[1] inline-flex items-center rounded-sm underline-offset-4 hover:text-accent-fg hover:underline"
             title={kind === 'sha' ? value : undefined}
         >
             {shown}

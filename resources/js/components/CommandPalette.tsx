@@ -23,6 +23,7 @@ import {
     SunMoon,
     Sun,
     Users,
+    X,
 } from '@/components/icons';
 
 import { previewDeploy } from './deploy/DeployDialog';
@@ -902,7 +903,7 @@ export function CommandPalette() {
             }}
             onKeyDown={(event) => trapTab(event, dialogRef.current)}
             onClick={(event) => event.target === event.currentTarget && setOpen(false)}
-            className="ui-dialog ui-palette mx-auto mt-[12vh] mb-auto w-[min(640px,calc(100vw-1.5rem))] overflow-hidden rounded-lg border border-line-strong bg-overlay p-0 text-fg shadow-[0_24px_60px_-12px_var(--s-shadow-strong)]"
+            className="ui-dialog ui-palette mobile-sheet mx-auto mt-[12vh] mb-auto w-[min(640px,calc(100vw-1.5rem))] overflow-hidden rounded-lg border border-line-strong bg-overlay p-0 text-fg shadow-[0_24px_60px_-12px_var(--s-shadow-strong)]"
         >
             {open && (
                 <div className="flex max-h-[min(560px,80dvh)] flex-col">
@@ -923,13 +924,21 @@ export function CommandPalette() {
                                 setActive(0);
                             }}
                             onKeyDown={onKeyDown}
-                            placeholder="Jump to a site or server, or type a verb: deploy, roll back, copy…"
+                            placeholder="Search sites, servers and actions"
                             autoComplete="off"
                             autoCapitalize="none"
                             spellCheck={false}
                             className="h-12 min-w-0 flex-auto bg-transparent text-base outline-none placeholder:text-fg-subtle sm:text-[13.5px]"
                         />
-                        <kbd className={cn(cap, 'hidden sm:inline-grid')}>esc</kbd>
+                        <kbd className={cn(cap, 'hidden lg:inline-grid')}>esc</kbd>
+                        <button
+                            type="button"
+                            aria-label="Close search"
+                            onClick={() => setOpen(false)}
+                            className="grid size-11 shrink-0 place-items-center rounded-md text-fg-2 lg:hidden"
+                        >
+                            <X size={17} />
+                        </button>
                     </div>
 
                     <div
@@ -1042,7 +1051,7 @@ export function CommandPalette() {
 
                     <div
                         id={`${listId}-keys`}
-                        className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line bg-sunken px-3.5 py-2 font-mono text-[11px] text-fg-subtle"
+                        className="max-lg:sr-only flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line bg-sunken px-3.5 py-2 font-mono text-[11px] text-fg-subtle"
                     >
                         {activeCommand?.site ? (
                             <>

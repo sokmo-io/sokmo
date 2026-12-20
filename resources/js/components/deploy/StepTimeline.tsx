@@ -40,7 +40,11 @@ export function StepTimeline({ steps, deploymentId, onSelect, hasLog }: Timeline
     }, [target]);
     const now = useNow(1000, active >= 0);
     return (
-        <ol ref={rail} aria-label="Deployment pipeline" className="flex overflow-x-auto px-3 pt-1 pb-3">
+        <ol
+            ref={rail}
+            aria-label="Deployment pipeline"
+            className="grid grid-cols-3 sm:grid-cols-4 lg:flex lg:overflow-x-auto px-3 pt-1 pb-3"
+        >
             {steps.map((step) => {
                 const state = step.key === 'rollback' && step.status === 'ok' ? 'rolled-back' : step.status;
                 const status = state === 'rolled-back' ? 'rolled back' : stepStatusLabel[state];
@@ -82,7 +86,7 @@ export function StepTimeline({ steps, deploymentId, onSelect, hasLog }: Timeline
                 return (
                     <li
                         key={step.position}
-                        className="relative min-w-[4.75rem] flex-1 before:pointer-events-none before:absolute before:inset-x-0 before:top-5 before:h-px before:bg-line-strong first:before:left-1/2 last:before:right-1/2"
+                        className="relative lg:min-w-[4.75rem] max-lg:before:hidden flex-1 before:pointer-events-none before:absolute before:inset-x-0 before:top-5 before:h-px before:bg-line-strong first:before:left-1/2 last:before:right-1/2"
                     >
                         {!selectable ? (
                             <span {...props}>{content}</span>

@@ -6,6 +6,7 @@ import {
     useMemo,
     useRef,
     useState,
+    useSyncExternalStore,
     type KeyboardEvent as ReactKeyboardEvent,
     type MouseEvent as ReactMouseEvent,
     type ReactNode,
@@ -73,7 +74,12 @@ export function lineIndex(lines: LogLine[], n: number): number {
 const MIN_FOLD = 3;
 /** Above this many rows only the visible window is drawn, at a fixed row height. */
 const VIRTUAL_AFTER = 2000;
-const ROW_H = 22;
+// Virtual rows must match the line-number link's touch target after rotation too.
+function watchRowHeight(update: () => void) {
+    const media = window.matchMedia('(width < 1024px)');
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+}
 const OVERSCAN = 30;
 /** Within this many px of the bottom counts as "at the bottom" for follow mode. */
 const FOLLOW_SLACK = 40;
@@ -245,11 +251,11 @@ function LineRow({
             id={anchor ? `L${n}` : undefined}
             data-line={n}
             data-row={rowIndex}
-            style={{ ['--gutter' as string]: `${digits + 1}ch` }}
+            style={{ ['--gutter' as string]: `max(var(--touch-gutter, 0px), ${digits + 1}ch)` }}
             className={cn(
                 'relative grid scroll-mt-12 gap-x-3 pr-4 pl-3',
                 gridColumns(showTime),
-                fixedHeight && 'h-[22px] overflow-hidden',
+                fixedHeight && 'h-[22px] max-lg:h-11 overflow-hidden',
                 kindRow[line.kind],
                 selected ? selectedRow : line.kind === 'err' && errorTint,
             )}
@@ -308,11 +314,11 @@ function FoldRow({
         <div
             data-row={rowIndex}
             data-line={from}
-            style={{ ['--gutter' as string]: `${digits + 1}ch` }}
+            style={{ ['--gutter' as string]: `max(var(--touch-gutter, 0px), ${digits + 1}ch)` }}
             className={cn(
                 'relative grid gap-x-3 pr-4 pl-3',
                 gridColumns(showTime),
-                fixedHeight && 'h-[22px] overflow-hidden',
+                fixedHeight && 'h-[22px] max-lg:h-11 overflow-hidden',
                 kindRow[first.kind],
                 first.kind === 'err' && errorTint,
             )}
@@ -402,6 +408,11 @@ export interface LogViewerProps {
 }
 
 export function LogViewer({ lines, live = false, fileName, label = 'Deploy log', className }: LogViewerProps) {
+    const rowHeight = useSyncExternalStore(
+        watchRowHeight,
+        () => (window.matchMedia('(width < 1024px)').matches ? 44 : 22),
+        () => 22,
+    );
     const [query, setQuery] = useState('');
     const [level, setLevel] = useState<Level>('all');
     const [wrap, setWrap] = useState(true);
@@ -499,9 +510,9 @@ export function LogViewer({ lines, live = false, fileName, label = 'Deploy log',
                 return;
             }
             let top: number;
-            let height = ROW_H;
+            let height = rowHeight;
             if (virtual) {
-                top = rowIndex * ROW_H;
+                top = rowIndex * rowHeight;
             } else {
                 const element = box.querySelector<HTMLElement>(`[data-row="${rowIndex}"]`);
                 if (!element) {
@@ -526,7 +537,7 @@ export function LogViewer({ lines, live = false, fileName, label = 'Deploy log',
                 window.setTimeout(bring, 250);
             }
         },
-        [rows, virtual, lines],
+        [rows, virtual, lines, rowHeight],
     );
 
     const showLines = useCallback(
@@ -801,8 +812,10 @@ export function LogViewer({ lines, live = false, fileName, label = 'Deploy log',
         );
     }
 
-    const start = virtual ? Math.max(0, Math.floor(scrollTop / ROW_H) - OVERSCAN) : 0;
-    const end = virtual ? Math.min(rows.length, Math.ceil((scrollTop + viewHeight) / ROW_H) + OVERSCAN) : rows.length;
+    const start = virtual ? Math.max(0, Math.floor(scrollTop / rowHeight) - OVERSCAN) : 0;
+    const end = virtual
+        ? Math.min(rows.length, Math.ceil((scrollTop + viewHeight) / rowHeight) + OVERSCAN)
+        : rows.length;
     const shown = rows.slice(start, end);
 
     const matchText = q
@@ -817,13 +830,19 @@ export function LogViewer({ lines, live = false, fileName, label = 'Deploy log',
     ];
 
     return (
-        <div ref={root} className={cn('relative flex min-w-0 flex-col overflow-hidden rounded-lg bg-code', className)}>
+        <div
+            ref={root}
+            className={cn(
+                'relative flex min-w-0 flex-col overflow-hidden rounded-lg bg-code max-lg:[--touch-gutter:44px]',
+                className,
+            )}
+        >
             <div
                 role="group"
                 aria-label="Log tools"
                 className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5 border-b border-code-line px-2 py-1.5 font-sans text-xs text-code-muted"
             >
-                <label className="relative flex h-7 min-w-0 flex-[1_1_100%] items-center sm:flex-[0_1_17rem] pointer-coarse:h-9">
+                <label className="relative flex h-7 max-lg:h-11 min-w-0 flex-[1_1_100%] items-center sm:flex-[0_1_17rem] pointer-coarse:h-9">
                     <span className="sr-only">Search the log</span>
                     <Search
                         size={13}
@@ -992,9 +1011,9 @@ export function LogViewer({ lines, live = false, fileName, label = 'Deploy log',
                         aria-live={live && following ? 'polite' : 'off'}
                         aria-relevant="additions"
                         className={cn('relative py-2', !wrapped && 'w-max min-w-full')}
-                        style={virtual ? { height: rows.length * ROW_H + 16 } : undefined}
+                        style={virtual ? { height: rows.length * rowHeight + 16 } : undefined}
                     >
-                        <div style={virtual ? { transform: `translateY(${start * ROW_H}px)` } : undefined}>
+                        <div style={virtual ? { transform: `translateY(${start * rowHeight}px)` } : undefined}>
                             {shown.map((row, offset) => renderRow(row, start + offset))}
                         </div>
                     </div>

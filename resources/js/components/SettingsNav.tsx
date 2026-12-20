@@ -1,11 +1,14 @@
-import { Link, router, usePage } from '@inertiajs/react';
+import { Link, usePage } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 
 import { usePermissions } from '@/hooks/usePermissions';
 import { cn } from '@/lib/cn';
 import type { IconName } from '@/lib/status';
 
+import { Button } from './Button';
 import { Icon } from './Icon';
+import { Check, ChevronDown } from './icons';
+import { MobileMenu, useMobileMenu } from './MobileMenu';
 
 export interface SettingsPage {
     label: string;
@@ -84,27 +87,48 @@ export function useSettingsPages() {
 export function SettingsNav() {
     const groups = useSettingsGroups();
     const active = settingsPage(usePage().url);
+    const { trigger, open, close } = useMobileMenu();
     return (
         <nav
             aria-label="Settings"
             className="min-w-0 lg:sticky lg:top-17 lg:max-h-[calc(100dvh-5.25rem)] lg:overflow-y-auto"
         >
-            <select
-                aria-label="Settings section"
-                className="h-11 w-full rounded-md border border-line-strong bg-panel px-3 text-ui text-fg lg:hidden"
-                value={active?.href}
-                onChange={(event) => router.visit(event.target.value)}
+            <Button
+                {...trigger}
+                variant="default"
+                size="lg"
+                icon={active?.icon ?? 'settings'}
+                aria-label={active ? `Settings section, ${active.label}` : 'Settings section'}
+                className="h-11 w-full lg:hidden [&>span]:flex [&>span]:flex-1 [&>span]:items-center [&>span]:justify-between"
             >
+                {active?.label ?? 'Settings'}
+                <ChevronDown />
+            </Button>
+            <MobileMenu open={open} onClose={close} title="Settings">
                 {groups.map(({ label, pages }) => (
-                    <optgroup key={label} label={label}>
-                        {pages.map((page) => (
-                            <option key={page.href} value={page.href}>
-                                {page.label}
-                            </option>
-                        ))}
-                    </optgroup>
+                    <div key={label}>
+                        <h3 id={`picker-${label}`} className="lbl mx-2 mb-1.5">
+                            {label}
+                        </h3>
+                        <ul aria-labelledby={`picker-${label}`}>
+                            {pages.map((page) => (
+                                <li key={page.href}>
+                                    <Link
+                                        href={page.href}
+                                        onClick={close}
+                                        aria-current={page === active ? 'page' : undefined}
+                                        className="flex h-12 items-center gap-2.5 rounded-md px-2 text-sm hover:bg-hover aria-[current=page]:bg-accent-muted aria-[current=page]:font-medium aria-[current=page]:text-accent-fg"
+                                    >
+                                        <Icon name={page.icon} />
+                                        {page.label}
+                                        {page === active && <Check className="ml-auto" />}
+                                    </Link>
+                                </li>
+                            ))}
+                        </ul>
+                    </div>
                 ))}
-            </select>
+            </MobileMenu>
             <div className="hidden flex-col gap-5 px-1 pt-2 pb-1 lg:flex">
                 {groups.map(({ label, pages }) => (
                     <div key={label}>

@@ -1,8 +1,8 @@
 import { ListOrigin } from '@/components/PageHeader';
 import { Link, router, usePage } from '@inertiajs/react';
-import { useCallback, useEffect, useRef, useState, type ContextType, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useState, type ContextType, type ReactNode } from 'react';
 
-import { Help, Menu, Search } from '@/components/icons';
+import { Help, Search } from '@/components/icons';
 
 import { DeployDialog } from '@/components/deploy/DeployDialog';
 import { AppSidebar } from '@/components/AppSidebar';
@@ -16,23 +16,17 @@ import { ShortcutSheet, setShortcutSheet } from '@/components/ShortcutSheet';
 import { useHotkey } from '@/hooks/useHotkeys';
 import { cn } from '@/lib/cn';
 import { isFirstVisit, markVisited, trackInputModality } from '@/lib/motion';
-import { trapTab } from '@/lib/focus';
+import { MobileNavigation } from '@/components/MobileNavigation';
 import { dispatchHotkey } from '@/lib/hotkeys';
+import { useQueryParam } from '@/hooks/useQueryParam';
 import { useFleetCounts } from '@/hooks/useFleetCounts';
 import { useShortcutLabel } from '@/components/CommandPalette';
-import { TopbarSlot } from '@/components/TopbarSlot';
-import { Icon } from '@/components/Icon';
-import type { IconName, Tone } from '@/lib/status';
+import { TopbarSlot, MobileBackSlot } from '@/components/TopbarSlot';
+import type { ServerDetail } from '@/types/models';
+import type { Tone } from '@/lib/status';
 
 const DESKTOP = '(min-width: 1024px)';
 
-/**
- * The panel's frame, as direction E. From 1024px: a sidebar on the left that
- * folds to an icon rail (button or `[`, remembered per browser), and a top
- * bar with the breadcrumb, search (⌘K), the scope pill and help. Below that:
- * a compact bar (menu, logo, search) and a row of section tabs. Then the
- * page (a quick fade between pages), toasts and Cmd/Ctrl+K.
- */
 trackInputModality();
 
 /**
@@ -91,19 +85,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
         [title, workspace],
     );
     const [collapsed, setCollapsed] = useSidebarCollapsed();
-    const [drawerOpen, setDrawerOpen] = useState(false);
-    const menuButton = useRef<HTMLButtonElement>(null);
-    // Focus goes back to the Menu button by hand: Safari doesn't focus a
-    // clicked button, so the dialog's own restore would land on <body>.
-    const closeDrawer = useCallback(() => setDrawerOpen(false), []);
-    const wasOpen = useRef(false);
-    useEffect(() => {
-        if (wasOpen.current && !drawerOpen) {
-            menuButton.current?.focus({ preventScroll: true });
-        }
-        wasOpen.current = drawerOpen;
-    }, [drawerOpen]);
-
+    const [backSlot, setBackSlot] = useState<HTMLElement | null>(null);
     const toggleRail = useCallback(() => {
         if (window.matchMedia(DESKTOP).matches) setCollapsed(!collapsed);
     }, [collapsed, setCollapsed]);
@@ -150,35 +132,37 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                         collapsed ? 'w-[52px]' : 'w-[232px]',
                     )}
                 >
-                    <AppSidebar variant="sidebar" rail={collapsed} onToggleRail={() => setCollapsed(!collapsed)} />
+                    <AppSidebar rail={collapsed} onToggleRail={() => setCollapsed(!collapsed)} />
                 </aside>
 
                 <div className="flex min-w-0 flex-1 flex-col">
                     <TopBar slotRef={setCrumbSlot} title={title} />
-                    <MobileBar title={title} />
-                    <MobileTabs drawerOpen={drawerOpen} onOpen={() => setDrawerOpen(true)} menuButton={menuButton} />
-
+                    <MobileBar title={component === 'Overview' ? '' : title} slotRef={setBackSlot} />
                     <div id="connection-notice" className="px-3 empty:hidden" />
                     <main
                         id="main"
                         tabIndex={-1}
-                        className="relative mx-auto flex w-full max-w-[1408px] flex-col gap-3.5 px-3.5 pt-4 pb-20 outline-none sm:px-6 sm:pt-[22px] lg:pb-12"
+                        className="relative mx-auto flex w-full max-w-[1408px] flex-col gap-3.5 px-3.5 pt-4 max-lg:pb-[var(--page-bottom)] outline-none sm:px-6 sm:pt-[22px] lg:pb-12"
                     >
-                        <PageFrame key={`${workspace}-${component}`} component={component}>
-                            <ListOrigin.Provider
-                                value={origin?.workspace === workspace && origin.destination === path ? origin : null}
-                            >
-                                <SettingsBackLink.Provider
-                                    value={settingsOrigin?.workspace === workspace ? settingsOrigin : null}
+                        <MobileBackSlot.Provider value={backSlot}>
+                            <PageFrame key={`${workspace}-${component}`} component={component}>
+                                <ListOrigin.Provider
+                                    value={
+                                        origin?.workspace === workspace && origin.destination === path ? origin : null
+                                    }
                                 >
-                                    {children}
-                                </SettingsBackLink.Provider>
-                            </ListOrigin.Provider>
-                        </PageFrame>
+                                    <SettingsBackLink.Provider
+                                        value={settingsOrigin?.workspace === workspace ? settingsOrigin : null}
+                                    >
+                                        {children}
+                                    </SettingsBackLink.Provider>
+                                </ListOrigin.Provider>
+                            </PageFrame>
+                        </MobileBackSlot.Provider>
                     </main>
                 </div>
 
-                <Drawer open={drawerOpen} onClose={closeDrawer} />
+                <MobileNavigation />
                 <ToastViewport key={`toast-${workspace}`} />
                 {workspace && <CommandPalette key={workspace} />}
                 {workspace && <DeployDialog key={`deploy-${workspace}`} />}
@@ -227,8 +211,10 @@ function usePageTitle(): string {
     const page = usePage();
     const props = page.props as Record<string, unknown>;
     const site = props.site as { domain?: string } | undefined;
-    const server = props.server as { name?: string } | undefined;
+    const server = props.server as ServerDetail | undefined;
     const deployment = props.deployment as { sha?: string } | undefined;
+    const query = useQueryParam('q');
+    if (page.component === 'Audit/Index' && query === 'deploy') return 'Deploys';
     if (page.component === 'Deployments/Show' && deployment?.sha) {
         return `Deploy ${deployment.sha.slice(0, 7)}`;
     }
@@ -239,90 +225,38 @@ function usePageTitle(): string {
         return site.domain;
     }
     if (server?.name && page.component === 'Servers/Show') {
+        if (
+            server.status === 'waiting' &&
+            server.connection &&
+            (!server.connection.reported || server.connection.failures.length)
+        )
+            return 'Connect your server';
         return server.name;
     }
     return settingsPage(page.url)?.label ?? pageTitles[page.component] ?? '';
 }
 
-function MobileBar({ title }: { title: string }) {
+function MobileBar({ title, slotRef }: { title: string; slotRef: (node: HTMLElement | null) => void }) {
     return (
-        <header className="sticky top-0 z-30 flex h-[52px] items-center gap-1 border-b border-line bg-(--s-topbar) px-2 backdrop-blur-md sm:px-4 lg:hidden">
-            <Link
-                href="/"
-                className="flex h-10 shrink-0 items-center gap-2 rounded-md px-1.5"
-                aria-label="Sokmo, overview"
-            >
-                <Logo wordmark={!title} />
-            </Link>
-            {title && (
-                <p className="min-w-0 flex-1 truncate text-center text-[13px] font-medium text-fg" aria-hidden="true">
-                    {title}
-                </p>
+        <header className="mobile-header sticky top-0 z-30 flex items-center gap-1 border-b border-line bg-(--s-topbar) px-2 backdrop-blur-md sm:px-4 lg:hidden">
+            <div ref={slotRef} className="flex shrink-0 empty:hidden" />
+            {title ? (
+                <p className="min-w-0 truncate px-1.5 text-base font-semibold tracking-tight text-fg">{title}</p>
+            ) : (
+                <Link href="/" className="flex h-11 items-center px-1.5" aria-label="Sokmo, overview">
+                    <Logo />
+                </Link>
             )}
             <button
                 type="button"
                 onClick={() => openPalette()}
                 aria-label="Search"
                 aria-keyshortcuts="Meta+K Control+K"
-                className="ml-auto grid size-9 place-items-center rounded-md border border-line bg-panel text-fg-muted hover:border-line-strong hover:text-fg"
+                className="ml-auto grid size-11 shrink-0 place-items-center rounded-md text-fg-2"
             >
-                <Search size={16} aria-hidden="true" />
+                <Search size={19} aria-hidden="true" />
             </button>
         </header>
-    );
-}
-
-/**
- * The navigation as a modal drawer from the left. A native <dialog> makes the
- * page behind it inert and handles Escape; Tab wraps inside it. It closes on
- * any visit, on a click on the dimmed page, and when the window grows into
- * the desktop layout. Closing hands focus back to the Menu button.
- */
-function Drawer({ open, onClose }: { open: boolean; onClose: () => void }) {
-    const ref = useRef<HTMLDialogElement>(null);
-
-    useEffect(() => {
-        const dialog = ref.current;
-        if (!dialog) {
-            return;
-        }
-        if (open && !dialog.open) {
-            dialog.showModal();
-            // Start on Close rather than the first link, so opening the menu
-            // doesn't land on (and prefetch) a page by accident.
-            dialog.querySelector<HTMLElement>('[data-autofocus]')?.focus();
-        } else if (!open && dialog.open) {
-            dialog.close();
-        }
-    }, [open]);
-
-    useEffect(() => router.on('start', () => onClose()), [onClose]);
-
-    useEffect(() => {
-        const media = window.matchMedia(DESKTOP);
-        const onChange = () => media.matches && onClose();
-        media.addEventListener('change', onChange);
-        return () => media.removeEventListener('change', onChange);
-    }, [onClose]);
-
-    return (
-        <dialog
-            ref={ref}
-            aria-label="Menu"
-            className="ui-drawer bg-sunken text-fg shadow-overlay"
-            onClose={onClose}
-            onKeyDown={(event) => trapTab(event, ref.current)}
-            onClick={(event) => {
-                // The dialog box itself is only hit outside the panel: the dimmed page.
-                if (event.target === ref.current) {
-                    onClose();
-                }
-            }}
-        >
-            <div className="h-full overflow-hidden border-r border-line">
-                <AppSidebar variant="drawer" onClose={onClose} />
-            </div>
-        </dialog>
     );
 }
 
@@ -404,68 +338,5 @@ function TopBar({ slotRef, title }: { slotRef: (element: HTMLElement | null) => 
                 <Help size={16} aria-hidden="true" />
             </button>
         </header>
-    );
-}
-
-const tabs: Array<{ label: string; href: string; icon: IconName; match: string[] }> = [
-    { label: 'Overview', href: '/', icon: 'overview', match: [] },
-    { label: 'Sites', href: '/sites', icon: 'site', match: ['/sites'] },
-    { label: 'Servers', href: '/servers', icon: 'server', match: ['/servers'] },
-    { label: 'Deploys', href: '/audit?q=deploy', icon: 'deploy', match: ['/deployments'] },
-];
-
-function MobileTabs({
-    drawerOpen,
-    onOpen,
-    menuButton,
-}: {
-    drawerOpen: boolean;
-    onOpen: () => void;
-    menuButton: RefObject<HTMLButtonElement | null>;
-}) {
-    const page = usePage();
-    const [path, query = ''] = page.url.split('?');
-    const deploysFilter = path === '/audit' && new URLSearchParams(query).get('q') === 'deploy';
-    return (
-        <nav aria-label="Sections" className="grid grid-cols-5 border-b border-line px-1 py-1 lg:hidden">
-            {tabs.map((tab) => {
-                let current =
-                    tab.href === '/'
-                        ? path === '/'
-                        : tab.match.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
-                if (tab.label === 'Deploys') current = current || deploysFilter;
-
-                return (
-                    <Link
-                        key={tab.label}
-                        href={tab.href}
-                        aria-current={current ? 'page' : undefined}
-                        className={cn(
-                            'flex min-h-11 flex-col items-center justify-center gap-1 rounded-md text-[11px] sm:flex-row sm:text-ui transition-colors duration-[120ms]',
-                            current ? 'bg-accent-muted text-fg' : 'text-fg-2 hover:bg-hover hover:text-fg',
-                        )}
-                    >
-                        <Icon name={tab.icon} size={16} className={current ? 'text-accent-fg' : 'text-fg-2'} />
-                        {tab.label}
-                    </Link>
-                );
-            })}
-            <button
-                ref={menuButton}
-                type="button"
-                onClick={onOpen}
-                aria-haspopup="dialog"
-                aria-expanded={drawerOpen}
-                className={cn(
-                    'flex min-h-11 flex-col items-center justify-center gap-1 rounded-md text-[11px] sm:flex-row sm:text-ui',
-                    path.startsWith('/settings') || path === '/agents' || (path === '/audit' && !deploysFilter)
-                        ? 'bg-accent-muted text-fg'
-                        : 'text-fg-2 hover:bg-hover',
-                )}
-            >
-                <Menu size={16} />
-                More
-            </button>
-        </nav>
     );
 }

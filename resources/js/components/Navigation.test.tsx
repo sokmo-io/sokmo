@@ -31,7 +31,7 @@ vi.mock('@inertiajs/react', () => ({
 }));
 
 it.each(['viewer', 'deployer', 'admin', 'owner'])(
-    'groups the same permitted sections in the menu and picker for a %s on the active team',
+    'groups the same permitted sections in the desktop menu for a %s on the active team',
     (role) => {
         current.role = role;
         const html = renderToStaticMarkup(<SettingsNav />);
@@ -42,16 +42,10 @@ it.each(['viewer', 'deployer', 'admin', 'owner'])(
             ['Panel', ['/settings/about']],
         ];
         expect(html).toContain('<nav aria-label="Settings"');
-        expect(html).toContain('<select aria-label="Settings section"');
-        const picker = Array.from(html.matchAll(/<optgroup label="([^"]+)">(.*?)<\/optgroup>/gs), ([, label, body]) => [
-            label,
-            Array.from(body.matchAll(/value="([^"]+)"/g), (match) => match[1]),
-        ]);
         const menu = Array.from(html.matchAll(/<h2[^>]*>([^<]+)<\/h2><ul[^>]*>(.*?)<\/ul>/gs), ([, label, body]) => [
             label,
             Array.from(body.matchAll(/href="([^"]+)"/g), (match) => match[1]),
         ]);
-        expect(picker).toEqual(groups);
         expect(menu).toEqual(groups);
     },
 );
@@ -85,7 +79,7 @@ it.each([
     const menu = html.match(/<nav aria-label="Settings".*?<\/nav>/s)?.[0] ?? '';
     expect(menu.match(/aria-current="page"/g)).toHaveLength(1);
     expect(menu).toContain(`href="${href}" aria-current="page"`);
-    expect(menu).toContain(`value="${href}" selected="">${label}</option>`);
+    expect(menu).toContain(`aria-label="Settings section, ${label}"`);
     expect(html).toMatch(
         new RegExp(`<nav aria-label="Breadcrumb".*?>Settings<.*?>${label}</span>.*?<h1[^>]*>${label}</h1>`, 's'),
     );

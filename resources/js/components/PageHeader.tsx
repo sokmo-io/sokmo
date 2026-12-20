@@ -7,7 +7,7 @@ import { cn } from '@/lib/cn';
 
 import { CrumbSwitcher, type SwitchItem } from './CrumbSwitcher';
 import { Icon, type IconSource } from './Icon';
-import { useTopbarSlot } from './TopbarSlot';
+import { useTopbarSlot, MobileBackSlot } from './TopbarSlot';
 
 export const ListOrigin = createContext<{
     path: string;
@@ -42,18 +42,18 @@ interface PageHeaderProps {
 function Crumbs({
     crumbs,
     backLink,
-    className,
+    mobile,
 }: {
     crumbs: Crumb[];
     backLink?: PageHeaderProps['backLink'];
-    className?: string;
+    mobile?: boolean;
 }) {
     const parent = backLink ?? crumbs.slice(0, -1).findLast((crumb) => crumb.href);
     const origin = useContext(ListOrigin);
     const back = backLink ?? (origin?.path === parent?.href ? origin : null);
     const scroll = back?.scroll;
     return (
-        <nav aria-label="Breadcrumb" className={cn('flex min-w-0 items-center gap-2', className)}>
+        <nav aria-label="Breadcrumb" className={cn('flex min-w-0 items-center gap-2', !mobile && 'max-lg:hidden')}>
             {parent?.href && (
                 <Link
                     href={back?.href ?? parent.href}
@@ -66,41 +66,43 @@ function Crumbs({
                     }
                     aria-label={`Back to ${parent.label}`}
                     title={`Back to ${parent.label}`}
-                    className="-ml-2 grid size-11 shrink-0 place-items-center rounded-md text-fg-muted transition-colors duration-[120ms] hover:bg-hover hover:text-fg"
+                    className="lg:-ml-2 grid size-11 shrink-0 place-items-center rounded-md text-fg-muted transition-colors duration-[120ms] hover:bg-hover hover:text-fg"
                 >
                     <Icon name="arrow-left" size={16} />
                 </Link>
             )}
-            <ol className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px] text-fg-muted">
-                {crumbs.map((crumb, index) => (
-                    <li
-                        key={`${crumb.label}-${index}`}
-                        className="flex min-w-0 items-center gap-1 [overflow-wrap:anywhere]"
-                    >
-                        {index > 0 && (
-                            <span aria-hidden="true" className="mr-1 text-line-strong">
-                                /
-                            </span>
-                        )}
-                        {crumb.href ? (
-                            <Link
-                                href={crumb.href}
-                                className="-mx-1 rounded-sm px-1 py-0.5 hover:text-fg hover:underline hover:decoration-line-strong hover:underline-offset-4"
-                            >
-                                {crumb.label}
-                            </Link>
-                        ) : (
-                            <span
-                                aria-current={index === crumbs.length - 1 ? 'page' : undefined}
-                                className="truncate aria-[current=page]:font-medium aria-[current=page]:text-fg"
-                            >
-                                {crumb.label}
-                            </span>
-                        )}
-                        {crumb.switcher && <CrumbSwitcher {...crumb.switcher} />}
-                    </li>
-                ))}
-            </ol>
+            {!mobile && (
+                <ol className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px] text-fg-muted">
+                    {crumbs.map((crumb, index) => (
+                        <li
+                            key={`${crumb.label}-${index}`}
+                            className="flex min-w-0 items-center gap-1 [overflow-wrap:anywhere]"
+                        >
+                            {index > 0 && (
+                                <span aria-hidden="true" className="mr-1 text-line-strong">
+                                    /
+                                </span>
+                            )}
+                            {crumb.href ? (
+                                <Link
+                                    href={crumb.href}
+                                    className="-mx-1 rounded-sm px-1 py-0.5 hover:text-fg hover:underline hover:decoration-line-strong hover:underline-offset-4"
+                                >
+                                    {crumb.label}
+                                </Link>
+                            ) : (
+                                <span
+                                    aria-current={index === crumbs.length - 1 ? 'page' : undefined}
+                                    className="truncate aria-[current=page]:font-medium aria-[current=page]:text-fg"
+                                >
+                                    {crumb.label}
+                                </span>
+                            )}
+                            {crumb.switcher && <CrumbSwitcher {...crumb.switcher} />}
+                        </li>
+                    ))}
+                </ol>
+            )}
         </nav>
     );
 }
@@ -109,7 +111,7 @@ function Crumbs({
  * The top of every page, as direction E: a 21px title with its state beside
  * it and the page's actions on the right (they drop below on a phone), then
  * one muted line. The breadcrumb goes up into the desktop top bar; on
- * smaller screens it stays above the title.
+ * smaller screens only the back link goes into the header.
  * `icon` is accepted for older call sites and not drawn: the title says it.
  */
 export function PageHeader({
@@ -123,15 +125,30 @@ export function PageHeader({
     className,
 }: PageHeaderProps) {
     const slot = useTopbarSlot();
+    const mobileSlot = useContext(MobileBackSlot);
+    const switcher = crumbs?.at(-1)?.switcher;
+    const compact = typeof title === 'string' && !badge;
     const long = typeof title === 'string' && title.length > 32;
     const hasCrumbs = crumbs !== undefined && crumbs.length > 0;
     return (
-        <header className={cn('flex flex-col gap-2 pb-1', className)}>
-            {hasCrumbs && <Crumbs crumbs={crumbs} backLink={backLink} className={cn(slot && 'lg:hidden')} />}
+        <header
+            className={cn(
+                'flex flex-col gap-2 pb-1',
+                compact && !description && !actions && 'max-lg:sr-only',
+                className,
+            )}
+        >
+            {hasCrumbs && !slot && <Crumbs crumbs={crumbs} backLink={backLink} />}
+            {hasCrumbs && mobileSlot && createPortal(<Crumbs mobile crumbs={crumbs} backLink={backLink} />, mobileSlot)}
             {hasCrumbs && slot && createPortal(<Crumbs crumbs={crumbs} backLink={backLink} />, slot)}
             <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
                 <div className="flex min-w-0 flex-[1_1_auto] flex-col gap-[5px]">
-                    <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5">
+                    <div
+                        className={cn(
+                            'flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5',
+                            compact && 'max-lg:sr-only',
+                        )}
+                    >
                         <h1
                             className={cn(
                                 'min-w-0 font-semibold tracking-[-0.02em] text-balance text-fg [overflow-wrap:anywhere]',
@@ -143,6 +160,11 @@ export function PageHeader({
                             {title}
                         </h1>
                         {badge}
+                        {switcher && (
+                            <span className="ml-auto shrink-0 lg:hidden">
+                                <CrumbSwitcher {...switcher} />
+                            </span>
+                        )}
                     </div>
                     {description && (
                         <div className="max-w-[80ch] text-[12.5px] leading-relaxed text-pretty text-fg-muted">
