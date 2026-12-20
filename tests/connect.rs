@@ -616,15 +616,173 @@ const OWNER_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHGyPZOZ7RwcsKpAgGT
 const OWNER_FP: &str = "SHA256:FcN42Toi42UDb9H1XvV8e2SVnpYdp6GzbOfdgtUKvrE";
 
 async fn connected(app: &Application, user: &User, fingerprints: &[&str]) -> laravel::Result<Server> {
+    connected_with_keys(app, user, fingerprints, &[]).await
+}
+
+async fn connected_with_keys(
+    app: &Application,
+    user: &User,
+    fingerprints: &[&str],
+    keys: &[&str],
+) -> laravel::Result<Server> {
     let (server, url) = command(app, user).await?;
     let mut body = report();
     body["root_keys"] = json!(fingerprints);
+    body["root_public_keys"] = json!(keys);
     app.post(format!("{url}/report"))
         .header("x-forwarded-proto", "https")
         .json(body)
         .await
         .assert_ok();
     Server::find_or_fail(server.id).await
+}
+
+#[laravel::test(app=panel)]
+async fn claiming_a_reported_key_verifies_access_without_ssh_and_matches_the_next_server(
+    app: Application,
+) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    let (user, _) = support::owner().await?;
+    let server = connected_with_keys(&app, &user, &[OWNER_FP], &[OWNER_KEY]).await?;
+    let path = format!("/servers/{}", server.public_id);
+    app.get(&path).acting_as(&user).await.assert_inertia().equals(
+        "server.connection.found_keys",
+        json!([{"comment":"dev@laptop","kind":"ED25519","fingerprint":OWNER_FP}]),
+    );
+    app.post(format!("{path}/root-keys/claim"))
+        .acting_as(&user)
+        .json(json!({"fingerprint":OWNER_FP}))
+        .await
+        .assert_redirect_to(&path);
+    let key = SshKey::first_where(SshKey::user_id.eq(user.id)).await?.unwrap();
+    assert_eq!(key.name, "dev@laptop");
+    assert_eq!(key.public_key, OWNER_KEY);
+    assert_eq!(key.fingerprint, OWNER_FP);
+    assert_eq!(
+        Server::find_or_fail(server.id).await?.verified_root_keys.as_slice(),
+        [OWNER_FP]
+    );
+    let entry = AuditLog::first_where(AuditLog::action.eq("ssh_key.claim"))
+        .await?
+        .unwrap();
+    assert_eq!(entry.target, server.name);
+    assert_eq!(entry.meta, Some(json!({"key":"dev@laptop","fingerprint":OWNER_FP})));
+    assert!(runner.history().is_empty());
+    app.get(&path)
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .missing("server.connection.found_keys")
+        .equals("server.root_key_choices.0.on_root", true);
+    app.post(format!("{path}/provision"))
+        .acting_as(&user)
+        .json(json!({}))
+        .await
+        .assert_redirect_to(&path);
+    queue.assert_pushed_where::<ProvisionServer>(|job| job.server.id == server.id && !job.server.console_access);
+    let next = connected(&app, &user, &[OWNER_FP]).await?;
+    assert_eq!(next.status, ServerStatus::Provisioning);
+    queue.assert_pushed_times::<ProvisionServer>(2);
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
+async fn a_key_without_a_comment_uses_the_server_name_and_cannot_be_claimed_after_step_three(
+    app: Application,
+) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    let line = OWNER_KEY.strip_suffix(" dev@laptop").unwrap();
+    let mut server = connected_with_keys(&app, &user, &[OWNER_FP], &[line]).await?;
+    let url = format!("/servers/{}/root-keys/claim", server.public_id);
+    let claim = || app.post(&url).acting_as(&user).json(json!({"fingerprint":OWNER_FP}));
+    claim().await.assert_redirect();
+    let key = SshKey::first_where(SshKey::user_id.eq(user.id)).await?.unwrap();
+    assert_eq!(key.name, "Key on node1");
+    update!(server { provision_step: 4 }).await?;
+    claim().await.assert_invalid(&["ssh_key_id"]);
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
+async fn claiming_an_already_saved_key_keeps_its_name_and_marks_it_once(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    let server = connected_with_keys(&app, &user, &[OWNER_FP], &[OWNER_KEY]).await?;
+    let key = saved_key(&user).await?;
+    for _ in 0..2 {
+        app.post(format!("/servers/{}/root-keys/claim", server.public_id))
+            .acting_as(&user)
+            .json(json!({"fingerprint":OWNER_FP}))
+            .await
+            .assert_redirect();
+    }
+    assert_eq!(SshKey::query().filter(SshKey::user_id.eq(user.id)).count().await?, 1);
+    assert_eq!(SshKey::find_or_fail(key.id).await?.name, "MacBook");
+    assert_eq!(
+        Server::find_or_fail(server.id).await?.verified_root_keys.as_slice(),
+        [OWNER_FP]
+    );
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
+async fn claims_require_an_owner_and_a_plain_key_in_this_servers_latest_report(
+    app: Application,
+) -> laravel::Result<()> {
+    let (admin, _) = support::member(TeamRole::Admin).await?;
+    let (user, _) = support::owner().await?;
+    let server = connected_with_keys(&app, &admin, &[OWNER_FP], &[OWNER_KEY]).await?;
+    let path = format!("/servers/{}", server.public_id);
+    let url = format!("{path}/root-keys/claim");
+    let input = json!({"fingerprint":OWNER_FP});
+    app.get(&path)
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .missing("server.connection.found_keys");
+    app.post(&url).json(input.clone()).await.assert_status(401);
+    app.post(&url)
+        .acting_as(&admin)
+        .json(input.clone())
+        .await
+        .assert_forbidden();
+    app.post(&url)
+        .acting_as(&user)
+        .json(input.clone())
+        .await
+        .assert_not_found();
+
+    let server = connected_with_keys(&app, &user, &[OWNER_FP], &[&format!("restrict {OWNER_KEY}")]).await?;
+    let token = ConnectToken::for_server(server.id).await?.unwrap();
+    assert_eq!(token.report.unwrap()["facts"]["root_public_keys"], json!([]));
+    app.post(format!("/servers/{}/root-keys/claim", server.public_id))
+        .acting_as(&user)
+        .json(input.clone())
+        .await
+        .assert_invalid(&["fingerprint"]);
+
+    let server = connected_with_keys(&app, &user, &[OWNER_FP], &[OWNER_KEY]).await?;
+    let path = format!("/servers/{}", server.public_id);
+    let url = format!("{path}/root-keys/claim");
+    let other = ssh_keys::generate("other")?.public_key;
+    app.post(&url)
+        .acting_as(&user)
+        .json(json!({"fingerprint":ssh_keys::fingerprint(&other),"public_key":other}))
+        .await
+        .assert_invalid(&["fingerprint"]);
+    app.post(format!("{path}/connect"))
+        .acting_as(&user)
+        .json(json!({}))
+        .await
+        .assert_ok();
+    app.post(&url)
+        .acting_as(&user)
+        .json(input)
+        .await
+        .assert_invalid(&["fingerprint"]);
+    assert!(Server::find_or_fail(server.id).await?.verified_root_keys.is_empty());
+    assert!(!SshKey::query().filter(SshKey::user_id.eq(user.id)).exists().await?);
+    Ok(())
 }
 
 async fn saved_key(user: &User) -> laravel::Result<SshKey> {

@@ -175,6 +175,9 @@ function sentence(entry: AuditEntry): string {
     const target = untargeted.has(entry.action) ? '' : readableTarget(entry.target);
     const over = entry.actor_type === 'agent' ? ' over MCP' : '';
     const kind = resultKind(entry.result);
+    if (entry.action === 'ssh_key.claim') {
+        return `saved the SSH key ${entry.meta?.key ?? ''} found on ${target}.`;
+    }
     if ((entry.action === 'environment.reveal' || entry.action === 'get_env') && entry.result === 'succeeded') {
         return `revealed ${entry.meta?.key ?? 'a Config value'} on ${target}${over}.`;
     }

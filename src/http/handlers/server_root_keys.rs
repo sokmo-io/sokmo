@@ -22,19 +22,8 @@ pub async fn store(
     remote: Inject<dyn Remote>,
     selection: ValidRequest<RootKey>,
 ) -> laravel::Result<Redirect> {
-    // Setup, edits and reports lock this row too. Keep the target fixed through verification.
     let verified = laravel::db::transaction(async |_| {
-        let mut current = Server::query()
-            .filter(Server::id.eq(server.id) & Server::team_id.eq(user.current_team_id))
-            .lock_for_update()
-            .first_or_fail()
-            .await?;
-        if current.status != ServerStatus::Waiting || current.provision_step >= 4 {
-            invalid!(ssh_key_id => "You can only add a root key before setup starts.");
-        }
-        if current.ssh_user != "root" || current.ip_address.is_unspecified() {
-            invalid!(ssh_key_id => "Connect the server as root first.");
-        }
+        let mut current = lock_server(&user, &server).await?;
         let key = selected_key(&user, selection).await?;
         let Ok(parsed) = parse_public_key(&key.public_key) else {
             invalid!(ssh_key_id => "This key is invalid. Check your saved keys.");
@@ -52,13 +41,8 @@ pub async fn store(
                 .is_ok_and(|output| output.lines.contains(&key.fingerprint)),
             Err(_) => false,
         };
-        if verified && !current.verified_root_keys.contains(&key.fingerprint) {
-            let mut keys = current.verified_root_keys.clone();
-            keys.push(key.fingerprint.clone());
-            update!(current {
-                verified_root_keys: keys
-            })
-            .await?;
+        if verified {
+            mark_verified(&mut current, &key).await?;
         }
         AuditLog::user(
             &user,
@@ -76,6 +60,101 @@ pub async fn store(
         invalid!(ssh_key_id => "The key is saved, but Sokmo couldn’t verify it on root. Check the SSH connection and retry from your saved keys.");
     }
     Ok(redirect!(servers::show, &server))
+}
+
+pub mod claims {
+    use super::*;
+    use crate::actions::connect;
+    use crate::models::ConnectToken;
+
+    #[laravel::input]
+    #[validate(authorize(ServerPolicy::add_root_key, route))]
+    pub struct Claim {
+        #[validate(required, max_length(50))]
+        fingerprint: String,
+    }
+
+    pub async fn store(
+        Authenticated(user): Authenticated<User>,
+        server: Server,
+        Valid(input): Valid<Claim>,
+    ) -> laravel::Result<Redirect> {
+        laravel::db::transaction(async |_| {
+            connect::lock_user(&user).await?;
+            let mut current = lock_server(&user, &server).await?;
+            let token = ConnectToken::for_server(current.id).await?;
+            let Some(found) = token.as_ref().and_then(|token| {
+                connect::claimable_keys(&current, token)
+                    .into_iter()
+                    .find(|key| key.fingerprint == input.fingerprint)
+            }) else {
+                invalid!(fingerprint => "This key isn’t in the latest report. Reload and try again.");
+            };
+            let saved = SshKey::query()
+                .filter(SshKey::user_id.eq(user.id) & SshKey::fingerprint.eq(&found.fingerprint))
+                .shared_lock()
+                .first()
+                .await?;
+            let key = match saved {
+                Some(key) => key,
+                None => {
+                    let name = if found.comment.is_empty() {
+                        format!("Key on {}", current.name)
+                    } else {
+                        found.comment
+                    };
+                    ssh_keys::insert(
+                        &user,
+                        ssh_keys::NewSshKey {
+                            name,
+                            public_key: found.line,
+                        },
+                    )
+                    .await?
+                }
+            };
+            mark_verified(&mut current, &key).await?;
+            AuditLog::user(
+                &user,
+                "ssh_key.claim",
+                &current.name,
+                "succeeded",
+                Some(json!({ "key": key.name, "fingerprint": key.fingerprint })),
+            )
+            .await?;
+            Ok(())
+        })
+        .await?;
+        Ok(redirect!(servers::show, &server))
+    }
+}
+
+// Setup, edits and reports lock this row too. Keep the target fixed through verification.
+async fn lock_server(user: &User, server: &Server) -> laravel::Result<Server> {
+    let current = Server::query()
+        .filter(Server::id.eq(server.id) & Server::team_id.eq(user.current_team_id))
+        .lock_for_update()
+        .first_or_fail()
+        .await?;
+    if current.status != ServerStatus::Waiting || current.provision_step >= 4 {
+        invalid!(ssh_key_id => "You can only add a root key before setup starts.");
+    }
+    if current.ssh_user != "root" || current.ip_address.is_unspecified() {
+        invalid!(ssh_key_id => "Connect the server as root first.");
+    }
+    Ok(current)
+}
+
+async fn mark_verified(server: &mut Server, key: &SshKey) -> laravel::Result<()> {
+    if !server.verified_root_keys.contains(&key.fingerprint) {
+        let mut keys = server.verified_root_keys.clone();
+        keys.push(key.fingerprint.clone());
+        update!(server {
+            verified_root_keys: keys
+        })
+        .await?;
+    }
+    Ok(())
 }
 
 async fn selected_key(user: &User, selection: ValidRequest<RootKey>) -> laravel::Result<SshKey> {

@@ -10,6 +10,7 @@ use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde::Serialize;
 
+use crate::actions::connect;
 use crate::config::sokmo::Sokmo;
 use crate::http::resources::{ServerCard, ServerMetrics, SiteCard};
 use crate::models::{
@@ -43,6 +44,8 @@ fn default_ssh_port() -> i32 {
 
 #[derive(Serialize)]
 struct ConnectionState {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    found_keys: Vec<connect::ReportedRootKey>,
     expires_at: Timestamp,
     reported: bool,
     active: bool,
@@ -267,7 +270,7 @@ pub async fn show(
     } else {
         None
     };
-    let root_key_choices = if server.status == ServerStatus::Waiting
+    let root_key_choices: Option<Vec<RootKeyRow>> = if server.status == ServerStatus::Waiting
         && server.provision_step < 4
         && !server.console_access
         && server.ssh_user == "root"
@@ -293,6 +296,14 @@ pub async fn show(
         None
     };
     let connection = token.map(|token| ConnectionState {
+        found_keys: if root_key_choices
+            .as_ref()
+            .is_some_and(|keys| !keys.iter().any(|key| key.on_root))
+        {
+            connect::claimable_keys(&server, &token)
+        } else {
+            Vec::new()
+        },
         expires_at: token.expires_at,
         reported: token.report.is_some(),
         active: token.used_at.is_none() && token.expires_at > laravel::now().timestamp(),

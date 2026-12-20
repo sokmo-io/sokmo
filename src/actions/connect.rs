@@ -1,6 +1,6 @@
 use crate::models::{
     AccessToken, ActorType, AuditLog, ConnectToken, POSTGRES_DEFAULT, Provider, Server, ServerStatus, SshKey, Team,
-    TeamRole, User,
+    TeamRole, User, parse_public_key,
 };
 use crate::notifications::is_public_ip;
 use crate::services::ssh_keys;
@@ -55,7 +55,7 @@ pub async fn draft(
     provider: Option<Provider>,
 ) -> laravel::Result<Command> {
     laravel::db::transaction(async |_| {
-        lock_issuer(user).await?;
+        lock_user(user).await?;
         if let Some(candidate) = ConnectToken::unused_drafts()
             .filter(ConnectToken::team_id.eq(user.current_team_id) & ConnectToken::user_id.eq(user.id))
             .order_by(ConnectToken::id.desc())
@@ -92,8 +92,8 @@ pub async fn draft(
     .await
 }
 
-// Serialize requests even when the first draft doesn't exist yet. Always lock the issuer before the server.
-async fn lock_issuer(user: &User) -> laravel::Result<()> {
+// Serialize drafts and key claims across servers. Always lock the user before the server.
+pub(crate) async fn lock_user(user: &User) -> laravel::Result<()> {
     User::query()
         .filter(User::id.eq(user.id))
         .lock_for_update()
@@ -155,7 +155,7 @@ pub async fn expire_drafts() -> laravel::Result<()> {
 
 pub async fn renew(user: &User, server: &Server) -> laravel::Result<Command> {
     laravel::db::transaction(async |_| {
-        lock_issuer(user).await?;
+        lock_user(user).await?;
         let current = Server::query()
             .filter(Server::id.eq(server.id))
             .lock_for_update()
@@ -248,6 +248,8 @@ pub(crate) struct Report {
     ports: Vec<u16>,
     host_key: String,
     root_keys: Vec<String>,
+    #[serde(default, deserialize_with = "public_key_lines")]
+    root_public_keys: Vec<String>,
     ram_mb: u32,
     cpus: u32,
     disk_mb: u64,
@@ -266,6 +268,79 @@ pub(crate) struct Report {
     installed: bool,
 }
 
+fn public_key_lines<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(20)
+        .filter_map(Value::as_str)
+        .filter(|line| line.len() <= 4096 && !line.contains('\n'))
+        .map(str::to_owned)
+        .collect())
+}
+
+#[derive(Serialize)]
+pub(crate) struct ReportedRootKey {
+    #[serde(skip)]
+    pub line: String,
+    pub fingerprint: String,
+    pub kind: &'static str,
+    pub comment: String,
+}
+
+impl ReportedRootKey {
+    fn parse(line: &str) -> Option<Self> {
+        let (algorithm, rest) = line.trim_start_matches([' ', '\t']).split_once([' ', '\t'])?;
+        let kind = match algorithm {
+            "ssh-ed25519" => "ED25519",
+            "ssh-rsa" => "RSA",
+            "ecdsa-sha2-nistp256" | "ecdsa-sha2-nistp384" | "ecdsa-sha2-nistp521" => "ECDSA",
+            _ => return None,
+        };
+        let rest = rest.trim_start_matches([' ', '\t']);
+        let (blob, comment) = rest.split_once([' ', '\t']).unwrap_or((rest, ""));
+        let parsed = parse_public_key(&format!("{algorithm} {blob}")).ok()?;
+        // Settings keeps only simple comments on the key line. Keep readable names separately.
+        let comment: String = comment
+            .chars()
+            .filter(|c| {
+                !c.is_control()
+                    && !matches!(c, '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+            })
+            .skip_while(|c| c.is_whitespace())
+            .take(100)
+            .collect();
+        let comment = comment.trim_end().to_owned();
+        let mut line = parsed.line;
+        if !comment.is_empty() {
+            line.push(' ');
+            line.push_str(&comment);
+        }
+        Some(Self {
+            line,
+            fingerprint: parsed.fingerprint,
+            kind,
+            comment,
+        })
+    }
+}
+
+pub(crate) fn claimable_keys(server: &Server, token: &ConnectToken) -> Vec<ReportedRootKey> {
+    let Some(report) = &token.report else { return vec![] };
+    if token.server_id != server.id
+        || token.team_id != server.team_id
+        || !report["failures"].as_array().is_some_and(Vec::is_empty)
+    {
+        return vec![];
+    }
+    let Ok(facts) = serde_json::from_value::<Report>(report["facts"].clone()) else {
+        return vec![];
+    };
+    facts.plain_keys(server.ssh_public_key.as_deref())
+}
+
 fn reported_provider<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Provider, D::Error> {
     let value = Value::deserialize(deserializer)?;
     Ok(match value {
@@ -275,6 +350,19 @@ fn reported_provider<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Resul
 }
 
 impl Report {
+    fn plain_keys(&self, panel_key: Option<&str>) -> Vec<ReportedRootKey> {
+        let Some(panel) = panel_key.and_then(ssh_keys::fingerprint) else {
+            return vec![];
+        };
+        let mut seen = std::collections::HashSet::new();
+        self.root_public_keys
+            .iter()
+            .filter_map(|line| ReportedRootKey::parse(line))
+            .filter(|key| key.fingerprint != panel && self.root_keys.contains(&key.fingerprint))
+            .filter(|key| seen.insert(key.fingerprint.clone()))
+            .collect()
+    }
+
     fn provider_for(&self, current: Provider, detect: bool) -> Provider {
         if detect && current == Provider::Custom {
             self.provider
@@ -423,13 +511,18 @@ impl Report {
 
 /// Called with the draft locked so only one successful report can consume its token.
 pub(crate) async fn record(
-    report: Report,
+    mut report: Report,
     mut token: ConnectToken,
     mut server: Server,
     user: &User,
     source: IpAddr,
 ) -> laravel::Result<Value> {
     report.validate()?;
+    report.root_public_keys = report
+        .plain_keys(server.ssh_public_key.as_deref())
+        .into_iter()
+        .map(|key| key.line)
+        .collect();
     let mut failures = report.failures();
     let host_changed =
         !report.host_key.is_empty() && server.host_key.as_ref().is_some_and(|old| old != &report.host_key);
@@ -525,6 +618,42 @@ mod tests {
         ] {
             assert_eq!(reported_provider(value).unwrap(), Provider::Custom);
         }
+    }
+
+    #[test]
+    fn only_plain_matching_root_keys_survive_a_report() {
+        let key = ssh_keys::generate("").unwrap().public_key;
+        let panel = ssh_keys::generate("panel").unwrap().public_key;
+        let restricted = ssh_keys::generate("restricted").unwrap().public_key;
+        let unknown = ssh_keys::generate("missing fingerprint").unwrap().public_key;
+        let fingerprints = [&key, &panel, &restricted].map(|line| ssh_keys::fingerprint(line).unwrap());
+        let lines = json!([
+            null,
+            "junk",
+            "ssh-ed25519 AAAA",
+            panel,
+            unknown,
+            format!("restrict {restricted}"),
+            format!("from=\"*\" {restricted}"),
+            format!("command=\"sh\" {restricted}"),
+            format!("{restricted}\n{key}"),
+            format!("{restricted} {}", "x".repeat(4096)),
+            format!("{key} My\u{7} laptop \u{202E}{}", "x".repeat(120)),
+            key
+        ]);
+        let report: Report = serde_json::from_value(json!({"hostname":"web","ports":[22],
+            "host_key":"","root_keys":fingerprints,"root_public_keys":lines,
+            "ram_mb":1024,"cpus":1,"disk_mb":8192,"free_mb":2048,
+            "ubuntu":true,"x86_64":true,"systemd":true,"container":false,"panel":true,"mirrors":true,
+            "root_login":true,"installed":true}))
+        .unwrap();
+        let keys = report.plain_keys(Some(&panel));
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].fingerprint, fingerprints[0]);
+        assert_eq!(keys[0].kind, "ED25519");
+        assert_eq!(keys[0].comment, format!("My laptop {}", "x".repeat(90)));
+        assert_eq!(keys[0].line, format!("{key} {}", keys[0].comment));
+        assert_eq!(public_key_lines(json!(vec![key; 21])).unwrap().len(), 20);
     }
 
     #[test]

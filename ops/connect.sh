@@ -72,6 +72,31 @@ addresses() {
     fi
 }
 
+plain_root_keys() {
+    awk -v blob="$blob" '
+        $1 ~ /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp[0-9]+)$/ && $2 != blob {print}
+    ' "$keys" 2>/dev/null
+}
+
+root_public_keys() {
+    # Leave room for the fingerprints and other checks in the 32 KiB report.
+    plain_root_keys | awk -v budget="$((30000 - ${#fingerprints}))" '
+        $2 ~ /^[A-Za-z0-9+\/=]+$/ && length($2) <= 2048 && !seen[$2]++ {
+            line = $1 " " $2
+            sub(/^[ \t]*[^ \t]+[ \t]+[^ \t]+[ \t]*/, "")
+            gsub(/[[:cntrl:]]/, "")
+            comment = substr($0, 1, 400)
+            gsub(/["\\]/, "\\\\&", comment)
+            if (comment != "") line = line " " comment
+            if (length(line) + 3 > budget) next
+            budget -= length(line) + 3
+            printf "%s\"%s\"", sep, line
+            sep = ","
+            if (++count == 20) exit
+        }
+    ' | iconv -c -f UTF-8 -t UTF-8
+}
+
 install_key() {
     [ ! -L /root/.ssh ] && [ ! -L "$keys" ] || return 1
     mkdir -p /root/.ssh && touch "$keys" &&
@@ -163,9 +188,10 @@ main() {
     check "$root_login" 'Root key login' 'Sokmo needs root key login during setup. Set PermitRootLogin prohibit-password and PubkeyAuthentication yes, then reload SSH.'
 
     blob=$(printf '%s\n' "$key" | awk '{print $2}')
-    fingerprints=$(awk -v blob="$blob" '$1~/^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp[0-9]+)$/ && $2!=blob {print $1,$2}' "$keys" 2>/dev/null |
+    fingerprints=$(plain_root_keys | awk '{print $1,$2}' |
         ssh-keygen -lf - -E sha256 2>/dev/null |
         awk '$2~/^SHA256:/ {printf "%s\"%s\"",sep,$2;sep=","}')
+    public_keys=$(root_public_keys)
     installed=false
     if "$passed"; then
         # A saved copy of an expired script must not reinstall the retired key.
@@ -179,6 +205,7 @@ main() {
 
     if ! reply=$(send_report <<REPORT
 {"hostname":"$host","provider":"$provider","ipv4":$ipv4,"ipv6":$ipv6,"ports":[$ports],"host_key":"$host_key","root_keys":[$fingerprints],
+"root_public_keys":[$public_keys],
 "ram_mb":$ram,"cpus":$cpus,"disk_mb":$disk,"free_mb":$free,"ubuntu":$ubuntu,"os_name":"$os_name","x86_64":$arch,"systemd":$systemd,
 "container":$container,"panel":$panel,"mirrors":$mirrors,"failed_mirrors":[${failed_mirrors:-}],"root_login":$root_login,"installed":$installed}
 REPORT

@@ -43,6 +43,9 @@ pub fn routes(route: &mut Router) {
         route
             .post("/servers/{server}/root-keys", server_root_keys::store)
             .middleware(Throttle::per_minute(10).bucket("server-root-keys"));
+        route
+            .post("/servers/{server}/root-keys/claim", server_root_keys::claims::store)
+            .middleware(Throttle::per_minute(10).bucket("server-root-keys"));
         route.delete("/servers/{server}/host-key", server_host_keys::destroy);
 
         route.get("/sites", sites::index);

@@ -32,7 +32,7 @@ import { cn } from '@/lib/cn';
 import { formatDateTime, plural } from '@/lib/format';
 import { FINGERPRINT_COMMAND, isHostKeyMismatch } from '@/lib/hostKey';
 import { lookFor, provisionLabels, serverStatus, type IconName, type Tone } from '@/lib/status';
-import type { MetricsPoint, ProvisionStep, ServerDetail, ServerMetrics, SiteUnit } from '@/types/models';
+import type { FoundRootKey, MetricsPoint, ProvisionStep, ServerDetail, ServerMetrics, SiteUnit } from '@/types/models';
 import type { ServerShowPageProps } from '@/types/pages';
 
 function connectionChecks(server: ServerDetail): ChecklistItem[] {
@@ -112,10 +112,6 @@ export default function ServersShow({
         !server.console_access &&
         (keyOnRoot ? (
             <Banner tone="success" title="You can still log in after setup">
-                <p className="mb-2">
-                    Your key <strong className="font-medium">{keyOnRoot.name}</strong> is on root, so SSH keeps working
-                    once Sokmo turns off passwords.
-                </p>
                 {rootKeys}
             </Banner>
         ) : (
@@ -763,6 +759,7 @@ function RootKeyAccess({
     const formRef = useRef<HTMLFormElement>(null);
     const focusError = useFocusFirstError(formRef, form.errors);
     const command = sshCommand(server.ip_address, server.ssh_port);
+    const found = !ready ? server.connection?.found_keys : undefined;
 
     function close() {
         setOpen(false);
@@ -770,19 +767,27 @@ function RootKeyAccess({
         form.resetAndClearErrors();
     }
 
-    function add(key?: RootKeyChoices[number]) {
+    function add(key?: RootKeyChoices[number] | FoundRootKey) {
         if (form.processing) return;
-        setSelected(key?.id ?? null);
+        const claim = key && 'kind' in key;
+        setSelected(key?.fingerprint ?? null);
         setError('');
-        form.transform((data) => (key ? { ssh_key_id: key.id } : data));
-        form.post(`/servers/${server.id}/root-keys`, {
+        form.transform((data) => {
+            if (!key) return data;
+            return claim ? { fingerprint: key.fingerprint } : { ssh_key_id: key.id };
+        });
+        form.post(`/servers/${server.id}/root-keys${claim ? '/claim' : ''}`, {
             preserveScroll: true,
             onSuccess: () => {
-                setAdded(key?.name ?? form.data.name.trim());
+                if (!claim) setAdded(key?.name ?? form.data.name.trim());
                 onAdded();
                 close();
             },
             onError: (errors) => {
+                if (claim) {
+                    setError(Object.values(errors)[0] ?? 'Couldn’t save this key.');
+                    return;
+                }
                 setError(errors.ssh_key_id ?? '');
                 focusError();
             },
@@ -803,30 +808,58 @@ function RootKeyAccess({
 
     return (
         <>
-            <div className="mb-2 flex flex-wrap items-center justify-end gap-2">
-                {added ? (
-                    <div role="status" className="flex flex-auto flex-wrap items-center gap-2 text-success-fg">
-                        <span>
-                            {added} added to root. Test it: <InlineCode>{command}</InlineCode>
-                        </span>
-                        <CopyButton value={command} label="Copy" size="sm" />
-                    </div>
-                ) : ready ? (
-                    <div className="flex flex-auto flex-wrap items-center gap-2">
-                        <span>
-                            Test it: <InlineCode>{command}</InlineCode>
-                        </span>
-                        <CopyButton value={command} label="Copy" size="sm" />
-                    </div>
-                ) : (
-                    <p className="flex-auto">
-                        Add your SSH key so you can still log in as root after setup, or confirm console access.
-                    </p>
-                )}
-                <Button size="sm" aria-haspopup="dialog" onClick={() => setOpen(true)}>
-                    {ready ? 'Add another key' : 'Add my SSH key'}
-                </Button>
-            </div>
+            {found && found.length > 0 && (
+                <div className="mb-2">
+                    <p className="mb-1">Keys already on root. Pick yours so setup knows you can log in:</p>
+                    <ul className="flex flex-col gap-1.5">
+                        {found.map((key) => (
+                            <li
+                                key={key.fingerprint}
+                                className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1"
+                            >
+                                <span className="min-w-0 [overflow-wrap:anywhere]">
+                                    <bdi className="font-medium">{key.comment || key.kind}</bdi>{' '}
+                                    <code className="font-mono text-[11px] opacity-75" title={key.fingerprint}>
+                                        {key.fingerprint.slice(7, 19)}…
+                                    </code>
+                                </span>
+                                <Button
+                                    size="sm"
+                                    disabled={form.processing && selected !== key.fingerprint}
+                                    loading={form.processing && selected === key.fingerprint}
+                                    onClick={() => add(key)}
+                                >
+                                    This is my key
+                                </Button>
+                            </li>
+                        ))}
+                    </ul>
+                    {!open && <FormAlert messages={[error]} />}
+                </div>
+            )}
+            {ready || added ? (
+                <p role="status" className="mb-1 flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                    <span>
+                        <strong className="font-medium">{added || keys.find((key) => key.on_root)?.name}</strong> is on
+                        root. Test it:
+                    </span>
+                    <Ident kind="text" value={command} label="SSH command" showCopy />
+                </p>
+            ) : (
+                !found?.length && <p className="mb-1">Add your SSH key so you can still log in as root after setup.</p>
+            )}
+            <button
+                type="button"
+                aria-haspopup="dialog"
+                disabled={form.processing}
+                onClick={() => {
+                    setError('');
+                    setOpen(true);
+                }}
+                className="tap-compact mb-2 text-[12.5px] font-medium underline underline-offset-4 hover:opacity-80 disabled:opacity-50"
+            >
+                {ready || added ? 'Add another key' : found?.length ? 'Use a different key' : 'Add my SSH key'}
+            </button>
             <Dialog
                 open={open}
                 title="Add my SSH key"
@@ -861,8 +894,8 @@ function RootKeyAccess({
                                             type="button"
                                             size="sm"
                                             variant="default"
-                                            disabled={form.processing && selected !== key.id}
-                                            loading={form.processing && selected === key.id}
+                                            disabled={form.processing && selected !== key.fingerprint}
+                                            loading={form.processing && selected === key.fingerprint}
                                             onClick={() => add(key)}
                                         >
                                             Add to root

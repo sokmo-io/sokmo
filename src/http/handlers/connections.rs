@@ -207,8 +207,13 @@ mod tests {
         let root = dir.path();
         fs::create_dir(root.join(".ssh")).unwrap();
         let keys = root.join(".ssh/authorized_keys");
-        let owner = ssh_keys::generate("owner").unwrap().public_key;
-        fs::write(&keys, &owner).unwrap();
+        let owner = ssh_keys::generate(r#"owner's "work" \ laptop"#).unwrap().public_key;
+        let restricted = ssh_keys::generate("restricted").unwrap().public_key;
+        fs::write(
+            &keys,
+            format!("{owner}\nrestrict {restricted}\nfrom=\"*\" {restricted}\ncommand=\"true\" {restricted}\n"),
+        )
+        .unwrap();
         fs::write(root.join("host.pub"), ssh_keys::generate("host").unwrap().public_key).unwrap();
         fs::write(root.join("init"), "systemd\n").unwrap();
         fs::write(root.join("sys_vendor"), "DigitalOcean\n").unwrap();
@@ -410,6 +415,7 @@ deb [arch=amd64 signed-by=/etc/apt/key] http://legacy.test/ubuntu/ {codename}-se
                 report["root_keys"],
                 serde_json::json!([ssh_keys::fingerprint(&owner).unwrap()])
             );
+            assert_eq!(report["root_public_keys"], serde_json::json!([owner]));
             assert_eq!(report["ports"], serde_json::json!([2222, 22]));
             assert_eq!(report["ipv4"], "203.0.113.9");
             assert!(report["ipv6"].is_string());

@@ -80,10 +80,17 @@ export interface ServerSummary {
     sites: SiteUnit[];
 }
 
+export interface FoundRootKey {
+    comment: string;
+    kind: string;
+    fingerprint: string;
+}
+
 export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
     /** Only present for owners who can install a key before setup. */
     root_key_choices?: { id: PublicId; name: string; fingerprint: string; on_root: boolean }[];
     connection?: {
+        found_keys?: FoundRootKey[];
         expires_at: string;
         reported: boolean;
         checks?: [string, StepStatus][];

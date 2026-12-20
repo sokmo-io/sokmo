@@ -215,6 +215,56 @@ it('counts down unused commands and renews the expired draft at its original URL
     }
 });
 
+it('claims only the selected fingerprint and shows confirmed access on the returned server page', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const submit = vi.spyOn(router, 'post').mockImplementation(() => {});
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    const fingerprint = 'SHA256:abcdefghijklmnopqrst';
+    const connection = { expires_at, reported: true, active: false, failures: [] };
+    const found_keys = [
+        { comment: '', kind: 'RSA', fingerprint: 'SHA256:12345678901234567890' },
+        { comment: 'asyraf@macbook-pro-14', kind: 'ED25519', fingerprint },
+    ];
+    const detail = { ...server, connection: { ...connection, found_keys }, root_key_choices: [] };
+    const button = (label: string) => [...document.querySelectorAll('button')].filter((b) => b.textContent === label);
+    try {
+        expect(view({ connection: detail.connection })).not.toContain('This is my key');
+        expect(view({ ...detail, provision_step: 4 })).not.toContain('This is my key');
+        act(() => root.render(<Show server={detail} sites={[]} steps={[]} can_manage />));
+        expect(document.body.textContent).toContain('Keys already on root');
+        expect(document.body.textContent).toContain('asyraf@macbook-pro-14 abcdefghijkl…');
+        expect(button('Use a different key')).toHaveLength(1);
+        expect(button('This is my key')).toHaveLength(2);
+        act(() => document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+        act(() => button('This is my key')[1].click());
+        expect(submit).toHaveBeenCalledWith('/servers/one/root-keys/claim', { fingerprint }, expect.anything());
+        const visit = submit.mock.calls[0][2]!;
+        act(() => visit.onStart?.(expect.anything()));
+        expect(button('This is my key')[0].disabled).toBe(true);
+        expect(button('This is my key')[1].getAttribute('aria-busy')).toBe('true');
+        const root_key_choices = [{ id: 'mac', name: found_keys[1].comment, fingerprint, on_root: true }];
+        await act(async () => {
+            root.render(<Show server={{ ...server, connection, root_key_choices }} sites={[]} steps={[]} can_manage />);
+            visit.onSuccess?.(expect.anything());
+            visit.onFinish?.(expect.anything());
+        });
+        expect(button('This is my key')).toHaveLength(0);
+        expect(document.body.textContent).toContain('You can still log in after setup');
+        expect(document.body.textContent).toContain('asyraf@macbook-pro-14 is on root');
+        act(() => button('Continue setup')[0].click());
+        expect(submit).toHaveBeenLastCalledWith(
+            '/servers/one/provision',
+            { console_access: false, address: '203.0.113.8:22' },
+            expect.anything(),
+        );
+    } finally {
+        act(() => root.unmount());
+        document.body.replaceChildren();
+        submit.mockRestore();
+        vi.unstubAllGlobals();
+    }
+});
+
 it('shows the owner’s saved keys and confirms a root key with a copyable SSH command', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const submit = vi.spyOn(router, 'post').mockImplementation(() => {});
@@ -257,8 +307,8 @@ it('shows the owner’s saved keys and confirms a root key with a copyable SSH c
         });
         expect(document.querySelector('dialog[open]')).toBeNull();
         const success = document.querySelector('[role="status"]')!;
-        expect(success.textContent).toContain('MacBook added to root. Test it: ssh root@203.0.113.8');
-        expect(success.querySelector('button')?.textContent).toContain('Copy');
+        expect(success.textContent).toContain('MacBook is on root. Test it:ssh root@203.0.113.8');
+        expect(success.querySelector('button')?.getAttribute('aria-label')).toContain('Copy SSH command');
         act(() => button('Continue setup').click());
         expect(submit).toHaveBeenLastCalledWith(
             '/servers/one/provision',
@@ -301,7 +351,7 @@ it('pastes a new key when none are saved and includes the server port in the tes
         await act(async () => {
             submit.mock.calls[0][2]!.onSuccess?.(expect.anything());
         });
-        expect(document.body.textContent).toContain('Office added to root. Test it: ssh root@203.0.113.8 -p 2222');
+        expect(document.body.textContent).toContain('Office is on root. Test it:ssh root@203.0.113.8 -p 2222');
     } finally {
         act(() => root.unmount());
         document.body.replaceChildren();

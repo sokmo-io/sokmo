@@ -74,6 +74,19 @@ pub async fn store(
 }
 
 pub(super) async fn save(user: &User, input: NewSshKey) -> laravel::Result<SshKey> {
+    let key = insert(user, input).await?;
+    AuditLog::user(
+        user,
+        "ssh_key.create",
+        &key.name,
+        "succeeded",
+        Some(json!({ "fingerprint": key.fingerprint })),
+    )
+    .await?;
+    Ok(key)
+}
+
+pub(super) async fn insert(user: &User, input: NewSshKey) -> laravel::Result<SshKey> {
     let parsed = match parse_public_key(&input.public_key) {
         Ok(parsed) => parsed,
         Err(reason) => invalid!(public_key => reason),
@@ -92,23 +105,13 @@ pub(super) async fn save(user: &User, input: NewSshKey) -> laravel::Result<SshKe
         invalid!(public_key => "You already added this key.");
     }
 
-    let key = create!(SshKey {
+    create!(SshKey {
         user_id: user.id,
         name: input.name.trim(),
         public_key: parsed.line,
         fingerprint: parsed.fingerprint,
     })
-    .await?;
-
-    AuditLog::user(
-        user,
-        "ssh_key.create",
-        &key.name,
-        "succeeded",
-        Some(json!({ "fingerprint": key.fingerprint })),
-    )
-    .await?;
-    Ok(key)
+    .await
 }
 
 /// Removes the key, and takes it off every site it could log in to.
