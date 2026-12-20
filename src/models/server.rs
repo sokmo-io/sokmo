@@ -8,7 +8,7 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::models::{ServerMetric, Site, StepStatus, Team, TeamRole, User, team_access};
+use crate::models::{ConnectToken, ServerMetric, Site, StepStatus, Team, TeamRole, User, team_access};
 
 /// The provisioning steps as `(key, label)`, in order: the engine's own list. `provision_step` counts
 /// how many of them have finished...
@@ -64,6 +64,10 @@ pub struct Server {
     pub switching_agent: bool,
     #[default]
     pub console_access: bool,
+    /// Owner key fingerprints verified over SSH after connecting.
+    #[default]
+    #[serde(skip)]
+    pub verified_root_keys: laravel::db::Json<Vec<String>>,
     #[default]
     pub reboot_window: bool,
     #[default]
@@ -92,6 +96,16 @@ pub struct Server {
     pub metrics: HasMany<ServerMetric>,
     #[has_one(latest_of_many = ServerMetric::captured_at)]
     pub latest_metric: HasOne<Option<ServerMetric>>,
+}
+
+impl Server {
+    pub fn has_root_key(&self, token: Option<&ConnectToken>, fingerprint: &str) -> bool {
+        self.verified_root_keys.iter().any(|key| key == fingerprint)
+            || token
+                .and_then(|token| token.report.as_ref())
+                .and_then(|report| report["facts"]["root_keys"].as_array())
+                .is_some_and(|keys| keys.iter().any(|key| key == fingerprint))
+    }
 }
 
 /// One provisioning step's latest run: its status, output and duration...
@@ -173,6 +187,10 @@ impl ServerPolicy {
 
     pub async fn provision(user: &User, server: &Server) -> laravel::Result<Access> {
         team_access(user, server.team_id, TeamRole::can_manage).await
+    }
+
+    pub async fn add_root_key(user: &User, server: &Server) -> laravel::Result<Access> {
+        team_access(user, server.team_id, |role| role == TeamRole::Owner).await
     }
 
     pub async fn delete(user: &User, server: &Server) -> laravel::Result<Access> {

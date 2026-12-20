@@ -61,6 +61,40 @@ pub async fn require(connection: &super::remote::Connection, command: &RemoteCom
     Ok(result)
 }
 
+pub fn add_root_key(key: &crate::models::ParsedKey) -> RemoteCommand {
+    let body = key.line.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+    RemoteCommand {
+        key: "server.root_key.add".into(),
+        display: "add and verify a root SSH key".into(),
+        stdin: Some(format!("{body} sokmo:{}\n", key.fingerprint).into_bytes()),
+        timeout: Duration::from_secs(30),
+        script: r#"set -eu
+umask 077
+dir=/root/.ssh
+file=$dir/authorized_keys
+[ ! -L "$dir" ] && [ ! -L "$file" ] || exit 1
+mkdir -p "$dir"
+[ ! -e "$file" ] || [ -f "$file" ] || exit 1
+: >> "$file"
+chown root:root "$dir" "$file"
+chmod 700 "$dir"
+chmod 600 "$file"
+read -r kind blob tag
+# Never turn a restricted grant into unrestricted root access.
+if ! awk -v kind="$kind" -v blob="$blob" '
+    /^[[:space:]]*#/ {next}
+    {for (i=2; i<=NF; i++) if ($(i-1)==kind && $i==blob) found=1}
+    END {exit !found}' "$file"; then
+    if [ -n "$(tail -c 1 "$file")" ]; then printf '\n' >> "$file"; fi
+    printf '%s %s %s\n' "$kind" "$blob" "$tag" >> "$file"
+fi
+awk -v kind="$kind" -v blob="$blob" '$1==kind && $2==blob {print $1, $2}' "$file" |
+    ssh-keygen -lf - -E sha256 2>/dev/null | awk '{print $2}'
+"#
+        .into(),
+    }
+}
+
 pub fn agent_database(id: u64, password: &str) -> laravel::Result<RemoteCommand> {
     Ok(RemoteCommand {
         key: "site.database".into(),
@@ -201,6 +235,60 @@ fn units(site: &SiteTarget, kind: DaemonKind) -> laravel::Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn root_key_command_appends_one_plain_line_and_verifies_the_file() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::{Command, Stdio};
+
+        let dir = tempfile::tempdir().unwrap();
+        let ssh = dir.path().join(".ssh");
+        let file = ssh.join("authorized_keys");
+        let body = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHGyPZOZ7RwcsKpAgGTF20qbMR/+iyB0Ro2LjbvrAfBv";
+        let key = crate::models::parse_public_key(&format!("{body} old-comment")).unwrap();
+        let command = add_root_key(&key);
+        let script = command
+            .script
+            .replace("dir=/root/.ssh", "dir=.ssh")
+            .replace("chown root:root", ":");
+        let run = || {
+            let mut child = Command::new("sh")
+                .args(["-c", &script])
+                .current_dir(dir.path())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(command.stdin.as_ref().unwrap())
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(output.status.success());
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        let expected = format!("{body} sokmo:{}\n", key.fingerprint);
+        assert_eq!(run(), key.fingerprint);
+        assert_eq!(run(), key.fingerprint);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), expected);
+        assert_eq!(ssh.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+
+        for existing in [format!("{body} other-comment"), format!("from=\"localhost\" {body}")] {
+            std::fs::write(&file, &existing).unwrap();
+            assert_eq!(run() == key.fingerprint, existing.starts_with(body));
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), existing);
+        }
+        std::fs::write(&file, "# no final newline").unwrap();
+        assert_eq!(run(), key.fingerprint);
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            format!("# no final newline\n{expected}")
+        );
+    }
 
     #[test]
     fn database_names_are_safe_identifiers() {

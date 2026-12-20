@@ -1,7 +1,9 @@
 mod support;
 
 use app::jobs::ProvisionServer;
-use app::models::{AccessToken, ConnectToken, Membership, Provider, Server, ServerStatus, SshKey, TeamRole, User};
+use app::models::{
+    AccessToken, AuditLog, ConnectToken, Membership, Provider, Server, ServerStatus, SshKey, TeamRole, User,
+};
 use app::services::ssh_keys;
 use laravel::model::{create, joined, update};
 use laravel::queue;
@@ -607,5 +609,245 @@ async fn public_routes_throttle_by_ip_before_looking_up_tokens(app: Application)
         .header("x-forwarded-for", "203.0.113.17")
         .await
         .assert_status(404);
+    Ok(())
+}
+
+const OWNER_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHGyPZOZ7RwcsKpAgGTF20qbMR/+iyB0Ro2LjbvrAfBv dev@laptop";
+const OWNER_FP: &str = "SHA256:FcN42Toi42UDb9H1XvV8e2SVnpYdp6GzbOfdgtUKvrE";
+
+async fn connected(app: &Application, user: &User, fingerprints: &[&str]) -> laravel::Result<Server> {
+    let (server, url) = command(app, user).await?;
+    let mut body = report();
+    body["root_keys"] = json!(fingerprints);
+    app.post(format!("{url}/report"))
+        .header("x-forwarded-proto", "https")
+        .json(body)
+        .await
+        .assert_ok();
+    Server::find_or_fail(server.id).await
+}
+
+async fn saved_key(user: &User) -> laravel::Result<SshKey> {
+    create!(SshKey {
+        user_id: user.id,
+        name: "MacBook",
+        public_key: OWNER_KEY,
+        fingerprint: OWNER_FP,
+    })
+    .await
+}
+
+#[laravel::test(app=panel)]
+async fn owner_can_add_a_saved_or_new_key_then_start_without_console_access(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key("server.root_key.add", sokmo_engine::FakeResponse::ok().stdout(OWNER_FP));
+    for paste in [false, true] {
+        let (user, _) = support::owner().await?;
+        let server = connected(&app, &user, &[]).await?;
+        let path = format!("/servers/{}", server.public_id);
+        let input = if paste {
+            json!({"name":"MacBook","public_key":OWNER_KEY})
+        } else {
+            let key = saved_key(&user).await?;
+            app.post(format!("{path}/provision"))
+                .acting_as(&user)
+                .json(json!({}))
+                .await
+                .assert_invalid(&["server"]);
+            json!({"ssh_key_id":key.public_id})
+        };
+        app.post(format!("{path}/root-keys"))
+            .acting_as(&user)
+            .json(input)
+            .await
+            .assert_redirect_to(&path);
+        let key = SshKey::first_where(SshKey::user_id.eq(user.id)).await?.or_abort(404)?;
+        assert_eq!(key.public_key, OWNER_KEY);
+        assert_eq!(key.fingerprint, OWNER_FP);
+        let cmd = runner.history().pop().unwrap();
+        let body = OWNER_KEY.strip_suffix(" dev@laptop").unwrap();
+        assert_eq!(cmd.stdin.unwrap(), format!("{body} sokmo:{OWNER_FP}\n").as_bytes());
+        assert!(!cmd.script.contains(body));
+        assert!(!cmd.script.contains(OWNER_FP));
+        app.get(&path)
+            .acting_as(&user)
+            .await
+            .assert_inertia()
+            .has_count("server.root_key_choices", 1)
+            .equals("server.root_key_choices.0.name", "MacBook")
+            .equals("server.root_key_choices.0.on_root", true)
+            .missing("server.root_key_choices.0.public_key");
+        let entry = AuditLog::query()
+            .filter(AuditLog::team_id.eq(user.current_team_id) & AuditLog::action.eq("server.root_key.add"))
+            .first_or_fail()
+            .await?;
+        assert_eq!(entry.target, server.name);
+        assert_eq!(entry.meta, Some(json!({"key":"MacBook","fingerprint":OWNER_FP})));
+        app.post(format!("{path}/root-keys"))
+            .acting_as(&user)
+            .json(json!({"ssh_key_id":key.public_id}))
+            .await
+            .assert_redirect_to(&path);
+        assert_eq!(Server::find_or_fail(server.id).await?.verified_root_keys.len(), 1);
+        app.post(format!("{path}/provision"))
+            .acting_as(&user)
+            .json(json!({}))
+            .await
+            .assert_redirect_to(&path);
+        queue.assert_pushed_where::<ProvisionServer>(|job| job.server.id == server.id && !job.server.console_access);
+    }
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
+async fn a_key_saved_after_connect_still_matches_the_original_report(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, _) = support::owner().await?;
+    let server = connected(&app, &user, &[OWNER_FP]).await?;
+    saved_key(&user).await?;
+    let path = format!("/servers/{}", server.public_id);
+    app.get(&path)
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("server.root_key_choices.0.on_root", true);
+    app.post(format!("{path}/provision"))
+        .acting_as(&user)
+        .json(json!({}))
+        .await
+        .assert_redirect_to(&path);
+    queue.assert_pushed_times::<ProvisionServer>(1);
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
+async fn root_keys_are_only_for_owners_on_their_current_team_before_setup(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (admin, _) = support::member(TeamRole::Admin).await?;
+    let (owner, _) = support::owner().await?;
+    let admin_server = connected(&app, &admin, &[]).await?;
+    let path = format!("/servers/{}", admin_server.public_id);
+    app.get(&path)
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .missing("server.root_key_choices");
+    let input = json!({"name":"MacBook","public_key":OWNER_KEY});
+    app.post(format!("{path}/root-keys"))
+        .acting_as(&admin)
+        .json(input.clone())
+        .await
+        .assert_forbidden();
+    app.post(format!("{path}/root-keys"))
+        .acting_as(&owner)
+        .json(input.clone())
+        .await
+        .assert_not_found();
+
+    let mut server = connected(&app, &owner, &[]).await?;
+    let url = format!("/servers/{}/root-keys", server.public_id);
+    app.post(&url).json(input.clone()).await.assert_status(401);
+    let other = saved_key(&admin).await?;
+    app.post(&url)
+        .acting_as(&owner)
+        .json(json!({"ssh_key_id":other.public_id}))
+        .await
+        .assert_invalid(&["ssh_key_id"]);
+    for (status, provision_step) in [
+        (ServerStatus::Waiting, 4),
+        (ServerStatus::Provisioning, 1),
+        (ServerStatus::Failed, 0),
+    ] {
+        update!(server { status, provision_step }).await?;
+        app.post(&url)
+            .acting_as(&owner)
+            .json(input.clone())
+            .await
+            .assert_invalid(&["ssh_key_id"]);
+    }
+    assert!(runner.history().is_empty());
+    assert!(!SshKey::query().filter(SshKey::user_id.eq(owner.id)).exists().await?);
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
+async fn root_key_validation_and_remote_readback_are_required(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key(
+        "server.root_key.add",
+        sokmo_engine::FakeResponse::ok().stdout("SHA256:wrong"),
+    );
+    let (user, _) = support::owner().await?;
+    let server = connected(&app, &user, &[]).await?;
+    let path = format!("/servers/{}", server.public_id);
+    let url = format!("{path}/root-keys");
+    for bad in [
+        "junk".to_owned(),
+        format!("command=\"sh\" {OWNER_KEY}"),
+        format!("from=\"*\" {OWNER_KEY}"),
+        format!("{OWNER_KEY}\n{OWNER_KEY}"),
+    ] {
+        app.post(&url)
+            .acting_as(&user)
+            .json(json!({"name":"MacBook","public_key":bad}))
+            .await
+            .assert_invalid(&["public_key"]);
+    }
+    assert!(runner.history().is_empty());
+    app.post(&url)
+        .acting_as(&user)
+        .json(json!({"name":"MacBook","public_key":OWNER_KEY}))
+        .await
+        .assert_invalid(&["ssh_key_id"]);
+    assert_eq!(runner.history().len(), 1);
+    assert!(Server::find_or_fail(server.id).await?.verified_root_keys.is_empty());
+    app.get(&path)
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("server.root_key_choices.0.on_root", false);
+    app.post(format!("{path}/provision"))
+        .acting_as(&user)
+        .json(json!({}))
+        .await
+        .assert_invalid(&["server"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn root_key_pastes_share_the_settings_limit_and_are_throttled(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (owner, team) = support::owner().await?;
+    let server = Server::factory()
+        .recycle(&team)
+        .state(|server, _| server.status(ServerStatus::Waiting).provision_step(0))
+        .create()
+        .await?;
+    for i in 0..20 {
+        let key = ssh_keys::generate("test")?.public_key;
+        let fingerprint = ssh_keys::fingerprint(&key).unwrap();
+        create!(SshKey {
+            user_id: owner.id,
+            name: format!("Key {i}"),
+            public_key: key,
+            fingerprint
+        })
+        .await?;
+    }
+    let path = format!("/servers/{}/root-keys", server.public_id);
+    for attempt in 1..=11 {
+        let response = app
+            .post(&path)
+            .acting_as(&owner)
+            .json(json!({"name":"MacBook", "public_key":OWNER_KEY}))
+            .await;
+        if attempt <= 10 {
+            response.assert_invalid(&["public_key"]);
+        } else {
+            response.assert_status(429);
+        }
+    }
+    assert!(runner.history().is_empty());
     Ok(())
 }

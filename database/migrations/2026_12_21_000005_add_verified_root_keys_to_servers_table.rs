@@ -1,0 +1,7 @@
+use laravel::db::Transaction;
+
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
+    tx.schema().alter("servers", |table| {
+        table.jsonb("verified_root_keys").default("[]");
+    }).await
+}

@@ -16,6 +16,7 @@ pub mod server_agents;
 pub mod server_host_keys;
 pub mod server_maintenance;
 pub mod server_provisions;
+pub mod server_root_keys;
 pub mod servers;
 pub mod sessions;
 pub mod settings;

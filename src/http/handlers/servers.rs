@@ -14,7 +14,7 @@ use crate::config::sokmo::Sokmo;
 use crate::http::resources::{ServerCard, ServerMetrics, SiteCard};
 use crate::models::{
     AuditLog, ConnectToken, POSTGRES_DEFAULT, POSTGRES_VERSIONS, PROVISION_STEPS, Provider, Server, ServerPolicy,
-    ServerStatus, Site, StepStatus, Team, User,
+    ServerStatus, Site, SshKey, StepStatus, Team, User,
 };
 use crate::services::ssh_keys;
 
@@ -52,7 +52,17 @@ struct ConnectionState {
 }
 
 #[derive(Serialize)]
+struct RootKeyRow {
+    id: Uuid,
+    name: String,
+    fingerprint: String,
+    on_root: bool,
+}
+
+#[derive(Serialize)]
 struct ServerDetail {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    root_key_choices: Option<Vec<RootKeyRow>>,
     connection: Option<ConnectionState>,
     id: Uuid,
     name: String,
@@ -252,39 +262,64 @@ pub async fn show(
     let panel_ip_missing = config.panel_ip().is_none();
     let can_manage = user.can(ServerPolicy::provision, &server).await?;
 
-    let connection = if server.status != ServerStatus::Ready {
-        ConnectToken::for_server(server.id).await?.map(|token| ConnectionState {
-            expires_at: token.expires_at,
-            reported: token.report.is_some(),
-            active: token.used_at.is_none() && token.expires_at > laravel::now().timestamp(),
-            host_changed: token.report.as_ref().is_some_and(|r| r["host_changed"] == true),
-            checks: token
-                .report
-                .as_ref()
-                .and_then(|report| {
-                    let facts: crate::actions::connect::Report =
-                        serde_json::from_value(report["facts"].clone()).ok()?;
-                    Some(facts.checks(report["host_changed"] == true))
-                })
-                .unwrap_or_default(),
-            failures: token
-                .report
-                .as_ref()
-                .and_then(|r| r["failures"].as_array())
-                .into_iter()
-                .flatten()
-                .filter_map(|v| v.as_str().map(str::to_owned))
-                .collect(),
-        })
+    let token = if server.status != ServerStatus::Ready {
+        ConnectToken::for_server(server.id).await?
     } else {
         None
     };
+    let root_key_choices = if server.status == ServerStatus::Waiting
+        && server.provision_step < 4
+        && !server.console_access
+        && server.ssh_user == "root"
+        && !server.ip_address.is_unspecified()
+        && user.can(ServerPolicy::add_root_key, &server).await?
+    {
+        let keys = SshKey::query()
+            .filter(SshKey::user_id.eq(user.id))
+            .order_by(SshKey::id)
+            .get()
+            .await?;
+        Some(
+            keys.into_iter()
+                .map(|key| RootKeyRow {
+                    on_root: server.has_root_key(token.as_ref(), &key.fingerprint),
+                    id: key.public_id,
+                    name: key.name,
+                    fingerprint: key.fingerprint,
+                })
+                .collect(),
+        )
+    } else {
+        None
+    };
+    let connection = token.map(|token| ConnectionState {
+        expires_at: token.expires_at,
+        reported: token.report.is_some(),
+        active: token.used_at.is_none() && token.expires_at > laravel::now().timestamp(),
+        host_changed: token.report.as_ref().is_some_and(|r| r["host_changed"] == true),
+        checks: token
+            .report
+            .as_ref()
+            .and_then(|report| {
+                let facts: crate::actions::connect::Report = serde_json::from_value(report["facts"].clone()).ok()?;
+                Some(facts.checks(report["host_changed"] == true))
+            })
+            .unwrap_or_default(),
+        failures: token
+            .report
+            .as_ref()
+            .and_then(|r| r["failures"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect(),
+    });
     head::merge(Head::new().title(&server.name));
 
     Ok(inertia::render(
         "Servers/Show",
         props! {
-            server => ServerDetail::new(server, provision_started, connection),
+            server => ServerDetail::new(server, provision_started, connection, root_key_choices),
             steps,
             sites,
             if let Some(metrics) = &metrics {
@@ -327,8 +362,14 @@ fn provision_steps(server: &Server) -> Vec<ProvisionStepRow> {
 }
 
 impl ServerDetail {
-    fn new(server: Server, provision_started: bool, connection: Option<ConnectionState>) -> Self {
+    fn new(
+        server: Server,
+        provision_started: bool,
+        connection: Option<ConnectionState>,
+        root_key_choices: Option<Vec<RootKeyRow>>,
+    ) -> Self {
         Self {
+            root_key_choices,
             connection,
             public_key: server.ssh_public_key,
             provision_started,

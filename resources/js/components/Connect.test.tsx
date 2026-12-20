@@ -214,3 +214,98 @@ it('counts down unused commands and renews the expired draft at its original URL
         vi.unstubAllGlobals();
     }
 });
+
+it('shows the owner’s saved keys and confirms a root key with a copyable SSH command', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const submit = vi.spyOn(router, 'post').mockImplementation(() => {});
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    const connection = { expires_at, reported: true, active: false, failures: [] };
+    const root_key_choices = [
+        { id: 'office', name: 'Office', fingerprint: 'SHA256:12345678901234567890', on_root: true },
+        { id: 'mac', name: 'MacBook', fingerprint: 'SHA256:abcdefghijklmnopqrst', on_root: false },
+    ];
+    const button = (label: string) => [...document.querySelectorAll('button')].find((b) => b.textContent === label)!;
+    try {
+        expect(view({ connection })).toContain('href="/settings/ssh-keys"');
+        act(() =>
+            root.render(<Show server={{ ...server, connection, root_key_choices }} sites={[]} steps={[]} can_manage />),
+        );
+        // Office is already on root: the banner says so and offers another key.
+        expect(document.body.textContent).toContain('You can still log in after setup');
+        act(() => button('Add another key').click());
+        const dialog = document.querySelector('dialog[open]')!;
+        expect(dialog.textContent).toContain('Paste a new key');
+        expect(dialog.textContent).toContain('cat ~/.ssh/id_ed25519.pub');
+        expect(dialog.querySelector('textarea')).toBeTruthy();
+        const rows = dialog.querySelectorAll('li');
+        expect(rows[0].textContent).toContain('Office');
+        expect(rows[0].textContent).toContain('On root');
+        expect(rows[0].querySelector('button')).toBeNull();
+        expect(rows[1].textContent).toContain('MacBook');
+        expect(rows[1].textContent).toContain('SHA256:abcdefghijkl…');
+        act(() => button('Add to root').click());
+        expect(submit).toHaveBeenCalledWith('/servers/one/root-keys', { ssh_key_id: 'mac' }, expect.anything());
+        act(() => submit.mock.calls[0][2]!.onError?.({ ssh_key_id: 'Check the SSH connection.' }));
+        expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('Check the SSH connection.');
+        act(() => button('Add to root').click());
+        const visit = submit.mock.calls[1][2]!;
+        act(() => visit.onStart?.(expect.anything()));
+        expect(button('Add to root').getAttribute('aria-busy')).toBe('true');
+        await act(async () => {
+            visit.onSuccess?.(expect.anything());
+            visit.onFinish?.(expect.anything());
+        });
+        expect(document.querySelector('dialog[open]')).toBeNull();
+        const success = document.querySelector('[role="status"]')!;
+        expect(success.textContent).toContain('MacBook added to root. Test it: ssh root@203.0.113.8');
+        expect(success.querySelector('button')?.textContent).toContain('Copy');
+        act(() => button('Continue setup').click());
+        expect(submit).toHaveBeenLastCalledWith(
+            '/servers/one/provision',
+            { console_access: false, address: '203.0.113.8:22' },
+            expect.anything(),
+        );
+    } finally {
+        act(() => root.unmount());
+        document.body.replaceChildren();
+        submit.mockRestore();
+        vi.unstubAllGlobals();
+    }
+});
+
+it('pastes a new key when none are saved and includes the server port in the test command', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const submit = vi.spyOn(router, 'post').mockImplementation(() => {});
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    const connection = { expires_at, reported: true, active: false, failures: [] };
+    const detail = { ...server, connection, ssh_port: 2222, root_key_choices: [] };
+    try {
+        act(() => root.render(<Show server={detail} sites={[]} steps={[]} can_manage />));
+        act(() =>
+            [...document.querySelectorAll('button')].find((button) => button.textContent === 'Add my SSH key')!.click(),
+        );
+        const form = document.querySelector<HTMLFormElement>('dialog[open] form')!;
+        expect(form.querySelector('li')).toBeNull();
+        const change = (field: HTMLInputElement | HTMLTextAreaElement, text: string) => {
+            Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')!.set!.call(field, text);
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+        };
+        act(() => change(form.querySelector('input')!, 'Office'));
+        act(() => change(form.querySelector('textarea')!, 'ssh-ed25519 AAAA...'));
+        act(() => form.requestSubmit());
+        expect(submit).toHaveBeenCalledWith(
+            '/servers/one/root-keys',
+            { name: 'Office', public_key: 'ssh-ed25519 AAAA...' },
+            expect.anything(),
+        );
+        await act(async () => {
+            submit.mock.calls[0][2]!.onSuccess?.(expect.anything());
+        });
+        expect(document.body.textContent).toContain('Office added to root. Test it: ssh root@203.0.113.8 -p 2222');
+    } finally {
+        act(() => root.unmount());
+        document.body.replaceChildren();
+        submit.mockRestore();
+        vi.unstubAllGlobals();
+    }
+});

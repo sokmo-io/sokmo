@@ -6,8 +6,7 @@ use sokmo_engine::agent::is_ssh_key_line;
 
 use crate::models::{Site, TeamRole, User, team_access};
 
-/// One of a person's SSH public keys. It reaches a server only when an owner or admin grants it a
-/// site ([`SiteSshKey`]); then it may log in as that site's user.
+/// A person's public key, available for site grants or owner access during server setup.
 #[model(route_key = "public_id")]
 pub struct SshKey {
     pub id: u64,

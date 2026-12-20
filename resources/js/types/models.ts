@@ -81,6 +81,8 @@ export interface ServerSummary {
 }
 
 export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
+    /** Only present for owners who can install a key before setup. */
+    root_key_choices?: { id: PublicId; name: string; fingerprint: string; on_root: boolean }[];
     connection?: {
         expires_at: string;
         reported: boolean;

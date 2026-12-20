@@ -1,11 +1,12 @@
 use laravel::auth::{Authenticate, RedirectIfAuthenticated};
+use laravel::http::middleware::Throttle;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
     access_tokens, agents, audit_logs, connections, deployments, github_settings, oauth, overview, owner_setup,
-    server_agents, server_host_keys, server_maintenance, server_provisions, servers, sessions, settings,
-    site_deployments, site_environments, site_restarts, site_rollbacks, site_setups, site_sources, site_ssh_keys,
-    sites, ssh_keys, team_switches, teams, two_factor, two_factor_challenges,
+    server_agents, server_host_keys, server_maintenance, server_provisions, server_root_keys, servers, sessions,
+    settings, site_deployments, site_environments, site_restarts, site_rollbacks, site_setups, site_sources,
+    site_ssh_keys, sites, ssh_keys, team_switches, teams, two_factor, two_factor_challenges,
 };
 use crate::http::handlers::{notification_channel_tests, notification_channels, notification_settings};
 
@@ -39,6 +40,9 @@ pub fn routes(route: &mut Router) {
         route.post("/servers/{server}/agent", server_agents::store);
         route.post("/servers/{server}/maintenance", server_maintenance::store);
         route.post("/servers/{server}/provision", server_provisions::store);
+        route
+            .post("/servers/{server}/root-keys", server_root_keys::store)
+            .middleware(Throttle::per_minute(10).bucket("server-root-keys"));
         route.delete("/servers/{server}/host-key", server_host_keys::destroy);
 
         route.get("/sites", sites::index);

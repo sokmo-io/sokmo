@@ -7,7 +7,7 @@ import { useRef, useState, type FormEvent } from 'react';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
-import { Field, TextArea, TextInput } from '@/components/Field';
+import { SshKeyFields } from '@/components/SshKeyFields';
 import { SettingsLayout } from '@/layouts/SettingsLayout';
 import { Time } from '@/components/Time';
 import type { SettingsSshKeysPageProps, SshKeyRow } from '@/types/pages';
@@ -89,43 +89,7 @@ export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
                 <Card as="section" aria-labelledby="add-key-title">
                     <CardHeader id="add-key-title" title="Add a key" icon="ssh-key" />
                     <form noValidate ref={formRef} onSubmit={submit} className="flex flex-col gap-3 px-4 pt-1 pb-4">
-                        <Field label="Name" hint="Where the key lives, such as MacBook or CI." error={form.errors.name}>
-                            {({ id, describedBy, invalid }) => (
-                                <TextInput
-                                    id={id}
-                                    aria-describedby={describedBy}
-                                    aria-invalid={invalid}
-                                    value={form.data.name}
-                                    onChange={(event) => form.setData('name', event.target.value)}
-                                    maxLength={100}
-                                    required
-                                />
-                            )}
-                        </Field>
-                        <Field
-                            label="Public key"
-                            hint={
-                                <>
-                                    Run <code className="font-mono text-fg-2">cat ~/.ssh/id_ed25519.pub</code> and paste
-                                    the line. No key yet?{' '}
-                                    <code className="font-mono text-fg-2">ssh-keygen -t ed25519</code> makes one.
-                                </>
-                            }
-                            error={form.errors.public_key}
-                        >
-                            {({ id, describedBy, invalid }) => (
-                                <TextArea
-                                    id={id}
-                                    aria-describedby={describedBy}
-                                    aria-invalid={invalid}
-                                    value={form.data.public_key}
-                                    onChange={(event) => form.setData('public_key', event.target.value)}
-                                    placeholder="ssh-ed25519 AAAA... you@laptop"
-                                    spellCheck={false}
-                                    required
-                                />
-                            )}
-                        </Field>
+                        <SshKeyFields form={form} />
                         <div>
                             <ActionBar
                                 cancel={

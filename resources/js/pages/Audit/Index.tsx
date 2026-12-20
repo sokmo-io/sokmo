@@ -110,6 +110,7 @@ const verbs: Record<string, Verb> = {
     'site.delete': verb('removed the site', 'remove the site'),
     'site.setup': verb('set up', 'set up'),
     'server.create': verb('added the server', 'add the server'),
+    'server.root_key.add': verb('added an SSH key to root on', 'add an SSH key to root on'),
     'server.provision': verb('provisioned', 'provision'),
     'server.connect.expire': verb('removed the unused draft', 'remove the unused draft'),
     'server.delete': verb('removed the server', 'remove the server'),

@@ -13,6 +13,7 @@ import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { CellGrid, RangeControl, LineChart, type LinePoint, type LineTone } from '@/components/charts';
 import { Dialog } from '@/components/Dialog';
+import { SshKeyFields } from '@/components/SshKeyFields';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { StepChecklist, type ChecklistItem } from '@/components/Steps';
@@ -91,25 +92,53 @@ export default function ServersShow({
     const connection = server.connection;
     const accessBlocked =
         failed && Boolean(server.provision_error?.includes('Setup stopped before changing SSH passwords'));
-    const accessCheck = server.provision_step < 4 && !server.console_access && (
-        <Banner tone="warning" title="Before Sokmo turns off SSH passwords">
-            <p className="mb-2">
-                <Link className="underline" href="/settings/ssh-keys">
-                    Add my SSH key
-                </Link>{' '}
-                to Settings and root’s authorized_keys. Test it in a new terminal, or confirm console access.
-            </p>
-            <label className="flex items-start gap-2">
-                <input
-                    type="checkbox"
-                    className="mt-1"
-                    checked={consoleAccess}
-                    onChange={(e) => setConfirmedAddress(e.target.checked ? address : null)}
-                />
-                I have console access to this server from my provider
-            </label>
-        </Banner>
-    );
+    // A key of yours already on root is the proof setup needs: say so plainly instead of warning.
+    const keyOnRoot = waiting ? server.root_key_choices?.find((key) => key.on_root) : undefined;
+    const rootKeys =
+        waiting && server.root_key_choices ? (
+            <RootKeyAccess
+                key={server.id + address}
+                server={server}
+                keys={server.root_key_choices}
+                ready={Boolean(keyOnRoot)}
+                onAdded={() => {
+                    setConfirmedAddress(null);
+                    setStartError(null);
+                }}
+            />
+        ) : null;
+    const accessCheck =
+        server.provision_step < 4 &&
+        !server.console_access &&
+        (keyOnRoot ? (
+            <Banner tone="success" title="You can still log in after setup">
+                <p className="mb-2">
+                    Your key <strong className="font-medium">{keyOnRoot.name}</strong> is on root, so SSH keeps working
+                    once Sokmo turns off passwords.
+                </p>
+                {rootKeys}
+            </Banner>
+        ) : (
+            <Banner tone="warning" title="Before Sokmo turns off SSH passwords">
+                {rootKeys ?? (
+                    <p className="mb-2">
+                        <Link className="underline" href="/settings/ssh-keys">
+                            Add my SSH key
+                        </Link>{' '}
+                        to Settings and root’s authorized_keys. Test it in a new terminal, or confirm console access.
+                    </p>
+                )}
+                <label className="flex items-start gap-2">
+                    <input
+                        type="checkbox"
+                        className="mt-1"
+                        checked={consoleAccess}
+                        onChange={(e) => setConfirmedAddress(e.target.checked ? address : null)}
+                    />
+                    I have console access to this server from my provider
+                </label>
+            </Banner>
+        ));
     const items = checklist(steps, waiting);
     const checks = connectionChecks(server);
     const [awaitingReport, setAwaitingReport] = useState(() => waiting && !connection?.reported);
@@ -709,6 +738,154 @@ export default function ServersShow({
                     updates={metrics?.latest.updates_pending ?? 0}
                 />
             )}
+        </>
+    );
+}
+
+type RootKeyChoices = NonNullable<ServerDetail['root_key_choices']>;
+
+function RootKeyAccess({
+    server,
+    keys,
+    ready,
+    onAdded,
+}: {
+    server: ServerDetail;
+    keys: RootKeyChoices;
+    ready: boolean;
+    onAdded: () => void;
+}) {
+    const [open, setOpen] = useState(false);
+    const [added, setAdded] = useState('');
+    const [selected, setSelected] = useState<string | null>(null);
+    const [error, setError] = useState('');
+    const form = useForm({ name: '', public_key: '' });
+    const formRef = useRef<HTMLFormElement>(null);
+    const focusError = useFocusFirstError(formRef, form.errors);
+    const command = sshCommand(server.ip_address, server.ssh_port);
+
+    function close() {
+        setOpen(false);
+        setError('');
+        form.resetAndClearErrors();
+    }
+
+    function add(key?: RootKeyChoices[number]) {
+        if (form.processing) return;
+        setSelected(key?.id ?? null);
+        setError('');
+        form.transform((data) => (key ? { ssh_key_id: key.id } : data));
+        form.post(`/servers/${server.id}/root-keys`, {
+            preserveScroll: true,
+            onSuccess: () => {
+                setAdded(key?.name ?? form.data.name.trim());
+                onAdded();
+                close();
+            },
+            onError: (errors) => {
+                setError(errors.ssh_key_id ?? '');
+                focusError();
+            },
+            onHttpException: (response) => {
+                setError(
+                    response.status === 429
+                        ? 'Too many attempts. Try again in a minute.'
+                        : 'Couldn’t add the key. Reload and try again.',
+                );
+                return false;
+            },
+            onNetworkError: () => {
+                setError('Check your connection and try again.');
+                return false;
+            },
+        });
+    }
+
+    return (
+        <>
+            <div className="mb-2 flex flex-wrap items-center justify-end gap-2">
+                {added ? (
+                    <div role="status" className="flex flex-auto flex-wrap items-center gap-2 text-success-fg">
+                        <span>
+                            {added} added to root. Test it: <InlineCode>{command}</InlineCode>
+                        </span>
+                        <CopyButton value={command} label="Copy" size="sm" />
+                    </div>
+                ) : ready ? (
+                    <div className="flex flex-auto flex-wrap items-center gap-2">
+                        <span>
+                            Test it: <InlineCode>{command}</InlineCode>
+                        </span>
+                        <CopyButton value={command} label="Copy" size="sm" />
+                    </div>
+                ) : (
+                    <p className="flex-auto">
+                        Add your SSH key so you can still log in as root after setup, or confirm console access.
+                    </p>
+                )}
+                <Button size="sm" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+                    {ready ? 'Add another key' : 'Add my SSH key'}
+                </Button>
+            </div>
+            <Dialog
+                open={open}
+                title="Add my SSH key"
+                description="This grants root access. Removing a saved key from Settings leaves it on root until you remove it on the server."
+                onClose={close}
+                locked={form.processing}
+            >
+                <form
+                    ref={formRef}
+                    noValidate
+                    className="grid gap-3"
+                    onSubmit={(event) => {
+                        event.preventDefault();
+                        add();
+                    }}
+                >
+                    <FormAlert messages={[error]} />
+                    {keys.length > 0 && (
+                        <ul className="divide-y divide-line-muted border-y border-line">
+                            {keys.map((key) => (
+                                <li key={key.id} className="flex items-center justify-between gap-3 py-2.5">
+                                    <div className="min-w-0 [overflow-wrap:anywhere]">
+                                        <div className="text-[13px]">{key.name}</div>
+                                        <code className="font-mono text-[11px] text-fg-muted" title={key.fingerprint}>
+                                            {key.fingerprint.slice(0, 19)}…
+                                        </code>
+                                    </div>
+                                    {key.on_root ? (
+                                        <span className="shrink-0 text-[12px] text-success-fg">On root</span>
+                                    ) : (
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="default"
+                                            disabled={form.processing && selected !== key.id}
+                                            loading={form.processing && selected === key.id}
+                                            onClick={() => add(key)}
+                                        >
+                                            Add to root
+                                        </Button>
+                                    )}
+                                </li>
+                            ))}
+                        </ul>
+                    )}
+                    <h3 className="text-[13px] font-semibold">Paste a new key</h3>
+                    <SshKeyFields form={form} />
+                    <ActionBar cancel={close} busy={form.processing}>
+                        <Button
+                            type="submit"
+                            variant="primary"
+                            disabled={form.processing && selected !== null}
+                            loading={form.processing && !selected}
+                        >
+                            Save and add to root
+                        </Button>
+                    </ActionBar>
+                </form>
+            </Dialog>
         </>
     );
 }

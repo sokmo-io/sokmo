@@ -64,6 +64,16 @@ pub async fn store(
     Authenticated(user): Authenticated<User>,
     Valid(input): Valid<NewSshKey>,
 ) -> laravel::Result<Redirect> {
+    let key = save(&user, input).await?;
+    inertia::flash(
+        "success",
+        format!("Added {}. An owner or admin can now grant it a site.", key.name),
+    )?;
+
+    Ok(redirect!(index))
+}
+
+pub(super) async fn save(user: &User, input: NewSshKey) -> laravel::Result<SshKey> {
     let parsed = match parse_public_key(&input.public_key) {
         Ok(parsed) => parsed,
         Err(reason) => invalid!(public_key => reason),
@@ -91,19 +101,14 @@ pub async fn store(
     .await?;
 
     AuditLog::user(
-        &user,
+        user,
         "ssh_key.create",
         &key.name,
         "succeeded",
         Some(json!({ "fingerprint": key.fingerprint })),
     )
     .await?;
-    inertia::flash(
-        "success",
-        format!("Added {}. An owner or admin can now grant it a site.", key.name),
-    )?;
-
-    Ok(redirect!(index))
+    Ok(key)
 }
 
 /// Removes the key, and takes it off every site it could log in to.
@@ -143,7 +148,7 @@ pub async fn destroy(
     )
     .await?;
     if failed.is_empty() {
-        inertia::flash("success", format!("Removed {name} from Sokmo and from every server."))?;
+        inertia::flash("success", format!("Removed {name} from Sokmo and all site accounts."))?;
     } else {
         inertia::flash(
             "error",

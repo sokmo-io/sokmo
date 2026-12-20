@@ -115,7 +115,7 @@ main() {
     fi
     enough=false
     if [ "$free" -ge 2048 ]; then enough=true; fi
-    check "$enough" "$free MB free on /" 'Free at least 2 GB on /.'
+    check "$enough" "Disk space: $((free / 1024)) GB free" 'Free up at least 2 GB of disk space.'
     panel=false
     if reachable "$panel_url/up"; then panel=true; fi
     check "$panel" 'Panel HTTPS' 'Allow outbound HTTPS to the panel.'

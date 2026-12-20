@@ -42,9 +42,12 @@ pub async fn store(
             }
             if current.status == ServerStatus::Waiting
                 && !input.console_access
-                && crate::actions::connect::owner_keys(&current).await?.is_empty()
+                && !crate::actions::connect::owner_keys(&current)
+                    .await?
+                    .iter()
+                    .any(|key| current.has_root_key(Some(&token), key))
             {
-                invalid!(server => "Add an owner’s key in Settings or confirm console access.");
+                invalid!(server => "Add an owner’s SSH key to root or confirm console access.");
             }
         }
         let address = format!("{}:{}", current.ip_address, current.ssh_port);

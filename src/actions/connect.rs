@@ -292,7 +292,11 @@ impl Report {
                 !self.container,
                 "Use a virtual machine instead of a container.",
             ),
-            ("2 GB free on /", self.free_mb >= 2048, "Free at least 2 GB on /."),
+            (
+                "Disk space",
+                self.free_mb >= 2048,
+                "Free up at least 2 GB of disk space.",
+            ),
             ("Panel reachable", self.panel, "Allow outbound HTTPS to the panel."),
             (
                 "Public IP",
@@ -462,6 +466,7 @@ pub(crate) async fn record(
         provider: report.provider_for(server.provider, token.detect_provider),
         ip_address: ip,
         ssh_port: port,
+        verified_root_keys: Vec::<String>::new(),
         size_label: format!(
             "{} MB · {} vCPU · {} GB",
             report.ram_mb,
