@@ -58,14 +58,6 @@ pub trait Remote: Send + Sync {
     /// Opens a connection to the server with its selected key.
     async fn connect(&self, server: &Server) -> laravel::Result<Connection>;
 
-    /// The release ships a Linux helper beside the provisioning scripts.
-    async fn helper_binary(&self) -> laravel::Result<Vec<u8>> {
-        let path = laravel::config().app.base_path.join("ops/sokmo-helper");
-        tokio::fs::read(&path)
-            .await
-            .map_err(|e| laravel::Error::msg(format!("Cannot read {} ({e})", path.display())))
-    }
-
     /// Sends the `GET /up` health checks.
     fn health(&self) -> Arc<dyn HealthChecker>;
 }

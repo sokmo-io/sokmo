@@ -63,7 +63,7 @@ jobs:
                   npm run build
 
             - name: Build binary
-              run: cargo build --release --locked --package sokmo --package sokmo-helper --bins
+              run: cargo build --release --locked --package sokmo --bin sokmo
 
             - name: Check the build
               run: |
@@ -88,7 +88,6 @@ jobs:
                   rm -f "$stage/public/hot"
                   cp -a resources/views "$stage/resources/views"
                   cp -a ops "$stage/ops"
-                  install -m 755 target/release/sokmo-helper "$stage/ops/sokmo-helper"
                   # Reproducible: fixed order, owner and times (the tagged commit's time).
                   mtime=$(git log -1 --format=%ct)
                   tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$mtime" \

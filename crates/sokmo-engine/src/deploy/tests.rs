@@ -1404,7 +1404,7 @@ fn agent_restarts_through_the_helper_even_on_rollback() {
         assert!(
             command
                 .script
-                .contains("sudo -n /usr/local/sbin/sokmo-helper unit 1 restart all")
+                .contains("sudo -n /usr/sbin/sokmo-helper unit 1 restart all")
         );
         assert!(command.script.contains("sudo -n -u site_1 /usr/bin/dash -c "));
         assert!(!command.script.contains("systemctl"));

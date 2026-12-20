@@ -76,7 +76,7 @@ async fn switches_only_after_registering_existing_sites(app: Application) -> lar
     let history = runner.history();
     assert!(history[0].script.contains(&format!("{}:{}", site.id, site.public_id)));
     assert!(!history[0].script.contains(server.ssh_public_key.as_deref().unwrap()));
-    assert_eq!(history[1].script, "sudo -n /usr/local/sbin/sokmo-helper version");
+    assert_eq!(history[1].script, "sudo -n /usr/sbin/sokmo-helper version");
     let spec: sokmo_engine::agent::SiteSpec = serde_json::from_slice(history[2].stdin.as_ref().unwrap())?;
     assert_eq!(spec.owner, site.public_id.to_string());
     Ok(())

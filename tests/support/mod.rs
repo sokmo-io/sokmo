@@ -92,10 +92,6 @@ impl app::services::remote::Remote for FakeRemote {
         ))
     }
 
-    async fn helper_binary(&self) -> laravel::Result<Vec<u8>> {
-        Ok(b"fake-helper".to_vec())
-    }
-
     fn health(&self) -> std::sync::Arc<dyn sokmo_engine::HealthChecker> {
         std::sync::Arc::new(self.health.clone())
     }

@@ -7,7 +7,7 @@ use crate::{RemoteCommand, Runtime, SiteTarget, UNIT_RESTART_TIMEOUT, Validation
 /// Login used after enrollment.
 pub const USER: &str = "sokmo-agent";
 /// The only command the agent can run as root.
-pub const HELPER: &str = "sudo -n /usr/local/sbin/sokmo-helper";
+pub const HELPER: &str = "sudo -n /usr/sbin/sokmo-helper";
 /// Reject incompatible helpers before switching login.
 pub const PROTOCOL: u32 = 1;
 
@@ -104,22 +104,26 @@ pub fn apply(id: u64, owner: String, site: &SiteTarget) -> Result<RemoteCommand,
     })
 }
 
-/// Root-only enrollment. Only the public key and import approvals appear in argv.
-pub fn bootstrap(binary: Vec<u8>, key: &str, imports: &str) -> RemoteCommand {
+/// The public key that signs apt.sokmo.io. The bootstrap installs it only if its fingerprint
+/// matches the one in `ops/provision/08-agent.sh`.
+pub const APT_KEY: &str = include_str!("../../../ops/provision/sokmo-archive-keyring.asc");
+
+/// Root-only enrollment: installs sokmo-helper from apt.sokmo.io. Only the public keys and import
+/// approvals appear in argv.
+pub fn bootstrap(key: &str, imports: &str) -> RemoteCommand {
     use crate::shell::quote;
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(&binary);
     RemoteCommand {
         key: "provision.agent".into(),
         script: format!(
-            "env SOKMO_HELPER_SHA256={digest:x} SOKMO_AGENT_KEY={} SOKMO_IMPORTS={} bash -c {} 08-agent.sh",
+            "env SOKMO_APT_KEY={} SOKMO_AGENT_KEY={} SOKMO_IMPORTS={} bash -c {} 08-agent.sh",
+            quote(APT_KEY),
             quote(key),
             quote(imports),
             quote(include_str!("../../../ops/provision/08-agent.sh"))
         ),
         display: "bash ops/provision/08-agent.sh".into(),
-        stdin: Some(binary),
-        timeout: std::time::Duration::from_secs(180),
+        stdin: None,
+        timeout: std::time::Duration::from_secs(300),
     }
 }
 

@@ -5,7 +5,10 @@ umask 022
 cd /
 fail() { printf '[err] %s\n' "$*" >&2; exit 3; }
 [[ $EUID == 0 ]] || fail "Run as root."
-[[ ${SOKMO_HELPER_SHA256:-} =~ ^[a-f0-9]{64}$ ]] || fail "Invalid helper digest."
+# The APT key travels with this script; it is trusted only if its fingerprint
+# is the one Sokmo publishes, never because a download said so.
+apt_fingerprint=8597670E85292A56A2DAFC9F4B466E8DF9B596A7
+[[ ${SOKMO_APT_KEY:-} == *"BEGIN PGP PUBLIC KEY BLOCK"* ]] || fail "Missing APT key."
 key=${SOKMO_AGENT_KEY:-}
 [[ $key =~ ^ssh-ed25519\ [a-zA-Z0-9+/=]+\ [a-zA-Z0-9@.-]+$ ]] || fail "Invalid agent key."
 ssh-keygen -l -f /dev/stdin <<<"$key" >/dev/null || fail "Invalid agent key."
@@ -32,11 +35,34 @@ cleanup() {
     rm -rf "$work"
 }
 trap cleanup EXIT
-cat >"$work/helper"
-printf '%s  %s\n' "$SOKMO_HELPER_SHA256" "$work/helper" | sha256sum -c - >/dev/null || fail "Wrong helper digest."
-install -d -m 0755 /usr/local/sbin
-install -o root -g root -m 0755 "$work/helper" /usr/local/sbin/.sokmo-helper.new
-mv -fT /usr/local/sbin/.sokmo-helper.new /usr/local/sbin/sokmo-helper
+# The helper comes from apt.sokmo.io, so unattended-upgrades keeps it current.
+printf '%s\n' "$SOKMO_APT_KEY" >"$work/key.asc"
+fingerprints=$(gpg --batch --show-keys --with-colons "$work/key.asc" 2>/dev/null | awk -F: '/^fpr/ {print $10}')
+[[ $fingerprints == "$apt_fingerprint" ]] || fail "The APT key is not Sokmo's (fingerprint $apt_fingerprint)."
+gpg --batch --yes --dearmor -o "$work/keyring.gpg" "$work/key.asc"
+install -o root -g root -m 0644 "$work/keyring.gpg" /usr/share/keyrings/sokmo-archive-keyring.gpg
+printf '%s\n' 'deb [signed-by=/usr/share/keyrings/sokmo-archive-keyring.gpg] https://apt.sokmo.io stable main' \
+    >/etc/apt/sources.list.d/sokmo.list
+# Only sokmo-helper may come from this repository, whatever else it ever lists.
+cat >/etc/apt/preferences.d/sokmo <<'PIN'
+Package: *
+Pin: origin apt.sokmo.io
+Pin-Priority: -1
+
+Package: sokmo-helper
+Pin: origin apt.sokmo.io
+Pin-Priority: 500
+PIN
+cat >/etc/apt/apt.conf.d/52sokmo-unattended-upgrades <<'UPGRADES'
+// Sokmo: keep sokmo-helper current. Only this origin is added here.
+Unattended-Upgrade::Origins-Pattern { "origin=Sokmo,codename=stable"; };
+UPGRADES
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -q -o Dir::Etc::sourcelist=sources.list.d/sokmo.list -o Dir::Etc::sourceparts=- \
+    -o APT::Get::List-Cleanup=0 >/dev/null || fail "Cannot read https://apt.sokmo.io."
+apt-get install -y -q sokmo-helper >/dev/null || fail "Cannot install sokmo-helper from apt.sokmo.io."
+helper=/usr/sbin/sokmo-helper
+[[ -x $helper && $(stat -c '%u:%a' "$helper") == 0:755 ]] || fail "Unexpected $helper."
 
 state=/var/lib/sokmo
 [[ ! -L $state ]] || fail "Unsafe registry directory."
@@ -92,12 +118,14 @@ effective=$(/usr/sbin/sshd -T -C user=sokmo-agent,host=localhost,addr=127.0.0.1)
 grep -qx 'authorizedkeysfile /etc/ssh/sokmo/authorized_keys/%u' <<<"$effective" || fail "Another SSH rule overrides the agent key."
 cat >"$work/sudoers" <<'RULES'
 Defaults:sokmo-agent env_reset, !setenv
-sokmo-agent ALL=(root) NOPASSWD: NOSETENV: /usr/local/sbin/sokmo-helper
+sokmo-agent ALL=(root) NOPASSWD: NOSETENV: /usr/sbin/sokmo-helper
 sokmo-agent ALL=(%sokmo-sites) NOPASSWD: NOSETENV: /usr/bin/dash
 RULES
 install -m 0440 -o root -g root "$work/sudoers" /etc/sudoers.d/.sokmo.new
 visudo -cf /etc/sudoers.d/.sokmo.new
 mv -fT /etc/sudoers.d/.sokmo.new /etc/sudoers.d/sokmo
+# Servers switched before the APT package ran a copy from /usr/local/sbin.
+rm -f /usr/local/sbin/sokmo-helper
 if systemctl is-active --quiet ssh.service; then systemctl reload ssh.service; fi
 restore=
 printf '[ok] Agent installed. Root SSH login is unchanged.\n'

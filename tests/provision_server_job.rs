@@ -78,7 +78,14 @@ async fn provisioning_bootstraps_root_and_verifies_the_agent(app: Application) -
     assert_eq!(server.provision_step, 8);
     assert_eq!(server.ssh_user, "sokmo-agent");
     assert!(server.agent_private_key.is_some());
-    assert_eq!(history[7].stdin.as_deref(), Some(b"fake-helper".as_slice()));
+    // The helper comes from apt.sokmo.io: the bootstrap carries Sokmo's APT key, not a binary.
+    assert_eq!(history[7].stdin, None);
+    assert!(
+        history[7]
+            .script
+            .contains("SOKMO_APT_KEY='-----BEGIN PGP PUBLIC KEY BLOCK-----")
+    );
+    assert!(history[7].script.contains("8597670E85292A56A2DAFC9F4B466E8DF9B596A7"));
     assert_eq!(statuses(&server).await?, vec![StepStatus::Ok; 8]);
     let postgres = ProvisionStep::first_where(ProvisionStep::server_id.eq(server.id) & ProvisionStep::position.eq(5))
         .await?
