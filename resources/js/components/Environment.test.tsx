@@ -102,13 +102,15 @@ it('discards an in-flight value even when the tab has reopened', async () => {
 
 it('requires a replacement for a Secret, and permits hiding a Config without a new value', () => {
     render();
-    const change = (key: string) =>
-        Array.from(document.querySelectorAll('button')).find((button) => button.textContent === `Change ${key}`)!;
+    const change = (key: string) => document.querySelector<HTMLButtonElement>(`button[aria-label="Change ${key}"]`)!;
     const option = (type: string) => document.querySelector<HTMLInputElement>(`input[value="${type}"]`)!;
     act(() => change('LEGACY').click());
     expect(option('secret').checked).toBe(true);
     act(() => option('config').click());
     expect(document.querySelector('textarea')?.required).toBe(true);
+    act(() =>
+        document.querySelector<HTMLButtonElement>('dialog[open] button[type="button"]:not([aria-haspopup])')?.click(),
+    );
     act(() => change('APP_ENV').click());
     act(() => option('secret').click());
     expect(document.querySelector('textarea')?.required).toBe(false);
@@ -117,6 +119,11 @@ it('requires a replacement for a Secret, and permits hiding a Config without a n
 
 it('defaults from both the key and URL, while keeping an explicit override for that key', () => {
     render();
+    act(() =>
+        Array.from(document.querySelectorAll('button'))
+            .find((button) => button.textContent === 'Add')!
+            .click(),
+    );
     const key = document.querySelector<HTMLInputElement>('input[placeholder="ORDER_EXPORT_BUCKET"]')!;
     const value = document.querySelector('textarea')!;
     const selected = () => document.querySelector<HTMLInputElement>('input[name="type"]:checked')?.value;

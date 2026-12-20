@@ -1,10 +1,10 @@
-import { FormLayout } from '@/layouts/FormLayout';
 import { ActionBar } from '@/components/ActionBar';
 import { usePermissions } from '@/hooks/usePermissions';
 import { http, router, useForm } from '@inertiajs/react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 
-import { Lock, glyph } from '@/components/icons';
+import { ChevronRight, Lock, Plus, glyph } from '@/components/icons';
+import { Dialog } from '@/components/Dialog';
 import { notify } from '@/components/Toast';
 import { cn } from '@/lib/cn';
 import type { EnvKey } from '@/types/models';
@@ -201,6 +201,7 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
     const keyRef = useRef<HTMLInputElement>(null);
     const valueRef = useRef<HTMLTextAreaElement>(null);
     const focusError = useFocusFirstError(formRef, form.errors);
+    const [editing, setEditing] = useState<false | 'add' | 'edit'>(false);
     const [removing, setRemoving] = useState<string | null>(null);
     const [removeError, setRemoveError] = useState<string | null>(null);
     const [restarting, setRestarting] = useState(false);
@@ -237,15 +238,27 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
         form.transform((data) => ({ ...data, type }));
         form.post(`/sites/${site.id}/environment`, {
             preserveScroll: true,
-            onSuccess: () => form.reset(),
+            onSuccess: () => {
+                form.reset();
+                setEditing(false);
+            },
             onError: focusError,
         });
     }
 
+    /** Opens the editor: a bottom sheet on phones, a dialog on wider screens. */
     function edit(key: string) {
         form.clearErrors();
         form.setData({ key, value: '', type: null });
-        valueRef.current?.focus();
+        setEditing(key ? 'edit' : 'add');
+        window.requestAnimationFrame(() => (key ? valueRef : keyRef).current?.focus());
+    }
+
+    function closeEditor() {
+        if (form.processing) return;
+        setEditing(false);
+        form.reset();
+        form.clearErrors();
     }
 
     function remove(key: string) {
@@ -257,6 +270,10 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                 onStart: () => {
                     setRemoving(key);
                     setRemoveError(null);
+                },
+                onSuccess: () => {
+                    setEditing(false);
+                    form.reset();
                 },
                 onError: (errors) => setRemoveError(errors.key ?? errors.remove ?? `Couldn’t remove ${key}.`),
                 onFinish: () => setRemoving(null),
@@ -275,11 +292,7 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                 <EmptyState
                     art="environment"
                     title="No keys yet"
-                    action={
-                        canManage && (
-                            <EmptyStateAction onClick={() => keyRef.current?.focus()}>Add a key</EmptyStateAction>
-                        )
-                    }
+                    action={canManage && <EmptyStateAction onClick={() => edit('')}>Add a key</EmptyStateAction>}
                 >
                     {canManage
                         ? 'Add keys like DATABASE_URL to the .env file shared by every release.'
@@ -287,47 +300,46 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                 </EmptyState>
             ) : (
                 <Card>
-                    <CardHeader id="keys-title" title="Keys" icon="env" description={`${keys.length} set`} />
+                    <CardHeader
+                        id="keys-title"
+                        title="Keys"
+                        icon="env"
+                        description={`${keys.length} set`}
+                        actions={
+                            canManage && (
+                                <Button
+                                    size="sm"
+                                    icon={Plus}
+                                    className="tap-compact pointer-coarse:h-8!"
+                                    onClick={() => edit('')}
+                                >
+                                    Add
+                                </Button>
+                            )
+                        }
+                    />
                     <ul className="flex flex-col divide-y border-t border-line">
                         {keys.map((entry) => (
                             <li
                                 key={`${site.id}:${entry.key}:${entry.type}:${canManage}`}
-                                className="flex min-h-12 items-center gap-x-1 px-2.5 py-2 sm:gap-x-2 sm:px-4 transition-colors duration-100 hover:bg-hover"
+                                className="relative flex min-h-14 items-center gap-x-1 px-4 py-2.5 transition-colors duration-100 hover:bg-hover sm:gap-x-2"
                             >
+                                {canManage && (
+                                    // The whole row opens the editor; the eye and copy buttons sit above it.
+                                    <button
+                                        type="button"
+                                        className="tap-compact absolute inset-0 z-0 cursor-pointer rounded-none focus-inset"
+                                        aria-label={`Change ${entry.key}`}
+                                        onClick={() => edit(entry.key)}
+                                    />
+                                )}
                                 <EnvironmentValue entry={entry} siteId={site.id} canManage={canManage} />
                                 {canManage && (
-                                    <span className="ml-auto flex shrink-0 items-center gap-1">
-                                        <Button
-                                            variant="invisible"
-                                            size="sm"
-                                            className="tap-compact px-1.5 pointer-coarse:h-8! sm:px-2"
-                                            onClick={() => edit(entry.key)}
-                                        >
-                                            Change<span className="sr-only"> {entry.key}</span>
-                                        </Button>
-                                        <ConfirmButton
-                                            question={`Remove ${entry.key}?`}
-                                            description={
-                                                <>
-                                                    Sokmo deletes it from {site.domain}&apos;s shared .env. The running
-                                                    app keeps the old value until it restarts or deploys, and an app
-                                                    that needs the key will fail its health check then.
-                                                </>
-                                            }
-                                            confirmLabel="Remove key"
-                                            busyLabel="Removing…"
-                                            dialogIcon="env"
-                                            variant="invisible"
-                                            size="sm"
-                                            className="tap-compact px-1.5 text-danger-fg! sm:px-2 hover:bg-danger-muted! pointer-coarse:h-8!"
-                                            onConfirm={() => remove(entry.key)}
-                                            busy={removing === entry.key}
-                                            disabled={removing !== null && removing !== entry.key}
-                                            srLabel={entry.key}
-                                        >
-                                            Remove
-                                        </ConfirmButton>
-                                    </span>
+                                    <ChevronRight
+                                        size={14}
+                                        aria-hidden="true"
+                                        className="pointer-events-none ml-1 shrink-0 text-fg-subtle"
+                                    />
                                 )}
                             </li>
                         ))}
@@ -346,7 +358,7 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                     { label: 'Environment' },
                 ]}
                 title="Environment"
-                description={`The keys in ${site.domain}'s shared .env. Owners and admins can show Config values. Each look is recorded in the Diary. Secret values are never sent back. The app reads a change when it restarts or deploys.`}
+                description="Config values can be shown, and each look goes in the Diary. Secret values are never shown again. The app reads changes when it restarts."
                 actions={
                     deploy && (
                         <ConfirmButton
@@ -373,17 +385,25 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                 </Banner>
             )}
 
-            <FormLayout aside={canManage && inventory} asideFirst>
-                {canManage ? (
-                    <Card as="section" aria-labelledby="set-title">
-                        <CardHeader
-                            id="set-title"
-                            icon="env"
-                            title={exists ? 'Change a key' : 'Add a key'}
-                            description="encrypted at rest"
-                        />
-                        <form ref={formRef} onSubmit={submit} className="flex flex-col" noValidate>
-                            <div className="flex flex-col gap-4 border-t border-line px-4 pt-4 pb-5">
+            {inventory}
+
+            {canManage && (
+                <Dialog
+                    open={editing !== false}
+                    onClose={closeEditor}
+                    locked={form.processing || removing !== null}
+                    title={editing === 'edit' ? <span className="font-mono">{form.data.key}</span> : 'Add a key'}
+                    description={
+                        editing === 'edit'
+                            ? existing?.type === 'secret'
+                                ? 'Secret: enter a new value to replace it.'
+                                : 'Config: enter a new value to replace it.'
+                            : 'Encrypted at rest. The app reads it at its next restart or deploy.'
+                    }
+                >
+                    <form ref={formRef} onSubmit={submit} className="flex flex-col" noValidate>
+                        <div className="flex flex-col gap-4">
+                            {editing !== 'edit' && (
                                 <Field
                                     label="Key"
                                     hint="Capital letters, digits and underscores."
@@ -412,89 +432,94 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                                         />
                                     )}
                                 </Field>
-                                <fieldset className="flex flex-col gap-1.5">
-                                    <legend className="mb-1.5 text-[12.5px] font-medium text-fg">Type</legend>
-                                    <div className="inline-flex self-start rounded-lg border border-line bg-subtle p-0.5">
-                                        {(['config', 'secret'] as const).map((option) => (
-                                            <label
-                                                key={option}
-                                                className="ui-press flex h-8 cursor-pointer items-center gap-1 rounded-md px-3 text-[12px] font-medium text-fg-muted has-checked:bg-panel has-checked:text-fg has-checked:shadow-sm has-focus-visible:outline-2 has-focus-visible:outline-accent"
-                                            >
-                                                <input
-                                                    className="sr-only"
-                                                    type="radio"
-                                                    name="type"
-                                                    value={option}
-                                                    checked={type === option}
-                                                    onChange={() => form.setData('type', option)}
-                                                />
-                                                {option === 'secret' && <Lock size={12} />}
-                                                {option === 'config' ? 'Config' : 'Secret'}
-                                            </label>
-                                        ))}
-                                    </div>
-                                </fieldset>
-                                <Field
-                                    label="Value"
-                                    hint={
-                                        canKeep
-                                            ? 'Leave blank to keep the value and make it Secret.'
-                                            : existing?.type === 'secret'
-                                              ? 'Enter a new value. The current Secret cannot be read.'
-                                              : exists
-                                                ? 'This replaces the current value.'
-                                                : undefined
-                                    }
-                                    error={form.errors.value}
-                                >
-                                    {({ id, describedBy, invalid }) => (
-                                        <TextArea
-                                            ref={valueRef}
-                                            id={id}
-                                            aria-describedby={describedBy}
-                                            aria-invalid={invalid}
-                                            value={form.data.value}
-                                            onChange={(event) => form.setData('value', event.target.value)}
-                                            autoComplete="off"
-                                            spellCheck={false}
-                                            required={!canKeep}
-                                            rows={3}
-                                        />
-                                    )}
-                                </Field>
-                            </div>
-                            <div className="flex border-t border-line px-4 py-3">
-                                <ActionBar
-                                    cancel={
-                                        form.isDirty || exists
-                                            ? () => {
-                                                  form.reset();
-                                                  form.clearErrors();
-                                              }
+                            )}
+                            <fieldset className="flex flex-col gap-1.5">
+                                <legend className="mb-1.5 text-[12.5px] font-medium text-fg">Type</legend>
+                                <div className="inline-flex self-start rounded-lg border border-line bg-subtle p-0.5">
+                                    {(['config', 'secret'] as const).map((option) => (
+                                        <label
+                                            key={option}
+                                            className="ui-press flex h-8 cursor-pointer items-center gap-1 rounded-md px-3 text-[12px] font-medium text-fg-muted has-checked:bg-panel has-checked:text-fg has-checked:shadow-sm has-focus-visible:outline-2 has-focus-visible:outline-accent"
+                                        >
+                                            <input
+                                                className="sr-only"
+                                                type="radio"
+                                                name="type"
+                                                value={option}
+                                                checked={type === option}
+                                                onChange={() => form.setData('type', option)}
+                                            />
+                                            {option === 'secret' && <Lock size={12} />}
+                                            {option === 'config' ? 'Config' : 'Secret'}
+                                        </label>
+                                    ))}
+                                </div>
+                            </fieldset>
+                            <Field
+                                label="Value"
+                                hint={
+                                    canKeep
+                                        ? 'Leave blank to keep the value and make it Secret.'
+                                        : existing?.type === 'secret'
+                                          ? 'Enter a new value. The current Secret cannot be read.'
+                                          : exists
+                                            ? 'This replaces the current value.'
                                             : undefined
+                                }
+                                error={form.errors.value}
+                            >
+                                {({ id, describedBy, invalid }) => (
+                                    <TextArea
+                                        ref={valueRef}
+                                        id={id}
+                                        aria-describedby={describedBy}
+                                        aria-invalid={invalid}
+                                        value={form.data.value}
+                                        onChange={(event) => form.setData('value', event.target.value)}
+                                        autoComplete="off"
+                                        spellCheck={false}
+                                        required={!canKeep}
+                                        rows={3}
+                                    />
+                                )}
+                            </Field>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                            {editing === 'edit' && (
+                                <ConfirmButton
+                                    question={`Remove ${form.data.key}?`}
+                                    description={
+                                        <>
+                                            Sokmo deletes it from {site.domain}&apos;s shared .env. The running app
+                                            keeps the old value until it restarts or deploys, and an app that needs the
+                                            key will fail its health check then.
+                                        </>
                                     }
-                                    busy={form.processing}
+                                    confirmLabel="Remove key"
+                                    busyLabel="Removing…"
+                                    dialogIcon="env"
+                                    variant="invisible"
+                                    className="mr-auto text-danger-fg! hover:bg-danger-muted!"
+                                    onConfirm={() => remove(form.data.key)}
+                                    busy={removing === form.data.key}
+                                    srLabel={form.data.key}
                                 >
-                                    <Button
-                                        type="submit"
-                                        variant="primary"
-                                        loading={form.processing}
-                                        loadingText="Saving…"
-                                    >
-                                        {canKeep && !form.data.value.trim()
-                                            ? 'Make secret'
-                                            : exists
-                                              ? 'Replace value'
-                                              : 'Save key'}
-                                    </Button>
-                                </ActionBar>
-                            </div>
-                        </form>
-                    </Card>
-                ) : (
-                    inventory
-                )}
-            </FormLayout>
+                                    Remove
+                                </ConfirmButton>
+                            )}
+                            <ActionBar cancel={closeEditor} busy={form.processing}>
+                                <Button type="submit" variant="primary" loading={form.processing} loadingText="Saving…">
+                                    {canKeep && !form.data.value.trim()
+                                        ? 'Make secret'
+                                        : exists
+                                          ? 'Replace value'
+                                          : 'Save key'}
+                                </Button>
+                            </ActionBar>
+                        </div>
+                    </form>
+                </Dialog>
+            )}
         </>
     );
 }
