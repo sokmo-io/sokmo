@@ -254,10 +254,9 @@ impl PanelApi for Panel {
                         ip_address: server.ip_address.to_string(),
                         provider: match server.provider {
                             crate::models::Provider::Digitalocean => sokmo_mcp::Provider::Digitalocean,
-                            // The MCP tools know droplets Sokmo made and servers the team brought.
-                            crate::models::Provider::Hetzner
-                            | crate::models::Provider::Aws
-                            | crate::models::Provider::Custom => sokmo_mcp::Provider::Custom,
+                            crate::models::Provider::Hetzner => sokmo_mcp::Provider::Hetzner,
+                            crate::models::Provider::Aws => sokmo_mcp::Provider::Aws,
+                            crate::models::Provider::Custom => sokmo_mcp::Provider::Custom,
                         },
                         size_label: Some(server.size_label).filter(|label| !label.is_empty()),
                         status: match server.status {

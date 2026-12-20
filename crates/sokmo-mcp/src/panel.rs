@@ -191,6 +191,10 @@ pub enum ServerStatus {
 pub enum Provider {
     /// A `DigitalOcean` droplet created by Sokmo.
     Digitalocean,
+    /// A Hetzner Cloud server.
+    Hetzner,
+    /// An AWS EC2 instance.
+    Aws,
     /// A server the team brought itself.
     Custom,
 }

@@ -1,6 +1,9 @@
 mod support;
 
-use app::models::{AccessToken, AuditLog, Deployment, DeploymentStep, Site, StepStatus, TeamRole, TokenScope, Trigger};
+use app::models::{
+    AccessToken, AuditLog, Deployment, DeploymentStep, Provider, Server, Site, StepStatus, TeamRole, TokenScope,
+    Trigger,
+};
 use laravel::model::{create, update};
 use laravel::queue;
 use laravel::testing::TestResponse;
@@ -54,6 +57,55 @@ async fn a_read_token_lists_only_its_teams_sites(app: Application) -> laravel::R
         json!({ "team_id": team.id, "actor_type": "agent", "actor_name": "claude-read", "action": "list_sites", "result": "succeeded" }),
     )
     .await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn list_servers_names_each_servers_provider(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::member(TeamRole::Owner).await?;
+    for (name, provider) in [
+        ("a-do", Provider::Digitalocean),
+        ("b-hetzner", Provider::Hetzner),
+        ("c-aws", Provider::Aws),
+        ("d-custom", Provider::Custom),
+    ] {
+        Server::factory()
+            .recycle(&team)
+            .create()
+            .name(name)
+            .provider(provider)
+            .await?;
+    }
+    let token = AccessToken::issue(&user, "claude-read", TokenScope::Read).await?;
+
+    let response = mcp(&app, Some(&token.plain_text), call("list_servers", json!({}))).await;
+
+    response.assert_ok();
+    let body = response.json();
+    let mut providers: Vec<(String, String)> = body["result"]["structuredContent"]["servers"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|server| {
+            (
+                server["name"].as_str().unwrap_or_default().to_owned(),
+                server["provider"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    providers.sort();
+    let expected: Vec<(String, String)> = [
+        ("a-do", "digitalocean"),
+        ("b-hetzner", "hetzner"),
+        ("c-aws", "aws"),
+        ("d-custom", "custom"),
+    ]
+    .iter()
+    .map(|(name, provider)| ((*name).to_owned(), (*provider).to_owned()))
+    .collect();
+    assert_eq!(providers, expected, "{body}");
 
     Ok(())
 }
