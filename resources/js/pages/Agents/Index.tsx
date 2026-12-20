@@ -9,7 +9,7 @@ import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { LineChart } from '@/components/charts';
-import { EmptyState } from '@/components/EmptyState';
+import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { Dialog } from '@/components/Dialog';
 import { Field, TextInput, ValidationMessage } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
@@ -157,9 +157,9 @@ export default function AgentsIndex({ tokens, mcp_url, tools, can_manage }: Agen
                         title="No tokens yet"
                         action={
                             canManage && (
-                                <Button size="sm" onClick={() => formRef.current?.querySelector('input')?.focus()}>
+                                <EmptyStateAction onClick={() => formRef.current?.querySelector('input')?.focus()}>
                                     Name a token
-                                </Button>
+                                </EmptyStateAction>
                             )
                         }
                     >

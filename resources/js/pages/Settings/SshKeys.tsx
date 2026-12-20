@@ -1,4 +1,4 @@
-import { EmptyState } from '@/components/EmptyState';
+import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { FormLayout, Context } from '@/layouts/FormLayout';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { ActionBar } from '@/components/ActionBar';
@@ -64,16 +64,7 @@ export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
                             art="keys"
                             title="No SSH keys"
                             level="h3"
-                            action={
-                                <Button
-                                    size="sm"
-                                    variant="invisible"
-                                    className="underline underline-offset-4"
-                                    onClick={focusName}
-                                >
-                                    Add a key
-                                </Button>
-                            }
+                            action={<EmptyStateAction onClick={focusName}>Add a key</EmptyStateAction>}
                         >
                             Save a public key so an admin can grant you SSH access to a site.
                         </EmptyState>

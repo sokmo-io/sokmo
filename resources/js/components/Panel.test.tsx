@@ -4,7 +4,7 @@ import { expect, it, vi } from 'vite-plus/test';
 
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import type { DeploymentStep } from '@/types/models';
-import { EmptyState } from './EmptyState';
+import { EmptyState, EmptyStateAction } from './EmptyState';
 import { StepChecklist, type ChecklistItem } from './Steps';
 import { Bars, LineChart } from './charts';
 import { scrubIndex } from './charts/Scrub';
@@ -91,21 +91,37 @@ it('exposes the initial keyboard reading, including gaps, deploy SHA and failed 
     expect(bars).toContain('aria-valuetext="Dec 20, failed 0"');
 });
 
-it.each(['servers', 'sites', 'deploys', 'keys', 'agents', 'notifications', 'search'] as const)(
-    'renders %s with a muted drawing and one action',
-    (art) => {
-        const html = render(
-            <EmptyState art={art} title="Empty" action={<button type="button">Continue</button>}>
-                Nothing here.
-            </EmptyState>,
-        );
-        expect(html).toMatch(
-            /<svg.*?stroke="currentColor".*?stroke-width="1.5".*?aria-hidden="true".*?<path.*?Nothing here.*?Continue/s,
-        );
-        expect(html).not.toMatch(/Gradient|animate-/);
-        expect(html.match(/<button/g)).toHaveLength(1);
-    },
-);
+it.each([
+    'servers',
+    'sites',
+    'deploys',
+    'keys',
+    'agents',
+    'notifications',
+    'search',
+    'diary',
+    'environment',
+    'metrics',
+    'not-found',
+    'server-error',
+] as const)('renders %s with a decorative drawing and one secondary action', (art) => {
+    const html = render(
+        <EmptyState art={art} title="Empty" action={<EmptyStateAction>Continue</EmptyStateAction>}>
+            Nothing here.
+        </EmptyState>,
+    );
+    const svg = html.match(/<svg.*?<\/svg>/s)?.[0] ?? '';
+    expect(svg).toContain('viewBox="0 0 120 48"');
+    expect(svg).toContain('width="120" height="48"');
+    expect(svg).toContain('fill="none" stroke="currentColor" stroke-width="1.5"');
+    expect(svg).toContain('stroke-linecap="round" stroke-linejoin="round"');
+    expect(svg).toContain('aria-hidden="true"');
+    expect(svg).toContain('text-fg-muted');
+    expect(svg.match(/stroke-accent-fg/g)).toHaveLength(1);
+    expect(svg).not.toMatch(/<text|Gradient|animate-|fill="(?!none")/);
+    expect(html).toMatch(/<\/svg>.*?Empty.*?Nothing here.*?<button[^>]*bg-transparent.*?Continue/s);
+    expect(html.match(/<button/g)).toHaveLength(1);
+});
 
 it('counts only HTTP 200 and groups deploys at the first check after each request', () => {
     const pulse = [

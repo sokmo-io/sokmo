@@ -12,8 +12,7 @@ import { Card, CardHeader } from '@/components/Card';
 import { Bars, RangeControl, CellGrid, LineChart, SegBar, type CellState } from '@/components/charts';
 import { openPalette } from '@/components/CommandPalette';
 import { DiaryList } from '@/components/DiaryList';
-import { EmptyState } from '@/components/EmptyState';
-import { EmptyArt } from '@/components/illustrations';
+import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { Check, Plus } from '@/components/icons';
 import { Kpi } from '@/components/Kpi';
 import { meterTone } from '@/components/Meters';
@@ -518,13 +517,21 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                             icon="diary"
                             description="audit log"
                             actions={
-                                <Link href="/audit" className="text-accent-fg hover:underline">
-                                    View all
-                                </Link>
+                                diary.length > 0 && (
+                                    <Link href="/audit" className="text-accent-fg hover:underline">
+                                        View all
+                                    </Link>
+                                )
                             }
                         />
                         {diary.length === 0 ? (
-                            <EmptyState bare art="diary" level="h3" title="A quiet diary">
+                            <EmptyState
+                                bare
+                                art="diary"
+                                level="h3"
+                                title="A quiet diary"
+                                action={<EmptyStateAction href="/audit">View diary</EmptyStateAction>}
+                            >
                                 Every deploy, rollback and agent visit is noted here.
                             </EmptyState>
                         ) : (
@@ -1109,7 +1116,7 @@ interface ChecklistStep {
 
 /**
  * Until the first site exists: the three steps to get there, each with its
- * state from the page's props. The first open step gets the primary button.
+ * state from the page's props. The first open step supplies the next action.
  * GitHub's state is known only when the backend sends `github_connected`.
  */
 function SetupChecklist({
@@ -1167,74 +1174,59 @@ function SetupChecklist({
     const doneCount = steps.filter((step) => step.done).length;
 
     return (
-        <Card
-            as="section"
-            aria-labelledby="setup-title"
-            className="grid grid-cols-1 md:grid-cols-[104px_minmax(0,1fr)]"
-        >
-            <div className="flex items-center justify-center border-b border-line p-6 md:border-r md:border-b-0">
-                <EmptyArt name={servers > 0 ? 'sites' : 'servers'} />
-            </div>
-            <div className="min-w-0">
-                <CardHeader
-                    id="setup-title"
-                    title="Get to a first deploy"
-                    icon="rocket"
-                    description={servers > 0 ? 'No sites yet' : 'No servers yet'}
-                    actions={
-                        <span className="num text-fg-muted">
-                            {doneCount} of {steps.length} done
-                        </span>
-                    }
-                />
-                <ol className="flex flex-col px-4 pb-2">
-                    {steps.map((step, index) => {
-                        const isCurrent = step === current;
-                        const blocked = step.key === 'site' && readyServers === 0;
-                        return (
-                            <li
-                                key={step.key}
-                                className="row-rule grid grid-cols-[22px_minmax(0,1fr)] items-start gap-x-3 py-4 [--rule-inset:0px] sm:grid-cols-[22px_minmax(0,1fr)_auto] sm:items-center"
-                            >
-                                <span
-                                    aria-hidden="true"
-                                    className={cn(
-                                        'num mt-px grid size-[22px] place-items-center rounded-full border text-[11px] font-medium',
-                                        step.done
-                                            ? 'border-transparent bg-success-muted text-success-fg'
-                                            : isCurrent
-                                              ? 'border-accent-line bg-accent-muted text-accent-fg'
-                                              : 'border-line-strong text-fg-subtle',
-                                    )}
-                                >
-                                    {step.done ? <Check size={13} /> : index + 1}
-                                </span>
-                                <span className="flex min-w-0 flex-col gap-0.5">
-                                    <span
-                                        className={cn(
-                                            'text-[13px] font-medium',
-                                            step.done ? 'text-fg-muted' : 'text-fg',
-                                        )}
-                                    >
-                                        {step.label}
-                                        <span className="sr-only">
-                                            {step.done ? ', done' : step.unknown ? ', not checked' : ', to do'}
-                                        </span>
-                                    </span>
-                                    <span className="text-[12px] text-fg-muted">{step.detail}</span>
-                                </span>
-                                {!step.done && !blocked && (
-                                    <span className="col-start-2 pt-2 sm:col-start-3 sm:pt-0">
-                                        <Button href={step.href} variant={isCurrent ? 'primary' : 'default'} size="sm">
-                                            {step.action}
-                                        </Button>
-                                    </span>
+        <Card as="section" aria-labelledby="setup-title">
+            <EmptyState
+                bare
+                art={current?.key === 'server' ? 'servers' : 'sites'}
+                title={<span id="setup-title">Get to a first deploy</span>}
+                action={current && <EmptyStateAction href={current.href}>{current.action}</EmptyStateAction>}
+            >
+                {servers > 0 ? 'No sites yet' : 'No servers yet'} · {doneCount} of {steps.length} setup steps complete.
+            </EmptyState>
+            <ol className="flex flex-col px-4 pb-2">
+                {steps.map((step, index) => {
+                    const isCurrent = step === current;
+                    const blocked = step.key === 'site' && readyServers === 0;
+                    return (
+                        <li
+                            key={step.key}
+                            className="row-rule grid grid-cols-[22px_minmax(0,1fr)] items-start gap-x-3 py-4 [--rule-inset:0px] sm:grid-cols-[22px_minmax(0,1fr)_auto] sm:items-center"
+                        >
+                            <span
+                                aria-hidden="true"
+                                className={cn(
+                                    'num mt-px grid size-[22px] place-items-center rounded-full border text-[11px] font-medium',
+                                    step.done
+                                        ? 'border-transparent bg-success-muted text-success-fg'
+                                        : isCurrent
+                                          ? 'border-accent-line bg-accent-muted text-accent-fg'
+                                          : 'border-line-strong text-fg-subtle',
                                 )}
-                            </li>
-                        );
-                    })}
-                </ol>
-            </div>
+                            >
+                                {step.done ? <Check size={13} /> : index + 1}
+                            </span>
+                            <span className="flex min-w-0 flex-col gap-0.5">
+                                <span
+                                    className={cn('text-[13px] font-medium', step.done ? 'text-fg-muted' : 'text-fg')}
+                                >
+                                    {step.label}
+                                    <span className="sr-only">
+                                        {step.done ? ', done' : step.unknown ? ', not checked' : ', to do'}
+                                    </span>
+                                </span>
+                                <span className="text-[12px] text-fg-muted">{step.detail}</span>
+                            </span>
+                            {!step.done && !blocked && !isCurrent && (
+                                <span className="col-start-2 pt-2 sm:col-start-3 sm:pt-0">
+                                    <Button href={step.href} variant="default" size="sm">
+                                        {step.action}
+                                    </Button>
+                                </span>
+                            )}
+                        </li>
+                    );
+                })}
+            </ol>
         </Card>
     );
 }

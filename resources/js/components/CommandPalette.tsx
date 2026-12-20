@@ -1,4 +1,4 @@
-import { EmptyArt } from '@/components/illustrations';
+import { EmptyState } from '@/components/EmptyState';
 import { router, usePage } from '@inertiajs/react';
 import {
     Fragment,
@@ -821,15 +821,13 @@ export function CommandPalette() {
                             ? {
                                   id: 'create-site-for',
                                   group: 'Nothing found',
-                                  label: `Create a site for “${typed}”`,
-                                  icon: Plus,
+                                  label: 'Create a site',
                                   run: () => router.visit(`/sites/create?domain=${encodeURIComponent(domainish)}`),
                               }
                             : {
                                   id: 'search-diary-for',
                                   group: 'Nothing found',
-                                  label: `Search the diary for “${typed}”`,
-                                  icon: 'history',
+                                  label: 'Search the diary',
                                   run: () => router.visit(`/audit?q=${encodeURIComponent(typed)}`),
                               },
                     ],
@@ -941,85 +939,105 @@ export function CommandPalette() {
                         aria-label="Results"
                         className="min-h-0 flex-auto overflow-y-auto overscroll-contain p-1.5"
                     >
-                        {results.sections.map((section) => (
+                        {activeCommand?.group === 'Nothing found' ? (
                             <div
-                                key={section.group}
-                                role="group"
-                                aria-labelledby={`${listId}-${section.group}`}
-                                className="pb-1"
+                                id={optionId(activeCommand)}
+                                data-command={activeCommand.id}
+                                role="option"
+                                aria-selected="true"
+                                onClick={() => run(activeCommand)}
+                                className="cursor-pointer rounded-md bg-selected"
                             >
-                                <div id={`${listId}-${section.group}`} className="lbl px-2.5 pt-3 pb-1.5">
-                                    {section.group === 'Nothing found' ? (
-                                        <span className="flex items-center gap-3 text-ui normal-case tracking-normal [overflow-wrap:anywhere]">
-                                            <EmptyArt name="search" />
-                                            No results for “{query.trim()}”.
+                                <EmptyState
+                                    bare
+                                    art="search"
+                                    title="Nothing found"
+                                    action={
+                                        <span className="px-2.5 text-xs font-medium text-fg-2 underline underline-offset-4">
+                                            {activeCommand.label}
                                         </span>
-                                    ) : (
-                                        section.group
+                                    }
+                                >
+                                    No results for “{query.trim()}”.
+                                </EmptyState>
+                            </div>
+                        ) : (
+                            results.sections.map((section) => (
+                                <div
+                                    key={section.group}
+                                    role="group"
+                                    aria-labelledby={`${listId}-${section.group}`}
+                                    className="pb-1"
+                                >
+                                    <div id={`${listId}-${section.group}`} className="lbl px-2.5 pt-3 pb-1.5">
+                                        {section.group}
+                                    </div>
+                                    {section.items.map((command) => {
+                                        const selected = command === activeCommand;
+                                        return (
+                                            <div
+                                                key={command.id}
+                                                id={optionId(command)}
+                                                data-command={command.id}
+                                                role="option"
+                                                aria-selected={selected}
+                                                onMouseMove={() =>
+                                                    !selected && setActive(results.flat.indexOf(command))
+                                                }
+                                                onClick={(event) =>
+                                                    run(command, {
+                                                        mod: event.metaKey || event.ctrlKey,
+                                                        alt: event.altKey,
+                                                        shift: event.shiftKey,
+                                                    })
+                                                }
+                                                className={cn(
+                                                    'relative flex min-h-9 cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 pointer-coarse:min-h-11',
+                                                    selected &&
+                                                        'bg-selected shadow-[inset_2px_0_0_var(--color-accent-fg)]',
+                                                )}
+                                            >
+                                                <span className="grid w-4 shrink-0 place-items-center">
+                                                    {command.tone ? (
+                                                        <StatusMark tone={command.tone} size={9} />
+                                                    ) : command.icon ? (
+                                                        <Icon
+                                                            name={command.icon}
+                                                            size={16}
+                                                            className={selected ? 'text-accent-fg' : 'text-fg-2'}
+                                                        />
+                                                    ) : null}
+                                                </span>
+                                                <span className="min-w-0 flex-auto truncate text-[13px]">
+                                                    <Highlighted
+                                                        text={command.label}
+                                                        hits={results.hits.get(command.id) ?? new Set()}
+                                                    />
+                                                </span>
+                                                {command.hint && (
+                                                    <span className="max-w-[40%] shrink-0 truncate font-mono text-[11px] text-fg-subtle">
+                                                        {command.hint}
+                                                    </span>
+                                                )}
+                                                {command.shortcut && <Keys keys={command.shortcut} />}
+                                                {selected && !command.shortcut && (
+                                                    <CornerDownLeft
+                                                        size={14}
+                                                        aria-hidden="true"
+                                                        className="shrink-0 text-fg-2"
+                                                    />
+                                                )}
+                                            </div>
+                                        );
+                                    })}
+                                    {section.more > 0 && (
+                                        <p className="px-2.5 py-1 font-mono text-[11px] text-fg-subtle">
+                                            {section.more} more. Type to narrow them down.
+                                        </p>
                                     )}
                                 </div>
-                                {section.items.map((command) => {
-                                    const selected = command === activeCommand;
-                                    return (
-                                        <div
-                                            key={command.id}
-                                            id={optionId(command)}
-                                            data-command={command.id}
-                                            role="option"
-                                            aria-selected={selected}
-                                            onMouseMove={() => !selected && setActive(results.flat.indexOf(command))}
-                                            onClick={(event) =>
-                                                run(command, {
-                                                    mod: event.metaKey || event.ctrlKey,
-                                                    alt: event.altKey,
-                                                    shift: event.shiftKey,
-                                                })
-                                            }
-                                            className={cn(
-                                                'relative flex min-h-9 cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 pointer-coarse:min-h-11',
-                                                selected && 'bg-selected shadow-[inset_2px_0_0_var(--color-accent-fg)]',
-                                            )}
-                                        >
-                                            <span className="grid w-4 shrink-0 place-items-center">
-                                                {command.tone ? (
-                                                    <StatusMark tone={command.tone} size={9} />
-                                                ) : command.icon ? (
-                                                    <Icon
-                                                        name={command.icon}
-                                                        size={16}
-                                                        className={selected ? 'text-accent-fg' : 'text-fg-2'}
-                                                    />
-                                                ) : null}
-                                            </span>
-                                            <span className="min-w-0 flex-auto truncate text-[13px]">
-                                                <Highlighted
-                                                    text={command.label}
-                                                    hits={results.hits.get(command.id) ?? new Set()}
-                                                />
-                                            </span>
-                                            {command.hint && (
-                                                <span className="max-w-[40%] shrink-0 truncate font-mono text-[11px] text-fg-subtle">
-                                                    {command.hint}
-                                                </span>
-                                            )}
-                                            {command.shortcut && <Keys keys={command.shortcut} />}
-                                            {selected && !command.shortcut && (
-                                                <CornerDownLeft
-                                                    size={14}
-                                                    aria-hidden="true"
-                                                    className="shrink-0 text-fg-2"
-                                                />
-                                            )}
-                                        </div>
-                                    );
-                                })}
-                                {section.more > 0 && (
-                                    <p className="px-2.5 py-1 font-mono text-[11px] text-fg-subtle">
-                                        {section.more} more. Type to narrow them down.
-                                    </p>
-                                )}
-                            </div>
-                        ))}
+                            ))
+                        )}
                     </div>
 
                     <div

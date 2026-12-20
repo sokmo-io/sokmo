@@ -20,7 +20,7 @@ import { Dialog } from '@/components/Dialog';
 import { previewDeploy } from '@/components/deploy/DeployDialog';
 import { Ident } from '@/components/Ident';
 import { Time } from '@/components/Time';
-import { EmptyState } from '@/components/EmptyState';
+import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { PageHeader } from '@/components/PageHeader';
 import { StepChecklist, type ChecklistItem } from '@/components/Steps';
@@ -184,9 +184,9 @@ export default function SitesShow({
             action={
                 canDeploy &&
                 setupStatus === 'ok' && (
-                    <Button icon="rocket" variant="primary" onClick={() => previewDeploy(site.id)} loading={deploying}>
+                    <EmptyStateAction onClick={() => previewDeploy(site.id)} loading={deploying}>
                         Deploy now
-                    </Button>
+                    </EmptyStateAction>
                 )
             }
         >

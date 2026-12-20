@@ -7,7 +7,7 @@ import { useRef, useState, type FormEvent } from 'react';
 import { ConfirmButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
-import { EmptyState } from '@/components/EmptyState';
+import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { Field, TextArea, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { PageHeader } from '@/components/PageHeader';
@@ -36,6 +36,7 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
     const form = useForm<EnvForm>({ key: asked.toUpperCase(), value: '' });
     const exists = keys.some((entry) => entry.key === form.data.key);
     const formRef = useRef<HTMLFormElement>(null);
+    const keyRef = useRef<HTMLInputElement>(null);
     const valueRef = useRef<HTMLTextAreaElement>(null);
     const focusError = useFocusFirstError(formRef, form.errors);
     const [removing, setRemoving] = useState<string | null>(null);
@@ -108,16 +109,18 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
         >
             <FormAlert messages={[removeError]} />
             {keys.length === 0 ? (
-                <EmptyState art="search" title="No keys yet" level="h2">
-                    Add the keys your app reads, like{' '}
-                    <code className="rounded-[4px] border border-line bg-subtle px-1 font-mono text-[11.5px] text-fg">
-                        DATABASE_URL
-                    </code>{' '}
-                    or{' '}
-                    <code className="rounded-[4px] border border-line bg-subtle px-1 font-mono text-[11.5px] text-fg">
-                        APP_KEY
-                    </code>
-                    . Sokmo links the file into every release.
+                <EmptyState
+                    art="environment"
+                    title="No keys yet"
+                    action={
+                        canManage && (
+                            <EmptyStateAction onClick={() => keyRef.current?.focus()}>Add a key</EmptyStateAction>
+                        )
+                    }
+                >
+                    {canManage
+                        ? 'Add keys like DATABASE_URL to the .env file shared by every release.'
+                        : 'An owner or admin can add environment keys for this site.'}
                 </EmptyState>
             ) : (
                 <Card>
@@ -231,6 +234,7 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                                 >
                                     {({ id, describedBy, invalid }) => (
                                         <TextInput
+                                            ref={keyRef}
                                             id={id}
                                             mono
                                             aria-describedby={describedBy}

@@ -1,8 +1,6 @@
-import { ActionBar } from '@/components/ActionBar';
 import { CopyButton } from '@/components/Actions';
 import { AuthFrame } from '@/components/AuthFrame';
-import { Button } from '@/components/Button';
-import { EmptyArt } from '@/components/illustrations';
+import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import type { ErrorPageProps } from '@/types/pages';
 
 interface ErrorCopy {
@@ -15,32 +13,32 @@ function copyFor(status: number): ErrorCopy {
         case 404:
             return {
                 title: 'Page not found',
-                body: 'The page you’re looking for doesn’t exist or has moved. Check the address, or go back to the overview.',
+                body: 'Check the address in case the page has moved or no longer exists.',
             };
         case 403:
             return {
                 title: 'You don’t have access to this page',
-                body: 'Your role on this team doesn’t allow this. Ask an owner or admin if you need access.',
+                body: 'Ask an owner or admin if you need access to this page.',
             };
         case 419:
             return {
                 title: 'Session expired',
-                body: 'The form was open too long and its session expired. Go back, refresh, and try again.',
+                body: 'Go back and refresh the form before trying again.',
             };
         case 429:
             return {
                 title: 'Too many requests',
-                body: 'Too many requests in a short time. Wait a moment, then try again.',
+                body: 'Wait a moment before trying again.',
             };
         case 503:
             return {
                 title: 'Down for maintenance',
-                body: 'The panel is being updated. It will be back in a moment.',
+                body: 'The panel will be back once the update finishes.',
             };
         default:
             return {
                 title: 'Something went wrong',
-                body: 'An unexpected error happened on our side and was logged. Try again in a moment.',
+                body: 'Please try again in a moment.',
             };
     }
 }
@@ -51,25 +49,20 @@ export default function Error({ status, error, request_id }: ErrorPageProps) {
 
     return (
         <AuthFrame aside={false} panel={false}>
-            <div className="flex flex-col items-start gap-5">
-                <EmptyArt name={code >= 500 ? 'server-error' : 'not-found'} className="-ml-2" />
-                <div className="flex flex-col gap-2">
-                    <p aria-hidden="true" className="lbl num">
-                        error {code}
-                    </p>
-                    <h1 className="text-display text-balance">
-                        <span className="sr-only">Error {code}: </span>
-                        {copy.title}
-                    </h1>
-                    <p className="text-[13px] leading-relaxed text-pretty text-fg-muted">{copy.body}</p>
-                </div>
-                {request_id && code >= 500 && <RequestId id={request_id} />}
-                <ActionBar>
-                    <Button href="/" icon="overview">
-                        Back to the overview
-                    </Button>
-                </ActionBar>
-            </div>
+            <EmptyState
+                bare
+                level="h1"
+                art={code >= 500 ? 'server-error' : 'not-found'}
+                title={
+                    <>
+                        Error {code} · {copy.title}
+                    </>
+                }
+                action={<EmptyStateAction href="/">Back to the overview</EmptyStateAction>}
+            >
+                {copy.body}
+            </EmptyState>
+            {request_id && code >= 500 && <RequestId id={request_id} />}
         </AuthFrame>
     );
 }
@@ -77,7 +70,7 @@ export default function Error({ status, error, request_id }: ErrorPageProps) {
 /** The id of the request that failed, to quote when reporting it: it finds the log line. */
 function RequestId({ id }: { id: string }) {
     return (
-        <div className="flex w-full flex-col gap-1.5">
+        <div className="flex w-full flex-col gap-1.5 px-4">
             <span className="lbl">Request ID, to quote if you report this</span>
             <div className="flex flex-wrap items-center gap-2">
                 <code className="min-w-0 flex-[1_1_200px] rounded-md border border-line bg-panel px-3 py-[7px] font-mono text-[12px] leading-[18px] break-all text-fg">

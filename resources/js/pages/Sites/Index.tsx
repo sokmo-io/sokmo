@@ -6,7 +6,7 @@ import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { SegBar, type CellState } from '@/components/charts';
-import { EmptyState } from '@/components/EmptyState';
+import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { RuntimeChip } from '@/components/icons/Chips';
 import { control } from '@/components/Field';
 import { Ident } from '@/components/Ident';
@@ -310,8 +310,7 @@ export default function SitesIndex({ sites, can_deploy }: SitesIndexPageProps) {
                             art="search"
                             title="No matching sites"
                             action={
-                                <Button
-                                    size="sm"
+                                <EmptyStateAction
                                     onClick={() => {
                                         setQuery('');
                                         setStatusRaw('all');
@@ -319,7 +318,7 @@ export default function SitesIndex({ sites, can_deploy }: SitesIndexPageProps) {
                                     }}
                                 >
                                     Clear the filters
-                                </Button>
+                                </EmptyStateAction>
                             }
                         >
                             No site matches the current search and filters.
@@ -613,11 +612,7 @@ function SitesEmpty() {
         <EmptyState
             art="sites"
             title="No sites yet"
-            action={
-                <Button href="/sites/create" icon="site" variant="primary">
-                    Create a site
-                </Button>
-            }
+            action={<EmptyStateAction href="/sites/create">Create a site</EmptyStateAction>}
         >
             Connect a GitHub repository and domain to a ready server.
         </EmptyState>

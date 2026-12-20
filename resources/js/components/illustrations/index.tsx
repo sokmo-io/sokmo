@@ -2,25 +2,80 @@ import { useId } from 'react';
 
 import { cn } from '@/lib/cn';
 
+function Arrow({ x }: { x: number }) {
+    return (
+        <g transform={`translate(${x} 23.5)`}>
+            <path d="M0 0h15" strokeDasharray="3 3" opacity=".7" />
+            <path d="M11.5-3.5 15 0l-3.5 3.5" />
+        </g>
+    );
+}
+
+const serverRack = (
+    <>
+        <rect x="1.5" y="6.5" width="32" height="15" rx="3" />
+        <rect x="1.5" y="26.5" width="32" height="15" rx="3" />
+        <path d="M7 14h1m12 0h8M7 34h1m12 0h8" />
+    </>
+);
+
+const windowFrame = (
+    <>
+        <rect x="1.5" y="6.5" width="60" height="35" rx="4" />
+        <path d="M1.5 16.5h60M7.5 11.5h1m4 0h1" />
+    </>
+);
+
+const browserFrame = (
+    <>
+        <g transform="translate(57 0)">{windowFrame}</g>
+        <path d="M78.5 11.5h32" opacity=".55" />
+    </>
+);
+
+const overview = (
+    <>
+        <rect x="86.5" y="8.5" width="32" height="13" rx="3" />
+        <rect x="86.5" y="26.5" width="13.5" height="13" rx="3" />
+        <rect x="105" y="26.5" width="13.5" height="13" rx="3" />
+    </>
+);
+
 const arts = {
     servers: (
         <>
-            <rect x="7" y="7" width="34" height="12" rx="3" />
-            <rect x="7" y="23" width="34" height="12" rx="3" />
-            <path d="M12 13h3m-3 16h3M30 13h6m-6 16h6M24 35v6m-8 0h16" />
+            {windowFrame}
+            <path d="m10 24 5 5-5 5" className="stroke-accent-fg" />
+            <path d="M21.5 29h16m5 0h9" opacity=".55" />
+            <Arrow x={66.5} />
+            <g transform="translate(85 0)">{serverRack}</g>
         </>
     ),
     sites: (
         <>
-            <rect x="5" y="8" width="38" height="31" rx="4" />
-            <path d="M5 16h38M10 12h1m4 0h1M19 23l-5 5 5 5m10-10 5 5-5 5m-7 1 4-12" />
+            <circle cx="7.5" cy="11" r="4" />
+            <circle cx="7.5" cy="37" r="4" />
+            <path d="M7.5 15v18m0-1c0-12 20-4 20-17" />
+            <circle cx="27.5" cy="11" r="4" className="stroke-accent-fg" />
+            <Arrow x={38.5} />
+            {browserFrame}
+            <g opacity=".55">
+                <path d="M67 24.5h20m-20 8h13" />
+                <rect x="95" y="24.5" width="15" height="8" rx="3" />
+            </g>
         </>
     ),
     deploys: (
         <>
-            <circle cx="10" cy="34" r="4" />
-            <circle cx="10" cy="13" r="4" />
-            <path d="M10 17v13m4 4h6a10 10 0 0 0 10-10v-3M22 15l8-8 8 8m-8-8v16" />
+            <rect x="1.5" y="6.5" width="60" height="35" rx="4" />
+            <circle cx="31.5" cy="19" r="5" />
+            <path d="M12.5 19h14m10 0h14" />
+            <path d="M10.5 33.5h24m4 0h14" opacity=".55" />
+            <Arrow x={66.5} />
+            <rect x="86.5" y="6.5" width="32" height="35" rx="4" />
+            <path d="M86.5 16.5h32M102.5 6.5v10" />
+            <rect x="93.5" y="24.5" width="18" height="9" rx="4" />
+            <circle cx="107" cy="29" r="2" className="stroke-accent-fg" />
         </>
     ),
     keys: (
@@ -32,8 +87,7 @@ const arts = {
             </g>
             <path d="M10.5 33.5h24m4 0h14" opacity=".55" />
 
-            <path d="M66.5 23.5h15" strokeDasharray="3 3" opacity=".7" />
-            <path d="m78 20 3.5 3.5L78 27" />
+            <Arrow x={66.5} />
 
             <rect x="86.5" y="6.5" width="32" height="22" rx="4" />
             <path d="m95.5 13.5 4 4-4 4m7 0h7" />
@@ -43,40 +97,83 @@ const arts = {
     ),
     agents: (
         <>
-            <path d="M14 8H9a3 3 0 0 0-3 3v26a3 3 0 0 0 3 3h5m20-32h5a3 3 0 0 1 3 3v26a3 3 0 0 1-3 3h-5" />
-            <rect x="12" y="17" width="24" height="14" rx="3" />
-            <path d="M18 23v2m6-2v2m6-2v2" />
+            <rect x="5.5" y="12" width="24" height="24" rx="4" />
+            <path d="M11.5 8v4m6-4v4m6-4v4M11.5 36v4m6-4v4m6-4v4M1.5 18h4m-4 6h4m-4 6h4M29.5 18h4m-4 6h4m-4 6h4" />
+            <rect x="12.5" y="19" width="10" height="10" rx="3" className="stroke-accent-fg" />
+            <Arrow x={38.5} />
+            {browserFrame}
+            <path d="M82.5 26.5h12v3a6 6 0 0 1-12 0zM85.5 22v4.5m6-4.5v4.5m-3 9v6" />
         </>
     ),
     notifications: (
         <>
-            <path d="M12 24v-4a12 12 0 0 1 24 0v4q0 6 5 10H7q5-4 5-10ZM20 39a5 5 0 0 0 8 0M24 5v3" />
+            <path d="M17.5 6.5v3a11 11 0 0 1 11 11v4q0 5 5 10h-32q5-5 5-10v-4a11 11 0 0 1 11-11" />
+            <path d="M13.5 38.5a4.5 4.5 0 0 0 8 0" className="stroke-accent-fg" />
+            <Arrow x={38.5} />
+            <path d="M62.5 6.5h52a4 4 0 0 1 4 4v20a4 4 0 0 1-4 4h-36l-9 7v-7h-7a4 4 0 0 1-4-4v-20a4 4 0 0 1 4-4Z" />
+            <path d="M68.5 16.5h40m-40 8h25" opacity=".55" />
         </>
     ),
     search: (
         <>
-            <circle cx="20" cy="20" r="13" />
-            <path d="M30 30l11 11M14 20h12" />
+            <rect x="1.5" y="8.5" width="117" height="25" rx="4" />
+            <circle cx="15.5" cy="20" r="5" />
+            <path d="m19 23.5 4 4" />
+            <path d="M32.5 15v12" className="stroke-accent-fg" />
         </>
     ),
     diary: (
         <>
-            <rect x="10" y="6" width="29" height="36" rx="3" />
-            <path d="M17 6v36m6-26h10m-10 7h7M7 15h5m-5 9h5m-5 9h5" />
+            <rect x="1.5" y="6.5" width="60" height="35" rx="4" />
+            <path d="M9.5 24h11m20 0h13" />
+            <path d="M20.5 24h4l4-10 5 20 4-10h3" className="stroke-accent-fg" />
+            <Arrow x={66.5} />
+            <rect x="88.5" y="6.5" width="30" height="35" rx="3" />
+            <path d="M95.5 6.5v35M86 15h5m-5 9h5m-5 9h5" />
+            <path d="M101.5 15.5h11m-11 7h11m-11 7h7" opacity=".55" />
+        </>
+    ),
+    environment: (
+        <>
+            <rect x="1.5" y="6.5" width="60" height="35" rx="4" />
+            <path d="M10 17.5h9m7 0h27M10 30.5h28m7 0h8" />
+            <circle cx="22.5" cy="17.5" r="3.5" className="stroke-accent-fg" />
+            <circle cx="41.5" cy="30.5" r="3.5" />
+            <Arrow x={66.5} />
+            <path d="M90.5 6.5h18l10 10v21a4 4 0 0 1-4 4h-24a4 4 0 0 1-4-4v-27a4 4 0 0 1 4-4ZM108.5 6.5v10h10" />
+            <path d="M93.5 24.5h18m-18 8h12" opacity=".55" />
+        </>
+    ),
+    metrics: (
+        <>
+            {serverRack}
+            <Arrow x={38.5} />
+            <rect x="58.5" y="6.5" width="60" height="35" rx="4" />
+            <path d="M67.5 31.5 78 22l10 5.5 9-11 9 3" />
+            <circle cx="109" cy="20.5" r="3" className="stroke-accent-fg" />
         </>
     ),
     'not-found': (
         <>
-            <path d="M10 6h20l8 8v28H10zM30 6v8h8M19 21a5 5 0 1 1 8 4q-3 2-3 5m0 4v1" />
+            {windowFrame}
+            <path d="M27 24h-6a5 5 0 0 0 0 10h6m9-10h6a5 5 0 0 1 0 10h-6M22 29h5m9 0h5" />
+            <path d="m33.5 23-4 12" className="stroke-accent-fg" />
+            <Arrow x={66.5} />
+            {overview}
         </>
     ),
     'server-error': (
         <>
-            <rect x="6" y="8" width="36" height="12" rx="3" />
-            <path d="M12 14h2m-2 17h2m7-6H9a3 3 0 0 0-3 3v6a3 3 0 0 0 3 3h12m8-10 12 12m0-12L29 39" />
+            <rect x="1.5" y="6.5" width="60" height="15" rx="3" />
+            <rect x="1.5" y="26.5" width="60" height="15" rx="3" />
+            <path d="M10 14h1m25 0h17M36 34h17" />
+            <path d="m8 31.5 5 5m0-5-5 5" className="stroke-accent-fg" />
+            <Arrow x={66.5} />
+            {overview}
         </>
     ),
 };
+
 export type ArtName = keyof typeof arts;
 
 interface ArtProps {
@@ -84,23 +181,20 @@ interface ArtProps {
     'aria-label'?: string;
 }
 
-export function EmptyArt({ name, className, 'aria-label': label }: ArtProps & { name: ArtName }) {
-    const width = name === 'keys' ? 120 : 48;
+export function EmptyArt({ name }: { name: ArtName }) {
     return (
         <svg
-            viewBox={`0 0 ${width} 48`}
-            width={width}
+            viewBox="0 0 120 48"
+            width="120"
             height="48"
             fill="none"
             stroke="currentColor"
             strokeWidth="1.5"
             strokeLinecap="round"
             strokeLinejoin="round"
-            aria-hidden={label ? undefined : true}
-            aria-label={label}
-            role={label ? 'img' : undefined}
+            aria-hidden="true"
             focusable="false"
-            className={cn('h-auto max-w-full shrink-0 text-fg-muted', className)}
+            className="h-auto max-w-full shrink-0 text-fg-muted"
         >
             {arts[name]}
         </svg>

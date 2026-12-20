@@ -28,7 +28,7 @@ export function AuthFrame({
                 <main
                     className={cn(
                         'flex w-full flex-1 flex-col justify-start pt-12 pb-10 sm:pt-16 lg:justify-center lg:py-16',
-                        aside ? 'mx-auto max-w-[400px]' : 'mx-auto max-w-[460px]',
+                        aside ? 'mx-auto max-w-[400px]' : 'mx-auto max-w-3xl',
                     )}
                 >
                     {panel ? <div className="plane flex flex-col p-5 sm:p-6">{children}</div> : children}

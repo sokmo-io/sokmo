@@ -19,7 +19,7 @@ import { ChevronRight } from '@/components/icons';
 
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
-import { EmptyState } from '@/components/EmptyState';
+import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { Choice, Field, Select, TextInput } from '@/components/Field';
 import { PageHeader } from '@/components/PageHeader';
 import { hasSettingsError, SiteSettingsFields, type SiteSettingsValue } from '@/components/SiteSettingsFields';
@@ -218,11 +218,7 @@ export default function SitesCreate({ servers, github_connected, reserved_names 
                 <EmptyState
                     art="servers"
                     title="Add a server first"
-                    action={
-                        <Button href="/servers/create" icon="server" variant="primary">
-                            Add a server
-                        </Button>
-                    }
+                    action={<EmptyStateAction href="/servers/create">Add a server</EmptyStateAction>}
                 >
                     Your site needs a server to run on.
                 </EmptyState>
@@ -237,14 +233,11 @@ export default function SitesCreate({ servers, github_connected, reserved_names 
             <>
                 {header}
                 <EmptyState
+                    art="sites"
                     title="Deploy from GitHub"
-                    action={
-                        <Button href={'/settings/github?' + query} icon="github" variant="primary">
-                            Connect GitHub
-                        </Button>
-                    }
+                    action={<EmptyStateAction href={'/settings/github?' + query}>Connect GitHub</EmptyStateAction>}
                 >
-                    Choose which repositories Sokmo can read. You’ll return here to pick one.
+                    Give Sokmo access to the repositories you want to deploy.
                 </EmptyState>
             </>
         );

@@ -2,7 +2,7 @@ import { usePermissions } from '@/hooks/usePermissions';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { SegBar } from '@/components/charts';
-import { EmptyState } from '@/components/EmptyState';
+import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { PageHeader } from '@/components/PageHeader';
 import { ServerCard, serverGrid, siteRank } from '@/components/ServerRack';
 import { useListNav } from '@/hooks/useHotkeys';
@@ -57,13 +57,7 @@ export default function ServersIndex({ servers }: ServersIndexPageProps) {
                 <EmptyState
                     art="servers"
                     title="No servers yet"
-                    action={
-                        manage && (
-                            <Button href="/servers/create" icon="server" variant="primary">
-                                Add your first server
-                            </Button>
-                        )
-                    }
+                    action={manage && <EmptyStateAction href="/servers/create">Add your first server</EmptyStateAction>}
                 >
                     {manage
                         ? 'Connect a fresh Ubuntu 24.04 server to set up SSH, PostgreSQL and Caddy.'

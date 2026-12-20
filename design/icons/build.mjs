@@ -15,7 +15,10 @@ const { glyph, ...icons } = load('@/components/icons/index.tsx');
 const { ProviderChip, RuntimeChip } = load('@/components/icons/Chips.tsx');
 const { EmptyArt, HealthFieldArt } = load('@/components/illustrations/index.tsx');
 const names = Object.keys(icons).sort();
-const scenes = ['sites', 'servers', 'deploys', 'agents', 'diary', 'search', 'not-found', 'server-error', 'login'];
+const scenes = [
+    'keys', 'servers', 'sites', 'deploys', 'agents', 'notifications', 'search',
+    'diary', 'environment', 'metrics', 'not-found', 'server-error', 'login',
+];
 const providers = ['digitalocean', 'hetzner', 'aws', 'custom'];
 const runtimes = ['rust', 'go', 'php'];
 
@@ -38,7 +41,7 @@ ${providers.map(provider => pair(provider, () => createElement(ProviderChip, { p
 ${runtimes.map(runtime => pair(runtime, () => createElement(RuntimeChip, { runtime }))).join('\n')}
 </div></section>
 <section id="art">
-<h2>Illustrations <small>240 × 160 px</small></h2>
+<h2>Illustrations <small>120 × 48 px · login 240 × 160 px</small></h2>
 <div class="gallery">
 ${scenes.map(name => pair(name, () => name === 'login' ? createElement(HealthFieldArt) : createElement(EmptyArt, { name }))).join('\n')}
 </div></section>`;

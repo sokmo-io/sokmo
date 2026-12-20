@@ -13,7 +13,7 @@ import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { CellGrid, RangeControl, LineChart, type LinePoint, type LineTone } from '@/components/charts';
 import { Dialog } from '@/components/Dialog';
-import { EmptyState } from '@/components/EmptyState';
+import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { StepChecklist, type ChecklistItem } from '@/components/Steps';
 import { ChevronRight, Plus } from '@/components/icons';
@@ -319,9 +319,9 @@ export default function ServersShow({
                     title="Ready for your first site"
                     action={
                         canManage && (
-                            <Button href={`/sites/create?server=${server.id}`} icon="site" variant="primary">
+                            <EmptyStateAction href={`/sites/create?server=${server.id}`}>
                                 Add a site on {server.name}
-                            </Button>
+                            </EmptyStateAction>
                         )
                     }
                 >
@@ -852,9 +852,18 @@ function Health({
         return (
             <Card as="section" aria-labelledby="health-title">
                 <CardHeader id="health-title" title="Health" icon="health" />
-                <EmptyState title="Not measured yet" level="h3" bare>
-                    CPU, memory, disk and pending updates are checked every few minutes. The first numbers show here
-                    shortly after the server is ready.
+                <EmptyState
+                    bare
+                    art="metrics"
+                    title="Not measured yet"
+                    level="h3"
+                    action={
+                        <EmptyStateAction onClick={() => router.reload({ only: ['metrics'] })}>
+                            Refresh readings
+                        </EmptyStateAction>
+                    }
+                >
+                    CPU, memory, disk and pending updates appear shortly after the server is ready.
                 </EmptyState>
             </Card>
         );

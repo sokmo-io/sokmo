@@ -6,7 +6,7 @@ import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Bars, type BarDatum } from '@/components/charts';
 import { DiaryChip, noBreakIdents } from '@/components/DiaryList';
-import { EmptyState } from '@/components/EmptyState';
+import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { control } from '@/components/Field';
 import { Ident } from '@/components/Ident';
 import { PageHeader } from '@/components/PageHeader';
@@ -319,9 +319,12 @@ export default function AuditIndex({ entries }: AuditIndexPageProps) {
             />
 
             {entries.length === 0 ? (
-                <EmptyState art="diary" title="A quiet diary">
-                    Every deploy, rollback, token and agent visit is written down here, like “Claude Code deployed
-                    shop.example.com over MCP.”
+                <EmptyState
+                    art="diary"
+                    title="A quiet diary"
+                    action={<EmptyStateAction href="/sites">View sites</EmptyStateAction>}
+                >
+                    Deploys, rollbacks, token changes and agent visits will appear here.
                 </EmptyState>
             ) : (
                 <div className="flex flex-col gap-3.5">
@@ -407,9 +410,7 @@ export default function AuditIndex({ entries }: AuditIndexPageProps) {
                                 art="search"
                                 title="Nothing matches"
                                 action={
-                                    <Button
-                                        variant="default"
-                                        size="sm"
+                                    <EmptyStateAction
                                         onClick={() => {
                                             setActor('all');
                                             setResult('all');
@@ -417,7 +418,7 @@ export default function AuditIndex({ entries }: AuditIndexPageProps) {
                                         }}
                                     >
                                         Clear the filters
-                                    </Button>
+                                    </EmptyStateAction>
                                 }
                             >
                                 <span className="[overflow-wrap:anywhere]">

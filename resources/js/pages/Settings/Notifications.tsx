@@ -9,7 +9,7 @@ import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
-import { EmptyState } from '@/components/EmptyState';
+import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { Field, TextInput, ValidationMessage } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Icon } from '@/components/Icon';
@@ -285,9 +285,9 @@ export default function SettingsNotifications({
                                 level="h3"
                                 action={
                                     can_manage && !adding ? (
-                                        <Button id="add-channel-open" onClick={openAddForm}>
+                                        <EmptyStateAction id="add-channel-open" onClick={openAddForm}>
                                             Add your first channel
-                                        </Button>
+                                        </EmptyStateAction>
                                     ) : undefined
                                 }
                             >
