@@ -77,6 +77,7 @@ export interface SitesIndexPageProps {
 }
 
 export interface SiteCreatePageProps {
+    reserved_names: string[];
     github_connected: boolean;
     servers: ServerOption[];
 }
@@ -103,6 +104,8 @@ export interface SiteShowPageProps {
 
 /** A developer SSH key as a site lists it. */
 export interface SshKeyOption {
+    direct: boolean;
+    via: string[];
     id: string;
     name: string;
     fingerprint: string;
@@ -112,7 +115,7 @@ export interface SshKeyOption {
 
 /** Who may log in to a site's Unix user over SSH. */
 export interface SshAccess {
-    /** The user to log in as, `site_<id>`. */
+    shared_sites: string[];
     user: string;
     host: string;
     port: number;

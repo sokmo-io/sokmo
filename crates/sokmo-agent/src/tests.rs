@@ -4,6 +4,9 @@ use std::cell::RefCell;
 pub(crate) fn spec(id: u64) -> SiteSpec {
     SiteSpec {
         id,
+        user: None,
+        database: None,
+        share_with: None,
         owner: format!("owner-{id}"),
         slug: format!("app-{id}"),
         domain: format!("app{id}.example.com"),
@@ -20,7 +23,7 @@ pub(crate) fn spec(id: u64) -> SiteSpec {
 fn rejects_oversize_and_untrusted_fields() {
     assert_eq!(input(&vec![0; 65536][..]).unwrap().len(), 65536);
     assert!(input(&vec![0; 65537][..]).is_err());
-    for field in ["user", "uid", "base_dir", "template", "command"] {
+    for field in ["uid", "base_dir", "template", "command"] {
         let mut body = serde_json::to_value(spec(1)).unwrap();
         body[field] = "anything".into();
         assert!(serde_json::from_value::<SiteSpec>(body).is_err());
@@ -209,7 +212,7 @@ fn downsizing_batches_all_stops_and_budgets_for_the_restart() {
     let stops: Vec<_> = calls.iter().filter(|c| c.contains("disable --now")).collect();
     assert_eq!(stops.len(), 1);
     assert!(stops[0].ends_with("app-1-worker@3.service app-1-worker@4.service app-1-worker@5.service app-1-worker@6.service app-1-worker@7.service app-1-worker@8.service"));
-    let apply = sokmo_engine::agent::apply(1, spec(1).owner, &site).unwrap();
+    let apply = sokmo_engine::agent::apply(None, spec(1).owner, &site).unwrap();
     assert!(apply.timeout >= sokmo_engine::UNIT_RESTART_TIMEOUT * 2);
 }
 
@@ -223,7 +226,9 @@ fn retirement_requires_the_root_record_and_the_completed_rename() {
 
 #[test]
 fn a_foreign_role_stops_registration_before_any_account_access() {
-    struct Conflict;
+    struct Conflict {
+        import: bool,
+    }
     impl Host for Conflict {
         fn run(&self, program: &str, args: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
             assert_eq!(program, "/usr/sbin/runuser");
@@ -231,12 +236,13 @@ fn a_foreign_role_stops_registration_before_any_account_access() {
             let sql = std::str::from_utf8(input)?;
             assert!(sql.contains("rolname = 'site_1'"));
             assert!(sql.contains("IS DISTINCT FROM 'sokmo:owner-1'"));
+            assert_eq!(sql.contains("A role exists and Sokmo did not make it"), !self.import);
             assert!(!sql.contains("CREATE ROLE"));
             bail!("A PostgreSQL role already exists for another site.")
         }
     }
     for import in [false, true] {
-        let error = register(&Conflict, spec(1), "site_1", None, import).err().unwrap();
+        let error = register(&Conflict { import }, spec(1), &[], import).err().unwrap();
         assert!(error.to_string().contains("another site"));
     }
 }
@@ -275,6 +281,7 @@ impl Host for Accounts {
         match (program, args[0]) {
             ("/usr/sbin/runuser", _) => Ok(String::new()),
             ("/usr/bin/getent", "passwd") => Ok(self.passwd.borrow().clone()),
+            ("/usr/bin/getent", "group") if args[1] == "site_1" => Ok(String::new()),
             ("/usr/bin/getent", "group") => Ok("site_1:x:1234:".into()),
             ("/usr/bin/id", _) if self.joined.get() => Ok("site_1 sokmo-sites".into()),
             ("/usr/bin/id", _) => Ok("site_1".into()),
@@ -300,17 +307,17 @@ impl Host for Accounts {
 #[test]
 fn account_creation_resumes_after_useradd_and_group_assignment() {
     let host = Accounts::default();
-    let create = || register(&host, spec(1), "site_1", None, false);
+    let create = || register(&host, spec(1), &[], false);
     assert_eq!(create().err().unwrap().to_string(), "interrupted after useradd");
     let foreign = SiteSpec {
         owner: "someone-else".into(),
         ..spec(1)
     };
-    assert!(register(&host, foreign, "site_1", None, false).is_err());
+    assert!(register(&host, foreign, &[], false).is_err());
     assert_eq!(create().err().unwrap().to_string(), "interrupted after usermod");
     let saved: Record = serde_json::from_str(&host.config(&registry::path(1)).unwrap().unwrap()).unwrap();
     assert_eq!(saved.uid, 1234);
-    register(&host, spec(1), "site_1", Some(&saved), false).unwrap();
+    register(&host, spec(1), &[saved], false).unwrap();
     assert!(host.joined.get());
 }
 
@@ -319,11 +326,11 @@ fn import_approval_alone_cannot_claim_an_existing_account() {
     let host = Accounts::default();
     *host.passwd.borrow_mut() = "site_1:x:1234:1234::/home/site_1:/usr/sbin/nologin".into();
     for import in [false, true] {
-        assert!(register(&host, spec(1), "site_1", None, import).is_err());
+        assert!(register(&host, spec(1), &[], import).is_err());
     }
     for mark in ["owner-1:999", "other:1234", "owner-1:pending"] {
         host.save("/var/lib/sokmo/site_1", mark.as_bytes()).unwrap();
-        assert!(register(&host, spec(1), "site_1", None, true).is_err());
+        assert!(register(&host, spec(1), &[], true).is_err());
     }
     assert!(!host.joined.get());
 }
@@ -389,7 +396,7 @@ fn site_keys_close_open_sessions_only_when_a_key_is_taken_away() {
     let key_file = "/etc/ssh/sokmo/authorized_keys/site_1";
     let called = |needle: &str| host.calls.borrow().iter().any(|call| call.contains(needle));
 
-    site_keys(&host, 1, &site, 1001, keys(&[A, B])).unwrap();
+    site_keys(&host, &[], &site, 1001, keys(&[A, B])).unwrap();
     let file = host.files.borrow().get(key_file).cloned().unwrap();
     assert!(
         file.lines().all(|line| line.starts_with("restrict,pty ssh-ed25519 ")),
@@ -404,7 +411,7 @@ fn site_keys_close_open_sessions_only_when_a_key_is_taken_away() {
     assert!(!called("loginctl") && !called("crontab"));
 
     // The same keys again: nobody is thrown out, and cron.deny does not grow.
-    site_keys(&host, 1, &site, 1001, keys(&[B, A])).unwrap();
+    site_keys(&host, &[], &site, 1001, keys(&[B, A])).unwrap();
     assert!(!called("loginctl"));
     assert_eq!(
         host.files.borrow().get("/etc/cron.deny").map(String::as_str),
@@ -413,7 +420,7 @@ fn site_keys_close_open_sessions_only_when_a_key_is_taken_away() {
 
     // One taken away: the crontab goes, sessions end, and the slice is killed until it is empty.
     *host.sessions.borrow_mut() = vec![0, 2];
-    site_keys(&host, 1, &site, 1001, keys(&[B])).unwrap();
+    site_keys(&host, &[], &site, 1001, keys(&[B])).unwrap();
     assert!(called("/usr/bin/crontab -r -u site_1"));
     assert!(called("/usr/bin/loginctl terminate-user site_1"));
     assert_eq!(*host.kills.borrow(), 2);
@@ -423,13 +430,13 @@ fn site_keys_close_open_sessions_only_when_a_key_is_taken_away() {
         version: 1,
         keys: vec![A.to_owned(), B.to_owned()],
     };
-    site_keys(&host, 1, &site, 1001, stale).unwrap();
+    site_keys(&host, &[], &site, 1001, stale).unwrap();
     let file = host.files.borrow().get(key_file).cloned().unwrap();
     assert!(!file.contains("a@laptop"), "{file}");
 
     // None left: the file goes and the shell is nologin again.
     host.calls.borrow_mut().clear();
-    site_keys(&host, 1, &site, 1001, keys(&[])).unwrap();
+    site_keys(&host, &[], &site, 1001, keys(&[])).unwrap();
     assert!(!host.files.borrow().contains_key(key_file));
     assert!(called("/usr/sbin/usermod --shell /usr/sbin/nologin site_1"));
 
@@ -438,7 +445,7 @@ fn site_keys_close_open_sessions_only_when_a_key_is_taken_away() {
     assert!(
         site_keys(
             &host,
-            1,
+            &[],
             &site,
             1001,
             keys(&["command=\"sh\" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHGyPZOZ7Rwcs"])
@@ -469,7 +476,7 @@ fn site_keys_refuse_a_shell_while_sshd_reads_keys_from_home() {
         version: 1,
         keys: vec!["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHGyPZOZ7RwcsKpAgGTF20qbMR/+iyB0Ro2LjbvrAfBv".into()],
     };
-    let error = site_keys(&host, 1, &site, 1001, request).unwrap_err().to_string();
+    let error = site_keys(&host, &[], &site, 1001, request).unwrap_err().to_string();
     assert!(error.contains("sokmo-agent configure"), "{error}");
     assert!(host.0.borrow().iter().all(|call| !call.contains("usermod")));
 }
@@ -489,4 +496,17 @@ fn ending_sessions_fails_when_a_session_will_not_die() {
         }
     }
     assert!(end_sessions(&Stuck, "site_1", 1001).is_err());
+}
+
+#[test]
+fn older_records_default_to_the_sites_numeric_account_and_role() -> Result<()> {
+    let record = Record::decode(&serde_json::json!({"site":spec(7),"uid":1234}).to_string())?;
+    assert_eq!(record.user, "site_7");
+    assert_eq!(record.site.target()?.database, "site_7");
+    let mut renamed = spec(7);
+    renamed.user = Some("other".into());
+    assert!(validate(&renamed, &[record], None).is_err());
+    renamed.user = Some("site_8".into());
+    assert!(validate(&renamed, &[], None).is_err());
+    Ok(())
 }

@@ -1,5 +1,5 @@
 use super::Tuning;
-use crate::host::Host;
+use crate::{host::Host, registry};
 use anyhow::{Context, Result, ensure};
 
 fn version(host: &impl Host) -> Result<String> {
@@ -91,14 +91,16 @@ fn check(host: &impl Host, v: &str) -> Result<bool> {
     Ok(libraries(host, v)?.iter().any(|name| name == STATS))
 }
 
-// The cluster owns conf.d. Resolve paths and replace files as postgres, never as root.
-fn file(host: &impl Host, v: &str, operation: &str, input: &str) -> Result<String> {
+const TUNING: &str = "conf.d/50-sokmo.conf";
+
+// The cluster owns its configuration directory. Resolve paths and replace files as postgres, never as root.
+fn file(host: &impl Host, v: &str, name: &str, operation: &str, input: &str) -> Result<String> {
     let script = r#"cd "$1"
-file=50-sokmo.conf
+file=$3
 test ! -L "$file"
 case "$2" in
     read) if test -e "$file"; then printf +; cat "$file"; fi ;;
-    write) tmp=$(mktemp .sokmo.XXXXXXXX)
+    write) tmp=$(mktemp "$file.XXXXXXXX")
            trap 'rm -f "$tmp"' EXIT
            cat > "$tmp"
            mv -fT "$tmp" "$file" ;;
@@ -114,8 +116,9 @@ esac"#;
             "-ec",
             script,
             "pg-config",
-            &format!("/etc/postgresql/{v}/main/conf.d"),
+            &format!("/etc/postgresql/{v}/main"),
             operation,
+            name,
         ],
         input.as_bytes(),
         &[0],
@@ -124,7 +127,7 @@ esac"#;
 
 pub fn configure(host: &impl Host, t: &Tuning) -> Result<()> {
     let v = version(host)?;
-    let old = file(host, &v, "read", "")?;
+    let old = file(host, &v, TUNING, "read", "")?;
     let previous = old.strip_prefix('+');
     let mut preload = libraries(host, &v)?;
     if !preload.iter().any(|name| name == STATS) {
@@ -133,7 +136,7 @@ pub fn configure(host: &impl Host, t: &Tuning) -> Result<()> {
     let desired = settings(&v, t, &preload.join(","));
     let changed = previous != Some(&desired);
     if changed {
-        file(host, &v, "write", &desired)?;
+        file(host, &v, TUNING, "write", &desired)?;
     }
     let result = check(host, &v).and_then(|loaded| {
         if changed {
@@ -144,8 +147,8 @@ pub fn configure(host: &impl Host, t: &Tuning) -> Result<()> {
     let loaded = match result {
         Err(error) if changed => {
             match previous {
-                Some(text) => file(host, &v, "write", text)?,
-                None => file(host, &v, "remove", "")?,
+                Some(text) => file(host, &v, TUNING, "write", text)?,
+                None => file(host, &v, TUNING, "remove", "")?,
             };
             return Err(error.context("PostgreSQL rejected the configuration, previous file restored"));
         }
@@ -190,5 +193,148 @@ pub fn restart(host: &impl Host) -> Result<()> {
     ensure!(check(host, &v)?, OVERRIDDEN);
     host.exec("/usr/bin/pg_ctlcluster", &[&v, "main", "restart"])?;
     ensure!(!pending(host)?, "PostgreSQL still requires a restart");
+    Ok(())
+}
+
+const IDENT: &str = "pg_ident.conf";
+const HBA: &str = "pg_hba.conf";
+const RELOAD: &str = "/var/lib/sokmo/peer-reload";
+
+fn mapped_hba(current: &str) -> String {
+    let mut result = String::new();
+    for line in current.split_inclusive('\n') {
+        let rule = line.split('#').next().unwrap().trim_end();
+        let fields: Vec<_> = rule.split_whitespace().collect();
+        if matches!(fields.as_slice(), ["local", _, _, "peer"]) {
+            result.push_str(rule);
+            result.push_str(" map=sokmo");
+            result.push_str(&line[rule.len()..]);
+        } else {
+            result.push_str(line);
+        }
+    }
+    result
+}
+
+fn ident(current: &str, mappings: &[(String, String, &str)]) -> String {
+    let mut result = String::new();
+    for line in current.lines() {
+        if line.split_whitespace().next() != Some("sokmo") {
+            result.push_str(line);
+            result.push('\n');
+        }
+    }
+    result.push_str("sokmo postgres postgres\n");
+    for (user, role, _) in mappings {
+        result.push_str(&format!("sokmo {user} {role}\n"));
+    }
+    result
+}
+
+// Check the files PostgreSQL actually parses, including any included rules. A role can
+// still be absent between site apply and db create, but may never belong to another site.
+fn validate_peer(host: &impl Host, mappings: &[(String, String, &str)]) -> Result<()> {
+    let mut values = String::from("('postgres','postgres',NULL::text)");
+    for (user, role, owner) in mappings {
+        values.push_str(&format!(",('{user}','{role}','sokmo:{owner}')"));
+    }
+    let sql = format!(
+        "WITH expected (os_name, role_name, mark) AS (VALUES {values}),
+        actual AS (SELECT sys_name, pg_username FROM pg_ident_file_mappings WHERE map_name = 'sokmo')
+        SELECT NOT EXISTS (SELECT FROM pg_ident_file_mappings WHERE error IS NOT NULL)
+        AND NOT EXISTS (SELECT FROM pg_hba_file_rules WHERE error IS NOT NULL OR
+            (type = 'local' AND auth_method NOT IN ('peer','scram-sha-256','reject')) OR
+            (type = 'local' AND auth_method = 'peer' AND options IS DISTINCT FROM ARRAY['map=sokmo']))
+        AND NOT EXISTS (SELECT FROM expected e FULL JOIN actual a
+            ON e.os_name = a.sys_name AND e.role_name = a.pg_username
+            WHERE e.os_name IS NULL OR a.sys_name IS NULL)
+        AND NOT EXISTS (SELECT FROM expected e JOIN pg_roles r ON r.rolname = e.role_name
+            WHERE e.mark IS NOT NULL AND shobj_description(r.oid, 'pg_authid') IS DISTINCT FROM e.mark);"
+    );
+    let output = host.run(
+        "/usr/sbin/runuser",
+        &[
+            "-u",
+            "postgres",
+            "--",
+            "/usr/bin/psql",
+            "-XAtq",
+            "-p",
+            "5432",
+            "-d",
+            "postgres",
+            "-v",
+            "ON_ERROR_STOP=1",
+        ],
+        sql.as_bytes(),
+        &[0],
+    )?;
+    ensure!(
+        output.trim() == "t",
+        "Invalid PostgreSQL peer rules, mappings or site role ownership"
+    );
+    Ok(())
+}
+
+pub fn peer<'a>(host: &impl Host, records: impl IntoIterator<Item = &'a registry::Record>) -> Result<()> {
+    let mut mappings = Vec::new();
+    for record in records {
+        if host.exists(&registry::removing(record.site.id))? {
+            continue;
+        }
+        let site = record.site.target()?;
+        let entry = host.exec("/usr/bin/getent", &["passwd", &site.user])?;
+        let mut fields = entry.split(':');
+        ensure!(
+            record.user == site.user
+                && record.uid != 0
+                && fields.next() == Some(site.user.as_str())
+                && fields.nth(1).and_then(|uid| uid.parse().ok()) == Some(record.uid),
+            "UID mismatch for {}",
+            site.user
+        );
+        mappings.push((site.user, site.database, record.site.owner.as_str()));
+    }
+    mappings.sort_unstable();
+    let v = version(host)?;
+    let read = |name| -> Result<String> {
+        let data = file(host, &v, name, "read", "")?;
+        Ok(data
+            .strip_prefix('+')
+            .with_context(|| format!("Missing {name}"))?
+            .to_owned())
+    };
+    let old_ident = read(IDENT)?;
+    let old_hba = read(HBA)?;
+    let changes = [
+        (IDENT, &old_ident, ident(&old_ident, &mappings)),
+        (HBA, &old_hba, mapped_hba(&old_hba)),
+    ];
+    let mut restore = Vec::new();
+    let result = (|| {
+        for (name, old, new) in &changes {
+            if *old != new {
+                if restore.is_empty() {
+                    host.save(RELOAD, b"1")?;
+                }
+                file(host, &v, name, "write", new)?;
+                restore.push((*name, *old));
+            }
+        }
+        validate_peer(host, &mappings)?;
+        if host.exists(RELOAD)? {
+            host.exec("/usr/bin/pg_ctlcluster", &[&v, "main", "reload"])?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        for (name, old) in restore.into_iter().rev() {
+            file(host, &v, name, "write", old)?;
+        }
+        return Err(error);
+    }
+    if host.exists(RELOAD)? {
+        host.install(RELOAD, None)?;
+    }
     Ok(())
 }

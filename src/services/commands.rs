@@ -117,7 +117,7 @@ pub fn restart_unit(site: &SiteTarget, kind: DaemonKind, agent: bool) -> laravel
     let units = units(site, kind)?;
     if agent {
         let group = if kind == DaemonKind::Web { "web" } else { "workers" };
-        let id = &site.user[5..];
+        let id = site.id;
         return Ok(RemoteCommand {
             key: "site.restart".into(),
             script: format!(
@@ -150,7 +150,7 @@ pub fn unit_states(site: &SiteTarget, agent: bool) -> RemoteCommand {
     RemoteCommand {
         key: "site.status".to_owned(),
         script: if agent {
-            format!("{HELPER} unit {} is-active all", &site.user[5..])
+            format!("{HELPER} unit {} is-active all", site.id)
         } else {
             format!(
                 "systemctl is-active {} || true\n",
@@ -174,7 +174,7 @@ pub fn journal(site: &SiteTarget, kind: DaemonKind, lines: u32, agent: bool) -> 
                 DaemonKind::Worker => "worker",
                 DaemonKind::Scheduler => "scheduler",
             };
-            format!("{HELPER} journal {} {source} {}", &site.user[5..], lines.clamp(1, 500))
+            format!("{HELPER} journal {} {source} {}", site.id, lines.clamp(1, 500))
         } else {
             format!(
                 "exec journalctl -t {} -n {} --no-pager -o short-iso\n",
@@ -244,9 +244,11 @@ mod agent_tests {
     #[test]
     fn the_agent_uses_only_the_helper_for_server_operations() {
         let site = SiteTarget {
-            user: "site_42".into(),
+            id: 42,
+            database: "shop_2".into(),
+            user: "shop".into(),
             domain: "app.example.com".into(),
-            base_dir: "/home/site_42/app".into(),
+            base_dir: "/home/shop/app".into(),
             runtime: sokmo_engine::Runtime::Rust,
             port: 8101,
             health_path: "/up".into(),

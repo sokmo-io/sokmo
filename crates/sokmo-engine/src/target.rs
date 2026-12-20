@@ -98,14 +98,17 @@ impl FromStr for Runtime {
 /// A site on a server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SiteTarget {
+    /// Stable ID for agent operations, independent of the account.
+    pub id: u64,
+    /// The database and role belong to this site alone.
+    pub database: String,
     /// The domain, such as `app.example.com`.
     pub domain: String,
     /// The app's framework.
     pub runtime: Runtime,
     /// The binary's file name inside a release, such as `example-app`.
     pub binary_name: String,
-    /// The Unix user the site runs as and owns its files: `site_<id>`, one per site, so sites
-    /// cannot read each other's `.env`, storage or logs. Site setup creates it.
+    /// The managed Unix account, optionally shared with another site.
     pub user: String,
     /// The site's directory on the server, `/home/<user>/<slug>`, such as
     /// `/home/site_12/app-example-com`. Its last part is the site's slug, which names the systemd
@@ -207,6 +210,12 @@ impl SiteTarget {
     pub fn validate(&self) -> Result<(), ValidationError> {
         validate_domain(&self.domain)?;
         validate_binary_name(&self.binary_name)?;
+        if self.id == 0
+            || !crate::database::is_identifier(&self.database)
+            || !(is_friendly_name(&self.database) || self.database == crate::database::database_name(self.id))
+        {
+            return Err(ValidationError::Registration);
+        }
         if !is_site_user(&self.user) {
             return Err(ValidationError::SiteUser(self.user.clone()));
         }
@@ -415,10 +424,106 @@ fn validate_binary_name(name: &str) -> Result<(), ValidationError> {
     }
 }
 
-/// A site's Unix user: `site_` and 1 to 18 digits. Never `root` or another system account.
+/// Names unavailable to managed users and database roles.
+pub const RESERVED_NAMES: &[&str] = &[
+    "root",
+    "sokmo",
+    "sokmo-panel",
+    "postgres",
+    "template0",
+    "template1",
+    "public",
+    "none",
+    "all",
+    "user",
+    "current_user",
+    "session_user",
+    "current_role",
+    "caddy",
+    "www-data",
+    "ubuntu",
+    "admin",
+    "nobody",
+    "daemon",
+    "bin",
+    "sys",
+    "sync",
+    "games",
+    "man",
+    "lp",
+    "mail",
+    "news",
+    "uucp",
+    "proxy",
+    "backup",
+    "list",
+    "irc",
+    "gnats",
+    "syslog",
+    "messagebus",
+    "sshd",
+    "_apt",
+    "tss",
+    "uuidd",
+    "tcpdump",
+    "landscape",
+    "fwupd-refresh",
+    "polkitd",
+    "usbmux",
+    "lxd",
+    "dnsmasq",
+    "pollinate",
+];
+
+/// A name selectable for a new site.
+pub fn is_friendly_name(name: &str) -> bool {
+    name.len() >= 3
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && validate_user(name).is_ok()
+        && !name.starts_with("pg_")
+        && !name.starts_with("site_")
+        && !name.starts_with("systemd-")
+        && !RESERVED_NAMES.contains(&name)
+}
+
+/// Use the ASCII first label, leaving room for the numeric suffix.
+pub fn suggest_name(domain: &str, taken: &[String], separator: &str) -> String {
+    let label = domain.split('.').next().unwrap_or_default();
+    let ascii = url::Host::parse(&format!("{label}.example"))
+        .map(|host| host.to_string())
+        .unwrap_or_default();
+    let label = ascii.split('.').next().unwrap_or_default();
+    let base = if label.len() < 3
+        || !label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        || !label.starts_with(|c: char| c.is_ascii_lowercase())
+        || label.starts_with("systemd-")
+    {
+        "app"
+    } else {
+        label
+    };
+    for i in 1u64.. {
+        let suffix = if i == 1 {
+            String::new()
+        } else {
+            format!("{separator}{i}")
+        };
+        let candidate = format!("{}{suffix}", &base[..base.len().min(32 - suffix.len())]);
+        if is_friendly_name(&candidate) && !taken.contains(&candidate) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+/// A managed account, including legacy numeric names. Registration checks ownership.
 pub fn is_site_user(user: &str) -> bool {
-    user.strip_prefix("site_")
-        .is_some_and(|id| (1..=18).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit()))
+    is_friendly_name(user)
+        || user
+            .strip_prefix("site_")
+            .is_some_and(|id| id.parse::<u64>().is_ok_and(|n| n > 0 && n.to_string() == id))
 }
 
 /// A site slug: `^[a-z0-9][a-z0-9-]{0,62}$`.
@@ -500,6 +605,8 @@ mod tests {
             domain: "example.com".into(),
             runtime: Runtime::Rust,
             binary_name: "example-app".into(),
+            id: 1,
+            database: "site_1".into(),
             user: "site_1".into(),
             base_dir: "/home/site_1/example-com".into(),
             port: 8000,
@@ -508,6 +615,50 @@ mod tests {
             www_redirect: false,
             workers: Workers::default(),
         }
+    }
+
+    #[test]
+    fn friendly_users_and_role_suggestions() {
+        for name in RESERVED_NAMES {
+            assert!(!is_friendly_name(name));
+        }
+        for name in [
+            "systemd-resolve",
+            "pg_monitor",
+            "pg_custom",
+            "current_user",
+            "session_user",
+            "current_role",
+            "public",
+            "all",
+            "site_4",
+            "site_foo",
+            "ab",
+            "1app",
+            "_app",
+            "-app",
+            "Abc",
+            "a.b",
+            "abc\n",
+            "a/b",
+            "élève",
+        ] {
+            assert!(!is_friendly_name(name), "{name}");
+        }
+        assert!(is_friendly_name("a_1-z"));
+        assert!(is_friendly_name(&"a".repeat(32)));
+        assert!(!is_friendly_name(&"a".repeat(33)));
+        assert_eq!(suggest_name("shop.example.com", &[], ""), "shop");
+        assert_eq!(suggest_name("app.159-2-3-4.sslip.io", &[], ""), "app");
+        assert_eq!(suggest_name("159-2-3-4.sslip.io", &[], ""), "app");
+        assert_eq!(suggest_name("bücher.example", &[], ""), "xn--bcher-kva");
+        assert_eq!(suggest_name("root.test", &[], ""), "root2");
+        assert_eq!(suggest_name("shop.test", &["shop".into()], ""), "shop2");
+        assert_eq!(suggest_name("shop.test", &["shop".into()], "_"), "shop_2");
+        assert_eq!(
+            suggest_name(&"a".repeat(50), &["a".repeat(32)], ""),
+            format!("{}2", "a".repeat(31))
+        );
     }
 
     #[test]

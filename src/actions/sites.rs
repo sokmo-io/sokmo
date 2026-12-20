@@ -127,6 +127,10 @@ pub struct NewSite {
     /// The server's public ID, as the form's select sends it.
     #[fill(skip)]
     pub server_id: Uuid,
+    #[fill(skip)]
+    pub user_name: Option<String>,
+    #[fill(skip)]
+    pub share_with: Option<Uuid>,
     #[transform(lowercase)]
     #[validate(
         required,
@@ -207,11 +211,28 @@ impl NewSite {
     }
 }
 
+pub(crate) fn can_share(server: &Server, site: &Site) -> bool {
+    server.ssh_user == sokmo_engine::agent::USER
+        && site.team_id == server.team_id
+        && site.server_id == server.id
+        && site.setup_status == crate::models::SetupStatus::Ok
+}
+
+pub(crate) fn reserved_on_server(sites: &[Site]) -> Vec<String> {
+    let mut names: Vec<_> = sites
+        .iter()
+        .flat_map(|site| [site.unix_user(), site.database_name()])
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 const FIRST_PORT: i32 = 8001;
 
 pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Server)> {
     db::transaction(async |_| {
-        // Lock the server row so two new sites cannot take the same port...
+        // Serialize port, account and role allocation on this server.
         let server = Server::query()
             .filter(Server::public_id.eq(input.server_id) & Server::team_id.eq(team_id))
             .lock_for_update()
@@ -224,16 +245,9 @@ pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Serv
         if server.switching_agent {
             invalid!(server_id => "Wait for the server to finish switching to the agent.");
         }
-        // The slug names the site's directory, units and database on the server, so two sites of a
-        // server must not share one (`a-b.com` and `a.b.com` would).
+        let existing = server.sites().get().await?;
         let slug = SiteTarget::slug_for_domain(&input.domain);
-        let taken = Site::query()
-            .filter(Site::server_id.eq(server.id))
-            .pluck(Site::domain)
-            .await?
-            .iter()
-            .any(|domain| SiteTarget::slug_for_domain(domain) == slug);
-        if taken {
+        if existing.iter().any(|site| site.slug() == slug) {
             invalid!(domain => "Another site on this server uses the same name on disk. Pick a different domain.");
         }
         check_hostnames(
@@ -261,7 +275,31 @@ pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Serv
             invalid!(port => "Another site on this server uses this port. Pick another.");
         }
 
+        // Keep the two namespaces disjoint across sites because PostgreSQL supports peer login.
+        let taken = reserved_on_server(&existing);
+        let user_name = if let Some(id) = input.share_with {
+            let Some(source) = existing.iter().find(|site| site.public_id == id && can_share(&server, site)) else {
+                invalid!(share_with => "Choose a site already set up on this server.");
+            };
+            if input.user_name.is_some() {
+                invalid!(user_name => "Choose a new user or an existing site.");
+            }
+            source.unix_user()
+        } else {
+            let name = input.user_name.clone().unwrap_or_else(|| sokmo_engine::target::suggest_name(&input.domain, &taken, ""));
+            if !sokmo_engine::target::is_friendly_name(&name) {
+                invalid!(user_name => "Use 3–32 lowercase letters, digits, dashes or underscores. Start with a letter and avoid reserved names.");
+            }
+            if taken.contains(&name) {
+                invalid!(user_name => "That name is already in use on this server.");
+            }
+            name
+        };
+        let database_role = sokmo_engine::target::suggest_name(&input.domain, &taken, "_");
         let site = create!(Site {
+            user_name: Some(user_name),
+            shared_with: input.share_with,
+            database_role: Some(database_role),
             team_id: team_id,
             server_id: server.id,
             port,

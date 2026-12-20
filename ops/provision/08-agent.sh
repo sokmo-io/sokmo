@@ -50,9 +50,18 @@ if awk -F: -v g="$gid" '$4 == g {found=1} END {exit !found}' <<<"$passwd"; then
 fi
 IFS=, read -ra users <<<"$members"
 for member in "${users[@]}"; do
-    [[ $member =~ ^site_([0-9]+)$ ]] || fail "Unexpected sokmo-sites member."
-    [[ -f $state/sites/${BASH_REMATCH[1]}.json && $(id -u "$member") != 0 && $(id -nG "$member") == "$member sokmo-sites" ]] ||
-        fail "Unregistered or privileged sokmo-sites member."
+    [[ $member =~ ^[a-z][a-z0-9_-]{2,31}$ ]] || fail "Unexpected sokmo-sites member."
+    uid=$(id -u "$member")
+    [[ $uid != 0 && $(id -nG "$member") == "$member sokmo-sites" ]] || fail "Privileged sokmo-sites member."
+    python3 -I - "$member" "$uid" <<'PYTHON' || fail "Unregistered or privileged sokmo-sites member."
+import json, pathlib, sys
+for file in pathlib.Path("/var/lib/sokmo/sites").glob("*.json"):
+    row = json.loads(file.read_text())
+    if row.get("user", "site_" + file.stem) == sys.argv[1] and row["uid"] == int(sys.argv[2]):
+        break
+else:
+    sys.exit(1)
+PYTHON
 done
 
 # Step 3 created the account and recorded its uid; nothing else is adopted.

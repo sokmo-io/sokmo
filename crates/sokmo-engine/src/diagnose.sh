@@ -1,12 +1,13 @@
 #!/bin/sh
 set -eu
 export LC_ALL=C
-role=$1
-uid=$2
-since=$3
-shift 3
+user=$1
+role=$2
+uid=$3
+since=$4
+shift 4
 web=$1
-if [ -z "$uid" ]; then uid=$(id -u "$role"); fi
+if [ -z "$uid" ]; then uid=$(id -u "$user"); fi
 
 for unit do
     systemctl show -p Id,ActiveState,SubState,Result,NRestarts,ExecMainStatus -- "$unit"

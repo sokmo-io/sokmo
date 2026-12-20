@@ -16,6 +16,7 @@
 //!     key_path: "/var/lib/sokmo/keys/server-1".into(),
 //! };
 //! let site = SiteTarget {
+//!     id: 1, database: "site_1".into(),
 //!     domain: "example.com".into(),
 //!     runtime: Runtime::Rust,
 //!     binary_name: "example-app".into(),

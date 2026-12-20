@@ -3,8 +3,7 @@
 # Creates `sokmo`, the account the panel logs in as once the server runs through
 # the Sokmo agent (step 8). It has no password and no key of its own here: step 8
 # authorizes the panel's agent key in a root-owned file, and its only root power
-# is the sokmo-agent program. Sites never run as it; each gets its own
-# `site_<id>` user. Safe to rerun.
+# is the sokmo-agent program. Sites run as managed site users. Safe to rerun.
 #
 # Run as root: ssh root@<ip> 'bash -s' < 03-sokmo-user.sh
 # Exit codes: 0 ok · 1 unexpected failure · 2 bad input or server not supported · 3 check failed

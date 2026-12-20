@@ -128,7 +128,11 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     let connection = remote.connect(&server).await?;
 
     if connection.agent() {
-        let apply = sokmo_engine::agent::apply(site.id, site.public_id.to_string(), &target)?;
+        let apply = sokmo_engine::agent::apply(
+            site.shared_with.map(|id| id.to_string()),
+            site.public_id.to_string(),
+            &target,
+        )?;
         commands::require(&connection, &apply).await?;
     } else {
         let account = sokmo_engine::site::root_account(&target, &site.public_id.to_string())?;
@@ -177,7 +181,7 @@ async fn create_database(connection: &Connection, site: &mut Site) -> laravel::R
         return Ok(());
     }
 
-    let name = commands::database_name(site.id);
+    let name = site.database_name();
     let password = laravel::str::random(32);
     let owner = site.public_id.to_string();
     let command = if connection.agent() {

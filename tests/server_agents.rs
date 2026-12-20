@@ -59,7 +59,7 @@ async fn switches_only_after_registering_existing_sites(app: Application) -> lar
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-agent 0.6.0 protocol 1 configured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.7.0 protocol 1 configured"),
     );
     let (server, site) = existing().await?;
     let scheduler = create!(site.daemons() {
@@ -97,7 +97,7 @@ async fn an_import_failure_keeps_root_and_reports_the_reason(app: Application) -
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-agent 0.6.0 protocol 1 configured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.7.0 protocol 1 configured"),
     );
     runner.on_key("site.apply", FakeResponse::exit(1).stderr("Unmanaged unit"));
     let (server, _) = existing().await?;
@@ -188,7 +188,7 @@ fn compatible(app: &Application) -> sokmo_engine::FakeRunner {
     let runner = support::FakeRemote::new().install(app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-agent 0.6.0 protocol 1 configured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.7.0 protocol 1 configured"),
     );
     runner
 }
@@ -375,5 +375,52 @@ async fn maintenance_requires_a_manager_and_an_agent(app: Application) -> larave
     assert!(Server::find_or_fail(server.id).await?.reboot_window);
     app.assert_database_has("audit_logs", json!({"action":"server.reboot_window","result":"failed"}))
         .await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn sites_sharing_a_login_receive_distinct_database_credentials(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (mut server, mut first) = existing().await?;
+    install_agent(&mut server).await?;
+    update!(first {
+        user_name: Some("shop"),
+        database_role: Some("shop")
+    })
+    .await?;
+    let mut second = Site::factory()
+        .for_(Site::server, &server)
+        .state(|site, _| site.port(8102))
+        .create()
+        .await?;
+    update!(second {
+        team_id: first.team_id,
+        user_name: Some("shop"),
+        database_role: Some("shop_2"),
+        shared_with: Some(first.public_id)
+    })
+    .await?;
+    let mut passwords = Vec::new();
+    for site in [&first, &second] {
+        app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+        let saved = Site::find_or_fail(site.id).await?;
+        assert_eq!(saved.setup_status, SetupStatus::Ok);
+        let db = saved.databases().first_or_fail().await?;
+        assert_eq!(db.name, site.database_name());
+        assert_eq!(db.username, db.name);
+        let history = runner.history();
+        let apply = history.iter().rev().find(|c| c.key == "site.apply").or_abort(500)?;
+        let spec: sokmo_engine::agent::SiteSpec = serde_json::from_slice(apply.stdin.as_ref().unwrap())?;
+        assert_eq!(spec.share_with, site.shared_with.map(|id| id.to_string()));
+        assert_eq!(spec.target()?.user, "shop");
+        assert_eq!(spec.database_name(), db.name);
+        let command = history.iter().rev().find(|c| c.key == "site.database").or_abort(500)?;
+        let request: serde_json::Value = serde_json::from_slice(command.stdin.as_ref().unwrap())?;
+        let password = request["password"].as_str().or_abort(500)?;
+        let url = format!("postgres://{}:{password}@127.0.0.1:5432/{}", db.name, db.name);
+        assert!(saved.environment.as_deref().or_abort(500)?.contains(&url));
+        passwords.push(password.to_owned());
+    }
+    assert_ne!(passwords[0], passwords[1]);
     Ok(())
 }

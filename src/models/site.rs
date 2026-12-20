@@ -21,6 +21,9 @@ pub struct Site {
     pub team_id: u64,
     pub server_id: u64,
     pub domain: String,
+    pub user_name: Option<String>,
+    pub database_role: Option<String>,
+    pub shared_with: Option<Uuid>,
     pub repository: String,
     #[default]
     pub branch: String,
@@ -110,16 +113,18 @@ pub enum SiteStatus {
 }
 
 impl Site {
-    /// Where the site lives on its server, `/home/site_<id>/<slug>`: `releases/`, `current` and `shared/`
-    /// sit under it...
     pub fn base_dir(&self) -> String {
         format!("/home/{}/{}", self.unix_user(), self.slug())
     }
 
-    /// The site's own Unix user, `site_<id>`: it runs the units, owns the files and matches the
-    /// database name, so one site cannot read another's `.env`, storage or logs.
     pub fn unix_user(&self) -> String {
-        format!("site_{}", self.id)
+        self.user_name.clone().unwrap_or_else(|| format!("site_{}", self.id))
+    }
+
+    pub fn database_name(&self) -> String {
+        self.database_role
+            .clone()
+            .unwrap_or_else(|| sokmo_engine::database::database_name(self.id))
     }
 
     /// The domain as a slug, such as `shop-example-com`. It names the units, the Caddy file and the
@@ -132,6 +137,8 @@ impl Site {
     pub fn target(&self) -> Result<SiteTarget, ValidationError> {
         let port = u16::try_from(self.port).map_err(|_| ValidationError::Port(0))?;
         let target = SiteTarget {
+            id: self.id,
+            database: self.database_name(),
             domain: self.domain.clone(),
             runtime: match self.runtime {
                 Runtime::Rust => sokmo_engine::Runtime::Rust,

@@ -81,7 +81,16 @@ struct SiteRow {
 }
 
 #[derive(Serialize)]
+struct ShareOption {
+    id: Uuid,
+    domain: String,
+    user: String,
+}
+
+#[derive(Serialize)]
 struct ServerOption {
+    taken_names: Vec<String>,
+    site_users: Vec<ShareOption>,
     ip_address: std::net::IpAddr,
     id: Uuid,
     name: String,
@@ -149,26 +158,43 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
 pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
     user.authorize(SitePolicy::create, ()).await?;
 
-    let servers: Vec<ServerOption> = Server::query()
+    let mut servers = Vec::new();
+    for server in Server::query()
         .filter(Server::team_id.eq(user.current_team_id))
         .order_by(Server::name)
+        .with(Server::sites.query(|sites| sites.order_by(Site::domain)))
         .get()
         .await?
-        .into_iter()
-        .map(|server| ServerOption {
+    {
+        let sites = &server.sites;
+        let site_users = sites
+            .iter()
+            .filter(|site| crate::actions::sites::can_share(&server, site))
+            .map(|site| ShareOption {
+                id: site.public_id,
+                domain: site.domain.clone(),
+                user: site.unix_user(),
+            })
+            .collect();
+        servers.push(ServerOption {
+            site_users,
+            taken_names: crate::actions::sites::reserved_on_server(sites),
             ip_address: server.ip_address,
             id: server.public_id,
             name: server.name,
             status: server.status,
-        })
-        .collect();
+        });
+    }
 
     head::merge(Head::new().title("New site"));
 
     let github_connected = GitHubApp::first_where(GitHubApp::team_id.eq(user.current_team_id))
         .await?
         .is_some_and(|app| app.installation_id.is_some());
-    Ok(inertia::render("Sites/Create", props! { servers, github_connected }))
+    Ok(inertia::render(
+        "Sites/Create",
+        props! { servers, github_connected, reserved_names => sokmo_engine::target::RESERVED_NAMES },
+    ))
 }
 
 /// Records the site and its three units, then queues the setup that puts them, the Caddy block,

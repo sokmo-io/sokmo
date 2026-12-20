@@ -357,6 +357,8 @@ impl PanelApi for Panel {
                     return Err(PanelError::Conflict("Choose a ready server.".into()));
                 }
                 let input = NewSite {
+                    user_name: None,
+                    share_with: None,
                     server_id: server.public_id,
                     domain: site.domain.to_ascii_lowercase(),
                     repository: site.repository,

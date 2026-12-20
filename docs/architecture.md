@@ -26,7 +26,7 @@
 
 The server row selects a single SSH identity. Existing rows default to `root`. Provisioning ends with agent enrollment, also available as an audited owner/admin action on ready servers. Both connections use the same pinned host key. The panel stages an encrypted Ed25519 key per server, checks the agent version over the new connection, registers each site, retires its old bootstrap key and saves `ssh_user = sokmo`. A failed switch keeps root selected and reports the error. Enrollment and upgrades enforce key-only SSH, restrict forwarding and set login and keepalive timeouts. The agent checks that root public key authentication remains enabled, sets root login to keys only unless an administrator already set `PermitRootLogin no`, and leaves `MaxAuthTries` to the administrator.
 
-The agent runs health checks directly. It may run `/usr/bin/dash` as any member of `sokmo-sites`, which deliberately gives the panel control of all managed sites. Each site retains a private primary group. The agent can run only `/usr/sbin/sokmo-agent` (the signed `sokmo-agent` package from apt.sokmo.io) as root. Its typed operations validate site settings, derive paths and unit names, and serialize changes under `/run/sokmo-agent.lock`. A root-only registry in `/var/lib/sokmo/sites/<id>.json` binds the UID, public ID, slug, hostnames, port and service settings. PostgreSQL uses the same ownership mark on both paths. Journal queries combine the site UID with trusted unit names or the scheduler tag.
+The agent runs health checks directly. It may run `/usr/bin/dash` as any member of `sokmo-sites`, which deliberately gives the panel control of all managed sites. Each managed account retains a private primary group. The agent can run only `/usr/sbin/sokmo-agent` (the signed `sokmo-agent` package from apt.sokmo.io) as root. Its typed operations validate site settings, derive paths and unit names, and serialize changes under `/run/sokmo-agent.lock`. A root-only registry in `/var/lib/sokmo/sites/<id>.json` binds the UID, public ID, slug, hostnames, port and service settings. PostgreSQL uses the same ownership mark on both paths. Journal queries combine the site UID with trusted unit names or the scheduler tag.
 
 Agent 0.5.0 keeps protocol 1. The package and panel run `configure` under a second lock shared with site operations. Bootstrap can hold the main lock across apt without deadlocking postinst. Required security setup controls the configured stamp and the package result. Tuning runs each step independently. The root-only `/var/lib/sokmo/tuning.json` records the version and one line per failure. The panel checks `tuning_errors` on the version response, fetches `tuning status` for Server maintenance, clears `servers.tuning_error` at zero and shares the hourly retry limit with package updates.
 
@@ -42,10 +42,14 @@ See [agent enrollment and recovery](../ops/README.md#agent-enrollment-and-recove
 
 Sites set up before per-site users were introduced must be set up again.
 
-Each site has its own Unix user, `site_<id>`, which runs its units and owns its files. Homes are mode 750, so one site cannot read another's `.env`, storage or logs, and the units see only their own home under `/home` (`ProtectHome=tmpfs`).
+New sites default to a managed Unix account named after the first domain label. Existing sites keep `site_<id>`. Homes are mode 750 and units see only their account’s home under `/home` (`ProtectHome=tmpfs`). Sharing an account explicitly gives both sites access to that home, including each other’s `.env` files. Each site retains its own units, directory, database, role and password.
+
+Agent 0.7.0 records the immutable account and database name. Missing names default to `site_<id>`. Each site’s versioned SSH grants live in a root-only `<id>.grants` file. Under the agent lock, sshd’s file for the account receives the union of those grants. PostgreSQL’s `sokmo` peer map permits only `postgres` as itself and each registered Unix account as its own site roles.
+
+Removal writes `<id>.removing` before making changes. The agent disables the site role, ends its database sessions and drops the mapping. It keeps the database. For a shared account it removes only the departing site’s releases and rebuilds the surviving SSH grants. The last removal retires the account, keeping its home and recording `<user>.retired`. Retry `site remove <id>` to finish an interrupted removal.
 
 ```
-/home/site_<id>/<site>/
+/home/<user>/<site>/
   releases/<sha>/        binary, public/, resources/views/ (Rust only)
   current -> releases/<sha>
   shared/.env            mode 600

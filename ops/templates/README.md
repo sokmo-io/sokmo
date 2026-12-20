@@ -10,7 +10,7 @@ The agent embeds these templates and renders them locally on the server. For ser
 | `{{domain}}` | services and Caddy | The site's domain, such as `app.example.com`. The health check uses it | a lowercase hostname, `^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$` |
 | `{{addresses}}` | `Caddyfile.site` | The domain, then its aliases, joined by `, `: `app.example.com, app.example.net` | each a hostname as for `{{domain}}` (no `*` wildcards), at most 20 aliases, no name twice |
 | `{{redirects}}` | `Caddyfile.site` | Empty, or a second site block that sends the `www` counterpart of the domain (`www.` added, or removed when the domain starts with it) to the domain with a 301, keeping the path and query | the engine builds it from the checked domain; the counterpart must be a valid hostname that is not also an alias |
-| `{{user}}` | services | The site's own Unix user, `site_<id>`, created by site setup | `^site_[0-9]{1,18}$` |
+| `{{user}}` | services | Managed Unix account, possibly shared | `^[a-z][a-z0-9_-]{2,31}$` with reserved names excluded and legacy `site_<id>` retained |
 | `{{base_dir}}` | services | The site's directory, `/home/{{user}}/{{site}}` | an absolute path of `[A-Za-z0-9/_.-]` characters, no trailing slash |
 | `{{binary}}` | services | The binary's file name inside a release (`sites.binary_name`) | `^[A-Za-z0-9._-]+$`, not `.` or `..` |
 | `{{port}}` | `site-web.service`, `Caddyfile.site` | The port the app listens on, on `127.0.0.1` | an integer from 1024 to 65535, unique on the server |

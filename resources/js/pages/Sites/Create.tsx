@@ -11,6 +11,7 @@ import {
     type Detection,
     type Repository,
 } from '@/components/SiteSource';
+import { checkUserName, suggestUser, SiteUser } from '@/components/SiteUser';
 import { ChevronRight } from '@/components/icons';
 
 import { Button } from '@/components/Button';
@@ -29,6 +30,8 @@ type SiteRuntime = 'rust' | 'go';
 
 interface SiteForm extends SiteSettingsValue {
     server_id: PublicId;
+    user_name: string | null;
+    share_with: string | null;
     domain: string;
     repository: string;
     branch: string;
@@ -41,10 +44,18 @@ interface SiteForm extends SiteSettingsValue {
 
 type SiteField = Exclude<keyof SiteForm, keyof SiteSettingsValue>;
 
-function check(data: SiteForm): Errors<SiteField> {
+function check(data: SiteForm, server: ServerOption | undefined, reserved: string[]): Errors<SiteField> {
     return compact<SiteField>({
         server_id: data.server_id === '' ? 'Pick the server this site runs on.' : undefined,
         domain: checkDomain(data.domain),
+        user_name:
+            data.share_with === null && data.user_name !== null
+                ? checkUserName(data.user_name, server?.taken_names ?? [], reserved)
+                : undefined,
+        share_with:
+            data.share_with !== null && !server?.site_users?.some((site) => site.id === data.share_with)
+                ? 'Choose a site already set up on this server.'
+                : undefined,
         repository: checkRequired(data.repository, 'a GitHub repository'),
         branch: checkRequired(data.branch, 'the branch to deploy, like main'),
         binary_name: checkRequired(data.binary_name, 'the name of the binary your CI builds'),
@@ -74,7 +85,7 @@ function binaryFromRepository(repository: string): string {
         .slice(0, 64);
 }
 
-export default function SitesCreate({ servers, github_connected }: SiteCreatePageProps) {
+export default function SitesCreate({ servers, github_connected, reserved_names }: SiteCreatePageProps) {
     const wanted = useQueryParam('server') ?? '';
     // ⌘K's "Create a site for '…'" passes what was typed.
     const typedDomain = (useQueryParam('domain') ?? '').trim().toLowerCase();
@@ -88,6 +99,8 @@ export default function SitesCreate({ servers, github_connected }: SiteCreatePag
 
     const form = useForm<SiteForm>({
         server_id: preselected,
+        user_name: null,
+        share_with: null,
         domain: typedDomain,
         repository: '',
         branch: '',
@@ -107,12 +120,17 @@ export default function SitesCreate({ servers, github_connected }: SiteCreatePag
     const source = useLookup<Detection>(
         repository && branch ? 'source?' + new URLSearchParams({ repository, branch }) : null,
     );
-    const ip = ready.find((server) => server.id === server_id)?.ip_address ?? '';
+    const server = ready.find((server) => server.id === server_id);
+    const ip = server?.ip_address ?? '';
+    const user_name =
+        form.data.share_with === null
+            ? (form.data.user_name ?? suggestUser(domainFrom(domain), server?.taken_names ?? [], reserved_names))
+            : null;
     const runtime = runtimeTouched ? form.data.runtime : (source.data?.runtime ?? form.data.runtime);
     const binary_name = binaryTouched
         ? form.data.binary_name
         : (source.data?.binary ?? binaryFromRepository(repository));
-    const values = { ...form.data, runtime, binary_name };
+    const values = { ...form.data, domain: domainFrom(domain), runtime, binary_name, user_name };
     const showFields = editing || form.errors.binary_name || form.errors.runtime;
     const hasBranch = branches.data?.branches.includes(branch);
     function choose(repo: Repository) {
@@ -152,7 +170,7 @@ export default function SitesCreate({ servers, github_connected }: SiteCreatePag
     function set<K extends SiteField>(field: K, value: SiteForm[K]) {
         form.setData((data) => ({ ...data, [field]: value }));
         if (form.errors[field]) {
-            const message = check({ ...form.data, [field]: value } as SiteForm)[field];
+            const message = check({ ...form.data, [field]: value } as SiteForm, server, reserved_names)[field];
             if (message) {
                 form.setError(field, message);
             } else {
@@ -164,7 +182,7 @@ export default function SitesCreate({ servers, github_connected }: SiteCreatePag
     function submit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
         if (!hasBranch || source.loading || form.processing) return;
-        const problems = check(values);
+        const problems = check(values, server, reserved_names);
         if (Object.keys(problems).length > 0) {
             if (problems.port || problems.health_path) setAdvancedOpen(true);
             form.clearErrors();
@@ -172,7 +190,14 @@ export default function SitesCreate({ servers, github_connected }: SiteCreatePag
             focusError();
             return;
         }
-        form.transform(({ port, ...rest }) => ({ ...rest, runtime, binary_name, ...(port === '' ? {} : { port }) }));
+        form.transform(({ port, ...rest }) => ({
+            ...rest,
+            domain: values.domain,
+            runtime,
+            binary_name,
+            user_name,
+            ...(port === '' ? {} : { port }),
+        }));
         form.post('/sites', { onError: focusError });
     }
 
@@ -389,6 +414,8 @@ export default function SitesCreate({ servers, github_connected }: SiteCreatePag
                                             if (ip && address && domain === temporaryAddress(ip))
                                                 set('domain', temporaryAddress(address));
                                             set('server_id', next);
+                                            set('share_with', null);
+                                            form.clearErrors('share_with', 'user_name');
                                         }}
                                         required
                                     >
@@ -439,6 +466,17 @@ export default function SitesCreate({ servers, github_connected }: SiteCreatePag
                                 domain={domain}
                                 ip={ip}
                                 fill={(value) => set('domain', value)}
+                            />
+                            <SiteUser
+                                key={server_id}
+                                name={user_name}
+                                shareWith={form.data.share_with}
+                                sites={server?.site_users ?? []}
+                                error={errors.user_name ?? errors.share_with}
+                                change={(user_name, share_with) => {
+                                    form.clearErrors('user_name', 'share_with');
+                                    form.setData((data) => ({ ...data, user_name, share_with }));
+                                }}
                             />
                             <details
                                 open={advancedOpen || advancedError}

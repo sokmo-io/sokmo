@@ -1,15 +1,11 @@
 //! PostgreSQL ownership checks shared by root setup and the helper.
 
-/// A PostgreSQL identifier Sokmo made: lowercase letters, digits and `_`, starting with a letter.
+/// A friendly or legacy database name.
 pub fn is_identifier(name: &str) -> bool {
-    (1..=63).contains(&name.len())
-        && name.starts_with(|c: char| c.is_ascii_lowercase())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    crate::target::is_site_user(name)
 }
 
-/// The database and role name for a site, from its row ID: `site_12`. A site's ID never changes and
+/// Legacy database and role name from the row ID: `site_12`. A site's ID never changes and
 /// no two sites share one, unlike names made from domains (`1.example.com` and `s-1.example.com`
 /// once both became `s_1_example_com`).
 pub fn database_name(site_id: u64) -> String {
@@ -40,6 +36,32 @@ GRANT ALL ON DATABASE "{name}" TO "{name}";
 /// Owner marks become part of a SQL literal.
 pub fn valid_owner(owner: &str) -> bool {
     (1..=64).contains(&owner.len()) && owner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// Check the site's separate role and guard against peer access via an unrelated Unix name.
+pub fn account_sql(site: &crate::SiteTarget, owner: &str, shared: bool) -> Result<String, &'static str> {
+    let mut sql = ownership_sql(&site.database, owner, false)?;
+    if !shared && site.user != site.database {
+        sql.push_str(&unused_role_sql(&site.user)?);
+    }
+    Ok(sql)
+}
+
+/// A fresh registration cannot reclaim a retained role, even with the same owner mark.
+pub fn unused_role_sql(name: &str) -> Result<String, &'static str> {
+    if !is_identifier(name) {
+        return Err("Invalid role name.");
+    }
+    Ok(format!(
+        r#"DO $sokmo$
+BEGIN
+  IF EXISTS (SELECT FROM pg_roles WHERE rolname = '{name}') THEN
+    RAISE EXCEPTION 'A role exists and Sokmo did not make it for this site';
+  END IF;
+END
+$sokmo$;
+"#
+    ))
 }
 
 /// Check for peer login conflicts before touching the Unix account. Only database

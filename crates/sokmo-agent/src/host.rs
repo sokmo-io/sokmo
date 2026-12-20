@@ -199,6 +199,12 @@ pub fn account(
     let comment = format!("sokmo-{}", pending.unwrap_or_default());
     if let Some(owner) = pending {
         let path = format!("{}/{user}.pending", crate::registry::DIR);
+        if entry.is_empty() {
+            ensure!(
+                host.run("/usr/bin/getent", &["group", user], &[], &[0, 2])?.is_empty(),
+                "Unix group {user} already exists"
+            );
+        }
         match host.config(&path)? {
             Some(mark) => ensure!(mark == owner, "Site identity changed"),
             None => {

@@ -39,8 +39,8 @@ pub enum ValidationError {
     /// The binary name has characters a file name should not have.
     #[error("{0:?} is not a valid binary name: use letters, digits, dots, hyphens and underscores")]
     BinaryName(String),
-    /// The site's Unix user is not `site_<id>`.
-    #[error("{0:?} is not a site user: it must be site_ followed by the site's number, such as site_12")]
+    /// The site account name is invalid or reserved.
+    #[error("{0:?} is not a site user")]
     SiteUser(String),
     /// The base directory is not a clean absolute path.
     #[error("{0:?} is not a valid base directory: use an absolute path such as /home/site_12/example-com")]

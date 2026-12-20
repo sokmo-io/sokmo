@@ -17,6 +17,15 @@ pub const PROTOCOL: u32 = 1;
 pub struct SiteSpec {
     /// Immutable site row.
     pub id: u64,
+    /// Absent in pre-0.7 registrations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    /// Database identity is independent of account sharing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
+    /// Public ID of the registered site selected for sharing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_with: Option<String>,
     /// Public ID used as the database ownership mark.
     pub owner: String,
     /// File and unit stem.
@@ -38,10 +47,22 @@ pub struct SiteSpec {
 }
 
 impl SiteSpec {
+    /// Resolve the role of an old or current site.
+    pub fn database_name(&self) -> String {
+        self.database
+            .clone()
+            .unwrap_or_else(|| crate::database::database_name(self.id))
+    }
+
     /// Reconstruct the target from untrusted JSON. Runtime and health path don't affect rendering.
     pub fn target(&self) -> Result<SiteTarget, ValidationError> {
-        let user = crate::database::database_name(self.id);
+        let user = self
+            .user
+            .clone()
+            .unwrap_or_else(|| crate::database::database_name(self.id));
         let site = SiteTarget {
+            id: self.id,
+            database: self.database_name(),
             base_dir: format!("/home/{user}/{}", self.slug),
             user,
             runtime: Runtime::Rust,
@@ -78,9 +99,13 @@ pub fn validate_port(port: u16) -> Result<(), ValidationError> {
 }
 
 /// Register the site before database creation or any command as the site's user.
-pub fn apply(id: u64, owner: String, site: &SiteTarget) -> Result<RemoteCommand, ValidationError> {
+pub fn apply(share_with: Option<String>, owner: String, site: &SiteTarget) -> Result<RemoteCommand, ValidationError> {
+    let id = site.id;
     let spec = SiteSpec {
         id,
+        user: (site.user != crate::database::database_name(id)).then(|| site.user.clone()),
+        database: (site.database != crate::database::database_name(id)).then(|| site.database.clone()),
+        share_with,
         owner,
         slug: site.slug().into(),
         domain: site.domain.clone(),
@@ -193,7 +218,7 @@ pub fn version() -> RemoteCommand {
 /// The oldest sokmo-agent this panel works with. A server with an older one is updated from
 /// apt.sokmo.io by the panel itself (`update`); raise this whenever the panel starts using a new
 /// helper operation or setting.
-pub const REQUIRED_AGENT: (u64, u64, u64) = (0, 6, 0);
+pub const REQUIRED_AGENT: (u64, u64, u64) = (0, 7, 0);
 
 /// The version in `sokmo-agent 0.3.0 protocol 1`, the output of [`version`].
 pub fn parse_version(output: &str) -> Option<(u64, u64, u64)> {

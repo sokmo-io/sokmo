@@ -80,7 +80,15 @@ export function compact<K extends string>(errors: Errors<K>): Errors<K> {
 export function domainFrom(value: string): string {
     const trimmed = value.trim().toLowerCase();
     const match = /^(?:[a-z]+:\/\/)?([^/?#\s]+)/.exec(trimmed);
-    return match ? match[1].replace(/:\d+$/, '').replace(/\.$/, '') : trimmed;
+    const domain = match ? match[1].replace(/:\d+$/, '').replace(/\.$/, '') : trimmed;
+    if (/[^\p{ASCII}]/u.test(domain) && /^[\p{L}\p{N}\p{M}.-]+$/u.test(domain)) {
+        try {
+            return new URL('https://' + domain).hostname;
+        } catch {
+            return domain;
+        }
+    }
+    return domain;
 }
 
 /** "https://github.com/acme/shop.git" → "acme/shop"; anything else is returned trimmed. */

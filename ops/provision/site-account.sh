@@ -5,7 +5,10 @@ user=$1
 owner=$2
 home=/home/$user
 state=/var/lib/sokmo
-marker=$state/$user
+case "$user" in
+    site_*) marker=$state/$user ;;
+    *) marker=$state/account.$user ;;
+esac
 fail() { echo "$*" >&2; exit 3; }
 record() {
     tmp=$(mktemp "$state/.account.XXXXXX")
@@ -16,6 +19,10 @@ record() {
 umask 077
 exec 9>/run/sokmo-agent.lock
 flock 9
+if [ "$user" != "$3" ]; then
+    if getent passwd "$3" >/dev/null; then fail "Database role $3 matches another Unix account"; fi
+    if getent group "$3" >/dev/null; then fail "Database role $3 matches an existing Unix group"; fi
+fi
 [ ! -L "$state" ] || fail "Unsafe registry directory $state"
 if [ ! -e "$state" ]; then mkdir "$state"; fi
 if ! { [ -d "$state" ] && [ "$(stat -c '%u:%a' "$state")" = 0:700 ]; }; then fail "Unsafe registry directory $state"; fi
@@ -31,6 +38,7 @@ if ! getent passwd "$user" >/dev/null; then
     [ ! -e "$home" ] || fail "Unmanaged home $home"
     [ -z "$mark" ] || [ "$mark" = "$owner:pending" ] ||
         fail "Missing registered account or unmanaged home $home"
+    if getent group "$user" >/dev/null; then fail "Unix group $user already exists"; fi
     record pending
     mark=$owner:pending
     useradd -M -U -d "$home" -s /usr/sbin/nologin -p '*' -c "sokmo-$owner" "$user"

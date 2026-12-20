@@ -1106,7 +1106,7 @@ done
 
     fn restart_units(&self) -> String {
         if self.agent {
-            return format!("{} unit {} restart all", crate::agent::HELPER, &self.site.user[5..]);
+            return format!("{} unit {} restart all", crate::agent::HELPER, self.site.id);
         }
         let sudo = if self.root { "" } else { "sudo -n " };
         let units = self

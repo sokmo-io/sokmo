@@ -245,8 +245,8 @@ async fn the_new_site_page_says_which_servers_are_ready(app: Application) -> lar
     assert_eq!(
         servers,
         json!([
-            { "id": ready.public_id, "ip_address":ready.ip_address, "name": "a-ready", "status": "ready" },
-            { "id": pending.public_id,"ip_address":pending.ip_address, "name": "b-new", "status": "provisioning" },
+            { "site_users": [], "taken_names": [], "id": ready.public_id, "ip_address":ready.ip_address, "name": "a-ready", "status": "ready" },
+            { "site_users": [], "taken_names": [], "id": pending.public_id,"ip_address":pending.ip_address, "name": "b-new", "status": "provisioning" },
         ])
     );
 
@@ -331,6 +331,70 @@ async fn reserved_ports_are_refused_and_old_settings_can_be_corrected(app: Appli
         .assert_redirect_to(url);
     let site = Site::find_or_fail(site.id).await?;
     assert_eq!(site.port, 8102);
-    sokmo_engine::agent::apply(site.id, site.public_id.to_string(), &site.target()?)?;
+    sokmo_engine::agent::apply(None, site.public_id.to_string(), &site.target()?)?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn site_users_are_scoped_reserved_and_shared_only_by_explicit_choice(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let (owner, team) = support::owner().await?;
+    let mut server = Server::factory().recycle(&team).create().await?;
+    update!(server { ssh_user: "sokmo" }).await?;
+    let post = |domain: &str, name: Option<&str>, share: Option<laravel::str::Uuid>| {
+        app.post("/sites").acting_as(&owner).json(json!({
+            "server_id":server.public_id,"domain":domain,"repository":"acme/shop","branch":"main",
+            "runtime":"rust","binary_name":"shop","user_name":name,"share_with":share
+        }))
+    };
+    for name in ["root", "systemd-test", "site_99", "ab", "1shop", "Bad", "a.b", "shop!"] {
+        post("shop.test", Some(name), None).await.assert_invalid(&["user_name"]);
+    }
+    post("shop.test", Some("store-1"), None).await.assert_redirect();
+    let mut first = Site::first_where(Site::domain.eq("shop.test")).await?.or_abort(404)?;
+    assert_eq!(first.unix_user(), "store-1");
+    assert_eq!(first.database_name(), "shop");
+    post("shop.example", Some("store-1"), None)
+        .await
+        .assert_invalid(&["user_name"]);
+    post("shop.example", None, Some(first.public_id))
+        .await
+        .assert_invalid(&["share_with"]);
+    update!(first {
+        setup_status: SetupStatus::Ok
+    })
+    .await?;
+    app.get("/sites/create")
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .has_count("servers.0.site_users", 1)
+        .equals("servers.0.site_users.0.user", "store-1")
+        .equals("servers.0.site_users.0.domain", "shop.test")
+        .has("reserved_names");
+    let foreign = Site::factory().create().await?;
+    post("shop.example", None, Some(foreign.public_id))
+        .await
+        .assert_invalid(&["share_with"]);
+    post("shop.example", Some("other"), Some(first.public_id))
+        .await
+        .assert_invalid(&["user_name"]);
+    post("shop.example", None, Some(first.public_id))
+        .await
+        .assert_redirect();
+    let second = Site::first_where(Site::domain.eq("shop.example"))
+        .await?
+        .or_abort(404)?;
+    assert_eq!(second.unix_user(), first.unix_user());
+    assert_eq!(second.database_name(), "shop_2");
+    assert_eq!(second.shared_with, Some(first.public_id));
+    assert_ne!(first.base_dir(), second.base_dir());
+    post("shop.example.com", None, None).await.assert_redirect();
+    let third = Site::first_where(Site::domain.eq("shop.example.com"))
+        .await?
+        .or_abort(404)?;
+    assert_eq!(third.unix_user(), "shop2");
+    assert_eq!(third.database_name(), "shop_3");
     Ok(())
 }

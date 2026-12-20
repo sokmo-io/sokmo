@@ -85,8 +85,9 @@ pub fn script(site: &SiteTarget, uid: Option<u32>, since: Option<u64>) -> String
         .collect::<Vec<_>>()
         .join(" ");
     format!(
-        "set -- {} '{}' '{}' {units}\n{}",
+        "set -- {} {} '{}' '{}' {units}\n{}",
         quote(&site.user),
+        quote(&site.database),
         uid.map(|id| id.to_string()).unwrap_or_default(),
         since.map(|time| time.to_string()).unwrap_or_default(),
         include_str!("diagnose.sh")
@@ -332,7 +333,7 @@ pub(crate) async fn inspect(
     root: bool,
     since: u64,
 ) -> Option<Cause> {
-    let mut command = crate::agent::site_diagnose(site.user[5..].parse().ok()?, since);
+    let mut command = crate::agent::site_diagnose(site.id, since);
     if root {
         command.script = script(site, None, Some(since));
     } else if !agent {

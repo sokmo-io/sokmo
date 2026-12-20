@@ -13,7 +13,7 @@ const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHGyPZOZ7RwcsKpAgGTF20qbM
 fn current_helper(runner: &FakeRunner) {
     runner.on_key(
         "agent.version",
-        sokmo_engine::FakeResponse::ok().stdout("sokmo-agent 0.6.0 protocol 1 configured"),
+        sokmo_engine::FakeResponse::ok().stdout("sokmo-agent 0.7.0 protocol 1 configured"),
     );
 }
 
@@ -316,5 +316,52 @@ async fn a_revoke_the_server_missed_is_applied_by_the_next_reconcile(app: Applic
     assert_eq!(caught_up.ssh_keys_synced_version, caught_up.ssh_keys_version);
     assert_eq!(caught_up.ssh_keys_error, None);
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn shared_ssh_access_reports_where_a_key_is_still_granted(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    current_helper(&runner);
+    let (owner, team) = support::owner().await?;
+    let first = agent_site(&team).await?;
+    let server = Server::find_or_fail(first.server_id).await?;
+    let mut second = Site::factory()
+        .recycle(&team)
+        .for_(Site::server, &server)
+        .state(|site, _| site.port(9100))
+        .create()
+        .await?;
+    update!(second {
+        user_name: Some(first.unix_user())
+    })
+    .await?;
+    let key = laravel::model::create!(SshKey {
+        user_id: owner.id,
+        name: "Laptop",
+        public_key: KEY,
+        fingerprint: "SHA256:test"
+    })
+    .await?;
+    for site in [&first, &second] {
+        app.post(format!("/sites/{}/ssh-keys", site.public_id))
+            .acting_as(&owner)
+            .json(json!({"ssh_key":key.public_id}))
+            .await
+            .assert_redirect();
+    }
+    app.delete(format!("/sites/{}/ssh-keys/{}", first.public_id, key.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_redirect();
+    assert!(sent_keys(&runner).is_empty());
+    app.get(format!("/sites/{}", first.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("ssh_access.shared_sites.0", &second.domain)
+        .equals("ssh_access.keys.0.direct", false)
+        .equals("ssh_access.keys.0.via.0", &second.domain);
     Ok(())
 }

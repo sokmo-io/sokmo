@@ -1,4 +1,5 @@
-//! Developer SSH access to a site: the keys that may log in as the site's own Unix user.
+//! Send only this site's grants. The agent combines each site's independently versioned
+//! list under its lock, so a delayed sync cannot undo a sibling site's revocation.
 //!
 //! The panel's grants are the truth. Every grant or revoke raises `sites.ssh_keys_version`; a
 //! sync sends the whole current list and records the version it read once the server accepted
@@ -25,15 +26,11 @@ pub async fn granted_lines(site: &Site) -> laravel::Result<Vec<String>> {
         return Ok(Vec::new());
     }
     let keys = SshKey::query().filter(SshKey::id.is_in(ids.clone())).get().await?;
-    let mut lines: Vec<String> = Vec::with_capacity(ids.len());
-    for line in ids
-        .iter()
-        .filter_map(|id| keys.iter().find(|key| key.id == *id))
-        .map(|key| key.public_key.clone())
-    {
-        // Two people may have granted the same key; the server needs it once.
-        if !lines.contains(&line) {
-            lines.push(line);
+    let mut seen = std::collections::HashSet::new();
+    let mut lines = Vec::with_capacity(ids.len());
+    for key in ids.iter().filter_map(|id| keys.iter().find(|key| key.id == *id)) {
+        if seen.insert(&key.fingerprint) {
+            lines.push(key.public_key.clone());
         }
     }
     Ok(lines)

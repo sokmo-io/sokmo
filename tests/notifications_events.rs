@@ -293,7 +293,7 @@ async fn provisioning_reports_ready_and_failed_servers(app: Application) -> lara
     // Provisioning ends by switching to the agent, which checks the helper's protocol.
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-agent 0.6.0 protocol 1 configured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.7.0 protocol 1 configured"),
     );
     let ready = new_server(&team).await?;
     app.job(ProvisionServer { server: ready.clone() })

@@ -16,7 +16,7 @@ use sokmo_engine::database::ownership_sql;
 
 mod postgres_config;
 mod tuning;
-pub use postgres_config::{pending, restart};
+pub use postgres_config::{peer, pending, restart};
 use tuning::Tuning;
 
 /// sshd reads the agent's and site users' keys only from root-owned files.
@@ -129,21 +129,20 @@ pub fn configure_lock() -> Result<fs::File> {
 pub fn configure() -> Result<()> {
     let _lock = configure_lock()?;
     crate::host::private_dir("/var/lib/sokmo")?;
-    if let Err(error) = security() {
-        remove(CONFIGURED_STAMP)?;
-        return Err(error);
-    }
-    let sites = (|| {
-        crate::host::private_dir(registry::DIR)?;
-        registry::check_parents()?;
-        Ok((registry::load()?, registry::panel_port()?))
-    })();
+    let records = match security() {
+        Ok(records) => records,
+        Err(error) => {
+            remove(CONFIGURED_STAMP)?;
+            return Err(error);
+        }
+    };
+    let sites = registry::check_parents().and_then(|()| Ok((records, registry::panel_port()?)));
     configure_server(&System, sites);
     println!("sokmo-agent {} is configured", env!("CARGO_PKG_VERSION"));
     Ok(())
 }
 
-fn security() -> Result<()> {
+fn security() -> Result<Vec<registry::Record>> {
     root_dir("/etc/ssh/sokmo")?;
     root_dir("/etc/ssh/sokmo/authorized_keys")?;
 
@@ -183,10 +182,13 @@ fn security() -> Result<()> {
         println!("Removed {LEGACY_HELPER}");
     }
 
+    crate::host::private_dir(registry::DIR)?;
+    let records = registry::load()?;
+    peer(&System, &records)?;
     if !configured() {
         System.save(CONFIGURED_STAMP, format!("{}\n", env!("CARGO_PKG_VERSION")).as_bytes())?;
     }
-    Ok(())
+    Ok(records)
 }
 
 /// Upgrades sokmo-agent from apt.sokmo.io. apt installs only packages signed by Sokmo's key, and
@@ -576,13 +578,16 @@ fn reconcile(
     records: &[registry::Record],
     port: Option<u16>,
 ) -> Result<()> {
+    if host.exists(&registry::removing(record.site.id))? {
+        return Ok(());
+    }
     let site = registry::validate(&record.site, records, port)?;
     account(host, &site.user, Some(record.uid), None, false)?;
     let files = registry::render(&site)?;
     let legacy = registry::check_files(host, &site, &files, registry::Access::Update(record, &files))?;
     postgres(
         host,
-        &ownership_sql(&site.user, &record.site.owner, false).map_err(anyhow::Error::msg)?,
+        &ownership_sql(&site.database, &record.site.owner, false).map_err(anyhow::Error::msg)?,
     )?;
 
     let mut updated = record.clone();

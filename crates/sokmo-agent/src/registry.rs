@@ -14,6 +14,7 @@ pub const DIR: &str = "/var/lib/sokmo/sites";
 #[serde(deny_unknown_fields)]
 pub struct Record {
     pub site: SiteSpec,
+    #[serde(default)]
     pub user: String,
     pub uid: u32,
     // Exact bytes from the last successful installation. No secrets live in these files.
@@ -22,6 +23,18 @@ pub struct Record {
 }
 
 impl Record {
+    pub fn decode(text: &str) -> Result<Self> {
+        let mut record: Self = serde_json::from_str(text)?;
+        if record.user.is_empty() && record.site.user.is_none() {
+            record.user = format!("site_{}", record.site.id);
+        }
+        ensure!(
+            record.user == record.site.target()?.user && record.uid != 0,
+            "Invalid registered account"
+        );
+        Ok(record)
+    }
+
     pub fn remember(&mut self, files: &SiteFiles) {
         self.installed = all(files).map(|f| (f.path.clone(), f.contents.clone())).into();
     }
@@ -33,6 +46,18 @@ impl Record {
 
 pub fn path(id: u64) -> String {
     format!("{DIR}/{id}.json")
+}
+
+pub fn removing(id: u64) -> String {
+    format!("{DIR}/{id}.removing")
+}
+
+pub fn account_marker(user: &str) -> String {
+    if user.starts_with("site_") {
+        format!("/var/lib/sokmo/{user}")
+    } else {
+        format!("/var/lib/sokmo/account.{user}")
+    }
 }
 
 /// The panel version of the site's SSH key list the helper applied last.
@@ -48,13 +73,9 @@ pub fn load() -> Result<Vec<Record>> {
             continue;
         }
         let name = file.to_str().context("bad registry path")?;
-        let record: Record = serde_json::from_str(&read(name)?.context("missing registry entry")?)?;
-        let target = record.site.target()?;
+        let record = Record::decode(&read(name)?.context("missing registry entry")?)?;
         ensure!(
-            path(record.site.id) == name
-                && record.user == target.user
-                && record.uid != 0
-                && fs::symlink_metadata(name)?.mode() & 0o7777 == 0o600,
+            path(record.site.id) == name && fs::symlink_metadata(name)?.mode() & 0o7777 == 0o600,
             "Invalid registry entry {name}"
         );
         records.push(record);
@@ -66,16 +87,42 @@ pub fn validate(spec: &SiteSpec, records: &[Record], panel_port: Option<u16>) ->
     let site = spec.target()?;
     ensure!(Some(site.port) != panel_port, "Port reserved by the panel");
     let names = site.hostnames();
+    let old = records.iter().find(|record| record.site.id == spec.id);
+    if old.is_none() {
+        if let Some(owner) = &spec.share_with {
+            ensure!(
+                records.iter().any(|r| r.site.owner == *owner && r.user == site.user),
+                "No registered site for this shared user"
+            );
+        } else {
+            ensure!(!records.iter().any(|r| r.user == site.user), "User already registered");
+            ensure!(
+                !site.user.starts_with("site_") || site.user == format!("site_{}", spec.id),
+                "Wrong legacy user"
+            );
+        }
+    }
+    ensure!(
+        spec.share_with.is_none() || site.database != site.user,
+        "Shared sites require a separate role"
+    );
     for other in records {
         let bound = &other.site;
         if spec.id == bound.id {
             ensure!(
-                spec.slug == bound.slug && spec.owner == bound.owner,
+                spec.slug == bound.slug
+                    && spec.owner == bound.owner
+                    && site.user == other.user
+                    && site.database == bound.database_name()
+                    && spec.share_with == bound.share_with,
                 "Site identity changed"
             );
         } else {
             ensure!(
-                spec.slug != bound.slug
+                site.database != bound.database_name()
+                    && (site.user == other.user || (site.database != other.user && site.user != bound.database_name()))
+                    && (site.user != other.user || old.is_none_or(|r| r.uid == other.uid))
+                    && spec.slug != bound.slug
                     && spec.port != bound.port
                     && spec.owner != bound.owner
                     && !bound.target()?.hostnames().iter().any(|name| names.contains(name)),

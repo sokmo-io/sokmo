@@ -51,15 +51,25 @@ struct Machine {
     calls: RefCell<Vec<String>>,
     reject: Cell<&'static str>,
     timer: Cell<bool>,
+    shop: Cell<bool>,
+    group: Cell<&'static str>,
+    joined: Cell<bool>,
     swap: Cell<Option<&'static str>>,
     pending: Cell<bool>,
     preload: Cell<&'static str>,
     override_preload: Cell<bool>,
+    invalid_peer: Cell<bool>,
     deny_root_keys: Cell<bool>,
     root_login_no: Cell<bool>,
 }
 
 impl Host for Machine {
+    fn kill_user_slice(&self, _: u32) -> Result<()> {
+        Ok(())
+    }
+    fn user_slice_processes(&self, _: u32) -> Result<usize> {
+        Ok(0)
+    }
     fn check_directory(&self, _: &str) -> Result<()> {
         Ok(())
     }
@@ -92,6 +102,39 @@ impl Host for Machine {
             bail!("rejected {call}")
         }
         let output = match (program, args[0]) {
+            ("/usr/sbin/useradd", _) => {
+                assert_eq!(args.last(), Some(&"shop"));
+                self.shop.set(true);
+                ""
+            }
+            ("/usr/sbin/usermod", "-aG") => {
+                self.joined.set(true);
+                ""
+            }
+            ("/usr/bin/gpasswd", "--delete") => {
+                self.joined.set(false);
+                ""
+            }
+            ("/usr/bin/getent", "passwd") if args.get(1) == Some(&"shop") => {
+                if self.shop.get() {
+                    "shop:x:1236:1236:sokmo-owner-1:/home/shop:/usr/sbin/nologin"
+                } else {
+                    ""
+                }
+            }
+            ("/usr/bin/getent", "passwd") if args.get(1) == Some(&"shop_2") => "",
+            ("/usr/bin/getent", "group") if args[1] == self.group.get() => "occupied:x:1237:",
+            ("/usr/bin/getent", "group") if matches!(args[1], "shop" | "shop_2") => "",
+            ("/usr/bin/getent", "group") if args[1] == "1236" => "shop:x:1236:",
+            ("/usr/bin/id", _) if args[1] == "shop" => {
+                if self.joined.get() {
+                    "shop sokmo-sites"
+                } else {
+                    "shop"
+                }
+            }
+            ("/usr/sbin/runuser", _) if args[1] == "shop" || args.contains(&"/usr/bin/readlink") => "",
+            ("/usr/bin/crontab" | "/usr/bin/loginctl", _) => "",
             ("/usr/bin/getent", "passwd") if args.get(1) == Some(&"site_2") => {
                 "site_2:x:1235:1235::/home/site_2:/bin/bash"
             }
@@ -105,7 +148,7 @@ impl Host for Machine {
             ("/usr/sbin/swapon", "--show=NAME") => self.swap.get().unwrap_or("/dev/sda2"),
             ("/usr/bin/dash", "-c") => {
                 assert!(args[1].contains(
-                    "set -- 'site_1' '1234' '123' 'app-1-web.service' 'app-1-worker@1.service' 'app-1-worker@2.service'"
+                    "set -- 'site_1' 'site_1' '1234' '123' 'app-1-web.service' 'app-1-worker@1.service' 'app-1-worker@2.service'"
                 ));
                 let mut report = String::new();
                 for name in ["web", "worker@1", "worker@2"] {
@@ -137,10 +180,23 @@ impl Host for Machine {
             ("/usr/sbin/sysctl", _) => "10",
             ("/usr/bin/pg_lsclusters", _) => "17 main 5433 down postgres\n18 main 5432 online postgres /data",
             ("/usr/sbin/runuser", _) if args.contains(&"pg-config") => {
-                let path = PG;
-                assert_eq!(args[7], "/etc/postgresql/18/main/conf.d");
+                assert_eq!(args[1], "postgres");
+                assert_eq!(args[7], "/etc/postgresql/18/main");
+                let path = match args[9] {
+                    "conf.d/50-sokmo.conf" => PG,
+                    "pg_ident.conf" => IDENT,
+                    "pg_hba.conf" => HBA,
+                    other => panic!("unexpected file {other}"),
+                };
                 return match args[8] {
-                    "read" => Ok(self.config(path)?.map(|s| format!("+{s}")).unwrap_or_default()),
+                    "read" => Ok(self
+                        .config(path)?
+                        .map(|s| format!("+{s}"))
+                        .unwrap_or_else(|| match path {
+                            HBA => "+local all all peer\n".into(),
+                            IDENT => "+".into(),
+                            _ => String::new(),
+                        })),
                     "write" => {
                         self.save(path, input)?;
                         Ok(String::new())
@@ -164,6 +220,11 @@ impl Host for Machine {
                 }
                 self.preload.get()
             }
+            ("/usr/sbin/runuser", _) if args.contains(&"-XAtq") && !input.is_empty() => {
+                let sql = std::str::from_utf8(input)?;
+                assert!(sql.contains("pg_ident_file_mappings") && sql.contains("pg_hba_file_rules"));
+                if self.invalid_peer.get() { "f" } else { "t" }
+            }
             ("/usr/sbin/runuser", _) if args.contains(&"-XAtq") => {
                 if self.pending.get() {
                     "t"
@@ -172,7 +233,12 @@ impl Host for Machine {
                 }
             }
             ("/usr/sbin/runuser", _) => {
-                assert!(std::str::from_utf8(input)?.contains("ALTER ROLE %I CONNECTION LIMIT 31"));
+                let sql = std::str::from_utf8(input)?;
+                self.calls.borrow_mut().push(sql.into());
+                assert!(sql.contains("ALTER ROLE %I CONNECTION LIMIT 31") || sql.contains("NOLOGIN"));
+                if sql.contains("sokmo:owner-2") && self.shop.get() {
+                    assert!(sql.contains("rolname = 'shop_2'") && !sql.contains("rolname = 'shop'"));
+                }
                 ""
             }
             ("/usr/bin/pg_ctlcluster", _) => {
@@ -214,7 +280,7 @@ impl Host for Machine {
                 self.timer.set(true);
                 ""
             }
-            ("/usr/sbin/usermod" | "/usr/bin/gpasswd", _) => "",
+            ("/usr/sbin/usermod" | "/usr/bin/pkill", _) => "",
             (SYSTEMCTL, _) | ("/usr/bin/perl", _) | ("/usr/bin/caddy", _) => "",
             _ => panic!("Unexpected {call}"),
         };
@@ -222,6 +288,8 @@ impl Host for Machine {
     }
 }
 
+const HBA: &str = "/etc/postgresql/18/main/pg_hba.conf";
+const IDENT: &str = "/etc/postgresql/18/main/pg_ident.conf";
 const PG: &str = "/etc/postgresql/18/main/conf.d/50-sokmo.conf";
 const OLD_CADDY: &str =
     "{\n\tadmin unix//run/caddy/admin.sock\n\temail ops@example.com\n}\n\nimport /etc/caddy/sites/*.caddy\n";
@@ -513,8 +581,10 @@ fn a_cron_site_can_be_removed_after_a_failed_upgrade() -> Result<()> {
     configure_server(&host, Ok((vec![record.clone()], None)));
     assert_eq!(tuning_errors(&host).len(), 1);
     host.reject.set("scheduler");
-    let legacy = registry::check_files(&host, &site, &files, registry::Access::Registered(&record))?;
-    crate::unregister(&host, record.site.id, &site, &files, legacy)?;
+    registry::check_files(&host, &site, &files, registry::Access::Registered(&record))?;
+    host.save("/var/lib/sokmo/site_1", b"owner-1:1234")?;
+    crate::unregister(&host, std::slice::from_ref(&record), 1)?;
+    assert!(!host.exists("/var/lib/sokmo/site_1")?);
     assert!(!host.exists(&registry::path(1))?);
     assert!(!host.exists("/etc/cron.d/sokmo-app-1")?);
     Ok(())
@@ -636,5 +706,232 @@ fn diagnosis_requires_a_registered_site_and_only_reads_it() -> Result<()> {
     assert_eq!(data["app_log"][0], "line2");
     assert_eq!(data["app_log"][39], "line41");
     assert!(!host.calls.borrow().iter().any(|line| line.starts_with("write ")));
+    Ok(())
+}
+
+#[test]
+fn friendly_sites_share_only_a_verified_account_and_keep_independent_grants() -> Result<()> {
+    use crate::{SiteKeys, apply, registered, site_keys, unregister};
+    let host = Machine::default();
+    let mut first = crate::tests::spec(1);
+    first.user = Some("shop".into());
+    first.database = Some("shop".into());
+    let mut second = crate::tests::spec(2);
+    second.user = first.user.clone();
+    second.share_with = Some(first.owner.clone());
+    second.database = Some("shop_2".into());
+    let read = |id| registry::Record::decode(&host.config(&registry::path(id))?.unwrap());
+    host.group.set("shop");
+    assert!(
+        apply(&host, first.clone(), &[])
+            .unwrap_err()
+            .to_string()
+            .contains("Unix group shop")
+    );
+    assert!(!host.exists("/var/lib/sokmo/sites/shop.pending")? && !host.shop.get());
+    host.group.set("");
+    host.shop.set(true);
+    assert!(apply(&host, first.clone(), &[]).is_err());
+    host.shop.set(false);
+    assert!(apply(&host, second.clone(), &[]).is_err());
+    apply(&host, first.clone(), &[])?;
+    let one = [read(1)?];
+    assert!(host.shop.get() && host.joined.get());
+    let mut wrong = one.clone();
+    wrong[0].uid += 1;
+    assert!(apply(&host, second.clone(), &wrong).is_err());
+    host.joined.set(false);
+    assert!(apply(&host, second.clone(), &one).is_err());
+    host.joined.set(true);
+    let mut duplicate = second.clone();
+    duplicate.database = first.database.clone();
+    assert!(apply(&host, duplicate.clone(), &one).is_err());
+    duplicate.database = second.database.clone();
+    duplicate.share_with = None;
+    assert!(apply(&host, duplicate, &one).is_err());
+
+    const A: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHGyPZOZ7RwcsKpAgGTF20qbMR/+iyB0Ro2LjbvrAfBv";
+    const B: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKgJOUNrHbxyABo7DqCDM1/zAFBkOxENaJvCSzg3Vve1";
+    let path = "/etc/ssh/sokmo/authorized_keys/shop";
+    host.install(path, Some(&format!("restrict,pty {A} laptop\n")))?;
+    host.install(&registry::keys_version_path(1), Some("4"))?;
+    host.group.set("shop_2");
+    assert!(
+        apply(&host, second.clone(), &one)
+            .unwrap_err()
+            .to_string()
+            .contains("Unix group")
+    );
+    host.group.set("");
+    apply(&host, second.clone(), &one)?;
+    let both = [read(1)?, read(2)?];
+    let (_, site1, files1, _) = registered(&host, &both, 1)?;
+    let (_, site2, files2, _) = registered(&host, &both, 2)?;
+    assert_ne!(site1.database, site2.database);
+    assert_ne!(site1.base_dir, site2.base_dir);
+    assert_eq!(site2.base_dir, "/home/shop/app-2");
+    assert!(files2.web.contents.contains("User=shop\n"));
+    let sync = |site: &sokmo_engine::SiteTarget, version, keys: Vec<&str>| {
+        site_keys(
+            &host,
+            &both,
+            site,
+            1236,
+            SiteKeys {
+                version,
+                keys: keys.into_iter().map(str::to_owned).collect(),
+            },
+        )
+    };
+    sync(&site2, 1, vec![B])?;
+    sync(&site1, 3, vec![])?;
+    let contents = host.config(path)?.unwrap();
+    assert!(contents.contains(A) && contents.contains(B));
+    sync(&site2, 2, vec![A, B])?;
+    assert_eq!(host.config(path)?.unwrap().lines().count(), 2);
+    sync(&site1, 5, vec![])?;
+    assert!(host.config(path)?.unwrap().contains(A));
+    assert!(!host.calls.borrow().iter().any(|call| call.contains("terminate-user")));
+    host.reject.set("terminate-user");
+    assert!(sync(&site2, 3, vec![B]).is_err());
+    host.reject.set("");
+    sync(&site1, 5, vec![])?;
+    assert!(!host.exists(&format!("{}/shop.revoking", registry::DIR))?);
+    assert!(!host.config(path)?.unwrap().contains(A));
+    sync(&site1, 6, vec![A])?;
+    assert_eq!(
+        host.config(IDENT)?.unwrap(),
+        "sokmo postgres postgres\nsokmo shop shop\nsokmo shop shop_2\n"
+    );
+    host.reject.set("daemon-reload");
+    assert!(unregister(&host, &both, 1).is_err());
+    assert!(host.exists(&registry::removing(1))? && !host.exists(&files1.web.path)?);
+    assert!(registered(&host, &both, 1).is_err());
+    assert!(unregister(&host, &both, 2).is_err());
+    assert!(apply(&host, first, &both).is_err());
+    host.reject.set("");
+    reconcile(&host, &both[0], &both, None)?;
+    assert!(!host.exists(&files1.web.path)?);
+    unregister(&host, &both, 1)?;
+    assert!(!host.exists(&registry::removing(1))?);
+    assert_eq!(
+        host.config(IDENT)?.unwrap(),
+        "sokmo postgres postgres\nsokmo shop shop_2\n"
+    );
+    assert!(
+        host.calls
+            .borrow()
+            .iter()
+            .any(|s| s.contains(r#"ALTER ROLE "shop" NOLOGIN"#))
+    );
+    assert!(host.shop.get());
+    assert!(
+        host.calls
+            .borrow()
+            .iter()
+            .any(|call| call.ends_with("/usr/bin/rm -rf -- /home/shop/app-1/releases"))
+    );
+    assert!(!host.exists(&files1.web.path)?);
+    assert_eq!(host.config(path)?.unwrap(), format!("restrict,pty {B}\n"));
+    let remaining = [read(2)?];
+    apply(&host, second, &remaining)?;
+    host.save("/var/lib/sokmo/account.shop", b"owner-1:1236")?;
+    host.reject.set("/usr/bin/pkill");
+    assert!(unregister(&host, &remaining, 2).is_err());
+    assert!(!host.joined.get() && host.exists(&registry::removing(2))?);
+    host.reject.set("");
+    unregister(&host, &remaining, 2)?;
+    assert!(host.shop.get() && !host.exists(path)? && !host.exists(&registry::path(2))?);
+    assert!(!host.exists("/var/lib/sokmo/account.shop")?);
+    assert!(host.exists("/var/lib/sokmo/sites/shop.retired")?);
+    assert!(!host.exists(&registry::removing(2))?);
+    assert_eq!(host.config(IDENT)?.unwrap(), "sokmo postgres postgres\n");
+    let history = host.calls.borrow().join("\n");
+    assert!(history.contains("pkill -KILL -u 1236"));
+    assert!(history.contains("usermod --shell /usr/sbin/nologin shop"));
+    assert!(history.contains("crontab -r -u shop"));
+    assert!(!history.contains("rm -rf -- /home/shop/app-2") && !history.contains("DROP DATABASE"));
+    Ok(())
+}
+
+#[test]
+fn sharing_a_legacy_account_requires_its_record_and_explicit_selection() -> Result<()> {
+    let (host, record) = upgrade();
+    let mut second = crate::tests::spec(2);
+    second.user = Some("site_1".into());
+    second.database = Some("shop_2".into());
+    let records = [record];
+    assert!(crate::apply(&host, second.clone(), &records).is_err());
+    second.share_with = Some(records[0].site.owner.clone());
+    crate::apply(&host, second, &records)?;
+    let saved = registry::Record::decode(&host.config(&registry::path(2))?.unwrap())?;
+    assert_eq!(saved.uid, records[0].uid);
+    assert_eq!(saved.site.target()?.base_dir, "/home/site_1/app-2");
+    assert_eq!(saved.site.database_name(), "shop_2");
+    Ok(())
+}
+
+#[test]
+fn peer_maps_only_registered_pairs_and_reloads_only_on_change() -> Result<()> {
+    let (host, first) = upgrade();
+    let mut second = crate::tests::spec(2);
+    second.user = Some(first.user.clone());
+    second.share_with = Some(first.site.owner.clone());
+    second.database = Some("redis".into());
+    let second = registry::Record {
+        site: second,
+        ..first.clone()
+    };
+    let hba = "# defaults\nlocal all postgres peer\nlocal all all  peer  # socket\nlocal replication all peer\nhost all all 127.0.0.1/32 scram-sha-256\n";
+    let ident = "# preserve\nother admin operator\nsokmo redis redis\n";
+    host.install(HBA, Some(hba))?;
+    host.install(IDENT, Some(ident))?;
+    host.invalid_peer.set(true);
+    assert!(peer(&host, [&first, &second]).is_err());
+    assert!(!host.calls.borrow().iter().any(|s| s.contains("main reload")));
+    assert_eq!(host.config(HBA)?.unwrap(), hba);
+    assert_eq!(host.config(IDENT)?.unwrap(), ident);
+    host.invalid_peer.set(false);
+    host.reject.set("main reload");
+    assert!(peer(&host, [&first, &second]).is_err());
+    assert_eq!(host.config(HBA)?.unwrap(), hba);
+    assert_eq!(host.config(IDENT)?.unwrap(), ident);
+    host.reject.set("");
+    peer(&host, [&first, &second])?;
+    assert_eq!(host.config(HBA)?.unwrap(), hba.replace("peer", "peer map=sokmo"));
+    assert_eq!(
+        host.config(IDENT)?.unwrap(),
+        "# preserve\nother admin operator\nsokmo postgres postgres\nsokmo site_1 redis\nsokmo site_1 site_1\n"
+    );
+    host.calls.borrow_mut().clear();
+    peer(&host, [&second, &first])?;
+    assert!(
+        !host
+            .calls
+            .borrow()
+            .iter()
+            .any(|s| s.starts_with("write ") || s.contains("main reload"))
+    );
+    host.save("/var/lib/sokmo/peer-reload", b"1")?;
+    peer(&host, [&first, &second])?;
+    assert!(host.calls.borrow().iter().any(|s| s.contains("main reload")));
+    assert!(!host.exists("/var/lib/sokmo/peer-reload")?);
+    host.save(&registry::removing(2), b"timer")?;
+    peer(&host, [&first, &second])?;
+    assert!(!host.config(IDENT)?.unwrap().contains("redis"));
+    Ok(())
+}
+
+#[test]
+fn removal_checks_first_and_can_finish_after_the_registry_entry_is_gone() -> Result<()> {
+    let (host, first) = upgrade();
+    host.install("/etc/cron.d/sokmo-app-1", Some("unmanaged"))?;
+    assert!(crate::unregister(&host, &[first], 1).is_err());
+    let path = registry::removing(1);
+    assert!(!host.exists(&path)?);
+    assert!(crate::unregister(&host, &[], 1).is_err());
+    host.save(&path, b"cron")?;
+    crate::unregister(&host, &[], 1)?;
+    assert!(!host.exists(&path)?);
     Ok(())
 }

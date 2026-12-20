@@ -20,6 +20,7 @@ export function SshAccessCard({
     canManage: boolean;
 }) {
     const form = useForm({ ssh_key: access.available[0]?.id ?? '' });
+    const shared = access.shared_sites.join(', ');
     const port = access.port === 22 ? '' : ` -p ${access.port}`;
     const command = `ssh${port} ${access.user}@${access.host}`;
 
@@ -45,7 +46,7 @@ export function SshAccessCard({
                 id="ssh-access-title"
                 title="SSH access"
                 icon="ssh-key"
-                description={`log in as ${access.user}, this site's own user`}
+                description={`log in as ${access.user}`}
             />
             <div className="flex flex-col gap-3 px-4 pt-1 pb-4">
                 {access.pending && (
@@ -62,8 +63,9 @@ export function SshAccessCard({
                 ) : (
                     <p className="max-w-2xl text-[12.5px] leading-relaxed text-fg-muted">
                         People with a granted key can log in as <code>{access.user}</code> to read logs, run commands
-                        and look at files. They cannot see other sites or use sudo. Keys come from each person&rsquo;s
-                        Settings → SSH keys.
+                        and look at files. They cannot use sudo.{' '}
+                        {shared && <strong className="text-fg">This key also gives access to {shared}. </strong>}
+                        Keys come from each person&rsquo;s Settings → SSH keys.
                     </p>
                 )}
 
@@ -84,7 +86,12 @@ export function SshAccessCard({
                                             {key.fingerprint}
                                         </div>
                                     </div>
-                                    {canManage && (
+                                    {!key.direct && (
+                                        <span className="max-w-1/2 text-xs text-fg-muted [overflow-wrap:anywhere]">
+                                            Granted on {key.via.join(', ')}
+                                        </span>
+                                    )}
+                                    {canManage && key.direct && (
                                         <Button size="sm" variant="danger" onClick={() => setRevoking(key)}>
                                             Remove
                                         </Button>
@@ -132,7 +139,17 @@ export function SshAccessCard({
                 locked={busy}
                 icon="ssh-key"
                 title={`Remove ${revoking?.name ?? 'this key'} from this site?`}
-                description={`${revoking?.owner ?? 'Its owner'} can no longer log in as ${access.user}, and every open SSH session as ${access.user} is closed.`}
+                description={
+                    revoking?.via.length
+                        ? 'This key will still work here and on other sites using this user. It is also granted on ' +
+                          revoking.via.join(', ') +
+                          '.'
+                        : 'This key will stop working here' +
+                          (shared ? ' and on ' + shared : '') +
+                          '. All open SSH sessions as ' +
+                          access.user +
+                          ' will close.'
+                }
             >
                 <div className="flex justify-end gap-2">
                     <Button onClick={() => setRevoking(null)} disabled={busy}>
@@ -145,7 +162,7 @@ export function SshAccessCard({
                         onClick={() => revoking && revoke(revoking)}
                         data-autofocus
                     >
-                        Remove access
+                        {revoking?.via.length ? 'Remove grant' : 'Remove access'}
                     </Button>
                 </div>
             </Dialog>

@@ -79,7 +79,10 @@ pub async fn store(
         Some(json!({ "key": key.name, "fingerprint": key.fingerprint })),
     )
     .await?;
-    inertia::flash("success", format!("{} can now log in as site_{}.", key.name, site.id))?;
+    inertia::flash(
+        "success",
+        format!("{} can now log in as {}.", key.name, site.unix_user()),
+    )?;
 
     Ok(redirect!(sites::show, &site))
 }
@@ -115,7 +118,7 @@ pub async fn destroy(
     match result {
         Ok(_) => inertia::flash(
             "success",
-            format!("{} can no longer log in to this site.", ssh_key.name),
+            format!("Removed the grant for {} on {}.", ssh_key.name, site.domain),
         )?,
         // The grant stays removed; Sokmo retries every five minutes until the server has it.
         Err(error) => inertia::flash(
@@ -133,7 +136,7 @@ pub async fn destroy(
 /// The site page's "SSH access" panel.
 #[derive(serde::Serialize)]
 pub struct SshAccess {
-    /// The Unix user developers log in as, `site_<id>`.
+    pub shared_sites: Vec<String>,
     pub user: String,
     pub host: String,
     pub port: i32,
@@ -154,18 +157,24 @@ pub struct KeyOption {
     pub name: String,
     pub fingerprint: String,
     pub owner: String,
+    pub direct: bool,
+    pub via: Vec<String>,
 }
 
 impl SshAccess {
     pub async fn load(site: &Site, can_manage: bool) -> laravel::Result<Self> {
         let server = crate::models::Server::find_or_fail(site.server_id).await?;
-        let granted: Vec<u64> = SiteSshKey::query()
-            .filter(SiteSshKey::site_id.eq(site.id))
+        let peers: Vec<_> = server
+            .sites()
+            .filter(Site::team_id.eq(site.team_id))
+            .order_by(Site::domain)
             .get()
             .await?
-            .iter()
-            .map(|grant| grant.ssh_key_id)
+            .into_iter()
+            .filter(|other| other.unix_user() == site.unix_user())
             .collect();
+        let ids: Vec<_> = peers.iter().map(|other| other.id).collect();
+        let grants = SiteSshKey::query().filter(SiteSshKey::site_id.is_in(ids)).get().await?;
         let members = crate::models::Team::find_or_fail(site.team_id)
             .await?
             .users()
@@ -177,7 +186,23 @@ impl SshAccess {
             .order_by(SshKey::id)
             .get()
             .await?;
+        let fingerprints: std::collections::HashMap<_, _> =
+            team_keys.iter().map(|key| (key.id, &key.fingerprint)).collect();
         let option = |key: &SshKey| KeyOption {
+            direct: grants
+                .iter()
+                .any(|grant| grant.site_id == site.id && grant.ssh_key_id == key.id),
+            via: peers
+                .iter()
+                .filter(|peer| {
+                    grants.iter().any(|grant| {
+                        grant.site_id == peer.id
+                            && (peer.id != site.id || grant.ssh_key_id != key.id)
+                            && fingerprints.get(&grant.ssh_key_id).copied() == Some(&key.fingerprint)
+                    })
+                })
+                .map(|peer| peer.domain.clone())
+                .collect(),
             id: key.public_id.to_string(),
             name: key.name.clone(),
             fingerprint: key.fingerprint.clone(),
@@ -188,27 +213,38 @@ impl SshAccess {
         };
         let keys = team_keys
             .iter()
-            .filter(|key| granted.contains(&key.id))
+            .filter(|key| grants.iter().any(|grant| grant.ssh_key_id == key.id))
             .map(option)
             .collect();
         let available = if can_manage {
             team_keys
                 .iter()
-                .filter(|key| !granted.contains(&key.id))
+                .filter(|key| {
+                    !grants
+                        .iter()
+                        .any(|grant| grant.site_id == site.id && grant.ssh_key_id == key.id)
+                })
                 .map(option)
                 .collect()
         } else {
             Vec::new()
         };
         Ok(Self {
-            user: format!("site_{}", site.id),
+            user: site.unix_user(),
+            shared_sites: peers
+                .iter()
+                .filter(|peer| peer.id != site.id)
+                .map(|peer| peer.domain.clone())
+                .collect(),
             host: server.ip_address.to_string(),
             port: server.ssh_port,
             agent: server.ssh_user == sokmo_engine::agent::USER,
             keys,
             available,
-            pending: site.ssh_keys_synced_version < site.ssh_keys_version,
-            error: site.ssh_keys_error.clone(),
+            pending: peers
+                .iter()
+                .any(|peer| peer.ssh_keys_synced_version < peer.ssh_keys_version),
+            error: peers.iter().find_map(|peer| peer.ssh_keys_error.clone()),
         })
     }
 }

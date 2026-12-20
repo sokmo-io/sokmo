@@ -157,7 +157,7 @@ async fn a_provisioning_server_shows_its_steps(app: Application) -> laravel::Res
                 .equals("agent_version", serde_json::Value::Null)
                 .equals("agent_update_error", serde_json::Value::Null)
                 .equals("tuning_error", serde_json::Value::Null)
-                .equals("agent_required", "0.6.0")
+                .equals("agent_required", "0.7.0")
                 .equals("console_access", false)
                 .has("connection")
                 .equals("reboot_window", false)
@@ -226,7 +226,13 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
         .component("Sites/Create")
         .has_count("servers", 2)
         .first("servers", |server| {
-            server.has("id").equals("name", "sg-prod-1").equals("status", "ready").has("ip_address")
+            server
+                .has("id")
+                .equals("name", "sg-prod-1")
+                .equals("status", "ready")
+                .has("ip_address")
+                .has("taken_names")
+                .has("site_users")
         });
 
     app.get(format!("/sites/{}", shop.public_id))

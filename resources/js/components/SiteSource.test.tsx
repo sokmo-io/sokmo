@@ -1,5 +1,6 @@
 import { renderToStaticMarkup as render } from 'react-dom/server';
 import { beforeEach, expect, it, vi } from 'vite-plus/test';
+import { SshAccessCard } from './SshAccessCard';
 import Create from '@/pages/Sites/Create';
 import { DnsAnswer, RepositoryRows, temporaryAddress, workflowFile, type Detection } from './SiteSource';
 
@@ -32,13 +33,13 @@ beforeEach(() => {
 });
 it('keeps the server and domain through Connect GitHub', () => {
     state.url += '?server=two&domain=shop.test';
-    const html = render(<Create servers={[server, second]} github_connected={false} />);
+    const html = render(<Create reserved_names={['root']} servers={[server, second]} github_connected={false} />);
     expect(html).toContain('Connect GitHub');
     expect(html).toContain('/settings/github?new_site=true&amp;server=two&amp;domain=shop.test');
     expect(html).not.toContain('Create site');
 });
 it('starts with a searchable picker and labels private repositories and push times', () => {
-    const html = render(<Create servers={[server]} github_connected />);
+    const html = render(<Create reserved_names={['root']} servers={[server]} github_connected />);
     expect(html).toContain('Search repositories');
     expect(html).not.toContain('Binary name');
     const rows = render(
@@ -55,7 +56,9 @@ it('starts with a searchable picker and labels private repositories and push tim
 });
 it('selects the repo default and only ready server, hiding detected fields and advanced defaults', () => {
     state.selected = true;
-    const html = render(<Create github_connected servers={[server, { ...second, status: 'failed' }]} />);
+    const html = render(
+        <Create reserved_names={['root']} github_connected servers={[server, { ...second, status: 'failed' }]} />,
+    );
     expect(html).toContain('value="trunk" selected=""');
     expect(html).toContain('value="one" selected=""');
     expect(html).toContain('>Change<');
@@ -69,7 +72,7 @@ it('selects the repo default and only ready server, hiding detected fields and a
 it('offers editable fallbacks, respects a server link and avoids guessing between servers', () => {
     state.selected = true;
     state.detection = { runtime: null, binary: null, go_command: null, workflow: true };
-    const view = () => render(<Create github_connected servers={[server, second]} />);
+    const view = () => render(<Create reserved_names={['root']} github_connected servers={[server, second]} />);
     expect(view()).toContain('Pick a ready server');
     state.url += '?server=two';
     const html = view();
@@ -97,4 +100,45 @@ it('shows the observed records, the exact record to copy and the temporary hostn
     expect(view('missing')).toMatch(/No record yet.*?>A<.*?app.test.*?203.0.113.8.*?Copy/s);
     expect(view('elsewhere')).toContain('Points elsewhere (192.0.2.1)');
     expect(view('matches')).toContain('Points to 203.0.113.8 ✓');
+});
+
+it('summarises the available user on the selected server', () => {
+    state.selected = true;
+    state.url += '?server=two&domain=shop.example.com';
+    const html = render(
+        <Create reserved_names={['root']} github_connected servers={[server, { ...second, taken_names: ['shop'] }]} />,
+    );
+    expect(html).toMatch(/Runs as .*?>shop2<.*?Change site user.*?>Change</s);
+    expect(html).not.toContain('Use the same user');
+});
+
+it('shows the shared SSH login and the site that owns an inherited grant', () => {
+    const html = render(
+        <SshAccessCard
+            siteId="second"
+            canManage
+            access={{
+                shared_sites: ['shop.test'],
+                user: 'store',
+                host: server.ip_address,
+                port: 22,
+                agent: true,
+                keys: [
+                    {
+                        id: 'one',
+                        name: 'Laptop',
+                        owner: 'Ana',
+                        fingerprint: 'SHA256:test',
+                        direct: false,
+                        via: ['shop.test'],
+                    },
+                ],
+                available: [],
+            }}
+        />,
+    );
+    expect(html).toContain('ssh store@203.0.113.8');
+    expect(html).toContain('This key also gives access to shop.test.');
+    expect(html).toContain('Granted on shop.test');
+    expect(html).not.toContain('>Remove<');
 });

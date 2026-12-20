@@ -4,7 +4,7 @@
 //! scheduler timer and service. [`SiteTemplates::render`] fills their `{{placeholders}}` from a checked
 //! [`SiteTarget`], and [`SitePlan`] installs them after [`root_account`]:
 //!
-//! 1. `user`: the site's own Unix user, `site_<id>`, with its home at mode 750.
+//! 1. `user`: the site's managed Unix user, with its home at mode 750.
 //! 2. `directories`: `releases/` and `shared/storage/{app,logs}` as the site's user, and the
 //!    first `shared/.env` (mode 600) when one is given and none exists yet.
 //! 3. `units`: `/etc/systemd/system/<slug>-web.service` and the template unit
@@ -235,14 +235,15 @@ pub enum SiteSetupOutcome {
 /// Check the database role even on repeat setups where the panel already has a database.
 pub fn root_account(site: &SiteTarget, owner: &str) -> Result<RemoteCommand, ValidationError> {
     site.validate()?;
-    let sql = crate::database::ownership_sql(&site.user, owner, false).map_err(|_| ValidationError::Registration)?;
+    let sql = crate::database::account_sql(site, owner, false).map_err(|_| ValidationError::Registration)?;
     Ok(RemoteCommand {
         key: "site.user".into(),
         script: format!(
-            "set -eu\ncd /\nrunuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 -d postgres\nexec sh -c {} account {} {}",
+            "set -eu\ncd /\nrunuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 -d postgres\nexec sh -c {} account {} {} {}",
             quote(include_str!("../../../ops/provision/site-account.sh")),
             quote(&site.user),
-            quote(owner)
+            quote(owner),
+            quote(&site.database)
         ),
         display: format!("Check the role and set up user {}", site.user),
         stdin: Some(sql.into_bytes()),
@@ -585,6 +586,8 @@ mod tests {
             domain: "app.example.com".into(),
             runtime: Runtime::Go,
             binary_name: "app".into(),
+            id: 1,
+            database: "site_1".into(),
             user: "site_1".into(),
             base_dir: "/home/site_1/app-example-com".into(),
             port: 8001,

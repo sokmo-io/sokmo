@@ -49,7 +49,11 @@ pub async fn enroll(remote: &dyn Remote, server: &mut Server) -> laravel::Result
         if site.setup_status == SetupStatus::Ok {
             imports.push(format!("{}:{}", site.id, site.public_id));
         }
-        applications.push(agent::apply(site.id, site.public_id.to_string(), &site.target()?)?);
+        applications.push(agent::apply(
+            site.shared_with.map(|id| id.to_string()),
+            site.public_id.to_string(),
+            &site.target()?,
+        )?);
     }
 
     if server.agent_phase != Some(AgentPhase::Bootstrapped) {

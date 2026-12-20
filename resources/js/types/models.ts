@@ -169,6 +169,8 @@ export interface SiteRow {
 }
 
 export interface ServerOption {
+    taken_names?: string[];
+    site_users?: { id: PublicId; domain: string; user: string }[];
     ip_address: string;
     id: PublicId;
     name: string;

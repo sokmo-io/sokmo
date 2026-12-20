@@ -23,6 +23,8 @@ fn site(runtime: Runtime) -> SiteTarget {
         domain: "example.com".into(),
         runtime,
         binary_name: "example-app".into(),
+        id: 1,
+        database: "site_1".into(),
         user: "site_1".into(),
         base_dir: "/home/site_1/example-com".into(),
         port: 8000,

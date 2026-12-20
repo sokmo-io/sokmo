@@ -189,6 +189,47 @@ while read -r line type address method error; do
 done <<<"$rules"
 [[ -z $loose ]] ||
     fail 3 "/etc/postgresql/$pg_version/main/pg_hba.conf lets more in than Sokmo expects:$loose use peer for the local socket and scram-sha-256 for 127.0.0.1 and ::1 only."
-info "PostgreSQL accepts the local socket (peer) and loopback with SCRAM passwords only"
+# Bootstrap the administrative mapping before enabling mapped peer login.
+# On a rerun the agent's existing site entries must survive.
+runuser -u postgres -- bash -se -- "$pg_version" <<'PEER'
+set -eu
+cd "/etc/postgresql/$1/main"
+for file in pg_hba.conf pg_ident.conf; do
+    [[ -f $file && ! -L $file ]]
+done
+tmp=$(mktemp -d .peer.XXXXXXXX)
+trap 'rm -rf "$tmp"' EXIT
+cp pg_ident.conf "$tmp/ident"
+if ! grep -Eq '^[[:space:]]*sokmo[[:space:]]+postgres[[:space:]]+postgres[[:space:]]*(#.*)?$' "$tmp/ident"; then
+    printf '\nsokmo postgres postgres\n' >>"$tmp/ident"
+fi
+sed -E 's/^([[:space:]]*local[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+peer)([[:space:]]*(#.*)?)$/\1 map=sokmo\2/' pg_hba.conf >"$tmp/hba"
+changed=false
+restore() {
+    for file in pg_hba.conf pg_ident.conf; do
+        if [[ -f $tmp/$file ]]; then mv -fT "$tmp/$file" "$file"; fi
+    done
+}
+trap 'restore; rm -rf "$tmp"' EXIT
+install_rule() {
+    if ! cmp -s "$1" "$2"; then
+        cp -p "$2" "$tmp/$2"
+        chmod 600 "$1"
+        mv -fT "$1" "$2"
+        changed=true
+    fi
+}
+install_rule "$tmp/ident" pg_ident.conf
+install_rule "$tmp/hba" pg_hba.conf
+valid=$(psql -p 5432 -XAtc "
+    SELECT NOT EXISTS (SELECT FROM pg_hba_file_rules WHERE error IS NOT NULL OR
+        (type = 'local' AND auth_method = 'peer' AND options IS DISTINCT FROM ARRAY['map=sokmo']))
+    AND NOT EXISTS (SELECT FROM pg_ident_file_mappings WHERE error IS NOT NULL)
+    AND EXISTS (SELECT FROM pg_ident_file_mappings WHERE map_name = 'sokmo' AND sys_name = 'postgres' AND pg_username = 'postgres')")
+[[ $valid == t ]] || { echo "Invalid Sokmo peer authentication configuration" >&2; exit 3; }
+if $changed; then pg_ctlcluster "$1" main reload; fi
+trap 'rm -rf "$tmp"' EXIT
+PEER
+info "PostgreSQL accepts mapped local peer login and loopback SCRAM passwords only"
 
 ok "PostgreSQL $pg_version ready"
