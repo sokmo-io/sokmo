@@ -426,7 +426,7 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                             aria-haspopup="dialog"
                             aria-keyshortcuts="Meta+K Control+K"
                         >
-                            Deploy…
+                            Deploy a site
                         </Button>
                     )}
                     {summary.servers_total > 0 ? (
@@ -815,18 +815,21 @@ function NeedsALook({
     return (
         <aside
             aria-labelledby="look-title"
-            className="min-w-0 border-t border-line px-4 py-3.5 xl:border-t-0 xl:border-l"
+            className="flex min-w-0 flex-col border-t border-line px-4 py-3.5 xl:border-t-0 xl:border-l"
         >
             <p id="look-title" className="lbl">
                 Needs a look
             </p>
             {groups.length === 0 ? (
-                <p className="mt-3 flex items-center gap-2 text-[12.5px] text-fg-muted">
-                    <span className="grid size-5 place-items-center rounded-md bg-success-muted text-success-fg">
-                        <Check size={12} aria-hidden="true" />
+                <div className="flex flex-1 flex-col items-center justify-center gap-2 py-8 text-center">
+                    <span className="grid size-10 place-items-center rounded-xl bg-success-muted text-success-fg">
+                        <Check size={20} aria-hidden="true" />
                     </span>
-                    Nothing. Every site answers its check.
-                </p>
+                    <p className="mt-1 font-medium text-fg">All clear</p>
+                    <p className="max-w-[200px] text-[12.5px] text-fg-muted">
+                        Every site answers its health check. Problems will show up here.
+                    </p>
+                </div>
             ) : (
                 groups.map((group, gi) => (
                     <div key={group.key} className={cn(gi > 0 && 'mt-3 border-t border-line pt-2.5')}>
