@@ -160,9 +160,14 @@ async fn create_database(connection: &Connection, site: &mut Site) -> laravel::R
         return Ok(());
     }
 
-    let name = commands::database_name(&site.slug());
+    let name = commands::database_name(site.id);
     let password = laravel::str::random(32);
-    let created = commands::capture(&*connection.runner, &commands::create_database(&name, &password)?).await?;
+    let owner = site.public_id.to_string();
+    let created = commands::capture(
+        &*connection.runner,
+        &commands::create_database(&name, &password, &owner)?,
+    )
+    .await?;
     if !created.succeeded {
         let reason = created.last_line().replace(&password, "[redacted]");
         return Err(laravel::Error::msg(format!(

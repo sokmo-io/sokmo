@@ -56,20 +56,18 @@ pub fn is_identifier(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
-/// The database and role name for a site: its slug with `_` for `-`, such as `shop_example_com`.
-pub fn database_name(slug: &str) -> String {
-    let mut name: String = slug.replace('-', "_");
-    if !name.starts_with(|c: char| c.is_ascii_lowercase()) {
-        name.insert_str(0, "s_");
-    }
-    name.truncate(63);
-    name.trim_end_matches('_').to_owned()
+/// The database and role name for a site, from its row ID: `site_12`. A site's ID never changes and
+/// no two sites share one, unlike names made from domains (`1.example.com` and `s-1.example.com`
+/// once both became `s_1_example_com`).
+pub fn database_name(site_id: u64) -> String {
+    format!("site_{site_id}")
 }
 
 /// Creates the role and database `name` (the role owns the database) and sets the role's password,
-/// as the `postgres` superuser. Safe to run again: an existing role gets the new password, and an
-/// existing database is kept.
-pub fn create_database(name: &str, password: &str) -> laravel::Result<RemoteCommand> {
+/// as the `postgres` superuser. The role carries `owner` in its comment, so a second run for the same
+/// site carries on where the first stopped, while a role or database of that name that Sokmo did not
+/// make for this site stops the setup instead of being taken over.
+pub fn create_database(name: &str, password: &str, owner: &str) -> laravel::Result<RemoteCommand> {
     if !is_identifier(name) {
         return Err(laravel::Error::msg(format!(
             "{name:?} is not a database name Sokmo can use."
@@ -78,14 +76,38 @@ pub fn create_database(name: &str, password: &str) -> laravel::Result<RemoteComm
     if password.is_empty() || !password.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return Err(laravel::Error::msg("The database password must be letters and digits."));
     }
+    if owner.is_empty() || !owner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return Err(laravel::Error::msg(
+            "The database owner mark must be letters, digits and dashes.",
+        ));
+    }
+    let mark = format!("sokmo:{owner}");
 
-    // `name` and `password` are checked above; they are still quoted as SQL literals and identifiers.
+    // `name`, `password` and `mark` are checked above; they are still quoted as SQL literals and
+    // identifiers.
     let sql = format!(
-        "SELECT format('CREATE ROLE %I LOGIN', '{name}') WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{name}')\\gexec\n\
-         ALTER ROLE \"{name}\" WITH LOGIN PASSWORD '{password}';\n\
-         SELECT format('CREATE DATABASE %I OWNER %I', '{name}', '{name}') WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '{name}')\\gexec\n\
-         REVOKE ALL ON DATABASE \"{name}\" FROM PUBLIC;\n\
-         GRANT ALL ON DATABASE \"{name}\" TO \"{name}\";\n"
+        r#"DO $sokmo$
+DECLARE note text;
+BEGIN
+  IF EXISTS (SELECT FROM pg_roles WHERE rolname = '{name}') THEN
+    SELECT shobj_description(oid, 'pg_authid') INTO note FROM pg_roles WHERE rolname = '{name}';
+    IF note IS DISTINCT FROM '{mark}' THEN
+      RAISE EXCEPTION 'A PostgreSQL role named {name} already exists on this server and Sokmo did not make it for this site. Remove or rename it, then run the setup again.';
+    END IF;
+  ELSE
+    EXECUTE format('CREATE ROLE %I LOGIN', '{name}');
+    EXECUTE format('COMMENT ON ROLE %I IS %L', '{name}', '{mark}');
+  END IF;
+  IF EXISTS (SELECT FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba WHERE d.datname = '{name}' AND r.rolname <> '{name}') THEN
+    RAISE EXCEPTION 'A PostgreSQL database named {name} already exists on this server with another owner. Remove or rename it, then run the setup again.';
+  END IF;
+END
+$sokmo$;
+ALTER ROLE "{name}" WITH LOGIN PASSWORD '{password}';
+SELECT format('CREATE DATABASE %I OWNER %I', '{name}', '{name}') WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '{name}')\gexec
+REVOKE ALL ON DATABASE "{name}" FROM PUBLIC;
+GRANT ALL ON DATABASE "{name}" TO "{name}";
+"#
     );
 
     Ok(RemoteCommand {
@@ -180,17 +202,30 @@ mod tests {
 
     #[test]
     fn database_names_are_safe_identifiers() {
-        assert_eq!(database_name("shop-example-com"), "shop_example_com");
-        assert_eq!(database_name("1st-example-com"), "s_1st_example_com");
-        assert!(is_identifier(&database_name(&"a".repeat(63))));
+        assert_eq!(database_name(12), "site_12");
+        let sql = String::from_utf8(
+            create_database("site_12", "Pw123abc", "0193f2a1-7c4d")
+                .unwrap()
+                .stdin
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            sql.contains("COMMENT ON ROLE %I IS %L', 'site_12', 'sokmo:0193f2a1-7c4d'"),
+            "{sql}"
+        );
+        assert!(sql.contains("Sokmo did not make it for this site"), "{sql}");
+        assert!(sql.contains(")\\gexec\n"), "{sql}");
+        assert!(create_database("site_12", "Pw123abc", "x'; DROP ROLE postgres; --").is_err());
+        assert!(is_identifier(&database_name(u64::MAX)));
         assert!(!is_identifier("x\"; DROP"));
-        assert!(create_database("bad name", "pw").is_err());
-        assert!(create_database("shop", "pw'--").is_err());
+        assert!(create_database("bad name", "pw", "owner").is_err());
+        assert!(create_database("shop", "pw'--", "owner").is_err());
     }
 
     #[test]
     fn the_password_travels_on_stdin_only() {
-        let command = create_database("shop_example_com", "Secr3tPassw0rd").unwrap();
+        let command = create_database("shop_example_com", "Secr3tPassw0rd", "owner").unwrap();
         assert!(!command.script.contains("Secr3tPassw0rd"));
         assert!(!command.display.contains("Secr3tPassw0rd"));
         let sql = String::from_utf8(command.stdin.unwrap()).unwrap();

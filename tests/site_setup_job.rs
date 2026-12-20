@@ -34,9 +34,11 @@ async fn setting_up_a_site_creates_its_database_units_caddy_block_and_env(app: A
 
     let history = runner.history();
     let slug = site.slug();
-    let name = slug.replace('-', "_");
+    // Named by the site's ID, and marked as made for this site.
+    let name = format!("site_{}", site.id);
     let sql = stdin(&history[0]);
     assert!(sql.contains(&format!("ALTER ROLE \"{name}\" WITH LOGIN PASSWORD '")));
+    assert!(sql.contains(&format!("'sokmo:{}'", site.public_id)));
     assert!(history[0].script.contains("runuser -u postgres -- psql"));
     assert!(
         history[2]
