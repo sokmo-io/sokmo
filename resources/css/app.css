@@ -1272,7 +1272,7 @@ html[data-input='keyboard'] .ui-press:active {
         [role='button'],
         [role='option'],
         label:has(input:is([type='checkbox'], [type='radio']))
-    ):not(.tap-compact) {
+    ):not(.tap-compact, button[aria-pressed], [role='radiogroup'] label, [role='group'] > button) {
         min-height: 44px;
         min-width: 44px;
     }
@@ -1297,12 +1297,14 @@ html[data-input='keyboard'] .ui-press:active {
         background-repeat: no-repeat;
     }
     /* Small visible control, full 44px hit area. */
-    .tap-compact {
+    /* Small controls (small buttons, toggles, segmented choices) keep their size on phones;
+       an invisible margin around them still gives a 44px touch area. */
+    :is(.tap-compact, button[aria-pressed], [role='radiogroup'] label, [role='group'] > button) {
         position: relative;
         min-height: 0;
         min-width: 0;
     }
-    .tap-compact::after {
+    :is(.tap-compact, button[aria-pressed], [role='radiogroup'] label, [role='group'] > button)::after {
         content: '';
         position: absolute;
         inset: -6px -2px;

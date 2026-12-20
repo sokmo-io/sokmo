@@ -439,7 +439,7 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                                     {(['config', 'secret'] as const).map((option) => (
                                         <label
                                             key={option}
-                                            className="ui-press flex h-8 cursor-pointer items-center gap-1 rounded-md px-3 text-[12px] font-medium text-fg-muted has-checked:bg-panel has-checked:text-fg has-checked:shadow-sm has-focus-visible:outline-2 has-focus-visible:outline-accent"
+                                            className="ui-press tap-compact flex h-7 cursor-pointer items-center gap-1 rounded-md px-3 text-[12px] font-medium text-fg-muted has-checked:bg-panel has-checked:text-fg has-checked:shadow-sm has-focus-visible:outline-2 has-focus-visible:outline-accent"
                                         >
                                             <input
                                                 className="sr-only"

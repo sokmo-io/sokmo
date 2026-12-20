@@ -149,11 +149,12 @@ interface CopyButtonProps {
     value: string;
     label?: string;
     variant?: ButtonVariant;
+    size?: 'sm' | 'md';
     className?: string;
 }
 
 /** Copies a value and says so. */
-export function CopyButton({ value, label = 'Copy', variant = 'default', className }: CopyButtonProps) {
+export function CopyButton({ value, label = 'Copy', variant = 'default', size, className }: CopyButtonProps) {
     const [copied, setCopied] = useState(false);
 
     useEffect(() => {
@@ -167,6 +168,7 @@ export function CopyButton({ value, label = 'Copy', variant = 'default', classNa
     return (
         <Button
             variant={variant}
+            size={size}
             icon={copied ? Check : Copy}
             className={className}
             onClick={() => {

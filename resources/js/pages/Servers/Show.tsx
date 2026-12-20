@@ -1671,13 +1671,25 @@ function ReadOnlyNote({ children }: { children: ReactNode }) {
 }
 
 /** A long single line (a key, a command) that wraps, with a copy button beside it (under it on phones). */
+/** A command as a small terminal: a header with what it is and a Copy button, the command below. */
 function CommandBox({ value, label, primary = false }: { value: string; label: string; primary?: boolean }) {
     return (
-        <div className="flex flex-wrap items-start justify-end gap-2">
-            <code className="min-w-0 flex-[1_1_260px] select-all rounded-md border border-line bg-code px-3 py-2 font-mono text-[11.5px] leading-relaxed break-all text-code-fg">
+        <div className="overflow-hidden rounded-md border border-line bg-code">
+            <div className="flex items-center justify-between gap-2 border-b border-line px-3 py-1.5">
+                <span className="font-mono text-[11px] text-fg-subtle">
+                    {value.startsWith('ssh-') ? 'key' : 'bash'}
+                </span>
+                <CopyButton
+                    value={value}
+                    label={label}
+                    size="sm"
+                    variant={primary ? 'primary' : 'default'}
+                    className="tap-compact pointer-coarse:h-8!"
+                />
+            </div>
+            <code className="block select-all px-3 py-2.5 font-mono text-[11.5px] leading-relaxed break-all text-code-fg">
                 {value}
             </code>
-            <CopyButton value={value} label={label} variant={primary ? 'primary' : 'default'} />
         </div>
     );
 }
@@ -1784,8 +1796,13 @@ function Waiting({ server, reveal }: { server: ServerDetail; reveal: boolean }) 
                                     </details>
                                 </div>
                             )}
-                            <p role="status">
-                                Waiting for your server…{' '}
+                            <p role="status" className="flex flex-wrap items-center gap-x-2">
+                                {/* A slow pulse says the page is listening, not stuck. */}
+                                <i
+                                    aria-hidden="true"
+                                    className="size-2 shrink-0 animate-pulse-dot rounded-full bg-attention-fg motion-reduce:animate-none"
+                                />
+                                Waiting for your server…
                                 <span className="text-fg-muted">
                                     Token expires in {minutes > 0 ? minutes : '<1'} min
                                 </span>
@@ -1796,7 +1813,7 @@ function Waiting({ server, reveal }: { server: ServerDetail; reveal: boolean }) 
                     )}
                     <ActionBar cancel="/servers" busy={renew.processing}>
                         <Button
-                            variant={currentCommand && state.active && !expired ? 'invisible' : 'primary'}
+                            variant={currentCommand && state.active && !expired ? 'default' : 'primary'}
                             loading={renew.processing}
                             onClick={replace}
                         >

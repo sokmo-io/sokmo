@@ -59,7 +59,7 @@ it('only renders a fresh command for the right draft, then shows the failed chec
     expect(waiting).toContain('Waiting for your server');
     const buttons = waiting.match(/<button\b.*?<\/button>/g) ?? [];
     expect(buttons.find((button) => button.includes('>Copy<'))).toContain('bg-accent');
-    expect(buttons.find((button) => button.includes('Get a new command'))).toContain('bg-transparent');
+    expect(buttons.find((button) => button.includes('Get a new command'))).not.toContain('bg-accent');
     expect(waiting).not.toContain('Start provisioning');
     const retry = { ...connection, reported: true, failures: ['Free disk space.'] };
     const failed = view({ connection: retry });
