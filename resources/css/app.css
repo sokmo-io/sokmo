@@ -1360,6 +1360,10 @@ html[data-input='keyboard'] .ui-press:active {
     .page-actions {
         justify-content: flex-start;
     }
+    /* Sign-in style pages: the submit button spans the column. */
+    .auth-column .action-bar > :is(a, button) {
+        flex: 1 1 0;
+    }
 }
 
 @media (prefers-reduced-motion: no-preference) {

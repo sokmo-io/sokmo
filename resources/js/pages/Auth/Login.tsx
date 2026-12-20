@@ -54,11 +54,11 @@ export default function Login({ errors }: LoginPageProps) {
     return (
         <AuthFrame>
             <div className="flex flex-col gap-6">
-                <div className="flex flex-col gap-1.5">
+                <div className="flex flex-col gap-1.5 text-center">
                     <h1 id="login-title" className="text-display">
-                        Sign in
+                        Sign in to Sokmo
                     </h1>
-                    <p className="text-[12.5px] text-fg-muted">Use the email and password of your Sokmo account.</p>
+                    <p className="text-[12.5px] text-fg-muted">Use the email and password of your account.</p>
                 </div>
 
                 {notice && (

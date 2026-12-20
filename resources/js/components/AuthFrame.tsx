@@ -1,65 +1,95 @@
 import type { ReactNode } from 'react';
 
-import { HealthFieldArt } from '@/components/illustrations';
+import { Icon, type IconSource } from '@/components/Icon';
 import { Logo } from '@/components/Logo';
 import { cn } from '@/lib/cn';
 
-/** Standalone account and error pages. The example fleet is hidden on phones. */
+/** What Sokmo does, in four lines: the account pages' right-hand column on wide screens. */
+const features: Array<{ icon: IconSource; title: string; text: string }> = [
+    {
+        icon: 'github',
+        title: 'Push to deploy',
+        text: 'A green GitHub Actions build ships itself. No build on the server.',
+    },
+    {
+        icon: 'rollback',
+        title: 'Safe releases',
+        text: 'A failed health check puts the last good release back in seconds.',
+    },
+    {
+        icon: 'server',
+        title: 'PHP, Rust and Go',
+        text: 'Laravel apps side by side on servers you own, with PostgreSQL and HTTPS.',
+    },
+    {
+        icon: 'agent',
+        title: 'Built for agents',
+        text: 'Claude Code and Codex deploy over MCP, and every step goes in the Diary.',
+    },
+];
+
+/**
+ * Standalone account and error pages. Account pages (`aside`, the default): the form in a calm
+ * column on the left, what Sokmo does on the right (wide screens only). Error pages: one column.
+ */
 export function AuthFrame({
     children,
     aside = true,
     panel = true,
 }: {
     children: ReactNode;
+    /** Account page: narrow form column plus the feature column. False for error pages. */
     aside?: boolean;
+    /** Put the content on a card. */
     panel?: boolean;
 }) {
     return (
-        <div
-            className={cn(
-                'grid min-h-dvh grid-cols-1 bg-canvas text-fg',
-                aside && 'lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]',
-            )}
-        >
-            <div className="flex min-w-0 flex-col px-4 py-6 max-lg:pt-[calc(1.5rem+env(safe-area-inset-top))] max-lg:pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:px-10 lg:px-14">
-                <a href="/" className="self-start rounded-md" aria-label="Sokmo">
-                    <Logo size={22} />
-                </a>
+        <div className={cn('grid min-h-dvh grid-cols-1 bg-canvas text-fg', aside && 'lg:grid-cols-2')}>
+            <div className="flex min-w-0 flex-col px-4 max-sm:pt-[env(safe-area-inset-top)] max-sm:pb-[env(safe-area-inset-bottom)]">
                 <main
                     className={cn(
-                        'flex w-full flex-1 flex-col justify-center pt-6 pb-16 lg:pt-16 lg:pb-10 lg:py-16',
-                        aside ? 'mx-auto max-w-[400px]' : 'mx-auto max-w-3xl',
+                        'mx-auto flex w-full flex-1 flex-col justify-center gap-8 py-12',
+                        aside
+                            ? // The submit button spans the column, as sign-in forms usually do.
+                              'auth-column max-w-[380px] [&_.action-bar]:justify-stretch [&_.action-bar>:is(a,button)]:flex-1'
+                            : 'max-w-2xl',
                     )}
                 >
-                    {panel ? <div className="plane flex flex-col p-5 sm:p-6">{children}</div> : children}
+                    <a href="/" className="self-center rounded-md" aria-label="Sokmo">
+                        <Logo size={26} />
+                    </a>
+                    {panel ? <div className="plane flex flex-col p-6 sm:p-7">{children}</div> : children}
                 </main>
             </div>
             {aside && (
                 <aside
-                    aria-label="About Sokmo"
-                    className="relative hidden flex-col justify-center gap-9 overflow-hidden border-l border-line bg-sunken px-14 py-14 lg:flex xl:px-20"
+                    aria-label="What Sokmo does"
+                    className="hidden flex-col justify-center border-l border-line bg-sunken px-14 py-16 lg:flex xl:px-20"
                 >
-                    <figure className="flex w-full max-w-[30rem] flex-col gap-4">
-                        <figcaption className="flex items-center justify-between">
-                            <span className="lbl">Site health</span>
-                            <span className="text-xs text-fg-muted">Example fleet</span>
-                        </figcaption>
-                        <HealthFieldArt />
-                        <ul aria-hidden="true" className="flex flex-wrap gap-x-4 gap-y-1.5 text-[12px] text-fg-muted">
-                            <li className="inline-flex items-center gap-1.5">
-                                <i className="size-[9px] rounded-[2px] bg-cell-ok" />
-                                Healthy
-                            </li>
-                            <li className="inline-flex items-center gap-1.5">
-                                <i className="ui-stripes size-[9px] rounded-[2px]" />
-                                Deploying
-                            </li>
-                            <li className="inline-flex items-center gap-1.5">
-                                <i className="size-[9px] rounded-[2px] bg-cell-warn" />
-                                Slow
-                            </li>
+                    <div className="flex max-w-[26rem] flex-col gap-8">
+                        <p className="text-[22px] leading-snug font-semibold tracking-[-0.02em] text-balance text-fg">
+                            Deploy Laravel apps to your own servers, and keep them up.
+                        </p>
+                        <ul className="flex flex-col gap-5">
+                            {features.map((feature) => (
+                                <li key={feature.title} className="flex gap-3.5">
+                                    <span
+                                        aria-hidden="true"
+                                        className="grid size-8 shrink-0 place-items-center rounded-md border border-line bg-panel text-fg-2"
+                                    >
+                                        <Icon name={feature.icon} size={16} />
+                                    </span>
+                                    <span className="flex flex-col gap-0.5">
+                                        <span className="text-[13px] font-medium text-fg">{feature.title}</span>
+                                        <span className="text-[12.5px] leading-relaxed text-fg-muted">
+                                            {feature.text}
+                                        </span>
+                                    </span>
+                                </li>
+                            ))}
                         </ul>
-                    </figure>
+                        <p className="text-[12px] text-fg-subtle">Open source · MIT · self-hosted</p>
+                    </div>
                 </aside>
             )}
         </div>

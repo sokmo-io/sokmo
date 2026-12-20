@@ -122,10 +122,11 @@ it('returns direct visits to Overview and keeps About credits after the running 
     expect(html).toContain('href="/" aria-label="Back to Overview"');
     expect(html).toMatch(/Sokmo v3\.2\.1.*?<aside.*?Brand credits.*?Rust project.*?PHP Group.*?CC BY-SA 4.0/s);
 });
-it('labels the sign-in illustration as an example', () => {
+it('pairs the sign-in column with what Sokmo does, not a decorative fleet', () => {
     const html = render(<AuthFrame>Sign in</AuthFrame>);
-    expect(html).toContain('Example fleet');
-    expect(html).not.toContain('LIVE');
+    expect(html).toMatch(/aria-label="What Sokmo does".*?Push to deploy.*?Safe releases.*?Built for agents/s);
+    expect(html).not.toContain('Example fleet');
+    expect(html).toContain('max-w-[380px]');
 });
 it.each([1, 5, 6])('keeps named rows through five sites on the shared server card (%i sites)', (count) => {
     const sites = Array.from({ length: count }, (_, i) => ({
