@@ -59,7 +59,7 @@ async fn switches_only_after_registering_existing_sites(app: Application) -> lar
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-agent 0.1.0 protocol 1"),
+        FakeResponse::ok().stdout("sokmo-agent 0.4.0 protocol 1 configured"),
     );
     let (server, site) = existing().await?;
     app.job(SwitchServerAgent { server: server.clone() })
@@ -87,7 +87,7 @@ async fn an_import_failure_keeps_root_and_reports_the_reason(app: Application) -
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-agent 0.1.0 protocol 1"),
+        FakeResponse::ok().stdout("sokmo-agent 0.4.0 protocol 1 configured"),
     );
     runner.on_key("site.apply", FakeResponse::exit(1).stderr("Unmanaged unit"));
     let (server, _) = existing().await?;
@@ -178,7 +178,7 @@ fn compatible(app: &Application) -> sokmo_engine::FakeRunner {
     let runner = support::FakeRemote::new().install(app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-agent 0.1.0 protocol 1"),
+        FakeResponse::ok().stdout("sokmo-agent 0.4.0 protocol 1 configured"),
     );
     runner
 }

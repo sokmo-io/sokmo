@@ -196,6 +196,16 @@ pub fn parse_version(output: &str) -> Option<(u64, u64, u64)> {
     numbers.next().is_none().then_some(version)
 }
 
+/// The protocol number in `sokmo-agent 0.4.0 protocol 1 configured`, the output of [`version`].
+pub fn parse_protocol(output: &str) -> Option<u32> {
+    let line = output.lines().rev().find(|line| line.starts_with("sokmo-agent "))?;
+    let fields: Vec<_> = line.split_whitespace().collect();
+    match fields.as_slice() {
+        [_, _, "protocol", number, ..] => number.parse().ok(),
+        _ => None,
+    }
+}
+
 /// Whether the agent reports that its `configure` finished: the last word of `version`'s line,
 /// `configured`. Helpers before 0.3.0 do not say; they count as not configured.
 pub fn is_configured(output: &str) -> bool {
@@ -249,6 +259,9 @@ mod version_tests {
         assert!(is_configured("sokmo-agent 0.3.0 protocol 1 configured"));
         assert!(!is_configured("sokmo-agent 0.3.0 protocol 1 unconfigured"));
         assert!(!is_configured("sokmo-agent 0.2.0 protocol 1"));
+        assert_eq!(parse_protocol("sokmo-agent 0.4.0 protocol 1 configured"), Some(1));
+        assert_eq!(parse_protocol("sokmo-agent 0.4.0 protocol 1"), Some(1));
+        assert_eq!(parse_protocol("sokmo-agent 0.4.0"), None);
         assert!(parse_version("sokmo-agent 0.2.0 protocol 1").unwrap() < REQUIRED_AGENT);
     }
 }

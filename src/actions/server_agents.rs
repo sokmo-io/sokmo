@@ -101,10 +101,18 @@ fn bootstrap_key(server: &Server) -> laravel::Result<&str> {
 
 async fn verify(remote: &dyn Remote, server: &Server) -> laravel::Result<Connection> {
     let connection = remote.connect(server).await?;
-    let version = require(&connection, &agent::version()).await?;
-    let fields: Vec<_> = version.last_line().split_whitespace().collect();
-    if !matches!(fields.as_slice(), ["sokmo-agent", _, "protocol", v] if v.parse::<u32>() == Ok(agent::PROTOCOL)) {
+    let output = require(&connection, &agent::version()).await?;
+    let text = output.lines.join("\n");
+    if agent::parse_protocol(&text) != Some(agent::PROTOCOL) {
         return Err(laravel::Error::msg("The installed agent protocol is incompatible."));
+    }
+    // A new server must end up with the agent this panel needs, with its settings applied.
+    if agent::parse_version(&text).is_none_or(|version| version < agent::REQUIRED_AGENT) || !agent::is_configured(&text)
+    {
+        return Err(laravel::Error::msg(format!(
+            "The Sokmo agent on the server is not ready: {}",
+            output.last_line().trim()
+        )));
     }
     Ok(connection)
 }
