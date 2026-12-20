@@ -204,6 +204,9 @@ export interface DeploymentRow {
     trigger: DeploymentTrigger;
     actor: string;
     status: DeploymentStatus;
+    cause: 'server' | 'app' | null;
+    findings: { message: string; action: string }[] | null;
+    restored_healthy: boolean | null;
     duration_ms?: number | null;
     created_at: Timestamp;
 }

@@ -187,6 +187,14 @@ fn deployment(deployment: &Deployment, release: Option<&Release>) -> sokmo_mcp::
         },
         actor: deployment.actor.clone(),
         status: status(deployment.status),
+        cause: deployment.cause.clone(),
+        findings: deployment
+            .findings
+            .iter()
+            .flat_map(|items| items.iter())
+            .map(|item| item.message.clone())
+            .collect(),
+        restored_healthy: deployment.restored_healthy,
         started_at: deployment.started_at.map(time),
         finished_at: deployment.finished_at.map(time),
     }

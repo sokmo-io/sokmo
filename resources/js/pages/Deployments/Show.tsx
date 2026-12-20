@@ -6,6 +6,7 @@ import { Kpi } from '@/components/Kpi';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { DeployRail, type RailEvent, type RailRelease } from '@/components/deploy/DeployRail';
+import { DeploymentDiagnosis } from '@/components/deploy/DeploymentDiagnosis';
 import { Elapsed, useNow } from '@/components/deploy/Elapsed';
 import { goToLines, LOG_LINES_EVENT, lineNumber, LogViewer, parseLineHash } from '@/components/deploy/LogViewer';
 import { StepSpine, type SpineStep } from '@/components/deploy/StepSpine';
@@ -246,7 +247,9 @@ function buildEvents(
     if (health?.status === 'ok' && deployment.status === 'succeeded') {
         events.push({ key: 'live', label: 'Live', tone: 'ok', time: times.endOf(health) });
     }
-    if (rollback && rollback.status === 'ok' && deployment.status === 'rolled_back') {
+    if (rollback && deployment.restored_healthy === false) {
+        events.push({ key: 'rolled-back', label: 'Rolled back, still down', tone: 'bad', time: times.endOf(rollback) });
+    } else if (rollback && rollback.status === 'ok' && deployment.status === 'rolled_back') {
         events.push({ key: 'rolled-back', label: 'Rolled back', tone: 'done', time: times.endOf(rollback) });
     }
     if (running) {
@@ -272,6 +275,12 @@ function releasesFor(deployment: DeploymentDetail, site: SiteDetail): RailReleas
     const serving = site.release_sha ? shortSha(site.release_sha) : null;
     switch (deployment.status) {
         case 'rolled_back':
+            if (deployment.restored_healthy === false && previous) {
+                return [
+                    { sha, state: 'failed', note: 'failed', tone: 'bad' },
+                    { sha: previous, state: 'failed', note: 'restored but failing', tone: 'bad' },
+                ];
+            }
             return [
                 { sha, state: 'failed', note: 'failed', tone: 'bad' },
                 ...(previous ? [{ sha: previous, state: 'live' as const, note: 'serving', tone: 'ok' as const }] : []),
@@ -286,6 +295,18 @@ function releasesFor(deployment: DeploymentDetail, site: SiteDetail): RailReleas
                     : { sha, state: 'shipped', note: 'since replaced', tone: 'muted' },
             ];
         case 'failed':
+            if (deployment.restored_healthy === false) {
+                return [{ sha, state: 'failed', note: 'restored but failing', tone: 'bad' }];
+            }
+            if (deployment.restored_healthy === true) {
+                return [{ sha, state: 'live', note: 'healthy', tone: 'ok' }];
+            }
+            if (deployment.cause === 'app') {
+                return [{ sha, state: 'failed', note: 'failed', tone: 'bad' }];
+            }
+            if (deployment.cause === 'server') {
+                return [{ sha, state: 'failed', note: 'server problem', tone: 'warn' }];
+            }
             return [
                 { sha, state: 'failed', note: 'never served', tone: 'bad' },
                 ...(previous
@@ -353,7 +374,7 @@ export default function DeploymentsShow({
     const look = lookFor(deploymentStatus, deployment.status);
     const ordered = [...(steps as DeployStep[])].sort((a, b) => a.position - b.position);
     const log = useMemo(() => normaliseLog(rawLog as DeployLogLine[]), [rawLog]);
-    const why = normaliseCause(cause);
+    const why = deployment.cause === 'server' || deployment.restored_healthy === false ? null : normaliseCause(cause);
     const now = useNow(1000, live);
     const times = timeline(deployment, ordered, log);
     const slices = sliceLog(ordered, log);
@@ -503,6 +524,7 @@ export default function DeploymentsShow({
             />
 
             <div className="flex flex-col gap-3.5">
+                <DeploymentDiagnosis deployment={deployment} serverId={site.server_id} />
                 <DeployRail releases={releasesFor(deployment, site)} events={events} />
 
                 <section aria-label="Deploy numbers" className="grid grid-cols-2 gap-2 sm:gap-2.5 lg:grid-cols-4">

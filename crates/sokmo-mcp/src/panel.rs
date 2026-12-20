@@ -390,6 +390,12 @@ pub struct Deployment {
     pub actor: String,
     /// The state.
     pub status: DeploymentStatus,
+    /// The likely cause, server or app, when known.
+    pub cause: Option<String>,
+    /// Safe diagnostic summaries.
+    pub findings: Vec<String>,
+    /// Whether a restored release passed its health check.
+    pub restored_healthy: Option<bool>,
     /// When it started, RFC 3339.
     pub started_at: Option<String>,
     /// When it finished, RFC 3339.

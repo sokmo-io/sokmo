@@ -53,6 +53,7 @@ fn fake_server() -> FakeRunner {
         FakeResponse::ok()
             .stdout(format!("sokmo:previous={OLD}"))
             .stdout("sokmo:switched")
+            .stdout("sokmo:switched_at=12345")
             .stdout("current now points"),
     );
     runner
@@ -132,7 +133,7 @@ async fn a_failed_migration_never_switches() {
     let mut events = Vec::new();
     let outcome = run_deploy(&plan(Runtime::Rust), &runner, &health, &mut |e| events.push(e)).await;
 
-    let DeployOutcome::Failed { step, reason, live } = outcome else {
+    let DeployOutcome::Failed { step, reason, live, .. } = outcome else {
         panic!("expected a failure")
     };
     assert_eq!(step, keys::MIGRATE);
@@ -153,12 +154,16 @@ async fn a_failed_migration_never_switches() {
 #[tokio::test(start_paused = true)]
 async fn a_failed_health_check_rolls_back_after_30_seconds() {
     let runner = fake_server();
-    let health = FakeHealthChecker::new([FakeHealth::Error("connection refused".into()), FakeHealth::Status(502)]);
+    let health =
+        FakeHealthChecker::new(std::iter::repeat_n(FakeHealth::Status(502), 15).chain([FakeHealth::Status(200)]));
     let mut events = Vec::new();
     let started = Instant::now();
     let outcome = run_deploy(&plan(Runtime::Rust), &runner, &health, &mut |e| events.push(e)).await;
 
-    let DeployOutcome::RolledBack { step, reason, restored } = outcome.clone() else {
+    let DeployOutcome::RolledBack {
+        step, reason, restored, ..
+    } = outcome.clone()
+    else {
         panic!("expected a rollback, got {outcome:?}")
     };
     assert_eq!(outcome.status(), "rolled_back");
@@ -171,7 +176,7 @@ async fn a_failed_health_check_rolls_back_after_30_seconds() {
         waited >= Duration::from_secs(28) && waited <= Duration::from_secs(31),
         "{waited:?}"
     );
-    assert_eq!(health.requests().len(), 15);
+    assert_eq!(health.requests().len(), 16);
 
     let history = runner.history();
     let rollback = history.last().unwrap();
@@ -187,7 +192,7 @@ async fn a_failed_health_check_rolls_back_after_30_seconds() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_failed_restart_rolls_back_without_a_health_check() {
+async fn a_failed_restart_checks_only_the_previous_release() {
     let runner = fake_server();
     runner.on_key(
         "deploy.restart",
@@ -201,7 +206,7 @@ async fn a_failed_restart_rolls_back_without_a_health_check() {
         matches!(outcome, DeployOutcome::RolledBack { step: "restart", .. }),
         "{outcome:?}"
     );
-    assert!(health.requests().is_empty());
+    assert_eq!(health.requests().len(), 1);
     let statuses = finished(&events);
     assert_eq!(statuses[5], ("schedule_interrupt", StepStatus::Skipped));
     assert_eq!(statuses[6], ("health_check", StepStatus::Skipped));
@@ -791,7 +796,7 @@ async fn real_scripts_keep_current_when_migrate_fails() {
     std::fs::write(lab.root.join("fail-migrate"), "").unwrap();
     let second = lab.plan(Runtime::Go, lab.artifact(&sha(2), Runtime::Go, true), fast());
     let outcome = run_deploy(&second, &runner, &health, &mut |_| {}).await;
-    let DeployOutcome::Failed { step, reason, live } = outcome else {
+    let DeployOutcome::Failed { step, reason, live, .. } = outcome else {
         panic!("expected a failure")
     };
     assert_eq!((step, live), ("migrate", LiveRelease::Unchanged));
@@ -814,14 +819,9 @@ async fn real_scripts_roll_back_when_the_health_check_fails() {
     let second = lab.plan(Runtime::Rust, lab.artifact(&sha(2), Runtime::Rust, true), fast);
     let down = FakeHealthChecker::always(502);
     let outcome = run_deploy(&second, &runner, &down, &mut |_| {}).await;
-    assert_eq!(
-        outcome,
-        DeployOutcome::RolledBack {
-            step: "health_check",
-            reason: "https://example.com/up did not answer 200 within 1 seconds (last: answered 502)".into(),
-            restored: sha(1),
-        }
-    );
+    assert!(matches!(outcome, DeployOutcome::RolledBack {
+        step: "health_check", restored_healthy: false, reason, restored, ..
+    } if reason.contains("answered 502") && restored == sha(1)));
     assert_eq!(lab.current(), format!("releases/{}", sha(1)));
     // Restarted for the deploy, then again for the rollback.
     assert_eq!(lab.log().matches("systemctl restart").count(), 3);
@@ -842,7 +842,7 @@ async fn real_scripts_never_switch_to_an_incomplete_release() {
 
     let broken = lab.plan(Runtime::Rust, lab.artifact(&sha(2), Runtime::Rust, false), fast());
     let outcome = run_deploy(&broken, &runner, &health, &mut |_| {}).await;
-    let DeployOutcome::Failed { step, reason, live } = outcome else {
+    let DeployOutcome::Failed { step, reason, live, .. } = outcome else {
         panic!("expected a failure")
     };
     assert_eq!((step, live), ("download", LiveRelease::Unchanged));
@@ -1254,7 +1254,10 @@ async fn one_200_between_failures_is_not_healthy() {
         FakeHealth::Error("connection refused".into()),
     ]);
     let outcome = run_deploy(&plan(Runtime::Rust), &runner, &health, &mut |_| {}).await;
-    let DeployOutcome::RolledBack { step, reason, restored } = outcome.clone() else {
+    let DeployOutcome::RolledBack {
+        step, reason, restored, ..
+    } = outcome.clone()
+    else {
         panic!("expected a rollback, got {outcome:?}")
     };
     assert_eq!((step, restored.as_str()), ("health_check", OLD));
@@ -1409,4 +1412,183 @@ fn agent_restarts_through_the_helper_even_on_rollback() {
         assert!(command.script.contains("sudo -n -u site_1 /usr/bin/dash -c "));
         assert!(!command.script.contains("systemctl"));
     }
+}
+
+const HEALTHY: &str = include_str!("../diagnosis/healthy.json");
+
+fn agent_plan() -> DeployPlan {
+    DeployPlan::new(&server("sokmo"), site(Runtime::Rust), release(NEW), fast()).unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_server_problem_leaves_the_new_release_in_place_without_logging_the_journal() {
+    let runner = fake_server();
+    runner.on_key(
+        "site.diagnose",
+        FakeResponse::ok().stdout(HEALTHY.replace("[]", r#"["secret: No space left on device"]"#)),
+    );
+    let mut events = vec![];
+    let outcome = run_deploy(&agent_plan(), &runner, &FakeHealthChecker::always(503), &mut |e| {
+        events.push(e)
+    })
+    .await;
+    assert!(
+        matches!(outcome, DeployOutcome::ServerProblem { live: LiveRelease::New, findings, .. } if findings[0].message == "The disk is full")
+    );
+    assert_eq!(finished(&events).last(), Some(&("rollback", StepStatus::Skipped)));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, StepEvent::Output { line, .. } if line.text == "The disk is full"))
+    );
+    assert!(!format!("{events:?}").contains("secret"));
+    assert!(
+        runner
+            .history()
+            .last()
+            .unwrap()
+            .script
+            .ends_with("sudo -n /usr/sbin/sokmo-agent site diagnose 1 --since 12345")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_app_crash_rolls_back_and_checks_the_restored_release() {
+    let runner = fake_server();
+    runner.on_key("deploy.restart", FakeResponse::exit(1));
+    runner.on_key(
+        "site.diagnose",
+        FakeResponse::ok().stdout(HEALTHY.replacen("success", "oom-kill", 1)),
+    );
+    let health = FakeHealthChecker::always(200);
+    let outcome = run_deploy(&agent_plan(), &runner, &health, &mut |_| {}).await;
+    assert!(
+        matches!(outcome, DeployOutcome::RolledBack {restored_healthy:true, cause:Cause::App(_),reason,..} if reason.contains("more memory than allowed"))
+    );
+    assert_eq!(health.requests().len(), 1);
+    assert_eq!(runner.keys().last().unwrap(), "deploy.rollback");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failing_previous_release_gets_a_fresh_diagnosis() {
+    let runner = fake_server();
+    let calls = AtomicU32::new(0);
+    runner.on(
+        move |cmd| cmd.key == "site.diagnose" && calls.fetch_add(1, Ordering::Relaxed) == 0,
+        FakeResponse::ok().stdout(HEALTHY),
+    );
+    runner.on_key(
+        "site.diagnose",
+        FakeResponse::ok().stdout(HEALTHY.replace("true", "false")),
+    );
+    let mut events = vec![];
+    let outcome = run_deploy(&agent_plan(), &runner, &FakeHealthChecker::always(503), &mut |e| {
+        events.push(e)
+    })
+    .await;
+    assert!(
+        matches!(outcome, DeployOutcome::RolledBack {restored_healthy:false, cause:Cause::Server(_),reason,..} if reason.contains(RESTORED_FAILED) && reason.contains("PostgreSQL is not running"))
+    );
+    assert_eq!(finished(&events).last(), Some(&("rollback", StepStatus::Failed)));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, StepEvent::Output { line, .. } if line.text == "The new release answered 5xx"))
+    );
+    assert!(
+        runner
+            .keys()
+            .ends_with(&["site.diagnose".into(), "deploy.rollback".into(), "site.diagnose".into()])
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_old_agent_or_invalid_json_cannot_stop_rollback() {
+    for response in [
+        FakeResponse::exit(1).stderr("Unknown operation"),
+        FakeResponse::ok().stdout("{"),
+    ] {
+        let runner = fake_server();
+        runner.on_key("deploy.restart", FakeResponse::exit(1));
+        runner.on_key("site.diagnose", response);
+        let outcome = run_deploy(&agent_plan(), &runner, &FakeHealthChecker::always(200), &mut |_| {}).await;
+        assert!(matches!(
+            outcome,
+            DeployOutcome::RolledBack {
+                restored_healthy: true,
+                ..
+            }
+        ));
+        assert_eq!(runner.keys().last().unwrap(), "deploy.rollback");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_manual_rollback_checks_and_diagnoses_the_chosen_release() {
+    let runner = fake_server();
+    runner.on_key(
+        "site.diagnose",
+        FakeResponse::ok().stdout(HEALTHY.replace("true", "false")),
+    );
+    let plan = RollbackPlan::new(&server("sokmo"), site(Runtime::Rust), NEW, fast()).unwrap();
+    let outcome = run_rollback(&plan, &runner, &FakeHealthChecker::always(503), &mut |_| {}).await;
+    assert!(matches!(
+        outcome,
+        RollbackOutcome::Failed {
+            restored_healthy: Some(false),
+            cause: Cause::Server(_),
+            switched: true,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn root_probes_use_the_site_uid_cluster_mount_and_switch_time() {
+    let stubs = r#"
+id() { test "$*" = "-u site_1" && echo 1234; }
+systemctl() {
+    if [ "$1" = is-active ]; then
+        test "$2" = postgresql@18-main.service && echo inactive
+        return 3
+    fi
+    for unit do :; done
+    printf 'Id=%s\nActiveState=active\nSubState=running\nResult=success\nNRestarts=0\nExecMainStatus=0\n' "$unit"
+}
+awk() {
+    case "${2:-}" in
+        /proc/meminfo) printf 'MemTotal: 1000\nMemAvailable: 500\nSwapTotal: 0\nSwapFree: 0\n' ;;
+        */memory.events) return 1 ;;
+        *) command awk "$@" ;;
+    esac
+}
+pg_lsclusters() { echo '18 main 5432 down postgres /data /var/log/postgresql/log'; }
+df() {
+    test "$*" = "-B1 --output=avail,pcent,target -- / /home /data" || exit 1
+    printf 'Avail Use%% Mounted on\n999999999 20%% /\n999999999 20%% /\n999999999 40%% /data\n'
+}
+journalctl() {
+    test "$*" = "--since=@12345 --no-pager -q -o cat -n 40 _UID=1234 _SYSTEMD_UNIT=example-com-web.service" && echo 'site log'
+}
+"#;
+    let script = diagnosis::script(&site(Runtime::Rust), None, Some(12345));
+    let out = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(format!("{stubs}\n{script}"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let report = crate::Diagnosis::from_report(&String::from_utf8_lossy(&out.stdout)).unwrap();
+    assert!(
+        matches!(crate::classify(&report), Cause::Server(items) if items[0].message == "PostgreSQL is not running")
+    );
+    let data = serde_json::to_value(report).unwrap();
+    assert_eq!(
+        data["postgres"],
+        serde_json::json!({"active":false,"max_connections":null,"backends":null,"site_connections":null})
+    );
+    assert_eq!(data["app_log"][0], "site log");
+    assert_eq!(data["workers"][0]["Id"], "example-com-worker@1.service");
+    assert_eq!(data["disks"][1]["mount"], "/data");
+    assert_eq!(data["oom_kills"]["web"], 0);
 }

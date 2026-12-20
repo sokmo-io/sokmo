@@ -30,7 +30,7 @@ pub async fn deploy_finished(
         .unwrap_or_else(|| "no reason was given".to_owned());
     let site_up = site.status == SiteStatus::Up;
 
-    let (event, title, text, severity) = match (deployment.status, is_rollback) {
+    let (event, title, mut text, severity) = match (deployment.status, is_rollback) {
         (DeploymentStatus::Succeeded, false) => (
             EventType::DeploySucceeded,
             format!("Deployed {sha} to {domain}"),
@@ -43,19 +43,33 @@ pub async fn deploy_finished(
             format!("The rollback finished and /up answers 200. {by}."),
             Severity::Info,
         ),
+        (_, _) if deployment.restored_healthy == Some(false) => (
+            if is_rollback {
+                EventType::DeployFailed
+            } else {
+                EventType::DeployRolledBack
+            },
+            format!("Rolled back {domain}"),
+            format!("Rolled back, but the previous release is failing too: the server may be the problem. {by}."),
+            Severity::Danger,
+        ),
+        (DeploymentStatus::Failed, true) if deployment.restored_healthy == Some(true) => (
+            EventType::DeployFailed,
+            format!("{domain} is back on {sha}"),
+            format!("The previous release is healthy again, but {step} failed: {reason}. {by}."),
+            Severity::Warning,
+        ),
+        (DeploymentStatus::Failed, false) if deployment.cause.as_deref() == Some("server") => (
+            EventType::DeployFailed,
+            format!("Deploy of {sha} to {domain} failed"),
+            format!("Not rolled back: the server has a problem. {by}."),
+            Severity::Warning,
+        ),
         (DeploymentStatus::RolledBack, _) => (
             EventType::DeployRolledBack,
             format!("Rolled back {domain}"),
-            if site_up {
-                format!(
-                    "{sha} failed at {step}: {reason}. The previous release is back, and it answers /up again. {by}."
-                )
-            } else {
-                format!(
-                    "{sha} failed at {step}: {reason}. The previous release is back, but it isn't answering /up either. {by}."
-                )
-            },
-            if site_up { Severity::Warning } else { Severity::Danger },
+            format!("{sha} failed at {step}. The previous release is back, and it answers /up again. {by}."),
+            Severity::Warning,
         ),
         (_, rollback) => (
             EventType::DeployFailed,
@@ -73,6 +87,11 @@ pub async fn deploy_finished(
         ),
     };
 
+    if let Some(findings) = &deployment.findings {
+        for finding in findings.iter() {
+            text.push_str(&format!(" {}. {}", finding.message, finding.action));
+        }
+    }
     let mut facts = vec![Fact::new("Site", domain.as_str()), Fact::new("Release", sha)];
     if let Some(step) = failed_step {
         facts.push(Fact::new("Step", step_label(step)));

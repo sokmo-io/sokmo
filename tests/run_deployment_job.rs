@@ -152,12 +152,13 @@ async fn a_failed_health_check_rolls_the_site_back(app: Application) -> laravel:
     let steps = steps(&deployment).await?;
     let statuses: Vec<StepStatus> = steps.iter().map(|step| step.status).collect();
     let mut expected = vec![StepStatus::Ok; 6];
-    expected.extend([StepStatus::Failed, StepStatus::Ok]);
+    assert_eq!(deployment.restored_healthy, Some(false));
+    expected.extend([StepStatus::Failed, StepStatus::Failed]);
     assert_eq!(statuses, expected);
     assert!(steps[6].output.contains("answered 500"));
     // The restored release answers 500 too, so the site is down, and the log says so.
     assert!(
-        steps[7].output.contains("did not pass its health check either"),
+        steps[7].output.contains("the previous release is failing too"),
         "{}",
         steps[7].output
     );
@@ -166,8 +167,8 @@ async fn a_failed_health_check_rolls_the_site_back(app: Application) -> laravel:
             .history()
             .iter()
             .rev()
-            .find(|command| command.key != "site.status")
-            .is_some_and(|command| command.key == "deploy.rollback" && command.script.contains(&releases[0].sha))
+            .find(|command| command.key == "deploy.rollback")
+            .is_some_and(|command| command.script.contains(&releases[0].sha))
     );
 
     let after = Site::find_or_fail(site.id).await?;
@@ -309,6 +310,7 @@ async fn rolling_back_runs_the_engines_rollback_plan(app: Application) -> larave
 
     let deployment = Deployment::find_or_fail(deployment.id).await?;
     assert_eq!(deployment.status, DeploymentStatus::Succeeded);
+    assert_eq!(deployment.restored_healthy, Some(true));
     assert_eq!(
         runner.keys(),
         [
@@ -395,5 +397,67 @@ async fn a_deploy_records_what_the_units_are_running_afterwards(app: Application
     );
     assert_eq!(status(DaemonKind::Scheduler), Some(DaemonStatus::Active));
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_server_problem_keeps_the_new_release_and_stores_only_findings(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (site, releases, deployment, _) = queued_deploy(&app).await?;
+    switch_from(&runner, &releases[0].sha);
+    let mut server = app::models::Server::find_or_fail(site.server_id).await?;
+    let keys = app::services::ssh_keys::generate("agent@test")?;
+    laravel::model::update!(server {
+        ssh_user: "sokmo",
+        agent_private_key: keys.private_key
+    })
+    .await?;
+    runner.on_key("deploy.restart", FakeResponse::exit(1));
+    let report = include_str!("../crates/sokmo-engine/src/diagnosis/healthy.json")
+        .replace("[]", r#"["private-data: No space left on device"]"#);
+    runner.on_key("site.diagnose", FakeResponse::ok().stdout(report));
+
+    app.job(RunDeployment {
+        deployment: deployment.clone(),
+    })
+    .await
+    .assert_succeeded();
+
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Failed);
+    assert_eq!(deployment.cause.as_deref(), Some("server"));
+    assert_eq!(deployment.restored_healthy, None);
+    assert_eq!(
+        deployment.findings.as_ref().or_abort(500)?[0].message,
+        "The disk is full"
+    );
+    let steps = steps(&deployment).await?;
+    assert_eq!(steps[7].status, StepStatus::Skipped);
+    assert!(steps[7].output.contains("The server has a problem"));
+    assert!(steps.iter().all(|step| !step.output.contains("private-data")));
+    assert!(!runner.keys().contains(&"deploy.rollback".to_owned()));
+    let after = Site::find_or_fail(site.id).await?;
+    assert_eq!(after.current_release_id, Some(releases[1].id));
+    assert_eq!(after.status, SiteStatus::Down);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_healthy_restore_marks_the_previous_release_up(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (site, releases, deployment, _) = queued_deploy(&app).await?;
+    switch_from(&runner, &releases[0].sha);
+    runner.on_key("deploy.restart", FakeResponse::exit(1));
+    app.job(RunDeployment {
+        deployment: deployment.clone(),
+    })
+    .await
+    .assert_succeeded();
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(deployment.cause.as_deref(), Some("app"));
+    assert_eq!(deployment.restored_healthy, Some(true));
+    let after = Site::find_or_fail(site.id).await?;
+    assert_eq!(after.current_release_id, Some(releases[0].id));
+    assert_eq!(after.status, SiteStatus::Up);
     Ok(())
 }

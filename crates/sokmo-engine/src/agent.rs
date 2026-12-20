@@ -104,6 +104,17 @@ pub fn apply(id: u64, owner: String, site: &SiteTarget) -> Result<RemoteCommand,
     })
 }
 
+/// Inspect a registered site since the release switch.
+pub fn site_diagnose(id: u64, since: u64) -> RemoteCommand {
+    RemoteCommand {
+        key: "site.diagnose".into(),
+        script: format!("{HELPER} site diagnose {id} --since {since}"),
+        display: format!("Diagnose site {id}"),
+        stdin: None,
+        timeout: std::time::Duration::from_secs(15),
+    }
+}
+
 /// The public key that signs apt.sokmo.io. The bootstrap installs it only if its fingerprint
 /// matches the one in `ops/provision/08-agent.sh`.
 pub const APT_KEY: &str = include_str!("../../../ops/provision/sokmo-archive-keyring.asc");
@@ -182,7 +193,7 @@ pub fn version() -> RemoteCommand {
 /// The oldest sokmo-agent this panel works with. A server with an older one is updated from
 /// apt.sokmo.io by the panel itself (`update`); raise this whenever the panel starts using a new
 /// helper operation or setting.
-pub const REQUIRED_AGENT: (u64, u64, u64) = (0, 5, 1);
+pub const REQUIRED_AGENT: (u64, u64, u64) = (0, 6, 0);
 
 /// The version in `sokmo-agent 0.3.0 protocol 1`, the output of [`version`].
 pub fn parse_version(output: &str) -> Option<(u64, u64, u64)> {

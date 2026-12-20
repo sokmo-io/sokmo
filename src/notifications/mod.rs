@@ -77,7 +77,7 @@ impl EventType {
             Self::SiteRecovered => "A site that was down answers /up with 200 again.",
             Self::DeploySucceeded => "A deploy or rollback finished and passed its health check.",
             Self::DeployFailed => "A deploy or rollback stopped with an error.",
-            Self::DeployRolledBack => "A new release failed its health check and the previous one was put back.",
+            Self::DeployRolledBack => "Sokmo restored a previous release and checked its health.",
             Self::ProvisionSucceeded => "A server finished provisioning and is ready for sites.",
             Self::ProvisionFailed => "Provisioning a server stopped at a step.",
             Self::DiskLow => "A server is running out of disk space.",

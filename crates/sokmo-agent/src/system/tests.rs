@@ -103,6 +103,20 @@ impl Host for Machine {
             ("/usr/bin/cat", _) => "MemTotal: 4194304 kB",
             ("/usr/bin/df", _) => "Size\n60000000000",
             ("/usr/sbin/swapon", "--show=NAME") => self.swap.get().unwrap_or("/dev/sda2"),
+            ("/usr/bin/dash", "-c") => {
+                assert!(args[1].contains(
+                    "set -- 'site_1' '1234' '123' 'app-1-web.service' 'app-1-worker@1.service' 'app-1-worker@2.service'"
+                ));
+                let mut report = String::new();
+                for name in ["web", "worker@1", "worker@2"] {
+                    report.push_str(&format!("Id=app-1-{name}.service\nActiveState=failed\nSubState=failed\nResult=exit-code\nNRestarts=1\nExecMainStatus=2\n\n"));
+                }
+                report.push_str("[memory]\nMemTotal: 4096\nMemAvailable: 1234\nSwapTotal: 900\nSwapFree: 800\noom_kill: 3\noom_kill: 0\n[postgres]\nactive\n100|73|4\n[disks]\nAvail Use% Mounted on\n123 90% /\n123 90% /\n456 80% /data\n[journal]\n");
+                for n in 0..42 {
+                    report.push_str(&format!("line\t{n}\u{1b}\n"));
+                }
+                return Ok(report);
+            }
             ("/usr/bin/dash", "-ec") => {
                 assert!(call.contains("mkswap"));
                 assert_eq!(args[3], "2048");
@@ -595,5 +609,32 @@ fn caddy_preserves_other_global_options_and_custom_servers() -> Result<()> {
     configure_server(&host, Ok((vec![], None)));
     assert_eq!(tuning_errors(&host), ["Caddy: Expected Sokmo's Caddy admin socket"]);
     assert_eq!(host.config(CADDY)?.unwrap(), "{\n\tadmin off\n}\n");
+    Ok(())
+}
+
+#[test]
+fn diagnosis_requires_a_registered_site_and_only_reads_it() -> Result<()> {
+    let (host, record) = upgrade();
+    host.calls.borrow_mut().clear();
+    assert!(matches!(crate::diagnose(&host, &[], 1, None), Err(error) if error.to_string() == "Unregistered site"));
+    assert!(host.calls.borrow().is_empty());
+    let report = crate::diagnose(&host, &[record], 1, Some(123))?;
+    let data = serde_json::to_value(report)?;
+    assert_eq!(data["web"]["ActiveState"], "failed");
+    assert_eq!(data["web"]["SubState"], "failed");
+    assert_eq!(data["web"]["Result"], "exit-code");
+    assert_eq!(data["workers"][1]["NRestarts"], 1);
+    assert_eq!(data["workers"][0]["ExecMainStatus"], 2);
+    assert_eq!(data["oom_kills"], serde_json::json!({"slice":3, "web":0}));
+    assert_eq!(data["memory"]["MemAvailable"], 1234);
+    assert_eq!(
+        data["postgres"],
+        serde_json::json!({"active":true,"max_connections":100,"backends":73,"site_connections":4})
+    );
+    assert_eq!(data["disks"].as_array().unwrap().len(), 2);
+    assert_eq!(data["app_log"].as_array().unwrap().len(), 40);
+    assert_eq!(data["app_log"][0], "line2");
+    assert_eq!(data["app_log"][39], "line41");
+    assert!(!host.calls.borrow().iter().any(|line| line.starts_with("write ")));
     Ok(())
 }

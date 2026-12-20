@@ -17,12 +17,14 @@
 //! 7. `health_check`: `GET https://<domain><health_path>` until it answers `200` 3 times in a row
 //!    (2 s apart), for up to 30 s.
 //! 8. `rollback`: only when step 5, 6 or 7 failed, or the switch was cut off after it read
-//!    `current`: point `current` back at the previous release and restart the units again.
+//!    `current`: diagnose, then restore and check the previous release unless the server failed.
 //!
 //! `current` only ever points at a release whose marker exists, so it never points at a
 //! half-copied release.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::{Cause, Finding, diagnosis};
 
 use tokio::time::Instant;
 
@@ -100,8 +102,7 @@ pub mod keys {
 pub enum LiveRelease {
     /// `current` was not touched: the release that was live before still is.
     Unchanged,
-    /// `current` points at the new release, which failed after the switch: there was no complete
-    /// previous release to go back to, or the rollback failed before it changed `current`.
+    /// The switch completed and `current` still points at the new release.
     New,
     /// `current` may point at either release: the rollback failed after it changed `current`, or
     /// the switch was cut off mid-way with nothing to go back to. Check the server.
@@ -126,6 +127,19 @@ pub enum DeployOutcome {
         reason: String,
         /// What `current` points at now.
         live: LiveRelease,
+        /// Findings when there was no working rollback command.
+        cause: Cause,
+    },
+    /// The same server problem would affect either release.
+    ServerProblem {
+        /// The failed step.
+        step: &'static str,
+        /// Why rollback was skipped.
+        reason: String,
+        /// Server problems and suggested remedies.
+        findings: Vec<Finding>,
+        /// The switched release, or unknown if the switch was interrupted.
+        live: LiveRelease,
     },
     /// A step after the switch failed, and `current` went back to the previous release.
     RolledBack {
@@ -135,6 +149,10 @@ pub enum DeployOutcome {
         reason: String,
         /// The release live again.
         restored: String,
+        /// Whether the previous release passed its own health check.
+        restored_healthy: bool,
+        /// Diagnosis of the failed release, or of the restored release if both failed.
+        cause: Cause,
     },
 }
 
@@ -143,7 +161,7 @@ impl DeployOutcome {
     pub fn status(&self) -> &'static str {
         match self {
             DeployOutcome::Succeeded { .. } => "succeeded",
-            DeployOutcome::Failed { .. } => "failed",
+            DeployOutcome::Failed { .. } | DeployOutcome::ServerProblem { .. } => "failed",
             DeployOutcome::RolledBack { .. } => "rolled_back",
         }
     }
@@ -291,7 +309,7 @@ impl DeployPlan {
 /// Runs a deploy, reporting each step to `observer`.
 ///
 /// Steps 1 to 3 do not touch `current`, so a failure there leaves the live release serving. A
-/// failure in steps 5 to 7 rolls back to the release that was live before the switch.
+/// failure after the switch triggers diagnosis before any rollback.
 pub async fn run_deploy<R, H, O>(plan: &DeployPlan, runner: &R, health: &H, observer: &mut O) -> DeployOutcome
 where
     R: Runner + ?Sized,
@@ -312,98 +330,177 @@ where
                 step: steps[index].key,
                 reason,
                 live: LiveRelease::Unchanged,
+                cause: Cause::Unknown,
             };
         }
     }
 
-    // Step 4: the switch reports the release it replaced, and whether the rename happened.
-    // Every check that can refuse the switch runs before `previous=` is printed. A failure after
-    // that line but without `switched` (a dropped connection, a timeout, a full disk) may or may
-    // not have renamed `current`, so it is treated like a failure after the switch.
-    let switch = run_command_step(runner, observer, &steps[3], &commands[3]).await;
-    let switched = has_control(&switch.control, "switched");
-    let read_current = switch.control.iter().any(|line| line.starts_with("previous="));
-    let uncertain = switch.result.is_err() && !switched && read_current;
-    let previous = previous_release(&switch.control, &plan.release.sha);
-    let mut failure = match switch.result {
-        Err(reason) if !switched && !read_current => {
-            skip_from(observer, steps, 4, "An earlier step failed.");
-            return DeployOutcome::Failed {
-                step: keys::SWITCH,
-                reason,
-                live: LiveRelease::Unchanged,
-            };
-        }
-        Err(reason) => Some((keys::SWITCH, reason)),
-        Ok(()) => None,
-    };
-
-    // Steps 5-7: after the switch, the first failure leads to the rollback.
-    for index in 4..7 {
-        if failure.is_some() {
-            step::skip(observer, &steps[index], "An earlier step failed.");
-            continue;
-        }
-        let result = if steps[index].key == keys::HEALTH_CHECK {
-            health_check(&plan.scripts.site, &plan.options, health, observer, &steps[index]).await
+    let mut since = switch_time();
+    let mut previous = None;
+    let mut new_or_unknown = LiveRelease::New;
+    let mut failure = None;
+    for index in 3..7 {
+        let planned = &steps[index];
+        let started = step::start(observer, planned);
+        let mut answered_5xx = false;
+        let result = if planned.key == keys::HEALTH_CHECK {
+            let check = health_check(plan.site(), &plan.options, health, observer, planned).await;
+            answered_5xx = check.answered_5xx;
+            check.result
         } else {
-            run_command_step(runner, observer, &steps[index], &commands[index])
-                .await
-                .result
+            let run = step::run_command(runner, observer, planned, &commands[index]).await;
+            if planned.key == keys::SWITCH {
+                since = switched_at(&run.control).unwrap_or(since);
+                previous = previous_release(&run.control, &plan.release.sha);
+                if run.result.is_err() && !has_control(&run.control, "switched") {
+                    // A disconnect after reading current can hide a successful rename.
+                    new_or_unknown = if run.control.iter().any(|line| line.starts_with("previous=")) {
+                        LiveRelease::Unknown
+                    } else {
+                        LiveRelease::Unchanged
+                    };
+                }
+            }
+            run.result
         };
-        if let Err(reason) = result {
-            failure = Some((steps[index].key, reason));
-        }
+        let Err(reason) = &result else {
+            step::finish(observer, planned, started, &result);
+            continue;
+        };
+        let cause = if new_or_unknown == LiveRelease::Unchanged {
+            Cause::Unknown
+        } else {
+            plan.scripts
+                .diagnose(runner, observer, planned, since, answered_5xx, false)
+                .await
+        };
+        step::finish(observer, planned, started, &result);
+        failure = Some((planned.key, reason.clone(), cause));
+        skip_from(observer, &steps[..7], index + 1, "An earlier step failed.");
+        break;
     }
 
-    // Step 8.
     let rollback_step = &steps[7];
-    let Some((step, reason)) = failure else {
+    let Some((step, reason, cause)) = failure else {
         step::skip(observer, rollback_step, "The new release is healthy.");
         return DeployOutcome::Succeeded {
             sha: plan.release.sha.clone(),
             previous,
         };
     };
-    // When the switch may not have happened, `current` is not known to be the new release.
-    let new_or_unknown = if uncertain {
-        LiveRelease::Unknown
-    } else {
-        LiveRelease::New
-    };
+    if let Cause::Server(findings) = cause {
+        let summary = messages(&findings);
+        step::skip(
+            observer,
+            rollback_step,
+            &format!("The server has a problem, not the release: {summary}"),
+        );
+        return DeployOutcome::ServerProblem {
+            step,
+            reason: format!("Not rolled back: the server has a problem. {summary}. {reason}"),
+            findings,
+            live: new_or_unknown,
+        };
+    }
     let Some(previous) = previous else {
-        step::skip(observer, rollback_step, "There is no previous release to go back to.");
+        let why = if new_or_unknown == LiveRelease::Unchanged {
+            "An earlier step failed."
+        } else {
+            "There is no previous release to go back to."
+        };
+        step::skip(observer, rollback_step, why);
         return DeployOutcome::Failed {
             step,
             reason,
             live: new_or_unknown,
+            cause,
         };
     };
+    let started = step::start(observer, rollback_step);
+    let mut restored_since = switch_time();
     let (rollback, switched_back) = match plan.rollback_command(&previous) {
         Ok(command) => {
-            let run = run_command_step(runner, observer, rollback_step, &command).await;
-            let switched_back = has_control(&run.control, "switched");
-            (run.result, switched_back)
+            let run = step::run_command(runner, observer, rollback_step, &command).await;
+            restored_since = switched_at(&run.control).unwrap_or(restored_since);
+            (run.result, has_control(&run.control, "switched"))
         }
         Err(error) => (Err(error.to_string()), false),
     };
-    match rollback {
-        Ok(()) => DeployOutcome::RolledBack {
+    if let Err(error) = &rollback {
+        step::finish(observer, rollback_step, started, &rollback);
+        return DeployOutcome::Failed {
             step,
-            reason,
-            restored: previous,
-        },
-        Err(rollback_error) => DeployOutcome::Failed {
-            step,
-            reason: format!("{reason}. The rollback also failed: {rollback_error}"),
-            // The rollback renames `current` before it restarts anything: if it stopped before
-            // the rename, `current` is where the deploy left it.
+            reason: format!("{reason}. The rollback also failed: {error}"),
+            cause,
             live: if switched_back {
                 LiveRelease::Unknown
             } else {
                 new_or_unknown
             },
-        },
+        };
+    }
+
+    let options = DeployOptions {
+        health_passes: 1,
+        health_timeout: plan.options.health_timeout / 2,
+        ..plan.options.clone()
+    };
+    let restored = plan
+        .scripts
+        .check_restored(runner, health, observer, rollback_step, &options, restored_since)
+        .await;
+    let restored_healthy = restored.is_ok();
+    let (reason, cause) = match restored {
+        Err((failure, cause)) => {
+            step::finish(observer, rollback_step, started, &Err(failure.clone()));
+            (
+                with_findings(format!("{failure}. Original failure: {reason}"), &cause),
+                cause,
+            )
+        }
+        Ok(()) => {
+            step::finish(observer, rollback_step, started, &Ok(()));
+            (with_findings(reason, &cause), cause)
+        }
+    };
+    DeployOutcome::RolledBack {
+        step,
+        reason,
+        restored: previous,
+        restored_healthy,
+        cause,
+    }
+}
+
+const RESTORED_FAILED: &str = "Rolled back, but the previous release is failing too: the server may be the problem";
+
+// Use the journal host's clock unless the switch was cut short.
+fn switched_at(control: &[String]) -> Option<u64> {
+    control
+        .iter()
+        .find_map(|line| line.strip_prefix("switched_at=")?.parse().ok())
+}
+
+fn switch_time() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn messages(findings: &[Finding]) -> String {
+    findings
+        .iter()
+        .map(|finding| finding.message.as_str())
+        .collect::<Vec<_>>()
+        .join(". ")
+}
+
+fn with_findings(reason: String, cause: &Cause) -> String {
+    if cause.findings().is_empty() {
+        reason
+    } else {
+        format!("{reason}. {}", messages(cause.findings()))
     }
 }
 
@@ -439,6 +536,10 @@ pub enum RollbackOutcome {
         reason: String,
         /// Whether `current` already pointed at the chosen release when the step failed.
         switched: bool,
+        /// Diagnosis after the switch.
+        cause: Cause,
+        /// The result of checking the chosen release, if switched.
+        restored_healthy: Option<bool>,
     },
 }
 
@@ -496,25 +597,61 @@ where
     let steps = &plan.steps;
     let mut previous = None;
     let mut switched = false;
-    for (index, planned) in steps.iter().enumerate() {
-        let result = if planned.key == keys::HEALTH_CHECK {
-            health_check(&plan.scripts.site, &plan.options, health, observer, planned).await
-        } else {
-            let run = run_command_step(runner, observer, planned, &plan.commands[index]).await;
-            if planned.key == keys::SWITCH {
-                switched = has_control(&run.control, "switched");
-                previous = previous_release(&run.control, &plan.sha);
-            }
-            run.result
-        };
-        if let Err(reason) = result {
-            skip_from(observer, steps, index + 1, "An earlier step failed.");
-            return RollbackOutcome::Failed {
-                step: planned.key,
-                reason,
-                switched,
-            };
+    let mut since = switch_time();
+    let mut failure = None;
+    for (index, (planned, command)) in steps.iter().zip(&plan.commands).enumerate() {
+        let run = run_command_step(runner, observer, planned, command).await;
+        if planned.key == keys::SWITCH {
+            since = switched_at(&run.control).unwrap_or(since);
+            switched = has_control(&run.control, "switched") || run.result.is_ok();
+            previous = previous_release(&run.control, &plan.sha);
         }
+        if let Err(reason) = run.result {
+            if !switched {
+                skip_from(observer, steps, index + 1, "An earlier step failed.");
+                return RollbackOutcome::Failed {
+                    step: planned.key,
+                    reason,
+                    switched,
+                    cause: Cause::Unknown,
+                    restored_healthy: None,
+                };
+            }
+            skip_from(observer, &steps[..3], index + 1, "An earlier step failed.");
+            failure = Some((planned.key, reason));
+            break;
+        }
+    }
+
+    let planned = &steps[3];
+    let started = step::start(observer, planned);
+    if let Err((reason, cause)) = plan
+        .scripts
+        .check_restored(runner, health, observer, planned, &plan.options, since)
+        .await
+    {
+        step::finish(observer, planned, started, &Err(reason.clone()));
+        let (step, reason) = match failure {
+            Some((key, earlier)) => (key, format!("{reason}. {earlier}")),
+            None => (planned.key, reason),
+        };
+        return RollbackOutcome::Failed {
+            step,
+            reason: with_findings(reason, &cause),
+            switched,
+            cause,
+            restored_healthy: Some(false),
+        };
+    }
+    step::finish(observer, planned, started, &Ok(()));
+    if let Some((step, reason)) = failure {
+        return RollbackOutcome::Failed {
+            step,
+            reason,
+            switched,
+            cause: Cause::Unknown,
+            restored_healthy: Some(true),
+        };
     }
     RollbackOutcome::Succeeded {
         sha: plan.sha.clone(),
@@ -538,6 +675,11 @@ fn previous_release(control: &[String], new_sha: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+struct HealthReport {
+    result: Result<(), String>,
+    answered_5xx: bool,
+}
+
 /// Polls the health URL until it answers `200` or the time runs out.
 async fn health_check<H, O>(
     site: &SiteTarget,
@@ -545,14 +687,14 @@ async fn health_check<H, O>(
     health: &H,
     observer: &mut O,
     planned: &PlannedStep,
-) -> Result<(), String>
+) -> HealthReport
 where
     H: HealthChecker + ?Sized,
     O: Observer + ?Sized,
 {
-    let started = step::start(observer, planned);
+    let mut answered_5xx = false;
     let url = site.health_url();
-    let deadline = started + options.health_timeout;
+    let deadline = Instant::now() + options.health_timeout;
     let needed = options.health_passes.max(1);
     let mut attempt = 0u32;
     let mut in_a_row = 0u32;
@@ -580,7 +722,10 @@ where
             other => {
                 in_a_row = 0;
                 let last = match other {
-                    Ok(Ok(response)) => format!("answered {}", response.status),
+                    Ok(Ok(response)) => {
+                        answered_5xx |= (500..600).contains(&response.status);
+                        format!("answered {}", response.status)
+                    }
                     Ok(Err(error)) => error.to_string(),
                     Err(_) => "did not answer in time".to_owned(),
                 };
@@ -601,8 +746,7 @@ where
         }
         tokio::time::sleep(options.health_interval).await;
     };
-    step::finish(observer, planned, started, &result);
-    result
+    HealthReport { result, answered_5xx }
 }
 
 /// A curl config file line that sets `url`. Inside double quotes, curl reads `\\` and `\"` as
@@ -653,6 +797,51 @@ impl Scripts {
             keep_releases: options.keep_releases,
             command_timeout: options.command_timeout,
         })
+    }
+
+    async fn check_restored(
+        &self,
+        runner: &(impl Runner + ?Sized),
+        health: &(impl HealthChecker + ?Sized),
+        observer: &mut (impl Observer + ?Sized),
+        planned: &PlannedStep,
+        options: &DeployOptions,
+        since: u64,
+    ) -> Result<(), (String, Cause)> {
+        let check = health_check(&self.site, options, health, observer, planned).await;
+        if let Err(error) = check.result {
+            let cause = self
+                .diagnose(runner, observer, planned, since, check.answered_5xx, true)
+                .await;
+            return Err((format!("{RESTORED_FAILED}. {error}"), cause));
+        }
+        step::say(observer, planned, "The previous release is up again.".into());
+        Ok(())
+    }
+
+    async fn diagnose(
+        &self,
+        runner: &(impl Runner + ?Sized),
+        observer: &mut (impl Observer + ?Sized),
+        planned: &PlannedStep,
+        since: u64,
+        answered_5xx: bool,
+        restored: bool,
+    ) -> Cause {
+        let Some(mut cause) = diagnosis::inspect(runner, &self.site, self.agent, self.root, since, answered_5xx).await
+        else {
+            step::say(observer, planned, "Diagnosis unavailable.".into());
+            return Cause::Unknown;
+        };
+        if restored && let Cause::App(findings) = &mut cause {
+            for finding in findings {
+                finding.message = finding.message.replace("The new release", "The previous release");
+            }
+        }
+        for finding in cause.findings() {
+            step::say(observer, planned, finding.message.clone());
+        }
+        cause
     }
 
     fn command(&self, key: &str, script: String, display: String, timeout: Duration) -> RemoteCommand {
@@ -878,6 +1067,7 @@ touch "$rel/.sokmo-release"
 ln -sfn "$rel" current.sokmo-new
 mv -T -- current.sokmo-new current
 echo "sokmo:switched"
+echo "sokmo:switched_at=$(date +%s)"
 echo "current now points at $rel"
 n=0
 for marker in $(ls -1t releases/*/.sokmo-release 2>/dev/null || true); do
@@ -989,6 +1179,7 @@ done
 ln -sfn "$rel" current.sokmo-new
 mv -T -- current.sokmo-new current
 echo "sokmo:switched"
+echo "sokmo:switched_at=$(date +%s)"
 if [ -f "$rel/.sokmo-release" ]; then touch "$rel/.sokmo-release"; fi
 echo "current points back at $rel"
 "#,

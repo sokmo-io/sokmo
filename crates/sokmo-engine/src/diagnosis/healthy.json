@@ -1,0 +1,9 @@
+{
+  "web": {"Id":"example-com-web.service","ActiveState":"active","SubState":"running","Result":"success","NRestarts":0,"ExecMainStatus":0},
+  "workers": [{"Id":"example-com-worker@1.service","ActiveState":"active","SubState":"running","Result":"success","NRestarts":0,"ExecMainStatus":0}],
+  "oom_kills": {"slice":0,"web":0},
+  "memory": {"MemTotal":1000,"MemAvailable":500,"SwapTotal":0,"SwapFree":0},
+  "disks": [{"mount":"/","available_bytes":1000000000,"used_percent":60}],
+  "postgres": {"active":true,"max_connections":100,"backends":25,"site_connections":4},
+  "app_log": []
+}

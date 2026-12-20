@@ -6,6 +6,7 @@ import { ConfirmButton } from '@/components/Actions';
 import { StatusPill } from '@/components/Badge';
 import { Banner as AlertBanner } from '@/components/Banner';
 import { Bars, Heatmap, LineChart } from '@/components/charts';
+import { DeploymentDiagnosis } from '@/components/deploy/DeploymentDiagnosis';
 import { StepTimeline } from '@/components/deploy/StepTimeline';
 import { RuntimeChip } from '@/components/icons/Chips';
 import { Kpi } from '@/components/Kpi';
@@ -348,28 +349,37 @@ export default function SitesShow({
 
             <FormAlert title="Couldn’t do that" messages={actionMessages} />
 
-            {latest && (latest.status === 'rolled_back' || latest.status === 'failed') && (
-                <AlertBanner
-                    tone={latest.status === 'failed' ? 'bad' : 'warn'}
-                    title={`${shortSha(latest.sha)} was ${latest.status === 'failed' ? 'not shipped' : 'rolled back'}.`}
-                    meta={
-                        <>
-                            {byWhom(latest.trigger, latest.actor)} · <Time at={latest.created_at} />
-                            {site.release_sha && ` · ${shortSha(site.release_sha)} is serving`}
-                        </>
-                    }
-                    actions={
-                        <Button size="sm" variant="default" href={`/deployments/${latest.id}`} icon="logs">
-                            See the deploy log
-                        </Button>
-                    }
-                >
-                    <span className="text-fg-2">
-                        {latest.status === 'failed'
-                            ? 'The deploy failed before the switch; the release before it kept serving.'
-                            : 'It failed its health check after the switch, so Sokmo put the last good release back.'}
-                    </span>
-                </AlertBanner>
+            {latest &&
+                latest.restored_healthy == null &&
+                latest.cause == null &&
+                (latest.status === 'rolled_back' || latest.status === 'failed') && (
+                    <AlertBanner
+                        tone={latest.status === 'failed' ? 'bad' : 'warn'}
+                        title={`${shortSha(latest.sha)} was ${latest.status === 'failed' ? 'not shipped' : 'rolled back'}.`}
+                        meta={
+                            <>
+                                {byWhom(latest.trigger, latest.actor)} · <Time at={latest.created_at} />
+                                {site.release_sha &&
+                                    site.status === 'up' &&
+                                    ` · ${shortSha(site.release_sha)} is serving`}
+                            </>
+                        }
+                        actions={
+                            <Button size="sm" variant="default" href={`/deployments/${latest.id}`} icon="logs">
+                                See the deploy log
+                            </Button>
+                        }
+                    >
+                        <span className="text-fg-2">
+                            {latest.status === 'failed'
+                                ? 'Check the deploy log to see which step failed.'
+                                : 'It failed its health check after the switch, so Sokmo put the last good release back.'}
+                        </span>
+                    </AlertBanner>
+                )}
+
+            {latest && latest_steps.length === 0 && (
+                <DeploymentDiagnosis deployment={latest} serverId={site.server_id} showLog />
             )}
 
             {setupStatus !== 'ok' && (
@@ -448,6 +458,7 @@ export default function SitesShow({
                                             </StatusPill>
                                         }
                                     />
+                                    <DeploymentDiagnosis deployment={latest} serverId={site.server_id} showLog />
                                     <StepTimeline steps={latest_steps} />
                                 </Card>
                             )}

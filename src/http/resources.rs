@@ -429,6 +429,12 @@ fn note(site: &Site) -> String {
 
     match deployment.status {
         DeploymentStatus::Queued | DeploymentStatus::Running => format!("Deploying {sha}"),
+        _ if deployment.restored_healthy == Some(false) => {
+            "Rolled back, but the previous release is failing too".into()
+        }
+        DeploymentStatus::Failed if deployment.cause.as_deref() == Some("server") => {
+            "Not rolled back: the server has a problem".into()
+        }
         DeploymentStatus::RolledBack => match current {
             Some(current) => format!("{sha} failed its health check; rolled back to {current}"),
             None => format!("{sha} failed its health check and was rolled back"),

@@ -201,6 +201,11 @@ async fn the_deploy_log_hides_the_sites_secrets(app: Application) -> laravel::Re
         release: &releases[0],
         trigger: Trigger::Manual,
         actor: "Asyraf",
+        cause: "server",
+        findings: vec![sokmo_engine::Finding {
+            message: "The disk is full".into(),
+            action: "Free disk space.".into()
+        }],
     })
     .await?;
     create!(DeploymentStep {
@@ -223,6 +228,9 @@ async fn the_deploy_log_hides_the_sites_secrets(app: Application) -> laravel::Re
     .await
     .json();
 
+    let detail = &body["result"]["structuredContent"]["deployment"];
+    assert_eq!(detail["cause"], "server");
+    assert_eq!(detail["findings"], json!(["The disk is full"]));
     let output = body["result"]["structuredContent"]["steps"][0]["output"]
         .as_str()
         .unwrap_or_default()

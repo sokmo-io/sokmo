@@ -73,6 +73,21 @@ fn main() -> Result<()> {
             }
             return Ok(());
         }
+        ["site", "diagnose", id, options @ ..] => {
+            ensure!(data.is_empty(), "Unexpected input");
+            let since = match options {
+                [] => None,
+                ["--since", time] => Some(time.parse()?),
+                _ => bail!("Expected --since <unix seconds>"),
+            };
+            // Neither the locks nor the registry directories may be created by this operation.
+            System.check_directory("/var/lib/sokmo")?;
+            System.check_directory(registry::DIR)?;
+            registry::check_parents()?;
+            let report = diagnose(&System, &registry::load()?, id.parse()?, since)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            return Ok(());
+        }
         ["configure"] if data.is_empty() => return system::configure(),
         ["update"] if data.is_empty() => return system::update(),
         _ => {}
@@ -115,11 +130,7 @@ fn main() -> Result<()> {
         | ["db", "create", id] => id.parse()?,
         _ => bail!("Unknown operation"),
     };
-    let record = records.iter().find(|r| r.site.id == id).context("Unregistered site")?;
-    let site = validate(&record.site, &records, registry::panel_port()?)?;
-    account(&System, &site.user, Some(record.uid), None, false)?;
-    let files = render(&site)?;
-    let legacy = check_files(&System, &site, &files, registry::Access::Registered(record))?;
+    let (record, site, files, legacy) = registered(&System, &records, id)?;
     if args[0] == "db" {
         return create_database(&System, record, &data);
     }
@@ -133,6 +144,26 @@ fn main() -> Result<()> {
         ["site", "remove", _] => unregister(&System, id, &site, &files, legacy),
         _ => bail!("Unknown operation"),
     }
+}
+
+fn registered<'a>(
+    host: &impl Host,
+    records: &'a [Record],
+    id: u64,
+) -> Result<(&'a Record, SiteTarget, SiteFiles, Option<String>)> {
+    let record = records.iter().find(|r| r.site.id == id).context("Unregistered site")?;
+    let site = validate(&record.site, records, registry::panel_port()?)?;
+    account(host, &site.user, Some(record.uid), None, false)?;
+    let files = render(&site)?;
+    let legacy = check_files(host, &site, &files, registry::Access::Registered(record))?;
+    Ok((record, site, files, legacy))
+}
+
+fn diagnose(host: &impl Host, records: &[Record], id: u64, since: Option<u64>) -> Result<sokmo_engine::Diagnosis> {
+    let (record, site, _, _) = registered(host, records, id)?;
+    let script = sokmo_engine::diagnosis::script(&site, Some(record.uid), since);
+    let output = host.exec("/usr/bin/dash", &["-c", &script])?;
+    sokmo_engine::Diagnosis::from_report(&output).context("Incomplete diagnosis")
 }
 
 // Root records the public key blob immediately before replacing authorized_keys.

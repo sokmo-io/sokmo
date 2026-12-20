@@ -60,6 +60,9 @@ impl State {
             trigger: Trigger::Mcp,
             actor: caller.token_name.clone(),
             status: DeploymentStatus::Queued,
+            cause: None,
+            findings: Vec::new(),
+            restored_healthy: None,
             started_at: None,
             finished_at: None,
         };

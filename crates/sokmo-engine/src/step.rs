@@ -129,6 +129,17 @@ where
     O: Observer + ?Sized,
 {
     let started = start(observer, step);
+    let run = run_command(runner, observer, step, command).await;
+    finish(observer, step, started, &run.result);
+    run
+}
+
+pub(crate) async fn run_command(
+    runner: &(impl Runner + ?Sized),
+    observer: &mut (impl Observer + ?Sized),
+    step: &PlannedStep,
+    command: &RemoteCommand,
+) -> StepRun {
     let mut tail = VecDeque::with_capacity(TAIL_LINES);
     let mut control = Vec::new();
 
@@ -162,7 +173,6 @@ where
         }
     };
 
-    finish(observer, step, started, &result);
     StepRun { result, control }
 }
 

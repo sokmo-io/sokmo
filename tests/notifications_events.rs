@@ -186,7 +186,10 @@ async fn a_rolled_back_deploy_says_so(app: Application) -> laravel::Result<()> {
     // The previous release answers 500 too, so the site is down: the message says so.
     assert_eq!(sent[0].message.severity, Severity::Danger);
     assert!(
-        sent[0].message.text.contains("isn't answering /up either"),
+        sent[0]
+            .message
+            .text
+            .contains("Rolled back, but the previous release is failing too: the server may be the problem"),
         "{}",
         sent[0].message.text
     );
@@ -289,7 +292,7 @@ async fn provisioning_reports_ready_and_failed_servers(app: Application) -> lara
     // Provisioning ends by switching to the agent, which checks the helper's protocol.
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-agent 0.5.1 protocol 1 configured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.6.0 protocol 1 configured"),
     );
     let ready = new_server(&team).await?;
     app.job(ProvisionServer { server: ready.clone() })
@@ -429,5 +432,35 @@ async fn disk_low_alerts_once_every_six_hours(app: Application) -> laravel::Resu
         1
     );
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_server_problem_notification_includes_findings_and_next_steps(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (_, team, site, releases, deployment) = queued_deploy(&app, Trigger::Push).await?;
+    switch_from(&runner, &releases[0].sha);
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    let keys = app::services::ssh_keys::generate("agent@test")?;
+    update!(server {
+        ssh_user: "sokmo",
+        agent_private_key: keys.private_key
+    })
+    .await?;
+    runner.on_key("deploy.restart", FakeResponse::exit(1));
+    let report = include_str!("../crates/sokmo-engine/src/diagnosis/healthy.json").replace("true", "false");
+    runner.on_key("site.diagnose", FakeResponse::ok().stdout(report));
+    let channel = slack_channel(&team, "failures", vec![EventType::DeployFailed]).await?;
+    let _http = slack_fake();
+
+    app.job(RunDeployment { deployment }).await.assert_succeeded();
+
+    let sent = deliveries(&channel).await?;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].message.severity, Severity::Warning);
+    let text = &sent[0].message.text;
+    assert!(text.contains("Not rolled back: the server has a problem"));
+    assert!(text.contains("PostgreSQL is not running"));
+    assert!(text.contains("Start PostgreSQL"));
     Ok(())
 }

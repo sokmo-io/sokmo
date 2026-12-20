@@ -157,7 +157,7 @@ async fn a_provisioning_server_shows_its_steps(app: Application) -> laravel::Res
                 .equals("agent_version", serde_json::Value::Null)
                 .equals("agent_update_error", serde_json::Value::Null)
                 .equals("tuning_error", serde_json::Value::Null)
-                .equals("agent_required", "0.5.1")
+                .equals("agent_required", "0.6.0")
                 .equals("reboot_window", false)
                 .equals("postgres_restart_pending", false)
                 .equals("postgres_version", 18)
@@ -263,6 +263,9 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
                 .equals("trigger", "push")
                 .equals("actor", "GitHub")
                 .equals("status", "rolled_back")
+                .equals("cause", json!(null))
+                .equals("findings", json!(null))
+                .equals("restored_healthy", json!(null))
                 .equals("duration_ms", 7970)
                 .has("created_at")
         })
@@ -331,6 +334,9 @@ async fn a_rolled_back_deployment_explains_the_cause(app: Application) -> larave
             detail
                 .equals("id", deployment.public_id)
                 .equals("status", "rolled_back")
+                .equals("cause", json!(null))
+                .equals("findings", json!(null))
+                .equals("restored_healthy", json!(null))
                 .equals("trigger", "push")
                 .equals("actor", "GitHub")
                 .equals("sha", "e19c3f4")
@@ -519,5 +525,40 @@ async fn the_diary_reads_every_kind_of_entry_as_a_sentence(app: Application) -> 
         "raw action keys leaked: {texts:?}"
     );
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn deployment_and_site_show_the_saved_diagnosis(app: Application) -> laravel::Result<()> {
+    let owner = demo_owner(&app).await?;
+    let shop = site("shop.example.com").await?;
+    let mut deployment = shop
+        .deployments()
+        .order_by(Deployment::created_at.desc())
+        .first_or_fail()
+        .await?;
+    let findings = vec![sokmo_engine::Finding {
+        message: "The disk is full".into(),
+        action: "Free disk space.".into(),
+    }];
+    laravel::model::update!(deployment {
+        cause: "server",
+        findings,
+        restored_healthy: false
+    })
+    .await?;
+    for (url, key) in [
+        (format!("/sites/{}", shop.public_id), "deployments.0"),
+        (format!("/deployments/{}", deployment.public_id), "deployment"),
+    ] {
+        let response = app.get(url).acting_as(&owner).await;
+        response
+            .assert_ok()
+            .assert_inertia()
+            .equals(&format!("{key}.cause"), "server")
+            .equals(&format!("{key}.findings.0.message"), "The disk is full")
+            .equals(&format!("{key}.findings.0.action"), "Free disk space.")
+            .equals(&format!("{key}.restored_healthy"), false);
+    }
     Ok(())
 }

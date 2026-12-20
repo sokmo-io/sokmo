@@ -65,7 +65,8 @@ These follow `docs/deployment.md` in laravel-rust 0.4.0 and go.laravel.com 0.4.0
 5. For Go, run `./<bin> queue:restart` once. Restart the web unit and all workers through the agent, or directly through systemctl on root servers.
 6. `./<bin> schedule:interrupt`. This matters only when the app has sub-minute tasks, and is harmless otherwise.
 7. Poll `https://<domain>/up` until it answers `200`, for up to 30 seconds.
-8. If it fails, point `current` back at the previous release, restart the units again, and mark the deploy as rolled back.
+8. On failure after the switch, check the units, memory, disk, PostgreSQL and recent web journal. Agent 0.6.0 runs `site diagnose` for registered sites. Root connections run the same probes. Save only findings and suggested actions.
+9. If the server is the cause, leave `current` in place. Otherwise restore the previous release, restart the units and check its health. Diagnose again if it also fails. An unavailable diagnosis still allows rollback.
 
 The web server stops gracefully on `SIGTERM`. `SERVER_SHUTDOWN_TIMEOUT` defaults to 20 seconds and must stay below systemd's `TimeoutStopSec`.
 

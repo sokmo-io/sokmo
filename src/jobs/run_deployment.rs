@@ -5,12 +5,12 @@ use laravel::prelude::*;
 use laravel::queue::{Queueable, job};
 use serde_json::json;
 use sokmo_engine::{
-    DeployOutcome, DeployPlan, HealthChecker, LiveRelease, PlannedStep, Release as EngineRelease, RollbackOutcome,
+    Cause, DeployOutcome, DeployPlan, LiveRelease, PlannedStep, Release as EngineRelease, RollbackOutcome,
     RollbackPlan, run_deploy, run_rollback,
 };
 
 use crate::actions;
-use crate::actions::deployments::{DEPLOY_STEPS, ROLLBACK_IF_FAILED};
+use crate::actions::deployments::DEPLOY_STEPS;
 use crate::config::sokmo::Sokmo;
 use crate::models::{
     ActorType, AuditLog, Deployment, DeploymentStatus, DeploymentStep, Release, Server, Site, SiteStatus, StepStatus,
@@ -103,7 +103,7 @@ impl RunDeployment {
             Live::New => {
                 update!(site {
                     current_release: &release,
-                    status: if ending.status == DeploymentStatus::Succeeded {
+                    status: if ending.status == DeploymentStatus::Succeeded || ending.restored_healthy == Some(true) {
                         SiteStatus::Up
                     } else {
                         SiteStatus::Down
@@ -111,12 +111,13 @@ impl RunDeployment {
                 })
                 .await?
             }
-            Live::Previous => update!(site { status: resting_status }).await?,
-            Live::PreviousDown => {
-                update!(site {
-                    status: SiteStatus::Down
-                })
-                .await?
+            Live::Previous => {
+                let status = match ending.restored_healthy {
+                    Some(true) => SiteStatus::Up,
+                    Some(false) => SiteStatus::Down,
+                    None => resting_status,
+                };
+                update!(site { status }).await?
             }
             Live::Unknown => {
                 update!(site {
@@ -126,8 +127,22 @@ impl RunDeployment {
             }
         };
 
+        let cause = match ending.cause {
+            Cause::Server(_) => Some("server".to_owned()),
+            Cause::App(_) => Some("app".to_owned()),
+            Cause::Unknown
+                if ending.status == DeploymentStatus::RolledBack && ending.restored_healthy == Some(true) =>
+            {
+                Some("app".to_owned())
+            }
+            Cause::Unknown => None,
+        };
+        let findings = cause.as_ref().map(|_| ending.cause.findings().to_vec());
         update!(deployment {
             status: ending.status,
+            cause,
+            findings,
+            restored_healthy: ending.restored_healthy,
             finished_at: laravel::now()
         })
         .await?;
@@ -153,6 +168,8 @@ struct Ending {
     live: Live,
     failed_step: Option<String>,
     reason: Option<String>,
+    cause: Cause,
+    restored_healthy: Option<bool>,
 }
 
 enum Live {
@@ -160,19 +177,40 @@ enum Live {
     New,
     /// `current` still, or again, points at the release that was live before.
     Previous,
-    /// `current` points at the previous release again, but it did not pass its health check.
-    PreviousDown,
     /// The rollback itself failed: `current` may point at either release.
     Unknown,
 }
 
+impl From<LiveRelease> for Live {
+    fn from(live: LiveRelease) -> Self {
+        match live {
+            LiveRelease::Unchanged => Self::Previous,
+            LiveRelease::New => Self::New,
+            LiveRelease::Unknown => Self::Unknown,
+        }
+    }
+}
+
 impl Ending {
+    fn succeeded(is_rollback: bool) -> Self {
+        Self {
+            status: DeploymentStatus::Succeeded,
+            live: Live::New,
+            failed_step: None,
+            reason: None,
+            cause: Cause::Unknown,
+            restored_healthy: is_rollback.then_some(true),
+        }
+    }
+
     fn failed(switched: bool, reason: &str, step: &str) -> Self {
         Self {
             status: DeploymentStatus::Failed,
             live: if switched { Live::New } else { Live::Previous },
             failed_step: Some(step.to_owned()),
             reason: Some(reason.to_owned()),
+            cause: Cause::Unknown,
+            restored_healthy: None,
         }
     }
 }
@@ -212,34 +250,40 @@ async fn deploy(
     let (outcome, stored) = tokio::join!(engine, step_log::record(events, sink));
 
     let ending = match outcome {
-        DeployOutcome::Succeeded { .. } => Ending {
-            status: DeploymentStatus::Succeeded,
-            live: Live::New,
-            failed_step: None,
-            reason: None,
-        },
-        DeployOutcome::RolledBack { step, reason, .. } => {
-            let restored_up = check_restored(&plan, &*health, config, sink).await;
-            Ending {
-                status: DeploymentStatus::RolledBack,
-                live: if restored_up {
-                    Live::Previous
-                } else {
-                    Live::PreviousDown
-                },
-                failed_step: Some(step.to_owned()),
-                reason: Some(reason),
-            }
-        }
-        DeployOutcome::Failed { step, reason, live } => Ending {
-            status: DeploymentStatus::Failed,
-            live: match live {
-                LiveRelease::Unchanged => Live::Previous,
-                LiveRelease::New => Live::New,
-                LiveRelease::Unknown => Live::Unknown,
-            },
+        DeployOutcome::Succeeded { .. } => Ending::succeeded(false),
+        DeployOutcome::RolledBack {
+            step,
+            reason,
+            cause,
+            restored_healthy,
+            ..
+        } => Ending {
+            status: DeploymentStatus::RolledBack,
+            live: Live::Previous,
             failed_step: Some(step.to_owned()),
             reason: Some(reason),
+            cause,
+            restored_healthy: Some(restored_healthy),
+        },
+        DeployOutcome::ServerProblem {
+            step,
+            reason,
+            findings,
+            live,
+        } => Ending {
+            live: live.into(),
+            cause: Cause::Server(findings),
+            ..Ending::failed(false, &reason, step)
+        },
+        DeployOutcome::Failed {
+            step,
+            reason,
+            live,
+            cause,
+        } => Ending {
+            cause,
+            live: live.into(),
+            ..Ending::failed(false, &reason, step)
         },
     };
 
@@ -268,69 +312,21 @@ async fn rollback(
     let (outcome, stored) = tokio::join!(engine, step_log::record(events, sink));
 
     let ending = match outcome {
-        RollbackOutcome::Succeeded { .. } => Ending {
-            status: DeploymentStatus::Succeeded,
-            live: Live::New,
-            failed_step: None,
-            reason: None,
+        RollbackOutcome::Succeeded { .. } => Ending::succeeded(true),
+        RollbackOutcome::Failed {
+            step,
+            reason,
+            switched,
+            cause,
+            restored_healthy,
+        } => Ending {
+            cause,
+            restored_healthy,
+            ..Ending::failed(switched, &reason, step)
         },
-        // The owner asked for this release: once `current` points at it, it stays there.
-        RollbackOutcome::Failed { step, reason, switched } => Ending::failed(switched, &reason, step),
     };
 
     Ok((ending, synced.and(stored)))
-}
-
-/// After an automatic rollback, checks that the restored release answers, the same way the deploy
-/// checked the new one, and adds the result to the rollback step's output.
-async fn check_restored(
-    plan: &DeployPlan,
-    health: &dyn HealthChecker,
-    config: &Sokmo,
-    sink: &mut DeploymentSteps,
-) -> bool {
-    let options = config.deploy_options();
-    let url = plan.health_url();
-    let deadline = tokio::time::Instant::now() + options.health_timeout;
-    let mut passes = 0;
-    let mut last = String::new();
-
-    while passes < options.health_passes.max(1) {
-        match tokio::time::timeout(options.health_timeout, health.check(&url)).await {
-            Ok(Ok(response)) if response.is_up() => passes += 1,
-            Ok(Ok(response)) => {
-                passes = 0;
-                last = format!("answered {}", response.status);
-            }
-            Ok(Err(error)) => {
-                passes = 0;
-                last = error.to_string();
-            }
-            Err(_) => {
-                passes = 0;
-                last = "did not answer in time".to_owned();
-            }
-        }
-        if passes >= options.health_passes.max(1) || tokio::time::Instant::now() + options.health_interval >= deadline {
-            break;
-        }
-        tokio::time::sleep(options.health_interval).await;
-    }
-
-    let up = passes >= options.health_passes.max(1);
-    let line = if up {
-        format!("The previous release is up again: GET {url} answered 200.")
-    } else {
-        format!("The previous release did not pass its health check either: GET {url} {last}.")
-    };
-    if let Some(step) = sink.steps.iter_mut().find(|step| step.key == ROLLBACK_IF_FAILED) {
-        let output = format!("{}{line}\n", step.output);
-        if let Err(error) = update!(step { output }).await {
-            tracing::error!(%error, "could not store the health check after a rollback");
-        }
-    }
-
-    up
 }
 
 /// The status a site goes back to when a deploy leaves its current release serving...
@@ -361,6 +357,9 @@ async fn record(deployment: &Deployment, release: &Release, is_rollback: bool, e
             "deployment_id": deployment.id,
             "step": ending.failed_step,
             "reason": ending.reason,
+            "cause": deployment.cause,
+            "findings": deployment.findings,
+            "restored_healthy": deployment.restored_healthy,
         }),
     })
     .await?;

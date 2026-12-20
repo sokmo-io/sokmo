@@ -22,6 +22,9 @@ pub struct Deployment {
     pub actor: String,
     #[default]
     pub status: DeploymentStatus,
+    pub cause: Option<String>,
+    pub findings: Option<laravel::db::Json<Vec<sokmo_engine::Finding>>>,
+    pub restored_healthy: Option<bool>,
     pub started_at: Option<Timestamp>,
     pub finished_at: Option<Timestamp>,
     pub created_at: Timestamp,

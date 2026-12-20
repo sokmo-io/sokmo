@@ -106,7 +106,7 @@ impl ToolName {
                  artifact of the site's branch; with sha, the artifact built for that commit. \
                  Returns the deployment_id at once while the deploy runs in the background: \
                  poll deploy_log until its status is succeeded, failed or rolled_back. A deploy \
-                 whose health check fails rolls back by itself. Needs a token with the deploy \
+                 rolls back after a failed health check unless diagnosis finds a server problem. Needs a token with the deploy \
                  scope."
             }
             Self::RollbackSite => {

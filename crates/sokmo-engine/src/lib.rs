@@ -46,6 +46,7 @@
 pub mod agent;
 pub mod database;
 pub mod deploy;
+pub mod diagnosis;
 pub mod error;
 pub mod health;
 pub mod provision;
@@ -58,6 +59,7 @@ pub mod target;
 pub use deploy::{
     DeployOptions, DeployOutcome, DeployPlan, LiveRelease, RollbackOutcome, RollbackPlan, run_deploy, run_rollback,
 };
+pub use diagnosis::{Cause, Diagnosis, Finding, classify};
 pub use error::{HealthError, PlanError, RunnerError, ScriptsError, ValidationError};
 pub use health::{FakeHealth, FakeHealthChecker, HealthChecker, HealthResponse, HttpHealthChecker};
 pub use provision::{

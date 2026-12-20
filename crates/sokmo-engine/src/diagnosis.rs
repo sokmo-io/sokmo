@@ -1,0 +1,466 @@
+//! Read-only deployment diagnosis shared by the agent and root connections.
+
+use crate::{SiteTarget, shell::quote};
+use serde::{Deserialize, Serialize};
+
+/// The journal is used only to classify a failure. Only findings leave the engine.
+#[derive(Serialize, Deserialize)]
+pub struct Diagnosis {
+    web: Unit,
+    workers: Vec<Unit>,
+    oom_kills: OomKills,
+    memory: Memory,
+    disks: Vec<Disk>,
+    postgres: Postgres,
+    app_log: Vec<String>,
+    #[serde(skip)]
+    pub(crate) answered_5xx: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Unit {
+    id: String,
+    active_state: String,
+    sub_state: String,
+    result: String,
+    n_restarts: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restarted_since: Option<bool>,
+    exec_main_status: i32,
+}
+
+#[derive(Serialize, Deserialize)]
+struct OomKills {
+    slice: u64,
+    web: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Memory {
+    mem_available: u64,
+    mem_total: u64,
+    swap_total: u64,
+    swap_free: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Disk {
+    mount: String,
+    available_bytes: u64,
+    used_percent: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Postgres {
+    active: bool,
+    max_connections: Option<u64>,
+    backends: Option<u64>,
+    site_connections: Option<u64>,
+}
+
+/// The same fixed probes run on both paths. The agent supplies the verified UID.
+pub fn script(site: &SiteTarget, uid: Option<u32>, since: Option<u64>) -> String {
+    let units = site
+        .app_units()
+        .iter()
+        .map(|unit| quote(unit))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "set -- {} '{}' '{}' {units}\n{}",
+        quote(&site.user),
+        uid.map(|id| id.to_string()).unwrap_or_default(),
+        since.map(|time| time.to_string()).unwrap_or_default(),
+        include_str!("diagnose.sh")
+    )
+}
+
+impl Diagnosis {
+    /// Decode the agent's single JSON object.
+    pub fn parse(output: &str) -> serde_json::Result<Self> {
+        serde_json::from_str(output)
+    }
+
+    /// Decode the fixed probe output before presenting it as JSON.
+    pub fn from_report(report: &str) -> Option<Self> {
+        let (units, rest) = report.split_once("\n[memory]\n")?;
+        let (memory, rest) = rest.split_once("\n[postgres]\n")?;
+        let (postgres, rest) = rest.split_once("\n[disks]\n")?;
+        let (disks, journal) = rest.split_once("\n[journal]\n")?;
+
+        let mut units = units.trim().split("\n\n").map(|block| {
+            let field = |key: &str| block.lines().find_map(|line| line.strip_prefix(key));
+            Some(Unit {
+                id: field("Id=")?.into(),
+                active_state: field("ActiveState=")?.into(),
+                sub_state: field("SubState=")?.into(),
+                result: field("Result=")?.into(),
+                n_restarts: field("NRestarts=")?.parse().ok()?,
+                restarted_since: field("RestartedSince=").and_then(|value| value.parse().ok()),
+                exec_main_status: field("ExecMainStatus=")?.parse().ok()?,
+            })
+        });
+        let web = units.next()??;
+        let workers = units.collect::<Option<Vec<_>>>()?;
+        let kb = |name: &str| {
+            memory
+                .lines()
+                .find_map(|line| line.strip_prefix(name))?
+                .trim()
+                .parse()
+                .ok()
+        };
+        let mut kills = memory.lines().filter_map(|line| line.strip_prefix("oom_kill: "));
+        let oom_kills = OomKills {
+            slice: kills.next()?.parse().ok()?,
+            web: kills.next()?.parse().ok()?,
+        };
+        let memory = Memory {
+            mem_available: kb("MemAvailable:")?,
+            mem_total: kb("MemTotal:")?,
+            swap_total: kb("SwapTotal:")?,
+            swap_free: kb("SwapFree:")?,
+        };
+
+        let mut lines = postgres.lines();
+        let active = match lines.next()? {
+            "active" => true,
+            "inactive" | "failed" | "deactivating" | "activating" => false,
+            _ => return None,
+        };
+        let mut counts = lines
+            .next()
+            .unwrap_or_default()
+            .split('|')
+            .map(|value| value.parse().ok());
+        let postgres = Postgres {
+            active,
+            max_connections: counts.next().flatten(),
+            backends: counts.next().flatten(),
+            site_connections: counts.next().flatten(),
+        };
+
+        let mut mounts = Vec::new();
+        for line in disks.lines().skip(1) {
+            let mut fields = line.split_whitespace();
+            let available = fields.next()?.parse::<i64>().ok()?;
+            let used_percent = fields.next()?.strip_suffix('%')?.parse().ok()?;
+            let mount = fields.collect::<Vec<_>>().join(" ");
+            if !mounts.iter().any(|disk: &Disk| disk.mount == mount) {
+                mounts.push(Disk {
+                    mount,
+                    available_bytes: available.max(0) as u64,
+                    used_percent,
+                });
+            }
+        }
+        let mut app_log: Vec<String> = journal
+            .lines()
+            .rev()
+            .take(40)
+            .map(|line| line.chars().filter(|c| !c.is_control()).take(2048).collect())
+            .collect();
+        app_log.reverse();
+        Some(Self {
+            web,
+            workers,
+            oom_kills,
+            memory,
+            disks: mounts,
+            postgres,
+            app_log,
+            answered_5xx: false,
+        })
+    }
+}
+
+/// A safe, actionable summary with no raw journal or command output.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Finding {
+    /// What the check found.
+    pub message: String,
+    /// What the owner can do about it.
+    pub action: String,
+}
+
+impl Finding {
+    fn new(message: impl Into<String>, action: &str) -> Self {
+        Self {
+            message: message.into(),
+            action: action.into(),
+        }
+    }
+}
+
+/// The likely source of a failure after switching releases.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Cause {
+    /// The previous release would face the same problem.
+    Server(Vec<Finding>),
+    /// The release failed without evidence of a server problem.
+    App(Vec<Finding>),
+    /// Insufficient evidence to change the rollback policy.
+    Unknown,
+}
+
+impl Cause {
+    /// Findings in display order.
+    pub fn findings(&self) -> &[Finding] {
+        match self {
+            Self::Server(items) | Self::App(items) => items,
+            Self::Unknown => &[],
+        }
+    }
+}
+
+/// Prefer server evidence, except that a site's own OOM kill can explain low memory.
+pub fn classify(d: &Diagnosis) -> Cause {
+    let mut findings = Vec::new();
+    let lines: Vec<_> = d.app_log.iter().map(|line| line.to_ascii_lowercase()).collect();
+    let mentions = |pattern: &str| lines.iter().any(|line| line.contains(pattern));
+    if d.disks
+        .iter()
+        .any(|disk| disk.used_percent > 98 || disk.available_bytes < 500 * 1024 * 1024)
+        || mentions("no space left on device")
+    {
+        findings.push(Finding::new(
+            "The disk is full",
+            "Free disk space or expand the volume.",
+        ));
+    }
+    if !d.postgres.active
+        || mentions("could not connect to server")
+        || lines.iter().any(|line| {
+            line.split_once("connection refused")
+                .is_some_and(|(_, tail)| tail.contains("5432"))
+        })
+    {
+        findings.push(Finding::new(
+            "PostgreSQL is not running",
+            "Start PostgreSQL or restart it from the server page.",
+        ));
+    }
+    if d.postgres
+        .backends
+        .zip(d.postgres.max_connections)
+        .is_some_and(|(used, max)| used >= max.saturating_sub(3))
+        || mentions("too many connections")
+        || mentions("remaining connection slots")
+    {
+        findings.push(Finding::new(
+            "PostgreSQL has no free connection slots",
+            "Reduce queue workers or lower the database connection pool size.",
+        ));
+    }
+    let units = std::iter::once(&d.web).chain(&d.workers);
+    let own_oom = d.oom_kills.web > 0 || units.clone().any(|unit| unit.result == "oom-kill");
+    let m = &d.memory;
+    if !own_oom
+        && m.mem_available.saturating_mul(20) < m.mem_total
+        && (m.swap_total == 0 || m.swap_free.saturating_mul(10) < m.swap_total)
+    {
+        findings.push(Finding::new(
+            "The server is out of memory",
+            "Reduce queue workers or resize the server.",
+        ));
+    }
+    if !findings.is_empty() {
+        return Cause::Server(findings);
+    }
+    if own_oom {
+        findings.push(Finding::new(
+            "The new release used more memory than allowed",
+            "Check for a memory leak and review worker memory use.",
+        ));
+    }
+    for unit in units {
+        if matches!(unit.result.as_str(), "exit-code" | "signal" | "core-dump")
+            || (unit.n_restarts > 0 && unit.restarted_since != Some(false))
+        {
+            let finding = Finding::new(
+                format!(
+                    "The new release crashed on start (exit status {})",
+                    unit.exec_main_status
+                ),
+                "Check the app and worker logs for startup errors.",
+            );
+            if !findings.contains(&finding) {
+                findings.push(finding);
+            }
+        }
+    }
+    if d.answered_5xx {
+        findings.push(Finding::new(
+            "The new release answered 5xx",
+            "Check the app log for the failing request.",
+        ));
+    }
+    if findings.is_empty() {
+        Cause::Unknown
+    } else {
+        Cause::App(findings)
+    }
+}
+
+pub(crate) async fn inspect(
+    runner: &(impl crate::Runner + ?Sized),
+    site: &SiteTarget,
+    agent: bool,
+    root: bool,
+    since: u64,
+    answered_5xx: bool,
+) -> Option<Cause> {
+    let mut command = crate::agent::site_diagnose(site.user[5..].parse().ok()?, since);
+    if root {
+        command.script = script(site, None, Some(since));
+    } else if !agent {
+        return None;
+    }
+    // Never stream the journal into the deployment log.
+    let mut running = runner.run(&command).await.ok()?;
+    let mut output = String::new();
+    while let Some(line) = running.next_line().await {
+        if line.stream == crate::OutputStream::Stdout {
+            output.push_str(&line.text);
+            output.push('\n');
+        }
+    }
+    if !running.wait().await.ok()?.success() {
+        return None;
+    }
+    let mut diagnosis = if root {
+        Diagnosis::from_report(&output)?
+    } else {
+        Diagnosis::parse(&output).ok()?
+    };
+    diagnosis.answered_5xx = answered_5xx;
+    Some(classify(&diagnosis))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn healthy() -> Diagnosis {
+        Diagnosis::parse(include_str!("diagnosis/healthy.json")).unwrap()
+    }
+
+    fn server(d: &Diagnosis, message: &str) {
+        assert!(matches!(classify(d), Cause::Server(items) if items.len() == 1 && items[0].message == message));
+    }
+
+    fn app(d: &Diagnosis, message: &str) {
+        assert!(matches!(classify(d), Cause::App(items) if items.len() == 1 && items[0].message == message));
+    }
+
+    #[test]
+    fn parses_the_agent_report_and_rejects_incomplete_json() {
+        let d = healthy();
+        assert_eq!(d.workers[0].id, "example-com-worker@1.service");
+        assert_eq!(d.postgres.site_connections, Some(4));
+        assert_eq!(classify(&d), Cause::Unknown);
+        for bad in ["Unknown operation", "{}", "{", "null"] {
+            assert!(Diagnosis::parse(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn either_disk_threshold_is_enough() {
+        let mut d = healthy();
+        d.disks[0].available_bytes = 500 * 1024 * 1024;
+        d.disks[0].used_percent = 98;
+        assert_eq!(classify(&d), Cause::Unknown);
+        d.disks[0].used_percent = 99;
+        server(&d, "The disk is full");
+        d.disks[0].used_percent = 30;
+        d.disks[0].available_bytes -= 1;
+        server(&d, "The disk is full");
+    }
+
+    #[test]
+    fn postgres_down_or_using_reserved_slots() {
+        let mut d = healthy();
+        d.postgres.backends = Some(96);
+        assert_eq!(classify(&d), Cause::Unknown);
+        d.postgres.backends = Some(97);
+        server(&d, "PostgreSQL has no free connection slots");
+        d.postgres.backends = None;
+        d.postgres.active = false;
+        server(&d, "PostgreSQL is not running");
+    }
+
+    #[test]
+    fn journal_patterns_are_case_insensitive_and_win_over_crashes() {
+        let mut d = healthy();
+        d.web.result = "signal".into();
+        for (line, expected) in [
+            ("FATAL: too many connections", "PostgreSQL has no free connection slots"),
+            (
+                "remaining connection slots are reserved",
+                "PostgreSQL has no free connection slots",
+            ),
+            ("OS error: No space left on device", "The disk is full"),
+            ("could not connect to server", "PostgreSQL is not running"),
+            ("Connection refused at localhost:5432", "PostgreSQL is not running"),
+        ] {
+            d.app_log = vec![line.into(), line.into()];
+            server(&d, expected);
+        }
+        d.app_log = vec!["Connection refused at localhost:8000".into()];
+        assert!(matches!(classify(&d), Cause::App(_)));
+    }
+
+    #[test]
+    fn memory_pressure_requires_low_available_memory_and_little_or_no_swap() {
+        let mut d = healthy();
+        d.memory.mem_available = 50;
+        assert_eq!(classify(&d), Cause::Unknown);
+        d.memory.mem_available = 49;
+        d.memory.swap_total = 100;
+        d.memory.swap_free = 10;
+        assert_eq!(classify(&d), Cause::Unknown);
+        d.memory.swap_free = 9;
+        server(&d, "The server is out of memory");
+        d.memory.swap_total = 0;
+        d.oom_kills.slice = 5;
+        server(&d, "The server is out of memory");
+    }
+
+    #[test]
+    fn a_leaking_release_can_exhaust_the_server() {
+        let mut d = healthy();
+        d.memory.mem_available = 1;
+        let message = "The new release used more memory than allowed";
+        d.web.result = "oom-kill".into();
+        app(&d, message);
+        d.web.result = "success".into();
+        d.oom_kills.web = 1;
+        app(&d, message);
+        d.oom_kills.web = 0;
+        d.workers[0].result = "oom-kill".into();
+        app(&d, message);
+        d.postgres.active = false;
+        server(&d, "PostgreSQL is not running");
+    }
+
+    #[test]
+    fn startup_crashes_restarts_and_http_errors() {
+        let mut d = healthy();
+        let message = "The new release crashed on start (exit status 7)";
+        d.web.exec_main_status = 7;
+        for result in ["exit-code", "signal", "core-dump"] {
+            d.web.result = result.into();
+            app(&d, message);
+        }
+        d.web.result = "success".into();
+        d.web.n_restarts = 1;
+        app(&d, message);
+        d.web.restarted_since = Some(false);
+        assert_eq!(classify(&d), Cause::Unknown);
+        d.web.n_restarts = 0;
+        d.answered_5xx = true;
+        app(&d, "The new release answered 5xx");
+    }
+}

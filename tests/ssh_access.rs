@@ -13,7 +13,7 @@ const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHGyPZOZ7RwcsKpAgGTF20qbM
 fn current_helper(runner: &FakeRunner) {
     runner.on_key(
         "agent.version",
-        sokmo_engine::FakeResponse::ok().stdout("sokmo-agent 0.5.1 protocol 1 configured"),
+        sokmo_engine::FakeResponse::ok().stdout("sokmo-agent 0.6.0 protocol 1 configured"),
     );
 }
 

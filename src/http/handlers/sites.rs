@@ -183,6 +183,9 @@ struct DeploymentRow {
     trigger: Trigger,
     actor: String,
     status: DeploymentStatus,
+    cause: Option<String>,
+    findings: Option<laravel::db::Json<Vec<sokmo_engine::Finding>>>,
+    restored_healthy: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     duration_ms: Option<i64>,
     created_at: Timestamp,
@@ -547,6 +550,9 @@ impl From<Deployment> for DeploymentRow {
             trigger: deployment.trigger,
             actor: deployment.actor,
             status: deployment.status,
+            cause: deployment.cause,
+            findings: deployment.findings,
+            restored_healthy: deployment.restored_healthy,
             created_at: deployment.created_at,
         }
     }

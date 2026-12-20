@@ -17,6 +17,9 @@ use crate::models::{
 struct DeploymentDetail {
     id: Uuid,
     status: DeploymentStatus,
+    cause: Option<String>,
+    findings: Option<laravel::db::Json<Vec<sokmo_engine::Finding>>>,
+    restored_healthy: Option<bool>,
     trigger: Trigger,
     actor: String,
     sha: String,
@@ -154,6 +157,9 @@ fn log(deployment: &Deployment, steps: &[DeploymentStep]) -> Vec<LogLine> {
 
         if step.status == StepStatus::Skipped {
             push(start, format!("{}: skipped", step.label), LogKind::Warn);
+            if step.key == "rollback" && deployment.cause.as_deref() == Some("server") {
+                push(start, step.output.trim().to_owned(), LogKind::Warn);
+            }
             continue;
         }
 
@@ -331,6 +337,9 @@ impl From<Deployment> for DeploymentDetail {
             sha: deployment.release.short_sha().to_owned(),
             message: deployment.release.message.clone(),
             status: deployment.status,
+            cause: deployment.cause,
+            findings: deployment.findings,
+            restored_healthy: deployment.restored_healthy,
             trigger: deployment.trigger,
             actor: deployment.actor,
             started_at: deployment.started_at,
