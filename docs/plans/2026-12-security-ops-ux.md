@@ -1,0 +1,280 @@
+# Plan: security, operations and UX after the first real-server test
+
+> Draft, 2026-12-20. Built from four reviews of commit `aaaf8dd`: a code audit, a competitor study (Forge, Ploi, RunCloud, ServerPilot, Coolify, CloudPanel, Laravel Cloud), an independent Codex code review, and a Codex competitor study with web search. Where the reviews disagree, the decision is noted.
+
+## Principles
+
+Every item below is judged three ways, and ships only when it passes all three.
+
+1. **Safe by default.** The default needs no setup and is the secure choice. Anything less safe is an explicit opt-in with a plain warning.
+2. **A beginner can do it.** No Linux knowledge needed: guided steps, plain words, a clear result ("Root login is off ✓"). Advanced settings sit behind "Advanced".
+3. **An agent can do it.** Every action in the panel is also an MCP tool, with a clear name, the right token scope, and a confirmation step for anything destructive (`confirm: true` plus a summary of what will happen).
+
+Priorities: **P0** before anyone runs Sokmo in production, **P1** soon after, **P2** later.
+
+## UX and flows (runs alongside every phase)
+
+Security work must not make Sokmo harder to use. Each phase also gets these, and a UX review on a real droplet before it ships.
+
+| Area | Improvement |
+|---|---|
+| First run | A setup wizard: connect a provider or bring a server, add it, create a site from a repository or a starter, and deploy. A checklist on the overview shows what is left ("Add a backup destination", "Download your recovery kit", "Turn on 2FA"). |
+| Next steps everywhere | Server and site pages end each state with one clear next action, instead of a list of everything possible. Example: a new site says "Push to main or press Deploy now", a site without backups says "Set up backups". |
+| Plain words | Every status, error and confirmation says what happened, why, and what to do, without Linux terms. Technical detail sits behind "Details". |
+| Long tasks | Provisioning, deploys, backups, restores and upgrades share one progress pattern: steps, time so far, live log on demand, and a clear success or failure screen with the fix. |
+| Safety without friction | Destructive actions name exactly what goes and offer the safe path first ("Back up and delete"). Reversible actions are undoable for a few seconds instead of asking first. |
+| Agents | Every page shows the matching MCP prompt ("Ask your agent: deploy shop.example.com"), and the Agents page lists what agents may do with each token. |
+| Mobile | Status, deploys, rollback and restart work well on a phone. |
+
+## Performance (runs alongside every phase)
+
+Sokmo is written in Rust, so it should feel instant and stay light on small servers. Every feature ships with a budget and a test that guards it.
+
+- **Budgets:**
+  - Panel pages under 100 ms p95 on the server, and the first screen under 1 s on a phone.
+  - The panel process under 80 MB of memory when idle.
+  - A deploy's overhead, outside the app's own build and migrations, under 10 s.
+- **Database:**
+  - Each page runs a fixed number of queries whatever the row count (extend the existing 3-row vs 30-row test to every page).
+  - Indexes for every filter and sort on the tables that grow: audit logs, health checks, server metrics, deployment steps, deliveries.
+  - Pruning jobs, so those tables stay small.
+- **SSH:** reuse one multiplexed connection per server (OpenSSH `ControlMaster`) for metrics, unit states and deploy steps, instead of a new handshake for each command. Collect metrics from many servers in parallel, with a cap.
+- **Live updates:** replace 2–3 s polling with server-sent events or a WebSocket, so open pages update at once and idle pages cost nothing.
+- **GitHub:** cache installation tokens until shortly before they expire. Look up artifacts once per release.
+- **Deploys:**
+  - Parallel downloads (done).
+  - Extract while downloading where the format allows.
+  - Skip unchanged releases.
+- **Frontend:** split code by page, keep the main bundle under a set size, check it in CI, and lazy-load heavy parts (charts, terminal, file editor).
+- **Release binary:** LTO and `codegen-units = 1`. Strip symbols, and watch the size in CI.
+- **Measure, then optimize:** a small benchmark suite (page render, deploy plan, metrics round) runs in CI and fails on a large regression.
+
+## Phase 0: quick safety fixes (P0, small)
+
+| # | Problem | Fix |
+|---|---|---|
+| 0.1 | Two sites on one server can get the same database name: `1.example.com` and `s-1.example.com` both become `s_1_example_com`, and the second setup resets the first role's password (`src/services/commands.rs:60`). | Name databases and roles from the site's immutable ID (`site_<id>`). Refuse to adopt a role or database that exists but is not recorded for this site. |
+| 0.2 | Caddy's admin API listens on `localhost:2019`, so any app on the server can rewrite every site's routing (`ops/provision/07-caddy.sh`). | Serve the admin API on a Unix socket only root can use (`admin unix//run/caddy/admin.sock`), reload through `systemctl reload caddy`. |
+| 0.3 | Deploys by commit or "latest build" pick an artifact by name without the checks webhooks make (`src/services/github.rs`). | Require the artifact's run to be from this repository, the Sokmo build workflow, a `push` on the site's branch, concluded `success`, with `head_sha` equal to the release SHA. Check the artifact digest when GitHub gives one. |
+| 0.4 | A panel worker killed mid-deploy leaves the deployment `running` forever, blocking every later deploy. | Reconcile on worker start and every minute: a deployment running longer than its timeout is marked failed with a reason, and the site is unlocked. |
+| 0.5 | Workers get 150 s to stop but restart commands time out after 120 s, so a normal drain can fail a deploy and trigger a rollback. | Derive the restart timeout from the stop grace (grace + 30 s). |
+| 0.6 | App users are in `systemd-journal`, so apps can read every service's logs. | Drop the group. The panel reads journals through its management account. |
+| 0.7 | PostgreSQL only warns when it listens beyond localhost. | Fail provisioning unless it listens on localhost (or the private network in the two-server mode), and write `pg_hba.conf` rules with `scram-sha-256` only. |
+| 0.8 | 2FA is optional. | Require it for owners and admins, with a gentle first-login setup and recovery codes. |
+
+## Phase 1: isolation and least privilege (P0)
+
+**Decision on root.** Both Codex reviews agree that a management user with unrestricted sudo is still root. One review rates replacing root as P0, the other as P1. We do it in this phase, but properly: narrow privileges, not a renamed root.
+
+### 1.1 One Unix user per site
+
+- Each site runs as `site_<id>`: web, workers, scheduler, migrations and its files under `/home/site_<id>`, mode `750`.
+- Caddy reads only `public/` through a shared group.
+- Sites cannot read each other's `.env`, storage or logs.
+- The panel never shares a user with sites. On a server that hosts the panel, sites are refused or run under their own users like anywhere else. The docs recommend the panel on its own small server.
+- Per-unit limits on every unit: `MemoryMax`, `TasksMax` and `CPUQuota`, with defaults from the server size. Plus `ProtectHome=tmpfs` with the site's own directory bound back in.
+
+### 1.2 No permanent root SSH
+
+| Identity | Used for |
+|---|---|
+| `root` | First connection only (bootstrap) and emergency recovery from the provider's console. |
+| `sokmo-agent` | Everything the panel does afterwards. Its only sudo right is one root-owned helper, `/usr/local/sbin/sokmo-helper`, whose subcommands validate every argument (`unit restart site_12 web`, `caddy reload`, `pg create-db site_12`, ...). No `sudo sh`. |
+| `site_<id>` | One site, as above. |
+| Developer accounts | Named people with their own keys, limited to the sites they are given, no sudo by default. |
+
+Flow for a beginner:
+
+1. They add the server with root once, as today.
+2. Provisioning creates `sokmo-agent` and the helper, switches the panel to it, checks it works, and then turns root SSH login off.
+3. The server page shows "Root login is off ✓".
+
+Existing servers get an "Upgrade security" button that does the same, with the same checks. Removing a server also removes the panel's key from it.
+
+### 1.3 Developer SSH keys
+
+- Each user can add their public keys in their profile.
+- An owner grants a key access to a server or a site, which creates a developer account (or adds the key to the site user) and logs it in the audit log.
+- Revoking a key removes it from every server.
+
+## Phase 2: backups and recovery (P0)
+
+| Part | Default | Details |
+|---|---|---|
+| Destinations | — | The team's storage connections (see "Storage connections" below). |
+| Database | Daily, keep 7 | `pg_dump -Fc` runs on the server and uploads straight to the destination, so data never passes through the panel. Encrypted with `age`; the panel keeps the key. |
+| Files | Daily, with the database | `shared/storage` and the server's actual `.env`. |
+| Health | — | A log for every run. Alert on failure. Pause after 5 failures in a row and say so. Warn when there is no off-server destination. |
+| Restore | — | One click to restore into a new database first ("check it, then switch"), or in place with a backup taken first. A monthly automatic restore test into a scratch database, with the result on the site page. |
+| The panel itself | Daily | The panel database to the same destinations. At install time, a "recovery kit" holding `APP_KEY` and the backup key, to download and keep offline. A reminder until it is downloaded. |
+| Before risky steps | Always | A backup runs before a PostgreSQL major upgrade, a site deletion and a restore. |
+| MCP | — | `backup_now`, `list_backups`, `restore_backup` (admin scope, confirmation). |
+
+Later (P2): point-in-time recovery with WAL archiving through WAL-G or pgBackRest. No VPS panel documents this, so it would set Sokmo apart.
+
+## Storage connections (P0 with backups, P1 for apps)
+
+One place to connect S3-compatible object storage, used for backups and by apps.
+
+- **Connect once per team**: DigitalOcean Spaces, Cloudflare R2, Backblaze B2, AWS S3, Wasabi or MinIO. The form asks for the provider, region, keys and bucket. "Test connection" writes, reads and deletes a small file, and says plainly what failed (wrong key, no bucket, no permission).
+- **Create the bucket** from the panel where the provider's API allows it, private by default.
+- **Attach to a site** in one step. Sokmo writes the right `.env` keys (`FILESYSTEM_DISK=s3`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION`, `AWS_BUCKET`, `AWS_ENDPOINT`, `AWS_USE_PATH_STYLE_ENDPOINT`) and offers to restart.
+- **Least privilege**: guide the user to a key scoped to one bucket, and warn when a key can reach every bucket.
+- **Agents**: `list_storage`, `attach_storage`, `test_storage`.
+
+## Build options (P1)
+
+Today every release is built in GitHub Actions and Sokmo deploys the artifact. That stays the default for Laravel for Rust, but the site settings get a choice:
+
+| Option | Good for | Trade-offs |
+|---|---|---|
+| **GitHub Actions** (today, the default until Sokmo builds) | Rust apps, any server size | Needs the workflow file and a GitHub App. Builds do not touch the live server. Free minutes run out on private repositories. |
+| **On the server** | Laravel for Go and PHP (quick, light builds), people without CI | Sokmo clones the repository with a deploy key and builds in a separate directory under `nice`/`ionice`, with caches kept between builds. A Rust release build needs 2–4 GB of memory and many minutes on a small droplet, so Sokmo warns, or refuses below a memory threshold, and suggests GitHub Actions or a build server. |
+| **Any CI** | Teams on GitLab CI, Bitbucket Pipelines, CircleCI, Buildkite or Jenkins | The CI builds the same `release.tar.gz` and hands it to Sokmo with a site-scoped deploy token: `sokmo deploy --site shop.example.com release.tar.gz` (a small CLI), or one `curl` to a deploy endpoint that accepts an upload or an HTTPS URL plus a SHA-256 checksum. Sokmo checks the token, the checksum and the commit, then deploys as usual. Sokmo ships copy-paste templates for each CI. |
+| **On a build server** | Several sites, or a small production server | A separate server with the build role builds and ships the artifact to the app servers over the private network. Production servers never spend CPU on builds. |
+
+**The Laravel Cloud experience as the goal.** On Laravel Cloud you connect a repository and it builds by itself: no workflow file, no CI setup. Sokmo can offer the same:
+
+- **Self-hosted:** the build server role (or the panel's own server, for small setups) *is* the builder. The user connects a repository, Sokmo detects the runtime, uses build commands it knows for Laravel for Rust, Go and PHP (editable under "Advanced"), and builds on push through the GitHub App webhook. No YAML in the user's repository.
+- **Sokmo Cloud (paid):** managed builders run by us, so even the build server goes away. This is a strong reason to pay for Sokmo Cloud.
+- GitHub Actions and any CI remain for teams who already have pipelines.
+
+Notes:
+
+- Every option produces the same release layout, so download, switch, health check and rollback stay one code path.
+- Builds on a server run as the site's user, never as root, and get a memory limit so a build cannot take the live site down.
+- Git hosts beyond GitHub (GitLab, Bitbucket, a plain git URL with a deploy key) become possible with server and build-server builds.
+- For beginners, the site form picks the recommended option for the runtime and explains it in one line. For agents, the MCP tool is `deploy_site` with `build: "github" | "ci" | "server" | "build_server"`.
+
+## Phase 3: everyday operations (P1)
+
+Each item comes with its UI and its MCP tools.
+
+**Database tab**
+
+- Connection details.
+- "Copy SSH tunnel command" and "Open in TablePlus" links, using the developer's own key.
+- Create extra users (read-only or full), rotate passwords, show each password once.
+- Port 5432 is never public in the one-server mode.
+
+**Environment editor**
+
+- Bulk paste or import of `.env` with a preview of added, changed and removed keys. Existing secret values are never shown back.
+- **Save and restart** as one job, with pending, applied and failed states.
+- Re-authentication before changing `APP_KEY`, `DATABASE_URL` or turning `APP_DEBUG` on.
+- A row lock against lost updates, plus size and key limits.
+- Sync the server-generated `APP_KEY` back into the panel right after the first deploy.
+
+**Queue workers**
+
+- Worker groups: queue list, connection, processes (0 to N), sleep, memory limit and stop grace.
+- A preview of the exact command each group runs.
+- Status and logs per instance, crash-loop detection, and a failed-jobs view.
+
+**Scheduler and cron**
+
+- Move from cron to systemd timers, so the scheduler gets the same sandbox and environment as the app.
+- A heartbeat: last run, exit code, duration, and an alert when runs are missed.
+- Custom jobs: a preset or custom schedule, "Run now", a timeout, overlap prevention and a history.
+
+**Firewall**
+
+- Rules UI: port, protocol, and allowed IPs or CIDRs, covering IPv4 and IPv6.
+- The panel's own IP is always kept.
+- Lockout protection: a rule that would cut the panel off rolls itself back after 60 s unless confirmed.
+- A fail2ban list of current bans with unban.
+- An option to allow SSH only from listed IPs.
+
+**Logs**
+
+- Web, worker, scheduler and Caddy access logs, with search and a live tail.
+
+**Web terminal**
+
+- In the browser (xterm.js over a WebSocket through the panel).
+- Logs in as the site user by default. Root is for owners only and asks for 2FA.
+- Every session is audited, with an idle timeout and optional session recording.
+
+**File editor**
+
+- Browse and edit `shared/storage` and `.env`, upload and download.
+- Release files are read-only, with a "change it in git and deploy" note, since releases are rebuilt on every deploy.
+- Every change is audited.
+
+**Site deletion**
+
+- Choose whether to keep or drop the database.
+- A backup is taken first.
+- Units, Caddy block, cron entry and files are removed.
+
+**PostgreSQL major upgrade**
+
+A button that applies what the 17 to 18 test taught us:
+
+- Back up first.
+- Clean locale.
+- Drop the empty new cluster.
+- Stop web, workers and the scheduler.
+- Run `pg_upgradecluster`.
+- Recover automatically if it fails (stop the stray postmaster, start the old cluster under systemd).
+- Keep the old cluster until the user removes it.
+
+**Monitoring**
+
+- Alerts for memory, load, worker crash loops, failed deploys and missing metrics.
+- An external check of the panel itself.
+
+**MCP**
+
+- Tokens that expire, can be limited to chosen sites, and are re-checked against team membership.
+- A rate limit per token.
+- Tools for every item in this phase.
+
+## Notifications (P1)
+
+Sokmo already sends to email, Slack, Discord, Telegram and webhooks (`src/http/handlers/notification_channels.rs`).
+
+**WhatsApp**
+
+Many owners in Malaysia and Southeast Asia live in WhatsApp, so it gets added. Two routes:
+
+- **WhatsApp Business Cloud API (Meta):** no per-message reseller fee. It needs a Meta business account, a phone number and approved message templates, because messages outside a 24-hour reply window must use templates. Sokmo ships the templates (site down, site back up, deploy failed, rolled back, disk low, backup failed) and a guided setup.
+- **Twilio or another provider:** simpler setup, paid per message.
+
+Either way, the channel form tests the connection by sending a real message.
+
+**Better routing for every channel**
+
+- **Choose events per channel.** For example, WhatsApp only for "site down" and "backup failed", Slack for everything.
+- **Severity, quiet hours and a daily digest**, so people are not woken for a successful deploy.
+- **Escalation:** if "site down" lasts 10 minutes, also notify the next channel or person.
+- **One-tap actions** where the channel allows: links to the deploy log, and "Roll back" or "Restart" through a signed, expiring link that still asks for a panel login.
+- **Delivery history and retries**, already partly there. Show failures on the channel's card.
+- **Agents:** `list_channels`, `add_channel`, `send_test`. Agents can also be a channel: a webhook to the user's agent runtime.
+
+## Phase 4: topologies and extensions (P2)
+
+- **Database on its own server.** Server roles: App, Database, or All-in-one (the default).
+  - On a database server, PostgreSQL listens on the private (VPC) address only, `pg_hba.conf` and the firewall allow just the linked app servers' private IPs, and a site picks which database server it uses.
+  - Managed databases, such as DigitalOcean Managed PostgreSQL, come later.
+- **Redis/Valkey** as a private, password-protected service with a memory limit.
+- **One-click installs**
+  - The panel installer, with release attestation verified before anything runs as root.
+  - A DigitalOcean Marketplace 1-Click image.
+  - Starter apps: create a repository, build workflow and site in one go.
+  - Services from a small catalogue.
+- **Docker**, as an option next to systemd. It covers app containers (image, Dockerfile or compose) and services. Docker publishes ports past ufw, so Sokmo must manage the `DOCKER-USER` chain. "No Docker needed" stays the default.
+- **Laravel PHP**, as already on the roadmap for v0.2.
+- **Nginx as an option.** Caddy stays the default for its automatic HTTPS, HTTP/3 and simple, API-driven config (decided 2026-12-20, after comparing Nginx, Traefik and Pingora). Nginx becomes a per-server choice for people who know it or need it, with certbot (or acme.sh) and a renewal timer that Sokmo manages, and the same site template features. A benchmark on a real droplet decides whether it is worth recommending for any case.
+
+## Order of work
+
+UX and flows apply to every step below.
+
+1. Phase 0, item by item, each with tests and a check on a real droplet.
+2. Storage connections and Phase 2 backups, because everything after it (site deletion, upgrades, restores) leans on it.
+3. Phase 1 isolation and least privilege, including the "Upgrade security" path for existing servers.
+4. Phase 3, in this order: database tab, env editor, site deletion, logs, queues, scheduler, firewall, SSH keys, PostgreSQL upgrade, web terminal, file editor.
+5. Phase 4.
+
+Each step is tested on a fresh droplet as well as by the test suite, as in the first real-server test.
