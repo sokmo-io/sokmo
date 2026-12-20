@@ -26,6 +26,8 @@ interface ConfirmButtonProps {
     /** The picture in the dialog; defaults to the trigger's icon. */
     dialogIcon?: IconSource;
     variant?: ButtonVariant;
+    /** The trigger's size; the dialog's buttons keep theirs. */
+    size?: 'sm' | 'md';
     /**
      * True while the request runs. The dialog stays open (and locked) until
      * it turns false again, so the result lands where the user is looking.
@@ -58,6 +60,7 @@ export function ConfirmButton({
     icon,
     dialogIcon,
     variant = 'default',
+    size,
     busy,
     disabled,
     className,
@@ -103,6 +106,7 @@ export function ConfirmButton({
         <>
             <Button
                 variant={variant}
+                size={size}
                 icon={icon}
                 onClick={() => setOpen(true)}
                 loading={Boolean(busy)}

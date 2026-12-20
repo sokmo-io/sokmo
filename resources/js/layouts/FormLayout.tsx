@@ -7,9 +7,11 @@ interface FormLayoutProps {
     children: ReactNode;
     aside: ReactNode;
     asideAt?: 'xl' | '2xl';
+    /** When stacked (narrow screens), show the aside above the form: for pages where the list is what you came for. */
+    asideFirst?: boolean;
 }
 
-export function FormLayout({ children, aside, asideAt = 'xl' }: FormLayoutProps) {
+export function FormLayout({ children, aside, asideAt = 'xl', asideFirst = false }: FormLayoutProps) {
     return (
         <div
             className={cn(
@@ -25,6 +27,7 @@ export function FormLayout({ children, aside, asideAt = 'xl' }: FormLayoutProps)
                 <aside
                     className={cn(
                         'flex min-w-0 gap-3.5 text-ui text-fg-muted [overflow-wrap:anywhere]',
+                        asideFirst && (asideAt === '2xl' ? 'max-2xl:order-first' : 'max-xl:order-first'),
                         asideAt === '2xl'
                             ? 'max-2xl:flex-wrap max-2xl:*:flex-[1_1_19rem] 2xl:sticky 2xl:top-17 2xl:flex-col'
                             : 'flex-col xl:sticky xl:top-17',

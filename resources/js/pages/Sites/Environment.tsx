@@ -134,9 +134,9 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                         {keys.map((entry) => (
                             <li
                                 key={entry.key}
-                                className="flex min-h-12 flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 transition-colors duration-100 hover:bg-hover"
+                                className="flex min-h-12 items-center gap-x-3 px-4 py-2 transition-colors duration-100 hover:bg-hover"
                             >
-                                <span className="flex min-w-0 flex-[1_1_220px] max-lg:basis-full flex-col gap-0.5">
+                                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                                     <span className="font-mono text-[12.5px] font-medium break-all text-fg">
                                         {entry.key}
                                     </span>
@@ -146,8 +146,13 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                                     </span>
                                 </span>
                                 {canManage && (
-                                    <span className="ml-auto flex items-center gap-1">
-                                        <Button variant="invisible" onClick={() => edit(entry.key)}>
+                                    <span className="ml-auto flex shrink-0 items-center gap-1">
+                                        <Button
+                                            variant="invisible"
+                                            size="sm"
+                                            className="tap-compact pointer-coarse:h-8!"
+                                            onClick={() => edit(entry.key)}
+                                        >
                                             Change<span className="sr-only"> {entry.key}</span>
                                         </Button>
                                         <ConfirmButton
@@ -162,7 +167,9 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                                             confirmLabel="Remove key"
                                             busyLabel="Removing…"
                                             dialogIcon="env"
-                                            variant="danger"
+                                            variant="invisible"
+                                            size="sm"
+                                            className="tap-compact text-danger-fg! hover:bg-danger-muted! pointer-coarse:h-8!"
                                             onConfirm={() => remove(entry.key)}
                                             busy={removing === entry.key}
                                             disabled={removing !== null && removing !== entry.key}
@@ -216,7 +223,7 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                 </Banner>
             )}
 
-            <FormLayout aside={canManage && inventory}>
+            <FormLayout aside={canManage && inventory} asideFirst>
                 {canManage ? (
                     <Card as="section" aria-labelledby="set-title">
                         <CardHeader
@@ -271,10 +278,14 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                             </div>
                             <div className="flex border-t border-line px-4 py-3">
                                 <ActionBar
-                                    cancel={() => {
-                                        form.reset();
-                                        form.clearErrors();
-                                    }}
+                                    cancel={
+                                        form.isDirty || exists
+                                            ? () => {
+                                                  form.reset();
+                                                  form.clearErrors();
+                                              }
+                                            : undefined
+                                    }
                                     busy={form.processing}
                                 >
                                     <Button

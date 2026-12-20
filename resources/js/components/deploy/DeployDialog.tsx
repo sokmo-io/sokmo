@@ -98,11 +98,22 @@ export function DeployDialog() {
             title={plan ? `Deploy ${plan.site}?` : 'Review deploy'}
         >
             {plan ? (
-                <div className="grid gap-2 text-ui [overflow-wrap:anywhere]">
-                    <p>
-                        {plan.server} · <code>{plan.branch}</code>
-                    </p>
-                    <p className="font-medium whitespace-pre-wrap">{plan.message || 'Commit message unavailable'}</p>
+                <div className="grid gap-3 text-ui [overflow-wrap:anywhere]">
+                    {/* The commit, as a card: its message, then short SHA, branch and server. */}
+                    <div className="rounded-md border border-line bg-sunken px-3 py-2.5">
+                        <p className="font-medium whitespace-pre-wrap">
+                            {plan.message || 'Commit message unavailable'}
+                        </p>
+                        <p className="mt-1 flex flex-wrap items-center gap-x-1.5 font-mono text-[11.5px] text-fg-muted">
+                            <code title={plan.sha} className="text-fg-2">
+                                {plan.sha.slice(0, 7)}
+                            </code>
+                            <span aria-hidden="true">·</span>
+                            <span>{plan.branch}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{plan.server}</span>
+                        </p>
+                    </div>
                     {plan.rolled_back_at ? (
                         <Banner tone="warning">
                             This commit failed its health check on {formatDateTime(plan.rolled_back_at)} and was rolled
@@ -115,15 +126,14 @@ export function DeployDialog() {
                             </Banner>
                         )
                     )}
-                    <code className="select-all rounded-md bg-sunken p-2 text-xs">{plan.sha}</code>
-                    <p>
+                    <p className="text-fg-muted">
                         {plan.redeploy
                             ? 'This redeploys the live commit.'
                             : plan.live_sha
                               ? 'This replaces the live commit.'
-                              : 'This is the first deploy.'}
+                              : 'This is the first deploy.'}{' '}
+                        Sokmo switches releases before checking health.
                     </p>
-                    <p className="text-fg-muted">Sokmo switches releases before checking health.</p>
                 </div>
             ) : (
                 !error && <p role="status">Checking the build…</p>
