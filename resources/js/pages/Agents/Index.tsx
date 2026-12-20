@@ -120,14 +120,17 @@ export default function AgentsIndex({ tokens, mcp_url, tools, can_manage }: Agen
                         </span>
                     }
                 />
-                <div className="flex flex-wrap items-center gap-2 px-4 pt-1 pb-4">
-                    <span className="flex min-w-0 flex-[1_1_240px] items-center gap-2.5 rounded-md border border-line bg-sunken px-3 py-[7px]">
+                <div className="flex items-center gap-2 px-4 pt-1 pb-4">
+                    <span className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md border border-line bg-sunken px-3 py-[7px]">
                         <Mcp size={14} aria-hidden="true" className="shrink-0 text-accent-fg" />
-                        <code className="min-w-0 font-mono text-[12.5px] leading-[18px] break-all text-fg">
+                        <code
+                            title={mcp_url}
+                            className="min-w-0 truncate font-mono text-[12.5px] leading-[18px] text-fg"
+                        >
                             {mcp_url}
                         </code>
                     </span>
-                    <CopyButton value={mcp_url} label="Copy URL" />
+                    <CopyButton value={mcp_url} label="Copy" />
                 </div>
             </Card>
 
@@ -597,17 +600,20 @@ function ConnectClient({ url }: { url: string }) {
                     aria-labelledby={`${id}-tab-${client.key}`}
                     className="flex flex-col gap-2"
                 >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="text-[12px] text-fg-muted">{client.where}</p>
-                        <CopyButton value={text} label="Copy" />
+                    {/* A small terminal: what to do with it and Copy in the header, the snippet below. */}
+                    <div className="overflow-hidden rounded-md border border-line bg-sunken">
+                        <div className="flex items-center justify-between gap-2 border-b border-line px-3 py-1.5">
+                            <p className="text-[12px] text-fg-muted">{client.where}</p>
+                            <CopyButton value={text} label="Copy" size="sm" />
+                        </div>
+                        <pre
+                            tabIndex={0}
+                            aria-label={`${client.label} configuration`}
+                            className="px-3 py-2.5 font-mono text-[11.5px] leading-[18px] text-fg max-lg:whitespace-pre-wrap lg:overflow-x-auto"
+                        >
+                            <code>{text}</code>
+                        </pre>
                     </div>
-                    <pre
-                        tabIndex={0}
-                        aria-label={`${client.label} configuration`}
-                        className="lg:overflow-x-auto max-lg:whitespace-pre-wrap rounded-md border border-line bg-sunken px-3 py-3 font-mono text-[11.5px] leading-[18px] text-fg"
-                    >
-                        <code>{text}</code>
-                    </pre>
                 </div>
             </div>
         </Card>
@@ -624,20 +630,18 @@ function ToolMatrix({ tools }: { tools: McpTool[] }) {
                 id="tools-title"
                 title="What agents can call"
                 icon="agent"
-                description="MCP tools, and which token scopes may call each one."
+                description="MCP tools, with the lowest token scope that may call each one."
             />
             <div className="px-4 pb-2">
                 <ul className="divide-y divide-line-muted lg:hidden">
                     {tools.map((tool) => (
-                        <li key={tool.name} className="py-3 text-xs text-fg-muted">
-                            <code className="font-medium text-fg">{tool.name}</code>
-                            <p className="my-1">{tool.description}</p>
-                            <span>
-                                Allowed scopes ·{' '}
-                                {SCOPES.filter((scope) => allows(scope.value, tool.scope))
-                                    .map((scope) => scope.label)
-                                    .join(', ')}
+                        <li key={tool.name} className="py-2.5 text-xs text-fg-muted">
+                            {/* The name with the lowest scope that may call it; the description under it. */}
+                            <span className="flex items-center justify-between gap-2">
+                                <code className="font-mono text-[12px] font-medium text-fg">{tool.name}</code>
+                                <Scope scope={tool.scope} />
                             </span>
+                            <p className="mt-0.5">{tool.description}</p>
                         </li>
                     ))}
                 </ul>

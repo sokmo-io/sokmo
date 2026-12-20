@@ -125,7 +125,20 @@ export function RepositoryPicker({ choose }: { choose: (repo: Repository) => voi
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                 />
-                {loading && <p role="status">Loading repositories…</p>}
+                {loading && (
+                    // Row-shaped placeholders while GitHub answers; the text stays for screen readers.
+                    <div role="status" className="flex flex-col gap-2">
+                        <span className="sr-only">Loading repositories…</span>
+                        {[0, 1, 2].map((row) => (
+                            <span
+                                key={row}
+                                aria-hidden="true"
+                                className="h-11 animate-pulse rounded-md border border-line bg-subtle motion-reduce:animate-none"
+                                style={{ animationDelay: `${row * 120}ms` }}
+                            />
+                        ))}
+                    </div>
+                )}
                 {error && (
                     <GitHubError
                         status={error}
