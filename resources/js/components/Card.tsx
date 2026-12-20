@@ -84,22 +84,37 @@ export function CardHeader({
     return (
         <div
             className={cn(
-                'card-header flex min-h-11 flex-wrap items-center gap-x-2.5 gap-y-1 px-4 pt-3 pb-2',
+                // One line: title on the left; subtitle and actions on the right.
+                'card-header flex min-h-11 flex-wrap items-center gap-x-3 gap-y-0.5 px-4 pt-3 pb-2 sm:flex-nowrap',
                 className,
             )}
         >
             {title !== undefined && (
-                <div className="flex min-w-0 flex-[1_1_auto] flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-                    <Heading id={id} className="flex items-center gap-2 text-title text-fg">
-                        {icon && <Icon name={icon} size={16} className="text-fg-2" />}
-                        {title}
-                    </Heading>
-                    {description && <p className="min-w-0 text-[12px] leading-4 text-fg-muted">{description}</p>}
-                </div>
+                <Heading
+                    id={id}
+                    className="flex min-w-0 items-center gap-2 text-title text-fg sm:shrink-0 sm:whitespace-nowrap"
+                >
+                    {icon && <Icon name={icon} size={16} className="shrink-0 text-fg-2" />}
+                    {title}
+                </Heading>
             )}
             {children}
+            {/* Wide screens: the subtitle sits on the right as quiet meta, before any actions.
+                Phones: actions stay on the title's line and the subtitle takes its own line below. */}
+            {description && (
+                <p className="min-w-0 text-[12px] leading-4 text-fg-muted max-sm:order-last max-sm:basis-full sm:ml-auto sm:text-right">
+                    {description}
+                </p>
+            )}
             {actions && (
-                <div className="ml-auto flex flex-wrap items-center justify-end gap-2 text-[12px]">{actions}</div>
+                <div
+                    className={cn(
+                        'flex shrink-0 flex-wrap items-center justify-end gap-2 text-[12px]',
+                        description ? 'max-sm:ml-auto' : 'ml-auto',
+                    )}
+                >
+                    {actions}
+                </div>
             )}
         </div>
     );

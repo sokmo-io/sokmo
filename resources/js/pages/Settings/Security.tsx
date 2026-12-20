@@ -17,7 +17,7 @@ import { notify } from '@/components/Toast';
 import { useFlash } from '@/hooks/useFlash';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { cn } from '@/lib/cn';
-import { formatDateTime } from '@/lib/format';
+import { formatDay } from '@/lib/format';
 import type { SettingsSecurityPageProps, TwoFactorState } from '@/types/pages';
 
 /** Few enough recovery codes left that it is time to make new ones. */
@@ -194,6 +194,10 @@ function Sessions({ sessions }: { sessions: Session[] }) {
 function RecentSignIns({ signIns }: { signIns?: SignIn[] }) {
     const shown = signIns?.slice(0, 10);
     const failed = shown?.filter((signIn) => !signIn.ok).length ?? 0;
+    // Until the panel keeps a sign-in history there is nothing to show: no empty card.
+    if (!shown) {
+        return null;
+    }
 
     return (
         <Card as="section" aria-labelledby="sign-ins-title">
@@ -491,7 +495,7 @@ function Enabled({ state }: { state: TwoFactorState }) {
                     <p className="min-w-0 flex-[1_1_260px] text-[12.5px]">
                         Sign-in asks for a code from your authenticator app after the password.
                         {state.confirmed_at && (
-                            <span className="text-fg-muted"> Turned on {formatDateTime(state.confirmed_at)}.</span>
+                            <span className="text-fg-muted"> Turned on {formatDay(state.confirmed_at)}.</span>
                         )}
                     </p>
                 </div>
