@@ -197,6 +197,7 @@ async fn deploy(
     let engine_release = EngineRelease {
         sha: release.sha.clone(),
         artifact_url: artifact_url.expose().to_owned(),
+        artifact_sha256: release.artifact_digest.clone(),
     };
     let plan = DeployPlan::new(&connection.target, target, engine_release, config.deploy_options())
         .map_err(|error| error.to_string())?;

@@ -156,6 +156,20 @@ pub struct Artifact {
     /// The run that uploaded it.
     #[serde(default)]
     pub workflow_run: Option<ArtifactRun>,
+    /// `sha256:<hex>` of the zip, when GitHub recorded one (artifacts uploaded with `upload-artifact` v4 and
+    /// later). The deploy checks the download against it.
+    #[serde(default)]
+    pub digest: Option<String>,
+}
+
+/// A workflow run as `GET /repos/{owner}/{repo}/actions/runs/{run_id}` returns it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RunDetails {
+    /// The run itself, in the same shape a `workflow_run` webhook carries.
+    #[serde(flatten)]
+    pub run: crate::webhook::WorkflowRun,
+    /// The repository the run belongs to.
+    pub repository: crate::webhook::Repository,
 }
 
 #[derive(Deserialize)]
@@ -368,9 +382,29 @@ impl<C: HttpClient> GitHubClient<C> {
         prefix: &str,
         branch: &str,
     ) -> Result<Option<Artifact>, Error> {
+        Ok(self
+            .branch_artifacts(token, repo, prefix, branch)
+            .await?
+            .into_iter()
+            .next())
+    }
+
+    /// Every unexpired build of `branch` among the repository's newest artifacts, newest first, by the same
+    /// rules as [`GitHubClient::latest_branch_artifact`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`GitHubClient::list_repo_artifacts`].
+    pub async fn branch_artifacts(
+        &self,
+        token: &Secret,
+        repo: &RepoName,
+        prefix: &str,
+        branch: &str,
+    ) -> Result<Vec<Artifact>, Error> {
         let artifacts = self.list_repo_artifacts(token, repo, None).await?;
 
-        Ok(artifacts
+        let mut builds: Vec<Artifact> = artifacts
             .into_iter()
             .filter(|artifact| !artifact.expired)
             .filter(|artifact| {
@@ -385,7 +419,26 @@ impl<C: HttpClient> GitHubClient<C> {
                     .as_ref()
                     .is_some_and(|run| run.head_branch.as_deref() == Some(branch))
             })
-            .max_by_key(|artifact| artifact.id))
+            .collect();
+        builds.sort_by_key(|artifact| std::cmp::Reverse(artifact.id));
+
+        Ok(builds)
+    }
+
+    /// One workflow run (`GET /repos/{owner}/{repo}/actions/runs/{run_id}`), to check that a build found through
+    /// the API is one a webhook would have deployed: see [`crate::webhook::WorkflowRun::is_deployable`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Api`], [`Error::Decode`] or [`Error::Transport`].
+    pub async fn get_workflow_run(&self, token: &Secret, repo: &RepoName, run_id: u64) -> Result<RunDetails, Error> {
+        let run = run_id.to_string();
+        let url = self.url(&["repos", repo.owner(), repo.name(), "actions", "runs", &run], &[])?;
+        let response = self
+            .http
+            .send(self.request(Method::Get, url, Some(token.clone())))
+            .await?;
+        decode(&expect_status(response, 200)?)
     }
 
     /// Resolves an artifact's zip download URL (`GET /repos/{owner}/{repo}/actions/artifacts/{id}/zip`).

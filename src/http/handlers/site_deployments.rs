@@ -80,6 +80,7 @@ async fn latest_build(site: &Site, github: &GitHub) -> laravel::Result<Release> 
         github_installation_id: Some(build.installation_id),
         github_run_id: Some(build.run_id),
         github_artifact_id: Some(build.artifact.id),
+        artifact_digest: crate::models::artifact_digest(&build.artifact),
         artifact_size_bytes: i64::try_from(build.artifact.size_in_bytes).ok(),
     })
     .await?;

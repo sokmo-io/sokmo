@@ -31,7 +31,9 @@ use crate::health::HealthChecker;
 use crate::runner::{RemoteCommand, Runner};
 use crate::shell::quote;
 use crate::step::{self, Observer, PlannedStep, run_command_step};
-use crate::target::{Release, Runtime, ServerTarget, SiteTarget, redact_url, validate_artifact_url, validate_sha};
+use crate::target::{
+    Release, Runtime, ServerTarget, SiteTarget, redact_url, validate_artifact_url, validate_sha, validate_sha256,
+};
 
 /// How many byte ranges a large artifact downloads in at once.
 const DOWNLOAD_PARTS: u32 = 8;
@@ -178,6 +180,9 @@ impl DeployPlan {
         server.validate()?;
         validate_sha(&release.sha)?;
         validate_artifact_url(&release.artifact_url, allow_file_url)?;
+        if let Some(digest) = &release.artifact_sha256 {
+            validate_sha256(digest)?;
+        }
         let scripts = Scripts::new(server, site, &options)?;
 
         let sha = &release.sha;
@@ -772,6 +777,16 @@ else
 fi
 rm -f -- "$src"
 echo "Downloaded $(wc -c < "$tmp/.artifact" | tr -d ' ') bytes"
+want={sha256}
+if [ -n "$want" ]; then
+  if command -v sha256sum >/dev/null 2>&1; then
+    got=$(sha256sum "$tmp/.artifact" | cut -d ' ' -f 1)
+  else
+    got=$(shasum -a 256 "$tmp/.artifact" | cut -d ' ' -f 1)
+  fi
+  [ "$got" = "$want" ] || fail "The artifact does not match the SHA-256 digest its build recorded ($want), so it was changed or damaged on the way. Not deploying it."
+  echo "The artifact matches the SHA-256 digest its build recorded"
+fi
 if unzip -tq "$tmp/.artifact" >/dev/null 2>&1; then
   mkdir -- "$tmp/.unzipped"
   unzip -q "$tmp/.artifact" -d "$tmp/.unzipped"
@@ -798,6 +813,7 @@ echo "Release $sha is ready in $rel"
             header = self.header(&release.sha),
             scheme = quote(scheme),
             parts = DOWNLOAD_PARTS,
+            sha256 = quote(release.artifact_sha256.as_deref().unwrap_or_default()),
             parallel_from = PARALLEL_DOWNLOAD_FROM,
         ))
     }

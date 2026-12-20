@@ -110,10 +110,14 @@ impl GitHub {
                     }
                     result => result.map_err(github_error)?,
                 };
+                let run_id = self
+                    .trusted_run(&token.token, &repo, &artifact, &release.sha, &site.branch)
+                    .await?;
                 update!(release {
                     github_installation_id: Some(installation_id),
-                    github_run_id: artifact.workflow_run.as_ref().map(|run| run.id),
+                    github_run_id: Some(run_id),
                     github_artifact_id: Some(artifact.id),
+                    artifact_digest: crate::models::artifact_digest(&artifact),
                     artifact_size_bytes: i64::try_from(artifact.size_in_bytes).ok(),
                 })
                 .await?;
@@ -127,6 +131,7 @@ impl GitHub {
                     .map_err(github_error)?;
                 update!(release {
                     github_artifact_id: Some(artifact.id),
+                    artifact_digest: crate::models::artifact_digest(&artifact),
                     artifact_size_bytes: i64::try_from(artifact.size_in_bytes).ok(),
                 })
                 .await?;
@@ -168,22 +173,78 @@ impl GitHub {
             .await
             .map_err(github_error)?;
 
-        let artifact = self
+        let builds = self
             .client
-            .latest_branch_artifact(&token.token, &repo, "sokmo-", &site.branch)
+            .branch_artifacts(&token.token, &repo, "sokmo-", &site.branch)
             .await
             .map_err(github_error)?;
 
-        Ok(artifact.and_then(|artifact| {
-            let run = artifact.workflow_run.clone()?;
-            let sha = artifact.name.strip_prefix("sokmo-")?.to_owned();
-            Some(LatestBuild {
-                sha,
-                run_id: run.id,
-                installation_id,
-                artifact,
-            })
-        }))
+        // The newest build that passes the same checks a webhook would. A few at most are looked at, so a
+        // repository full of untrusted runs cannot make this slow.
+        for artifact in builds.into_iter().take(5) {
+            let Some(sha) = artifact.name.strip_prefix("sokmo-").map(str::to_owned) else {
+                continue;
+            };
+            if let Ok(run_id) = self
+                .trusted_run(&token.token, &repo, &artifact, &sha, &site.branch)
+                .await
+            {
+                return Ok(Some(LatestBuild {
+                    sha,
+                    run_id,
+                    installation_id,
+                    artifact,
+                }));
+            }
+        }
+
+        Ok(None)
+    }
+
+    /// Checks that `artifact` is a build a webhook would deploy for this site: its run finished with `success`, a
+    /// `push` or `workflow_dispatch` started it, it built this repository rather than a fork, and it built
+    /// `sha` on `branch`. Returns the run ID.
+    ///
+    /// The error is written for the deploy log.
+    async fn trusted_run(
+        &self,
+        token: &Secret,
+        repo: &RepoName,
+        artifact: &sokmo_github::Artifact,
+        sha: &str,
+        branch: &str,
+    ) -> laravel::Result<u64> {
+        let untrusted = |why: &str| {
+            Err(laravel::Error::msg(format!(
+                "Sokmo will not deploy the artifact {}: {why}",
+                artifact.name
+            )))
+        };
+        let Some(listed) = &artifact.workflow_run else {
+            return untrusted("GitHub does not say which workflow run uploaded it.");
+        };
+        let details = self
+            .client
+            .get_workflow_run(token, repo, listed.id)
+            .await
+            .map_err(github_error)?;
+        let run = &details.run;
+        if !run.is_deployable(details.repository.id) {
+            return untrusted(
+                "its run did not finish with success from a push or a manual run on this repository (a pull request or a fork cannot deploy).",
+            );
+        }
+        if run.head_sha != sha {
+            return untrusted(&format!("its run built {}, not {sha}.", run.head_sha));
+        }
+        if run.head_branch.as_deref() != Some(branch) {
+            return untrusted(&format!(
+                "its run built the branch {}, not the site's branch {branch}.",
+                run.head_branch.as_deref().unwrap_or("(none)")
+            ));
+        }
+
+        Ok(run.id)
     }
 
     /// Whether the workflow run uploaded the release's artifact. A successful run of another

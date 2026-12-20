@@ -382,6 +382,7 @@ fn demo_plan(site: &Site, release: &Release) -> laravel::Result<DeployPlan> {
             "https://api.github.com/repos/{}/actions/artifacts/1/zip",
             site.repository
         ),
+        artifact_sha256: None,
     };
 
     Ok(DeployPlan::new(

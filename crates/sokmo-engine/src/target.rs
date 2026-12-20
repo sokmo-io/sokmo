@@ -300,6 +300,9 @@ pub struct Release {
     /// Where to download the artifact. Must be `https`. It may carry a signature, so it is never
     /// shown in step commands, errors or `Debug` output.
     pub artifact_url: String,
+    /// The artifact's SHA-256 in lowercase hex, when the build system recorded one. The download is
+    /// checked against it, and a mismatch stops the deploy.
+    pub artifact_sha256: Option<String>,
 }
 
 impl fmt::Debug for Release {
@@ -326,6 +329,15 @@ pub fn validate_sha(sha: &str) -> Result<(), ValidationError> {
         Ok(())
     } else {
         Err(ValidationError::Sha(sha.to_owned()))
+    }
+}
+
+/// Checks an artifact digest: a SHA-256 as 64 lowercase hex characters.
+pub fn validate_sha256(digest: &str) -> Result<(), ValidationError> {
+    if digest.len() == 64 && digest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        Ok(())
+    } else {
+        Err(ValidationError::ArtifactSha256(digest.to_owned()))
     }
 }
 
@@ -675,6 +687,7 @@ mod tests {
             let release = Release {
                 sha: "abcdef1".into(),
                 artifact_url: url.into(),
+                artifact_sha256: None,
             };
             assert!(
                 matches!(release.validate(), Err(ValidationError::ArtifactUrl(_))),
@@ -728,6 +741,7 @@ mod tests {
         let release = Release {
             sha: "abcdef1".into(),
             artifact_url: "https://x.test/a?sig=secret".into(),
+            artifact_sha256: None,
         };
         assert!(!format!("{release:?}").contains("secret"));
     }

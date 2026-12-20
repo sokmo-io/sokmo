@@ -155,6 +155,11 @@ async fn the_run_job_records_the_release_and_starts_the_deploy(app: Application)
         .or_abort(404)?;
     assert_eq!(release.github_run_id, Some(555));
     assert_eq!(release.github_artifact_id, Some(9001));
+    // GitHub's digest is kept in lowercase hex, for the download to be checked against.
+    assert_eq!(
+        release.artifact_digest.as_deref(),
+        Some("cfc3236bdad15b5898bca8408945c9e19e1917da8704adc20eaa618444290a8c")
+    );
     let deployment = Deployment::first_where(Deployment::site_id.eq(site.id))
         .await?
         .or_abort(404)?;
@@ -364,6 +369,10 @@ async fn a_release_from_a_commit_finds_its_build_anywhere_in_the_repository(_app
             }],
         })
         .to_string(),
+    );
+    http.respond(
+        200,
+        support::workflow_run_json(880, &release.sha, &site.branch, "push", "success", 4242),
     );
     http.redirect(302, "https://pipelines.actions.example/artifact.zip?sig=very-secret");
     let github = GitHub::fake(Arc::clone(&http));

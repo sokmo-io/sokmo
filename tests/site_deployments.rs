@@ -102,6 +102,11 @@ async fn a_site_without_a_release_deploys_the_latest_build_of_its_branch(app: Ap
     let http = Arc::new(FakeHttpClient::new());
     http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
     http.respond(200, branch_artifacts(&site.branch));
+    // The newest build's run checks out: a push to this repository that succeeded.
+    http.respond(
+        200,
+        support::workflow_run_json(702, NEWEST, &site.branch, "push", "success", 4242),
+    );
     app.swap(GitHub::fake(Arc::clone(&http)));
 
     app.post(format!("/sites/{}/deploy", site.public_id))
@@ -119,6 +124,39 @@ async fn a_site_without_a_release_deploys_the_latest_build_of_its_branch(app: Ap
     assert_eq!(release.github_artifact_id, Some(9102));
     assert_eq!(release.github_installation_id, Some(77));
     queue.assert_pushed_times::<RunDeployment>(1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn builds_from_pull_requests_or_forks_are_skipped(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let (site, _) = support::site_with_releases(&team, 0).await?;
+    let http = Arc::new(FakeHttpClient::new());
+    http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
+    http.respond(200, branch_artifacts(&site.branch));
+    // The newest build came from a pull request, the next one from a fork: neither may deploy, so the
+    // oldest, a real push, is the one that ships.
+    http.respond(
+        200,
+        support::workflow_run_json(702, NEWEST, &site.branch, "pull_request", "success", 4242),
+    );
+    http.respond(
+        200,
+        support::workflow_run_json(700, OLDEST, &site.branch, "push", "success", 999),
+    );
+    app.swap(GitHub::fake(Arc::clone(&http)));
+
+    app.post(format!("/sites/{}/deploy", site.public_id))
+        .acting_as(&user)
+        .from(&format!("/sites/{}", site.public_id))
+        .await
+        .assert_redirect_back_with_errors(&["deploy"]);
+
+    app.assert_database_empty("deployments").await;
+    queue.assert_nothing_pushed();
 
     Ok(())
 }
@@ -249,6 +287,7 @@ async fn a_rollback_target_must_be_a_kept_release_of_the_site(app: Application) 
 }
 
 const NEWEST: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const OLDEST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 /// GitHub's list of the repository's artifacts: an older and a newer build of `branch`, an
 /// expired one, and a test report that is not a build.
@@ -270,7 +309,7 @@ fn branch_artifacts(branch: &str) -> String {
             built(9102, NEWEST, false),
             { "id": 9101, "name": "coverage", "size_in_bytes": 10, "expired": false,
               "archive_download_url": "https://api.github.com/repos/acme/app/actions/artifacts/9101/zip" },
-            built(9100, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", false),
+            built(9100, OLDEST, false),
         ],
     })
     .to_string()

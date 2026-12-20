@@ -18,6 +18,8 @@ pub struct Release {
     pub github_installation_id: Option<u64>,
     pub github_run_id: Option<u64>,
     pub github_artifact_id: Option<u64>,
+    /// The artifact zip's SHA-256 in lowercase hex, as GitHub recorded it. See [`artifact_digest`].
+    pub artifact_digest: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 
@@ -58,4 +60,15 @@ impl ReleaseFactory {
             artifact_size_bytes: fake.number(8_000_000..=40_000_000),
         })
     }
+}
+
+/// The lowercase hex SHA-256 in an artifact's `sha256:<hex>` digest, or `None` when GitHub gave none or
+/// it is not a SHA-256.
+pub fn artifact_digest(artifact: &sokmo_github::Artifact) -> Option<String> {
+    let hex = artifact
+        .digest
+        .as_deref()?
+        .strip_prefix("sha256:")?
+        .to_ascii_lowercase();
+    (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hex)
 }

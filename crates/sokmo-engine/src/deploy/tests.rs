@@ -36,6 +36,7 @@ fn release(sha: &str) -> Release {
     Release {
         sha: sha.into(),
         artifact_url: "https://artifacts.example.net/a.zip?sig=s3cret".into(),
+        artifact_sha256: None,
     }
 }
 
@@ -472,6 +473,7 @@ fn malicious_input_never_becomes_a_plan() {
     let file_url = Release {
         sha: NEW.into(),
         artifact_url: "file:///etc/shadow".into(),
+        artifact_sha256: None,
     };
     assert!(DeployPlan::new(&server("sokmo"), site(Runtime::Rust), file_url, options()).is_err());
     let keep_one = DeployOptions {
@@ -644,6 +646,7 @@ impl Lab {
         Release {
             sha: sha.into(),
             artifact_url: format!("file://{}", artifact.display()),
+            artifact_sha256: None,
         }
     }
 
@@ -834,6 +837,7 @@ async fn real_scripts_never_switch_to_an_incomplete_release() {
     let missing = Release {
         sha: sha(3),
         artifact_url: format!("file://{}", lab.root.join("artifacts/nope.tar.gz").display()),
+        artifact_sha256: None,
     };
     let plan = lab.plan(Runtime::Rust, missing, fast());
     let outcome = run_deploy(&plan, &runner, &health, &mut |_| {}).await;
@@ -866,6 +870,7 @@ async fn real_scripts_unpack_a_github_artifact_zip() {
     let release = Release {
         sha: sha(1),
         artifact_url: format!("file://{}", zip_path.display()),
+        artifact_sha256: None,
     };
     let plan = lab.plan(Runtime::Rust, release, fast());
     let outcome = run_deploy(&plan, &lab.runner(), &FakeHealthChecker::always(200), &mut |_| {}).await;
@@ -1205,6 +1210,7 @@ async fn real_scripts_clean_up_a_failed_download() {
     let missing = Release {
         sha: sha(3),
         artifact_url: format!("file://{}", lab.root.join("artifacts/nope.tar.gz").display()),
+        artifact_sha256: None,
     };
     let plan = lab.plan(Runtime::Rust, missing, fast());
     assert!(matches!(
@@ -1293,5 +1299,65 @@ async fn a_large_artifact_downloads_in_parallel_ranges_and_arrives_whole() {
             .unwrap()
             .any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with(".partial")),
         "no partial download or URL file is left behind"
+    );
+}
+
+/// The SHA-256 of a file in lowercase hex, from the system's `shasum`.
+fn file_sha256(path: &str) -> String {
+    let out = std::process::Command::new("shasum")
+        .args(["-a", "256"])
+        .arg(path)
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn a_download_is_checked_against_the_recorded_sha256() {
+    let lab = Lab::new("digest");
+    let runner = lab.runner();
+    let health = FakeHealthChecker::always(200);
+
+    // The right digest: the release goes live.
+    let mut release = lab.artifact(&sha(1), Runtime::Rust, true);
+    let path = release.artifact_url.trim_start_matches("file://").to_owned();
+    release.artifact_sha256 = Some(file_sha256(&path));
+    let plan = lab.plan(Runtime::Rust, release, fast());
+    let mut lines = Vec::new();
+    let outcome = run_deploy(&plan, &runner, &health, &mut |e| lines.push(e)).await;
+    assert!(matches!(outcome, DeployOutcome::Succeeded { .. }), "{lines:#?}");
+
+    // A digest that does not match: the deploy stops at the download and nothing changes.
+    let mut release = lab.artifact(&sha(2), Runtime::Rust, true);
+    release.artifact_sha256 = Some("0".repeat(64));
+    let plan = lab.plan(Runtime::Rust, release, fast());
+    let mut lines = Vec::new();
+    let outcome = run_deploy(&plan, &runner, &health, &mut |e| lines.push(e)).await;
+    assert!(!matches!(outcome, DeployOutcome::Succeeded { .. }), "{lines:#?}");
+    assert!(
+        format!("{lines:?}").contains("does not match the SHA-256 digest"),
+        "{lines:#?}"
+    );
+    assert_eq!(lab.current(), format!("releases/{}", sha(1)));
+}
+
+#[test]
+fn a_malformed_sha256_is_refused_when_planning() {
+    let mut release = release(NEW);
+    release.artifact_sha256 = Some("sha256:abc".into());
+    assert!(
+        DeployPlan::build(
+            &server("sokmo"),
+            site(Runtime::Rust),
+            release,
+            DeployOptions::default(),
+            false
+        )
+        .is_err()
     );
 }

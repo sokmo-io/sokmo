@@ -20,7 +20,7 @@ pub use deployment::{
 };
 pub use github_app::{GitHubApp, GitHubAppPolicy, GitHubDelivery};
 pub use health_check::{HealthCheck, PULSE_LENGTH, PULSE_STRIP_LENGTH};
-pub use release::{RELEASES_KEPT, Release, ReleaseFactory, short_sha};
+pub use release::{RELEASES_KEPT, Release, ReleaseFactory, artifact_digest, short_sha};
 pub use server::{
     POSTGRES_DEFAULT, POSTGRES_VERSIONS, PROVISION_STEPS, Provider, ProvisionStep, Server, ServerFactory, ServerPolicy,
     ServerStatus,

@@ -47,6 +47,9 @@ pub enum ValidationError {
     /// The release sha is not a lowercase hex commit sha.
     #[error("{0:?} is not a valid commit sha: use 7 to 64 lowercase hex characters")]
     Sha(String),
+    /// The artifact digest is not 64 lowercase hex characters.
+    #[error("{0:?} is not a SHA-256 digest: use 64 lowercase hex characters")]
+    ArtifactSha256(String),
     /// The artifact URL is not an https URL.
     #[error("the artifact URL is not valid: {0}")]
     ArtifactUrl(&'static str),

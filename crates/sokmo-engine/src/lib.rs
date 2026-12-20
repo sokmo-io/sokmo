@@ -26,7 +26,7 @@
 //!     www_redirect: false,
 //!     workers: Workers { count: 2, queues: vec!["high".into(), "default".into()] },
 //! };
-//! let release = Release { sha: "4f2a9c1e".into(), artifact_url: "https://example.net/artifact.zip".into() };
+//! let release = Release { sha: "4f2a9c1e".into(), artifact_url: "https://example.net/artifact.zip".into(), artifact_sha256: None };
 //!
 //! let plan = DeployPlan::new(&server, site, release, DeployOptions::default())?;
 //! let runner = SshRunner::new(server, SshOptions::pinned("/var/lib/sokmo/known_hosts/server-1"))?;

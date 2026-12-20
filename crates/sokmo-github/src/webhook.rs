@@ -331,13 +331,22 @@ impl WorkflowRunEvent {
     /// still checks `head_branch` against the site's branch.
     pub fn successful_run(&self) -> Option<&WorkflowRun> {
         let run = &self.workflow_run;
-        let finished = self.action == WorkflowRunAction::Completed && run.conclusion == Some(Conclusion::Success);
-        let trusted_trigger = DEPLOYABLE_RUN_EVENTS.contains(&run.event.as_str());
-        let same_repository = run
+        (self.action == WorkflowRunAction::Completed && run.is_deployable(self.repository.id)).then_some(run)
+    }
+}
+
+impl WorkflowRun {
+    /// Whether this run may deploy for the repository `repository_id`: it finished with `success`, a `push` or
+    /// `workflow_dispatch` started it, and it built that repository rather than a fork. Webhooks and deploys that
+    /// look a build up through the API both use this check. The caller still checks the branch and the commit.
+    pub fn is_deployable(&self, repository_id: u64) -> bool {
+        let finished = self.status == "completed" && self.conclusion == Some(Conclusion::Success);
+        let trusted_trigger = DEPLOYABLE_RUN_EVENTS.contains(&self.event.as_str());
+        let same_repository = self
             .head_repository
             .as_ref()
-            .is_some_and(|head| head.id == self.repository.id);
-        (finished && trusted_trigger && same_repository).then_some(run)
+            .is_some_and(|head| head.id == repository_id);
+        finished && trusted_trigger && same_repository
     }
 }
 

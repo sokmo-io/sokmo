@@ -132,6 +132,7 @@ pub fn artifacts_json(sha: &str) -> String {
             "size_in_bytes": 18_400_000,
             "expired": false,
             "archive_download_url": "https://api.github.com/repos/acme/app/actions/artifacts/9001/zip",
+            "digest": "sha256:CFC3236BDAD15B5898BCA8408945C9E19E1917DA8704ADC20EAA618444290A8C",
         }],
     })
     .to_string()
@@ -151,4 +152,33 @@ pub async fn built_by_run(release: &mut Release, run_id: u64) -> laravel::Result
 /// A server's public ID, the one URLs and forms use, from its row ID.
 pub async fn server_public_id(server_id: u64) -> laravel::Result<laravel::str::Uuid> {
     Ok(app::models::Server::find_or_fail(server_id).await?.public_id)
+}
+
+/// GitHub's answer to `GET /repos/{owner}/{repo}/actions/runs/{run_id}`: a run of `repository` on `branch`
+/// that built `sha`, started by `event`, finished with `conclusion`, from the repository itself unless
+/// `head_repository_id` names a fork.
+pub fn workflow_run_json(
+    run_id: u64,
+    sha: &str,
+    branch: &str,
+    event: &str,
+    conclusion: &str,
+    head_repository_id: u64,
+) -> String {
+    serde_json::json!({
+        "id": run_id,
+        "name": "Sokmo build",
+        "head_branch": branch,
+        "head_sha": sha,
+        "event": event,
+        "status": "completed",
+        "conclusion": conclusion,
+        "head_repository": { "id": head_repository_id, "full_name": "acme/app" },
+        "artifacts_url": format!("https://api.github.com/repos/acme/app/actions/runs/{run_id}/artifacts"),
+        "html_url": format!("https://github.com/acme/app/actions/runs/{run_id}"),
+        "run_number": 7,
+        "run_attempt": 1,
+        "repository": { "id": 4242, "name": "app", "full_name": "acme/app", "private": true },
+    })
+    .to_string()
 }

@@ -53,6 +53,7 @@ impl DeployWorkflowRun {
             github_installation_id: Some(self.installation_id),
             github_run_id: Some(self.run_id),
             github_artifact_id: Some(artifact.id),
+            artifact_digest: crate::models::artifact_digest(&artifact),
             artifact_size_bytes: i64::try_from(artifact.size_in_bytes).ok(),
         })
         .await?;
