@@ -16,13 +16,17 @@ function metaText(meta: DiaryMeta | null | undefined): string {
     if (typeof meta === 'string') {
         return meta;
     }
-    return Object.values(meta)
+    // Ids (deployment_id, server_id ...) mean nothing to a reader.
+    return Object.entries(meta)
+        .filter(([key]) => key !== 'id' && !key.endsWith('_id'))
+        .map(([, value]) => value)
         .filter((value): value is string | number => typeof value === 'string' || typeof value === 'number')
+        .map((value) => (typeof value === 'string' && /^[0-9a-f]{40}$/.test(value) ? value.slice(0, 7) : value))
         .join(' · ');
 }
 
 // A host, a server name or a SHA: anything with a dot or a dash between word characters.
-const IDENT = /([\w-]+(?:[.-][\w-]+)+)/g;
+const IDENT = /([\w-]+(?:[.-][\w-]+)+[.,;:]?)/g;
 
 /** Keeps identifiers in a sentence ("sg-prod-2", "shop.example.com") together when they fit. */
 export function noBreakIdents(text: string): ReactNode {
@@ -98,7 +102,7 @@ export function DiaryList({ entries, className }: { entries: DiaryEntry[]; class
                     <li
                         key={entry.id}
                         className={cn(
-                            'relative grid grid-cols-[28px_minmax(0,1fr)] lg:grid-cols-[28px_minmax(0,1fr)_auto] items-start gap-x-[11px] rounded-md px-2 py-[9px] transition-colors duration-[120ms] hover:bg-hover',
+                            'relative grid grid-cols-[28px_minmax(0,1fr)_auto] items-start gap-x-[11px] rounded-md px-2 py-[9px] transition-colors duration-[120ms] hover:bg-hover',
                             fresh.has(entry.id) && 'ui-new-row',
                         )}
                     >
@@ -123,7 +127,7 @@ export function DiaryList({ entries, className }: { entries: DiaryEntry[]; class
                         <Time
                             at={entry.time}
                             mode="short"
-                            className="num max-lg:col-start-2 pt-px text-[11px] text-fg-subtle"
+                            className="num pt-px text-[11px] whitespace-nowrap text-fg-subtle"
                         />
                     </li>
                 );

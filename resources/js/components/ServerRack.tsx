@@ -215,16 +215,18 @@ export function SiteHealthRows({ cells, highlight }: { cells: Cell[]; highlight?
                     <Link
                         href={cell.href}
                         className={cn(
-                            'flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 rounded-sm py-2 text-[12px] hover:bg-hover',
+                            'flex min-h-11 items-center gap-3 rounded-sm py-2 text-[12px] hover:bg-hover',
                             highlight === cell.id && 'bg-hover',
                         )}
                     >
-                        <div className="min-w-0 flex-[1_1_140px] max-lg:basis-full [overflow-wrap:anywhere]">
+                        <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                             <span className="font-medium">{cell.name}</span>
                             {cell.place && <p className="text-fg-muted">{cell.place}</p>}
                         </div>
-                        <span className="num min-w-0 text-fg-muted [overflow-wrap:anywhere]">{cell.detail}</span>
-                        <span className={cn('font-medium', toneText[cellTone[cell.state]])}>{cell.stateLabel}</span>
+                        <div className="flex shrink-0 flex-col-reverse items-end text-right">
+                            <span className="num text-fg-muted">{cell.detail}</span>
+                            <span className={cn('font-medium', toneText[cellTone[cell.state]])}>{cell.stateLabel}</span>
+                        </div>
                     </Link>
                 </li>
             ))}
