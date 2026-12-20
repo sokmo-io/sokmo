@@ -17,7 +17,13 @@ import type { SettingsSshKeysPageProps, SshKeyRow } from '@/types/pages';
 export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
     const form = useForm({ name: '', public_key: '' });
     const formRef = useRef<HTMLFormElement>(null);
+    const nameRef = useRef<HTMLInputElement>(null);
     const focusError = useFocusFirstError(formRef, form.errors);
+
+    const focusName = () => {
+        nameRef.current?.scrollIntoView({ block: 'center' });
+        nameRef.current?.focus({ preventScroll: true });
+    };
 
     const submit = (event: FormEvent) => {
         event.preventDefault();
@@ -59,7 +65,12 @@ export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
                             title="No SSH keys"
                             level="h3"
                             action={
-                                <Button size="sm" onClick={() => formRef.current?.querySelector('input')?.focus()}>
+                                <Button
+                                    size="sm"
+                                    variant="invisible"
+                                    className="underline underline-offset-4"
+                                    onClick={focusName}
+                                >
                                     Add a key
                                 </Button>
                             }
@@ -99,6 +110,7 @@ export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
                         <Field label="Name" hint="Where the key lives, such as MacBook or CI." error={form.errors.name}>
                             {({ id, describedBy, invalid }) => (
                                 <TextInput
+                                    ref={nameRef}
                                     id={id}
                                     aria-describedby={describedBy}
                                     aria-invalid={invalid}

@@ -25,8 +25,20 @@ const arts = {
     ),
     keys: (
         <>
-            <path d="M24 29a10 10 0 1 1-5-5L35 8h7v7h-5v5h-5v4z" />
-            <circle cx="13" cy="35" r="2.5" />
+            <rect x="1.5" y="6.5" width="60" height="35" rx="4" />
+            <g className="stroke-accent-fg">
+                <circle cx="25" cy="18.5" r="5.5" />
+                <path d="M30.5 18.5h13v4m-5-4v3" />
+            </g>
+            <path d="M10.5 33.5h24m4 0h14" opacity=".55" />
+
+            <path d="M66.5 23.5h15" strokeDasharray="3 3" opacity=".7" />
+            <path d="m78 20 3.5 3.5L78 27" />
+
+            <rect x="86.5" y="6.5" width="32" height="22" rx="4" />
+            <path d="m95.5 13.5 4 4-4 4m7 0h7" />
+            <rect x="86.5" y="32.5" width="32" height="9" rx="3" />
+            <path d="M92 37h1m12 0h8" />
         </>
     ),
     agents: (
@@ -73,10 +85,11 @@ interface ArtProps {
 }
 
 export function EmptyArt({ name, className, 'aria-label': label }: ArtProps & { name: ArtName }) {
+    const width = name === 'keys' ? 120 : 48;
     return (
         <svg
-            viewBox="0 0 48 48"
-            width="48"
+            viewBox={`0 0 ${width} 48`}
+            width={width}
             height="48"
             fill="none"
             stroke="currentColor"
