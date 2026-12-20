@@ -69,7 +69,7 @@ The page states facts about the product. Keep them in step with the docs, which 
 Two things to switch when v0.2 ships:
 
 1. **The installer.** The install box says "Coming in v0.2" and has no copy button. When `https://sokmo.io/install.sh` is live, change the label and the note, and add a copy button if you want one.
-2. **The GitHub repository.** It is private until v0.2, so every link to `github.com/AsyrafHussin/sokmo` says "(opening soon)". When it is public, remove the `.soon` labels, and add `"codeRepository": "https://github.com/AsyrafHussin/sokmo"` back to the JSON-LD in `index.html`.
+2. **The GitHub repository.** It is private until v0.2, so every link to `github.com/sokmo-io/sokmo` says "(opening soon)". When it is public, remove the `.soon` labels, and add `"codeRepository": "https://github.com/sokmo-io/sokmo"` back to the JSON-LD in `index.html`.
 
 ## The logo
 

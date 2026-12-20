@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Install (or upgrade) the Sokmo panel on a fresh Ubuntu 24.04 server.
 #
-#   curl -fsSL https://raw.githubusercontent.com/AsyrafHussin/sokmo/main/ops/install.sh |
+#   curl -fsSL https://raw.githubusercontent.com/sokmo-io/sokmo/main/ops/install.sh |
 #       sudo bash -s -- --domain panel.example.com --email you@example.com
 #
 # Options:
 #   --domain <host>   the panel's domain; its DNS must point at this server for HTTPS (required)
 #   --email <addr>    the address Let's Encrypt writes to about certificates (optional)
 #   --version <tag>   a release tag such as v0.1.0 (default: the latest release)
-#   --repo <o/name>   the GitHub repository to download from (default: AsyrafHussin/sokmo)
+#   --repo <o/name>   the GitHub repository to download from (default: sokmo-io/sokmo)
 #
 # What it does: downloads the release and checks its SHA-256 sum, runs the
 # provision steps (packages, PostgreSQL 18, firewall, Caddy) from that release,
@@ -22,7 +22,7 @@
 #             3 a check failed (download checksum, migration, health check)
 set -Eeuo pipefail
 
-repo=AsyrafHussin/sokmo
+repo=sokmo-io/sokmo
 version=latest
 domain=
 email=
@@ -58,7 +58,7 @@ Usage: install.sh --domain <host> [--email <addr>] [--version <tag>] [--repo <ow
   --domain   the panel's domain; its DNS must point at this server (required)
   --email    the address Let's Encrypt writes to about certificates
   --version  a release tag such as v0.1.0 (default: the latest release)
-  --repo     the GitHub repository to download from (default: AsyrafHussin/sokmo)
+  --repo     the GitHub repository to download from (default: sokmo-io/sokmo)
 USAGE
 }
 

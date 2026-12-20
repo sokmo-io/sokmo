@@ -23,6 +23,7 @@ Two half-discs, one step apart: two servers, the new release beside the last goo
 | `favicon.ico` | 16, 32 and 48 px in deep teal, for browsers and tools that ask for `/favicon.ico`. |
 | `png/sokmo-mark-{16,32,180,192,512}.png` | The deep teal mark on a transparent background. |
 | `png/sokmo-icon-{180,192,512}.png` | The deep teal mark on white with padding, for `apple-touch-icon` and web manifests (iOS and Android fill transparent pixels with black). Safe inside the maskable icon circle. |
+| `png/sokmo-avatar-dark-1024.png` | The teal mark on near-black `#0B0D10`, 1024 px square, at 58% of the width. The avatar of the `sokmo-io` GitHub organization and other social profiles. |
 | `sokmo-mark-source.svg` | The mark as first drawn, before the polish below (recoloured teal). Keep for reference; do not use. |
 | `build.py` | Writes every file above. |
 

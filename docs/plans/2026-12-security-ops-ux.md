@@ -265,7 +265,14 @@ Either way, the channel form tests the connection by sending a real message.
   - Services from a small catalogue.
 - **Docker**, as an option next to systemd. It covers app containers (image, Dockerfile or compose) and services. Docker publishes ports past ufw, so Sokmo must manage the `DOCKER-USER` chain. "No Docker needed" stays the default.
 - **Laravel PHP**, as already on the roadmap for v0.2.
+- **MySQL and MariaDB** as a per-server database choice next to PostgreSQL: the same per-site databases and users, backups, tunnel instructions and upgrade path. Laravel PHP apps often expect it.
+- **A Sokmo proxy built on Pingora** (long term, research first). A Rust reverse proxy in the Sokmo family could replace Caddy one day, with routing from the panel's own data, automatic TLS, HTTP/3, per-site rate limits and metrics. It is a large piece of work (TLS, ACME, HTTP/3 and logging written ourselves), so it starts as a prototype in its own repository once the basics above are stable, and Caddy stays until it is proven better on a real droplet.
 - **Nginx as an option.** Caddy stays the default for its automatic HTTPS, HTTP/3 and simple, API-driven config (decided 2026-12-20, after comparing Nginx, Traefik and Pingora). Nginx becomes a per-server choice for people who know it or need it, with certbot (or acme.sh) and a renewal timer that Sokmo manages, and the same site template features. A benchmark on a real droplet decides whether it is worth recommending for any case.
+
+## Project structure
+
+- Move the repositories to a GitHub organization, so the project does not hang on one personal account. The decision on its name, and the move, sit with the owner.
+- Split reusable parts into their own crates and repositories when another project needs them, not before. Candidates are the deploy and provision engine, the GitHub App client, the MCP server and the future proxy. Until then they stay in this workspace, where changes are cheap.
 
 ## Order of work
 

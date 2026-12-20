@@ -218,7 +218,7 @@ See [`templates/README.md`](templates/README.md) for the placeholders, where eac
 `install.sh` installs the panel on its own droplet (decision 0008):
 
 ```shell
-curl -fsSL https://raw.githubusercontent.com/AsyrafHussin/sokmo/main/ops/install.sh |
+curl -fsSL https://raw.githubusercontent.com/sokmo-io/sokmo/main/ops/install.sh |
     sudo bash -s -- --domain panel.example.com --email you@example.com
 ```
 
@@ -241,7 +241,7 @@ The installer expects each GitHub release of Sokmo to carry:
 
 `.github/workflows/release.yml` builds and publishes both when a `v*` tag that matches `Cargo.toml`'s version is pushed. A tag with a hyphen (`v0.2.0-rc.1`) becomes a prerelease, which `releases/latest` (and so the installer's default) skips.
 
-The checksum file comes from the same release, so it catches a corrupted or truncated download, not a compromised release. The release workflow also records a GitHub build provenance attestation for the archive (`gh attestation verify sokmo-linux-x86_64.tar.gz --repo AsyrafHussin/sokmo`), but the installer does not check it yet; that is left for v0.2's public installer.
+The checksum file comes from the same release, so it catches a corrupted or truncated download, not a compromised release. The release workflow also records a GitHub build provenance attestation for the archive (`gh attestation verify sokmo-linux-x86_64.tar.gz --repo sokmo-io/sokmo`), but the installer does not check it yet; that is left for v0.2's public installer.
 
 ## App build workflows
 

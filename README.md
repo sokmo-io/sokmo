@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/AsyrafHussin/sokmo/actions/workflows/ci.yml"><img src="https://github.com/AsyrafHussin/sokmo/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/sokmo-io/sokmo/actions/workflows/ci.yml"><img src="https://github.com/sokmo-io/sokmo/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-028779.svg" alt="MIT licence"></a>
   <img src="https://img.shields.io/badge/status-v0.1%20in%20development-lightgrey.svg" alt="Status: v0.1 in development">
 </p>
@@ -65,7 +65,7 @@ The build workflows for Laravel for Rust and Go apps are in [`ops/github-actions
 Requirements: Rust 1.99 or later, Node.js with npm, and PostgreSQL.
 
 ```shell
-git clone https://github.com/AsyrafHussin/sokmo.git
+git clone https://github.com/sokmo-io/sokmo.git
 cd sokmo
 cp .env.example .env          # set DATABASE_URL to your local PostgreSQL
 npm install
@@ -126,7 +126,7 @@ Details are in [`docs/roadmap.md`](docs/roadmap.md).
 
 ## Security
 
-Please do not open a public issue for a security problem. Report it privately through [GitHub security advisories](https://github.com/AsyrafHussin/sokmo/security/advisories/new).
+Please do not open a public issue for a security problem. Report it privately through [GitHub security advisories](https://github.com/sokmo-io/sokmo/security/advisories/new).
 
 ## License
 
