@@ -78,6 +78,7 @@ impl app::services::remote::Remote for FakeRemote {
             return Err(laravel::Error::msg(reason.clone()));
         }
 
+        app::services::remote::private_key(server)?;
         let target = sokmo_engine::ServerTarget {
             host: server.ip_address.to_string(),
             port: server.ssh_port as u16,

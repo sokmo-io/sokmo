@@ -21,37 +21,12 @@ pub fn database_name(site_id: u64) -> String {
 /// site carries on where the first stopped, while a role or database of that name that Sokmo did not
 /// make for this site stops the setup instead of being taken over.
 pub fn database_sql(name: &str, password: &str, owner: &str) -> Result<String, &'static str> {
-    if !is_identifier(name) {
-        return Err("Invalid database name.");
-    }
     if password.is_empty() || !password.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return Err("The database password must be letters and digits.");
     }
-    if !valid_owner(owner) {
-        return Err("Invalid database owner mark.");
-    }
-    let mark = format!("sokmo:{owner}");
-
-    // `name`, `password` and `mark` are checked above; they are still quoted as SQL literals and
-    // identifiers.
+    let guard = ownership_sql(name, owner, true)?;
     let sql = format!(
-        r#"DO $sokmo$
-DECLARE note text;
-BEGIN
-  IF EXISTS (SELECT FROM pg_roles WHERE rolname = '{name}') THEN
-    SELECT shobj_description(oid, 'pg_authid') INTO note FROM pg_roles WHERE rolname = '{name}';
-    IF note IS DISTINCT FROM '{mark}' THEN
-      RAISE EXCEPTION 'A PostgreSQL role named {name} already exists on this server and Sokmo did not make it for this site. Remove or rename it, then run the setup again.';
-    END IF;
-  ELSE
-    EXECUTE format('CREATE ROLE %I LOGIN', '{name}');
-    EXECUTE format('COMMENT ON ROLE %I IS %L', '{name}', '{mark}');
-  END IF;
-  IF EXISTS (SELECT FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba WHERE d.datname = '{name}' AND r.rolname <> '{name}') THEN
-    RAISE EXCEPTION 'A PostgreSQL database named {name} already exists on this server with another owner. Remove or rename it, then run the setup again.';
-  END IF;
-END
-$sokmo$;
+        r#"{guard}
 ALTER ROLE "{name}" WITH LOGIN PASSWORD '{password}';
 SELECT format('CREATE DATABASE %I OWNER %I', '{name}', '{name}') WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '{name}')\gexec
 REVOKE ALL ON DATABASE "{name}" FROM PUBLIC;
@@ -65,4 +40,45 @@ GRANT ALL ON DATABASE "{name}" TO "{name}";
 /// Owner marks become part of a SQL literal.
 pub fn valid_owner(owner: &str) -> bool {
     (1..=64).contains(&owner.len()) && owner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// Check for peer login conflicts before touching the Unix account. Only database
+/// creation may claim an absent role, in the same transaction as the check.
+pub fn ownership_sql(name: &str, owner: &str, create: bool) -> Result<String, &'static str> {
+    if !is_identifier(name) {
+        return Err("Invalid database name.");
+    }
+    if !valid_owner(owner) {
+        return Err("Invalid database owner mark.");
+    }
+    let mark = format!("sokmo:{owner}");
+
+    let missing = if create {
+        format!(
+            r#"  ELSE
+    EXECUTE format('CREATE ROLE %I LOGIN', '{name}');
+    EXECUTE format('COMMENT ON ROLE %I IS %L', '{name}', '{mark}');"#
+        )
+    } else {
+        String::new()
+    };
+    let sql = format!(
+        r#"DO $sokmo$
+DECLARE note text;
+BEGIN
+  IF EXISTS (SELECT FROM pg_roles WHERE rolname = '{name}') THEN
+    SELECT shobj_description(oid, 'pg_authid') INTO note FROM pg_roles WHERE rolname = '{name}';
+    IF note IS DISTINCT FROM '{mark}' THEN
+      RAISE EXCEPTION 'A PostgreSQL role named {name} already exists on this server and Sokmo did not make it for this site. Remove or rename it, then run the setup again.';
+    END IF;
+{missing}
+  END IF;
+  IF EXISTS (SELECT FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba WHERE d.datname = '{name}' AND r.rolname <> '{name}') THEN
+    RAISE EXCEPTION 'A PostgreSQL database named {name} already exists on this server with another owner. Remove or rename it, then run the setup again.';
+  END IF;
+END
+$sokmo$;
+"#
+    );
+    Ok(sql)
 }

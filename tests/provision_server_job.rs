@@ -292,3 +292,40 @@ async fn incompatible_helper_keeps_the_bootstrap_identity(app: Application) -> l
     assert_eq!(runner.keys().last().unwrap(), "agent.version");
     Ok(())
 }
+
+#[laravel::test]
+async fn retry_finishes_provisioning_with_only_the_enrolled_agent(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let queue = laravel::queue::fake();
+    for status in [ServerStatus::Failed, ServerStatus::Provisioning] {
+        let mut server = Server::factory().recycle(&team).provisioning(7).create().await?;
+        let key = app::services::ssh_keys::generate("agent@test")?;
+        update!(server {
+            status,
+            ssh_user: "sokmo-agent",
+            ssh_private_key: None::<String>,
+            ssh_public_key: None::<String>,
+            agent_private_key: key.private_key,
+        })
+        .await?;
+        app.post(format!("/servers/{}/provision", server.public_id))
+            .acting_as(&owner)
+            .await
+            .assert_redirect_to(format!("/servers/{}", server.public_id));
+        queue.assert_pushed_where::<ProvisionServer>(|job| job.server.id == server.id);
+        let runner = support::FakeRemote::new().install(&app);
+        runner.on_key(
+            "agent.version",
+            FakeResponse::ok().stdout("sokmo-helper 0.1.0 protocol 1"),
+        );
+        app.job(ProvisionServer { server: server.clone() })
+            .await
+            .assert_succeeded();
+        let ready = Server::find_or_fail(server.id).await?;
+        assert_eq!(ready.status, ServerStatus::Ready);
+        assert_eq!(ready.provision_step, 8);
+        assert_eq!(statuses(&ready).await?, vec![StepStatus::Ok; 8]);
+        assert_eq!(runner.keys(), ["agent.version"]);
+    }
+    Ok(())
+}

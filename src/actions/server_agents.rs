@@ -1,21 +1,34 @@
-//! Keep the root connection until the new identity has proved it can manage every site.
+//! Keep the bootstrap credential until the verified agent can confirm its retirement.
 use laravel::model::update;
 use sokmo_engine::agent;
 
-use crate::models::{Deployment, DeploymentStatus, Server, SetupStatus, Site};
-use crate::services::{commands::require, remote::Remote, ssh_keys};
+use crate::models::{AgentPhase, Deployment, DeploymentStatus, Server, SetupStatus, Site};
+use crate::services::{
+    commands::require,
+    remote::{Connection, Remote},
+    ssh_keys,
+};
 
 pub async fn enroll(remote: &dyn Remote, server: &mut Server) -> laravel::Result<()> {
-    if server.ssh_user != "root" {
-        return Err(laravel::Error::msg("This server has already switched."));
+    if server.ssh_user == agent::USER {
+        let connection = verify(remote, server).await?;
+        if server.agent_phase == Some(AgentPhase::Verified) {
+            let status = require(&connection, &agent::retirement()).await?;
+            let key = bootstrap_key(server)?;
+            let blob = key
+                .split_whitespace()
+                .nth(1)
+                .ok_or_else(|| laravel::Error::msg("Invalid bootstrap key."))?;
+            match status.last_line() {
+                "pending" => retire(remote, server).await?,
+                line if line == format!("retired {blob}") => {}
+                _ => return Err(laravel::Error::msg("Could not confirm bootstrap key retirement.")),
+            }
+        }
+        return Ok(());
     }
-    let public_key = server
-        .ssh_public_key
-        .clone()
-        .ok_or_else(|| laravel::Error::msg("Missing bootstrap key."))?;
-    let root = remote.connect(server).await?;
-    // The first connection may have pinned a host key. Never perform a second TOFU for the agent.
-    *server = Server::find_or_fail(server.id).await?;
+
+    bootstrap_key(server)?;
     let sites = server.sites().order_by(Site::id).get().await?;
     let ids = sites.iter().map(|site| site.id).collect::<Vec<_>>();
     if !ids.is_empty()
@@ -38,36 +51,89 @@ pub async fn enroll(remote: &dyn Remote, server: &mut Server) -> laravel::Result
         }
         applications.push(agent::apply(site.id, site.public_id.to_string(), &site.target()?)?);
     }
-    let binary = remote.helper_binary().await?;
-    let keys = ssh_keys::generate(&format!("sokmo-agent@{}", server.id))?;
-    let bootstrap = agent::bootstrap(binary, &keys.public_key, &imports.join("\n"));
-    require(&root, &bootstrap).await?;
 
-    // Persist the candidate for recovery before retiring the old key. Ordinary
-    // connections still select root until the final update.
+    if server.agent_phase != Some(AgentPhase::Bootstrapped) {
+        let root = remote.connect(server).await?;
+        // The first connection may have pinned a host key. Never perform a second TOFU for the agent.
+        *server = Server::find_or_fail(server.id).await?;
+        if server.agent_private_key.is_none() {
+            let keys = ssh_keys::generate(&format!("sokmo-agent@{}", server.public_id))?;
+            update!(server {
+                agent_private_key: &keys.private_key,
+                agent_phase: Some(AgentPhase::KeyStored),
+            })
+            .await?;
+        }
+        let key = ssh_keys::public_key(crate::services::remote::private_key(&candidate(server))?)?;
+        let bootstrap = agent::bootstrap(remote.helper_binary().await?, &key, &imports.join("\n"));
+        require(&root, &bootstrap).await?;
+        update!(server {
+            agent_phase: Some(AgentPhase::Bootstrapped)
+        })
+        .await?;
+    }
+    let connection = verify(remote, &candidate(server)).await?;
+    for command in applications {
+        require(&connection, &command).await?;
+    }
+
+    // From here on even a lost SSH reply or failed database commit leaves a usable login.
     update!(server {
-        agent_private_key: &keys.private_key
+        ssh_user: agent::USER,
+        agent_phase: Some(AgentPhase::Verified),
     })
     .await?;
+    retire(remote, server).await
+}
+
+fn candidate(server: &Server) -> Server {
     let mut candidate = server.clone();
     candidate.ssh_user = agent::USER.into();
-    let connection = remote.connect(&candidate).await?;
+    candidate
+}
+
+fn bootstrap_key(server: &Server) -> laravel::Result<&str> {
+    server
+        .ssh_public_key
+        .as_deref()
+        .ok_or_else(|| laravel::Error::msg("Missing bootstrap key."))
+}
+
+async fn verify(remote: &dyn Remote, server: &Server) -> laravel::Result<Connection> {
+    let connection = remote.connect(server).await?;
     let version = require(&connection, &agent::version()).await?;
     let fields: Vec<_> = version.last_line().split_whitespace().collect();
     if !matches!(fields.as_slice(), ["sokmo-helper", _, "protocol", v] if v.parse::<u32>() == Ok(agent::PROTOCOL)) {
         return Err(laravel::Error::msg("The installed helper protocol is incompatible."));
     }
-    for command in applications {
-        require(&connection, &command).await?;
-    }
-    require(&root, &agent::retire_key(&public_key)).await?;
+    Ok(connection)
+}
+
+async fn retire(remote: &dyn Remote, server: &Server) -> laravel::Result<()> {
+    let mut root = server.clone();
+    root.ssh_user = "root".into();
+    let connection = remote.connect(&root).await?;
+    require(&connection, &agent::retire_key(bootstrap_key(server)?)).await?;
+    Ok(())
+}
+
+/// Commit with the caller's final provisioning step so a crash cannot strand a server.
+pub async fn finish(server: &mut Server) -> laravel::Result<()> {
     update!(server {
-        ssh_user: agent::USER,
+        agent_phase: None::<AgentPhase>,
         ssh_private_key: None::<String>,
         ssh_public_key: None::<String>,
         agent_error: None::<String>,
         switching_agent: false,
     })
     .await?;
+    let waiting = server
+        .sites()
+        .filter(Site::setup_status.is_in([SetupStatus::Pending, SetupStatus::Failed]))
+        .get()
+        .await?;
+    for site in waiting {
+        crate::jobs::SetUpSite { site }.dispatch().await?;
+    }
     Ok(())
 }

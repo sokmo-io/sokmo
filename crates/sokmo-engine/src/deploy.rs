@@ -268,7 +268,7 @@ impl DeployPlan {
             keys::ROLLBACK,
             self.scripts.rollback(previous),
             format!("ln -sfn releases/{previous} current, then restart"),
-            self.options.command_timeout,
+            self.options.command_timeout.max(crate::site::UNIT_RESTART_TIMEOUT),
         ))
     }
 

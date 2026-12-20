@@ -32,6 +32,8 @@ See [agent enrollment and recovery](../ops/README.md#agent-enrollment-and-recove
 
 ## Server layout
 
+Sites set up before per-site users were introduced must be set up again.
+
 Each site has its own Unix user, `site_<id>`, which runs its units and owns its files. Homes are mode 750, so one site cannot read another's `.env`, storage or logs, and the units see only their own home under `/home` (`ProtectHome=tmpfs`).
 
 ```

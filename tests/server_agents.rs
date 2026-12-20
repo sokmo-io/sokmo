@@ -107,11 +107,7 @@ async fn an_import_failure_keeps_root_and_reports_the_reason(app: Application) -
 async fn agent_setup_registers_before_creating_the_database(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);
     let (mut server, site) = existing().await?;
-    update!(server {
-        ssh_user: "sokmo-agent",
-        switching_agent: false
-    })
-    .await?;
+    install_agent(&mut server).await?;
     app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
     assert_eq!(
         runner.keys(),
@@ -145,13 +141,142 @@ async fn failed_key_read_stops_an_agent_environment_write(_app: Application) -> 
     let runner = fake.runner.clone();
     runner.on_key("site.app_key", FakeResponse::exit(2).stderr("unreadable"));
     let (mut server, mut site) = existing().await?;
-    update!(server {
-        ssh_user: "sokmo-agent",
-        switching_agent: false
-    })
-    .await?;
+    install_agent(&mut server).await?;
     let connection = fake.connect(&server).await?;
     assert!(app::actions::environments::push(&connection, &mut site).await.is_err());
     assert_eq!(runner.keys(), ["site.app_key"]);
+    Ok(())
+}
+
+async fn install_agent(server: &mut Server) -> laravel::Result<()> {
+    let keys = ssh_keys::generate("sokmo-agent@test")?;
+    update!(server {
+        ssh_user: "sokmo-agent",
+        ssh_private_key: None::<String>,
+        ssh_public_key: None::<String>,
+        agent_private_key: &keys.private_key,
+        switching_agent: false
+    })
+    .await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn fake_requires_the_selected_identitys_own_key(_app: Application) -> laravel::Result<()> {
+    let fake = support::FakeRemote::new();
+    let (mut server, _) = existing().await?;
+    server.ssh_user = "sokmo-agent".into();
+    assert!(fake.connect(&server).await.is_err());
+    install_agent(&mut server).await?;
+    assert!(fake.connect(&server).await?.agent());
+    server.ssh_user = "root".into();
+    assert!(fake.connect(&server).await.is_err());
+    Ok(())
+}
+
+fn compatible(app: &Application) -> sokmo_engine::FakeRunner {
+    let runner = support::FakeRemote::new().install(app);
+    runner.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout("sokmo-helper 0.1.0 protocol 1"),
+    );
+    runner
+}
+
+#[laravel::test]
+async fn interrupted_bootstrap_reuses_the_saved_key_and_resumes_after_install(app: Application) -> laravel::Result<()> {
+    use app::models::AgentPhase;
+
+    let first = support::FakeRemote::new().install(&app);
+    first.on_key("provision.agent", FakeResponse::exit(255));
+    let (server, _) = existing().await?;
+    app.job(SwitchServerAgent { server: server.clone() })
+        .await
+        .assert_succeeded();
+    let stored = Server::find_or_fail(server.id).await?;
+    assert_eq!(stored.agent_phase, Some(AgentPhase::KeyStored));
+    assert_eq!(stored.ssh_user, "root");
+    let public = ssh_keys::public_key(stored.agent_private_key.as_deref().unwrap())?;
+    assert!(first.history()[0].script.contains(&public));
+
+    let retry = support::FakeRemote::new().install(&app);
+    retry.on_key("agent.version", FakeResponse::exit(255));
+    app.job(SwitchServerAgent { server: stored }).await.assert_succeeded();
+    assert!(retry.history()[0].script.contains(&public));
+    let installed = Server::find_or_fail(server.id).await?;
+    assert_eq!(installed.agent_phase, Some(AgentPhase::Bootstrapped));
+    assert_eq!(installed.ssh_private_key, server.ssh_private_key);
+
+    let last = compatible(&app);
+    app.job(SwitchServerAgent { server: installed })
+        .await
+        .assert_succeeded();
+    assert_eq!(last.keys(), ["agent.version", "site.apply", "agent.retire_key"]);
+    assert_eq!(Server::find_or_fail(server.id).await?.ssh_user, "sokmo-agent");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_lost_retirement_reply_resumes_through_the_verified_agent(app: Application) -> laravel::Result<()> {
+    use app::models::AgentPhase;
+
+    for retired in [true, false] {
+        let first = compatible(&app);
+        first.on_key("agent.retire_key", FakeResponse::exit(255).stderr("Disconnected"));
+        let (server, _) = existing().await?;
+        app.job(SwitchServerAgent { server: server.clone() })
+            .await
+            .assert_succeeded();
+        let mut saved = Server::find_or_fail(server.id).await?;
+        assert_eq!(saved.agent_phase, Some(AgentPhase::Verified));
+        assert_eq!(saved.ssh_user, "sokmo-agent");
+        assert!(saved.can_switch_agent() && !saved.switching_agent);
+        assert_eq!(saved.ssh_private_key, server.ssh_private_key);
+        let retry = compatible(&app);
+        if retired {
+            let blob = server
+                .ssh_public_key
+                .as_deref()
+                .unwrap()
+                .split_whitespace()
+                .nth(1)
+                .unwrap();
+            retry.on_key("agent.retirement", FakeResponse::ok().stdout(format!("retired {blob}")));
+            // No root credential can be used on this path.
+            update!(saved {
+                ssh_private_key: None::<String>
+            })
+            .await?;
+        } else {
+            retry.on_key("agent.retirement", FakeResponse::ok().stdout("pending"));
+        }
+        app.job(SwitchServerAgent { server: saved }).await.assert_succeeded();
+        let finished = Server::find_or_fail(server.id).await?;
+        assert!(finished.agent_phase.is_none() && finished.ssh_private_key.is_none());
+        assert!(finished.agent_error.is_none());
+        assert_eq!(retry.keys().contains(&"agent.retire_key".into()), !retired);
+        assert_eq!(&retry.keys()[..2], ["agent.version", "agent.retirement"]);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_setup_that_yielded_to_the_switch_is_queued_again(app: Application) -> laravel::Result<()> {
+    let runner = compatible(&app);
+    let (server, mut site) = existing().await?;
+    update!(site {
+        setup_status: SetupStatus::Pending
+    })
+    .await?;
+    app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+    assert!(runner.keys().is_empty());
+
+    let queue = laravel::queue::fake();
+    app.job(SwitchServerAgent { server }).await.assert_succeeded();
+    queue.assert_pushed_where::<SetUpSite>(|job| job.site.id == site.id);
+    app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+    assert_eq!(Site::find_or_fail(site.id).await?.setup_status, SetupStatus::Ok);
+    assert!(site.databases().exists().await?);
+    assert_eq!(runner.keys().last().unwrap(), "site.env");
     Ok(())
 }

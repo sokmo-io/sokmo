@@ -1035,6 +1035,7 @@ async fn deploys_and_rollbacks_restart_every_worker_instance() {
     assert_eq!(restart.script.matches("queue:restart </dev/null").count(), 1);
     assert!(restart.display.contains("example-com-worker@3.service"));
     let rollback = plan.rollback_command(OLD).unwrap();
+    assert_eq!(rollback.timeout, crate::UNIT_RESTART_TIMEOUT);
     assert!(rollback.script.contains("'example-com-worker@3.service'"));
     assert_eq!(rollback.script.matches("queue:restart </dev/null").count(), 1);
 }

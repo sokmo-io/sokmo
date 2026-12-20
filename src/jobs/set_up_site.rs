@@ -130,6 +130,9 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     if connection.agent() {
         let apply = sokmo_engine::agent::apply(site.id, site.public_id.to_string(), &target)?;
         commands::require(&connection, &apply).await?;
+    } else {
+        let account = sokmo_engine::site::root_account(&target, &site.public_id.to_string())?;
+        commands::require(&connection, &account).await?;
     }
     create_database(&connection, site).await?;
 

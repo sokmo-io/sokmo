@@ -13,6 +13,15 @@ command -v visudo >/dev/null || fail "Install sudo first."
 exec 9>/run/sokmo-helper.lock
 flock 9
 
+user=sokmo-agent
+keys=/etc/ssh/sokmo/authorized_keys
+authorized=$keys/$user
+[[ ! -L $authorized ]] || fail "Unsafe agent key file."
+if [[ -e $authorized ]]; then
+    [[ -f $authorized && $(stat -c '%u:%a' "$authorized") == 0:644 && $(<"$authorized") == "restrict $key" ]] ||
+        fail "Another server already manages this agent. Use its original server record."
+fi
+
 work=$(mktemp -d)
 conf=/etc/ssh/sshd_config.d/90-sokmo-agent.conf
 restore=
@@ -52,7 +61,6 @@ for member in "${users[@]}"; do
         fail "Unregistered or privileged sokmo-sites member."
 done
 
-user=sokmo-agent
 home=/var/lib/sokmo-agent
 if ! id "$user" >/dev/null 2>&1; then
     [[ ! -e $home && ! -L $home ]] || fail "Unmanaged agent home."
@@ -65,10 +73,11 @@ fi
 chmod 0750 "$home"
 
 install -d -o root -g root -m 0755 /etc/ssh/sokmo /etc/ssh/sokmo/authorized_keys
-keys=/etc/ssh/sokmo/authorized_keys
-printf 'restrict %s\n' "$key" >"$work/key"
-install -o root -g root -m 0644 "$work/key" "$keys/.agent.new"
-mv -fT "$keys/.agent.new" "$keys/$user"
+if [[ ! -e $authorized ]]; then
+    printf 'restrict %s\n' "$key" >"$work/key"
+    install -o root -g root -m 0644 "$work/key" "$keys/.agent.new"
+    mv -fT "$keys/.agent.new" "$authorized"
+fi
 if [[ -f $conf ]]; then cp -p "$conf" "$work/previous"; fi
 cat >"$work/agent.conf" <<'CONF'
 Match User sokmo-agent

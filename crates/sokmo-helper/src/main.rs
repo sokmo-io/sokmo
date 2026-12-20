@@ -6,7 +6,7 @@ use serde::Deserialize;
 use sokmo_engine::{
     SiteFile, SiteFiles, SiteTarget,
     agent::{PROTOCOL, SiteSpec},
-    database::database_sql,
+    database::{database_sql, ownership_sql},
 };
 use std::fs::OpenOptions;
 use std::io::{self, Read};
@@ -58,6 +58,12 @@ fn main() -> Result<()> {
         return Ok(());
     }
     private_dir("/var/lib/sokmo")?;
+    if args == ["retirement"] && data.is_empty() {
+        let retiring = host::read("/var/lib/sokmo/retiring")?;
+        let keys = host::read("/root/.ssh/authorized_keys")?.context("Missing root authorized_keys")?;
+        println!("{}", retirement(retiring.as_deref(), &keys));
+        return Ok(());
+    }
     private_dir(registry::DIR)?;
     registry::check_parents()?;
     let records = registry::load()?;
@@ -70,7 +76,7 @@ fn main() -> Result<()> {
     };
     let record = records.iter().find(|r| r.site.id == id).context("Unregistered site")?;
     let site = validate(&record.site, &records, registry::panel_port()?)?;
-    account(&System, &site.user, Some(record.uid), false, false)?;
+    account(&System, &site.user, Some(record.uid), None, false)?;
     let files = render(&site)?;
     let status = matches!(args.as_slice(), ["unit", _, "is-active", "all"]);
     let cron = check_files(&site, &files, registry::Access::Registered { status })?;
@@ -92,10 +98,24 @@ fn main() -> Result<()> {
     }
 }
 
+// Root records the public key blob immediately before replacing authorized_keys.
+fn retirement(retiring: Option<&str>, keys: &str) -> String {
+    if let Some(blob) = retiring.map(str::trim).filter(|blob| !blob.is_empty())
+        && !keys.split_whitespace().any(|word| word == blob)
+    {
+        return format!("retired {blob}");
+    }
+    "pending".into()
+}
+
 fn create_database(host: &impl Host, record: &Record, data: &[u8]) -> Result<()> {
     let credentials: Credentials =
         serde_json::from_slice(data).map_err(|_| anyhow::anyhow!("Invalid database request"))?;
     let sql = database_sql(&record.user, &credentials.password, &record.site.owner).map_err(anyhow::Error::msg)?;
+    postgres(host, &sql)
+}
+
+fn postgres(host: &impl Host, sql: &str) -> Result<()> {
     host.run(
         "/usr/sbin/runuser",
         &[
@@ -131,31 +151,16 @@ fn apply(host: &impl Host, spec: SiteSpec, records: &[Record]) -> Result<()> {
         registry::Access::Create
     };
     check_files(before, &render(before)?, access)?;
-    let uid = account(host, &site.user, old.map(|r| r.uid), import, true)?;
-    let record = Record {
-        site: spec,
-        user: site.user.clone(),
-        uid,
-    };
-    if old.is_none() {
-        record.save()?;
-    }
+    let record = register(host, spec, &site.user, old, import)?;
     caddy(host, &files.caddy, true)?;
     for file in [&files.web, &files.worker, &files.cron] {
         host.install(&file.path, Some(&file.contents))?;
     }
     if old.is_some() {
-        record.save()?;
+        record.save(host)?;
     }
     host.exec(SYSTEMCTL, &["daemon-reload"])?;
-    for n in site.workers.count + 1..=sokmo_engine::MAX_WORKERS {
-        let name = format!("{}-worker@{n}.service", site.slug());
-        let state = host.run(SYSTEMCTL, &["is-active", &name], &[], &[0, 3, 4])?;
-        let enabled = host.run(SYSTEMCTL, &["is-enabled", &name], &[], &[0, 1, 4])?;
-        if state.trim() != "inactive" || enabled.trim().starts_with("enabled") {
-            host.exec(SYSTEMCTL, &["disable", "--now", &name])?;
-        }
-    }
+    stop_excess(host, &site)?;
     let units = site.app_units();
     systemctl(host, &["enable"], &units)?;
     systemctl(host, &["try-restart"], &units)?;
@@ -169,6 +174,55 @@ fn apply(host: &impl Host, spec: SiteSpec, records: &[Record]) -> Result<()> {
     )?;
     if !linked.is_empty() {
         systemctl(host, &["start"], &units)?;
+    }
+    Ok(())
+}
+
+fn register(host: &impl Host, spec: SiteSpec, user: &str, old: Option<&Record>, import: bool) -> Result<Record> {
+    let sql = ownership_sql(user, &spec.owner, false).map_err(anyhow::Error::msg)?;
+    postgres(host, &sql)?;
+
+    let expected = if import {
+        let marker = host
+            .config(&format!("/var/lib/sokmo/{user}"))?
+            .with_context(|| format!("Unmanaged user {user}"))?;
+        let uid = marker
+            .trim_end()
+            .strip_prefix(&format!("{}:", spec.owner))
+            .and_then(|uid| uid.parse().ok())
+            .with_context(|| format!("Unmanaged user {user}"))?;
+        Some(uid)
+    } else {
+        old.map(|r| r.uid)
+    };
+    let pending = expected.is_none().then_some(spec.owner.as_str());
+    let uid = account(host, user, expected, pending, true)?;
+    let record = Record {
+        site: spec,
+        user: user.into(),
+        uid,
+    };
+    if old.is_none() {
+        record.save(host)?;
+    }
+    host.install(&format!("{}/{user}.pending", registry::DIR), None)?;
+    // A bootstrap interrupted after usermod must already recognize every group member.
+    host::grant_access(host, user)?;
+    Ok(record)
+}
+
+fn stop_excess(host: &impl Host, site: &SiteTarget) -> Result<()> {
+    let mut excess = Vec::new();
+    for n in site.workers.count + 1..=sokmo_engine::MAX_WORKERS {
+        let name = format!("{}-worker@{n}.service", site.slug());
+        let state = host.run(SYSTEMCTL, &["is-active", &name], &[], &[0, 3, 4])?;
+        let enabled = host.run(SYSTEMCTL, &["is-enabled", &name], &[], &[0, 1, 4])?;
+        if state.trim() != "inactive" || enabled.trim().starts_with("enabled") {
+            excess.push(name);
+        }
+    }
+    if !excess.is_empty() {
+        systemctl(host, &["disable", "--now"], &excess)?;
     }
     Ok(())
 }

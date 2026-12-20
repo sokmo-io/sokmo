@@ -7,11 +7,9 @@ use laravel::queue::{Queueable, job};
 use serde_json::json;
 use sokmo_engine::{ProvisionOutcome, ProvisionPlan, ProvisionScripts, ServerTarget, run_provision};
 
+use crate::actions::server_agents;
 use crate::config::sokmo::Sokmo;
-use crate::jobs::SetUpSite;
-use crate::models::{
-    ActorType, AuditLog, PROVISION_STEPS, ProvisionStep, Server, ServerStatus, SetupStatus, Site, StepStatus,
-};
+use crate::models::{ActorType, AuditLog, PROVISION_STEPS, ProvisionStep, Server, ServerStatus, StepStatus};
 use crate::notifications;
 use crate::services::remote::Remote;
 use crate::services::step_log::{self, StepSink};
@@ -33,8 +31,8 @@ impl ProvisionServer {
     }
 
     async fn handle(self, remote: Inject<dyn Remote>, config: Section<Sokmo>) -> laravel::Result<()> {
-        let mut server = self.server;
-        if server.status == ServerStatus::Ready || server.ssh_user != "root" {
+        let mut server = Server::find_or_fail(self.server.id).await?;
+        if server.status == ServerStatus::Ready {
             return Ok(());
         }
 
@@ -52,21 +50,25 @@ impl ProvisionServer {
             step: PROVISION_STEPS[usize::from(completed.min(7))].0,
             reason,
         };
-        let outcome = match remote.connect(&server).await {
-            Err(error) => failed(error.to_string()),
-            Ok(connection) => match plan(&server, &connection.target, &config) {
-                Err(reason) => failed(reason),
-                Ok(plan) => {
-                    let (observer, events) = step_log::channel();
-                    let engine = async {
-                        let mut observer = observer;
-                        run_provision(&plan, &*connection.runner, &mut observer, completed).await
-                    };
-                    let (outcome, stored) = tokio::join!(engine, step_log::record(events, &mut sink));
-                    stored?;
-                    outcome
-                }
-            },
+        let outcome = if completed == 7 || server.ssh_user == sokmo_engine::agent::USER {
+            ProvisionOutcome::Succeeded
+        } else {
+            match remote.connect(&server).await {
+                Err(error) => failed(error.to_string()),
+                Ok(connection) => match plan(&server, &connection.target, &config) {
+                    Err(reason) => failed(reason),
+                    Ok(plan) => {
+                        let (observer, events) = step_log::channel();
+                        let engine = async {
+                            let mut observer = observer;
+                            run_provision(&plan, &*connection.runner, &mut observer, completed).await
+                        };
+                        let (outcome, stored) = tokio::join!(engine, step_log::record(events, &mut sink));
+                        stored?;
+                        outcome
+                    }
+                },
+            }
         };
 
         let mut server = Server::find_or_fail(server.id).await?;
@@ -74,11 +76,20 @@ impl ProvisionServer {
             let label = PROVISION_STEPS[7].1;
             sink.started(8, label, "bash ops/provision/08-agent.sh").await?;
             let start = std::time::Instant::now();
-            let result = crate::actions::server_agents::enroll(&*remote, &mut server).await;
+            let result = server_agents::enroll(&*remote, &mut server).await;
             let elapsed = start.elapsed().as_millis() as i32;
             match result {
                 Ok(()) => {
-                    sink.finished(8, StepStatus::Ok, "Agent verified.", elapsed).await?;
+                    laravel::db::transaction(async |_| {
+                        sink.finished(8, StepStatus::Ok, "Agent verified.", elapsed).await?;
+                        update!(server {
+                            status: ServerStatus::Ready,
+                            provision_step: PROVISION_STEPS.len() as i16,
+                        })
+                        .await?;
+                        server_agents::finish(&mut server).await
+                    })
+                    .await?;
                     ProvisionOutcome::Succeeded
                 }
                 Err(error) => {
@@ -95,24 +106,7 @@ impl ProvisionServer {
             outcome
         };
         let (result, meta) = match &outcome {
-            ProvisionOutcome::Succeeded => {
-                update!(server {
-                    status: ServerStatus::Ready,
-                    provision_step: PROVISION_STEPS.len() as i16,
-                })
-                .await?;
-
-                // Sites added while the server was provisioning are set up now.
-                let waiting = Site::query()
-                    .filter(Site::server_id.eq(server.id))
-                    .filter(Site::setup_status.is_in([SetupStatus::Pending, SetupStatus::Failed]))
-                    .get()
-                    .await?;
-                for site in waiting {
-                    SetUpSite { site }.dispatch().await?;
-                }
-                ("succeeded", json!({}))
-            }
+            ProvisionOutcome::Succeeded => ("succeeded", json!({})),
             ProvisionOutcome::Failed { position, step, reason } => {
                 sink.fail_unstarted(i16::from(*position), reason).await?;
                 update!(server {

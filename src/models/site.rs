@@ -219,7 +219,7 @@ impl SiteFactory {
             repository: format!("acme/{name}"),
             runtime: Runtime::Rust,
             binary_name: "app",
-            port: fake.number(8000..=8999),
+            port: fake.number(8001..=8999),
             status: SiteStatus::Up,
         })
     }

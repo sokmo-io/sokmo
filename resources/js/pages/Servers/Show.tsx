@@ -350,16 +350,21 @@ export default function ServersShow({
                         className="flex flex-col items-start gap-3 px-4 pb-4 text-[13px] text-fg-muted"
                         aria-live="polite"
                     >
-                        {server.ssh_user === 'sokmo-agent' ? (
+                        {server.ssh_user === 'sokmo-agent' && !server.public_key ? (
                             <p>
                                 Sokmo connects as <InlineCode>sokmo-agent</InlineCode>. Root SSH login remains enabled.
                             </p>
                         ) : (
                             <>
-                                <p>
-                                    Sokmo connects as root. Switching replaces the panel’s root key with a restricted
-                                    agent key and reapplies each site’s services. Your own SSH keys stay in place.
-                                </p>
+                                {server.ssh_user === 'sokmo-agent' ? (
+                                    <p>Sokmo verified the agent. Finish switching to retire the panel’s root key.</p>
+                                ) : (
+                                    <p>
+                                        Sokmo connects as root. Switching replaces the panel’s root key with a
+                                        restricted agent key and reapplies each site’s services. Your own SSH keys stay
+                                        in place.
+                                    </p>
+                                )}
                                 <FormAlert
                                     title="Couldn’t switch to the agent"
                                     messages={[server.agent_error, pageErrors?.server]}

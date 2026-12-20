@@ -6,7 +6,7 @@ use laravel::validation::invalid;
 
 use crate::http::handlers::servers;
 use crate::jobs::SwitchServerAgent;
-use crate::models::{AuditLog, Server, ServerPolicy, ServerStatus, User};
+use crate::models::{AuditLog, Server, ServerPolicy, User};
 
 pub async fn store(Authenticated(user): Authenticated<User>, server: Server) -> laravel::Result<Redirect> {
     user.authorize(ServerPolicy::provision, &server).await?;
@@ -16,7 +16,7 @@ pub async fn store(Authenticated(user): Authenticated<User>, server: Server) -> 
             .lock_for_update()
             .first_or_fail()
             .await?;
-        if locked.status != ServerStatus::Ready || locked.ssh_user != "root" || locked.switching_agent {
+        if !locked.can_switch_agent() || locked.switching_agent {
             invalid!(server => "Only ready servers using root can switch to the agent.");
         }
         update!(locked {

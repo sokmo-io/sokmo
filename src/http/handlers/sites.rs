@@ -21,8 +21,6 @@ use crate::models::{
 
 /// The first port Sokmo hands out on a server; each new site takes the next free one...
 const FIRST_PORT: i32 = 8001;
-/// The panel's own port when sites share its server (`ops/install.sh`)...
-const PANEL_PORT: i32 = 8000;
 const DEPLOYMENTS_SHOWN: u64 = 20;
 
 #[laravel::input(fills = Site)]
@@ -97,6 +95,9 @@ fn one_worker() -> i16 {
 #[laravel::input(fills = Site)]
 #[validate(authorize(SitePolicy::update, route))]
 pub struct SiteSettings {
+    #[fill(skip)]
+    #[validate(between(1024, 65535))]
+    pub port: Option<i32>,
     /// Other domains that serve the same app, such as `shop.example.net`. No wildcards...
     #[serde(default)]
     #[transform(lowercase)]
@@ -255,10 +256,6 @@ pub async fn store(
     Authenticated(user): Authenticated<User>,
     Valid(input): Valid<NewSite>,
 ) -> laravel::Result<Redirect> {
-    if input.port == Some(PANEL_PORT) {
-        invalid!(port => "Port 8000 is the panel's own. Pick another, or leave it empty.");
-    }
-
     let (site, server) = db::transaction(async |_| {
         // Lock the server row so two new sites cannot take the same port...
         let server = Server::query()
@@ -296,6 +293,8 @@ pub async fn store(
             Some(port) => port,
             None => next_free_port(server.id).await?,
         };
+
+        check_port(port)?;
 
         let site = create!(Site {
             team_id: user.current_team_id,
@@ -433,7 +432,16 @@ pub async fn update(
         if server.switching_agent {
             invalid!(domain => "Wait for the server to finish switching to the agent.");
         }
-        update!(site { ..&input }).await?;
+        let port = input.port.unwrap_or(site.port);
+        check_port(port)?;
+        if Site::query()
+            .filter(Site::server_id.eq(server.id) & Site::id.ne(site.id) & Site::port.eq(port))
+            .exists()
+            .await?
+        {
+            invalid!(port => "Another site on this server uses this port. Pick another.");
+        }
+        update!(site { port, ..&input }).await?;
         Ok(())
     })
     .await?;
@@ -447,6 +455,7 @@ pub async fn update(
         &site.domain,
         "succeeded",
         Some(json!({
+            "port": site.port,
             "aliases": input.aliases,
             "www_redirect": input.www_redirect,
             "workers": input.workers,
@@ -505,6 +514,16 @@ async fn check_hostnames(
     Ok(())
 }
 
+fn check_port(port: i32) -> laravel::Result<()> {
+    let Ok(port) = u16::try_from(port) else {
+        invalid!(port => "Pick a port between 1024 and 65535.");
+    };
+    if let Err(error) = sokmo_engine::agent::validate_port(port) {
+        invalid!(port => format!("{error}. Pick another port."));
+    }
+    Ok(())
+}
+
 async fn next_free_port(server_id: u64) -> laravel::Result<i32> {
     let highest: Option<i32> = Site::query()
         .filter(Site::server_id.eq(server_id))
@@ -513,7 +532,7 @@ async fn next_free_port(server_id: u64) -> laravel::Result<i32> {
 
     let next = highest.map_or(FIRST_PORT, |highest| highest.max(FIRST_PORT - 1) + 1);
 
-    Ok(if next == PANEL_PORT { next + 1 } else { next })
+    Ok(next)
 }
 
 impl From<Deployment> for DeploymentRow {

@@ -140,8 +140,8 @@ fn an_existing_account_cannot_be_claimed_or_rebound() {
             Ok("site_1:x:1234:1234::/home/site_1:/usr/sbin/nologin".into())
         }
     }
-    assert!(account(&Existing, "site_1", None, false, true).is_err());
-    assert!(account(&Existing, "site_1", Some(1235), false, false).is_err());
+    assert!(account(&Existing, "site_1", None, None, true).is_err());
+    assert!(account(&Existing, "site_1", Some(1235), None, false).is_err());
 }
 
 #[test]
@@ -191,4 +191,132 @@ fn postgres_receives_only_checked_sql_over_stdin() {
     create_database(&Postgres, &record, br#"{"password":"secret"}"#).unwrap();
     assert!(create_database(&Postgres, &record, br#"{"password":"secret","user":"postgres"}"#).is_err());
     assert!(create_database(&Postgres, &record, br#"{"password":"bad'"}"#).is_err());
+}
+
+#[test]
+fn downsizing_batches_all_stops_and_budgets_for_the_restart() {
+    let host = FakeHost::default();
+    let site = spec(1).target().unwrap();
+    stop_excess(&host, &site).unwrap();
+    let calls = host.0.borrow();
+    let stops: Vec<_> = calls.iter().filter(|c| c.contains("disable --now")).collect();
+    assert_eq!(stops.len(), 1);
+    assert!(stops[0].ends_with("app-1-worker@3.service app-1-worker@4.service app-1-worker@5.service app-1-worker@6.service app-1-worker@7.service app-1-worker@8.service"));
+    let apply = sokmo_engine::agent::apply(1, spec(1).owner, &site).unwrap();
+    assert!(apply.timeout >= sokmo_engine::UNIT_RESTART_TIMEOUT * 2);
+}
+
+#[test]
+fn retirement_requires_the_root_record_and_the_completed_rename() {
+    let keys = "restrict ssh-ed25519 old panel\nssh-ed25519 other admin\n";
+    assert_eq!(retirement(None, keys), "pending");
+    assert_eq!(retirement(Some("old\n"), keys), "pending");
+    assert_eq!(retirement(Some("old\n"), "ssh-ed25519 other admin\n"), "retired old");
+}
+
+#[test]
+fn a_foreign_role_stops_registration_before_any_account_access() {
+    struct Conflict;
+    impl Host for Conflict {
+        fn run(&self, program: &str, args: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
+            assert_eq!(program, "/usr/sbin/runuser");
+            assert_eq!(args[1], "postgres");
+            let sql = std::str::from_utf8(input)?;
+            assert!(sql.contains("rolname = 'site_1'"));
+            assert!(sql.contains("IS DISTINCT FROM 'sokmo:owner-1'"));
+            assert!(!sql.contains("CREATE ROLE"));
+            bail!("A PostgreSQL role already exists for another site.")
+        }
+    }
+    for import in [false, true] {
+        let error = register(&Conflict, spec(1), "site_1", None, import).err().unwrap();
+        assert!(error.to_string().contains("another site"));
+    }
+}
+
+#[derive(Default)]
+struct Accounts {
+    files: RefCell<std::collections::HashMap<String, String>>,
+    passwd: RefCell<String>,
+    joined: std::cell::Cell<bool>,
+}
+
+impl Host for Accounts {
+    fn config(&self, path: &str) -> Result<Option<String>> {
+        Ok(self.files.borrow().get(path).cloned())
+    }
+
+    fn save(&self, path: &str, data: &[u8]) -> Result<()> {
+        self.files
+            .borrow_mut()
+            .insert(path.into(), std::str::from_utf8(data)?.into());
+        Ok(())
+    }
+
+    fn install(&self, path: &str, text: Option<&str>) -> Result<()> {
+        assert!(text.is_none());
+        self.files.borrow_mut().remove(path);
+        Ok(())
+    }
+
+    fn check_home(&self, home: &str, uid: u32, gid: u32, _: bool) -> Result<()> {
+        assert_eq!((home, uid, gid), ("/home/site_1", 1234, 1234));
+        Ok(())
+    }
+
+    fn run(&self, program: &str, args: &[&str], _: &[u8], _: &[i32]) -> Result<String> {
+        match (program, args[0]) {
+            ("/usr/sbin/runuser", _) => Ok(String::new()),
+            ("/usr/bin/getent", "passwd") => Ok(self.passwd.borrow().clone()),
+            ("/usr/bin/getent", "group") => Ok("site_1:x:1234:".into()),
+            ("/usr/bin/id", _) if self.joined.get() => Ok("site_1 sokmo-sites".into()),
+            ("/usr/bin/id", _) => Ok("site_1".into()),
+            ("/usr/sbin/useradd", _) => {
+                assert_eq!(
+                    self.config("/var/lib/sokmo/sites/site_1.pending")?.as_deref(),
+                    Some("owner-1")
+                );
+                assert!(args.contains(&"sokmo-owner-1"));
+                *self.passwd.borrow_mut() = "site_1:x:1234:1234:sokmo-owner-1:/home/site_1:/usr/sbin/nologin".into();
+                bail!("interrupted after useradd")
+            }
+            ("/usr/sbin/usermod", _) => {
+                assert!(self.config(&registry::path(1))?.is_some());
+                self.joined.set(true);
+                bail!("interrupted after usermod")
+            }
+            _ => panic!("unexpected command {program} {args:?}"),
+        }
+    }
+}
+
+#[test]
+fn account_creation_resumes_after_useradd_and_group_assignment() {
+    let host = Accounts::default();
+    let create = || register(&host, spec(1), "site_1", None, false);
+    assert_eq!(create().err().unwrap().to_string(), "interrupted after useradd");
+    let foreign = SiteSpec {
+        owner: "someone-else".into(),
+        ..spec(1)
+    };
+    assert!(register(&host, foreign, "site_1", None, false).is_err());
+    assert_eq!(create().err().unwrap().to_string(), "interrupted after usermod");
+    let saved: Record = serde_json::from_str(&host.config(&registry::path(1)).unwrap().unwrap()).unwrap();
+    assert_eq!(saved.uid, 1234);
+    register(&host, spec(1), "site_1", Some(&saved), false).unwrap();
+    assert!(host.joined.get());
+}
+
+#[test]
+fn import_approval_alone_cannot_claim_an_existing_account() {
+    let host = Accounts::default();
+    *host.passwd.borrow_mut() = "site_1:x:1234:1234::/home/site_1:/usr/sbin/nologin".into();
+    for import in [false, true] {
+        assert!(register(&host, spec(1), "site_1", None, import).is_err());
+    }
+    for mark in ["owner-1:999", "other:1234", "owner-1:pending"] {
+        host.save("/var/lib/sokmo/site_1", mark.as_bytes()).unwrap();
+        assert!(register(&host, spec(1), "site_1", None, true).is_err());
+    }
+    assert!(!host.joined.get());
 }

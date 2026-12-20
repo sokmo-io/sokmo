@@ -11,6 +11,7 @@ import { RuntimeChip } from '@/components/icons/Chips';
 import { Kpi } from '@/components/Kpi';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
+import { Field, TextInput } from '@/components/Field';
 import { Dialog } from '@/components/Dialog';
 import { Ident } from '@/components/Ident';
 import { Time } from '@/components/Time';
@@ -951,13 +952,15 @@ function SiteSettingsCard({
     workerUnit?: string;
     canManage: boolean;
 }) {
-    const initial: SiteSettingsValue = {
+    type Settings = SiteSettingsValue & { port: number | '' };
+    const initial: Settings = {
+        port: site.port ?? '',
         aliases: site.aliases ?? [],
         www_redirect: site.www_redirect ?? false,
         workers: site.workers ?? 1,
         queues: site.queues ?? [],
     };
-    const form = useForm<SiteSettingsValue>(initial);
+    const form = useForm<Settings>(initial);
     const formRef = useRef<HTMLFormElement>(null);
     const focusError = useFocusFirstError(formRef, form.errors);
     const errors = form.errors as Record<string, string | undefined>;
@@ -971,12 +974,12 @@ function SiteSettingsCard({
             changed.some((field) => key === field || key.startsWith(`${field}.`)),
         );
         if (stale.length > 0) {
-            form.clearErrors(...(stale as Array<keyof SiteSettingsValue>));
+            form.clearErrors(...(stale as Array<keyof Settings>));
         }
-        form.setData(next);
+        form.setData({ ...form.data, ...next });
     }
 
-    const changedCount = (Object.keys(initial) as Array<keyof SiteSettingsValue>).filter(
+    const changedCount = (Object.keys(initial) as Array<keyof Settings>).filter(
         (key) => JSON.stringify(form.data[key]) !== JSON.stringify(initial[key]),
     ).length;
 
@@ -995,11 +998,29 @@ function SiteSettingsCard({
                 id="site-settings-title"
                 title="Domains and workers"
                 icon="domain"
-                description="Aliases, the www redirect, queue workers and their queues."
+                description="Port, aliases, the www redirect, queue workers and their queues."
             />
             <form ref={formRef} onSubmit={submit} noValidate className="flex flex-col">
                 <fieldset disabled={!canManage} className="flex min-w-0 flex-col gap-6 p-4">
                     <legend className="sr-only">Domains and workers</legend>
+                    <Field label="Port" error={form.errors.port}>
+                        {({ id, describedBy, invalid }) => (
+                            <TextInput
+                                id={id}
+                                mono
+                                type="number"
+                                min={1024}
+                                max={65535}
+                                aria-describedby={describedBy}
+                                aria-invalid={invalid}
+                                value={form.data.port}
+                                onChange={({ target }) => {
+                                    form.clearErrors('port');
+                                    form.setData('port', target.value === '' ? '' : Number(target.value));
+                                }}
+                            />
+                        )}
+                    </Field>
                     <SiteSettingsFields
                         domain={site.domain}
                         value={form.data}

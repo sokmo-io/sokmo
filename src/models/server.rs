@@ -51,6 +51,7 @@ pub struct Server {
     pub ssh_user: String,
     #[serde(skip)]
     pub agent_private_key: Option<Encrypted<String>>,
+    pub agent_phase: Option<AgentPhase>,
     pub agent_error: Option<String>,
     #[default]
     pub switching_agent: bool,
@@ -101,6 +102,22 @@ pub struct ProvisionStep {
     pub server: BelongsTo<Server>,
 }
 
+/// The last durable step of an unfinished enrollment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentPhase {
+    KeyStored,
+    Bootstrapped,
+    Verified,
+}
+
+impl Server {
+    pub fn can_switch_agent(&self) -> bool {
+        self.status == ServerStatus::Ready
+            && (self.ssh_user == "root" || self.agent_phase == Some(AgentPhase::Verified))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum Provider {
@@ -146,7 +163,11 @@ impl ServerFactory {
     fn definition(fake: &mut Faker) -> impl IntoCreate<Server> {
         let ip_address = fake.ipv4().parse::<IpAddr>().unwrap_or(IpAddr::from([192, 0, 2, 1]));
 
+        let keys = crate::services::ssh_keys::generate("sokmo@test").expect("generate server key");
+
         create!(Server {
+            ssh_private_key: keys.private_key,
+            ssh_public_key: keys.public_key,
             team: Team::factory(),
             name: format!("{}-{}", fake.word(), fake.number(1..=9)),
             ip_address,

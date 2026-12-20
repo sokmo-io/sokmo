@@ -64,11 +64,17 @@ impl SiteSpec {
         {
             return Err(ValidationError::Registration);
         }
-        if matches!(site.port, 2019 | 5432 | 8000) {
-            return Err(ValidationError::ReservedPort(site.port));
-        }
+        validate_port(site.port)?;
         Ok(site)
     }
+}
+
+/// Ports used by Caddy, PostgreSQL and the panel are unavailable to sites.
+pub fn validate_port(port: u16) -> Result<(), ValidationError> {
+    if matches!(port, 2019 | 5432 | 8000) {
+        return Err(ValidationError::ReservedPort(port));
+    }
+    Ok(())
 }
 
 /// Register the site before database creation or any command as the site's user.
@@ -94,7 +100,7 @@ pub fn apply(id: u64, owner: String, site: &SiteTarget) -> Result<RemoteCommand,
         display: format!("apply site {id}"),
         script: format!("{HELPER} site apply"),
         stdin: Some(serde_json::to_vec(&spec).map_err(|_| ValidationError::Registration)?),
-        timeout: UNIT_RESTART_TIMEOUT,
+        timeout: UNIT_RESTART_TIMEOUT * 2,
     })
 }
 
@@ -129,6 +135,10 @@ test ! -L authorized_keys
 umask 077
 tmp=$(mktemp .authorized_keys.XXXXXX)
 awk -v blob="$2" '{ for(i=2;i<=NF;i++) if($i==blob && $(i-1)=="ssh-ed25519") next; print }' authorized_keys > "$tmp"
+if [ "$1" = /root/.ssh ]; then
+    printf '%s\n' "$2" > /var/lib/sokmo/.retiring
+    mv -fT /var/lib/sokmo/.retiring /var/lib/sokmo/retiring
+fi
 mv -fT "$tmp" authorized_keys"#;
     let blob = quote(key.split_whitespace().nth(1).unwrap_or_default());
     RemoteCommand {
@@ -138,6 +148,17 @@ mv -fT "$tmp" authorized_keys"#;
             quote(filter)
         ),
         display: "Retire the panel bootstrap key".into(),
+        stdin: None,
+        timeout: std::time::Duration::from_secs(30),
+    }
+}
+
+/// Check the last rename over the agent when root may already be unavailable.
+pub fn retirement() -> RemoteCommand {
+    RemoteCommand {
+        key: "agent.retirement".into(),
+        script: format!("{HELPER} retirement"),
+        display: "Check bootstrap key retirement".into(),
         stdin: None,
         timeout: std::time::Duration::from_secs(30),
     }

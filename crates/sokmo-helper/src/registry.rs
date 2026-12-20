@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sokmo_engine::{SiteFiles, SiteTarget, SiteTemplates, WORKER_STOP_SECS, agent::SiteSpec};
 
-use crate::host::{metadata, read, replace};
+use crate::host::{Host, metadata, read};
 
 pub const DIR: &str = "/var/lib/sokmo/sites";
 
@@ -18,8 +18,8 @@ pub struct Record {
 }
 
 impl Record {
-    pub fn save(&self) -> Result<()> {
-        replace(&path(self.site.id), &serde_json::to_vec(self)?, 0o600)
+    pub fn save(&self, host: &impl Host) -> Result<()> {
+        host.save(&path(self.site.id), &serde_json::to_vec(self)?)
     }
 }
 

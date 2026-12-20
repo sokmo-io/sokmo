@@ -4,7 +4,7 @@ use laravel::queue::{Queueable, job};
 use serde_json::json;
 
 use crate::actions::server_agents;
-use crate::models::{ActorType, AuditLog, Server, ServerStatus};
+use crate::models::{ActorType, AuditLog, Server};
 use crate::services::remote::Remote;
 
 #[derive(Queueable)]
@@ -19,12 +19,15 @@ impl SwitchServerAgent {
     }
 
     async fn handle(self, remote: Inject<dyn Remote>) -> laravel::Result<()> {
-        let mut server = self.server;
-        if server.ssh_user != "root" || server.status != ServerStatus::Ready {
+        let mut server = Server::find_or_fail(self.server.id).await?;
+        if !server.can_switch_agent() {
             return Ok(());
         }
         let (result, meta) = match server_agents::enroll(&*remote, &mut server).await {
-            Ok(()) => ("succeeded", json!({})),
+            Ok(()) => {
+                laravel::db::transaction(async |_| server_agents::finish(&mut server).await).await?;
+                ("succeeded", json!({}))
+            }
             Err(error) => {
                 let reason = error.to_string();
                 update!(server {

@@ -21,6 +21,29 @@ pub trait Host {
         }
     }
 
+    fn save(&self, path: &str, data: &[u8]) -> Result<()> {
+        replace(path, data, 0o600)
+    }
+
+    fn check_home(&self, home: &str, uid: u32, gid: u32, creating: bool) -> Result<()> {
+        if creating {
+            if metadata(home)?.is_none() {
+                fs::create_dir(home)?;
+            }
+            let m = fs::symlink_metadata(home)?;
+            if m.is_dir() && m.uid() == 0 && m.gid() == 0 {
+                fs::set_permissions(home, Permissions::from_mode(0o750))?;
+                std::os::unix::fs::chown(home, Some(uid), Some(gid))?;
+            }
+        }
+        let m = fs::symlink_metadata(home)?;
+        ensure!(
+            m.is_dir() && m.uid() == uid && m.gid() == gid && m.mode() & 0o7777 == 0o750,
+            "Unsafe home {home}"
+        );
+        Ok(())
+    }
+
     fn exec(&self, program: &str, args: &[&str]) -> Result<String> {
         self.run(program, args, &[], &[0])
     }
@@ -115,22 +138,51 @@ pub fn private_dir(path: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn account(host: &impl Host, user: &str, expected: Option<u32>, import: bool, create: bool) -> Result<u32> {
+pub fn account(
+    host: &impl Host,
+    user: &str,
+    expected: Option<u32>,
+    pending: Option<&str>,
+    applying: bool,
+) -> Result<u32> {
     let home = format!("/home/{user}");
     let mut entry = host.run("/usr/bin/getent", &["passwd", user], &[], &[0, 2])?;
-    let new = entry.is_empty();
-    if new {
-        ensure!(
-            create && expected.is_none() && !import && metadata(&home)?.is_none(),
-            "Missing registered account or unmanaged home {home}"
-        );
-        host.exec(
-            "/usr/sbin/useradd",
-            &["-M", "-U", "-d", &home, "-s", "/usr/sbin/nologin", "-p", "*", user],
-        )?;
-        entry = host.exec("/usr/bin/getent", &["passwd", user])?;
+    let mut creating = false;
+    let comment = format!("sokmo-{}", pending.unwrap_or_default());
+    if let Some(owner) = pending {
+        let path = format!("{}/{user}.pending", crate::registry::DIR);
+        match host.config(&path)? {
+            Some(mark) => ensure!(mark == owner, "Site identity changed"),
+            None => {
+                ensure!(entry.is_empty(), "Unmanaged user {user}");
+                ensure!(metadata(&home)?.is_none(), "Unmanaged home {home}");
+                host.save(&path, owner.as_bytes())?;
+            }
+        }
+        creating = true;
+        if entry.is_empty() {
+            ensure!(metadata(&home)?.is_none(), "Unmanaged home {home}");
+            host.exec(
+                "/usr/sbin/useradd",
+                &[
+                    "-M",
+                    "-U",
+                    "-d",
+                    &home,
+                    "-s",
+                    "/usr/sbin/nologin",
+                    "-p",
+                    "*",
+                    "-c",
+                    &comment,
+                    user,
+                ],
+            )?;
+            entry = host.exec("/usr/bin/getent", &["passwd", user])?;
+        }
     } else {
-        ensure!(expected.is_some() || import, "Unmanaged user {user}");
+        ensure!(expected.is_some(), "Unmanaged user {user}");
+        ensure!(!entry.is_empty(), "Missing registered account or unmanaged home {home}");
     }
     let fields: Vec<_> = entry.trim_end().split(':').collect();
     ensure!(
@@ -143,16 +195,7 @@ pub fn account(host: &impl Host, user: &str, expected: Option<u32>, import: bool
         uid != 0 && gid != 0 && expected.is_none_or(|id| id == uid),
         "UID mismatch for {user}"
     );
-    if new {
-        fs::create_dir(&home)?;
-        fs::set_permissions(&home, Permissions::from_mode(0o750))?;
-        std::os::unix::fs::chown(&home, Some(uid), Some(gid))?;
-    }
-    let m = fs::symlink_metadata(&home)?;
-    ensure!(
-        m.is_dir() && m.uid() == uid && m.gid() == gid && m.mode() & 0o7777 == 0o750,
-        "Unsafe home {home}"
-    );
+    ensure!(!creating || fields[4] == comment, "Unmanaged user {user}");
     let group = host.exec("/usr/bin/getent", &["group", fields[3]])?;
     let members: Vec<_> = group.trim_end().split(':').collect();
     ensure!(
@@ -167,14 +210,22 @@ pub fn account(host: &impl Host, user: &str, expected: Option<u32>, import: bool
             "Shared UID or group for {user}"
         );
     }
-    let mut groups = host.exec("/usr/bin/id", &["-nG", user])?;
-    if (new || import) && groups.trim() == user {
-        host.exec("/usr/sbin/usermod", &["-aG", "sokmo-sites", user])?;
-        groups = host.exec("/usr/bin/id", &["-nG", user])?;
-    }
+    let groups = host.exec("/usr/bin/id", &["-nG", user])?;
     ensure!(
-        groups.trim() == format!("{user} sokmo-sites"),
+        groups.trim() == format!("{user} sokmo-sites") || (applying && groups.trim() == user),
         "Unexpected group memberships for {user}"
     );
+    host.check_home(&home, uid, gid, creating)?;
     Ok(uid)
+}
+
+pub fn grant_access(host: &impl Host, user: &str) -> Result<()> {
+    if host.exec("/usr/bin/id", &["-nG", user])?.trim() == user {
+        host.exec("/usr/sbin/usermod", &["-aG", "sokmo-sites", user])?;
+    }
+    ensure!(
+        host.exec("/usr/bin/id", &["-nG", user])?.trim() == format!("{user} sokmo-sites"),
+        "Unexpected group memberships for {user}"
+    );
+    Ok(())
 }

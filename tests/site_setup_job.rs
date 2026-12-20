@@ -22,8 +22,8 @@ async fn setting_up_a_site_creates_its_database_units_caddy_block_and_env(app: A
     assert_eq!(
         runner.keys(),
         [
-            "site.database",
             "site.user",
+            "site.database",
             "site.directories",
             "site.units",
             "site.caddy",
@@ -37,12 +37,15 @@ async fn setting_up_a_site_creates_its_database_units_caddy_block_and_env(app: A
     let slug = site.slug();
     // Named by the site's ID, and marked as made for this site.
     let name = format!("site_{}", site.id);
-    let sql = stdin(&history[0]);
+    let guard = stdin(&history[0]);
+    assert!(guard.contains(&format!("sokmo:{}", site.public_id)));
+    assert!(!guard.contains("CREATE ROLE"));
+    let sql = stdin(&history[1]);
     assert!(sql.contains(&format!("ALTER ROLE \"{name}\" WITH LOGIN PASSWORD '")));
     assert!(sql.contains(&format!("'sokmo:{}'", site.public_id)));
     assert!(history[0].script.contains("runuser -u postgres -- psql"));
     // The site gets its own Unix user, which its units run as.
-    assert!(history[1].script.contains(&format!("user='site_{}'", site.id)));
+    assert!(history[0].script.contains(&format!("account 'site_{}'", site.id)));
     assert!(
         history[3]
             .script
@@ -185,5 +188,23 @@ async fn a_site_that_is_not_set_up_gets_its_env_from_the_setup(app: Application)
 
     assert!(runner.keys().is_empty());
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn root_rechecks_ownership_even_after_database_creation(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let site = Site::factory().create().await?;
+    app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+    assert!(site.databases().exists().await?);
+    let retry = support::FakeRemote::new().install(&app);
+    retry.on_key(
+        "site.user",
+        FakeResponse::exit(3).stderr("Sokmo did not make it for this site."),
+    );
+    app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+    assert_eq!(retry.keys(), ["site.user"]);
+    assert_eq!(stdin(&runner.history()[0]), stdin(&retry.history()[0]));
+    assert_eq!(Site::find_or_fail(site.id).await?.setup_status, SetupStatus::Failed);
     Ok(())
 }

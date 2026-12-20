@@ -2,7 +2,7 @@
 //!
 //! The files come from `ops/templates/`: the web and worker units, the Caddy site block and the
 //! scheduler's cron entry. [`SiteTemplates::render`] fills their `{{placeholders}}` from a checked
-//! [`SiteTarget`], and [`SitePlan`] installs them in 5 steps:
+//! [`SiteTarget`], and [`SitePlan`] installs them after [`root_account`]:
 //!
 //! 1. `user`: the site's own Unix user, `site_<id>`, with its home at mode 750.
 //! 2. `directories`: `releases/` and `shared/storage/{app,logs}` as the site's user, and the
@@ -200,7 +200,25 @@ pub enum SiteSetupOutcome {
     },
 }
 
-/// The 5 steps that set a site up on its server: its own user first. Safe to run again after a change, such as a new
+/// Check the database role even on repeat setups where the panel already has a database.
+pub fn root_account(site: &SiteTarget, owner: &str) -> Result<RemoteCommand, ValidationError> {
+    site.validate()?;
+    let sql = crate::database::ownership_sql(&site.user, owner, false).map_err(|_| ValidationError::Registration)?;
+    Ok(RemoteCommand {
+        key: "site.user".into(),
+        script: format!(
+            "set -eu\ncd /\nrunuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 -d postgres\nexec sh -c {} account {} {}",
+            quote(include_str!("../../../ops/provision/site-account.sh")),
+            quote(&site.user),
+            quote(owner)
+        ),
+        display: format!("Check the role and set up user {}", site.user),
+        stdin: Some(sql.into_bytes()),
+        timeout: UNIT_RESTART_TIMEOUT,
+    })
+}
+
+/// Install the files after the site account and database are ready. Safe to run again after a change, such as a new
 /// port: files are replaced, running units are restarted, and an existing `.env` is kept.
 #[derive(Debug, Clone)]
 pub struct SitePlan {
@@ -224,26 +242,6 @@ impl SitePlan {
         }
         let root = !server.needs_sudo();
         let timeout = UNIT_RESTART_TIMEOUT;
-        let user = format!(
-            r#"set -eu
-user={user}
-home={home}
-if id "$user" >/dev/null 2>&1; then
-  echo "User $user exists"
-else
-  useradd --create-home --home-dir "$home" --shell /usr/sbin/nologin --user-group "$user"
-  echo "Created user $user"
-fi
-# No password can match, but the account is not locked (sshd may refuse a locked one).
-usermod --password '*' "$user"
-if [ -L "$home" ]; then echo "$home is a symlink. Remove it and set the site up again." >&2; exit 3; fi
-install -d -m 750 -o "$user" -g "$user" "$home"
-echo "$home is $user's alone (mode 750)"
-"#,
-            user = quote(&site.user),
-            home = quote(&format!("/home/{}", site.user)),
-        );
-
         let directories = directory_script(site, env.is_some());
         let web = site.web_unit();
         let workers = site.worker_units();
@@ -264,12 +262,14 @@ if [ -e "/etc/systemd/system/$legacy" ]; then
 fi
 systemctl daemon-reload
 wanted={wanted}
+set --
 for unit in $( {{ systemctl list-units --all --plain --no-legend {pattern} 2>/dev/null | awk '{{print $1}}'; ls /etc/systemd/system/*.wants/ 2>/dev/null | grep -E {pattern_re} || true; }} | sort -u); do
   case " $wanted " in
     *" $unit "*) ;;
-    *) systemctl disable --now "$unit" || true; echo "Stopped $unit" ;;
+    *) set -- "$@" "$unit" ;;
   esac
 done
+if [ "$#" -gt 0 ]; then systemctl disable --now "$@"; fi
 systemctl enable {units_q}
 systemctl try-restart {units_q}
 if [ -L {current} ]; then systemctl start {units_q}; fi
@@ -322,13 +322,6 @@ echo {done}
 
         let specs = [
             (
-                "user",
-                "Create the site's own user",
-                as_root(user),
-                format!("useradd {} (home /home/{}, mode 750)", site.user, site.user),
-                None,
-            ),
-            (
                 "directories",
                 "Create the site's directories",
                 as_app(directories),
@@ -370,7 +363,7 @@ echo {done}
                 script,
                 display: display.clone(),
                 stdin: stdin.map(String::into_bytes),
-                timeout,
+                timeout: if key == "units" { timeout * 2 } else { timeout },
             });
             steps.push(PlannedStep {
                 position,
@@ -382,7 +375,7 @@ echo {done}
         Ok(Self { steps, commands })
     }
 
-    /// The 5 steps.
+    /// The file installation steps.
     pub fn steps(&self) -> &[PlannedStep] {
         &self.steps
     }
@@ -668,13 +661,13 @@ mod tests {
         };
         let files = templates().render(&site, 150).unwrap();
         let plan = SitePlan::new(&server("root"), &site, &files, None).unwrap();
-        let units = &plan.commands()[2].script;
+        let units = &plan.commands()[1].script;
         assert!(units.contains(
             "systemctl enable 'app-example-com-web.service' 'app-example-com-worker@1.service' 'app-example-com-worker@2.service'"
         ));
         assert!(units.contains("legacy='app-example-com-worker.service'"));
         assert!(units.contains("wanted='app-example-com-worker@1.service app-example-com-worker@2.service'"));
-        assert!(plan.steps()[2].command.contains("app-example-com-worker@2.service"));
+        assert!(plan.steps()[1].command.contains("app-example-com-worker@2.service"));
     }
 
     /// The units script against stub `systemctl`, `ls` and file paths: the old single worker unit
@@ -709,7 +702,7 @@ mod tests {
         files.web.path = root.join("web.service").display().to_string();
         files.worker.path = root.join("worker@.service").display().to_string();
         let plan = SitePlan::new(&server("root"), &site, &files, None).unwrap();
-        let script = plan.commands()[2].script.clone();
+        let script = plan.commands()[1].script.clone();
         let command = RemoteCommand {
             key: "units".into(),
             script,
@@ -799,27 +792,21 @@ mod tests {
         assert!(
             root.commands()[0]
                 .script
-                .contains("useradd --create-home --home-dir \"$home\"")
+                .starts_with("set -eu\nexec runuser -u site_1 -- sh -c ")
         );
         assert!(
             root.commands()[1]
                 .script
-                .starts_with("set -eu\nexec runuser -u site_1 -- sh -c ")
-        );
-        assert!(
-            root.commands()[2]
-                .script
                 .contains("\nsystemctl enable 'app-example-com-web.service'")
         );
-        assert!(!root.commands()[2].script.contains("sudo"));
+        assert!(!root.commands()[1].script.contains("sudo"));
         let other = SitePlan::new(&server("ubuntu"), &site(), &files, None).unwrap();
-        assert!(other.commands()[0].script.starts_with("set -eu\nexec sudo -n sh -c "));
         assert!(
-            other.commands()[1]
+            other.commands()[0]
                 .script
                 .starts_with("set -eu\nexec sudo -n -u site_1 /usr/bin/dash -c ")
         );
-        assert!(other.commands()[3].script.starts_with("set -eu\nexec sudo -n sh -c "));
+        assert!(other.commands()[2].script.starts_with("set -eu\nexec sudo -n sh -c "));
     }
 
     #[tokio::test]
@@ -947,11 +934,8 @@ mod tests {
         let SiteSetupOutcome::Failed { position, step, .. } = outcome else {
             panic!("expected a failure")
         };
-        assert_eq!((position, step), (4, "caddy"));
-        assert_eq!(
-            runner.keys(),
-            ["site.user", "site.directories", "site.units", "site.caddy"]
-        );
+        assert_eq!((position, step), (3, "caddy"));
+        assert_eq!(runner.keys(), ["site.directories", "site.units", "site.caddy"]);
         assert_eq!(lines.len(), 1);
     }
 }

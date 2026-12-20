@@ -161,21 +161,27 @@ pub fn known_hosts_line(target: &ServerTarget, key: &str) -> String {
     }
 }
 
+/// Select exactly the credential for the requested login, including during enrollment.
+pub fn private_key(server: &Server) -> laravel::Result<&str> {
+    let key = match server.ssh_user.as_str() {
+        "root" => &server.ssh_private_key,
+        sokmo_engine::agent::USER => &server.agent_private_key,
+        _ => return Err(laravel::Error::msg("Unknown server SSH identity")),
+    };
+    let Some(private_key) = key else {
+        return Err(laravel::Error::msg(format!(
+            "Sokmo has no SSH key for {}. Remove the server and add it again.",
+            server.name
+        )));
+    };
+
+    Ok(private_key)
+}
+
 #[async_trait]
 impl Remote for SshRemote {
     async fn connect(&self, server: &Server) -> laravel::Result<Connection> {
-        let key = match server.ssh_user.as_str() {
-            "root" => &server.ssh_private_key,
-            sokmo_engine::agent::USER => &server.agent_private_key,
-            _ => return Err(laravel::Error::msg("Unknown server SSH identity")),
-        };
-        let Some(private_key) = key else {
-            return Err(laravel::Error::msg(format!(
-                "Sokmo has no SSH key for {}. Remove the server and add it again.",
-                server.name
-            )));
-        };
-
+        let private_key = private_key(server)?;
         let key = write_key_file(private_key)?;
         let target = ServerTarget {
             host: server.ip_address.to_string(),

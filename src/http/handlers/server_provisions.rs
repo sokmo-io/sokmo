@@ -10,7 +10,7 @@ use crate::models::{AuditLog, Server, ServerPolicy, ServerStatus, User};
 pub async fn store(Authenticated(user): Authenticated<User>, server: Server) -> laravel::Result<Redirect> {
     user.authorize(ServerPolicy::provision, &server).await?;
 
-    if server.status == ServerStatus::Ready || server.ssh_user != "root" {
+    if server.status == ServerStatus::Ready {
         invalid!(server => "This server is already provisioned.");
     }
 

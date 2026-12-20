@@ -35,6 +35,15 @@ pub fn generate(comment: &str) -> laravel::Result<KeyPair> {
     })
 }
 
+/// Recover the same public key after an interrupted bootstrap.
+pub fn public_key(private: &str) -> laravel::Result<String> {
+    PrivateKey::from_openssh(private)
+        .map_err(key_error)?
+        .public_key()
+        .to_openssh()
+        .map_err(key_error)
+}
+
 /// The key of a `known_hosts` line, as `<type> <base64>`: the host names, any comment and any
 /// `@marker` line are left out. `None` when the line holds no well-formed key.
 pub fn known_host_key(line: &str) -> Option<String> {

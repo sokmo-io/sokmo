@@ -296,3 +296,41 @@ async fn the_setup_writes_aliases_the_redirect_and_every_worker(app: Application
 
     Ok(())
 }
+
+#[laravel::test]
+async fn reserved_ports_are_refused_and_old_settings_can_be_corrected(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let (user, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    let site = Site::factory()
+        .recycle(&team)
+        .for_(Site::server, &server)
+        .state(|site, _| site.port(5432))
+        .create()
+        .await?;
+    let url = format!("/sites/{}", site.public_id);
+    for port in [2019, 5432, 8000] {
+        app.put(url.clone())
+            .acting_as(&user)
+            .json(json!({"port": port}))
+            .await
+            .assert_invalid_messages(&[("port", "reserved")]);
+        app.post("/sites")
+            .acting_as(&user)
+            .json(json!({
+                "server_id": server.public_id, "domain": "another.example.com", "repository": "acme/shop",
+                "branch": "main", "runtime": "rust", "binary_name": "shop", "port": port
+            }))
+            .await
+            .assert_invalid(&["port"]);
+    }
+    app.put(url.clone())
+        .acting_as(&user)
+        .json(json!({"port": 8102}))
+        .await
+        .assert_redirect_to(url);
+    let site = Site::find_or_fail(site.id).await?;
+    assert_eq!(site.port, 8102);
+    sokmo_engine::agent::apply(site.id, site.public_id.to_string(), &site.target()?)?;
+    Ok(())
+}
