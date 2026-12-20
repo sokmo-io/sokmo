@@ -11,6 +11,11 @@
 #   public/              with the Vite build in public/build/
 #   resources/views/     the views the binary renders at runtime
 #   bootstrap/ssr/       only when the app builds for server-side rendering
+#
+# Before the first deploy, make the app trust Caddy, the proxy in front of it on the
+# server, so it keeps https:// in redirects and sees visitors' IPs:
+#   src/app.rs: middleware.trust_proxies(["127.0.0.1", "::1"])
+# See "Your app sits behind Caddy" in Sokmo's ops/README.md.
 name: Sokmo build
 
 on:

@@ -253,6 +253,24 @@ The artifact is a zip that holds `release.tar.gz`; the tarball inside keeps the 
 
 v0.1 does not run an Inertia SSR process; the workflows package `bootstrap/ssr/` so a later unit can.
 
+### Your app sits behind Caddy
+
+Caddy on the server ends HTTPS and passes each request to the app on `127.0.0.1`. Until the app trusts that proxy, it sees plain `http`: redirects and the URLs it builds start with `http://`, and `request.ip()` is `127.0.0.1` for every visitor (so rate limits key on one address). Trust loopback once in the app:
+
+```rust
+// Laravel for Rust: src/app.rs
+.with_middleware(|middleware, _| {
+    middleware.trust_proxies(["127.0.0.1", "::1"]);
+})
+```
+
+```go
+// Laravel for Go: bootstrap/app.go
+Middleware: func(m *laravel.Middleware, cfg *config.Config) {
+	m.Proxies = []string{"127.0.0.1", "::1"}
+},
+```
+
 ## Checks run on these files
 
 - `bash -n` and ShellCheck 0.12.0 on every script: no findings with the default checks (`shellcheck ops/install.sh ops/provision/*.sh ops/provision/health/*.sh`). CI (`.github/workflows/ci.yml`, job "Server scripts and templates") runs both on every push, but its globs do not cover `ops/provision/health/` yet.
