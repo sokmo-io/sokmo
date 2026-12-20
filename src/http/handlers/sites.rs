@@ -387,6 +387,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut site: Site) -> l
     let uptime_days = daily::uptime_days(site.id).await?;
     let can_manage = user.can(SitePolicy::update, &site).await?;
     let can_deploy = user.can(SitePolicy::deploy, &site).await?;
+    let ssh_access = crate::http::handlers::site_ssh_keys::SshAccess::load(&site, can_manage).await?;
 
     head::merge(Head::new().title(&site.domain));
 
@@ -402,6 +403,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut site: Site) -> l
             can_deploy,
             uptime_days,
             latest_steps,
+            ssh_access,
         },
     ))
 }

@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use sokmo_engine::{
     SiteFile, SiteFiles, SiteTarget,
-    agent::{PROTOCOL, SiteSpec},
+    agent::{PROTOCOL, SiteKeys, SiteSpec},
     database::{database_sql, ownership_sql},
 };
 use std::fs::OpenOptions;
@@ -17,6 +17,8 @@ use registry::{Record, check_files, render, validate};
 
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
 const LIMIT: u64 = 64 * 1024;
+/// Root-owned authorized_keys files, one per user, outside every home.
+const KEYS_DIR: &str = "/etc/ssh/sokmo/authorized_keys";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -71,7 +73,11 @@ fn main() -> Result<()> {
         return apply(&System, serde_json::from_slice(&data)?, &records);
     }
     let id: u64 = match args.as_slice() {
-        ["unit", id, _, _] | ["journal", id, _, _] | ["site", "remove", id] | ["db", "create", id] => id.parse()?,
+        ["unit", id, _, _]
+        | ["journal", id, _, _]
+        | ["site", "remove", id]
+        | ["site", "keys", id]
+        | ["db", "create", id] => id.parse()?,
         _ => bail!("Unknown operation"),
     };
     let record = records.iter().find(|r| r.site.id == id).context("Unregistered site")?;
@@ -82,6 +88,9 @@ fn main() -> Result<()> {
     let cron = check_files(&site, &files, registry::Access::Registered { status })?;
     if args[0] == "db" {
         return create_database(&System, record, &data);
+    }
+    if args.as_slice() == ["site", "keys", args[2]] {
+        return site_keys(&System, &site, serde_json::from_slice(&data)?);
     }
     ensure!(data.is_empty(), "Unexpected input");
     match args.as_slice() {
@@ -227,6 +236,29 @@ fn stop_excess(host: &impl Host, site: &SiteTarget) -> Result<()> {
     Ok(())
 }
 
+/// Root-owned, so the site cannot add keys for itself: sshd reads site users' keys only from here
+/// (`Match Group sokmo-sites` in 08-agent.sh). A site with keys gets a login shell; one without
+/// goes back to nologin.
+fn site_keys(host: &impl Host, site: &SiteTarget, request: SiteKeys) -> Result<()> {
+    request.validate()?;
+    let path = format!("{KEYS_DIR}/{}", site.user);
+    let shell = if request.keys.is_empty() {
+        host.install(&path, None)?;
+        "/usr/sbin/nologin"
+    } else {
+        let lines: String = request
+            .keys
+            .iter()
+            .map(|key| format!("no-port-forwarding,no-agent-forwarding,no-X11-forwarding {key}\n"))
+            .collect();
+        host.install(&path, Some(&lines))?;
+        "/bin/bash"
+    };
+    host.exec("/usr/sbin/usermod", &["--shell", shell, &site.user])?;
+    println!("{} key(s) may log in as {}", request.keys.len(), site.user);
+    Ok(())
+}
+
 fn caddy(host: &impl Host, file: &SiteFile, install: bool) -> Result<()> {
     let old = host.config(&file.path)?;
     host.install(&file.path, install.then_some(file.contents.as_str()))?;
@@ -250,6 +282,8 @@ fn unregister(host: &impl Host, id: u64, site: &SiteTarget, files: &SiteFiles) -
         host.install(&file.path, None)?;
     }
     host.exec(SYSTEMCTL, &["daemon-reload"])?;
+    host.install(&format!("{KEYS_DIR}/{}", site.user), None)?;
+    host.exec("/usr/sbin/usermod", &["--shell", "/usr/sbin/nologin", &site.user])?;
     host.exec("/usr/bin/gpasswd", &["--delete", &site.user, "sokmo-sites"])?;
     remove(&registry::path(id))
 }

@@ -95,6 +95,45 @@ export interface SiteShowPageProps {
     uptime_days: Array<{ date: string; percent: number | null }>;
     /** The latest deploy's steps, for the step timeline on the site page; empty before the first deploy. */
     latest_steps: DeploymentStep[];
+    /** Developer SSH access to the site's Unix user. Missing = the backend doesn't send it yet. */
+    ssh_access?: SshAccess;
+}
+
+/** A developer SSH key as a site lists it. */
+export interface SshKeyOption {
+    id: string;
+    name: string;
+    fingerprint: string;
+    /** The team member who added it. */
+    owner: string;
+}
+
+/** Who may log in to a site's Unix user over SSH. */
+export interface SshAccess {
+    /** The user to log in as, `site_<id>`. */
+    user: string;
+    host: string;
+    port: number;
+    /** The server runs through the Sokmo agent; developer keys need it. */
+    agent: boolean;
+    keys: SshKeyOption[];
+    /** Team members' keys not granted yet; empty for people who cannot grant. */
+    available: SshKeyOption[];
+}
+
+/** One of your SSH keys on Settings → SSH keys. */
+export interface SshKeyRow {
+    id: string;
+    name: string;
+    fingerprint: string;
+    /** Sites this key may log in to. */
+    sites: number;
+    created_at: string;
+}
+
+export interface SettingsSshKeysPageProps {
+    keys: SshKeyRow[];
+    errors?: Partial<Record<'name' | 'public_key', string>>;
 }
 
 export interface SiteEnvironmentPageProps {

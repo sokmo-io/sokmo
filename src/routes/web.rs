@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use crate::http::handlers::{
     access_tokens, agents, audit_logs, deployments, github_settings, overview, server_agents, server_host_keys,
     server_provisions, servers, sessions, site_deployments, site_environments, site_restarts, site_rollbacks,
-    site_setups, sites, team_switches, teams, two_factor, two_factor_challenges,
+    site_setups, site_ssh_keys, sites, ssh_keys, team_switches, teams, two_factor, two_factor_challenges,
 };
 use crate::http::handlers::{notification_channel_tests, notification_channels, notification_settings};
 
@@ -42,6 +42,8 @@ pub fn routes(route: &mut Router) {
         route.post("/sites/{site}/rollback", site_rollbacks::store);
         route.post("/sites/{site}/restart", site_restarts::store);
         route.post("/sites/{site}/setup", site_setups::store);
+        route.post("/sites/{site}/ssh-keys", site_ssh_keys::store);
+        route.delete("/sites/{site}/ssh-keys/{ssh_key}", site_ssh_keys::destroy);
         route.get("/sites/{site}/environment", site_environments::edit);
         route.post("/sites/{site}/environment", site_environments::update);
 
@@ -57,6 +59,10 @@ pub fn routes(route: &mut Router) {
         route.post("/settings/two-factor", two_factor::store);
         route.post("/settings/two-factor/confirm", two_factor::confirm);
         route.delete("/settings/two-factor", two_factor::destroy);
+
+        route.get("/settings/ssh-keys", ssh_keys::index);
+        route.post("/settings/ssh-keys", ssh_keys::store);
+        route.delete("/settings/ssh-keys/{ssh_key}", ssh_keys::destroy);
 
         route.get("/settings/github", github_settings::show);
         route.get("/settings/github/callback", github_settings::callback);

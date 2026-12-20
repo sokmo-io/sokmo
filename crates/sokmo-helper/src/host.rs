@@ -186,7 +186,11 @@ pub fn account(
     }
     let fields: Vec<_> = entry.trim_end().split(':').collect();
     ensure!(
-        fields.len() == 7 && fields[0] == user && fields[5] == home && fields[6] == "/usr/sbin/nologin",
+        fields.len() == 7
+            && fields[0] == user
+            && fields[5] == home
+            // bash only while developer keys are granted (`site keys`).
+            && matches!(fields[6], "/usr/sbin/nologin" | "/bin/bash"),
         "Unsafe account {user}"
     );
     let uid: u32 = fields[2].parse()?;

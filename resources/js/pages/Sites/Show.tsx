@@ -30,6 +30,7 @@ import { ariaKeys, withShortcut } from '@/lib/hotkeys';
 import { isHostKeyMismatch } from '@/lib/hostKey';
 import { deploymentStatus, lookFor, processStatus, siteStatus, type IconName } from '@/lib/status';
 import { releaseState } from '@/components/Release';
+import { SshAccessCard } from '@/components/SshAccessCard';
 import { cn } from '@/lib/cn';
 import type {
     Daemon,
@@ -80,6 +81,7 @@ export default function SitesShow({
     can_deploy,
     uptime_days,
     latest_steps,
+    ssh_access,
 }: SiteShowPageProps) {
     // Missing means allowed: older backends don't send them.
     const canManage = can_manage !== false;
@@ -403,6 +405,7 @@ export default function SitesShow({
                         canManage={canManage}
                         workerUnit={daemons.find((daemon) => daemon.kind === 'worker')?.unit_name}
                     />
+                    {ssh_access && <SshAccessCard siteId={site.id} access={ssh_access} canManage={canManage} />}
                 </div>
             ) : (
                 <>

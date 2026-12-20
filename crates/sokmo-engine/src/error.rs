@@ -15,6 +15,12 @@ pub enum ValidationError {
     /// Site identity is invalid or reserved by the panel.
     #[error("Invalid site identity or reserved panel name")]
     Registration,
+    /// An SSH public key is not one line of `type base64 [comment]` with a supported type.
+    #[error("not a supported SSH public key: use one line such as ssh-ed25519 AAAA... name@laptop")]
+    SshKey,
+    /// More SSH keys than one site accepts.
+    #[error("a site accepts at most {0} SSH keys")]
+    TooManySshKeys(usize),
     /// Provisioning must never run through the agent.
     #[error("The Sokmo agent cannot provision a host")]
     AgentProvision,

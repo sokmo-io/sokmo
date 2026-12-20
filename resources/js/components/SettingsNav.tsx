@@ -34,6 +34,12 @@ export const settingsPages: SettingsPage[] = [
         icon: 'firewall',
         keywords: 'two-factor 2fa totp recovery codes',
     },
+    {
+        label: 'SSH keys',
+        href: '/settings/ssh-keys',
+        icon: 'ssh-key',
+        keywords: 'ssh public key developer access login terminal',
+    },
     ...(hasNotifications
         ? [
               {

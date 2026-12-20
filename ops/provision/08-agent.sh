@@ -108,6 +108,10 @@ if [[ -f $conf ]]; then cp -p "$conf" "$work/previous"; fi
 cat >"$work/agent.conf" <<'CONF'
 Match User sokmo-agent
     AuthorizedKeysFile /etc/ssh/sokmo/authorized_keys/%u
+# Site users log in only with the developer keys Sokmo grants, from root-owned
+# files, never from a file the site itself could write.
+Match Group sokmo-sites
+    AuthorizedKeysFile /etc/ssh/sokmo/authorized_keys/%u
 Match all
 CONF
 restore=yes

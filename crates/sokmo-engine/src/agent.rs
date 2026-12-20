@@ -178,3 +178,99 @@ pub fn version() -> RemoteCommand {
         timeout: std::time::Duration::from_secs(30),
     }
 }
+
+/// The most developer SSH keys one site accepts.
+pub const MAX_SITE_KEYS: usize = 50;
+
+/// Key types a site accepts. DSA is gone from OpenSSH; RSA stays for older laptops.
+const SSH_KEY_TYPES: [&str; 7] = [
+    "ssh-ed25519",
+    "sk-ssh-ed25519@openssh.com",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+    "sk-ecdsa-sha2-nistp256@openssh.com",
+    "ssh-rsa",
+];
+
+/// One public key line, `type base64 [comment]`, with nothing else: no options (the helper adds
+/// its own), no second line, and a comment of plain characters. The panel parses keys properly
+/// first; this is the shape the helper checks again before it writes them.
+pub fn is_ssh_key_line(line: &str) -> bool {
+    let parts: Vec<&str> = line.split(' ').collect();
+    let (kind, blob, comment) = match parts.as_slice() {
+        [kind, blob] => (*kind, *blob, ""),
+        [kind, blob, comment] => (*kind, *blob, *comment),
+        _ => return false,
+    };
+    SSH_KEY_TYPES.contains(&kind)
+        && (16..=2048).contains(&blob.len())
+        && blob
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+        && comment.len() <= 100
+        && comment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'@' | b'.' | b'_' | b'+' | b'-'))
+}
+
+/// The developer keys that may log in as a site's user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteKeys {
+    /// One `type base64 [comment]` line per key.
+    pub keys: Vec<String>,
+}
+
+impl SiteKeys {
+    /// Checks the count and every line.
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        if self.keys.len() > MAX_SITE_KEYS {
+            return Err(ValidationError::TooManySshKeys(MAX_SITE_KEYS));
+        }
+        if self.keys.iter().all(|key| is_ssh_key_line(key)) {
+            Ok(())
+        } else {
+            Err(ValidationError::SshKey)
+        }
+    }
+}
+
+/// Replaces the developer keys of site `id` with `keys` (empty takes SSH access away).
+pub fn site_keys(id: u64, keys: Vec<String>) -> Result<RemoteCommand, ValidationError> {
+    let request = SiteKeys { keys };
+    request.validate()?;
+    Ok(RemoteCommand {
+        key: "site.keys".into(),
+        display: format!("set {} SSH key(s) for site {id}", request.keys.len()),
+        script: format!("{HELPER} site keys {id}"),
+        stdin: Some(serde_json::to_vec(&request).map_err(|_| ValidationError::SshKey)?),
+        timeout: std::time::Duration::from_secs(60),
+    })
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+
+    #[test]
+    fn only_plain_supported_key_lines_pass() {
+        let blob = "AAAAC3NzaC1lZDI1NTE5AAAAIHGyPZOZ7RwcsKpAgGTF20qbMR";
+        assert!(is_ssh_key_line(&format!("ssh-ed25519 {blob} dev@laptop")));
+        assert!(is_ssh_key_line(&format!("ssh-ed25519 {blob}")));
+        for bad in [
+            format!("command=\"sh\" ssh-ed25519 {blob}"),
+            format!("ssh-dss {blob}"),
+            format!("ssh-ed25519 {blob} dev@laptop\nssh-ed25519 {blob}"),
+            format!("ssh-ed25519 {blob} two words"),
+            format!("ssh-ed25519 {blob} $(id)"),
+            "ssh-ed25519 short".to_owned(),
+        ] {
+            assert!(!is_ssh_key_line(&bad), "{bad}");
+        }
+        let many = SiteKeys {
+            keys: vec![format!("ssh-ed25519 {blob}"); MAX_SITE_KEYS + 1],
+        };
+        assert_eq!(many.validate(), Err(ValidationError::TooManySshKeys(MAX_SITE_KEYS)));
+    }
+}

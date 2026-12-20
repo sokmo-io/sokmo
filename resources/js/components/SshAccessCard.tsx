@@ -1,0 +1,114 @@
+import { router, useForm } from '@inertiajs/react';
+import type { FormEvent } from 'react';
+
+import { CopyButton } from '@/components/Actions';
+import { Button } from '@/components/Button';
+import { Card, CardHeader } from '@/components/Card';
+import { Field, Select } from '@/components/Field';
+import { Banner } from '@/components/FormAlert';
+import type { SshAccess } from '@/types/pages';
+
+/** The site's developer SSH access: who may log in as its Unix user, and how. */
+export function SshAccessCard({
+    siteId,
+    access,
+    canManage,
+}: {
+    siteId: string;
+    access: SshAccess;
+    canManage: boolean;
+}) {
+    const form = useForm({ ssh_key: access.available[0]?.id ?? '' });
+    const port = access.port === 22 ? '' : ` -p ${access.port}`;
+    const command = `ssh${port} ${access.user}@${access.host}`;
+
+    const grant = (event: FormEvent) => {
+        event.preventDefault();
+        form.post(`/sites/${siteId}/ssh-keys`, { preserveScroll: true });
+    };
+    const revoke = (id: string) => router.delete(`/sites/${siteId}/ssh-keys/${id}`, { preserveScroll: true });
+
+    return (
+        <Card as="section" aria-labelledby="ssh-access-title" className="mt-3.5">
+            <CardHeader
+                id="ssh-access-title"
+                title="SSH access"
+                icon="ssh-key"
+                description={`log in as ${access.user}, this site's own user`}
+            />
+            <div className="flex flex-col gap-3 px-4 pt-1 pb-4">
+                {!access.agent ? (
+                    <Banner tone="info">
+                        Developer keys need the server to run through the Sokmo agent. Use{' '}
+                        <strong>Switch to the Sokmo agent</strong> on the server page first.
+                    </Banner>
+                ) : (
+                    <p className="max-w-2xl text-[12.5px] leading-relaxed text-fg-muted">
+                        People with a granted key can log in as <code>{access.user}</code> to read logs, run commands
+                        and look at files. They cannot see other sites or use sudo. Keys come from each person&rsquo;s
+                        Settings → SSH keys.
+                    </p>
+                )}
+
+                {access.keys.length > 0 && (
+                    <>
+                        <div className="flex items-center gap-2 font-mono text-[12px]">
+                            <code className="truncate">{command}</code>
+                            <CopyButton value={command} label="Copy SSH command" />
+                        </div>
+                        <ul className="divide-y divide-border rounded-md border border-border">
+                            {access.keys.map((key) => (
+                                <li key={key.id} className="flex items-center gap-3 px-3 py-2">
+                                    <div className="min-w-0 flex-1">
+                                        <div className="text-[13px]">
+                                            {key.name} <span className="text-fg-muted">· {key.owner}</span>
+                                        </div>
+                                        <div className="truncate font-mono text-[11px] text-fg-muted">
+                                            {key.fingerprint}
+                                        </div>
+                                    </div>
+                                    {canManage && (
+                                        <Button size="sm" variant="danger" onClick={() => revoke(key.id)}>
+                                            Remove
+                                        </Button>
+                                    )}
+                                </li>
+                            ))}
+                        </ul>
+                    </>
+                )}
+
+                {canManage &&
+                    access.agent &&
+                    (access.available.length > 0 ? (
+                        <form onSubmit={grant} className="flex flex-wrap items-end gap-2">
+                            <Field label="Grant a key" error={form.errors.ssh_key} className="min-w-64 flex-1">
+                                {({ id, describedBy, invalid }) => (
+                                    <Select
+                                        id={id}
+                                        aria-describedby={describedBy}
+                                        aria-invalid={invalid}
+                                        value={form.data.ssh_key}
+                                        onChange={(event) => form.setData('ssh_key', event.target.value)}
+                                    >
+                                        {access.available.map((key) => (
+                                            <option key={key.id} value={key.id}>
+                                                {key.name} ({key.owner}) {key.fingerprint}
+                                            </option>
+                                        ))}
+                                    </Select>
+                                )}
+                            </Field>
+                            <Button type="submit" loading={form.processing}>
+                                Grant access
+                            </Button>
+                        </form>
+                    ) : (
+                        <p className="text-[12.5px] text-fg-muted">
+                            No other keys in this team. Team members add theirs in Settings → SSH keys.
+                        </p>
+                    ))}
+            </div>
+        </Card>
+    );
+}

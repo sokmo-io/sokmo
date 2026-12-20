@@ -97,6 +97,7 @@ Then add an optional **Turn off root login** button. Require a verified independ
 - Each user can add their public keys in their profile.
 - An owner grants a key access to a server or a site, which creates a developer account (or adds the key to the site user) and logs it in the audit log.
 - Revoking a key removes it from every server.
+- **Done (20 Dec 2026), for sites:** people add keys in Settings → SSH keys (parsed and fingerprinted; options, extra lines, DSA and RSA under 3072 bits refused). Owners and admins grant a team member's key on a site's SSH access card; the helper (`site keys`) writes it to a root-owned file that sshd reads for `sokmo-sites` members (`Match Group sokmo-sites`), so a site cannot add keys for itself, and gives the site user a login shell only while it has keys. Revoking, or deleting the key, rewrites the file on every affected server. Needs the server on the Sokmo agent. Server-level developer accounts (outside a site) are not built: no need found yet.
 
 ## Phase 2: backups and recovery (P0)
 
