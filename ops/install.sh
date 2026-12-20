@@ -11,7 +11,7 @@
 #   --repo <o/name>   the GitHub repository to download from (default: AsyrafHussin/sokmo)
 #
 # What it does: downloads the release and checks its SHA-256 sum, runs the
-# provision steps (packages, PostgreSQL 17, firewall, Caddy) from that release,
+# provision steps (packages, PostgreSQL 18, firewall, Caddy) from that release,
 # creates the `sokmo` user and the panel's database, writes .env with a new
 # APP_KEY, migrates, and starts the panel under systemd behind Caddy.
 #

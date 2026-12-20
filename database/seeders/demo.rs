@@ -253,7 +253,7 @@ async fn provision_steps(server: &Server) -> laravel::Result<()> {
             ),
             5 => (
                 StepStatus::Running,
-                "[info] Adding the PostgreSQL apt repository\n[info] Installing postgresql-17\n".to_owned(),
+                "[info] Adding the PostgreSQL apt repository\n[info] Installing postgresql-18\n".to_owned(),
                 None,
             ),
             _ => (StepStatus::Pending, String::new(), None),

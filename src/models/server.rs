@@ -14,6 +14,15 @@ use crate::models::{ServerMetric, Site, StepStatus, Team, TeamRole, User, team_a
 /// how many of them have finished...
 pub const PROVISION_STEPS: [(&str, &str); 7] = sokmo_engine::PROVISION_STEPS;
 
+/// The PostgreSQL major versions a new server may run, newest first. Each is supported upstream
+/// and packaged by the PostgreSQL project (PGDG) for Ubuntu 24.04. `NewServer` checks the same
+/// range; change both together.
+pub const POSTGRES_VERSIONS: [i16; 3] = [19, 18, 17];
+
+/// The version new servers get unless one is chosen: the newest that has had a year of fixes. A
+/// `.0` release is new; it becomes the default once its first minor releases are out.
+pub const POSTGRES_DEFAULT: i16 = 18;
+
 #[model(route_key = "public_id")]
 pub struct Server {
     pub id: u64,
@@ -32,6 +41,10 @@ pub struct Server {
     pub status: ServerStatus,
     #[default]
     pub provision_step: i16,
+    /// The PostgreSQL major version provisioning installs, from [`POSTGRES_VERSIONS`]. Chosen when
+    /// the server is added; minor updates arrive on their own, a major upgrade is a separate step.
+    #[default]
+    pub postgres_version: i16,
     #[serde(skip)]
     pub ssh_private_key: Option<Encrypted<String>>,
     /// The OpenSSH public half of `ssh_private_key`, for `root`'s `authorized_keys`...

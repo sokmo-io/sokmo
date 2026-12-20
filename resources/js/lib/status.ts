@@ -192,7 +192,7 @@ export const provisionLabels = [
     'Install packages',
     'Create the sokmo user',
     'Allow SSH keys only',
-    'Install PostgreSQL 17',
+    'Install PostgreSQL',
     'Set up the firewall',
     'Install Caddy',
 ] as const;

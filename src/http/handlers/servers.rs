@@ -12,7 +12,8 @@ use serde::Serialize;
 use crate::config::sokmo::Sokmo;
 use crate::http::resources::{ServerCard, ServerMetrics, SiteCard};
 use crate::models::{
-    AuditLog, PROVISION_STEPS, Provider, Server, ServerPolicy, ServerStatus, Site, StepStatus, Team, User,
+    AuditLog, POSTGRES_DEFAULT, POSTGRES_VERSIONS, PROVISION_STEPS, Provider, Server, ServerPolicy, ServerStatus, Site,
+    StepStatus, Team, User,
 };
 use crate::services::ssh_keys;
 
@@ -30,6 +31,10 @@ pub struct NewServer {
     #[fill(skip)]
     #[validate(max_length(64))]
     pub size_label: Option<String>,
+    /// The PostgreSQL major version to install. Without one, [`POSTGRES_DEFAULT`].
+    #[fill(skip)]
+    #[validate(between(17, 19).message("Pick PostgreSQL 17, 18 or 19."))]
+    pub postgres_version: Option<i16>,
 }
 
 fn default_ssh_port() -> i32 {
@@ -46,6 +51,7 @@ struct ServerDetail {
     size_label: String,
     status: ServerStatus,
     provision_step: i16,
+    postgres_version: i16,
     /// The line to add to `root`'s `authorized_keys` before provisioning starts...
     #[serde(skip_serializing_if = "Option::is_none")]
     public_key: Option<String>,
@@ -85,7 +91,10 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
 
     head::merge(Head::new().title("Add a server"));
 
-    Ok(inertia::render("Servers/Create", ()))
+    Ok(inertia::render(
+        "Servers/Create",
+        props! { postgres_versions => POSTGRES_VERSIONS, postgres_default => POSTGRES_DEFAULT },
+    ))
 }
 
 /// Records the server with its own SSH key pair. Provisioning starts from the server page once the
@@ -100,6 +109,7 @@ pub async fn store(
         size_label: input.size_label.as_deref().unwrap_or_default(),
         ssh_private_key: &keys.private_key,
         ssh_public_key: &keys.public_key,
+        postgres_version: input.postgres_version.unwrap_or(POSTGRES_DEFAULT),
         ..&input
     })
     .await?;
@@ -215,6 +225,7 @@ impl ServerDetail {
             size_label: server.size_label,
             status: server.status,
             provision_step: server.provision_step,
+            postgres_version: server.postgres_version,
             created_at: server.created_at,
         }
     }

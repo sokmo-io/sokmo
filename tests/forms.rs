@@ -26,6 +26,7 @@ async fn owners_can_add_a_server(app: Application) -> laravel::Result<()> {
     assert_eq!(server.status, ServerStatus::Provisioning);
     assert_eq!(server.provision_step, 0);
     assert_eq!(server.size_label, "");
+    assert_eq!(server.postgres_version, 18, "PostgreSQL 18 unless another is chosen");
     let private_key = server.ssh_private_key.as_deref().or_abort(500)?;
     assert!(private_key.starts_with("-----BEGIN OPENSSH PRIVATE KEY-----"));
     let public_key = server.ssh_public_key.as_deref().or_abort(500)?;
@@ -38,6 +39,32 @@ async fn owners_can_add_a_server(app: Application) -> laravel::Result<()> {
         !stored.unwrap_or_default().contains("OPENSSH"),
         "the key is stored encrypted"
     );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_server_runs_the_postgresql_version_chosen_for_it(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    let add = |name: &'static str, version: &'static str| {
+        app.post("/servers").acting_as(&user).from("/servers/create").form([
+            ("name", name),
+            ("ip_address", "203.0.113.31"),
+            ("provider", "custom"),
+            ("postgres_version", version),
+        ])
+    };
+
+    add("sg-pg-19", "19").await.assert_redirect();
+    let server = Server::first_where(Server::name.eq("sg-pg-19")).await?.or_abort(404)?;
+    assert_eq!(server.postgres_version, 19);
+
+    for version in ["16", "20"] {
+        add("sg-pg-old", version)
+            .await
+            .assert_redirect_back_with_errors(&["postgres_version"]);
+    }
+    assert!(Server::first_where(Server::name.eq("sg-pg-old")).await?.is_none());
 
     Ok(())
 }

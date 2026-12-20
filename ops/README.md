@@ -24,7 +24,7 @@ Each script is one step of the engine's `ProvisionPlan`. Each runs as root, is s
 | `02-packages.sh` | packages | Waits for cloud-init and for running `apt-daily` / `unattended-upgrades` jobs, runs `apt-get update` (3 tries) and `upgrade`, installs `ca-certificates curl gnupg tar unzip cron logrotate ufw unattended-upgrades needrestart fail2ban python3-systemd`. Then sets up the base system (see [Base system](#base-system-step-2)): daily unattended security upgrades with automatic reboot off, needrestart in list mode, the journal capped at 500 MB, and a swap file on servers under 3 GB of memory. | |
 | `03-sokmo-user.sh` | sokmo user | Creates the `sokmo` user (no usable password), adds it to `systemd-journal` so it can read its units' logs, and authorizes the panel's public key once. | `SOKMO_PUBLIC_KEY` |
 | `04-ssh-keys-only.sh` | SSH keys only | Writes `/etc/ssh/sshd_config.d/00-sokmo.conf`: no password or keyboard-interactive login, root by key only. | |
-| `05-postgresql.sh` | PostgreSQL 17 | Adds the PGDG apt repository (the key file must hold exactly one key, with the published fingerprint), installs `postgresql-17`, checks the `17/main` cluster answers on port 5432. | |
+| `05-postgresql.sh` | PostgreSQL | Adds the PGDG apt repository (the key file must hold exactly one key, with the published fingerprint), installs `postgresql-<version>`, checks the `<version>/main` cluster answers on port 5432, and lets unattended-upgrades install PGDG's minor releases (see [PostgreSQL versions](#postgresql-versions-step-5)). | `SOKMO_POSTGRES_VERSION`: 17, 18 or 19 (18 when unset) |
 | `06-firewall.sh` | firewall | ufw: allow SSH, 80/tcp, 443/tcp and 443/udp (HTTP/3), then deny the rest of incoming. Then fail2ban's `sshd` jail on the same SSH ports (see [fail2ban](#fail2ban-step-6)). | `SOKMO_PANEL_IP` (optional) |
 | `07-caddy.sh` | Caddy | Installs Caddy from its official apt repository (key fingerprint checked as in step 5, source line written by the script); `/etc/caddy/Caddyfile` imports `/etc/caddy/sites/*.caddy`. Creates `/var/log/caddy` and warns when logrotate also rotates it (see [Caddy logs](#caddy-logs-step-7)). | `SOKMO_ACME_EMAIL` (optional) |
 
@@ -52,7 +52,7 @@ Every line a script prints itself starts with a tag the panel can map to a log k
 | `[warn] ` | `warn` | stdout |
 | `[err] ` | `err` | stderr |
 
-The last `[ok]` line of a successful step is its summary, such as `[ok] PostgreSQL 17 ready`. A command that fails unexpectedly prints `[err] <step>: line N: "<command>" exited with <code>`.
+The last `[ok]` line of a successful step is its summary, such as `[ok] PostgreSQL 18 ready`. A command that fails unexpectedly prints `[err] <step>: line N: "<command>" exited with <code>`.
 
 ### Exit codes
 
@@ -103,6 +103,12 @@ Unattended upgrades never reboot. The step prints a `[warn]` when `/var/run/rebo
 `SOKMO_PANEL_IP` is optional: one or more IPv4 or IPv6 addresses or networks, separated by spaces or commas (`198.51.100.7` or `198.51.100.7,2001:db8::/64`). Anything else stops the step with exit 2 before it changes a thing. Without it the step prints a `[warn]`. The installer runs step 6 on the panel's own server without it; fail2ban's default `ignoreself` already skips the server's own addresses.
 
 The step runs `fail2ban-client -t`, starts or reloads fail2ban, and waits up to 15 s for `fail2ban-client status sshd`. If the config is rejected or the jail does not come up, it puts the previous jail file back, reloads fail2ban, and exits 3. Bans use fail2ban's default `iptables-multiport` action, which sits in front of ufw's chains; `fail2ban-client set sshd unbanip <ip>` lifts one.
+
+### PostgreSQL versions (step 5)
+
+A server runs the PostgreSQL major version chosen when it was added: 17, 18 or 19, each supported upstream and packaged by PGDG for Ubuntu 24.04. New servers default to 18, the newest with a year of fixes; a `.0` release becomes the default once its first minor releases are out. The panel's installer uses 18 too.
+
+Minor releases (18.7 to 18.8) keep the data format and carry the security fixes, so step 5 adds PGDG to unattended-upgrades in `/etc/apt/apt.conf.d/53-sokmo-postgresql-upgrades`. They install with Ubuntu's own security updates, and the cluster restarts for a moment. A major upgrade (18 to 19) is a new package and a new data directory, so it never happens by itself: it needs `pg_upgradecluster` and a backup first, and will be a separate, guided step in the panel.
 
 ### Caddy logs (step 7)
 

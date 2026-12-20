@@ -58,6 +58,13 @@ async fn provisioning_runs_the_seven_ops_scripts_as_root(app: Application) -> la
             .contains("SOKMO_PUBLIC_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTests")
     );
     assert!(!history[0].script.contains("sudo"));
+    // Step 5 installs the version chosen for the server.
+    assert!(
+        history[4].script.contains("SOKMO_POSTGRES_VERSION=18 ")
+            || history[4].script.contains("SOKMO_POSTGRES_VERSION='18'"),
+        "{}",
+        history[4].script.lines().next().unwrap_or_default()
+    );
 
     let server = Server::find_or_fail(server.id).await?;
     assert_eq!(server.status, ServerStatus::Ready);

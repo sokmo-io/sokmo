@@ -21,7 +21,10 @@ pub use deployment::{
 pub use github_app::{GitHubApp, GitHubAppPolicy, GitHubDelivery};
 pub use health_check::{HealthCheck, PULSE_LENGTH, PULSE_STRIP_LENGTH};
 pub use release::{RELEASES_KEPT, Release, ReleaseFactory, short_sha};
-pub use server::{PROVISION_STEPS, Provider, ProvisionStep, Server, ServerFactory, ServerPolicy, ServerStatus};
+pub use server::{
+    POSTGRES_DEFAULT, POSTGRES_VERSIONS, PROVISION_STEPS, Provider, ProvisionStep, Server, ServerFactory, ServerPolicy,
+    ServerStatus,
+};
 pub use server_metric::{METRICS_KEPT_DAYS, ServerMetric};
 pub use site::{Runtime, SetupStatus, Site, SiteFactory, SitePolicy, SiteStatus, environment_key};
 pub use site_database::SiteDatabase;

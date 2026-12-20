@@ -143,7 +143,11 @@ export default function ServersShow({
             : []),
     ];
 
-    const meta = [server.ssh_port && server.ssh_port !== 22 ? `port ${server.ssh_port}` : null, server.size_label]
+    const meta = [
+        server.ssh_port && server.ssh_port !== 22 ? `port ${server.ssh_port}` : null,
+        server.size_label,
+        server.postgres_version ? `PostgreSQL ${server.postgres_version}` : null,
+    ]
         .filter(Boolean)
         .join(' · ');
     const provider = providerName(server.provider);

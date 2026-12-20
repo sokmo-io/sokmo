@@ -148,6 +148,7 @@ async fn a_provisioning_server_shows_its_steps(app: Application) -> laravel::Res
                 .equals("name", "sg-prod-2")
                 .equals("ip_address", "203.0.113.24")
                 .equals("ssh_port", 22)
+                .equals("postgres_version", 18)
                 .equals("provider", "digitalocean")
                 .equals("size_label", "4 GB · 2 vCPU · SGP1")
                 .equals("status", "provisioning")
@@ -161,7 +162,7 @@ async fn a_provisioning_server_shows_its_steps(app: Application) -> laravel::Res
             "steps.3",
             json!({ "position": 4, "label": "Allow SSH keys only", "status": "ok", "duration_ms": 2100, "output": "[ok] Allow SSH keys only\n" }),
         )
-        .equals("steps.4.label", "Install PostgreSQL 17")
+        .equals("steps.4.label", "Install PostgreSQL")
         .equals("steps.4.status", "running")
         .equals("steps.5.status", "pending")
         .has_count("sites", 0)

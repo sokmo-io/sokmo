@@ -31,7 +31,7 @@ pub const PROVISION_STEPS: [(&str, &str); 7] = [
     ("packages", "Install base packages"),
     ("sokmo_user", "Create the sokmo user"),
     ("ssh_keys_only", "Allow SSH keys only"),
-    ("postgresql", "Install PostgreSQL 17"),
+    ("postgresql", "Install PostgreSQL"),
     ("firewall", "Open ports 22, 80 and 443"),
     ("caddy", "Install Caddy"),
 ];

@@ -31,7 +31,7 @@
 ## Why Sokmo
 
 - **Built for Laravel.** Laravel for Rust and Laravel for Go first, Laravel PHP next. Sokmo knows how each one builds, migrates, runs its queue workers and scheduler, and answers its `/up` health check.
-- **Your servers, no Docker.** A DigitalOcean droplet, a Hetzner or AWS server, or any Ubuntu 24.04 VPS. Apps run under systemd behind Caddy, with PostgreSQL 17 on the same machine.
+- **Your servers, no Docker.** A DigitalOcean droplet, a Hetzner or AWS server, or any Ubuntu 24.04 VPS. Apps run under systemd behind Caddy, with PostgreSQL 17, 18 or 19 (18 by default) on the same machine, and its minor releases install themselves.
 - **Deploys that check themselves.** Every release is health-checked on `/up` after it goes live. If the check fails, Sokmo puts the last good release back on its own and records why.
 - **Made for agents too.** A built-in [MCP](https://modelcontextprotocol.io) server lets coding agents list sites, read logs, deploy, roll back and restart, with scoped tokens and every call in the audit log.
 - **One binary.** The panel is built with Laravel for Rust and Inertia React, and ships as a single binary.
@@ -40,7 +40,7 @@
 
 | Area | What you get |
 |---|---|
-| Servers | Provision an Ubuntu 24.04 server over SSH in seven idempotent steps: packages, a locked-down `sokmo` user, key-only SSH, PostgreSQL 17, ufw and fail2ban, and Caddy with automatic HTTPS. Host keys are pinned. CPU, memory and disk are measured. |
+| Servers | Provision an Ubuntu 24.04 server over SSH in seven idempotent steps: packages, a locked-down `sokmo` user, key-only SSH, PostgreSQL (17, 18 or 19, with automatic minor updates), ufw and fail2ban, and Caddy with automatic HTTPS. Host keys are pinned. CPU, memory and disk are measured. |
 | Sites | Laravel for Rust and Go sites, each with its own systemd units, queue workers, scheduler and PostgreSQL database. A `.env` editor that never sends values back to the browser. |
 | Deploys | Build in GitHub Actions and deploy the artifact through a GitHub App. Each deploy is a timeline of steps with live logs, a `/up` check and an automatic rollback. Deploy, roll back and restart by hand from the panel too. |
 | Health | `/up` checked every minute, a 90-day uptime history, and alerts when a site goes down or a disk fills up. |

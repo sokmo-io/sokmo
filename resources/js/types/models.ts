@@ -87,6 +87,8 @@ export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
     /** The pinned SSH host key's `SHA256:…` fingerprint, once Sokmo has connected. */
     host_key_fingerprint?: string | null;
     host_key_trusted_at?: Timestamp | null;
+    /** The PostgreSQL major version it runs, such as 18. */
+    postgres_version?: number;
 }
 
 export interface ProvisionStep {

@@ -70,7 +70,7 @@ Form posts: `POST /login`, `POST /logout`, `POST /servers`, `POST /sites`, `POST
 ## Crate interfaces (crate agents own; backend wires later)
 
 - **sokmo-engine** exposes:
-  - `ProvisionPlan` (7 steps: connect, packages, sokmo user, SSH keys only, PostgreSQL 17, firewall, Caddy) and `DeployPlan` (8 steps: download, link shared, migrate, switch current, restart, schedule:interrupt, health check, rollback-if-failed). Both are built from plain structs: `ServerTarget {host, port, user, key_path}` and `SiteTarget {domain, runtime, binary_name, base_dir, port, health_path}`.
+  - `ProvisionPlan` (7 steps: connect, packages, sokmo user, SSH keys only, PostgreSQL (17, 18 or 19), firewall, Caddy) and `DeployPlan` (8 steps: download, link shared, migrate, switch current, restart, schedule:interrupt, health check, rollback-if-failed). Both are built from plain structs: `ServerTarget {host, port, user, key_path}` and `SiteTarget {domain, runtime, binary_name, base_dir, port, health_path}`.
   - A `Runner` trait: run a remote command over SSH and stream its output lines.
   - `run_deploy(plan, runner, observer) -> DeployOutcome`, where the `observer` callback receives step updates.
 - **sokmo-mcp** exposes an `rmcp` server built over a `PanelApi` trait (async methods: list_servers, list_sites, site_status, deploy_log, app_log, deploy_site, rollback_site, restart_daemon), plus `authorize(token_scope, tool) -> bool`. It ships an in-memory `PanelApi` for tests and returns a hyper/tower service that can be mounted at `/mcp`.

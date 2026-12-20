@@ -65,7 +65,7 @@ Key: ✓ yes · ◐ partial or plan-gated · ✗ no · ? not verified · **v0.x*
 
 | | Forge | Cloud | Ploi | RunCloud | Cleavr | ServerPilot | Envoyer | Sokmo |
 |---|---|---|---|---|---|---|---|---|
-| Engines | MySQL, MariaDB, PostgreSQL 13–18; managed PG/MySQL/Valkey | MySQL, Neon Postgres, Valkey, R2 | MySQL, MariaDB, PostgreSQL 15–19, Redis/Valkey | MariaDB, MySQL | MySQL, MariaDB, PostgreSQL | MySQL | ✗ | PostgreSQL 17 only |
+| Engines | MySQL, MariaDB, PostgreSQL 13–18; managed PG/MySQL/Valkey | MySQL, Neon Postgres, Valkey, R2 | MySQL, MariaDB, PostgreSQL 15–19, Redis/Valkey | MariaDB, MySQL | MySQL, MariaDB, PostgreSQL | MySQL | ✗ | PostgreSQL 17–19 (18 by default) |
 | Scheduled DB backups | ◐ Business only | ✓ daily / PITR | ◐ Pro+ | ✓ incl. files, incremental | ◐ Pro+ | ✗ | ✗ | ✗ (**v0.2**) |
 | Restore | ✓ in place | ✓ to new cluster | ✓ one click | ✓ to any server | ? | ✗ | ✗ | ✗ (**v0.2**) |
 | Destinations | S3, DO Spaces, Hetzner, Scaleway, OVH, any S3 | managed | S3, Spaces, GDrive, Dropbox, SFTP, FTP, rclone, local | S3, SFTP, Dropbox, pCloud, GDrive | S3, Spaces, B2, Wasabi, R2, SFTP, local | ✗ | ✗ | S3-compatible (**v0.2**) |

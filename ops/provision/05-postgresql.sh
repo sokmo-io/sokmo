@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Sokmo provision step 5/7: PostgreSQL 17.
-# Adds the PostgreSQL project's apt repository (PGDG), installs PostgreSQL 17
-# and makes sure its cluster runs on port 5432, listening on localhost only.
-# Safe to rerun.
+# Sokmo provision step 5/7: PostgreSQL.
+# Adds the PostgreSQL project's apt repository (PGDG), installs the major version
+# in SOKMO_POSTGRES_VERSION (17, 18 or 19; 18 when unset) and makes sure its
+# cluster runs on port 5432, listening on localhost only. Lets unattended-upgrades
+# install PGDG's minor releases, which carry security fixes; a major upgrade is
+# never automatic. Safe to rerun.
 #
 # Run as root: ssh root@<ip> 'bash -s' < 05-postgresql.sh
 # Exit codes: 0 ok · 1 unexpected failure · 2 server not supported · 3 check failed
@@ -25,12 +27,13 @@ os_field() {
     (. /etc/os-release && printf '%s' "${!1:-}")
 }
 
-pg_version=17
+pg_version=${SOKMO_POSTGRES_VERSION:-18}
 key_url=https://www.postgresql.org/media/keys/ACCC4CF8.asc
 key_file=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
 # Fingerprint published on https://www.postgresql.org/download/linux/ubuntu/
 key_fingerprint=B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
 
+[[ $pg_version =~ ^(17|18|19)$ ]] || fail 3 "SOKMO_POSTGRES_VERSION must be 17, 18 or 19, got '$pg_version'."
 [[ $EUID -eq 0 ]] || fail 2 "This step must run as root."
 [[ $(os_field ID) == ubuntu && $(os_field VERSION_ID) == 24.04 ]] || fail 2 "Sokmo supports Ubuntu 24.04 only."
 # psql runs as postgres, which cannot enter root's home directory.
@@ -120,7 +123,20 @@ else
     info "PostgreSQL $pg_version is installed"
 fi
 
-# The package creates the 17/main cluster. Create it only if someone dropped it.
+# Minor releases (such as $pg_version.1 to $pg_version.2) keep the data format and carry
+# security fixes, so unattended-upgrades installs them from PGDG like Ubuntu's own
+# security updates; the cluster restarts for a moment. A new major version is a
+# different package, so it is never installed by this.
+cat >/etc/apt/apt.conf.d/53-sokmo-postgresql-upgrades <<'EOF'
+// Managed by Sokmo. Edits are overwritten on the next provision.
+// PostgreSQL minor releases from the PostgreSQL project's repository (PGDG).
+Unattended-Upgrade::Origins-Pattern {
+    "origin=apt.postgresql.org,codename=${distro_codename}-pgdg";
+};
+EOF
+chmod 644 /etc/apt/apt.conf.d/53-sokmo-postgresql-upgrades
+
+# The package creates the $pg_version/main cluster. Create it only if someone dropped it.
 if ! pg_lsclusters --no-header | awk -v v="$pg_version" '$1 == v && $2 == "main" { found = 1 } END { exit !found }'; then
     info "Creating cluster $pg_version/main"
     pg_createcluster "$pg_version" main
@@ -134,7 +150,7 @@ if [[ $status != online* ]]; then
 fi
 
 # Sites get DATABASE_URL on 127.0.0.1:5432. Another cluster on 5432 (such as
-# Ubuntu's own PostgreSQL 16) would push 17 to 5433.
+# Ubuntu's own PostgreSQL 16) would push this one to 5433.
 [[ $port == 5432 ]] ||
     fail 3 "PostgreSQL $pg_version/main runs on port ${port:-unknown}, not 5432. Another cluster holds 5432 (see pg_lsclusters)."
 

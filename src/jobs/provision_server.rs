@@ -124,7 +124,10 @@ fn plan(server: &Server, target: &ServerTarget, config: &Sokmo) -> Result<Provis
         return Err("Sokmo has no SSH key for this server. Remove it and add it again.".to_owned());
     };
 
-    let mut env = vec![("SOKMO_PUBLIC_KEY".to_owned(), public_key.clone())];
+    let mut env = vec![
+        ("SOKMO_PUBLIC_KEY".to_owned(), public_key.clone()),
+        ("SOKMO_POSTGRES_VERSION".to_owned(), server.postgres_version.to_string()),
+    ];
     if let Some(email) = &config.acme_email {
         env.push(("SOKMO_ACME_EMAIL".to_owned(), email.clone()));
     }

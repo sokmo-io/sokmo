@@ -16,6 +16,8 @@ interface ServerForm {
     ssh_port: number;
     provider: ServerProvider;
     size_label: string;
+    /** The PostgreSQL major version, as the radio's value. */
+    postgres_version: string;
 }
 
 type ServerField = keyof ServerForm;
@@ -28,13 +30,28 @@ function check(data: ServerForm): Errors<ServerField> {
     });
 }
 
-export default function ServersCreate() {
+interface ServersCreateProps {
+    /** The major versions a new server may run, newest first. */
+    postgres_versions?: number[];
+    postgres_default?: number;
+}
+
+/** What each version is, for the radio's description. */
+function postgresNote(version: number, recommended: number): string {
+    if (version === recommended) {
+        return 'Recommended: mature, with a year of fixes';
+    }
+    return version > recommended ? 'Newest release, still early' : 'Older, still supported upstream';
+}
+
+export default function ServersCreate({ postgres_versions = [19, 18, 17], postgres_default = 18 }: ServersCreateProps) {
     const form = useForm<ServerForm>({
         name: '',
         ip_address: '',
         ssh_port: 22,
         provider: 'digitalocean',
         size_label: '',
+        postgres_version: String(postgres_default),
     });
     const formRef = useRef<HTMLFormElement>(null);
     const focusError = useFocusFirstError(formRef, form.errors);
@@ -66,6 +83,7 @@ export default function ServersCreate() {
             name: data.name.trim(),
             ip_address: data.ip_address.trim(),
             size_label: data.size_label.trim() || null,
+            postgres_version: Number(data.postgres_version),
         }));
         form.post('/servers', { onError: focusError });
     }
@@ -161,6 +179,19 @@ export default function ServersCreate() {
                                         description: 'Any Ubuntu 24.04 server',
                                     },
                                 ]}
+                            />
+
+                            <Choice<string>
+                                legend="PostgreSQL"
+                                name="postgres_version"
+                                value={form.data.postgres_version}
+                                onChange={(value) => form.setData('postgres_version', value)}
+                                error={form.errors.postgres_version}
+                                options={postgres_versions.map((version) => ({
+                                    value: String(version),
+                                    label: `PostgreSQL ${version}`,
+                                    description: postgresNote(version, postgres_default),
+                                }))}
                             />
 
                             <Field
