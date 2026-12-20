@@ -187,6 +187,7 @@ mod tests {
             ("product_name", "Akamai", "akamai"),
             ("product_name", "Google Compute Engine", "google"),
             ("sys_vendor", "UpCloud", "upcloud"),
+            ("sys_vendor", "Alibaba Cloud", "alibaba"),
             ("sys_vendor", "QEMU", "custom"),
             ("", "", "custom"),
         ] {

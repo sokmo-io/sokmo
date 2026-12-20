@@ -1,5 +1,6 @@
 import {
     SiAkamai,
+    SiAlibabacloud,
     SiContabo,
     SiHostinger,
     SiOvh,
@@ -34,6 +35,7 @@ const providers: Record<string, Brand> = {
     hostinger: { name: 'Hostinger', mark: SiHostinger },
     contabo: { name: 'Contabo', mark: SiContabo },
     ovh: { name: 'OVHcloud', mark: SiOvh },
+    alibaba: { name: 'Alibaba Cloud', mark: SiAlibabacloud },
     aws: { name: 'AWS', mark: Cloud },
     custom: { name: 'Own server', mark: Server },
 };
@@ -96,6 +98,7 @@ export const providerChoices = [
     'contabo',
     'ovh',
     'upcloud',
+    'alibaba',
     'custom',
 ] as const;
 

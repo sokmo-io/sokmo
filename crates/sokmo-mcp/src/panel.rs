@@ -311,6 +311,8 @@ pub enum Provider {
     Contabo,
     /// An OVHcloud server.
     Ovh,
+    /// An Alibaba Cloud server.
+    Alibaba,
     /// A server the team brought itself.
     Custom,
 }

@@ -144,6 +144,7 @@ pub enum Provider {
     Hostinger,
     Contabo,
     Ovh,
+    Alibaba,
     #[default]
     Custom,
 }

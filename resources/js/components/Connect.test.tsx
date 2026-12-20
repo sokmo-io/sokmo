@@ -73,8 +73,8 @@ it('opens with the detected provider and submits the selected correction', () =>
 });
 it('offers optional provider logos, an optional name, and PostgreSQL 18 in Advanced', () => {
     const html = renderToStaticMarkup(<Create postgres_default={18} postgres_versions={[19, 18, 17]} />);
-    // 11 provider choices (none picked: Sokmo detects it) and the name field.
-    expect(html.match(/<input/g)).toHaveLength(12);
+    // 12 provider choices (none picked: Sokmo detects it) and the name field.
+    expect(html.match(/<input/g)).toHaveLength(13);
     expect(html).not.toContain('checked=""');
     expect(html).toContain('Sokmo detects it if you skip');
     expect(html).toMatch(/DigitalOcean.*?Hetzner.*?Own server/s);

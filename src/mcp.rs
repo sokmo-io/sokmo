@@ -541,6 +541,7 @@ impl PanelApi for Panel {
                             crate::models::Provider::Hostinger => sokmo_mcp::Provider::Hostinger,
                             crate::models::Provider::Contabo => sokmo_mcp::Provider::Contabo,
                             crate::models::Provider::Ovh => sokmo_mcp::Provider::Ovh,
+                            crate::models::Provider::Alibaba => sokmo_mcp::Provider::Alibaba,
                             crate::models::Provider::Custom => sokmo_mcp::Provider::Custom,
                         },
                         size_label: Some(server.size_label).filter(|label| !label.is_empty()),

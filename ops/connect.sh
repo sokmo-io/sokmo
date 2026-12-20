@@ -58,6 +58,7 @@ detect_provider() {
             *linode*|*akamai*) echo akamai; return ;;
             *google*) echo google; return ;;
             *upcloud*) echo upcloud; return ;;
+            *alibaba*) echo alibaba; return ;;
         esac
     done
     echo custom
