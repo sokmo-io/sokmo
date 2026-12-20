@@ -1,4 +1,3 @@
-import { EmptyState } from '@/components/EmptyState';
 import { FormLayout, Context } from '@/layouts/FormLayout';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { ActionBar } from '@/components/ActionBar';
@@ -51,9 +50,10 @@ export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
                 <Card as="section" aria-labelledby="keys-title">
                     <CardHeader id="keys-title" title="Your keys" icon="ssh-key" description={`${keys.length} of 20`} />
                     {keys.length === 0 ? (
-                        <EmptyState bare art="keys" title="No SSH keys" level="h3">
-                            Save a public key below so an admin can grant you SSH access to a site.
-                        </EmptyState>
+                        // The add form sits right below, so an empty list is one quiet line, not a picture.
+                        <p className="border-t border-line px-4 py-3.5 text-[12.5px] text-fg-muted">
+                            No keys yet. Add one below so an admin can grant you SSH access to a site.
+                        </p>
                     ) : (
                         <ul className="divide-y divide-line-muted border-t border-line">
                             {keys.map((key) => (
