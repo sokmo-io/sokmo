@@ -11,8 +11,8 @@ StartLimitIntervalSec=0
 # exec, not simple: `systemctl start` and `restart` fail at once when the binary
 # cannot be run (missing, not executable, wrong architecture).
 Type=exec
-User=sokmo
-Group=sokmo
+User={{user}}
+Group={{user}}
 # systemd resolves the `current` symlink when the service starts, so each
 # restart runs the release that `current` points to at that moment.
 WorkingDirectory={{base_dir}}/current
@@ -35,6 +35,14 @@ NoNewPrivileges=yes
 UMask=0027
 ProtectSystem=strict
 ReadWritePaths={{base_dir}}/shared/storage
+# Other users' homes are hidden: /home is empty except this site's directory.
+ProtectHome=tmpfs
+BindReadOnlyPaths={{base_dir}}
+BindPaths={{base_dir}}/shared/storage
+# One runaway process cannot take the whole server: it is stopped at 75% of
+# the memory and 512 tasks, and the other sites and PostgreSQL keep running.
+MemoryMax=75%
+TasksMax=512
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes

@@ -23,6 +23,7 @@ async fn setting_up_a_site_creates_its_database_units_caddy_block_and_env(app: A
         runner.keys(),
         [
             "site.database",
+            "site.user",
             "site.directories",
             "site.units",
             "site.caddy",
@@ -40,13 +41,16 @@ async fn setting_up_a_site_creates_its_database_units_caddy_block_and_env(app: A
     assert!(sql.contains(&format!("ALTER ROLE \"{name}\" WITH LOGIN PASSWORD '")));
     assert!(sql.contains(&format!("'sokmo:{}'", site.public_id)));
     assert!(history[0].script.contains("runuser -u postgres -- psql"));
+    // The site gets its own Unix user, which its units run as.
+    assert!(history[1].script.contains(&format!("user='site_{}'", site.id)));
     assert!(
-        history[2]
+        history[3]
             .script
             .contains(&format!("/etc/systemd/system/{slug}-web.service"))
     );
-    assert!(history[3].script.contains(&format!("/etc/caddy/sites/{slug}.caddy")));
-    assert!(history[3].script.contains(&site.domain));
+    assert!(history[3].script.contains(&format!("User=site_{}", site.id)));
+    assert!(history[4].script.contains(&format!("/etc/caddy/sites/{slug}.caddy")));
+    assert!(history[4].script.contains(&site.domain));
 
     // The password is in DATABASE_URL, which reaches the server on stdin only.
     let database = SiteDatabase::first_where(SiteDatabase::site_id.eq(site.id))
@@ -74,8 +78,8 @@ async fn setting_up_a_site_creates_its_database_units_caddy_block_and_env(app: A
         environment.contains("APP_ENV=production\n")
             && environment.contains(&format!("APP_URL=https://{}\n", site.domain))
     );
-    assert_eq!(stdin(&history[6]), environment);
-    assert_eq!(stdin(&history[1]), environment);
+    assert_eq!(stdin(&history[7]), environment);
+    assert_eq!(stdin(&history[2]), environment);
 
     app.assert_database_has("audit_logs", json!({ "action": "site.setup", "result": "succeeded" }))
         .await;

@@ -73,6 +73,7 @@ Sokmo is written in Rust, so it should feel instant and stay light on small serv
 - Sites cannot read each other's `.env`, storage or logs.
 - The panel never shares a user with sites. On a server that hosts the panel, sites are refused or run under their own users like anywhere else. The docs recommend the panel on its own small server.
 - Per-unit limits on every unit: `MemoryMax`, `TasksMax` and `CPUQuota`, with defaults from the server size. Plus `ProtectHome=tmpfs` with the site's own directory bound back in.
+- **Done (20 Dec 2026):** `site_<id>` users (same name as the site's database), homes at mode 750, units with `ProtectHome=tmpfs` and the site directory bound back read-only (storage read-write), `MemoryMax=75%` and `TasksMax=512`. Not done, on purpose: `CPUQuota` (a hard cap slows a site even on an idle server; systemd already shares CPU equally between units) and the Caddy group (Caddy only proxies, it reads no site files; this returns with PHP). Per-size defaults and a per-site setting come with the site settings work.
 
 ### 1.2 No permanent root SSH
 

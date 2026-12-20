@@ -27,12 +27,15 @@ pub enum ValidationError {
     /// The binary name has characters a file name should not have.
     #[error("{0:?} is not a valid binary name: use letters, digits, dots, hyphens and underscores")]
     BinaryName(String),
+    /// The site's Unix user is not `site_<id>`.
+    #[error("{0:?} is not a site user: it must be site_ followed by the site's number, such as site_12")]
+    SiteUser(String),
     /// The base directory is not a clean absolute path.
-    #[error("{0:?} is not a valid base directory: use an absolute path such as /home/sokmo/example.com")]
+    #[error("{0:?} is not a valid base directory: use an absolute path such as /home/site_12/example-com")]
     BaseDir(String),
     /// The last part of the base directory is not a site slug.
     #[error(
-        "{0:?} must end in the site's slug, such as /home/sokmo/app-example-com: lowercase letters, digits and hyphens"
+        "{0:?} must end in the site's slug, such as /home/site_12/app-example-com: lowercase letters, digits and hyphens"
     )]
     Slug(String),
     /// The port is outside the range an app may listen on.

@@ -104,8 +104,11 @@ pub struct SiteTarget {
     pub runtime: Runtime,
     /// The binary's file name inside a release, such as `example-app`.
     pub binary_name: String,
-    /// The site's directory on the server, `/home/sokmo/<slug>`, such as
-    /// `/home/sokmo/app-example-com`. Its last part is the site's slug, which names the systemd
+    /// The Unix user the site runs as and owns its files: `site_<id>`, one per site, so sites
+    /// cannot read each other's `.env`, storage or logs. Site setup creates it.
+    pub user: String,
+    /// The site's directory on the server, `/home/<user>/<slug>`, such as
+    /// `/home/site_12/app-example-com`. Its last part is the site's slug, which names the systemd
     /// units, the Caddy file and the cron file (see `ops/templates/README.md`), so it may only
     /// hold lowercase letters, digits and hyphens. [`SiteTarget::slug_for_domain`] makes one.
     pub base_dir: String,
@@ -204,6 +207,9 @@ impl SiteTarget {
     pub fn validate(&self) -> Result<(), ValidationError> {
         validate_domain(&self.domain)?;
         validate_binary_name(&self.binary_name)?;
+        if !is_site_user(&self.user) {
+            return Err(ValidationError::SiteUser(self.user.clone()));
+        }
         validate_base_dir(&self.base_dir)?;
         if !is_slug(self.slug()) {
             return Err(ValidationError::Slug(self.base_dir.clone()));
@@ -399,6 +405,12 @@ fn validate_binary_name(name: &str) -> Result<(), ValidationError> {
     }
 }
 
+/// A site's Unix user: `site_` and 1 to 18 digits. Never `root` or another system account.
+pub fn is_site_user(user: &str) -> bool {
+    user.strip_prefix("site_")
+        .is_some_and(|id| (1..=18).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// A site slug: `^[a-z0-9][a-z0-9-]{0,62}$`.
 fn is_slug(slug: &str) -> bool {
     (1..=63).contains(&slug.len())
@@ -478,7 +490,8 @@ mod tests {
             domain: "example.com".into(),
             runtime: Runtime::Rust,
             binary_name: "example-app".into(),
-            base_dir: "/home/sokmo/example-com".into(),
+            user: "site_1".into(),
+            base_dir: "/home/site_1/example-com".into(),
             port: 8000,
             health_path: "/up".into(),
             aliases: Vec::new(),
@@ -496,7 +509,8 @@ mod tests {
         assert_eq!(site().worker_units(), ["example-com-worker@1.service"]);
         assert_eq!(SiteTarget::slug_for_domain("App.Example.com"), "app-example-com");
         let dotted = SiteTarget {
-            base_dir: "/home/sokmo/example.com".into(),
+            user: "site_1".into(),
+            base_dir: "/home/site_1/example.com".into(),
             ..site()
         };
         assert!(matches!(dotted.validate(), Err(ValidationError::Slug(_))));
@@ -633,11 +647,12 @@ mod tests {
             "/",
             "/home",
             "/home/../etc",
-            "/home/sokmo/",
+            "/home/site_1/",
             "/home/so kmo/x",
             "/home/$HOME/x",
         ] {
             let target = SiteTarget {
+                user: "site_1".into(),
                 base_dir: dir.into(),
                 ..site()
             };

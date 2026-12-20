@@ -38,7 +38,7 @@ pub fn with_missing(environment: &str, values: &[(&str, String)]) -> String {
     environment
 }
 
-/// Writes the site's `.env` to `shared/.env` (mode 600, as the `sokmo` user).
+/// Writes the site's `.env` to `shared/.env` (mode 600, as the site's own user).
 ///
 /// The first deploy generates `APP_KEY` on the server, where the panel's copy does not have it. So
 /// before writing, a copy without `APP_KEY` first takes the server's: writing without it would make

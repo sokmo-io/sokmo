@@ -612,16 +612,23 @@ fn curl_url_config(url: &str) -> String {
     format!("url = \"{escaped}\"\n")
 }
 
-/// The user that owns and runs every site, created by `ops/provision/03-sokmo-user.sh`.
-pub const APP_USER: &str = "sokmo";
+/// `runuser -u <user> -- ` when the panel is root, `sudo -n -u <user> -- ` otherwise. `user` is a
+/// validated site user, so it needs no quoting.
+pub(crate) fn as_user_prefix(root: bool, user: &str) -> String {
+    if root {
+        format!("runuser -u {user} -- ")
+    } else {
+        format!("sudo -n -u {user} -- ")
+    }
+}
 
 /// Builds the shell scripts for one site. Every value is validated, then quoted once, into a
 /// shell variable at the top of each script.
 ///
 /// File work and app commands (`migrate`, `key:generate`, `queue:restart`, `schedule:interrupt`)
-/// run as [`APP_USER`], so everything in the site directory stays owned by the user the units
-/// run as: through `runuser` when the panel connects as root, directly when it connects as
-/// `sokmo`. `systemctl restart` runs as root: directly, or through `sudo -n` for other users.
+/// run as the site's own user, so everything in the site directory stays owned by the user the
+/// units run as: through `runuser` when the panel connects as root, through `sudo -n -u` otherwise.
+/// `systemctl restart` runs as root: directly, or through `sudo -n` for other users.
 #[derive(Debug, Clone)]
 struct Scripts {
     site: SiteTarget,
@@ -668,21 +675,17 @@ impl Scripts {
 
     /// A whole script that runs `body` as the app user.
     fn as_app(&self, body: String) -> String {
-        if self.root {
-            format!("set -eu\nexec runuser -u {APP_USER} -- sh -c {}\n", quote(&body))
-        } else {
-            body
-        }
+        format!("set -eu\nexec {}sh -c {}\n", self.app_prefix(), quote(&body))
+    }
+
+    /// What runs a command as the site's user.
+    fn app_prefix(&self) -> String {
+        as_user_prefix(self.root, &self.site.user)
     }
 
     /// One line that runs `body` in a child shell as the app user.
     fn app_line(&self, body: &str) -> String {
-        let prefix = if self.root {
-            format!("runuser -u {APP_USER} -- ")
-        } else {
-            String::new()
-        };
-        format!("{prefix}sh -c {}", quote(body))
+        format!("{}sh -c {}", self.app_prefix(), quote(body))
     }
 
     /// The lines every script starts with. `sha` may be empty for scripts that do not need it.

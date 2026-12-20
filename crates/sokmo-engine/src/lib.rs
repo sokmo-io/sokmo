@@ -19,7 +19,8 @@
 //!     domain: "example.com".into(),
 //!     runtime: Runtime::Rust,
 //!     binary_name: "example-app".into(),
-//!     base_dir: "/home/sokmo/example-com".into(),
+//!     user: "site_1".into(),
+//!     base_dir: "/home/site_1/example-com".into(),
 //!     port: 8001,
 //!     health_path: "/up".into(),
 //!     aliases: vec!["www.example.com".into()],
@@ -53,8 +54,7 @@ pub mod step;
 pub mod target;
 
 pub use deploy::{
-    APP_USER, DeployOptions, DeployOutcome, DeployPlan, LiveRelease, RollbackOutcome, RollbackPlan, run_deploy,
-    run_rollback,
+    DeployOptions, DeployOutcome, DeployPlan, LiveRelease, RollbackOutcome, RollbackPlan, run_deploy, run_rollback,
 };
 pub use error::{HealthError, PlanError, RunnerError, ScriptsError, ValidationError};
 pub use health::{FakeHealth, FakeHealthChecker, HealthChecker, HealthResponse, HttpHealthChecker};

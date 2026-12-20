@@ -102,10 +102,16 @@ pub enum SiteStatus {
 }
 
 impl Site {
-    /// Where the site lives on its server, `/home/sokmo/<slug>`: `releases/`, `current` and `shared/`
+    /// Where the site lives on its server, `/home/site_<id>/<slug>`: `releases/`, `current` and `shared/`
     /// sit under it...
     pub fn base_dir(&self) -> String {
-        format!("/home/{}/{}", sokmo_engine::APP_USER, self.slug())
+        format!("/home/{}/{}", self.unix_user(), self.slug())
+    }
+
+    /// The site's own Unix user, `site_<id>`: it runs the units, owns the files and matches the
+    /// database name, so one site cannot read another's `.env`, storage or logs.
+    pub fn unix_user(&self) -> String {
+        format!("site_{}", self.id)
     }
 
     /// The domain as a slug, such as `shop-example-com`. It names the units, the Caddy file and the
@@ -125,6 +131,7 @@ impl Site {
                 Runtime::Php => sokmo_engine::Runtime::Php,
             },
             binary_name: self.binary_name.clone(),
+            user: self.unix_user(),
             base_dir: self.base_dir(),
             port,
             health_path: self.health_path.clone(),

@@ -1,7 +1,7 @@
 //! Running commands on a team's servers through the `sokmo-engine` crate.
 //!
 //! [`Remote`] is the seam: production binds [`SshRemote`], which logs in as `root` over the system
-//! `ssh` binary (the engine drops to the `sokmo` user with `runuser` where it should), and tests
+//! `ssh` binary (the engine drops to each site's own user with `runuser` where it should), and tests
 //! swap in a remote over the engine's `FakeRunner`.
 //!
 //! The server's private key is decrypted only for the length of a [`Connection`]: it is written to
@@ -30,7 +30,7 @@ use crate::models::Server;
 use crate::services::{commands, ssh_keys};
 
 /// The user Sokmo logs in as. Provisioning and site setup need root; the engine runs app commands
-/// as the `sokmo` user itself.
+/// as each site's own user itself.
 pub const SSH_USER: &str = "root";
 
 /// An open way to run commands on one server.

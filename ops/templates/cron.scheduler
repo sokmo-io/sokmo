@@ -8,4 +8,4 @@ SHELL=/bin/sh
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 MAILTO=""
 
-* * * * * sokmo [ ! -d {{base_dir}}/current ] || { cd {{base_dir}}/current && ./{{binary}} schedule:run; } 2>&1 | systemd-cat -t {{site}}-scheduler
+* * * * * {{user}} [ ! -d {{base_dir}}/current ] || { cd {{base_dir}}/current && ./{{binary}} schedule:run; } 2>&1 | systemd-cat -t {{site}}-scheduler

@@ -132,6 +132,7 @@ jobs:
                       text=${text//"{{redirects}}"/"$redirects"}
                       text=${text//"{{queue_args}}"/"$queue_args"}
                       text=${text//"{{base_dir}}"/"$base"}
+                      text=${text//"{{user}}"/site_1}
                       text=${text//"{{binary}}"/app}
                       text=${text//"{{port}}"/8001}
                       text=${text//"{{worker_stop_timeout}}"/150}
@@ -149,8 +150,8 @@ jobs:
                   fi
                   [ "$(tail -c 1 "$units/sokmo-app-example-com" | wc -l)" -eq 1 ] ||
                       { echo "::error::cron.scheduler must end with a newline (cron skips a last line without one)."; exit 1; }
-                  # The units run as sokmo, which the provision scripts create.
-                  id sokmo >/dev/null 2>&1 || sudo useradd --system --user-group --no-create-home sokmo
+                  # The units run as the site's own user, which site setup creates.
+                  id site_1 >/dev/null 2>&1 || sudo useradd --system --user-group --no-create-home site_1
                   systemd-analyze --version | head -n 1
                   # The worker is a template unit; check it as instance 1, the name the engine enables.
                   systemd-analyze verify "$units/app-example-com-web.service" \

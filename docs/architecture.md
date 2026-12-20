@@ -24,8 +24,10 @@
 
 ## Server layout
 
+Each site has its own Unix user, `site_<id>`, which runs its units and owns its files. Homes are mode 750, so one site cannot read another's `.env`, storage or logs, and the units see only their own site directory under `/home` (`ProtectHome=tmpfs`).
+
 ```
-/home/sokmo/<site>/
+/home/site_<id>/<site>/
   releases/<sha>/        binary, public/, resources/views/ (Rust only)
   current -> releases/<sha>
   shared/.env            mode 600

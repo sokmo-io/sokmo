@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Sokmo provision step 3/7: the sokmo user.
-# Creates the `sokmo` user that owns and runs every site, and authorizes the
-# panel's SSH public key for it. Safe to rerun: the key is added once.
+# Creates the `sokmo` user and authorizes the panel's SSH public key for it.
+# Sites do not run as this user: each gets its own `site_<id>` user when it is
+# set up. Safe to rerun: the key is added once.
 #
 # Input:  SOKMO_PUBLIC_KEY  the panel's public key, one authorized_keys line
 # Run as root: ssh root@<ip> "SOKMO_PUBLIC_KEY='ssh-ed25519 AAAA... sokmo' bash -s" < 03-sokmo-user.sh

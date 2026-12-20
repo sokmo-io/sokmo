@@ -10,7 +10,8 @@ The deploy engine renders these files for each site and writes them to the serve
 | `{{domain}}` | all | The site's domain, such as `app.example.com`. The health check uses it | a lowercase hostname, `^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$` |
 | `{{addresses}}` | `Caddyfile.site` | The domain, then its aliases, joined by `, `: `app.example.com, app.example.net` | each a hostname as for `{{domain}}` (no `*` wildcards), at most 20 aliases, no name twice |
 | `{{redirects}}` | `Caddyfile.site` | Empty, or a second site block that sends the `www` counterpart of the domain (`www.` added, or removed when the domain starts with it) to the domain with a 301, keeping the path and query | the engine builds it from the checked domain; the counterpart must be a valid hostname that is not also an alias |
-| `{{base_dir}}` | units, cron | The site's directory, `/home/sokmo/{{site}}` | an absolute path of `[A-Za-z0-9/_.-]` characters, no trailing slash |
+| `{{user}}` | units, cron | The site's own Unix user, `site_<id>`, created by site setup | `^site_[0-9]{1,18}$` |
+| `{{base_dir}}` | units, cron | The site's directory, `/home/{{user}}/{{site}}` | an absolute path of `[A-Za-z0-9/_.-]` characters, no trailing slash |
 | `{{binary}}` | units, cron | The binary's file name inside a release (`sites.binary_name`) | `^[A-Za-z0-9._-]+$`, not `.` or `..` |
 | `{{port}}` | `site-web.service`, `Caddyfile.site` | The port the app listens on, on `127.0.0.1` | an integer from 1024 to 65535, unique on the server |
 | `{{queue_args}}` | `site-worker.service` | Empty, or ` --queue=high,default`: the queues to work, in priority order | each name `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` (no `,`, no `:`, no `%`), at most 10, no name twice |

@@ -106,7 +106,11 @@ async fn a_passing_deploy_switches_the_site_to_the_release(app: Application) -> 
             "site.status",
         ]
     );
-    assert!(history[0].script.contains(&format!("/home/sokmo/{}", site.slug())));
+    assert!(
+        history[0]
+            .script
+            .contains(&format!("/home/site_{}/{}", site.id, site.slug()))
+    );
 
     // The installation token was scoped to the site's repository and reading artifacts.
     let requests = http.requests();

@@ -2,19 +2,20 @@
 //!
 //! The files come from `ops/templates/`: the web and worker units, the Caddy site block and the
 //! scheduler's cron entry. [`SiteTemplates::render`] fills their `{{placeholders}}` from a checked
-//! [`SiteTarget`], and [`SitePlan`] installs them in 4 steps:
+//! [`SiteTarget`], and [`SitePlan`] installs them in 5 steps:
 //!
-//! 1. `directories`: `releases/` and `shared/storage/{app,logs}` as the `sokmo` user, and the
+//! 1. `user`: the site's own Unix user, `site_<id>`, with its home at mode 750.
+//! 2. `directories`: `releases/` and `shared/storage/{app,logs}` as the site's user, and the
 //!    first `shared/.env` (mode 600) when one is given and none exists yet.
-//! 2. `units`: `/etc/systemd/system/<slug>-web.service` and the template unit
+//! 3. `units`: `/etc/systemd/system/<slug>-web.service` and the template unit
 //!    `<slug>-worker@.service`, `daemon-reload`, then `enable` the web unit and one worker
 //!    instance per worker (`<slug>-worker@1.service`, ...). Instances beyond the count, and the
 //!    single `<slug>-worker.service` of earlier versions, are stopped and removed. The first deploy
 //!    starts the units; afterwards running units are restarted to pick up changes, and new worker
 //!    instances are started.
-//! 3. `caddy`: `/etc/caddy/sites/<slug>.caddy`, checked with `caddy validate` (the previous file
+//! 4. `caddy`: `/etc/caddy/sites/<slug>.caddy`, checked with `caddy validate` (the previous file
 //!    comes back if Caddy rejects it), then `systemctl reload caddy`.
-//! 4. `scheduler`: `/etc/cron.d/sokmo-<slug>`.
+//! 5. `scheduler`: `/etc/cron.d/sokmo-<slug>`.
 //!
 //! Each file is written to a hidden temporary name in the same directory and renamed into place,
 //! so systemd, Caddy and cron never read half a file.
@@ -22,7 +23,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::deploy::APP_USER;
+use crate::deploy::as_user_prefix;
 use crate::error::{PlanError, ValidationError};
 use crate::runner::{RemoteCommand, Runner};
 use crate::shell::quote;
@@ -138,6 +139,7 @@ impl SiteTemplates {
             ("redirects", redirects.as_str()),
             ("queue_args", queue_args.as_str()),
             ("base_dir", site.base_dir.as_str()),
+            ("user", site.user.as_str()),
             ("binary", site.binary_name.as_str()),
             ("port", port.as_str()),
             ("worker_stop_timeout", stop.as_str()),
@@ -198,7 +200,7 @@ pub enum SiteSetupOutcome {
     },
 }
 
-/// The 4 steps that set a site up on its server. Safe to run again after a change, such as a new
+/// The 5 steps that set a site up on its server: its own user first. Safe to run again after a change, such as a new
 /// port: files are replaced, running units are restarted, and an existing `.env` is kept.
 #[derive(Debug, Clone)]
 pub struct SitePlan {
@@ -220,6 +222,26 @@ impl SitePlan {
         let root = !server.needs_sudo();
         let timeout = UNIT_RESTART_TIMEOUT;
         let base = quote(&site.base_dir);
+
+        let user = format!(
+            r#"set -eu
+user={user}
+home={home}
+if id "$user" >/dev/null 2>&1; then
+  echo "User $user exists"
+else
+  useradd --create-home --home-dir "$home" --shell /usr/sbin/nologin --user-group "$user"
+  echo "Created user $user"
+fi
+# No password can match, but the account is not locked (sshd may refuse a locked one).
+usermod --password '*' "$user"
+if [ -L "$home" ]; then echo "$home is a symlink. Remove it and set the site up again." >&2; exit 3; fi
+install -d -m 750 -o "$user" -g "$user" "$home"
+echo "$home is $user's alone (mode 750)"
+"#,
+            user = quote(&site.user),
+            home = quote(&format!("/home/{}", site.user)),
+        );
 
         let mut directories = format!(
             "set -eu\nbase={base}\nmkdir -p \"$base/releases\" \"$base/shared/storage/app\" \"$base/shared/storage/logs\"\n\
@@ -302,14 +324,21 @@ echo {done}
             }
         };
         let as_app = |script: String| {
-            if root {
-                format!("set -eu\nexec runuser -u {APP_USER} -- sh -c {}\n", quote(&script))
-            } else {
-                script
-            }
+            format!(
+                "set -eu\nexec {}sh -c {}\n",
+                as_user_prefix(root, &site.user),
+                quote(&script)
+            )
         };
 
         let specs = [
+            (
+                "user",
+                "Create the site's own user",
+                as_root(user),
+                format!("useradd {} (home /home/{}, mode 750)", site.user, site.user),
+                None,
+            ),
             (
                 "directories",
                 "Create the site's directories",
@@ -364,7 +393,7 @@ echo {done}
         Ok(Self { steps, commands })
     }
 
-    /// The 4 steps.
+    /// The 5 steps.
     pub fn steps(&self) -> &[PlannedStep] {
         &self.steps
     }
@@ -388,7 +417,7 @@ where
 }
 
 /// A command that replaces the site's `shared/.env` with `contents` (US-5): written as the
-/// `sokmo` user with mode 600, through a temporary file and a rename. The contents travel on
+/// site's user with mode 600, through a temporary file and a rename. The contents travel on
 /// standard input, so they never appear in a process list or a log. Restart the units afterwards
 /// for the app to read it.
 ///
@@ -417,11 +446,11 @@ echo 'Saved shared/.env (mode 600)'
 "#,
         base = quote(&site.base_dir)
     );
-    let script = if server.needs_sudo() {
-        body
-    } else {
-        format!("set -eu\nexec runuser -u {APP_USER} -- sh -c {}\n", quote(&body))
-    };
+    let script = format!(
+        "set -eu\nexec {}sh -c {}\n",
+        as_user_prefix(!server.needs_sudo(), &site.user),
+        quote(&body)
+    );
     Ok(RemoteCommand {
         key: "site.env".to_owned(),
         script,
@@ -465,12 +494,29 @@ mod tests {
         }
     }
 
+    /// A PATH whose `sudo` drops `-n -u <user> --` and runs the command as this user, since the
+    /// site user does not exist here.
+    fn switch_user_stub(dir: &Path) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join("stub-bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let sudo = bin.join("sudo");
+        std::fs::write(
+            &sudo,
+            "#!/bin/sh\n[ \"$1\" = -n ] && shift\n[ \"$1\" = -u ] && shift 3\nexec \"$@\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&sudo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        format!("{}:/usr/bin:/bin", bin.display())
+    }
+
     fn site() -> SiteTarget {
         SiteTarget {
             domain: "app.example.com".into(),
             runtime: Runtime::Go,
             binary_name: "app".into(),
-            base_dir: "/home/sokmo/app-example-com".into(),
+            user: "site_1".into(),
+            base_dir: "/home/site_1/app-example-com".into(),
             port: 8001,
             health_path: "/up".into(),
             aliases: Vec::new(),
@@ -499,7 +545,7 @@ mod tests {
             files
                 .web
                 .contents
-                .contains("ExecStart=/home/sokmo/app-example-com/current/app # app-example-com 8001")
+                .contains("ExecStart=/home/site_1/app-example-com/current/app # app-example-com 8001")
         );
         assert!(files.worker.contents.contains("TimeoutStopSec=150"));
         assert!(files.worker.contents.contains("/current/app queue:work\n"));
@@ -595,13 +641,13 @@ mod tests {
         };
         let files = templates().render(&site, 150).unwrap();
         let plan = SitePlan::new(&server("root"), &site, &files, None).unwrap();
-        let units = &plan.commands()[1].script;
+        let units = &plan.commands()[2].script;
         assert!(units.contains(
             "systemctl enable 'app-example-com-web.service' 'app-example-com-worker@1.service' 'app-example-com-worker@2.service'"
         ));
         assert!(units.contains("legacy='app-example-com-worker.service'"));
         assert!(units.contains("wanted='app-example-com-worker@1.service app-example-com-worker@2.service'"));
-        assert!(plan.steps()[1].command.contains("app-example-com-worker@2.service"));
+        assert!(plan.steps()[2].command.contains("app-example-com-worker@2.service"));
     }
 
     /// The units script against stub `systemctl`, `ls` and file paths: the old single worker unit
@@ -624,6 +670,7 @@ mod tests {
         std::fs::set_permissions(root.join("bin/systemctl"), std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let site = SiteTarget {
+            user: "site_1".into(),
             base_dir: root.join("app-example-com").display().to_string(),
             workers: Workers {
                 count: 2,
@@ -635,7 +682,7 @@ mod tests {
         files.web.path = root.join("web.service").display().to_string();
         files.worker.path = root.join("worker@.service").display().to_string();
         let plan = SitePlan::new(&server("root"), &site, &files, None).unwrap();
-        let script = plan.commands()[1].script.clone();
+        let script = plan.commands()[2].script.clone();
         let command = RemoteCommand {
             key: "units".into(),
             script,
@@ -670,10 +717,10 @@ mod tests {
     #[test]
     fn refuses_unknown_placeholders_and_bad_sites() {
         let mut broken = templates();
-        broken.web.push_str("User={{user}}\n");
+        broken.web.push_str("Owner={{owner}}\n");
         let error = broken.render(&site(), 150).unwrap_err();
         assert!(
-            matches!(&error, TemplateError::Unfilled { placeholder, .. } if placeholder == "user"),
+            matches!(&error, TemplateError::Unfilled { placeholder, .. } if placeholder == "owner"),
             "{error}"
         );
         let bad = SiteTarget {
@@ -725,16 +772,27 @@ mod tests {
         assert!(
             root.commands()[0]
                 .script
-                .starts_with("set -eu\nexec runuser -u sokmo -- sh -c ")
+                .contains("useradd --create-home --home-dir \"$home\"")
         );
         assert!(
             root.commands()[1]
                 .script
+                .starts_with("set -eu\nexec runuser -u site_1 -- sh -c ")
+        );
+        assert!(
+            root.commands()[2]
+                .script
                 .contains("\nsystemctl enable 'app-example-com-web.service'")
         );
-        assert!(!root.commands()[1].script.contains("sudo"));
+        assert!(!root.commands()[2].script.contains("sudo"));
         let other = SitePlan::new(&server("ubuntu"), &site(), &files, None).unwrap();
-        assert!(other.commands()[2].script.starts_with("set -eu\nexec sudo -n sh -c "));
+        assert!(other.commands()[0].script.starts_with("set -eu\nexec sudo -n sh -c "));
+        assert!(
+            other.commands()[1]
+                .script
+                .starts_with("set -eu\nexec sudo -n -u site_1 -- sh -c ")
+        );
+        assert!(other.commands()[3].script.starts_with("set -eu\nexec sudo -n sh -c "));
     }
 
     #[tokio::test]
@@ -770,6 +828,7 @@ mod tests {
             .join(format!("sokmo-engine-env-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let site = SiteTarget {
+            user: "site_1".into(),
             base_dir: dir.join("app-example-com").display().to_string(),
             ..site()
         };
@@ -777,7 +836,14 @@ mod tests {
         let command = env_write_command(&server("sokmo"), &site, secret).unwrap();
         assert!(!command.script.contains("s3cret") && !command.display.contains("s3cret"));
         assert!(!format!("{command:?}").contains("s3cret"));
-        let exit = LocalRunner::new().run(&command).await.unwrap().wait().await.unwrap();
+        let exit = LocalRunner::new()
+            .with_path(switch_user_stub(&dir))
+            .run(&command)
+            .await
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
         assert!(exit.success());
         let path = dir.join("app-example-com/shared/.env");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), secret);
@@ -796,6 +862,7 @@ mod tests {
             .join(format!("sokmo-engine-env-key-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let site = SiteTarget {
+            user: "site_1".into(),
             base_dir: dir.join("app-example-com").display().to_string(),
             ..site()
         };
@@ -803,10 +870,12 @@ mod tests {
         std::fs::create_dir_all(env.parent().unwrap()).unwrap();
         std::fs::write(&env, "APP_ENV=production\nAPP_KEY=base64:c2VydmVyLWtleQ==\n").unwrap();
 
+        let path = switch_user_stub(&dir);
         let run = |contents: &'static str| {
             let command = env_write_command(&server("sokmo"), &site, contents).unwrap();
+            let path = path.clone();
             async move {
-                let mut running = LocalRunner::new().run(&command).await.unwrap();
+                let mut running = LocalRunner::new().with_path(&path).run(&command).await.unwrap();
                 let mut lines = Vec::new();
                 while let Some(line) = running.next_line().await {
                     lines.push(line.text);
@@ -851,8 +920,11 @@ mod tests {
         let SiteSetupOutcome::Failed { position, step, .. } = outcome else {
             panic!("expected a failure")
         };
-        assert_eq!((position, step), (3, "caddy"));
-        assert_eq!(runner.keys(), ["site.directories", "site.units", "site.caddy"]);
+        assert_eq!((position, step), (4, "caddy"));
+        assert_eq!(
+            runner.keys(),
+            ["site.user", "site.directories", "site.units", "site.caddy"]
+        );
         assert_eq!(lines.len(), 1);
     }
 }

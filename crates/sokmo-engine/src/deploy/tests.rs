@@ -23,7 +23,8 @@ fn site(runtime: Runtime) -> SiteTarget {
         domain: "example.com".into(),
         runtime,
         binary_name: "example-app".into(),
-        base_dir: "/home/sokmo/example-com".into(),
+        user: "site_1".into(),
+        base_dir: "/home/site_1/example-com".into(),
         port: 8000,
         health_path: "/up".into(),
         aliases: Vec::new(),
@@ -345,10 +346,11 @@ fn the_plan_has_8_steps_and_hides_the_signed_url() {
     assert!(!download.script.contains("s3cret"), "{}", download.script);
     let stdin = String::from_utf8(download.stdin.clone().expect("the URL on stdin")).unwrap();
     assert_eq!(stdin, "url = \"https://artifacts.example.net/a.zip?sig=s3cret\"\n");
-    assert!(download.script.contains("--proto '=https'"));
+    let script = unwrapped(&download.script);
+    assert!(script.contains("--proto '=https'"));
     // curl reads it from a file only the app user can read, which the download removes.
-    assert!(download.script.contains("(umask 077; cat > \"$src\")"));
-    assert!(download.script.contains("--config \"$src\""));
+    assert!(script.contains("(umask 077; cat > \"$src\")"));
+    assert!(script.contains("--config \"$src\""));
     assert!(download.script.contains("rm -f -- \"$src\""));
 }
 
@@ -386,11 +388,11 @@ fn root_does_not_use_sudo() {
     let script = &plan.command("restart").unwrap().script;
     assert!(script.contains("\nsystemctl restart"));
     assert!(!script.contains("sudo"));
-    // File work and app commands drop to the sokmo user, so the site stays owned by it.
+    // File work and app commands drop to the site user, so the site stays owned by it.
     for key in ["download", "link_shared", "migrate", "switch", "schedule_interrupt"] {
         let script = &plan.command(key).unwrap().script;
         assert!(
-            script.starts_with("set -eu\nexec runuser -u sokmo -- sh -c '"),
+            script.starts_with("set -eu\nexec runuser -u site_1 -- sh -c '"),
             "{key}: {script}"
         );
     }
@@ -405,11 +407,11 @@ fn root_does_not_use_sudo() {
         go.command("restart")
             .unwrap()
             .script
-            .contains("runuser -u sokmo -- sh -c ")
+            .contains("runuser -u site_1 -- sh -c ")
     );
     let rollback = plan.rollback_command(OLD).unwrap().script;
     assert!(
-        rollback.starts_with("set -eu\nrunuser -u sokmo -- sh -c '"),
+        rollback.starts_with("set -eu\nrunuser -u site_1 -- sh -c '"),
         "{rollback}"
     );
     assert!(rollback.contains("\nsystemctl restart 'example-com-web.service'"));
@@ -438,11 +440,13 @@ fn malicious_input_never_becomes_a_plan() {
             ..site(Runtime::Rust)
         },
         SiteTarget {
-            base_dir: "/home/sokmo/x/../../etc".into(),
+            user: "site_1".into(),
+            base_dir: "/home/site_1/x/../../etc".into(),
             ..site(Runtime::Rust)
         },
         SiteTarget {
-            base_dir: "/home/sokmo/$(id)".into(),
+            user: "site_1".into(),
+            base_dir: "/home/site_1/$(id)".into(),
             ..site(Runtime::Rust)
         },
         SiteTarget {
@@ -517,7 +521,7 @@ async fn a_manual_rollback_switches_restarts_and_checks() {
         runner.keys(),
         ["deploy.switch", "deploy.restart", "deploy.schedule_interrupt"]
     );
-    assert!(runner.history()[0].script.contains(&format!("sha='{OLD}'")));
+    assert!(unwrapped(&runner.history()[0].script).contains(&format!("sha='{OLD}'")));
     // A manual rollback never runs migrations.
     assert!(
         runner
@@ -543,6 +547,14 @@ async fn a_manual_rollback_switches_restarts_and_checks() {
 // The scripts themselves, run with `sh` against a temporary directory.
 // ---------------------------------------------------------------------------------------------
 
+/// The script a `... sh -c '<body>'` wrapper runs, with its single quotes undone.
+fn unwrapped(script: &str) -> String {
+    match script.split_once("sh -c '") {
+        Some((_, rest)) => rest.trim_end().trim_end_matches('\'').replace("'\\''", "'"),
+        None => script.to_owned(),
+    }
+}
+
 /// A temporary site with stub `systemctl`, `sudo` and `mv` programs, and a fake app binary that
 /// logs each command it gets.
 struct Lab {
@@ -565,9 +577,13 @@ impl Lab {
         }
         std::fs::write(root.join("site/shared/.env"), "APP_ENV=production\nAPP_KEY=\n").unwrap();
         let log = root.join("log");
+        // sudo -n [-u site_1 --] cmd: log a switch of user, then run the command as is.
         write_exec(
             &root.join("bin/sudo"),
-            "#!/bin/sh\n[ \"$1\" = -n ] && shift\nexec \"$@\"\n",
+            &format!(
+                "#!/bin/sh\n[ \"$1\" = -n ] && shift\nif [ \"$1\" = -u ]; then echo \"sudo -u $2\" >> '{log}'; shift 3; fi\nexec \"$@\"\n",
+                log = log.display()
+            ),
         );
         write_exec(
             &root.join("bin/systemctl"),
@@ -582,7 +598,7 @@ impl Lab {
             &root.join("bin/mv"),
             "#!/bin/sh\nif [ \"$1\" = -T ]; then\n  shift\n  if /bin/mv --version >/dev/null 2>&1; then exec /bin/mv -T \"$@\"; fi\n  exec /bin/mv -h \"$@\"\nfi\nexec /bin/mv \"$@\"\n",
         );
-        // runuser -u sokmo -- sh -c '...': log the switch of user, then run the command as is.
+        // runuser -u site_1 -- sh -c '...': log the switch of user, then run the command as is.
         write_exec(
             &root.join("bin/runuser"),
             &format!(
@@ -601,6 +617,7 @@ impl Lab {
 
     fn site(&self, runtime: Runtime) -> SiteTarget {
         SiteTarget {
+            user: "site_1".into(),
             base_dir: self.root.join("site").display().to_string(),
             ..site(runtime)
         }
@@ -958,7 +975,7 @@ async fn real_scripts_work_when_connected_as_root() {
 
     let log = lab.log();
     // download, link, migrate, switch, restart (queue:restart), interrupt; twice; plus the rollback's 3.
-    assert_eq!(log.matches("runuser -u sokmo").count(), 15, "{log}");
+    assert_eq!(log.matches("runuser -u site_1").count(), 15, "{log}");
     assert!(!log.contains("sudo"));
     assert_eq!(log.matches("queue:restart").count(), 3);
 }
