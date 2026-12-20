@@ -33,6 +33,12 @@ use crate::shell::quote;
 use crate::step::{self, Observer, PlannedStep, run_command_step};
 use crate::target::{Release, Runtime, ServerTarget, SiteTarget, redact_url, validate_artifact_url, validate_sha};
 
+/// How many byte ranges a large artifact downloads in at once.
+const DOWNLOAD_PARTS: u32 = 8;
+
+/// Artifacts at least this big (8 MiB) download in parallel ranges; smaller ones in one request.
+const PARALLEL_DOWNLOAD_FROM: u64 = 8 * 1024 * 1024;
+
 /// Settings for a deploy. The defaults follow the PRD.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeployOptions {
@@ -727,7 +733,44 @@ mkdir -- "$tmp"
 trap 'rm -rf -- "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 echo "Downloading the artifact"
-curl --disable --fail --silent --show-error --location --proto {scheme} --proto-redir {scheme} --retry 3 --connect-timeout 15 --output "$tmp/.artifact" --config -
+# The signed URL arrives on standard input as curl config. It stays in a file only the app user
+# can read, inside the partial release, and goes once the download is done.
+src="$tmp/.source"
+(umask 077; cat > "$src")
+get() {{ curl --disable --fail --silent --show-error --location --proto {scheme} --proto-redir {scheme} --retry 3 --connect-timeout 15 --config "$src" "$@"; }}
+# One connection to GitHub's artifact storage can be slow from far away (about 180 KB/s from
+# Singapore), so a large artifact downloads in parallel byte ranges when the storage serves them.
+size=$(get --range 0-0 --output /dev/null --dump-header - | tr -d '\r' | awk 'tolower($1) == "content-range:" {{ n = split($3, a, "/"); print a[n] }}' | tail -n 1)
+case "$size" in ''|*[!0-9]*) size=0 ;; esac
+parts={parts}
+if [ "$size" -ge {parallel_from} ]; then
+  echo "Downloading $size bytes in $parts parts"
+  chunk=$(( (size + parts - 1) / parts ))
+  i=0
+  pids=""
+  while [ "$i" -lt "$parts" ]; do
+    from=$(( i * chunk ))
+    to=$(( from + chunk - 1 ))
+    [ "$to" -lt "$size" ] || to=$(( size - 1 ))
+    get --range "$from-$to" --output "$tmp/.part$i" &
+    pids="$pids $!"
+    i=$(( i + 1 ))
+  done
+  for pid in $pids; do
+    wait "$pid" || fail "A part of the artifact download failed."
+  done
+  : > "$tmp/.artifact"
+  i=0
+  while [ "$i" -lt "$parts" ]; do
+    cat "$tmp/.part$i" >> "$tmp/.artifact"
+    rm -f -- "$tmp/.part$i"
+    i=$(( i + 1 ))
+  done
+  [ "$(wc -c < "$tmp/.artifact" | tr -d ' ')" -eq "$size" ] || fail "The artifact download came back with the wrong size."
+else
+  get --output "$tmp/.artifact"
+fi
+rm -f -- "$src"
 echo "Downloaded $(wc -c < "$tmp/.artifact" | tr -d ' ') bytes"
 if unzip -tq "$tmp/.artifact" >/dev/null 2>&1; then
   mkdir -- "$tmp/.unzipped"
@@ -754,6 +797,8 @@ echo "Release $sha is ready in $rel"
 "#,
             header = self.header(&release.sha),
             scheme = quote(scheme),
+            parts = DOWNLOAD_PARTS,
+            parallel_from = PARALLEL_DOWNLOAD_FROM,
         ))
     }
 
