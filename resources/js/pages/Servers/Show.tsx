@@ -448,25 +448,40 @@ export default function ServersShow({
                 </Card>
             )}
 
-            {server.host_key_fingerprint && !hostKeyMismatch && (
+            {(canManage || (server.host_key_fingerprint && !hostKeyMismatch)) && (
                 <Card as="section" aria-labelledby="danger-title" className="border-danger-line/60">
                     <CardHeader id="danger-title" title="Danger zone" icon="alert" />
-                    <div className="flex flex-wrap items-center gap-x-6 gap-y-3 border-t border-line px-4 py-3.5">
-                        <div className="flex min-w-0 flex-[1_1_320px] flex-col gap-0.5">
-                            <h3 className="text-[13px] font-medium text-fg">Re-trust the SSH host key</h3>
-                            <p className="text-[12.5px] text-fg-muted">
-                                Sokmo forgets the key it trusts and accepts whatever the server shows next time. Only
-                                after you rebuilt the server or changed its host keys on purpose.
-                            </p>
+                    {server.host_key_fingerprint && !hostKeyMismatch && (
+                        <div className="flex flex-wrap items-center gap-x-6 gap-y-3 border-t border-line px-4 py-3.5">
+                            <div className="flex min-w-0 flex-[1_1_320px] flex-col gap-0.5">
+                                <h3 className="text-[13px] font-medium text-fg">Re-trust the SSH host key</h3>
+                                <p className="text-[12.5px] text-fg-muted">
+                                    Sokmo forgets the key it trusts and accepts whatever the server shows next time.
+                                    Only after you rebuilt the server or changed its host keys on purpose.
+                                </p>
+                            </div>
+                            {canManage ? (
+                                <RetrustButton server={server} mismatch={false} />
+                            ) : (
+                                <span className="text-[12.5px] text-fg-muted">
+                                    Only owners and admins can re-trust a host key.
+                                </span>
+                            )}
                         </div>
-                        {canManage ? (
-                            <RetrustButton server={server} mismatch={false} />
-                        ) : (
-                            <span className="text-[12.5px] text-fg-muted">
-                                Only owners and admins can re-trust a host key.
-                            </span>
-                        )}
-                    </div>
+                    )}
+                    {canManage && (
+                        <div className="flex flex-wrap items-center gap-x-6 gap-y-3 border-t border-line px-4 py-3.5">
+                            <div className="flex min-w-0 flex-[1_1_320px] flex-col gap-0.5">
+                                <h3 className="text-[13px] font-medium text-fg">Remove from Sokmo</h3>
+                                <p className="text-[12.5px] text-fg-muted">
+                                    {sites.length > 0
+                                        ? `Move or remove its ${sites.length === 1 ? 'site' : `${sites.length} sites`} first.`
+                                        : 'Sokmo forgets the server, its setup record and metrics. The server itself keeps running until you delete it at its provider.'}
+                                </p>
+                            </div>
+                            <RemoveServerButton server={server} disabled={sites.length > 0} />
+                        </div>
+                    )}
                 </Card>
             )}
 
@@ -1393,6 +1408,54 @@ function RetrustButton({ server, mismatch }: { server: ServerDetail; mismatch: b
                 busy={busy}
             >
                 Re-trust host key
+            </ConfirmButton>
+        </div>
+    );
+}
+
+/** Takes the server off the panel, after a dialog that says the machine keeps running. */
+function RemoveServerButton({ server, disabled }: { server: ServerDetail; disabled: boolean }) {
+    const pageErrors = usePage().props.errors as Record<string, string | undefined> | undefined;
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+
+    function remove() {
+        router.delete(`/servers/${server.id}`, {
+            onStart: () => {
+                setBusy(true);
+                setError(null);
+            },
+            onError: (errors) => setError(Object.values(errors)[0] ?? 'Couldn’t remove the server.'),
+            onFinish: () => setBusy(false),
+        });
+    }
+
+    return (
+        <div className="flex flex-col items-start gap-2.5">
+            <FormAlert title="Couldn’t remove it" messages={[error, pageErrors?.server]} />
+            <ConfirmButton
+                icon="server"
+                variant="danger"
+                disabled={disabled}
+                question={`Remove ${server.name} from Sokmo?`}
+                description={
+                    <>
+                        <span className="block">
+                            Sokmo forgets this server: its setup steps, metrics and the SSH key it made for it.
+                        </span>
+                        <span className="mt-2 block">
+                            The server itself keeps running, and its root account still accepts that key. Delete the
+                            server at its provider, or remove the key from root’s authorized_keys, if you are done with
+                            it.
+                        </span>
+                    </>
+                }
+                confirmLabel="Remove server"
+                busyLabel="Removing…"
+                onConfirm={remove}
+                busy={busy}
+            >
+                Remove server
             </ConfirmButton>
         </div>
     );

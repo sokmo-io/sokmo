@@ -28,6 +28,7 @@ pub fn routes(route: &mut Router) {
         route.get("/servers/create", servers::create);
         route.post("/servers", servers::store);
         route.get("/servers/{server}", servers::show);
+        route.delete("/servers/{server}", servers::destroy);
         route.post("/servers/{server}/provision", server_provisions::store);
         route.delete("/servers/{server}/host-key", server_host_keys::destroy);
 

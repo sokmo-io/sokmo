@@ -7,6 +7,7 @@ use laravel::inertia::{self, Page, props};
 use laravel::model::create;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
+use laravel::validation::invalid;
 use serde::Serialize;
 
 use crate::config::sokmo::Sokmo;
@@ -229,4 +230,47 @@ impl ServerDetail {
             created_at: server.created_at,
         }
     }
+}
+
+/// Takes the server off the panel: its provisioning record, metrics and SSH key go with it. The
+/// machine itself is not touched, so it keeps running until it is deleted at its provider. A
+/// server that still has sites, or is being set up right now, stays.
+pub async fn destroy(Authenticated(user): Authenticated<User>, server: Server) -> laravel::Result<Redirect> {
+    user.authorize(ServerPolicy::delete, &server).await?;
+
+    let sites = Site::query()
+        .filter(Site::server_id.eq(server.id))
+        .order_by(Site::domain)
+        .pluck(Site::domain)
+        .await?;
+    if !sites.is_empty() {
+        invalid!(server => format!(
+            "{} still runs {}. Move or remove its sites first.",
+            server.name,
+            sites.join(", ")
+        ));
+    }
+    let setting_up = crate::models::ProvisionStep::query()
+        .filter(
+            crate::models::ProvisionStep::server_id.eq(server.id)
+                & crate::models::ProvisionStep::status.eq(StepStatus::Running),
+        )
+        .exists()
+        .await?;
+    if setting_up {
+        invalid!(server => "Sokmo is setting this server up right now. Wait for the step to finish, then remove it.");
+    }
+
+    let name = server.name.clone();
+    server.delete().await?;
+
+    AuditLog::user(&user, "server.delete", &name, "succeeded", None).await?;
+    inertia::flash(
+        "success",
+        format!(
+            "{name} is off the panel. The server itself still runs: delete it at its provider if you are done with it."
+        ),
+    )?;
+
+    Ok(redirect!(index))
 }

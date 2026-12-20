@@ -126,6 +126,10 @@ impl ServerPolicy {
     pub async fn provision(user: &User, server: &Server) -> laravel::Result<Access> {
         team_access(user, server.team_id, TeamRole::can_manage).await
     }
+
+    pub async fn delete(user: &User, server: &Server) -> laravel::Result<Access> {
+        team_access(user, server.team_id, TeamRole::can_manage).await
+    }
 }
 
 #[factory(Server)]
