@@ -2,7 +2,8 @@
 //!
 //! Each server gets its own ed25519 key pair, generated in-process with the RustCrypto `ssh-key`
 //! crate when the server is added: no `ssh-keygen` process and no key file on disk. The private key
-//! is stored encrypted in `servers.ssh_private_key`; it touches the disk only as a mode-600
+//! is stored encrypted in `servers.ssh_private_key`. Enrollment generates a separate key in
+//! `servers.agent_private_key`. Each touches disk only as a mode-600
 //! temporary file while a command runs (see [`crate::services::remote`]).
 //!
 //! It also reads the server's own host key, which Sokmo pins on first contact: [`known_host_key`]

@@ -1,6 +1,6 @@
 # Site templates
 
-The deploy engine renders these files for each site and writes them to the server. Each `{{name}}` is replaced with a plain string; nothing else in the files is templated.
+The helper embeds these templates and renders them locally on the server. For servers still using root the panel renders them with the same engine. Each `{{name}}` is replaced with a plain string; nothing else in the files is templated.
 
 ## Placeholders
 
@@ -24,7 +24,7 @@ Values are inserted unescaped, so the engine must check each against the pattern
 | Template | Installed as | Owner, mode | Then |
 |---|---|---|---|
 | `site-web.service` | `/etc/systemd/system/{{site}}-web.service` | root, 644 | `systemctl daemon-reload && systemctl enable --now {{site}}-web` |
-| `site-worker.service` | `/etc/systemd/system/{{site}}-worker@.service`, a template unit | root, 644 | `systemctl daemon-reload && systemctl enable {{site}}-worker@1.service … {{site}}-worker@N.service` for N workers (1 to 8); instances above N are stopped and disabled, and a `{{site}}-worker.service` left from before instances is removed |
+| `site-worker.service` | `/etc/systemd/system/{{site}}-worker@.service`, a template unit | root, 644 | `systemctl daemon-reload && systemctl enable {{site}}-worker@1.service … {{site}}-worker@N.service` for N workers (1 to 8); instances above N are stopped and disabled, and the helper refuses a conflicting legacy unit. Only the old root setup removes legacy units |
 | `Caddyfile.site` | `/etc/caddy/sites/{{site}}.caddy` | root, 644 | `caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile && systemctl reload caddy` |
 | `cron.scheduler` | `/etc/cron.d/sokmo-{{site}}` | root, 644 | nothing: cron reads `/etc/cron.d` every minute. The file must end with a newline. The line does nothing until the first deploy creates `current/` (`[ ! -d …/current ] ||`); after that, `MAILTO=""` and the `{ …; } 2>&1` group send all output to the journal |
 
@@ -58,15 +58,15 @@ Caddy serves the aliases exactly like the domain and gets a certificate for each
   releases/<sha>/storage -> {{base_dir}}/shared/storage
   releases/<sha>/.env    -> {{base_dir}}/shared/.env
   current -> releases/<sha>
-  shared/.env                     owner sokmo, mode 600
-  shared/storage/                 owner sokmo; app/ and logs/ inside
+  shared/.env                     owner {{user}}, mode 600
+  shared/storage/                 owner {{user}}; app/ and logs/ inside
 ```
 
 - **The units are `Type=exec`.** `systemctl start` and `restart` fail at once when the binary cannot be run (missing, not executable, built for another architecture), so the deploy's restart step fails instead of the health check timing out.
-- **`shared/storage` must exist before a unit starts.** It is listed in `ReadWritePaths=`, and systemd refuses to start a unit whose `ReadWritePaths=` directory is missing (status `226/NAMESPACE`).
+- **The site user creates storage.** Systemd binds only `/home/{{user}}` into its private view of `/home`. The mount source is an account home beneath root-owned `/home`. A site controls everything below that boundary, so the manager must never bind a storage path there.
 - **The app runs from `current/`.** `WorkingDirectory=` is how Laravel finds `public/`, `resources/` and `storage/`, and the `.env` it reads itself. `APP_BASE_PATH` is not needed.
-- **`.env` is read twice.** systemd loads it through `EnvironmentFile=`, and those values win over the app's own read of the `.env` link in its directory. The two parsers differ on some syntax: systemd does not strip a `# comment` after a value or expand `${OTHER_VAR}`. Write `.env` as plain `KEY=value` lines (double-quote a value only when it has spaces), with no inline comments or variable references. The scheduler and the commands the engine runs (`migrate`, `queue:restart`, `schedule:interrupt`, `key:generate`) see only the app's own read.
-- **`SERVER_HOST` and `SERVER_PORT` are fixed by the unit** (`127.0.0.1` and `{{port}}`), whatever `.env` says, so Caddy always finds the app. `APP_ENV=production`, `APP_DEBUG=false` and `SERVER_SHUTDOWN_TIMEOUT=20` are defaults that `.env` may override. If an app raises `SERVER_SHUTDOWN_TIMEOUT`, `TimeoutStopSec` (30) must be raised above it.
+- **The app loads `.env` from its release as the site user.** The service manager must never read the site-owned link with `EnvironmentFile=`. Confirm both Rust and Go pick up the release link on startup.
+- **`SERVER_HOST` and `SERVER_PORT` are fixed by the unit** (`127.0.0.1` and `{{port}}`), whatever `.env` says, so Caddy always finds the app. The web unit also sets `SERVER_SHUTDOWN_TIMEOUT=20`. The panel sets production and debug defaults in the application environment. If an app raises `SERVER_SHUTDOWN_TIMEOUT`, `TimeoutStopSec` (30) must be raised above it.
 
 ## What the site's `.env` should hold
 
@@ -96,6 +96,6 @@ The panel should warn when someone saves `APP_DEBUG=true`: debug pages show erro
 
 ## Hardening notes
 
-The units use systemd sandboxing that a Laravel for Rust or Go app does not notice: a read-only file system except `shared/storage` (`ProtectSystem=strict`), a private `/tmp`, no new privileges, no capabilities, and a system call filter (`@system-service`, denied calls fail with `EPERM` instead of killing the process). `MemoryDenyWriteExecute=` is left off because it breaks JIT-compiling libraries.
+The units use systemd sandboxing that a Laravel for Rust or Go app does not notice: a read-only system with write access to the site’s own home (`ProtectSystem=strict`), a private `/tmp`, no new privileges, no capabilities, and a system call filter (`@system-service`, denied calls fail with `EPERM` instead of killing the process). `MemoryDenyWriteExecute=` is left off because it breaks JIT-compiling libraries.
 
 If an app fails with "Operation not permitted" or "Read-only file system", check `journalctl -u {{site}}-web` and the `SystemCallFilter=` and `ReadWritePaths=` lines first.

@@ -1,0 +1,155 @@
+//! The panel and helper share this protocol. Paths and unit names are always derived locally.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{RemoteCommand, Runtime, SiteTarget, UNIT_RESTART_TIMEOUT, ValidationError, Workers};
+
+/// Login used after enrollment.
+pub const USER: &str = "sokmo-agent";
+/// The only command the agent can run as root.
+pub const HELPER: &str = "sudo -n /usr/local/sbin/sokmo-helper";
+/// Reject incompatible helpers before switching login.
+pub const PROTOCOL: u32 = 1;
+
+/// The site settings the helper needs to render its own templates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteSpec {
+    /// Immutable site row.
+    pub id: u64,
+    /// Public ID used as the database ownership mark.
+    pub owner: String,
+    /// File and unit stem.
+    pub slug: String,
+    /// Primary hostname.
+    pub domain: String,
+    /// Other hostnames serving the same site.
+    pub aliases: Vec<String>,
+    /// Redirect the counterpart of the primary hostname.
+    pub www_redirect: bool,
+    /// Local upstream port.
+    pub port: u16,
+    /// Executable inside a release.
+    pub binary_name: String,
+    /// Number of instances.
+    pub workers: u8,
+    /// Ordered queue names.
+    pub queues: Vec<String>,
+}
+
+impl SiteSpec {
+    /// Reconstruct the target from untrusted JSON. Runtime and health path don't affect rendering.
+    pub fn target(&self) -> Result<SiteTarget, ValidationError> {
+        let user = crate::database::database_name(self.id);
+        let site = SiteTarget {
+            base_dir: format!("/home/{user}/{}", self.slug),
+            user,
+            runtime: Runtime::Rust,
+            health_path: "/up".into(),
+            domain: self.domain.clone(),
+            aliases: self.aliases.clone(),
+            www_redirect: self.www_redirect,
+            binary_name: self.binary_name.clone(),
+            port: self.port,
+            workers: Workers {
+                count: self.workers,
+                queues: self.queues.clone(),
+            },
+        };
+        site.validate()?;
+        if self.id == 0
+            || !crate::database::valid_owner(&self.owner)
+            || site.slug() != self.slug
+            || matches!(self.slug.as_str(), "panel" | "sokmo" | "sokmo-panel" | "panel-new")
+        {
+            return Err(ValidationError::Registration);
+        }
+        if matches!(site.port, 2019 | 5432 | 8000) {
+            return Err(ValidationError::ReservedPort(site.port));
+        }
+        Ok(site)
+    }
+}
+
+/// Register the site before database creation or any command as the site's user.
+pub fn apply(id: u64, owner: String, site: &SiteTarget) -> Result<RemoteCommand, ValidationError> {
+    let spec = SiteSpec {
+        id,
+        owner,
+        slug: site.slug().into(),
+        domain: site.domain.clone(),
+        aliases: site.aliases.clone(),
+        www_redirect: site.www_redirect,
+        port: site.port,
+        binary_name: site.binary_name.clone(),
+        workers: site.workers.count,
+        queues: site.workers.queues.clone(),
+    };
+    let target = spec.target()?;
+    if target.user != site.user || target.base_dir != site.base_dir {
+        return Err(ValidationError::Registration);
+    }
+    Ok(RemoteCommand {
+        key: "site.apply".into(),
+        display: format!("apply site {id}"),
+        script: format!("{HELPER} site apply"),
+        stdin: Some(serde_json::to_vec(&spec).map_err(|_| ValidationError::Registration)?),
+        timeout: UNIT_RESTART_TIMEOUT,
+    })
+}
+
+/// Root-only enrollment. Only the public key and import approvals appear in argv.
+pub fn bootstrap(binary: Vec<u8>, key: &str, imports: &str) -> RemoteCommand {
+    use crate::shell::quote;
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(&binary);
+    RemoteCommand {
+        key: "provision.agent".into(),
+        script: format!(
+            "env SOKMO_HELPER_SHA256={digest:x} SOKMO_AGENT_KEY={} SOKMO_IMPORTS={} bash -c {} 08-agent.sh",
+            quote(key),
+            quote(imports),
+            quote(include_str!("../../../ops/provision/08-agent.sh"))
+        ),
+        display: "bash ops/provision/08-agent.sh".into(),
+        stdin: Some(binary),
+        timeout: std::time::Duration::from_secs(180),
+    }
+}
+
+/// The old key was installed on both accounts. Edit each file as its owner,
+/// leaving other keys alone and keeping the bootstrap login until the last rename.
+pub fn retire_key(key: &str) -> RemoteCommand {
+    use crate::shell::quote;
+    let filter = r#"set -eu
+if [ "$1" = /home/sokmo/.ssh ] && [ ! -e "$1/authorized_keys" ]; then exit 0; fi
+cd "$1"
+test -f authorized_keys
+test ! -L authorized_keys
+umask 077
+tmp=$(mktemp .authorized_keys.XXXXXX)
+awk -v blob="$2" '{ for(i=2;i<=NF;i++) if($i==blob && $(i-1)=="ssh-ed25519") next; print }' authorized_keys > "$tmp"
+mv -fT "$tmp" authorized_keys"#;
+    let blob = quote(key.split_whitespace().nth(1).unwrap_or_default());
+    RemoteCommand {
+        key: "agent.retire_key".into(),
+        script: format!(
+            "set -eu\ncd /\nrm -f /var/lib/sokmo/imports\nrunuser -u sokmo -- /usr/bin/dash -c {0} retire /home/sokmo/.ssh {blob}\nexec /usr/bin/dash -c {0} retire /root/.ssh {blob}",
+            quote(filter)
+        ),
+        display: "Retire the panel bootstrap key".into(),
+        stdin: None,
+        timeout: std::time::Duration::from_secs(30),
+    }
+}
+
+/// Verify the new key and sudo policy over a separate connection.
+pub fn version() -> RemoteCommand {
+    RemoteCommand {
+        key: "agent.version".into(),
+        script: format!("{HELPER} version"),
+        display: "Check the agent protocol".into(),
+        stdin: None,
+        timeout: std::time::Duration::from_secs(30),
+    }
+}

@@ -221,3 +221,23 @@ async fn deployers_cannot_re_trust_a_server(app: Application) -> laravel::Result
 
     Ok(())
 }
+
+#[laravel::test]
+async fn the_agent_uses_its_own_key_and_the_pinned_host(_app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let mut server = server_with_key(&team).await?;
+    let ssh = FakeSsh::new(&host_key());
+    ssh.remote().connect(&server).await?;
+    server = Server::find_or_fail(server.id).await?;
+    update!(server {
+        ssh_user: "sokmo-agent",
+        agent_private_key: "agent-key"
+    })
+    .await?;
+    let connection = ssh.remote().connect(&server).await?;
+    assert_eq!(connection.target.user, "sokmo-agent");
+    assert_eq!(std::fs::read_to_string(&connection.target.key_path)?, "agent-key\n");
+    assert!(commands::capture(&*connection.runner, &uptime()).await?.succeeded);
+    assert_eq!(ssh.modes(), ["accept-new", "yes"]);
+    Ok(())
+}

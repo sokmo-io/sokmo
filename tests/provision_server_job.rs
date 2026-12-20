@@ -25,8 +25,12 @@ async fn statuses(server: &Server) -> laravel::Result<Vec<StepStatus>> {
 }
 
 #[laravel::test]
-async fn provisioning_runs_the_seven_ops_scripts_as_root(app: Application) -> laravel::Result<()> {
+async fn provisioning_bootstraps_root_and_verifies_the_agent(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);
+    runner.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout("sokmo-helper 0.1.0 protocol 1"),
+    );
     runner.on_key(
         "provision.postgresql",
         FakeResponse::ok()
@@ -49,6 +53,9 @@ async fn provisioning_runs_the_seven_ops_scripts_as_root(app: Application) -> la
             "provision.postgresql",
             "provision.firewall",
             "provision.caddy",
+            "provision.agent",
+            "agent.version",
+            "agent.retire_key",
         ]
     );
     let history = runner.history();
@@ -68,8 +75,11 @@ async fn provisioning_runs_the_seven_ops_scripts_as_root(app: Application) -> la
 
     let server = Server::find_or_fail(server.id).await?;
     assert_eq!(server.status, ServerStatus::Ready);
-    assert_eq!(server.provision_step, 7);
-    assert_eq!(statuses(&server).await?, vec![StepStatus::Ok; 7]);
+    assert_eq!(server.provision_step, 8);
+    assert_eq!(server.ssh_user, "sokmo-agent");
+    assert!(server.agent_private_key.is_some());
+    assert_eq!(history[7].stdin.as_deref(), Some(b"fake-helper".as_slice()));
+    assert_eq!(statuses(&server).await?, vec![StepStatus::Ok; 8]);
     let postgres = ProvisionStep::first_where(ProvisionStep::server_id.eq(server.id) & ProvisionStep::position.eq(5))
         .await?
         .or_abort(404)?;
@@ -87,6 +97,10 @@ async fn provisioning_runs_the_seven_ops_scripts_as_root(app: Application) -> la
 #[laravel::test]
 async fn a_failed_step_stops_provisioning_and_a_retry_continues_there(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);
+    runner.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout("sokmo-helper 0.1.0 protocol 1"),
+    );
     runner.on_key(
         "provision.postgresql",
         FakeResponse::exit(3).stderr("[err] the PGDG key fingerprint did not match"),
@@ -108,20 +122,36 @@ async fn a_failed_step_stops_provisioning_and_a_retry_continues_there(app: Appli
             .contains("fingerprint did not match")
     );
     let mut expected = vec![StepStatus::Ok; 4];
-    expected.extend([StepStatus::Failed, StepStatus::Pending, StepStatus::Pending]);
+    expected.extend([
+        StepStatus::Failed,
+        StepStatus::Pending,
+        StepStatus::Pending,
+        StepStatus::Pending,
+    ]);
     assert_eq!(statuses(&failed).await?, expected);
 
     let retry = support::FakeRemote::new().install(&app);
+    retry.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout("sokmo-helper 0.1.0 protocol 1"),
+    );
     app.job(ProvisionServer { server: failed }).await.assert_succeeded();
 
     assert_eq!(
         retry.keys(),
-        ["provision.postgresql", "provision.firewall", "provision.caddy"]
+        [
+            "provision.postgresql",
+            "provision.firewall",
+            "provision.caddy",
+            "provision.agent",
+            "agent.version",
+            "agent.retire_key"
+        ]
     );
     let ready = Server::find_or_fail(server.id).await?;
     assert_eq!(ready.status, ServerStatus::Ready);
     assert!(ready.provision_error.is_none());
-    assert_eq!(statuses(&ready).await?, vec![StepStatus::Ok; 7]);
+    assert_eq!(statuses(&ready).await?, vec![StepStatus::Ok; 8]);
 
     Ok(())
 }
@@ -176,6 +206,10 @@ fn panel_ip_invalid() -> Application {
 #[laravel::test(app = panel_ip_set)]
 async fn the_panel_ip_reaches_the_firewall_step(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);
+    runner.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout("sokmo-helper 0.1.0 protocol 1"),
+    );
     let server = new_server().await?;
 
     app.job(ProvisionServer { server }).await.assert_succeeded();
@@ -194,12 +228,16 @@ async fn the_panel_ip_reaches_the_firewall_step(app: Application) -> laravel::Re
 #[laravel::test]
 async fn without_a_panel_ip_the_variable_is_not_sent(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);
+    runner.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout("sokmo-helper 0.1.0 protocol 1"),
+    );
     let server = new_server().await?;
 
     app.job(ProvisionServer { server }).await.assert_succeeded();
 
     // The variables come before `bash -c`; the scripts themselves mention the name.
-    for command in runner.history() {
+    for command in runner.history().into_iter().take(8) {
         let (assignments, _) = command.script.split_once(" bash -c ").expect("a provision step");
         assert!(!assignments.contains("SOKMO_PANEL_IP"));
     }
@@ -210,6 +248,10 @@ async fn without_a_panel_ip_the_variable_is_not_sent(app: Application) -> larave
 #[laravel::test(app = panel_ip_invalid)]
 async fn a_panel_ip_that_is_not_an_address_stops_before_any_step(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);
+    runner.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout("sokmo-helper 0.1.0 protocol 1"),
+    );
     let server = new_server().await?;
 
     app.job(ProvisionServer { server: server.clone() })
@@ -227,5 +269,26 @@ async fn a_panel_ip_that_is_not_an_address_stops_before_any_step(app: Applicatio
             .contains("SOKMO_PANEL_IP must be IP addresses or networks")
     );
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn incompatible_helper_keeps_the_bootstrap_identity(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout("sokmo-helper 0.2.0 protocol 2"),
+    );
+    let server = new_server().await?;
+    app.job(ProvisionServer { server: server.clone() })
+        .await
+        .assert_succeeded();
+    let failed = Server::find_or_fail(server.id).await?;
+    assert_eq!(failed.status, ServerStatus::Failed);
+    assert_eq!(failed.ssh_user, "root");
+    assert_eq!(failed.provision_step, 7);
+    assert_eq!(statuses(&failed).await?[7], StepStatus::Failed);
+    assert!(failed.provision_error.unwrap().contains("incompatible"));
+    assert_eq!(runner.keys().last().unwrap(), "agent.version");
     Ok(())
 }

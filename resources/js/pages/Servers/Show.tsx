@@ -90,7 +90,7 @@ export default function ServersShow({
     const items = checklist(steps, waiting);
     const done = items.filter((item) => item.state === 'ok' || item.state === 'skipped').length;
 
-    useLivePoll(provisioning, 3000, ['server', 'steps', 'sites', 'fleet']);
+    useLivePoll(provisioning || server.switching_agent, 3000, ['server', 'steps', 'sites', 'fleet']);
 
     function provision() {
         router.post(
@@ -241,7 +241,7 @@ export default function ServersShow({
                                 <p className="text-[13px] leading-relaxed">
                                     Press Start. Sokmo connects over SSH
                                     {server.ssh_port && server.ssh_port !== 22 ? ` on port ${server.ssh_port}` : ''} and
-                                    works through the seven steps below.
+                                    works through the eight steps below.
                                 </p>
                                 {canManage ? (
                                     <>
@@ -340,6 +340,58 @@ export default function ServersShow({
                             )}
                         </div>
                     )}
+                </Card>
+            )}
+
+            {ready && (
+                <Card>
+                    <CardHeader title="Panel SSH access" />
+                    <div
+                        className="flex flex-col items-start gap-3 px-4 pb-4 text-[13px] text-fg-muted"
+                        aria-live="polite"
+                    >
+                        {server.ssh_user === 'sokmo-agent' ? (
+                            <p>
+                                Sokmo connects as <InlineCode>sokmo-agent</InlineCode>. Root SSH login remains enabled.
+                            </p>
+                        ) : (
+                            <>
+                                <p>
+                                    Sokmo connects as root. Switching replaces the panel’s root key with a restricted
+                                    agent key and reapplies each site’s services. Your own SSH keys stay in place.
+                                </p>
+                                <FormAlert
+                                    title="Couldn’t switch to the agent"
+                                    messages={[server.agent_error, pageErrors?.server]}
+                                />
+                                {canManage && server.agent_error && server.public_key && (
+                                    <details>
+                                        <Summary>Check the panel’s bootstrap key</Summary>
+                                        <PublicKey value={server.public_key} />
+                                    </details>
+                                )}
+                                {canManage && (
+                                    <Button
+                                        loading={server.switching_agent || starting}
+                                        loadingText="Switching…"
+                                        onClick={() =>
+                                            router.post(
+                                                `/servers/${server.id}/agent`,
+                                                {},
+                                                {
+                                                    preserveScroll: true,
+                                                    onStart: () => setStarting(true),
+                                                    onFinish: () => setStarting(false),
+                                                },
+                                            )
+                                        }
+                                    >
+                                        Switch to the Sokmo agent
+                                    </Button>
+                                )}
+                            </>
+                        )}
+                    </div>
                 </Card>
             )}
 

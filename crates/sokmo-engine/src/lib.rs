@@ -43,6 +43,8 @@
 //! Nothing here touches the panel's database: the observer and the outcome are how results get
 //! out.
 
+pub mod agent;
+pub mod database;
 pub mod deploy;
 pub mod error;
 pub mod health;

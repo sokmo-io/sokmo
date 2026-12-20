@@ -77,20 +77,20 @@ Sokmo is written in Rust, so it should feel instant and stay light on small serv
 
 ### 1.2 No permanent root SSH
 
+**Stage 1 implemented and checked on an Ubuntu 24.04 droplet (20 Dec 2026):** the switch, a deploy, logs and restarts through the agent work; sudo refuses root, postgres, other users, other shells, `-E` and sudoedit; the helper refuses a taken domain or port, port 22, panel names, a changed identity, unknown fields and path tricks. Still to test: a fresh provision ending in the switch, an interrupted switch, and Caddy recovery. Root SSH stays enabled. New servers enroll at the end of provisioning. Owners and admins can use **Switch to the Sokmo agent** on existing servers. Until then those servers continue to use root.
+
 | Identity | Used for |
 |---|---|
-| `root` | First connection only (bootstrap) and emergency recovery from the provider's console. |
-| `sokmo-agent` | Everything the panel does afterwards. Its only sudo right is one root-owned helper, `/usr/local/sbin/sokmo-helper`, whose subcommands validate every argument (`unit restart site_12 web`, `caddy reload`, `pg create-db site_12`, ...). No `sudo sh`. |
-| `site_<id>` | One site, as above. |
+| `root` | Bootstrap and recovery with an independent administrator key. Enrollment retires the panel’s old key from root and `sokmo`. |
+| `sokmo-agent` | Per-server SSH key with `restrict`, health checks, the fixed root helper, and dash as a member of `sokmo-sites`. |
+| `site_<id>` | One site’s files, environment, releases and processes. The primary group stays private. |
 | Developer accounts | Named people with their own keys, limited to the sites they are given, no sudo by default. |
 
-Flow for a beginner:
+The panel checks the pinned host key, helper protocol and every site registration before switching. The helper validates each operation against a root-owned registry, embeds its templates, and filters logs by UID. Confirm effective sudo and SSH restrictions, imported sites, interrupted enrollment, key retirement, deployment, rollback, file collisions and recovery on disposable Ubuntu 24.04 hosts before release.
 
-1. They add the server with root once, as today.
-2. Provisioning creates `sokmo-agent` and the helper, switches the panel to it, checks it works, and then turns root SSH login off.
-3. The server page shows "Root login is off ✓".
+**Stage 2 planned.** Publish architecture-specific helper packages through a signed APT repository at `apt.sokmo.io`. Verify the trust anchor independently, use a dedicated `Signed-By` key and package pinning, keep signing credentials off panels, and install compatible releases through a root-owned timer with downgrade protection.
 
-Existing servers get an "Upgrade security" button that does the same, with the same checks. Removing a server also removes the panel's key from it.
+Then add an optional **Turn off root login** button. Require a verified independent human administrator key and sudo access. Keep the original session open, schedule rollback, validate `sshd -t` and effective `sshd -T -C` settings, reload, then reconnect independently before cancelling rollback. Explain provider rescue requirements. Removing a server should revoke the agent key.
 
 ### 1.3 Developer SSH keys
 
@@ -282,7 +282,12 @@ Either way, the channel form tests the connection by sending a real message.
 
 ## Project structure
 
-- Move the repositories to a GitHub organization, so the project does not hang on one personal account. The decision on its name, and the move, sit with the owner.
+- **Done (20 Dec 2026):** the repositories live in the GitHub organization `sokmo-io`.
+- Repositories for the parts Sokmo builds itself, with plain names:
+  - `sokmo-io/sokmo`: the panel, the engine, the helper and the MCP server (private until release).
+  - `sokmo-io/apt`: public; builds, signs and publishes the `.deb` packages (the helper first) to `apt.sokmo.io`. Public, so servers download without a token and its Actions minutes are free.
+  - `sokmo-io/proxy`: the Pingora web server (Phase 4), when work on it starts.
+  - `sokmo-io/sokmo-hello`: the test app.
 - Split reusable parts into their own crates and repositories when another project needs them, not before. Candidates are the deploy and provision engine, the GitHub App client, the MCP server and the future proxy. Until then they stay in this workspace, where changes are cheap.
 
 ## Order of work

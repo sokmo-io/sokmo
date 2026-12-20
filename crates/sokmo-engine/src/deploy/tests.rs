@@ -581,7 +581,7 @@ impl Lab {
         write_exec(
             &root.join("bin/sudo"),
             &format!(
-                "#!/bin/sh\n[ \"$1\" = -n ] && shift\nif [ \"$1\" = -u ]; then echo \"sudo -u $2\" >> '{log}'; shift 3; fi\nexec \"$@\"\n",
+                "#!/bin/sh\n[ \"$1\" = -n ] && shift\nif [ \"$1\" = -u ]; then echo \"sudo -u $2\" >> '{log}'; shift 3; exec sh \"$@\"; fi\nexec \"$@\"\n",
                 log = log.display()
             ),
         );
@@ -1385,4 +1385,27 @@ fn restarting_waits_longer_than_a_worker_may_take_to_stop() {
     let restart = plan.command("restart").unwrap();
     let stop = Duration::from_secs(u64::from(crate::site::WORKER_STOP_SECS));
     assert!(restart.timeout > stop, "{:?} <= {stop:?}", restart.timeout);
+}
+
+#[test]
+fn agent_restarts_through_the_helper_even_on_rollback() {
+    let plan = DeployPlan::new(
+        &server("sokmo-agent"),
+        site(Runtime::Go),
+        release(NEW),
+        DeployOptions::default(),
+    )
+    .unwrap();
+    for command in [
+        plan.command(keys::RESTART).unwrap(),
+        &plan.rollback_command(OLD).unwrap(),
+    ] {
+        assert!(
+            command
+                .script
+                .contains("sudo -n /usr/local/sbin/sokmo-helper unit 1 restart all")
+        );
+        assert!(command.script.contains("sudo -n -u site_1 /usr/bin/dash -c "));
+        assert!(!command.script.contains("systemctl"));
+    }
 }

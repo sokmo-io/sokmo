@@ -36,7 +36,7 @@ impl SetUpSite {
             return Ok(());
         }
 
-        let Some(mut site) = claim(self.site.id).await? else {
+        let Some(mut site) = claim(self.site.server_id, self.site.id).await? else {
             return Ok(());
         };
 
@@ -79,8 +79,16 @@ impl SetUpSite {
 }
 
 /// Marks the setup as running, unless a deploy of the site is queued or running.
-async fn claim(site_id: u64) -> laravel::Result<Option<Site>> {
+async fn claim(server_id: u64, site_id: u64) -> laravel::Result<Option<Site>> {
     db::transaction(async |_| {
+        let server = Server::query()
+            .filter(Server::id.eq(server_id))
+            .lock_for_update()
+            .first_or_fail()
+            .await?;
+        if server.switching_agent {
+            return Ok(None);
+        }
         let mut site = Site::query()
             .filter(Site::id.eq(site_id))
             .lock_for_update()
@@ -119,6 +127,10 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     let target = site.target()?;
     let connection = remote.connect(&server).await?;
 
+    if connection.agent() {
+        let apply = sokmo_engine::agent::apply(site.id, site.public_id.to_string(), &target)?;
+        commands::require(&connection, &apply).await?;
+    }
     create_database(&connection, site).await?;
 
     let environment = with_missing(
@@ -130,6 +142,11 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     })
     .await?;
 
+    if connection.agent() {
+        let directories = sokmo_engine::site::agent_directories(&target, environment)?;
+        commands::require(&connection, &directories).await?;
+        return environments::push(&connection, site).await;
+    }
     let templates = SiteTemplates::from_dir(&laravel::config().app.base_path.join("ops/templates"))
         .map_err(|error| laravel::Error::msg(format!("Sokmo could not read its site templates: {error}")))?;
     let files = templates.render(&target, sokmo_engine::WORKER_STOP_SECS)?;
@@ -160,11 +177,12 @@ async fn create_database(connection: &Connection, site: &mut Site) -> laravel::R
     let name = commands::database_name(site.id);
     let password = laravel::str::random(32);
     let owner = site.public_id.to_string();
-    let created = commands::capture(
-        &*connection.runner,
-        &commands::create_database(&name, &password, &owner)?,
-    )
-    .await?;
+    let command = if connection.agent() {
+        commands::agent_database(site.id, &password)?
+    } else {
+        commands::create_database(&name, &password, &owner)?
+    };
+    let created = commands::capture(&*connection.runner, &command).await?;
     if !created.succeeded {
         let reason = created.last_line().replace(&password, "[redacted]");
         return Err(laravel::Error::msg(format!(

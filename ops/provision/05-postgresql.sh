@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sokmo provision step 5/7: PostgreSQL.
+# Sokmo provision step 5/8: PostgreSQL.
 # Adds the PostgreSQL project's apt repository (PGDG), installs the major version
 # in SOKMO_POSTGRES_VERSION (17, 18 or 19; 18 when unset) and makes sure its
 # cluster runs on port 5432, listening on localhost only. Lets unattended-upgrades

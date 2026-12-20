@@ -286,6 +286,11 @@ async fn provisioning_reports_ready_and_failed_servers(app: Application) -> lara
     .await?;
     let _http = slack_fake();
 
+    // Provisioning ends by switching to the agent, which checks the helper's protocol.
+    runner.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout("sokmo-helper 0.1.0 protocol 1"),
+    );
     let ready = new_server(&team).await?;
     app.job(ProvisionServer { server: ready.clone() })
         .await

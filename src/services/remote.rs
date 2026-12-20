@@ -1,7 +1,7 @@
 //! Running commands on a team's servers through the `sokmo-engine` crate.
 //!
-//! [`Remote`] is the seam: production binds [`SshRemote`], which logs in as `root` over the system
-//! `ssh` binary (the engine drops to each site's own user with `runuser` where it should), and tests
+//! [`Remote`] is the seam: production binds [`SshRemote`], which uses the enrolled SSH identity over the system
+//! `ssh` binary (the engine uses `runuser` or restricted sudo to run as each site), and tests
 //! swap in a remote over the engine's `FakeRunner`.
 //!
 //! The server's private key is decrypted only for the length of a [`Connection`]: it is written to
@@ -29,10 +29,6 @@ use tempfile::NamedTempFile;
 use crate::models::Server;
 use crate::services::{commands, ssh_keys};
 
-/// The user Sokmo logs in as. Provisioning and site setup need root; the engine runs app commands
-/// as each site's own user itself.
-pub const SSH_USER: &str = "root";
-
 /// An open way to run commands on one server.
 pub struct Connection {
     pub target: ServerTarget,
@@ -43,6 +39,10 @@ pub struct Connection {
 }
 
 impl Connection {
+    pub fn agent(&self) -> bool {
+        self.target.user == sokmo_engine::agent::USER
+    }
+
     /// A connection over any runner, for fakes. Nothing is written to disk.
     pub fn new(target: ServerTarget, runner: Arc<dyn Runner>) -> Self {
         Self {
@@ -55,8 +55,16 @@ impl Connection {
 
 #[async_trait]
 pub trait Remote: Send + Sync {
-    /// Opens a connection to the server as [`SSH_USER`].
+    /// Opens a connection to the server with its selected key.
     async fn connect(&self, server: &Server) -> laravel::Result<Connection>;
+
+    /// The release ships a Linux helper beside the provisioning scripts.
+    async fn helper_binary(&self) -> laravel::Result<Vec<u8>> {
+        let path = laravel::config().app.base_path.join("ops/sokmo-helper");
+        tokio::fs::read(&path)
+            .await
+            .map_err(|e| laravel::Error::msg(format!("Cannot read {} ({e})", path.display())))
+    }
 
     /// Sends the `GET /up` health checks.
     fn health(&self) -> Arc<dyn HealthChecker>;
@@ -156,7 +164,12 @@ pub fn known_hosts_line(target: &ServerTarget, key: &str) -> String {
 #[async_trait]
 impl Remote for SshRemote {
     async fn connect(&self, server: &Server) -> laravel::Result<Connection> {
-        let Some(private_key) = &server.ssh_private_key else {
+        let key = match server.ssh_user.as_str() {
+            "root" => &server.ssh_private_key,
+            sokmo_engine::agent::USER => &server.agent_private_key,
+            _ => return Err(laravel::Error::msg("Unknown server SSH identity")),
+        };
+        let Some(private_key) = key else {
             return Err(laravel::Error::msg(format!(
                 "Sokmo has no SSH key for {}. Remove the server and add it again.",
                 server.name
@@ -167,7 +180,7 @@ impl Remote for SshRemote {
         let target = ServerTarget {
             host: server.ip_address.to_string(),
             port: u16::try_from(server.ssh_port).map_err(|_| laravel::Error::msg("The SSH port is not valid."))?,
-            user: SSH_USER.to_owned(),
+            user: server.ssh_user.clone(),
             key_path: key.path().to_owned(),
         };
         target.validate()?;

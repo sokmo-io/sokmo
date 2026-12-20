@@ -308,7 +308,7 @@ pub struct Server {
     pub size_label: Option<String>,
     /// The provisioning state.
     pub status: ServerStatus,
-    /// The provisioning step reached, 0 to 7.
+    /// The provisioning step reached, 0 to 8.
     pub provision_step: u8,
 }
 

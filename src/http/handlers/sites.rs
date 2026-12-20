@@ -267,6 +267,9 @@ pub async fn store(
             .first_or_fail()
             .await?;
 
+        if server.switching_agent {
+            invalid!(server_id => "Wait for the server to finish switching to the agent.");
+        }
         // The slug names the site's directory, units and database on the server, so two sites of a
         // server must not share one (`a-b.com` and `a.b.com` would).
         let slug = SiteTarget::slug_for_domain(&input.domain);
@@ -421,7 +424,19 @@ pub async fn update(
     )
     .await?;
 
-    update!(site { ..&input }).await?;
+    db::transaction(async |_| {
+        let server = Server::query()
+            .filter(Server::id.eq(site.server_id))
+            .lock_for_update()
+            .first_or_fail()
+            .await?;
+        if server.switching_agent {
+            invalid!(domain => "Wait for the server to finish switching to the agent.");
+        }
+        update!(site { ..&input }).await?;
+        Ok(())
+    })
+    .await?;
     if site.setup_status != SetupStatus::Pending {
         SetUpSite { site: site.clone() }.dispatch().await?;
     }

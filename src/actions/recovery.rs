@@ -139,6 +139,27 @@ async fn lost_setups() -> laravel::Result<usize> {
 
 async fn lost_provisions() -> laravel::Result<usize> {
     let cutoff = laravel::now().minus(PROVISION_LOST_AFTER_MINUTES.minutes());
+    let interrupted = Server::query()
+        .filter(Server::switching_agent.eq(true) & Server::updated_at.lt(&cutoff))
+        .get()
+        .await?;
+    for mut server in interrupted {
+        update!(server {
+            switching_agent: false,
+            agent_error: Some(LOST)
+        })
+        .await?;
+        create!(AuditLog {
+            team_id: server.team_id,
+            actor_type: ActorType::Sokmo,
+            actor_name: "Sokmo",
+            action: "server.agent",
+            target: &server.name,
+            result: "failed",
+            meta: Some(json!({"reason":"lost"})),
+        })
+        .await?;
+    }
     let stuck_steps = ProvisionStep::query()
         .filter(ProvisionStep::status.eq(StepStatus::Running) & ProvisionStep::updated_at.lt(cutoff))
         .get()

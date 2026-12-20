@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use sokmo_engine::agent::HELPER;
 use sokmo_engine::shell::quote;
 use sokmo_engine::{RemoteCommand, Runner, SiteTarget};
 
@@ -47,69 +48,37 @@ pub async fn capture(runner: &dyn Runner, command: &RemoteCommand) -> laravel::R
     })
 }
 
-/// A PostgreSQL identifier Sokmo made: lowercase letters, digits and `_`, starting with a letter.
-pub fn is_identifier(name: &str) -> bool {
-    (1..=63).contains(&name.len())
-        && name.starts_with(|c: char| c.is_ascii_lowercase())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+pub async fn require(connection: &super::remote::Connection, command: &RemoteCommand) -> laravel::Result<Captured> {
+    let result = capture(&*connection.runner, command).await?;
+    if !result.succeeded {
+        return Err(laravel::Error::msg(format!(
+            "{} failed ({}): {}",
+            command.display,
+            result.exit,
+            result.last_line()
+        )));
+    }
+    Ok(result)
 }
 
-/// The database and role name for a site, from its row ID: `site_12`. A site's ID never changes and
-/// no two sites share one, unlike names made from domains (`1.example.com` and `s-1.example.com`
-/// once both became `s_1_example_com`).
-pub fn database_name(site_id: u64) -> String {
-    format!("site_{site_id}")
+pub fn agent_database(id: u64, password: &str) -> laravel::Result<RemoteCommand> {
+    Ok(RemoteCommand {
+        key: "site.database".into(),
+        script: format!("{HELPER} db create {id}"),
+        display: format!("create database for site {id}"),
+        stdin: Some(serde_json::to_vec(&serde_json::json!({"password":password}))?),
+        timeout: Duration::from_secs(60),
+    })
 }
+
+pub use sokmo_engine::database::{database_name, is_identifier};
 
 /// Creates the role and database `name` (the role owns the database) and sets the role's password,
 /// as the `postgres` superuser. The role carries `owner` in its comment, so a second run for the same
 /// site carries on where the first stopped, while a role or database of that name that Sokmo did not
 /// make for this site stops the setup instead of being taken over.
 pub fn create_database(name: &str, password: &str, owner: &str) -> laravel::Result<RemoteCommand> {
-    if !is_identifier(name) {
-        return Err(laravel::Error::msg(format!(
-            "{name:?} is not a database name Sokmo can use."
-        )));
-    }
-    if password.is_empty() || !password.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return Err(laravel::Error::msg("The database password must be letters and digits."));
-    }
-    if owner.is_empty() || !owner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-        return Err(laravel::Error::msg(
-            "The database owner mark must be letters, digits and dashes.",
-        ));
-    }
-    let mark = format!("sokmo:{owner}");
-
-    // `name`, `password` and `mark` are checked above; they are still quoted as SQL literals and
-    // identifiers.
-    let sql = format!(
-        r#"DO $sokmo$
-DECLARE note text;
-BEGIN
-  IF EXISTS (SELECT FROM pg_roles WHERE rolname = '{name}') THEN
-    SELECT shobj_description(oid, 'pg_authid') INTO note FROM pg_roles WHERE rolname = '{name}';
-    IF note IS DISTINCT FROM '{mark}' THEN
-      RAISE EXCEPTION 'A PostgreSQL role named {name} already exists on this server and Sokmo did not make it for this site. Remove or rename it, then run the setup again.';
-    END IF;
-  ELSE
-    EXECUTE format('CREATE ROLE %I LOGIN', '{name}');
-    EXECUTE format('COMMENT ON ROLE %I IS %L', '{name}', '{mark}');
-  END IF;
-  IF EXISTS (SELECT FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba WHERE d.datname = '{name}' AND r.rolname <> '{name}') THEN
-    RAISE EXCEPTION 'A PostgreSQL database named {name} already exists on this server with another owner. Remove or rename it, then run the setup again.';
-  END IF;
-END
-$sokmo$;
-ALTER ROLE "{name}" WITH LOGIN PASSWORD '{password}';
-SELECT format('CREATE DATABASE %I OWNER %I', '{name}', '{name}') WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '{name}')\gexec
-REVOKE ALL ON DATABASE "{name}" FROM PUBLIC;
-GRANT ALL ON DATABASE "{name}" TO "{name}";
-"#
-    );
-
+    let sql = sokmo_engine::database::database_sql(name, password, owner).map_err(laravel::Error::msg)?;
     Ok(RemoteCommand {
         key: "site.database".to_owned(),
         script: "set -eu\ncd /\nexec runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 -d postgres\n".to_owned(),
@@ -122,16 +91,20 @@ GRANT ALL ON DATABASE "{name}" TO "{name}";
 /// Prints the `APP_KEY=` line of the site's `shared/.env`, if it has one. Its output is a secret:
 /// read it, never log it. It reads as the site's user, never as root: the site owns the file, so
 /// it could be a link to a file only root may read.
-pub fn read_app_key(site: &SiteTarget) -> RemoteCommand {
+pub fn read_app_key(site: &SiteTarget, agent: bool) -> RemoteCommand {
     let body = format!(
         // grep exits 1 for no match, which is fine, and 2 when it cannot read the file, which must
         // fail the command: the caller would otherwise save a new .env without the server's key.
-        "set -eu\nf={}/shared/.env\nif [ -f \"$f\" ]; then\n  line=$(grep -E '^APP_KEY=' \"$f\" || [ $? -eq 1 ])\n  printf '%s\\n' \"$line\" | tail -n 1\nfi\n",
+        "set -eu\nf={}/shared/.env\n[ ! -L \"$f\" ] || exit 3\nif [ -f \"$f\" ]; then\n  line=$(grep -E '^APP_KEY=' \"$f\" || [ $? -eq 1 ])\n  printf '%s\\n' \"$line\" | tail -n 1\nfi\n",
         quote(&site.base_dir)
     );
     RemoteCommand {
         key: "site.app_key".to_owned(),
-        script: format!("set -eu\nexec runuser -u {} -- sh -c {}\n", site.user, quote(&body)),
+        script: format!(
+            "set -eu\nexec {} -c {}\n",
+            sokmo_engine::deploy::as_user_prefix(!agent, &site.user),
+            quote(&body)
+        ),
         display: "read APP_KEY from shared/.env (not shown)".to_owned(),
         stdin: None,
         timeout: Duration::from_secs(30),
@@ -140,8 +113,21 @@ pub fn read_app_key(site: &SiteTarget) -> RemoteCommand {
 
 /// `systemctl restart` for the web unit or every worker instance, then one state line: `active`
 /// when all of them are, otherwise the first other state.
-pub fn restart_unit(site: &SiteTarget, kind: DaemonKind) -> laravel::Result<RemoteCommand> {
+pub fn restart_unit(site: &SiteTarget, kind: DaemonKind, agent: bool) -> laravel::Result<RemoteCommand> {
     let units = units(site, kind)?;
+    if agent {
+        let group = if kind == DaemonKind::Web { "web" } else { "workers" };
+        let id = &site.user[5..];
+        return Ok(RemoteCommand {
+            key: "site.restart".into(),
+            script: format!(
+                "set -eu\n{HELPER} unit {id} restart {group}\nstates=$({HELPER} unit {id} is-active {group})\nstate=active\nfor now in $states; do if [ \"$now\" != active ]; then state=$now; break; fi; done\necho \"$state\""
+            ),
+            display: format!("restart {group}"),
+            stdin: None,
+            timeout: sokmo_engine::UNIT_RESTART_TIMEOUT,
+        });
+    }
     let quoted = units.iter().map(|unit| quote(unit)).collect::<Vec<_>>().join(" ");
     Ok(RemoteCommand {
         key: "site.restart".to_owned(),
@@ -158,16 +144,20 @@ pub fn restart_unit(site: &SiteTarget, kind: DaemonKind) -> laravel::Result<Remo
 
 /// The state of the web unit and every worker instance, one `systemctl is-active` line each, then
 /// `active` or `inactive` for whether the scheduler's cron entry is installed.
-pub fn unit_states(site: &SiteTarget) -> RemoteCommand {
+pub fn unit_states(site: &SiteTarget, agent: bool) -> RemoteCommand {
     let units = site.app_units();
     let cron = DaemonKind::Scheduler.unit_name(site.slug());
     RemoteCommand {
         key: "site.status".to_owned(),
-        script: format!(
-            "systemctl is-active {} || true\nif [ -f {} ]; then echo active; else echo inactive; fi\n",
-            units.iter().map(|unit| quote(unit)).collect::<Vec<_>>().join(" "),
-            quote(&cron)
-        ),
+        script: if agent {
+            format!("{HELPER} unit {} is-active all", &site.user[5..])
+        } else {
+            format!(
+                "systemctl is-active {} || true\nif [ -f {} ]; then echo active; else echo inactive; fi\n",
+                units.iter().map(|unit| quote(unit)).collect::<Vec<_>>().join(" "),
+                quote(&cron)
+            )
+        },
         display: format!("systemctl is-active {}", units.join(" ")),
         stdin: None,
         timeout: Duration::from_secs(30),
@@ -175,15 +165,24 @@ pub fn unit_states(site: &SiteTarget) -> RemoteCommand {
 }
 
 /// The last `lines` journal lines of one unit; the scheduler logs under its own tag.
-pub fn journal(site: &SiteTarget, kind: DaemonKind, lines: u32) -> RemoteCommand {
+pub fn journal(site: &SiteTarget, kind: DaemonKind, lines: u32, agent: bool) -> RemoteCommand {
     let tag = kind.journal_tag(site.slug());
     RemoteCommand {
         key: "site.journal".to_owned(),
-        script: format!(
-            "exec journalctl -t {} -n {} --no-pager -o short-iso\n",
-            quote(&tag),
-            lines.clamp(1, 500)
-        ),
+        script: if agent {
+            let source = match kind {
+                DaemonKind::Web => "web",
+                DaemonKind::Worker => "worker",
+                DaemonKind::Scheduler => "scheduler",
+            };
+            format!("{HELPER} journal {} {source} {}", &site.user[5..], lines.clamp(1, 500))
+        } else {
+            format!(
+                "exec journalctl -t {} -n {} --no-pager -o short-iso\n",
+                quote(&tag),
+                lines.clamp(1, 500)
+            )
+        },
         display: format!("journalctl -t {tag} -n {lines}"),
         stdin: None,
         timeout: Duration::from_secs(30),
@@ -234,5 +233,42 @@ mod tests {
         assert!(!command.display.contains("Secr3tPassw0rd"));
         let sql = String::from_utf8(command.stdin.unwrap()).unwrap();
         assert!(sql.contains("ALTER ROLE \"shop_example_com\" WITH LOGIN PASSWORD 'Secr3tPassw0rd';"));
+    }
+}
+
+#[cfg(test)]
+mod agent_tests {
+    use super::*;
+
+    #[test]
+    fn the_agent_uses_only_the_helper_for_server_operations() {
+        let site = SiteTarget {
+            user: "site_42".into(),
+            domain: "app.example.com".into(),
+            base_dir: "/home/site_42/app".into(),
+            runtime: sokmo_engine::Runtime::Rust,
+            port: 8101,
+            health_path: "/up".into(),
+            binary_name: "app".into(),
+            aliases: vec![],
+            www_redirect: false,
+            workers: Default::default(),
+        };
+        assert_eq!(
+            unit_states(&site, true).script,
+            format!("{HELPER} unit 42 is-active all")
+        );
+        assert_eq!(
+            journal(&site, DaemonKind::Worker, 10, true).script,
+            format!("{HELPER} journal 42 worker 10")
+        );
+        let restart = restart_unit(&site, DaemonKind::Worker, true).unwrap();
+        assert!(restart.script.contains(&format!("{HELPER} unit 42 restart workers")));
+        assert!(restart.script.contains(&format!("{HELPER} unit 42 is-active workers")));
+        assert!(!restart.script.contains("systemctl"));
+        assert!(restart_unit(&site, DaemonKind::Scheduler, true).is_err());
+        let db = agent_database(42, "secret").unwrap();
+        assert_eq!(db.script, format!("{HELPER} db create 42"));
+        assert_eq!(db.stdin.unwrap(), br#"{"password":"secret"}"#);
     }
 }

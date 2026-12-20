@@ -4,18 +4,18 @@ use laravel::model::update;
 
 use crate::models::{Daemon, DaemonKind, DaemonStatus, Server, Site};
 use crate::services::commands;
+use crate::services::remote::Connection;
 use crate::services::remote::Remote;
 use crate::support::redact::Redactor;
-use sokmo_engine::Runner;
 
 /// Restarts one of the site's systemd units and returns its state afterwards, as `systemctl
 /// is-active` prints it. The unit's daemon row keeps that state.
 pub async fn restart(remote: &dyn Remote, site: &Site, kind: DaemonKind) -> laravel::Result<String> {
     let target = site.target()?;
-    let command = commands::restart_unit(&target, kind)?;
     let server = Server::find_or_fail(site.server_id).await?;
     let connection = remote.connect(&server).await?;
 
+    let command = commands::restart_unit(&target, kind, connection.agent())?;
     let restarted = commands::capture(&*connection.runner, &command).await?;
     let state = restarted.last_line().trim().to_owned();
     if !restarted.succeeded {
@@ -47,12 +47,12 @@ pub async fn restart(remote: &dyn Remote, site: &Site, kind: DaemonKind) -> lara
 /// Reads the state of the site's web unit, worker instances and scheduler cron entry over an open
 /// connection, and stores it on the site's daemon rows. Workers are `active` only when every
 /// instance is, and `failed` when any instance failed.
-pub async fn refresh_units(runner: &dyn Runner, site: &Site) -> laravel::Result<()> {
+pub async fn refresh_units(connection: &Connection, site: &Site) -> laravel::Result<()> {
     let target = site.target()?;
     let workers = target.app_units().len().saturating_sub(1);
-    let read = commands::capture(runner, &commands::unit_states(&target)).await?;
+    let read = commands::capture(&*connection.runner, &commands::unit_states(&target, connection.agent())).await?;
     let lines: Vec<&str> = read.lines.iter().map(|line| line.trim()).collect();
-    if lines.len() != workers + 2 {
+    if !read.succeeded || lines.len() != workers + 2 {
         return Err(laravel::Error::msg(format!(
             "expected {} unit states, got {}",
             workers + 2,
@@ -93,7 +93,11 @@ pub async fn journal(remote: &dyn Remote, site: &Site, kind: DaemonKind, lines: 
     let server = Server::find_or_fail(site.server_id).await?;
     let connection = remote.connect(&server).await?;
 
-    let read = commands::capture(&*connection.runner, &commands::journal(&target, kind, lines)).await?;
+    let read = commands::capture(
+        &*connection.runner,
+        &commands::journal(&target, kind, lines, connection.agent()),
+    )
+    .await?;
     if !read.succeeded {
         return Err(laravel::Error::msg(format!(
             "journalctl failed with {}: {}",

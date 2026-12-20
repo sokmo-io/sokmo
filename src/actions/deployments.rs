@@ -3,7 +3,9 @@ use laravel::model::create;
 use serde_json::json;
 
 use crate::jobs::RunDeployment;
-use crate::models::{ActorType, AuditLog, Deployment, DeploymentStatus, Release, SetupStatus, Site, Trigger, User};
+use crate::models::{
+    ActorType, AuditLog, Deployment, DeploymentStatus, Release, Server, SetupStatus, Site, Trigger, User,
+};
 
 /// The 8 steps of a deploy as `(key, label)`, in the engine's order (`sokmo_engine::DeployPlan`)...
 pub const DEPLOY_STEPS: [(&str, &str); 8] = [
@@ -124,6 +126,11 @@ async fn start(
     steps: &[(&'static str, &'static str)],
 ) -> laravel::Result<Deployment> {
     db::transaction(async |_| {
+        let server = Server::query()
+            .filter(Server::id.eq(site.server_id))
+            .lock_for_update()
+            .first_or_fail()
+            .await?;
         // Lock the site so two clicks cannot queue two deploys at once...
         let locked = Site::query()
             .filter(Site::id.eq(site.id))
@@ -132,7 +139,8 @@ async fn start(
             .await?;
 
         // Site setup shares the lock: it writes the units and `.env` a deploy relies on.
-        let busy = locked.setup_status == SetupStatus::Running
+        let busy = server.switching_agent
+            || locked.setup_status == SetupStatus::Running
             || Deployment::query()
                 .filter(Deployment::site_id.eq(site.id))
                 .filter(Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running]))

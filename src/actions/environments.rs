@@ -53,16 +53,23 @@ pub async fn push(connection: &Connection, site: &mut Site) -> laravel::Result<(
         .to_owned();
 
     if !has_value(&environment, "APP_KEY") {
-        let read = commands::capture(&*connection.runner, &commands::read_app_key(&target)).await?;
+        let read = commands::capture(
+            &*connection.runner,
+            &commands::read_app_key(&target, connection.agent()),
+        )
+        .await?;
+        if !read.succeeded {
+            return Err(laravel::Error::msg(
+                "Could not read APP_KEY. The environment was left unchanged.",
+            ));
+        }
         let key = read
             .lines
             .iter()
             .rev()
             .find_map(|line| line.strip_prefix("APP_KEY="))
             .filter(|key| !key.trim().is_empty());
-        if read.succeeded
-            && let Some(key) = key
-        {
+        if let Some(key) = key {
             environment = with_key(&environment, "APP_KEY", key.trim());
             update!(site {
                 environment: environment.as_str()

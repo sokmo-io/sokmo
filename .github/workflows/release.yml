@@ -63,7 +63,7 @@ jobs:
                   npm run build
 
             - name: Build binary
-              run: cargo build --release --locked --package sokmo --bin sokmo
+              run: cargo build --release --locked --package sokmo --package sokmo-helper --bins
 
             - name: Check the build
               run: |
@@ -74,7 +74,7 @@ jobs:
                   test -f public/build/manifest.json || test -f public/build/.vite/manifest.json ||
                       { echo "::error::No Vite manifest in public/build/."; exit 1; }
                   test -d resources/views || { echo "::error::resources/views/ not found."; exit 1; }
-                  for script in ops/provision/0{1,2,3,4,5,6,7}-*.sh ops/install.sh; do
+                  for script in ops/provision/0{1,2,3,4,5,6,7,8}-*.sh ops/install.sh; do
                       test -f "$script" || { echo "::error::$script is missing."; exit 1; }
                   done
 
@@ -88,6 +88,7 @@ jobs:
                   rm -f "$stage/public/hot"
                   cp -a resources/views "$stage/resources/views"
                   cp -a ops "$stage/ops"
+                  install -m 755 target/release/sokmo-helper "$stage/ops/sokmo-helper"
                   # Reproducible: fixed order, owner and times (the tagged commit's time).
                   mtime=$(git log -1 --format=%ct)
                   tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$mtime" \

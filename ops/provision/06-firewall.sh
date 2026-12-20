@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sokmo provision step 6/7: firewall.
+# Sokmo provision step 6/8: firewall.
 # Turns on ufw: incoming traffic is denied except SSH, HTTP and HTTPS. Then
 # turns on fail2ban's sshd jail, which bans an address after repeated failed
 # SSH logins (never the panel's own address). Safe to rerun.

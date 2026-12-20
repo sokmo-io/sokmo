@@ -65,7 +65,7 @@ pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> la
         .get()
         .await?;
     for site in &sites {
-        if let Err(error) = actions::sites::refresh_units(&*connection.runner, site).await {
+        if let Err(error) = actions::sites::refresh_units(&connection, site).await {
             tracing::warn!(site_id = site.id, %error, "could not read unit states");
         }
     }

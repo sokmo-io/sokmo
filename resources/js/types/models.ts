@@ -84,6 +84,9 @@ export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
     provision_started?: boolean;
     /** Why the last provisioning run stopped. */
     provision_error?: string | null;
+    ssh_user: 'root' | 'sokmo-agent';
+    switching_agent: boolean;
+    agent_error: string | null;
     /** The pinned SSH host key's `SHA256:…` fingerprint, once Sokmo has connected. */
     host_key_fingerprint?: string | null;
     host_key_trusted_at?: Timestamp | null;

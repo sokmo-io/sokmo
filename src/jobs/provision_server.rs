@@ -16,7 +16,7 @@ use crate::notifications;
 use crate::services::remote::Remote;
 use crate::services::step_log::{self, StepSink};
 
-/// Provisions a server with the 7 scripts in `ops/provision`, as `root`.
+/// Provisions a server with the 8 scripts in `ops/provision`, as `root`.
 ///
 /// A run skips the steps an earlier run finished (`servers.provision_step`), so retrying a failed
 /// provision continues at the step that failed. Each step's status, output and duration go to
@@ -34,7 +34,7 @@ impl ProvisionServer {
 
     async fn handle(self, remote: Inject<dyn Remote>, config: Section<Sokmo>) -> laravel::Result<()> {
         let mut server = self.server;
-        if server.status == ServerStatus::Ready {
+        if server.status == ServerStatus::Ready || server.ssh_user != "root" {
             return Ok(());
         }
 
@@ -49,7 +49,7 @@ impl ProvisionServer {
 
         let failed = |reason: String| ProvisionOutcome::Failed {
             position: completed + 1,
-            step: PROVISION_STEPS[usize::from(completed.min(6))].0,
+            step: PROVISION_STEPS[usize::from(completed.min(7))].0,
             reason,
         };
         let outcome = match remote.connect(&server).await {
@@ -70,6 +70,30 @@ impl ProvisionServer {
         };
 
         let mut server = Server::find_or_fail(server.id).await?;
+        let outcome = if outcome == ProvisionOutcome::Succeeded {
+            let label = PROVISION_STEPS[7].1;
+            sink.started(8, label, "bash ops/provision/08-agent.sh").await?;
+            let start = std::time::Instant::now();
+            let result = crate::actions::server_agents::enroll(&*remote, &mut server).await;
+            let elapsed = start.elapsed().as_millis() as i32;
+            match result {
+                Ok(()) => {
+                    sink.finished(8, StepStatus::Ok, "Agent verified.", elapsed).await?;
+                    ProvisionOutcome::Succeeded
+                }
+                Err(error) => {
+                    let reason = error.to_string();
+                    sink.finished(8, StepStatus::Failed, &reason, elapsed).await?;
+                    ProvisionOutcome::Failed {
+                        position: 8,
+                        step: "agent",
+                        reason,
+                    }
+                }
+            }
+        } else {
+            outcome
+        };
         let (result, meta) = match &outcome {
             ProvisionOutcome::Succeeded => {
                 update!(server {
@@ -159,14 +183,14 @@ fn is_address_list(list: &str) -> bool {
         })
 }
 
-/// The server's 7 step rows, kept up to date while provisioning runs.
+/// The server's 8 step rows, kept up to date while provisioning runs.
 pub struct ProvisionSteps {
     server_id: u64,
     steps: Vec<ProvisionStep>,
 }
 
 impl ProvisionSteps {
-    /// Makes sure the 7 rows exist, and resets the steps that have not finished yet.
+    /// Makes sure the 8 rows exist, and resets the steps that have not finished yet.
     async fn prepare(server: &Server) -> laravel::Result<Self> {
         for (position, (key, label)) in (1i16..).zip(PROVISION_STEPS) {
             let existing = ProvisionStep::query()

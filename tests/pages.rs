@@ -74,7 +74,7 @@ async fn the_overview_shows_the_fleet_and_the_diary(app: Application) -> laravel
                 .equals("size_label", "2 GB · 1 vCPU · SGP1")
                 .equals("provider", "digitalocean")
                 .equals("status", "ready")
-                .equals("provision_step", 7)
+                .equals("provision_step", 8)
                 .has_count("sites", 3)
                 .first("sites", |site| {
                     site.has("id")
@@ -148,6 +148,9 @@ async fn a_provisioning_server_shows_its_steps(app: Application) -> laravel::Res
                 .equals("name", "sg-prod-2")
                 .equals("ip_address", "203.0.113.24")
                 .equals("ssh_port", 22)
+                .equals("ssh_user", "root")
+                .equals("switching_agent", false)
+                .equals("agent_error", serde_json::Value::Null)
                 .equals("postgres_version", 18)
                 .equals("provider", "digitalocean")
                 .equals("size_label", "4 GB · 2 vCPU · SGP1")
@@ -157,7 +160,7 @@ async fn a_provisioning_server_shows_its_steps(app: Application) -> laravel::Res
                 .equals("provision_started", true)
                 .has("created_at")
         })
-        .has_count("steps", 7)
+        .has_count("steps", 8)
         .equals(
             "steps.3",
             json!({ "position": 4, "label": "Allow SSH keys only", "status": "ok", "duration_ms": 2100, "output": "[ok] Allow SSH keys only\n" }),

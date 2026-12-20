@@ -9,6 +9,7 @@ pub mod notification_channel_tests;
 pub mod notification_channels;
 pub mod notification_settings;
 pub mod overview;
+pub mod server_agents;
 pub mod server_host_keys;
 pub mod server_provisions;
 pub mod servers;

@@ -1,6 +1,6 @@
 //! Provisioning a fresh Ubuntu 24.04 server (US-1).
 //!
-//! The 7 steps each run one script from `ops/provision/`, found by its number:
+//! The 8 steps each run one script from `ops/provision/`, found by its number:
 //!
 //! | # | Key | Script |
 //! |---|---|---|
@@ -11,7 +11,9 @@
 //! | 5 | `postgresql` | `05-*.sh` |
 //! | 6 | `firewall` | `06-*.sh` |
 //! | 7 | `caddy` | `07-*.sh` |
+//! | 8 | `agent` | `08-agent.sh` |
 //!
+//! The panel runs step 8 separately because it streams a binary and changes identities.
 //! Each script runs with `bash -c`, as the SSH user (through `sudo -n` when that user is not
 //! root), with the plan's `SOKMO_*` variables set. Re-running provision skips the steps that
 //! finished in an earlier run.
@@ -25,8 +27,8 @@ use crate::shell::quote;
 use crate::step::{self, Observer, PlannedStep};
 use crate::target::ServerTarget;
 
-/// The keys and labels of the 7 steps, in order.
-pub const PROVISION_STEPS: [(&str, &str); 7] = [
+/// The keys and labels of the 8 steps, in order.
+pub const PROVISION_STEPS: [(&str, &str); 8] = [
     ("connect", "Connect to the server"),
     ("packages", "Install base packages"),
     ("sokmo_user", "Create the sokmo user"),
@@ -34,6 +36,7 @@ pub const PROVISION_STEPS: [(&str, &str); 7] = [
     ("postgresql", "Install PostgreSQL"),
     ("firewall", "Open ports 22, 80 and 443"),
     ("caddy", "Install Caddy"),
+    ("agent", "Switch to the Sokmo agent"),
 ];
 
 /// One provision script.
@@ -45,14 +48,14 @@ pub struct ProvisionScript {
     pub contents: String,
 }
 
-/// The 7 provision scripts, in step order.
+/// The 8 provision scripts, in step order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProvisionScripts {
     scripts: Vec<ProvisionScript>,
 }
 
 impl ProvisionScripts {
-    /// Takes the 7 scripts in order. Their names must start with `01-` to `07-` and end in `.sh`.
+    /// Takes the 8 scripts in order. Their names must start with `01-` to `08-` and end in `.sh`.
     pub fn new(scripts: Vec<ProvisionScript>) -> Result<Self, ScriptsError> {
         if scripts.len() != PROVISION_STEPS.len() {
             return Err(ScriptsError::Count(scripts.len()));
@@ -69,7 +72,7 @@ impl ProvisionScripts {
         Ok(Self { scripts })
     }
 
-    /// Reads `01-*.sh` to `07-*.sh` from `dir`, such as the repository's `ops/provision/`.
+    /// Reads `01-*.sh` to `08-*.sh` from `dir`, such as the repository's `ops/provision/`.
     pub fn from_dir(dir: &Path) -> Result<Self, ScriptsError> {
         let read_error = |path: &Path, source| ScriptsError::Read {
             path: path.to_owned(),
@@ -160,6 +163,9 @@ impl ProvisionPlan {
     /// `SOKMO_PUBLIC_KEY`; names must look like `SOKMO_PUBLIC_KEY`.
     pub fn new(server: &ServerTarget, scripts: ProvisionScripts, env: &[(String, String)]) -> Result<Self, PlanError> {
         server.validate()?;
+        if server.user == crate::agent::USER {
+            return Err(ValidationError::AgentProvision.into());
+        }
         let mut assignments = String::new();
         for (name, value) in env {
             validate_env(name, value)?;
@@ -168,7 +174,7 @@ impl ProvisionPlan {
         let sudo = if server.needs_sudo() { "sudo -n " } else { "" };
         let mut steps = Vec::with_capacity(PROVISION_STEPS.len());
         let mut commands = Vec::with_capacity(PROVISION_STEPS.len());
-        for ((position, (key, label)), script) in (1u8..).zip(PROVISION_STEPS).zip(&scripts.scripts) {
+        for ((position, (key, label)), script) in (1u8..).zip(PROVISION_STEPS).zip(&scripts.scripts).take(7) {
             let display = format!("bash ops/provision/{}", script.name);
             let line = format!(
                 "set -eu\n{sudo}env{assignments} bash -c {} {}\n",
@@ -269,6 +275,7 @@ mod tests {
             "postgresql",
             "firewall",
             "caddy",
+            "agent",
         ];
         ProvisionScripts::new(
             names
@@ -294,7 +301,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn runs_all_7_steps_in_order() {
+    async fn runs_the_seven_steps_before_enrollment_in_order() {
         let plan = ProvisionPlan::new(&server("root"), scripts(), &[]).unwrap();
         let runner = FakeRunner::new();
         let mut events = Vec::new();
@@ -353,6 +360,7 @@ mod tests {
             "SOKMO_PUBLIC_KEY".to_owned(),
             "ssh-ed25519 AAAA panel@sokmo'; reboot; '".to_owned(),
         )];
+        assert!(ProvisionPlan::new(&server("sokmo-agent"), scripts(), &env).is_err());
         let plan = ProvisionPlan::new(&server("ubuntu"), scripts(), &env).unwrap();
         let script = &plan.commands()[0].script;
         assert!(script.starts_with(
@@ -398,7 +406,7 @@ mod tests {
             return;
         }
         let scripts = ProvisionScripts::from_dir(&dir).unwrap();
-        assert_eq!(scripts.scripts().len(), 7);
+        assert_eq!(scripts.scripts().len(), 8);
         let env = [("SOKMO_PUBLIC_KEY".to_owned(), "ssh-ed25519 AAAA sokmo".to_owned())];
         let plan = ProvisionPlan::new(&server("root"), scripts, &env).unwrap();
         assert_eq!(plan.steps()[0].command, "bash ops/provision/01-connect.sh");
@@ -409,7 +417,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sokmo-engine-provision-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        for (i, name) in ["connect", "packages", "user", "ssh", "pg", "ufw", "caddy"]
+        for (i, name) in ["connect", "packages", "user", "ssh", "pg", "ufw", "caddy", "agent"]
             .iter()
             .enumerate()
         {

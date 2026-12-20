@@ -219,10 +219,11 @@ impl SitePlan {
     ) -> Result<Self, PlanError> {
         server.validate()?;
         site.validate()?;
+        if server.user == crate::agent::USER {
+            return Err(ValidationError::Registration.into());
+        }
         let root = !server.needs_sudo();
         let timeout = UNIT_RESTART_TIMEOUT;
-        let base = quote(&site.base_dir);
-
         let user = format!(
             r#"set -eu
 user={user}
@@ -243,19 +244,7 @@ echo "$home is $user's alone (mode 750)"
             home = quote(&format!("/home/{}", site.user)),
         );
 
-        let mut directories = format!(
-            "set -eu\nbase={base}\nmkdir -p \"$base/releases\" \"$base/shared/storage/app\" \"$base/shared/storage/logs\"\n\
-             echo \"Created $base/releases and $base/shared/storage\"\n"
-        );
-        if env.is_some() {
-            directories.push_str(
-                "if [ -f \"$base/shared/.env\" ]; then\n  echo \"Kept the existing shared/.env\"\nelse\n  \
-                 (umask 077; cat > \"$base/shared/.env.sokmo-new\")\n  \
-                 mv -f \"$base/shared/.env.sokmo-new\" \"$base/shared/.env\"\n  \
-                 echo \"Wrote shared/.env (mode 600)\"\nfi\n",
-            );
-        }
-
+        let directories = directory_script(site, env.is_some());
         let web = site.web_unit();
         let workers = site.worker_units();
         let units_q = site
@@ -325,7 +314,7 @@ echo {done}
         };
         let as_app = |script: String| {
             format!(
-                "set -eu\nexec {}sh -c {}\n",
+                "set -eu\nexec {} -c {}\n",
                 as_user_prefix(root, &site.user),
                 quote(&script)
             )
@@ -436,10 +425,14 @@ new="$base/shared/.env.sokmo-new"
 mkdir -p "$base/shared"
 (umask 077; cat > "$new")
 chmod 600 "$new"
-if ! grep -Eq '^APP_KEY=.*[[:alnum:]]' "$new" && [ -f "$env" ] && grep -Eq '^APP_KEY=.*[[:alnum:]]' "$env"; then
-  (umask 077; {{ grep -v '^APP_KEY=' "$new" || true; grep -E '^APP_KEY=.*[[:alnum:]]' "$env" | tail -n 1; }} > "$new.key")
-  mv -f "$new.key" "$new"
-  echo 'Kept the APP_KEY already on the server.'
+if [ -L "$env" ] || {{ [ -e "$env" ] && [ ! -f "$env" ]; }}; then exit 3; fi
+if ! grep -Eq '^APP_KEY=.*[[:alnum:]]' "$new" && [ -f "$env" ]; then
+  saved=$(grep -E '^APP_KEY=.*[[:alnum:]]' "$env" || [ $? -eq 1 ])
+  if [ -n "$saved" ]; then
+    (umask 077; {{ grep -v '^APP_KEY=' "$new" || [ $? -eq 1 ]; printf '%s\n' "$saved" | tail -n 1; }} > "$new.key")
+    mv -f "$new.key" "$new"
+    echo 'Kept the APP_KEY already on the server.'
+  fi
 fi
 mv -f "$new" "$env"
 echo 'Saved shared/.env (mode 600)'
@@ -447,7 +440,7 @@ echo 'Saved shared/.env (mode 600)'
         base = quote(&site.base_dir)
     );
     let script = format!(
-        "set -eu\nexec {}sh -c {}\n",
+        "set -eu\nexec {} -c {}\n",
         as_user_prefix(!server.needs_sudo(), &site.user),
         quote(&body)
     );
@@ -458,6 +451,40 @@ echo 'Saved shared/.env (mode 600)'
         stdin: Some(contents.as_bytes().to_vec()),
         timeout: Duration::from_secs(60),
     })
+}
+
+/// Once the helper has registered the site, all writes below its home run as the site user.
+pub fn agent_directories(site: &SiteTarget, env: String) -> Result<RemoteCommand, ValidationError> {
+    site.validate()?;
+    Ok(RemoteCommand {
+        key: "site.directories".into(),
+        script: format!(
+            "exec {} -c {}",
+            as_user_prefix(false, &site.user),
+            quote(&directory_script(site, true))
+        ),
+        display: "Create release and storage directories".into(),
+        stdin: Some(env.into_bytes()),
+        timeout: UNIT_RESTART_TIMEOUT,
+    })
+}
+
+fn directory_script(site: &SiteTarget, write_env: bool) -> String {
+    let base = quote(&site.base_dir);
+    let mut directories = format!(
+        "set -eu\nbase={base}\nmkdir -p \"$base/releases\" \"$base/shared/storage/app\" \"$base/shared/storage/logs\"\n\
+             echo \"Created $base/releases and $base/shared/storage\"\n"
+    );
+    if write_env {
+        directories.push_str(
+            "if [ -f \"$base/shared/.env\" ]; then\n  echo \"Kept the existing shared/.env\"\nelse\n  \
+                 (umask 077; cat > \"$base/shared/.env.sokmo-new\")\n  \
+                 mv -f \"$base/shared/.env.sokmo-new\" \"$base/shared/.env\"\n  \
+                 echo \"Wrote shared/.env (mode 600)\"\nfi\n",
+        );
+    }
+
+    directories
 }
 
 /// `/dir/name` becomes `/dir/.name.<suffix>`: a name systemd, Caddy's `*.caddy` import and cron
@@ -503,7 +530,7 @@ mod tests {
         let sudo = bin.join("sudo");
         std::fs::write(
             &sudo,
-            "#!/bin/sh\n[ \"$1\" = -n ] && shift\n[ \"$1\" = -u ] && shift 3\nexec \"$@\"\n",
+            "#!/bin/sh\n[ \"$1\" = -n ] && shift\n[ \"$1\" = -u ] && shift 3\nexec sh \"$@\"\n",
         )
         .unwrap();
         std::fs::set_permissions(&sudo, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -790,7 +817,7 @@ mod tests {
         assert!(
             other.commands()[1]
                 .script
-                .starts_with("set -eu\nexec sudo -n -u site_1 -- sh -c ")
+                .starts_with("set -eu\nexec sudo -n -u site_1 /usr/bin/dash -c ")
         );
         assert!(other.commands()[3].script.starts_with("set -eu\nexec sudo -n sh -c "));
     }

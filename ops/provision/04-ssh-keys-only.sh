@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sokmo provision step 4/7: SSH keys only.
+# Sokmo provision step 4/8: SSH keys only.
 # Turns off SSH password login, for root and everyone else. Key login stays on,
 # for root too (root may log in with a key, never with a password). Safe to rerun.
 #

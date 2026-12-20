@@ -2,9 +2,9 @@ use laravel::auth::{Authenticate, RedirectIfAuthenticated};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    access_tokens, agents, audit_logs, deployments, github_settings, overview, server_host_keys, server_provisions,
-    servers, sessions, site_deployments, site_environments, site_restarts, site_rollbacks, site_setups, sites,
-    team_switches, teams, two_factor, two_factor_challenges,
+    access_tokens, agents, audit_logs, deployments, github_settings, overview, server_agents, server_host_keys,
+    server_provisions, servers, sessions, site_deployments, site_environments, site_restarts, site_rollbacks,
+    site_setups, sites, team_switches, teams, two_factor, two_factor_challenges,
 };
 use crate::http::handlers::{notification_channel_tests, notification_channels, notification_settings};
 
@@ -29,6 +29,7 @@ pub fn routes(route: &mut Router) {
         route.post("/servers", servers::store);
         route.get("/servers/{server}", servers::show);
         route.delete("/servers/{server}", servers::destroy);
+        route.post("/servers/{server}/agent", server_agents::store);
         route.post("/servers/{server}/provision", server_provisions::store);
         route.delete("/servers/{server}/host-key", server_host_keys::destroy);
 

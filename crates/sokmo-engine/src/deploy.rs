@@ -612,13 +612,12 @@ fn curl_url_config(url: &str) -> String {
     format!("url = \"{escaped}\"\n")
 }
 
-/// `runuser -u <user> -- ` when the panel is root, `sudo -n -u <user> -- ` otherwise. `user` is a
-/// validated site user, so it needs no quoting.
-pub(crate) fn as_user_prefix(root: bool, user: &str) -> String {
+/// The agent is permitted to invoke only dash as the validated site user.
+pub fn as_user_prefix(root: bool, user: &str) -> String {
     if root {
-        format!("runuser -u {user} -- ")
+        format!("runuser -u {user} -- sh")
     } else {
-        format!("sudo -n -u {user} -- ")
+        format!("sudo -n -u {user} /usr/bin/dash")
     }
 }
 
@@ -633,6 +632,7 @@ pub(crate) fn as_user_prefix(root: bool, user: &str) -> String {
 struct Scripts {
     site: SiteTarget,
     root: bool,
+    agent: bool,
     keep_releases: usize,
     command_timeout: Duration,
 }
@@ -649,6 +649,7 @@ impl Scripts {
         Ok(Self {
             site,
             root: !server.needs_sudo(),
+            agent: server.user == crate::agent::USER,
             keep_releases: options.keep_releases,
             command_timeout: options.command_timeout,
         })
@@ -675,7 +676,7 @@ impl Scripts {
 
     /// A whole script that runs `body` as the app user.
     fn as_app(&self, body: String) -> String {
-        format!("set -eu\nexec {}sh -c {}\n", self.app_prefix(), quote(&body))
+        format!("set -eu\nexec {} -c {}\n", self.app_prefix(), quote(&body))
     }
 
     /// What runs a command as the site's user.
@@ -685,7 +686,7 @@ impl Scripts {
 
     /// One line that runs `body` in a child shell as the app user.
     fn app_line(&self, body: &str) -> String {
-        format!("{}sh -c {}", self.app_prefix(), quote(body))
+        format!("{} -c {}", self.app_prefix(), quote(body))
     }
 
     /// The lines every script starts with. `sha` may be empty for scripts that do not need it.
@@ -908,6 +909,21 @@ done
         )
     }
 
+    fn restart_units(&self) -> String {
+        if self.agent {
+            return format!("{} unit {} restart all", crate::agent::HELPER, &self.site.user[5..]);
+        }
+        let sudo = if self.root { "" } else { "sudo -n " };
+        let units = self
+            .site
+            .app_units()
+            .iter()
+            .map(|unit| quote(unit))
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!("{sudo}systemctl restart {units}")
+    }
+
     /// For Go, `queue:restart`, then `systemctl restart` for both units.
     ///
     /// `queue:restart` stores a new signal that every worker compares with the one it started
@@ -916,7 +932,6 @@ done
     /// matters for workers Sokmo does not run, so a failure (such as a cache that keeps nothing)
     /// is a warning, not a reason to roll back.
     fn restart_lines(&self) -> String {
-        let sudo = if self.root { "" } else { "sudo -n " };
         let units = self.site.app_units();
         let mut lines = String::new();
         if self.site.runtime == Runtime::Go {
@@ -929,20 +944,19 @@ done
             lines.push('\n');
         }
         lines.push_str(&format!(
-            "{sudo}systemctl restart {}\necho {}\n",
-            units.iter().map(|unit| quote(unit)).collect::<Vec<_>>().join(" "),
+            "{}\necho {}\n",
+            self.restart_units(),
             quote(&format!("Restarted {}", units.join(", "))),
         ));
         lines
     }
 
     fn restart_command(&self) -> RemoteCommand {
-        let sudo = if self.root { "" } else { "sudo -n " };
         let mut display = String::new();
         if self.site.runtime == Runtime::Go {
             display.push_str(&format!("./{} queue:restart; ", self.site.binary_name));
         }
-        display.push_str(&format!("{sudo}systemctl restart {}", self.site.app_units().join(" ")));
+        display.push_str(&self.restart_units());
         let script = format!("set -eu\n{}", self.restart_lines());
         let timeout = self.command_timeout.max(crate::site::UNIT_RESTART_TIMEOUT);
         self.command(keys::RESTART, script, display, timeout)

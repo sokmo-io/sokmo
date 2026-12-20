@@ -85,7 +85,7 @@ impl RunDeployment {
             .any(|step| step.key == "restart" && !matches!(step.status, StepStatus::Pending | StepStatus::Skipped));
         if restarted
             && let Ok(connection) = &connection
-            && let Err(error) = actions::sites::refresh_units(&*connection.runner, &site).await
+            && let Err(error) = actions::sites::refresh_units(connection, &site).await
         {
             tracing::warn!(site_id = site.id, %error, "could not read unit states after the deploy");
         }

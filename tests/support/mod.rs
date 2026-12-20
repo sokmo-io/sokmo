@@ -81,7 +81,7 @@ impl app::services::remote::Remote for FakeRemote {
         let target = sokmo_engine::ServerTarget {
             host: server.ip_address.to_string(),
             port: server.ssh_port as u16,
-            user: "root".to_owned(),
+            user: server.ssh_user.clone(),
             key_path: "/tmp/sokmo-fake-key".into(),
         };
 
@@ -89,6 +89,10 @@ impl app::services::remote::Remote for FakeRemote {
             target,
             std::sync::Arc::new(self.runner.clone()),
         ))
+    }
+
+    async fn helper_binary(&self) -> laravel::Result<Vec<u8>> {
+        Ok(b"fake-helper".to_vec())
     }
 
     fn health(&self) -> std::sync::Arc<dyn sokmo_engine::HealthChecker> {

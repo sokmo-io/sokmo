@@ -4172,6 +4172,9 @@ dependencies = [
  "futures-core",
  "reqwest",
  "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
  "thiserror",
  "tokio",
  "url",
@@ -4191,6 +4194,18 @@ dependencies = [
  "thiserror",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "sokmo-helper"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "serde",
+ "serde_json",
+ "sokmo-engine",
+ "tempfile",
 ]
 
 [[package]]

@@ -12,7 +12,7 @@ use crate::models::{ServerMetric, Site, StepStatus, Team, TeamRole, User, team_a
 
 /// The provisioning steps as `(key, label)`, in order: the engine's own list. `provision_step` counts
 /// how many of them have finished...
-pub const PROVISION_STEPS: [(&str, &str); 7] = sokmo_engine::PROVISION_STEPS;
+pub const PROVISION_STEPS: [(&str, &str); 8] = sokmo_engine::PROVISION_STEPS;
 
 /// The PostgreSQL major versions a new server may run, newest first. Each is supported upstream
 /// and packaged by the PostgreSQL project (PGDG) for Ubuntu 24.04. `NewServer` checks the same
@@ -47,6 +47,13 @@ pub struct Server {
     pub postgres_version: i16,
     #[serde(skip)]
     pub ssh_private_key: Option<Encrypted<String>>,
+    #[default]
+    pub ssh_user: String,
+    #[serde(skip)]
+    pub agent_private_key: Option<Encrypted<String>>,
+    pub agent_error: Option<String>,
+    #[default]
+    pub switching_agent: bool,
     /// The OpenSSH public half of `ssh_private_key`, for `root`'s `authorized_keys`...
     pub ssh_public_key: Option<String>,
     /// Why the last provisioning run stopped, when it failed...

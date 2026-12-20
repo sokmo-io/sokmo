@@ -28,11 +28,9 @@ SyslogIdentifier={{site}}-worker
 NoNewPrivileges=yes
 UMask=0027
 ProtectSystem=strict
-ReadWritePaths={{base_dir}}/shared/storage
-# Other users' homes are hidden: /home is empty except this site's directory.
+ReadWritePaths=/home/{{user}}
 ProtectHome=tmpfs
-BindReadOnlyPaths={{base_dir}}
-BindPaths={{base_dir}}/shared/storage
+BindPaths=/home/{{user}}
 # One runaway process cannot take the whole server: it is stopped at 75% of
 # the memory and 512 tasks, and the other sites and PostgreSQL keep running.
 MemoryMax=75%

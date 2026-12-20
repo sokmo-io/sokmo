@@ -60,6 +60,9 @@ struct ServerDetail {
     provision_started: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     provision_error: Option<String>,
+    ssh_user: String,
+    switching_agent: bool,
+    agent_error: Option<String>,
     /// The pinned SSH host key's `SHA256:...` fingerprint, once Sokmo has connected...
     #[serde(skip_serializing_if = "Option::is_none")]
     host_key_fingerprint: Option<String>,
@@ -187,7 +190,12 @@ pub async fn show(
 
 /// The steps before provisioning first runs: the first `provision_step` are done, the rest wait...
 fn provision_steps(server: &Server) -> Vec<ProvisionStepRow> {
-    PROVISION_STEPS
+    let count = if server.status == ServerStatus::Ready && server.ssh_user == "root" {
+        7
+    } else {
+        PROVISION_STEPS.len()
+    };
+    PROVISION_STEPS[..count]
         .iter()
         .zip(1..)
         .map(|((_, label), position)| {
@@ -216,6 +224,9 @@ impl ServerDetail {
             public_key: server.ssh_public_key,
             provision_started,
             provision_error: server.provision_error,
+            ssh_user: server.ssh_user,
+            switching_agent: server.switching_agent,
+            agent_error: server.agent_error,
             host_key_fingerprint: server.host_key_fingerprint,
             host_key_trusted_at: server.host_key_trusted_at,
             id: server.public_id,

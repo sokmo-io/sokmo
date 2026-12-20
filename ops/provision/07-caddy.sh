@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sokmo provision step 7/7: Caddy.
+# Sokmo provision step 7/8: Caddy.
 # Installs Caddy from its official apt repository (checking the signing key's
 # fingerprint) and points the main Caddyfile at /etc/caddy/sites/*.caddy,
 # where Sokmo writes one file per site. Checks that Caddy's log files are

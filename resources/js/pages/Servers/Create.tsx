@@ -93,7 +93,7 @@ export default function ServersCreate({ postgres_versions = [19, 18, 17], postgr
             <PageHeader
                 crumbs={[{ label: 'Servers', href: '/servers' }, { label: 'New' }]}
                 title="Add a server"
-                description="Add a fresh Ubuntu 24.04 server you can reach as root over SSH. Sokmo sets it up in seven steps, then monitors it."
+                description="Add a fresh Ubuntu 24.04 server you can reach as root over SSH. Sokmo sets it up in eight steps, then monitors it."
             />
 
             <div className="grid grid-cols-1 items-start gap-x-4 gap-y-4 lg:grid-cols-[minmax(0,1fr)_300px]">

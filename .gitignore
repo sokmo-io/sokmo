@@ -19,3 +19,6 @@
 /target
 Thumbs.db
 /.env.testing
+
+# The helper binary the release workflow bundles (built, not source).
+/ops/sokmo-helper

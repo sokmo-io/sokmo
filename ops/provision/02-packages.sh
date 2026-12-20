@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sokmo provision step 2/7: packages.
+# Sokmo provision step 2/8: packages.
 # Updates the server, installs the base packages Sokmo uses, and sets up the
 # base system: unattended security upgrades (never an automatic reboot),
 # needrestart without prompts, a size cap on the journal, and a swap file on
@@ -89,7 +89,7 @@ apt_update() {
 
 # fail2ban is configured in step 6 (it needs the SSH ports the firewall finds);
 # python3-systemd lets it read sshd's log from the journal.
-packages=(ca-certificates curl gnupg tar unzip cron logrotate ufw unattended-upgrades needrestart
+packages=(sudo ca-certificates curl gnupg tar unzip cron logrotate ufw unattended-upgrades needrestart
     fail2ban python3-systemd)
 
 # A fresh droplet runs cloud-init, which holds the apt lock while it installs updates.

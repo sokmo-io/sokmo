@@ -195,6 +195,7 @@ export const provisionLabels = [
     'Install PostgreSQL',
     'Set up the firewall',
     'Install Caddy',
+    'Switch to the Sokmo agent',
 ] as const;
 
 /**

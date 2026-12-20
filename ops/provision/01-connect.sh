@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sokmo provision step 1/7: connect.
+# Sokmo provision step 1/8: connect.
 # Checks that this server can be provisioned and prints what it is. Changes nothing.
 #
 # Run as root: ssh root@<ip> 'bash -s' < 01-connect.sh

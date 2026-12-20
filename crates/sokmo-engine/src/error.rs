@@ -12,6 +12,12 @@ use crate::target::Runtime;
 /// artifact URL, are not repeated in the message.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ValidationError {
+    /// Site identity is invalid or reserved by the panel.
+    #[error("Invalid site identity or reserved panel name")]
+    Registration,
+    /// Provisioning must never run through the agent.
+    #[error("The Sokmo agent cannot provision a host")]
+    AgentProvision,
     /// The domain is not a lowercase DNS name with at least one dot.
     #[error("{0:?} is not a valid domain: use lowercase letters, digits, dots and hyphens, such as example.com")]
     Domain(String),
@@ -41,6 +47,9 @@ pub enum ValidationError {
     /// The port is outside the range an app may listen on.
     #[error("port {0} is not allowed: use a port from 1024 to 65535")]
     Port(u16),
+    /// An infrastructure service owns this port.
+    #[error("Port {0} is reserved by the server")]
+    ReservedPort(u16),
     /// The SSH port is zero.
     #[error("SSH port 0 is not valid")]
     SshPort,
@@ -124,7 +133,7 @@ pub enum ScriptsError {
         prefix: String,
     },
     /// The wrong number of scripts was given.
-    #[error("provisioning needs exactly 7 scripts, one for each step; got {0}")]
+    #[error("provisioning needs exactly 8 scripts, one for each step; got {0}")]
     Count(usize),
     /// A script name is not a plain `NN-name.sh` file name.
     #[error("{0:?} is not a valid provision script name: use NN-name.sh")]
