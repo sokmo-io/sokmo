@@ -52,7 +52,9 @@ it.each([true, false])('keeps identity, theme, version and sign out in the accou
     expect(html).toMatch(
         /settings\/profile.*?settings\/security.*?Light.*?Dark.*?System.*?Sokmo v3.2.1.*?href="\/logout" method="post".*?Sign out/s,
     );
-    expect(html.match(/type="radio"/g)).toHaveLength(3);
+    // Theme (3) and, since dark is the default, the dark tone (3).
+    expect(html.match(/type="radio"/g)).toHaveLength(6);
+    expect(html).toMatch(/Dark tone.*?Dimmed.*?Dark.*?Black/s);
 });
 
 it.each(['Rust', 'PHP', 'Go', 'Ubuntu', 'PostgreSQL', 'Caddy'])('uses a hidden monochrome mark beside %s', (name) => {

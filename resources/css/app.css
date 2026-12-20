@@ -321,18 +321,55 @@
     --s-cell-info-2: #5288e0;
     --s-cell-off: #232731;
 
-    --s-code: #0a0c0f;
+    --s-code: var(--s-sunken);
     --s-code-fg: #d7dce7;
     --s-code-muted: #767e8f;
-    --s-code-line: #1f232b;
+    --s-code-line: var(--s-line);
 
     --s-shadow-color: rgb(0 0 0 / 0.5);
     --s-shadow-strong: rgb(0 0 0 / 0.6);
     --s-backdrop: rgb(0 0 0 / 0.6);
-    --s-topbar: rgb(7 8 10 / 0.86);
+    --s-topbar: color-mix(in srgb, var(--s-canvas) 86%, transparent);
 }
 
 /* Light: white panels on a soft grey, the same teal darkened for AA, near-black primary buttons */
+/* Dark tones (data-tone on <html>, see useTheme.ts). Only surfaces, lines and
+   quiet text change; status colours and the brand stay. */
+[data-theme='dark'][data-tone='dimmed'] {
+    --s-canvas: #1c2128;
+    --s-sunken: #181d23;
+    --s-panel: #22272e;
+    --s-subtle: #272e36;
+    --s-raised: #2d333b;
+    --s-inset: #181d23;
+    --s-overlay: #272e36;
+    --s-control: #272e36;
+    --s-control-hover: #2d333b;
+    --s-hover: rgb(215 220 231 / 0.05);
+    --s-selected: rgb(215 220 231 / 0.09);
+    --s-fg-muted: #959cab;
+    --s-fg-subtle: #838b99;
+    --s-line: #373e47;
+    --s-line-muted: #30363d;
+    --s-line-strong: #444c56;
+    --s-on-accent: #1c2128;
+}
+
+[data-theme='dark'][data-tone='black'] {
+    --s-canvas: #000000;
+    --s-sunken: #000000;
+    --s-panel: #0a0a0b;
+    --s-subtle: #0f0f11;
+    --s-raised: #16181c;
+    --s-inset: #000000;
+    --s-overlay: #101114;
+    --s-control: #0f0f11;
+    --s-control-hover: #16181c;
+    --s-line: #1c1e22;
+    --s-line-muted: #16181c;
+    --s-line-strong: #2f3336;
+}
+
 [data-theme='light'] {
     color-scheme: light;
     --s-canvas: #f3f4f6;
@@ -402,7 +439,7 @@
     --s-shadow-color: rgb(18 21 26 / 0.05);
     --s-shadow-strong: rgb(18 21 26 / 0.14);
     --s-backdrop: rgb(18 21 26 / 0.3);
-    --s-topbar: rgb(243 244 246 / 0.86);
+    --s-topbar: color-mix(in srgb, var(--s-canvas) 86%, transparent);
 }
 
 /* A row or region that is focusable inside a box with overflow hidden: the ring is drawn inside. */

@@ -8,12 +8,19 @@
         <link rel="icon" type="image/svg+xml" href="/favicon.svg">
         <link rel="apple-touch-icon" href="/apple-touch-icon.png">
         <script>
-            // The theme before first paint: the saved choice, else dark (see useTheme.ts).
+            // The theme and dark tone before first paint: the saved choice, else dark (see useTheme.ts).
             (function () {
                 var saved = null;
                 try { saved = localStorage.getItem('sokmo:theme'); } catch (e) {}
                 var dark = saved === 'system' ? window.matchMedia('(prefers-color-scheme: dark)').matches : saved !== 'light';
-                document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+                var tone = null;
+                try { tone = localStorage.getItem('sokmo:tone'); } catch (e) {}
+                tone = tone === 'dimmed' || tone === 'black' ? tone : 'dark';
+                var root = document.documentElement;
+                root.setAttribute('data-theme', dark ? 'dark' : 'light');
+                root.setAttribute('data-tone', tone);
+                var bar = !dark ? '#f3f4f6' : tone === 'dimmed' ? '#1c2128' : tone === 'black' ? '#000000' : '#07080a';
+                document.querySelector('meta[name="theme-color"]').setAttribute('content', bar);
             })();
         </script>
 
