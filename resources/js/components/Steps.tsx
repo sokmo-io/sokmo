@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 
+import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { cn } from '@/lib/cn';
 import { formatDuration } from '@/lib/format';
 import { stepStatusLabel } from '@/lib/status';
@@ -32,9 +33,9 @@ export function StepIcon({ state, size = 14, className }: { state: StepState; si
             className={cn(
                 'shrink-0',
                 state === 'ok' && 'text-success-fg',
-                state === 'running' && 'text-info-fg animate-pulse-dot',
+                state === 'running' && 'text-info-fg step-running',
                 state === 'failed' && 'text-danger-fg',
-                (state === 'skipped' || state === 'pending') && 'text-line-strong',
+                (state === 'skipped' || state === 'pending') && 'text-fg-muted',
                 className,
             )}
         >
@@ -103,6 +104,7 @@ export interface ChecklistItem {
     key: string | number;
     label: string;
     detail?: ReactNode;
+    check?: boolean;
     state: StepState;
     duration_ms?: number | null;
     /** The step's full output; shown in a disclosure under the row. */
@@ -112,14 +114,14 @@ export interface ChecklistItem {
 const textTone: Partial<Record<StepState, string>> = {
     failed: 'text-danger-fg',
     running: 'text-info-fg',
-    pending: 'text-fg-subtle',
-    skipped: 'text-fg-subtle',
+    pending: 'text-fg-muted',
+    skipped: 'text-fg-muted',
 };
 
 const barTone: Record<StepState, string> = {
     ok: 'bg-cell-ok',
     'rolled-back': 'bg-cell-warn',
-    running: 'ui-stripes',
+    running: 'bg-info-fg',
     failed: 'bg-cell-bad',
     skipped: 'bg-transparent',
     pending: 'bg-transparent',
@@ -134,11 +136,14 @@ export function StepChecklist({
     items,
     className,
     waterfall = false,
+    reveal = 0,
 }: {
     items: ChecklistItem[];
     className?: string;
     waterfall?: boolean;
+    reveal?: number;
 }) {
+    const reduced = useReducedMotion();
     const durations = items.map((item) =>
         item.state === 'skipped' || item.state === 'pending' ? 0 : Math.max(0, item.duration_ms ?? 0),
     );
@@ -158,8 +163,15 @@ export function StepChecklist({
                 return (
                     <li
                         key={item.key}
+                        style={
+                            !reduced && index < reveal
+                                ? { animationDelay: `${Math.round((index * 450) / Math.max(1, reveal - 1))}ms` }
+                                : undefined
+                        }
                         className={cn(
-                            'row-rule flex [--rule-inset:16px] flex-col rounded-md px-4 py-2.5',
+                            'row-rule flex [--rule-inset:16px] flex-col rounded-md px-4',
+                            !reduced && index < reveal && 'motion-safe:animate-fade-in',
+                            waterfall && !item.check ? 'py-2.5' : 'py-0.5',
                             item.state === 'failed' && 'bg-danger-muted',
                             item.state === 'running' && 'bg-attention-muted',
                         )}
@@ -187,7 +199,7 @@ export function StepChecklist({
                                     </span>
                                 )}
                             </span>
-                            {waterfall && (
+                            {waterfall && !item.check && (
                                 <span aria-hidden="true" className="relative h-2 max-md:hidden">
                                     <span className="absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-line-muted" />
                                     {ran && total > 0 && (
@@ -201,6 +213,7 @@ export function StepChecklist({
                                     )}
                                 </span>
                             )}
+                            {waterfall && item.check && <span className="max-md:hidden" />}
                             {item.state === 'skipped' ? (
                                 <span aria-hidden="true" className="text-right text-xs text-fg-subtle">
                                     skipped
@@ -216,7 +229,7 @@ export function StepChecklist({
                                 </span>
                             ) : (
                                 <span aria-hidden="true" className="text-right text-xs text-fg-subtle">
-                                    {item.state === 'running' ? 'running' : ''}
+                                    {item.state === 'running' || item.state === 'failed' ? item.state : ''}
                                 </span>
                             )}
                         </div>
@@ -233,7 +246,7 @@ export function StepChecklist({
                 >
                     <span />
                     <span>One clock, from the first step</span>
-                    <span className="nums flex justify-between border-t border-line pt-1 font-mono">
+                    <span className="num flex justify-between border-t border-line pt-1 font-mono">
                         <span>0 s</span>
                         <span>{formatDuration(total / 2)}</span>
                         <span>{formatDuration(total)}</span>

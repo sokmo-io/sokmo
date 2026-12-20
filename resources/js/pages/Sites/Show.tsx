@@ -1,7 +1,8 @@
+import { markDeploys, passed as ok, type ChartCheck } from '@/lib/health';
 import { FormLayout, Context } from '@/layouts/FormLayout';
 import { ActionBar } from '@/components/ActionBar';
 import { Link, router, useForm, usePage } from '@inertiajs/react';
-import { CircleX, Clock, Globe } from '@/components/icons';
+import { Globe } from '@/components/icons';
 import { useLayoutEffect, useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { ConfirmButton } from '@/components/Actions';
@@ -22,7 +23,7 @@ import { Time } from '@/components/Time';
 import { EmptyState } from '@/components/EmptyState';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { PageHeader } from '@/components/PageHeader';
-import { Spinner } from '@/components/Spinner';
+import { StepChecklist, type ChecklistItem } from '@/components/Steps';
 import { SiteSettingsFields, type SiteSettingsValue } from '@/components/SiteSettingsFields';
 import { StatusMark } from '@/components/StatusLed';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
@@ -86,6 +87,7 @@ export default function SitesShow({
     can_deploy,
     uptime_days,
     latest_steps,
+    setup_stage,
     ssh_access,
 }: SiteShowPageProps) {
     const canManage = can_manage === true;
@@ -113,6 +115,7 @@ export default function SitesShow({
         'daemons',
         'pulse',
         'latest_steps',
+        'setup_stage',
         'releases_kept',
         'rollback_target',
         'fleet',
@@ -173,7 +176,29 @@ export default function SitesShow({
 
     const [tab, setTab] = useUrlState('tab', 'overview');
     const [restartSignal, setRestartSignal] = useState(0);
+    const emptyDeploys = (
+        <EmptyState
+            art="deploys"
+            title="No deployments yet"
+            level="h3"
+            action={
+                canDeploy &&
+                setupStatus === 'ok' && (
+                    <Button icon="rocket" variant="primary" onClick={() => previewDeploy(site.id)} loading={deploying}>
+                        Deploy now
+                    </Button>
+                )
+            }
+        >
+            {setupStatus !== 'ok'
+                ? 'Finish site setup before the first deploy.'
+                : canDeploy
+                  ? `Deploy the latest build from ${site.branch ?? 'your branch'}.`
+                  : 'Ask a team member with deploy access to ship the first build.'}
+        </EmptyState>
+    );
     const latest = deployments[0];
+    const checks = markDeploys(pulse, deployments);
 
     // ⌘K hands over here: `?confirm=rollback`, `?confirm=restart-worker` open the confirm,
     // `?open=latest` goes on to the last deploy. The parameter is dropped once used.
@@ -396,6 +421,7 @@ export default function SitesShow({
 
             {setupStatus !== 'ok' && (
                 <SetupBanner
+                    stage={setup_stage}
                     status={setupStatus}
                     error={site.setup_error}
                     serverName={site.server_name}
@@ -415,7 +441,7 @@ export default function SitesShow({
                         Deployments
                     </h2>
                     {deployments.length === 0 ? (
-                        <p className="text-body text-fg-muted">Nothing shipped yet.</p>
+                        emptyDeploys
                     ) : (
                         <ReleaseLineage deployments={deployments} liveSha={site.release_sha} repo={site.repository} />
                     )}
@@ -445,7 +471,7 @@ export default function SitesShow({
             ) : (
                 <>
                     <div className="grid grid-cols-1 items-stretch gap-3.5 lg:grid-cols-[minmax(0,1fr)_auto]">
-                        <HealthStrip pulse={pulse} path={site.health_path ?? '/up'} tall={uptime_days.length > 0} />
+                        <HealthStrip pulse={checks} path={site.health_path ?? '/up'} tall={uptime_days.length > 0} />
                         {uptime_days.length > 0 && (
                             <Card as="section" aria-labelledby="uptime-title" className="px-4 pt-3.5 pb-3.5">
                                 <div className="mb-3 flex flex-wrap items-baseline gap-x-2.5">
@@ -484,7 +510,7 @@ export default function SitesShow({
                                         }
                                     />
                                     <DeploymentDiagnosis deployment={latest} serverId={site.server_id} showLog />
-                                    <StepTimeline steps={latest_steps} />
+                                    <StepTimeline steps={latest_steps} deploymentId={latest.id} />
                                 </Card>
                             )}
                             <section aria-labelledby="deploys-title">
@@ -493,27 +519,7 @@ export default function SitesShow({
                                         <h2 id="deploys-title" className="sr-only">
                                             Releases
                                         </h2>
-                                        <EmptyState
-                                            art="deploys"
-                                            title="Nothing shipped yet"
-                                            level="h3"
-                                            action={
-                                                canDeploy && (
-                                                    <Button
-                                                        icon="rocket"
-                                                        onClick={() => previewDeploy(site.id)}
-                                                        loading={deploying}
-                                                        loadingText="Deploying…"
-                                                    >
-                                                        Deploy now
-                                                    </Button>
-                                                )
-                                            }
-                                        >
-                                            Push to <code className={code}>{site.branch ?? 'your branch'}</code> and the
-                                            GitHub App starts a deploy
-                                            {canDeploy ? ', or press Deploy now to ship the latest build.' : '.'}
-                                        </EmptyState>
+                                        {emptyDeploys}
                                     </>
                                 ) : (
                                     <Card>
@@ -681,7 +687,7 @@ export default function SitesShow({
                                     </div>
                                 )}
                             </Card>
-                            <ResponseCard pulse={pulse} />
+                            <ResponseCard pulse={checks} path={site.health_path ?? '/up'} />
                         </div>
                     </div>
                 </>
@@ -1005,6 +1011,7 @@ function SiteSettingsCard({
 }
 
 interface SetupBannerProps {
+    stage?: string | null;
     status: 'pending' | 'running' | 'failed';
     error?: string | null;
     serverName?: string;
@@ -1016,8 +1023,34 @@ interface SetupBannerProps {
 }
 
 /** Where the site's units, Caddy block, timer and database are, until they are all on the server. */
-function SetupBanner({ status, error, serverName, serverId, busy, actionError, onRetry, canManage }: SetupBannerProps) {
+function SetupBanner({
+    stage,
+    status,
+    error,
+    serverName,
+    serverId,
+    busy,
+    actionError,
+    onRetry,
+    canManage,
+}: SetupBannerProps) {
     const failed = status === 'failed';
+    const stages = [
+        ['connect', 'Connect to the server'],
+        ['account', 'Prepare the site account'],
+        ['database', 'Prepare the database'],
+        ['files', 'Configure site files and services'],
+        ['environment', 'Sync environment variables'],
+    ];
+    const active = stages.findIndex(([key]) => key === stage);
+    const items: ChecklistItem[] =
+        active < 0 && status !== 'pending'
+            ? [{ key: 'setup', label: 'Set up the site', state: status }]
+            : stages.map(([key, label], i) => ({
+                  key,
+                  label,
+                  state: i < active ? 'ok' : i === active ? status : failed ? 'skipped' : 'pending',
+              }));
     const hostKey = failed && isHostKeyMismatch(error);
     const on = serverName ? ` on ${serverName}` : '';
     return (
@@ -1027,15 +1060,6 @@ function SetupBanner({ status, error, serverName, serverId, busy, actionError, o
             tone={failed ? 'danger' : 'subtle'}
             className="flex items-start gap-3 px-4 py-3.5"
         >
-            <span className="mt-0.5 shrink-0">
-                {failed ? (
-                    <CircleX size={16} aria-hidden="true" className="text-danger-fg" />
-                ) : status === 'running' ? (
-                    <Spinner size={16} className="text-info-fg" />
-                ) : (
-                    <Clock size={16} aria-hidden="true" className="text-info-fg" />
-                )}
-            </span>
             <div className="flex min-w-0 flex-1 flex-col gap-2" aria-live="polite">
                 <h2 id="site-setup-title" className="text-sm font-semibold">
                     {failed
@@ -1044,13 +1068,10 @@ function SetupBanner({ status, error, serverName, serverId, busy, actionError, o
                           ? `Setting the site up${on}`
                           : 'The site setup is waiting'}
                 </h2>
-                <p className="text-sm text-fg">
-                    {failed
-                        ? 'Couldn’t put the systemd units, Caddy block, timer or database on the server. Fix the cause, then retry.'
-                        : status === 'running'
-                          ? 'Writing the systemd units, the Caddy block, the timer and the database. Deploys work once this is done.'
-                          : `It starts as soon as the server${on} is ready. Deploys work once it is done.`}
-                </p>
+                {status === 'pending' && (
+                    <p className="text-ui text-fg-muted">Setup starts when {serverName ?? 'the server'} is ready.</p>
+                )}
+                <StepChecklist className="-mx-4" items={items} />
                 {failed && error && (
                     <pre
                         tabIndex={0}
@@ -1097,8 +1118,6 @@ function SetupBanner({ status, error, serverName, serverId, busy, actionError, o
 
 // ---------------------------------------------------------------- E site page parts
 
-const ok = (check: HealthCheck) => check.status_code > 0 && check.status_code < 400;
-
 function pct(sorted: number[], q: number): number | null {
     if (sorted.length === 0) return null;
     const i = (sorted.length - 1) * q;
@@ -1120,10 +1139,10 @@ function goodTimes(checks: HealthCheck[]): number[] {
  * response time; a failed check is a full-height red bar. Hover or the
  * arrow keys name the check.
  */
-function HealthStrip({ pulse, path, tall = false }: { pulse: HealthCheck[]; path: string; tall?: boolean }) {
+function HealthStrip({ pulse, path, tall = false }: { pulse: ChartCheck[]; path: string; tall?: boolean }) {
     const checks = pulse.slice(-60);
     const times = goodTimes(checks);
-    const max = Math.max(1, ...times);
+
     const good = checks.filter(ok).length;
     const p50 = pct(times, 0.5);
     const p95 = pct(times, 0.95);
@@ -1153,10 +1172,6 @@ function HealthStrip({ pulse, path, tall = false }: { pulse: HealthCheck[]; path
                             p95 <b className="font-medium text-fg">{Math.round(p95)} ms</b>
                         </span>
                     )}
-                    <span className="ui-live">
-                        <i />
-                        LIVE
-                    </span>
                 </span>
             </div>
             {checks.length === 0 ? (
@@ -1172,24 +1187,23 @@ function HealthStrip({ pulse, path, tall = false }: { pulse: HealthCheck[]; path
                     format={(v) => `${Math.round(v)} ms`}
                     data={checks.map((check) => ({
                         label: String(check.status_code),
-                        detail: `/up ${check.status_code} · ${formatClockSafe(check.checked_at)}`,
-                        parts: ok(check)
-                            ? [
-                                  {
-                                      value: Math.max(check.response_ms, max * 0.18),
-                                      tone: 'ok' as const,
-                                      name: `${check.response_ms} ms`,
-                                  },
-                              ]
-                            : [
-                                  {
-                                      value: max,
-                                      tone: 'bad' as const,
-                                      name: `failed (${check.status_code || 'no answer'})`,
-                                  },
-                              ],
+                        detail: `${path} · ${check.status_code || 'No answer'} · ${formatClockSafe(check.checked_at)}`,
+                        deploy: check.deploy,
+                        parts: [
+                            {
+                                value: check.response_ms ?? 0,
+                                tone: ok(check) ? 'ok' : 'bad',
+                                name: ok(check) ? 'OK' : 'Failed',
+                                display: check.response_ms == null ? '—' : undefined,
+                            },
+                        ],
+                        fullHeight: !ok(check),
                     }))}
-                    axis={[checks[0]?.checked_at ? formatClockSafe(checks[0].checked_at) : '', 'now']}
+                    axis={[
+                        checks[0]?.checked_at ? formatClockSafe(checks[0].checked_at) : '',
+                        checks.some((c) => c.deploy) ? 'Ticks mark deploys' : '',
+                        formatClockSafe(checks.at(-1)?.checked_at),
+                    ]}
                 />
             )}
         </Card>
@@ -1346,32 +1360,35 @@ function DeployDurations({ deployments }: { deployments: DeploymentRow[] }) {
 }
 
 /** Response time of /up over the last checks: the median line in a p50–p95 band from a rolling window. */
-function ResponseCard({ pulse }: { pulse: HealthCheck[] }) {
+function ResponseCard({ pulse, path }: { pulse: ChartCheck[]; path: string }) {
     const window = 8;
     const points = pulse.map((check, i) => {
         const slice = goodTimes(pulse.slice(Math.max(0, i - window + 1), i + 1));
         return {
-            v: ok(check) ? check.response_ms : null,
+            v: ok(check) ? (check.response_ms ?? null) : null,
+            missing: check.response_ms == null ? 'No latency' : check.response_ms + ' ms',
+            deploy: check.deploy,
+            status: check.status_code ? `HTTP ${check.status_code}${ok(check) ? '' : ' · Failed'}` : 'No answer',
             t: check.checked_at,
             lo: pct(slice, 0.5),
             hi: pct(slice, 0.95),
         };
     });
     if (points.filter((p) => p.v !== null).length < 3) return null;
-    const last = [...points].reverse().find((p) => p.v !== null);
+    const last = points.at(-1);
     return (
         <Card as="section" aria-labelledby="response-title">
-            <CardHeader id="response-title" title="Response time" icon="clock" description={`/up · band p50–p95`} />
+            <CardHeader id="response-title" title="Response time" icon="clock" description={`${path} · band p50–p95`} />
             <div className="px-4 pt-3 pb-4">
                 <LineChart
-                    label={`Response time of the last ${pulse.length} checks; latest ${last?.v ?? 'n/a'} ms`}
+                    label={`Response time of the last ${pulse.length} checks; latest ${last?.status ?? 'unknown'}`}
                     points={points}
                     format={(v) => `${Math.round(v)} ms`}
                     height={96}
                     grid
                     yMin={0}
                     padTop={12}
-                    axis={[formatClockSafe(pulse[0]?.checked_at), 'now']}
+                    axis={[formatClockSafe(pulse[0]?.checked_at), formatClockSafe(pulse.at(-1)?.checked_at)]}
                 />
             </div>
         </Card>

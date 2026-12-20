@@ -97,12 +97,19 @@ async fn a_rejected_caddy_block_fails_the_setup_with_the_reason(app: Application
         "site.caddy",
         FakeResponse::exit(3).stderr("Caddy rejected the site file, so the previous one was put back."),
     );
-    let site = Site::factory().create().await?;
+    let (owner, team) = support::owner().await?;
+    let site = Site::factory().recycle(&team).create().await?;
 
     app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
 
     let site = Site::find_or_fail(site.id).await?;
     assert_eq!(site.setup_status, SetupStatus::Failed);
+    app.get(format!("/sites/{}", site.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("setup_stage", "files")
+        .etc();
     assert!(
         site.setup_error
             .as_deref()

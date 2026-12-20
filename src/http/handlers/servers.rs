@@ -49,6 +49,7 @@ struct ConnectionState {
     active: bool,
     host_changed: bool,
     failures: Vec<String>,
+    checks: Vec<(&'static str, StepStatus)>,
 }
 
 #[derive(Serialize)]
@@ -242,12 +243,21 @@ pub async fn show(
     let panel_ip_missing = config.panel_ip().is_none();
     let can_manage = user.can(ServerPolicy::provision, &server).await?;
 
-    let connection = if !provision_started {
+    let connection = if server.status != ServerStatus::Ready {
         ConnectToken::for_server(server.id).await?.map(|token| ConnectionState {
             expires_at: token.expires_at,
             reported: token.report.is_some(),
             active: token.used_at.is_none() && token.expires_at > laravel::now().timestamp(),
             host_changed: token.report.as_ref().is_some_and(|r| r["host_changed"] == true),
+            checks: token
+                .report
+                .as_ref()
+                .and_then(|report| {
+                    let facts: crate::actions::connect::Report =
+                        serde_json::from_value(report["facts"].clone()).ok()?;
+                    Some(facts.checks(report["host_changed"] == true))
+                })
+                .unwrap_or_default(),
             failures: token
                 .report
                 .as_ref()

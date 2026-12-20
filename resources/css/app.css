@@ -1184,3 +1184,19 @@ html[data-input='keyboard'] .ui-press:active {
         align-items: stretch;
     }
 }
+
+@media (prefers-reduced-motion: no-preference) {
+    /* Two 200 ms opacity changes, then rest until the next pulse. */
+    .step-running {
+        animation: step-pulse 2s ease-out infinite;
+    }
+}
+@keyframes step-pulse {
+    10% {
+        opacity: 0.68;
+    }
+    20%,
+    100% {
+        opacity: 1;
+    }
+}

@@ -65,8 +65,9 @@ export default function ServersIndex({ servers }: ServersIndexPageProps) {
                         )
                     }
                 >
-                    Run one command on a fresh Ubuntu 24.04 server. Sokmo sets up SSH, the firewall, PostgreSQL and
-                    Caddy.
+                    {manage
+                        ? 'Connect a fresh Ubuntu 24.04 server to set up SSH, PostgreSQL and Caddy.'
+                        : 'Ask an owner or admin to connect a server.'}
                 </EmptyState>
             ) : (
                 <Card as="section" aria-labelledby="servers-title">

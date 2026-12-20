@@ -1,3 +1,4 @@
+import { passed } from '@/lib/health';
 import { cn } from '@/lib/cn';
 import { timeAgo } from '@/lib/format';
 import type { HealthCheck } from '@/types/models';
@@ -13,7 +14,7 @@ export interface PulseCheck {
 type Health = 'ok' | 'client' | 'fail';
 
 function healthOf(check: PulseCheck): Health {
-    if (check.status_code >= 200 && check.status_code < 400) {
+    if (passed(check)) {
         return 'ok';
     }
     if (check.status_code >= 400 && check.status_code < 500) {

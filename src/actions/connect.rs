@@ -171,32 +171,70 @@ pub(crate) struct Report {
 }
 
 impl Report {
-    pub(crate) fn failures(&self) -> Vec<String> {
-        let mut failures: Vec<_> = [
-            (self.ubuntu, "Use Ubuntu 24.04."),
-            (self.x86_64, "Use an x86-64 server."),
-            (self.systemd, "Boot the server with systemd as PID 1."),
-            (!self.container, "Use a virtual machine instead of a container."),
-            (self.free_mb >= 2048, "Free at least 2 GB on /."),
-            (self.panel, "Allow outbound HTTPS to the panel."),
+    fn requirements(&self) -> [(&'static str, bool, &'static str); 10] {
+        [
+            ("Ubuntu 24.04", self.ubuntu, "Use Ubuntu 24.04."),
+            ("x86-64 processor", self.x86_64, "Use an x86-64 server."),
+            ("systemd", self.systemd, "Boot the server with systemd as PID 1."),
             (
+                "Virtual or physical server",
+                !self.container,
+                "Use a virtual machine instead of a container.",
+            ),
+            ("2 GB free on /", self.free_mb >= 2048, "Free at least 2 GB on /."),
+            ("Panel reachable", self.panel, "Allow outbound HTTPS to the panel."),
+            (
+                "Public IP",
                 self.ipv4.is_some() || self.ipv6.is_some(),
                 "Assign a public IP to the server.",
             ),
-            (!self.ports.is_empty(), "Start OpenSSH and check the SSH port."),
             (
+                "OpenSSH port",
+                !self.ports.is_empty(),
+                "Start OpenSSH and check the SSH port.",
+            ),
+            (
+                "SSH host key",
                 !self.host_key.is_empty(),
                 "Generate an Ed25519 host key with ssh-keygen -A.",
             ),
             (
+                "Root key login",
                 self.root_login,
                 "Allow root key login during setup. Set PermitRootLogin prohibit-password and reload SSH.",
             ),
         ]
-        .into_iter()
-        .filter(|(ok, _)| !ok)
-        .map(|(_, hint)| hint.to_owned())
-        .collect();
+    }
+
+    pub(crate) fn checks(&self, host_changed: bool) -> Vec<(&'static str, crate::models::StepStatus)> {
+        use crate::models::StepStatus::{Failed, Ok, Skipped};
+        let state = |passed| if passed { Ok } else { Failed };
+        let mut checks: Vec<_> = self
+            .requirements()
+            .into_iter()
+            .map(|(label, passed, _)| (label, state(passed)))
+            .collect();
+        checks.push(("Memory", state(self.ram_mb >= 900)));
+        checks.push(("Ubuntu mirrors", state(self.mirrors && self.failed_mirrors.is_empty())));
+        let installed = if !self.installed && checks.iter().any(|(_, status)| *status == Failed) {
+            Skipped
+        } else {
+            state(self.installed)
+        };
+        checks.push(("Panel SSH key", installed));
+        if host_changed {
+            checks.push(("Host key matches", Failed));
+        }
+        checks
+    }
+
+    pub(crate) fn failures(&self) -> Vec<String> {
+        let mut failures: Vec<_> = self
+            .requirements()
+            .into_iter()
+            .filter(|(_, ok, _)| !ok)
+            .map(|(_, _, hint)| hint.to_owned())
+            .collect();
         if self.ram_mb < 900 {
             failures.push(format!("Needs at least 1 GB of RAM (found {} MB)", self.ram_mb));
         }
@@ -352,6 +390,10 @@ mod tests {
         report.root_login = false;
         report.installed = false;
         assert_eq!(report.failures().len(), 3);
+        let checks = report.checks(false);
+        assert!(checks.contains(&("Memory", crate::models::StepStatus::Failed)));
+        assert!(checks.contains(&("Panel SSH key", crate::models::StepStatus::Skipped)));
+        assert!(checks.contains(&("Ubuntu mirrors", crate::models::StepStatus::Ok)));
         report.ipv4 = Some(Ipv4Addr::LOCALHOST);
         assert!(report.validate().is_err());
         report.ipv4 = None;

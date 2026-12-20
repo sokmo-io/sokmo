@@ -855,6 +855,8 @@ fn describe(entry: &AuditLog) -> String {
         ("environment.update", _) => format!("changed the environment of {target}."),
         ("token.create", _) => format!("created the access token {target}."),
         ("token.revoke", _) => format!("revoked the access token {target}."),
+        ("profile.update", _) => "changed their name.".to_owned(),
+        ("password.update", _) => "changed their password.".to_owned(),
         ("two_factor.enable", _) => "turned on two-factor sign-in.".to_owned(),
         ("two_factor.disable", _) => "turned off two-factor sign-in.".to_owned(),
         ("github.register", "succeeded") => format!("registered the GitHub App {target}."),

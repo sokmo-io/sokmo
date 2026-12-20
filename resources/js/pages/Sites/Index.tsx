@@ -305,24 +305,25 @@ export default function SitesIndex({ sites, can_deploy }: SitesIndexPageProps) {
                             : `Showing ${shown.length} of ${plural(sites.length, 'site')}.`}
                     </p>
                     {shown.length === 0 ? (
-                        <div className="flex flex-col items-start gap-3 border-t border-line px-4 py-8">
-                            <p className="text-[13px] text-fg-muted [overflow-wrap:anywhere]">
-                                No site matches{query ? ` “${query}”` : ''}
-                                {statusFilter !== 'all' ? ` among the ${statusFilter} ones` : ''}
-                                {server ? ` on ${server}` : ''}.
-                            </p>
-                            <Button
-                                variant="default"
-                                size="sm"
-                                onClick={() => {
-                                    setQuery('');
-                                    setStatusRaw('all');
-                                    setServer('');
-                                }}
-                            >
-                                Clear the filters
-                            </Button>
-                        </div>
+                        <EmptyState
+                            bare
+                            art="search"
+                            title="No matching sites"
+                            action={
+                                <Button
+                                    size="sm"
+                                    onClick={() => {
+                                        setQuery('');
+                                        setStatusRaw('all');
+                                        setServer('');
+                                    }}
+                                >
+                                    Clear the filters
+                                </Button>
+                            }
+                        >
+                            No site matches the current search and filters.
+                        </EmptyState>
                     ) : (
                         <div className="flex flex-col">
                             <div ref={sentinel} aria-hidden="true" />
@@ -602,7 +603,12 @@ const stateDot: Record<CellState, string> = {
 /** No sites: what a site needs first, with links to check each. */
 function SitesEmpty() {
     const { manage } = usePermissions();
-    if (!manage) return <EmptyState title="No sites yet">An owner or admin can add a site.</EmptyState>;
+    if (!manage)
+        return (
+            <EmptyState art="sites" title="No sites yet">
+                Ask an owner or admin to add a site.
+            </EmptyState>
+        );
     return (
         <EmptyState
             art="sites"
@@ -613,18 +619,7 @@ function SitesEmpty() {
                 </Button>
             }
         >
-            <p>
-                A site is a domain and a GitHub repository on one of your servers. Rust and Go apps build in CI and
-                deploy from there. It needs a{' '}
-                <Link href="/servers" className="font-medium text-accent-fg hover:underline">
-                    ready server
-                </Link>{' '}
-                and the{' '}
-                <Link href="/settings/github" className="font-medium text-accent-fg hover:underline">
-                    GitHub App
-                </Link>{' '}
-                on the repository.
-            </p>
+            Connect a GitHub repository and domain to a ready server.
         </EmptyState>
     );
 }

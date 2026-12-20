@@ -280,7 +280,7 @@ export default function SettingsNotifications({
                                 Channels
                             </h2>
                             <EmptyState
-                                icon="bell"
+                                art="notifications"
                                 title="No notification channels"
                                 level="h3"
                                 action={
@@ -292,8 +292,8 @@ export default function SettingsNotifications({
                                 }
                             >
                                 {can_manage
-                                    ? 'Alerts only go to the Diary for now. Add Slack, Discord, Telegram, an email inbox or your own webhook.'
-                                    : 'Alerts only go to the Diary for now. Ask a team owner or admin to add a channel.'}
+                                    ? 'Choose where to send alerts outside the diary.'
+                                    : 'Ask an owner or admin to send diary alerts to a channel.'}
                             </EmptyState>
                         </>
                     ) : (

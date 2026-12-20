@@ -1,10 +1,94 @@
-use crate::models::{Team, User};
-use laravel::inertia::{self, Page};
+use crate::models::{AuditLog, SshKey, Team, User};
+use laravel::db::{self, col};
+use laravel::inertia::{self, Page, props};
+use laravel::model::update;
 use laravel::prelude::*;
+use laravel::time::Timestamp;
 
 pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
     Team::current(&user).await?;
-    Ok(inertia::render("Settings/Profile", ()))
+    let ssh_key_count = SshKey::query().filter(SshKey::user_id.eq(user.id)).count().await?;
+    let sessions = &laravel::config().session;
+    let activity: Vec<(Timestamp, Option<String>)> =
+        if matches!(sessions.driver, laravel::config::session::Driver::Database) {
+            let query = match &sessions.connection {
+                Some(name) => db::connection(name)?.table(sessions.table.as_str()),
+                None => db::table(sessions.table.as_str()),
+            };
+            query
+                .filter(
+                    col("user_id").eq(user.id as i64)
+                        & col("last_activity")
+                            .ge(laravel::now().timestamp() - std::time::Duration::from(sessions.lifetime)),
+                )
+                .order_by(col("last_activity").desc())
+                .limit(5)
+                .select(["last_activity", "ip_address"])
+                .get()
+                .await?
+        } else {
+            Vec::new()
+        };
+    Ok(inertia::render(
+        "Settings/Profile",
+        props! { ssh_key_count, two_factor => user.has_two_factor(), activity },
+    ))
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct Profile {
+    #[validate(required, max_length(255))]
+    name: String,
+}
+
+pub async fn update(
+    Authenticated(mut user): Authenticated<User>,
+    Valid(input): Valid<Profile>,
+) -> laravel::Result<Redirect> {
+    db::transaction(async |_| {
+        Team::current(&user).await?;
+        update!(user {
+            name: input.name.trim()
+        })
+        .await?;
+        AuditLog::user(&user, "profile.update", "profile", "succeeded", None).await?;
+        Ok(())
+    })
+    .await?;
+    inertia::flash("success", "Name updated.")?;
+    Ok(redirect!(show))
+}
+
+pub mod password {
+    use super::*;
+    use laravel::auth::Auth;
+    use laravel::hash::Password;
+
+    #[laravel::input]
+    #[validate(authenticated)]
+    pub struct ChangePassword {
+        #[validate(required, current_password)]
+        pub current_password: Password,
+        #[validate(required, min_length(12), confirmed)]
+        password: Password,
+    }
+
+    pub async fn update(
+        auth: Auth<User>,
+        Authenticated(user): Authenticated<User>,
+        Valid(input): Valid<ChangePassword>,
+    ) -> laravel::Result<Redirect> {
+        db::transaction(async |_| {
+            Team::current(&user).await?;
+            auth.update_password(&input.password).await?;
+            AuditLog::user(&user, "password.update", "password", "succeeded", None).await?;
+            Ok(())
+        })
+        .await?;
+        inertia::flash("success", "Password changed. Other sessions have been signed out.")?;
+        Ok(redirect!(super::show))
+    }
 }
 
 pub mod about {

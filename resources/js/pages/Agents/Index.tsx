@@ -151,9 +151,20 @@ export default function AgentsIndex({ tokens, mcp_url, tools, can_manage }: Agen
                     </div>
                 )}
                 {tokens.length === 0 ? (
-                    <EmptyState bare art="agents" title="No tokens yet">
+                    <EmptyState
+                        bare
+                        art="agents"
+                        title="No tokens yet"
+                        action={
+                            canManage && (
+                                <Button size="sm" onClick={() => formRef.current?.querySelector('input')?.focus()}>
+                                    Name a token
+                                </Button>
+                            )
+                        }
+                    >
                         {canManage
-                            ? 'Use the MCP server URL and the new token in your agent’s settings.'
+                            ? 'Create a scoped token to connect your agent to this workspace.'
                             : 'An owner or admin can make one for your agents.'}
                     </EmptyState>
                 ) : (

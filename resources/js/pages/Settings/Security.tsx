@@ -1,6 +1,6 @@
 import { FormLayout } from '@/layouts/FormLayout';
 import { ActionBar } from '@/components/ActionBar';
-import { router, useForm, usePage } from '@inertiajs/react';
+import { Link, router, useForm, usePage } from '@inertiajs/react';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
 import { CopyButton } from '@/components/Actions';
@@ -46,7 +46,7 @@ export default function SettingsSecurity({
                 aside={
                     <>
                         <RecoveryCodesLeft state={two_factor} />
-                        <Password changedAt={password_changed_at} />
+                        {!two_factor.required && <Password changedAt={password_changed_at} />}
                     </>
                 }
             >
@@ -68,7 +68,7 @@ export default function SettingsSecurity({
                     <Off />
                 )}
 
-                <Sessions sessions={sessions} />
+                {sessions && <Sessions sessions={sessions} />}
                 <RecentSignIns signIns={recent_sign_ins} />
             </FormLayout>
         </>
@@ -125,7 +125,7 @@ function RecoveryCodesLeft({ state }: { state: TwoFactorState }) {
     );
 }
 
-function Sessions({ sessions }: { sessions?: Session[] }) {
+function Sessions({ sessions }: { sessions: Session[] }) {
     const others = sessions?.filter((session) => !session.current).length ?? 0;
 
     return (
@@ -143,9 +143,7 @@ function Sessions({ sessions }: { sessions?: Session[] }) {
                     ) : undefined
                 }
             />
-            {!sessions ? (
-                <NotReported>Sokmo doesn’t list where you are signed in yet.</NotReported>
-            ) : sessions.length === 0 ? (
+            {sessions.length === 0 ? (
                 <NotReported>No sessions.</NotReported>
             ) : (
                 <>
@@ -267,7 +265,14 @@ function Password({ changedAt }: { changedAt?: string | null }) {
                     ) : undefined
                 }
             />
-            <NotReported>Sokmo can’t change your password from the panel yet.</NotReported>
+            <div className="grid gap-2 px-4 pb-4 text-ui text-accent-fg">
+                <Link className="hover:underline" href="/settings/profile#password">
+                    Change password
+                </Link>
+                <Link className="hover:underline" href="/settings/profile">
+                    View profile and session activity
+                </Link>
+            </div>
         </Card>
     );
 }

@@ -244,6 +244,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut site: Site) -> l
         .limit(DEPLOYMENTS_SHOWN)
         .get()
         .await?;
+    let setup_stage = SetUpSite::stage(&site).await;
     let latest_steps = match recent.first() {
         Some(latest) => step_timeline(latest).await?,
         None => Vec::new(),
@@ -298,6 +299,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut site: Site) -> l
             can_deploy,
             uptime_days,
             latest_steps,
+            setup_stage,
             ssh_access,
         },
     ))

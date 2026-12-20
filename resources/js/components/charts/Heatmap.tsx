@@ -1,8 +1,6 @@
-import { useRef, useState } from 'react';
+import { useScrub } from './Scrub';
 
 import { cn } from '@/lib/cn';
-
-import { useSeen } from './hooks';
 
 /*
  * A calendar heatmap of daily uptime: one square per day in week columns,
@@ -25,32 +23,27 @@ function tone(percent: number | null): string {
 }
 
 export function Heatmap({ days, label, className }: { days: DayUptime[]; label: string; className?: string }) {
-    const ref = useRef<HTMLDivElement>(null);
-    const seen = useSeen(ref);
-    const [hover, setHover] = useState<number | null>(null);
+    const { hover, setHover, controls } = useScrub(
+        days.length,
+        label,
+        (i) => `${days[i].date} · ${days[i].percent === null ? 'no checks' : days[i].percent.toFixed(2) + ' %'}`,
+    );
     const first = days[0] ? new Date(`${days[0].date}T00:00:00`) : new Date();
     const offset = (first.getDay() + 6) % 7; // Monday first
     const slots: Array<DayUptime | null> = [...Array.from({ length: offset }, () => null), ...days];
     const hd = hover !== null ? days[hover] : null;
     return (
         <div className={cn('relative min-w-0', className)}>
-            <div
-                ref={ref}
-                role="img"
-                aria-label={label}
-                className={cn(
-                    'grid grid-flow-col grid-rows-7 gap-[3px] overflow-hidden',
-                    seen ? 'ui-reveal-x' : 'opacity-0',
-                )}
-                style={{ gridAutoColumns: '11px' }}
-                onPointerLeave={() => setHover(null)}
-            >
+            <div {...controls} className="grid grid-flow-col grid-rows-7 gap-[3px]" style={{ gridAutoColumns: '11px' }}>
                 {slots.map((day, i) =>
                     day ? (
                         <i
                             key={day.date}
                             onPointerEnter={() => setHover(i - offset)}
-                            className="block size-[11px] rounded-[2px]"
+                            className={cn(
+                                'block size-[11px] rounded-[2px]',
+                                hover === i - offset && 'outline-2 outline-fg',
+                            )}
                             style={{ background: tone(day.percent) }}
                         />
                     ) : (
@@ -58,10 +51,7 @@ export function Heatmap({ days, label, className }: { days: DayUptime[]; label: 
                     ),
                 )}
             </div>
-            <div
-                className="mt-1.5 flex justify-between gap-3 font-mono text-[10.5px] text-fg-subtle"
-                aria-hidden="true"
-            >
+            <div className="mt-1.5 flex justify-between gap-3 font-mono text-[10.5px] text-fg-muted" aria-hidden="true">
                 <span>{days.length}d ago</span>
                 <span>
                     {hd ? `${hd.date} · ${hd.percent === null ? 'no checks' : `${hd.percent.toFixed(2)} %`}` : 'today'}

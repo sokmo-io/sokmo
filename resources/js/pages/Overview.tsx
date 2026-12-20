@@ -1,3 +1,4 @@
+import { passed } from '@/lib/health';
 import { RuntimeChip } from '@/components/icons/Chips';
 import { PageHeader } from '@/components/PageHeader';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -8,7 +9,7 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { Banner } from '@/components/Banner';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
-import { Bars, CellGrid, LineChart, SegBar, type CellState } from '@/components/charts';
+import { Bars, RangeControl, CellGrid, LineChart, SegBar, type CellState } from '@/components/charts';
 import { openPalette } from '@/components/CommandPalette';
 import { DiaryList } from '@/components/DiaryList';
 import { EmptyState } from '@/components/EmptyState';
@@ -270,6 +271,7 @@ interface CheckSlot {
     p50: number | null;
     p95: number | null;
     errorRate: number | null;
+    status: string;
 }
 
 /**
@@ -283,7 +285,7 @@ function checkSlots(sites: SiteUnit[]): CheckSlot[] {
     const slots: CheckSlot[] = [];
     for (let k = length - 1; k >= 0; k--) {
         const checks = pulses.map((p) => p[p.length - 1 - k]).filter(Boolean) as RecentCheck[];
-        const good = checks.filter((c) => c.status_code > 0 && c.status_code < 400);
+        const good = checks.filter(passed);
         const times = good
             .map((c) => c.response_ms)
             .filter((v): v is number => typeof v === 'number')
@@ -292,6 +294,7 @@ function checkSlots(sites: SiteUnit[]): CheckSlot[] {
             t: checks.find((c) => c.checked_at)?.checked_at ?? null,
             p50: times.length ? quantile(times, 0.5) : null,
             p95: times.length ? quantile(times, 0.95) : null,
+            status: `${good.length}/${checks.length} OK`,
             errorRate: checks.length ? ((checks.length - good.length) / checks.length) * 100 : null,
         });
     }
@@ -594,7 +597,7 @@ function Kpis({
     const med = median(times);
     const p95 = sorted.length ? quantile(sorted, 0.95) : null;
     const checks = sites.flatMap(({ site }) => site.pulse ?? []);
-    const okChecks = checks.filter((c) => c.status_code > 0 && c.status_code < 400).length;
+    const okChecks = checks.filter(passed).length;
     const okShare = checks.length ? (okChecks / checks.length) * 100 : null;
 
     return (
@@ -896,6 +899,7 @@ function MetricCard({
     note,
     change,
     goodWhenDown,
+    actions,
     children,
 }: {
     title: string;
@@ -905,6 +909,7 @@ function MetricCard({
     change?: string | null;
     /** Lower is better (response time, errors): a drop is green. */
     goodWhenDown?: boolean;
+    actions?: ReactNode;
     children: ReactNode;
 }) {
     const bad = change ? (goodWhenDown ? !change.startsWith('−') && change !== '0' : change.startsWith('−')) : false;
@@ -912,6 +917,7 @@ function MetricCard({
         <div className="ui-lift min-w-0 rounded-lg border border-line bg-panel pt-[13px] hover:border-line-strong">
             <p className="flex items-center px-3.5 text-[12px] text-fg-2">
                 {title}
+                {actions && <span className="ml-auto">{actions}</span>}
                 {change && (
                     <span
                         className={cn(
@@ -941,8 +947,10 @@ function signed(n: number, unit: string, digits = 0): string {
 
 /** Response-time and error sparklines from the fleet's last checks, and deploys per day when sent. */
 function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days: DeployDay[]; summary: OverviewSummary }) {
+    const [range, setRange] = useState<'7d' | '14d'>('14d');
+    if (range === '7d') days = days.slice(-7);
     const slots = checkSlots(sites);
-    const hasChecks = slots.length >= 2 && slots.some((s) => s.p50 !== null);
+    const hasChecks = slots.length >= 2;
     const lastWith = <K extends keyof CheckSlot>(key: K) =>
         [...slots].reverse().find((s) => s[key] !== null)?.[key] ?? null;
     const firstWith = <K extends keyof CheckSlot>(key: K) => slots.find((s) => s[key] !== null)?.[key] ?? null;
@@ -964,13 +972,13 @@ function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days: DeployDay[
                 title="Median /up"
                 value={Math.round(p50)}
                 unit="ms"
-                note={`all sites · last ${slots.length} checks`}
+                note={slots.at(-1)?.p50 == null ? 'Last passing round' : `all sites · last ${slots.length} checks`}
                 change={d === null ? null : signed(d, ' ms')}
                 goodWhenDown
             >
                 <LineChart
-                    label={`Median response time of the last ${slots.length} checks, now ${ms(p50)}`}
-                    points={slots.map((s) => ({ v: s.p50, t: s.t }))}
+                    label={`Median response time of the last ${slots.length} checks, last measured ${ms(p50)}`}
+                    points={slots.map((s) => ({ v: s.p50, t: s.t, status: s.status }))}
                     format={ms}
                     grid
                     yMin={0}
@@ -991,13 +999,19 @@ function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days: DeployDay[
                 title="p95 /up"
                 value={Math.round(p95)}
                 unit="ms"
-                note={showSlow ? `line = ${SLOW_MS} ms slow` : `band = p50 to p95 · slow is ${SLOW_MS} ms`}
+                note={
+                    slots.at(-1)?.p95 == null
+                        ? 'Last passing round'
+                        : showSlow
+                          ? `line = ${SLOW_MS} ms slow`
+                          : `band = p50 to p95 · slow is ${SLOW_MS} ms`
+                }
                 change={d === null ? null : signed(d, ' ms')}
                 goodWhenDown
             >
                 <LineChart
-                    label={`95th percentile response time of the last checks, now ${ms(p95)}; slow is ${SLOW_MS} ms`}
-                    points={slots.map((s) => ({ v: s.p95, t: s.t, lo: s.p50, hi: s.p95 }))}
+                    label={`95th percentile response time of the last checks, last measured ${ms(p95)}; slow is ${SLOW_MS} ms`}
+                    points={slots.map((s) => ({ v: s.p95, t: s.t, status: s.status, lo: s.p50, hi: s.p95 }))}
                     format={ms}
                     threshold={showSlow ? { value: SLOW_MS, tone: 'warn' } : undefined}
                     grid
@@ -1015,13 +1029,13 @@ function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days: DeployDay[
                 title="Failed checks"
                 value={err.toFixed(err === 0 ? 0 : 1)}
                 unit="%"
-                note={`peak ${peakErr.toFixed(1)} % · non-2xx answers`}
+                note={`peak ${peakErr.toFixed(1)} % · failed or unreachable`}
                 change={signed(err - ((firstWith('errorRate') as number | null) ?? err), ' pt', 1)}
                 goodWhenDown
             >
                 <LineChart
                     label={`Share of failed checks across the fleet, now ${pct(err)}, peak ${pct(peakErr)}`}
-                    points={slots.map((s) => ({ v: s.errorRate, t: s.t }))}
+                    points={slots.map((s) => ({ v: s.errorRate, t: s.t, status: s.status }))}
                     format={pct}
                     tone={peakErr > 0 ? 'bad' : 'neutral'}
                     grid
@@ -1038,6 +1052,14 @@ function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days: DeployDay[
             <MetricCard
                 key="deploys"
                 title="Deploys per day"
+                actions={
+                    <RangeControl
+                        label="Deploy history"
+                        options={['7d', '14d'] as const}
+                        value={range}
+                        onChange={setRange}
+                    />
+                }
                 value={summary.deploys_today}
                 unit="today"
                 note={`${dayTotal} in ${days.length} days · ${dayFailed} failed`}
@@ -1148,7 +1170,7 @@ function SetupChecklist({
         <Card
             as="section"
             aria-labelledby="setup-title"
-            className="grid grid-cols-1 md:grid-cols-[200px_minmax(0,1fr)]"
+            className="grid grid-cols-1 md:grid-cols-[104px_minmax(0,1fr)]"
         >
             <div className="flex items-center justify-center border-b border-line p-6 md:border-r md:border-b-0">
                 <EmptyArt name={servers > 0 ? 'sites' : 'servers'} />

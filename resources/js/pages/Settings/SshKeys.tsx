@@ -1,3 +1,4 @@
+import { EmptyState } from '@/components/EmptyState';
 import { FormLayout, Context } from '@/layouts/FormLayout';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { ActionBar } from '@/components/ActionBar';
@@ -52,7 +53,19 @@ export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
                 <Card as="section" aria-labelledby="keys-title">
                     <CardHeader id="keys-title" title="Your keys" icon="ssh-key" description={`${keys.length} of 20`} />
                     {keys.length === 0 ? (
-                        <p className="px-4 pt-1 pb-4 text-[12.5px] text-fg-muted">No keys saved for this account.</p>
+                        <EmptyState
+                            bare
+                            art="keys"
+                            title="No SSH keys"
+                            level="h3"
+                            action={
+                                <Button size="sm" onClick={() => formRef.current?.querySelector('input')?.focus()}>
+                                    Add a key
+                                </Button>
+                            }
+                        >
+                            Save a public key so an admin can grant you SSH access to a site.
+                        </EmptyState>
                     ) : (
                         <ul className="divide-y divide-line-muted border-t border-line">
                             {keys.map((key) => (
@@ -98,7 +111,13 @@ export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
                         </Field>
                         <Field
                             label="Public key"
-                            hint="Run cat ~/.ssh/id_ed25519.pub and paste the line. No key yet? ssh-keygen -t ed25519 makes one."
+                            hint={
+                                <>
+                                    Run <code className="font-mono text-fg-2">cat ~/.ssh/id_ed25519.pub</code> and paste
+                                    the line. No key yet?{' '}
+                                    <code className="font-mono text-fg-2">ssh-keygen -t ed25519</code> makes one.
+                                </>
+                            }
                             error={form.errors.public_key}
                         >
                             {({ id, describedBy, invalid }) => (

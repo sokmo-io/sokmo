@@ -1,7 +1,7 @@
 use laravel::container::Inject;
-use laravel::db;
 use laravel::model::{create, update};
 use laravel::queue::{Queueable, job};
+use laravel::{cache, db, prelude::*};
 use serde_json::json;
 use sokmo_engine::{SitePlan, SiteSetupOutcome, SiteTemplates, StepEvent, run_site_setup};
 
@@ -115,7 +115,26 @@ async fn claim(server_id: u64, site_id: u64) -> laravel::Result<Option<Site>> {
     .await
 }
 
+impl SetUpSite {
+    pub(crate) async fn stage(site: &Site) -> Option<String> {
+        if matches!(site.setup_status, SetupStatus::Running | SetupStatus::Failed) {
+            cache::get(&format!("site-setup:{}", site.public_id))
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
+        }
+    }
+}
+
+// Progress is best effort. A cache outage must never stop the setup.
+async fn progress(site: &Site, stage: &str) {
+    let _ = cache::put(&format!("site-setup:{}", site.public_id), stage, 30.minutes()).await;
+}
+
 async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
+    progress(site, "connect").await;
     let server = Server::find_or_fail(site.server_id).await?;
     if server.status != ServerStatus::Ready {
         return Err(laravel::Error::msg(format!(
@@ -126,6 +145,7 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
 
     let target = site.target()?;
     let connection = remote.connect(&server).await?;
+    progress(site, "account").await;
 
     if connection.agent() {
         let apply = sokmo_engine::agent::apply(
@@ -138,7 +158,9 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
         let account = sokmo_engine::site::root_account(&target, &site.public_id.to_string())?;
         commands::require(&connection, &account).await?;
     }
+    progress(site, "database").await;
     create_database(&connection, site).await?;
+    progress(site, "files").await;
 
     let environment = with_missing(
         site.environment.as_deref().map(String::as_str).unwrap_or_default(),
@@ -152,6 +174,7 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     if connection.agent() {
         let directories = sokmo_engine::site::agent_directories(&target, environment)?;
         commands::require(&connection, &directories).await?;
+        progress(site, "environment").await;
         return environments::push(&connection, site).await;
     }
     let templates = SiteTemplates::from_dir(&laravel::config().app.base_path.join("ops/templates"))
@@ -170,6 +193,7 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
         return Err(laravel::Error::msg(reason));
     }
 
+    progress(site, "environment").await;
     // The plan writes `.env` only when the server has none; writing it again keeps the server in
     // step with the panel when the setup runs a second time.
     environments::push(&connection, site).await

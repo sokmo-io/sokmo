@@ -10,10 +10,9 @@ import { Card, CardHeader } from '@/components/Card';
 import { DeployRail, type RailEvent, type RailRelease } from '@/components/deploy/DeployRail';
 import { Elapsed, useNow } from '@/components/deploy/Elapsed';
 import { goToLines, LOG_LINES_EVENT, lineNumber, LogViewer, parseLineHash } from '@/components/deploy/LogViewer';
-import { StepSpine, type SpineStep } from '@/components/deploy/StepSpine';
+import { StepTimeline } from '@/components/deploy/StepTimeline';
 import { normaliseLog, type DeployLogLine, type DeployStep } from '@/components/deploy/types';
 import { PageHeader } from '@/components/PageHeader';
-import type { StepState } from '@/components/Steps';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { cn } from '@/lib/cn';
 import { clock24, formatClock, formatDuration, shortSha } from '@/lib/format';
@@ -60,14 +59,7 @@ function isSwitchStep(step: DeploymentStep): boolean {
 }
 
 function isHealthStep(step: DeploymentStep): boolean {
-    return step.key === 'health' || (!step.key && /health|check \//i.test(step.label));
-}
-
-function stepState(step: DeploymentStep, rolledBack: boolean): StepState {
-    if (rolledBack && step.status === 'ok' && isRollbackStep(step)) {
-        return 'rolled-back';
-    }
-    return step.status;
+    return step.key === 'health_check' || step.key === 'health' || (!step.key && /health|check \//i.test(step.label));
 }
 
 /** The line the backend writes when a step ends: "<label> done in 2.4s", "<label> failed", "<label>: skipped". */
@@ -388,11 +380,16 @@ export default function DeploymentsShow({
     const times = timeline(deployment, ordered, log);
     const slices = sliceLog(ordered, log);
     const events = buildEvents(deployment, ordered, times, live);
-    const running = ordered.find((step) => step.status === 'running');
+    function showStep(position: number) {
+        const slice = slices.get(position);
+        if (slice) goToLines({ from: lineNumber(log, slice.from), to: lineNumber(log, slice.to) });
+    }
 
     // A succeeded deploy keeps its log folded away; a link to a line opens it.
     const [logOpen, setLogOpen] = useState(
-        () => deployment.status !== 'succeeded' || parseLineHash(window.location.hash) !== null,
+        () =>
+            deployment.status !== 'succeeded' ||
+            (typeof window !== 'undefined' && parseLineHash(window.location.hash) !== null),
     );
     useEffect(() => {
         const open = () => setLogOpen(true);
@@ -416,11 +413,11 @@ export default function DeploymentsShow({
 
     useLivePoll(live, 2000, ['deployment', 'site', 'steps', 'log', 'cause', 'fleet']);
 
-    const spine: SpineStep[] = ordered.map((step) => ({
-        step,
-        state: stepState(step, rolledBack),
-        slice: slices.get(step.position) ?? null,
-    }));
+    useEffect(() => {
+        const step = /^#step-(\d+)$/.exec(window.location.hash);
+        if (step) showStep(Number(step[1]));
+    }, [log]);
+
     const stepsDone = ordered.filter((step) => step.status === 'ok').length;
     const envKey = why ? missingEnvKey(why) : null;
     // The cause card adds only what the steps and log don't already say.
@@ -689,16 +686,8 @@ export default function DeploymentsShow({
                         ) : undefined
                     }
                 />
-                {spine.length > 0 ? (
-                    <div className="px-1 pt-1">
-                        <StepSpine
-                            steps={spine}
-                            log={log}
-                            live={live}
-                            now={now}
-                            runningSince={running ? times.startOf(running) : null}
-                        />
-                    </div>
+                {ordered.length > 0 ? (
+                    <StepTimeline steps={ordered} onSelect={showStep} hasLog={(position) => slices.has(position)} />
                 ) : (
                     <p className="mx-4 mb-4 rounded-md border border-dashed border-line-strong/70 px-3 py-3 text-[12px] text-fg-subtle">
                         Waiting in the queue. The steps appear as soon as the deploy starts.

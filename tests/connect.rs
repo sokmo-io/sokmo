@@ -292,6 +292,8 @@ async fn failed_checks_allow_the_same_command_until_success_or_original_expiry(
         .assert_inertia()
         .equals("server.connection.active", true)
         .equals("server.connection.reported", true)
+        .equals("server.connection.checks.11", json!(["Ubuntu mirrors", "failed"]))
+        .equals("server.connection.checks.12", json!(["Panel SSH key", "skipped"]))
         .equals(
             "server.connection.failures",
             json!(["Cannot reach apt mirror http://mirrors.digitalocean.com/ubuntu."]),

@@ -93,3 +93,36 @@ it('places maintenance after metrics and offers a configuration dialog', () => {
         /Health.*?Server maintenance.*?Automatic reboots.*?>Off<.*?aria-haspopup="dialog".*?>Configure<.*?Restart PostgreSQL/s,
     );
 });
+
+it('continues the connection report with actual provisioning output in one checklist', () => {
+    const html = renderToStaticMarkup(
+        <Show
+            server={{
+                ...server,
+                status: 'provisioning',
+                provision_started: true,
+                connection: {
+                    expires_at,
+                    active: false,
+                    reported: true,
+                    failures: [],
+                    checks: [
+                        ['Ubuntu 24.04', 'ok'],
+                        ['Panel SSH key', 'ok'],
+                    ],
+                },
+            }}
+            steps={[
+                { position: 1, label: 'SSH connection', status: 'ok', output: 'Connected to web', duration_ms: 800 },
+                { position: 2, label: 'Install packages', status: 'running' },
+            ]}
+            sites={[]}
+            can_manage
+        />,
+    );
+    const list = html.match(/<ol[^>]*>.*?<\/ol>/gs)?.find((part) => part.includes('Ubuntu 24.04'));
+    expect(list).toMatch(
+        /Ubuntu 24.04.*?Panel SSH key.*?SSH connection.*?Connected to web.*?Install packages.*?running/s,
+    );
+    expect(list).not.toContain('animation-delay');
+});

@@ -83,6 +83,7 @@ export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
     connection?: {
         expires_at: string;
         reported: boolean;
+        checks?: [string, StepStatus][];
         active: boolean;
         host_changed?: boolean;
         failures: string[];
@@ -269,7 +270,7 @@ export interface Daemon {
 
 export interface HealthCheck {
     status_code: number;
-    response_ms: number;
+    response_ms?: number;
     checked_at: Timestamp;
 }
 

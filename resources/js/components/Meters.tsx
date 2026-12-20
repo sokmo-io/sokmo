@@ -4,7 +4,7 @@ import type { IconName, Tone } from '@/lib/status';
 import { Icon } from './Icon';
 
 /** Quiet ink below 80 %, amber (wants a look) from 80 %, red from 90 %. */
-export function meterTone(percent: number | null | undefined): Tone {
+export function meterTone(percent: number | null | undefined): 'ok' | 'warn' | 'bad' | 'neutral' {
     if (percent === null || percent === undefined) {
         return 'neutral';
     }

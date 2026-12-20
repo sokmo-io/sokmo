@@ -98,6 +98,7 @@ export interface SiteShowPageProps {
     uptime_days: Array<{ date: string; percent: number | null }>;
     /** The latest deploy's steps, for the step timeline on the site page; empty before the first deploy. */
     latest_steps: DeploymentStep[];
+    setup_stage?: string | null;
     /** Developer SSH access to the site's Unix user. Missing = the backend doesn't send it yet. */
     ssh_access?: SshAccess;
 }

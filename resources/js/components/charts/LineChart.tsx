@@ -1,22 +1,18 @@
-import { useId, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
+import { useRef, type PointerEvent, type ReactNode } from 'react';
 
 import { cn } from '@/lib/cn';
 import { formatClock } from '@/lib/format';
 
 import { Tooltip } from '../Tooltip';
 
-import { useSeen, useWidth } from './hooks';
-
-/*
- * A small line chart in E's manner: a 1.5px line with a soft area under it,
- * an optional p95 band, a dashed threshold, a dot at the latest value.
- * On a page's first visit it wipes in from left to right once seen. Pointer or
- * arrow keys move a crosshair with the value and time. A missing reading
- * is a gap, never a zero.
- */
+import { useScrub } from './Scrub';
+import { useWidth } from './hooks';
 
 export interface LinePoint {
     v: number | null | undefined;
+    status?: string;
+    missing?: string;
+    deploy?: string;
     /** ISO time or label, for the readout. */
     t?: string | null;
     /** A band around the line (e.g. p50 to p95). */
@@ -109,9 +105,20 @@ export function LineChart({
 }: LineChartProps) {
     const [box, width] = useWidth<HTMLDivElement>();
     const svgRef = useRef<SVGSVGElement>(null);
-    const seen = useSeen(svgRef);
-    const [hover, setHover] = useState<number | null>(null);
-    const gradientId = useId().replace(/:/g, '');
+    const { hover, setHover, controls } = useScrub(points.length, label, (i) => {
+        const p = points[i];
+        const extra = overlay?.values[i];
+        return [
+            readoutTime(p.t),
+            typeof p.v === 'number' ? format(p.v) : (p.missing ?? 'no reading'),
+            p.status,
+            typeof p.hi === 'number' && p.hi !== p.v && 'p95 ' + format(p.hi),
+            overlay && typeof extra === 'number' && overlay.label + ' ' + overlay.format(extra),
+            p.deploy,
+        ]
+            .filter(Boolean)
+            .join(', ');
+    });
 
     const values = points.map((p) => p.v);
     const finite = values.filter((v): v is number => v !== null && v !== undefined && Number.isFinite(v));
@@ -166,16 +173,6 @@ export function LineChart({
         setHover(Math.max(0, Math.min(points.length - 1, i)));
     }
 
-    function onKey(event: KeyboardEvent) {
-        if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-            event.preventDefault();
-            const step = event.key === 'ArrowLeft' ? -1 : 1;
-            setHover((h) => Math.max(0, Math.min(points.length - 1, (h ?? (last >= 0 ? last : 0)) + step)));
-        } else if (event.key === 'Escape') {
-            setHover(null);
-        }
-    }
-
     const hp = hover !== null ? points[hover] : null;
     const hv = hp?.v;
     const tipLeft = hover !== null ? x(hover) : 0;
@@ -188,28 +185,16 @@ export function LineChart({
                     width={width || '100%'}
                     height={height}
                     viewBox={width ? `0 0 ${width} ${height}` : undefined}
-                    role="img"
-                    aria-label={label}
-                    tabIndex={0}
+                    {...controls}
                     onPointerMove={(e: PointerEvent) => pick(e.clientX)}
-                    onPointerLeave={() => setHover(null)}
-                    onFocus={() => setHover(last >= 0 ? last : null)}
-                    onBlur={() => setHover(null)}
-                    onKeyDown={onKey}
                     className="block touch-pan-y overflow-visible rounded-sm outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--color-ring)"
                 >
-                    <defs>
-                        <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="0" stopColor={colour} stopOpacity={0.16} />
-                            <stop offset="1" stopColor={colour} stopOpacity={0} />
-                        </linearGradient>
-                    </defs>
                     {grid &&
                         [1, 2, 3].map((k) => {
                             const gy = padTop + ((height - padTop - padBottom) * k) / 4;
                             return <line key={k} x1={0} x2={width} y1={gy} y2={gy} stroke="var(--color-line-muted)" />;
                         })}
-                    <g className={seen ? 'ui-reveal-x' : 'opacity-0'}>
+                    <g>
                         {bandPath && <path d={bandPath} fill={colour} opacity={0.1} />}
                         {threshold && width > 0 && (
                             <line
@@ -224,10 +209,9 @@ export function LineChart({
                         )}
                         {segs.map((seg, k) => {
                             const line = smooth(seg);
-                            const area = `${line}L${seg[seg.length - 1][0].toFixed(1)} ${height}L${seg[0][0].toFixed(1)} ${height}Z`;
                             return (
                                 <g key={k}>
-                                    <path d={area} fill={`url(#${gradientId})`} />
+                                    {seg.length === 1 && <circle cx={seg[0][0]} cy={seg[0][1]} r={2} fill={colour} />}
                                     <path
                                         d={line}
                                         fill="none"
@@ -257,9 +241,24 @@ export function LineChart({
                             </g>
                         )}
                     </g>
+                    {width > 0 &&
+                        points.map(
+                            (p, i) =>
+                                p.deploy && (
+                                    <line
+                                        key={i}
+                                        x1={x(i)}
+                                        x2={x(i)}
+                                        y1={0}
+                                        y2={6}
+                                        stroke="var(--color-fg-muted)"
+                                        strokeWidth={2}
+                                    />
+                                ),
+                        )}
                     {hover !== null && width > 0 && (
                         <g aria-hidden="true">
-                            <line x1={tipLeft} x2={tipLeft} y1={0} y2={height} stroke="var(--color-line-strong)" />
+                            <line x1={tipLeft} x2={tipLeft} y1={0} y2={height} stroke="var(--color-fg-muted)" />
                             {typeof hv === 'number' && (
                                 <circle
                                     cx={tipLeft}
@@ -275,11 +274,17 @@ export function LineChart({
                 </svg>
                 {hover !== null && hp && (
                     <Tooltip
-                        className="pointer-events-none absolute bottom-full z-20 mb-1.5 -translate-x-1/2 rounded-md border border-line-strong bg-overlay px-2 py-1.5 text-[11.5px] leading-tight whitespace-nowrap text-fg shadow-popover"
-                        style={{ left: Math.min(Math.max(tipLeft, 48), Math.max(width - 48, 48)) }}
+                        delay={0}
+                        className="pointer-events-none absolute bottom-full z-20 mb-1.5 -translate-x-1/2 w-max max-w-[min(100%,200px)] nums rounded-md border border-line-strong bg-overlay px-2 py-1.5 text-[11.5px] leading-tight whitespace-normal text-fg shadow-popover"
+                        style={{ left: Math.max(Math.min(width / 2, 100), Math.min(tipLeft, width - 100)) }}
                     >
-                        <span className="num font-medium">{typeof hv === 'number' ? format(hv) : 'no reading'}</span>
-                        {typeof hp.hi === 'number' && <span className="num text-fg-muted"> · p95 {format(hp.hi)}</span>}
+                        <span className="num font-medium">
+                            {typeof hv === 'number' ? format(hv) : (hp.missing ?? 'no reading')}
+                        </span>
+                        {hp.status && <span> · {hp.status}</span>}
+                        {typeof hp.hi === 'number' && hp.hi !== hv && (
+                            <span className="num text-fg-muted"> · p95 {format(hp.hi)}</span>
+                        )}
                         {overlay && typeof overlay.values[hover] === 'number' && (
                             <span className="num text-info-fg">
                                 {' '}
@@ -289,13 +294,14 @@ export function LineChart({
                         {hp.t && (
                             <span className="mt-0.5 block font-mono text-[10.5px] text-fg-muted">
                                 {readoutTime(hp.t)}
+                                {hp.deploy && <span className="block text-fg">{hp.deploy}</span>}
                             </span>
                         )}
                     </Tooltip>
                 )}
             </div>
             {axis && (
-                <div className="mt-1.5 flex justify-between font-mono text-[10.5px] text-fg-subtle">
+                <div className="mt-1.5 flex justify-between font-mono text-[10.5px] text-fg-muted">
                     {axis.map((a, i) => (
                         <span key={i}>{a}</span>
                     ))}

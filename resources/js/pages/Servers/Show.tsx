@@ -11,11 +11,12 @@ import { ConfirmButton, CopyButton } from '@/components/Actions';
 import { Badge, StateLabel } from '@/components/Badge';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
-import { CellGrid, LineChart, type LinePoint, type LineTone } from '@/components/charts';
+import { CellGrid, RangeControl, LineChart, type LinePoint, type LineTone } from '@/components/charts';
 import { Dialog } from '@/components/Dialog';
 import { EmptyState } from '@/components/EmptyState';
 import { Banner, FormAlert } from '@/components/FormAlert';
-import { Check, ChevronRight, Plus, X } from '@/components/icons';
+import { StepChecklist, type ChecklistItem } from '@/components/Steps';
+import { ChevronRight, Plus } from '@/components/icons';
 import { ProviderChip, providerName, RuntimeChip } from '@/components/icons/Chips';
 import { copyText, Ident, sshCommand } from '@/components/Ident';
 import { Kpi, type KpiTone } from '@/components/Kpi';
@@ -27,21 +28,17 @@ import { StatusMark } from '@/components/StatusLed';
 import { Time } from '@/components/Time';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { cn } from '@/lib/cn';
-import { formatDateTime, formatDuration, plural } from '@/lib/format';
+import { formatDateTime, plural } from '@/lib/format';
 import { FINGERPRINT_COMMAND, isHostKeyMismatch } from '@/lib/hostKey';
-import { lookFor, provisionLabels, serverStatus, stepStatusLabel, type IconName, type Tone } from '@/lib/status';
-import type { MetricsPoint, ProvisionStep, ServerDetail, ServerMetrics, SiteUnit, StepStatus } from '@/types/models';
+import { lookFor, provisionLabels, serverStatus, type IconName, type Tone } from '@/lib/status';
+import type { MetricsPoint, ProvisionStep, ServerDetail, ServerMetrics, SiteUnit } from '@/types/models';
 import type { ServerShowPageProps } from '@/types/pages';
 
-interface TimelineItem {
-    key: number;
-    label: string;
-    state: StepStatus;
-    duration_ms?: number | null;
-    output?: string | null;
+function connectionChecks(server: ServerDetail): ChecklistItem[] {
+    return (server.connection?.checks ?? []).map(([label, state]) => ({ key: label, label, state, check: true }));
 }
 
-function checklist(steps: ProvisionStep[], waiting: boolean): TimelineItem[] {
+function checklist(steps: ProvisionStep[], waiting: boolean): ChecklistItem[] {
     if (steps.length === 0) {
         return provisionLabels.map((label, index) => ({ key: index, label, state: 'pending' }));
     }
@@ -114,6 +111,17 @@ export default function ServersShow({
         </Banner>
     );
     const items = checklist(steps, waiting);
+    const checks = connectionChecks(server);
+    const [awaitingReport, setAwaitingReport] = useState(() => waiting && !connection?.reported);
+    useEffect(() => {
+        if (!connection?.reported) {
+            setAwaitingReport(waiting);
+            return;
+        }
+        if (!awaitingReport) return;
+        const timer = window.setTimeout(() => setAwaitingReport(false), 600);
+        return () => window.clearTimeout(timer);
+    }, [connection?.reported, waiting, awaitingReport]);
     const done = items.filter((item) => item.state === 'ok' || item.state === 'skipped').length;
 
     useLivePoll(Boolean(waiting && connection?.active) || provisioning || server.switching_agent, 3000, [
@@ -155,7 +163,7 @@ export default function ServersShow({
                     title="Connect your server"
                 />
                 {canManage ? (
-                    <Waiting key={server.id} server={server} />
+                    <Waiting key={server.id} server={server} reveal={awaitingReport} />
                 ) : (
                     <ReadOnlyNote>Waiting for an owner or admin to connect this server.</ReadOnlyNote>
                 )}
@@ -173,7 +181,7 @@ export default function ServersShow({
                     actions={waiting && canManage && <EditServer server={server} />}
                 />
                 {canManage ? (
-                    <FormLayout aside={<ConnectionStatus server={server} />}>
+                    <FormLayout aside={<ConnectionStatus server={server} reveal={awaitingReport} />}>
                         <Card>
                             <CardHeader
                                 title="Confirm access"
@@ -306,19 +314,21 @@ export default function ServersShow({
             />
 
             {ready && sites.length === 0 && (
-                <Card>
-                    <CardHeader
-                        icon="site"
-                        title="Ready for your first site"
-                        actions={
-                            canManage && (
-                                <Button href={`/sites/create?server=${server.id}`} icon="site" variant="primary">
-                                    Add a site on {server.name}
-                                </Button>
-                            )
-                        }
-                    />
-                </Card>
+                <EmptyState
+                    art="sites"
+                    title="Ready for your first site"
+                    action={
+                        canManage && (
+                            <Button href={`/sites/create?server=${server.id}`} icon="site" variant="primary">
+                                Add a site on {server.name}
+                            </Button>
+                        )
+                    }
+                >
+                    {canManage
+                        ? 'Choose a repository and a domain to deploy on this server.'
+                        : 'Ask an owner or admin to add a site to this server.'}
+                </EmptyState>
             )}
 
             {waiting && (
@@ -326,7 +336,7 @@ export default function ServersShow({
                     aside={
                         <Card>
                             <CardHeader title="What happens next" icon="system" description="Provisioning steps" />
-                            <Timeline items={items} />
+                            <StepChecklist items={items} waterfall />
                         </Card>
                     }
                 >
@@ -440,7 +450,11 @@ export default function ServersShow({
                         )}
                     </div>
                     <div aria-live="polite" className="border-t border-line">
-                        <Timeline items={items} />
+                        <StepChecklist
+                            items={[...checks, ...items]}
+                            reveal={awaitingReport ? checks.length : 0}
+                            waterfall
+                        />
                     </div>
                     {failed && !hostKeyMismatch && server.public_key && (
                         <details className="group border-t border-line">
@@ -641,7 +655,7 @@ export default function ServersShow({
                             </span>
                         </Summary>
                         <div className="border-t border-line">
-                            <Timeline items={items} />
+                            <StepChecklist items={items} waterfall />
                         </div>
                     </details>
                 </Card>
@@ -833,6 +847,7 @@ function Health({
     onFix?: (kind: FixKind) => void;
     siteCount: number;
 }) {
+    const [range, setRange] = useState<'1h' | '24h'>('24h');
     if (!metrics) {
         return (
             <Card as="section" aria-labelledby="health-title">
@@ -845,7 +860,10 @@ function Health({
         );
     }
     const m = metrics.latest;
-    const points = metrics.series;
+    const recent = metrics.series.filter((p) => Date.parse(p.captured_at) >= Date.parse(m.captured_at) - 3600000);
+    const canZoom = recent.length >= 2 && recent.length < metrics.series.length;
+    const zoom = canZoom && range === '1h';
+    const points = zoom ? recent : metrics.series;
     const disk = m.root_used_percent ?? m.disk_used_percent;
     const noSwap = m.swap_total_bytes === 0;
     const security = m.security_updates_pending ?? 0;
@@ -922,7 +940,7 @@ function Health({
                 <CardHeader
                     id="trend-title"
                     level="h3"
-                    title="Last 24 hours"
+                    title={zoom ? 'Last hour' : 'Last 24 hours'}
                     icon="history"
                     description={
                         <Time
@@ -931,9 +949,21 @@ function Health({
                             className={stale ? 'font-medium text-attention-fg' : undefined}
                         />
                     }
-                    actions={<span className="lbl tracking-[0.06em] max-sm:hidden">dashed 80 · 90 %</span>}
+                    actions={
+                        <div className="flex items-center gap-3">
+                            <span className="lbl tracking-[0.06em] max-sm:hidden">dashed 80 · 90 %</span>
+                            {canZoom && (
+                                <RangeControl
+                                    label="Server history"
+                                    options={['1h', '24h'] as const}
+                                    value={range}
+                                    onChange={setRange}
+                                />
+                            )}
+                        </div>
+                    }
                 />
-                <div className="grid grid-cols-1 gap-px overflow-hidden rounded-b-lg border-t border-line bg-line md:grid-cols-2">
+                <div className="grid grid-cols-1 gap-px rounded-b-lg border-t border-line bg-line md:grid-cols-2">
                     <Trend label="CPU" points={points} pick="cpu_percent" tone={cpuTone} now={m.cpu_percent} />
                     <Trend
                         label="Memory"
@@ -1156,8 +1186,6 @@ function TrendCell({
     );
 }
 
-const AXIS = ['24h ago', '12h', 'now'];
-
 /** A percentage over 24 hours: dashed lines at 80 % (amber) and 90 % (red). Hidden without two readings. */
 function Trend({
     label,
@@ -1178,7 +1206,11 @@ function Trend({
     const times = points.map((point) => point.captured_at);
     const finite = values.filter((v) => typeof v === 'number').length;
     const peak = peakOf(values, times);
-    const line: LinePoint[] = points.map((point) => ({ v: point[pick], t: point.captured_at }));
+    const line: LinePoint[] = points.map((point) => ({
+        v: point[pick],
+        t: point.captured_at,
+        status: { ok: 'Normal', warn: 'High', bad: 'Critical', neutral: undefined }[meterTone(point[pick])],
+    }));
     const nowText = typeof now === 'number' ? `${Math.round(now)}%` : 'n/a';
     return (
         <TrendCell
@@ -1196,7 +1228,7 @@ function Trend({
                     />
                     <LineChart
                         points={line}
-                        label={`${label} over the last 24 hours: now ${nowText}${peak ? `, peak ${Math.round(peak.value)}% at ${clock(peak.time)}` : ''}.`}
+                        label={`${label} from ${clock(times[0])} to ${clock(times.at(-1))}: now ${nowText}${peak ? `, peak ${Math.round(peak.value)}% at ${clock(peak.time)}` : ''}.`}
                         height={CHART_H}
                         padTop={CHART_PAD}
                         yMin={0}
@@ -1204,12 +1236,12 @@ function Trend({
                         tone={lineTone[tone]}
                         threshold={{ value: 90, label: '90%', tone: 'bad' }}
                         format={(v) => `${Math.round(v)}%`}
-                        axis={AXIS}
+                        axis={[clock(times[0]), clock(times.at(-1))]}
                     />
                 </div>
             ) : (
                 <p className="flex h-[72px] items-center text-[12px] text-fg-subtle">
-                    Not enough history for a 24-hour line yet.
+                    Not enough history for a trend yet.
                 </p>
             )}
         </TrendCell>
@@ -1242,19 +1274,28 @@ function LoadTrend({
         >
             {finite >= 2 ? (
                 <LineChart
-                    points={points.map((point) => ({ v: point.load_1m, t: point.captured_at }))}
-                    label={`Load over the last 24 hours: now ${nowText}${peak ? `, peak ${peak.value.toFixed(2)} at ${clock(peak.time)}` : ''}.`}
+                    points={points.map((point) => ({
+                        v: point.load_1m,
+                        t: point.captured_at,
+                        status:
+                            cpus && typeof point.load_1m === 'number'
+                                ? point.load_1m > cpus
+                                    ? 'Above core count'
+                                    : 'Within core count'
+                                : undefined,
+                    }))}
+                    label={`Load from ${clock(times[0])} to ${clock(times.at(-1))}: now ${nowText}${peak ? `, peak ${peak.value.toFixed(2)} at ${clock(peak.time)}` : ''}.`}
                     height={CHART_H}
                     padTop={CHART_PAD}
                     yMin={0}
                     tone={high ? 'warn' : 'info'}
                     threshold={cpus ? { value: cpus, label: `${cpus} cores`, tone: 'warn' } : undefined}
                     format={(v) => v.toFixed(2)}
-                    axis={AXIS}
+                    axis={[clock(times[0]), clock(times.at(-1))]}
                 />
             ) : (
                 <p className="flex h-[72px] items-center text-[12px] text-fg-subtle">
-                    Not enough history for a 24-hour line yet.
+                    Not enough history for a trend yet.
                 </p>
             )}
         </TrendCell>
@@ -1280,179 +1321,6 @@ function FixButton({ onClick, children }: { onClick: () => void; children: React
         <Button variant="default" size="sm" onClick={onClick} aria-haspopup="dialog">
             {children}
         </Button>
-    );
-}
-
-const markLook: Record<StepStatus, string> = {
-    ok: 'border-transparent bg-success-muted text-success-fg',
-    failed: 'border-transparent bg-danger-muted text-danger-fg',
-    running: 'border-info-line bg-info-muted text-info-fg',
-    skipped: 'border-line bg-panel text-fg-subtle',
-    pending: 'border-line-strong bg-panel text-fg-subtle',
-};
-
-/** A step's marker: a check, an x, moving stripes while it runs, a dash when skipped, an empty ring to come. */
-function StepMark({ state }: { state: StepStatus }) {
-    return (
-        <span
-            aria-hidden="true"
-            className={cn('relative z-[1] grid size-[22px] place-items-center rounded-full border', markLook[state])}
-        >
-            {state === 'ok' && <Check size={12} strokeWidth={2} />}
-            {state === 'failed' && <X size={12} strokeWidth={2} />}
-            {state === 'running' && <i className="ui-stripes block size-2 rounded-full" />}
-            {state === 'skipped' && <i className="block h-px w-2 bg-current" />}
-        </span>
-    );
-}
-
-/**
- * The provisioning steps as an E timeline: a marker on a hairline spine,
- * the step's name with its state in mono under it, a bar on one common
- * clock (from md up) and its time. The running step's row has a moving
- * sheen; a failed step's output is open under it.
- */
-function Timeline({ items }: { items: TimelineItem[] }) {
-    const durations = items.map((item) =>
-        item.state === 'skipped' || item.state === 'pending' ? 0 : Math.max(0, item.duration_ms ?? 0),
-    );
-    const total = durations.reduce((sum, value) => sum + value, 0);
-    let elapsed = 0;
-    return (
-        <div>
-            <ol className="px-4 pt-1.5 pb-3">
-                {items.map((item, index) => {
-                    const start = elapsed;
-                    elapsed += durations[index];
-                    const ran = item.state !== 'skipped' && item.state !== 'pending';
-                    const hasTime = ran && item.duration_ms !== null && item.duration_ms !== undefined;
-                    return (
-                        <li
-                            key={item.key}
-                            className={cn(
-                                'relative -mx-2 rounded-md px-2',
-                                item.state === 'running' && 'ui-shimmer',
-                                item.state === 'failed' && 'bg-danger-muted/60',
-                            )}
-                        >
-                            <span
-                                aria-hidden="true"
-                                className={cn(
-                                    'absolute left-[18.5px] w-px bg-line',
-                                    index === 0 ? 'top-1/2' : 'top-0',
-                                    index === items.length - 1 && !item.output ? 'bottom-1/2' : 'bottom-0',
-                                )}
-                            />
-                            <div className="grid min-h-[42px] grid-cols-[22px_minmax(0,1fr)_64px] items-center gap-x-3 md:grid-cols-[22px_minmax(0,14rem)_minmax(0,1fr)_64px]">
-                                <StepMark state={item.state} />
-                                <span className="flex min-w-0 flex-col py-1">
-                                    <span
-                                        className={cn(
-                                            'text-[12.5px]',
-                                            item.state === 'pending' || item.state === 'skipped'
-                                                ? 'text-fg-muted'
-                                                : 'text-fg',
-                                        )}
-                                    >
-                                        {item.label}
-                                    </span>
-                                    <span
-                                        className={cn(
-                                            'truncate font-mono text-[10.5px]',
-                                            item.state === 'failed'
-                                                ? 'text-danger-fg'
-                                                : item.state === 'running'
-                                                  ? 'text-info-fg'
-                                                  : 'text-fg-subtle',
-                                        )}
-                                    >
-                                        step {index + 1} · {stepStatusLabel[item.state].toLowerCase()}
-                                    </span>
-                                </span>
-                                <span
-                                    aria-hidden="true"
-                                    className="relative h-3.5 rounded-[3px] bg-[repeating-linear-gradient(90deg,var(--color-line)_0_1px,transparent_1px_10%)] max-md:hidden"
-                                >
-                                    {ran && total > 0 && (
-                                        <i
-                                            className={cn(
-                                                'absolute top-[3px] bottom-[3px] min-w-[3px] rounded-[2px]',
-                                                item.state === 'failed'
-                                                    ? 'bg-cell-bad'
-                                                    : item.state === 'running'
-                                                      ? 'ui-stripes'
-                                                      : 'bg-cell-ok',
-                                            )}
-                                            style={
-                                                item.state === 'running'
-                                                    ? // Still running: a short striped stub where it started.
-                                                      { left: `min(${(start / total) * 100}%, 92%)`, width: '8%' }
-                                                    : {
-                                                          left: `min(${(start / total) * 100}%, calc(100% - 3px))`,
-                                                          width: `${(durations[index] / total) * 100}%`,
-                                                      }
-                                            }
-                                        />
-                                    )}
-                                </span>
-                                <span
-                                    className={cn(
-                                        'num text-right text-[11.5px]',
-                                        item.state === 'failed'
-                                            ? 'text-danger-fg'
-                                            : item.state === 'running'
-                                              ? 'text-info-fg'
-                                              : 'text-fg-2',
-                                    )}
-                                >
-                                    {item.state === 'skipped' ? (
-                                        <span className="text-fg-subtle">skipped</span>
-                                    ) : hasTime ? (
-                                        formatDuration(item.duration_ms)
-                                    ) : item.state === 'running' ? (
-                                        'running'
-                                    ) : (
-                                        ''
-                                    )}
-                                </span>
-                            </div>
-                            {item.output && item.state !== 'skipped' && (
-                                <StepOutput output={item.output} open={item.state === 'failed'} />
-                            )}
-                        </li>
-                    );
-                })}
-            </ol>
-            {total > 0 && (
-                <p className="flex flex-wrap gap-x-4 gap-y-1 border-t border-line px-4 py-2.5 font-mono text-[11px] text-fg-subtle">
-                    <span>
-                        total <b className="font-medium text-fg-2">{formatDuration(total)}</b>
-                    </span>
-                    <span>
-                        done{' '}
-                        <b className="font-medium text-fg-2">
-                            {items.filter((item) => item.state === 'ok').length}/{items.length}
-                        </b>
-                    </span>
-                </p>
-            )}
-        </div>
-    );
-}
-
-/** A step's output, folded away unless the step failed. */
-function StepOutput({ output, open }: { output: string; open: boolean }) {
-    const lines = output.replace(/\s+$/, '').split('\n').length;
-    return (
-        <details open={open} className="group relative z-[1] mb-2 ml-[34px]">
-            <summary className="inline-flex min-h-7 cursor-pointer list-none items-center gap-1.5 rounded-md px-1.5 font-mono text-[11px] text-fg-muted hover:bg-hover hover:text-fg [&::-webkit-details-marker]:hidden">
-                <ChevronRight size={12} aria-hidden="true" className="ui-chevron shrink-0 group-open:rotate-90" />
-                output · {plural(lines, 'line')}
-            </summary>
-            <pre className="mt-1 max-h-72 overflow-auto rounded-md border border-line bg-code px-3 py-2 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-code-fg [overflow-wrap:anywhere]">
-                {output}
-            </pre>
-        </details>
     );
 }
 
@@ -1598,7 +1466,7 @@ function HostKeyCard({ server, mismatch, canManage }: { server: ServerDetail; mi
                                     stop and find out why the key changed.
                                 </li>
                                 <li>
-                                    {server.connection
+                                    {server.connection && !server.provision_started
                                         ? 'Get a new command.'
                                         : 'Retry provisioning, or the deploy that failed.'}
                                 </li>
@@ -1809,7 +1677,16 @@ function PublicKey({ value }: { value: string }) {
     return <CommandBox value={value.trim()} label="Copy key" />;
 }
 
-function ConnectionStatus({ server, expired = false }: { server: ServerDetail; expired?: boolean }) {
+function ConnectionStatus({
+    server,
+    reveal,
+    expired = false,
+}: {
+    server: ServerDetail;
+    reveal: boolean;
+    expired?: boolean;
+}) {
+    const checks = connectionChecks(server);
     const state = server.connection;
     return (
         <Context icon="health" title="Connection checks">
@@ -1830,6 +1707,9 @@ function ConnectionStatus({ server, expired = false }: { server: ServerDetail; e
                     <p>No active command.</p>
                 )}
             </div>
+            {checks.length > 0 && (
+                <StepChecklist items={checks} reveal={reveal ? checks.length : 0} className="-mx-4" />
+            )}
             <ol className="list-decimal space-y-2 border-t border-line pt-3 pl-4">
                 <li>Confirm you can get back in through SSH or the provider console.</li>
                 <li>
@@ -1841,7 +1721,7 @@ function ConnectionStatus({ server, expired = false }: { server: ServerDetail; e
         </Context>
     );
 }
-function Waiting({ server }: { server: ServerDetail }) {
+function Waiting({ server, reveal }: { server: ServerDetail; reveal: boolean }) {
     const [command, setCommand] = useState(() => commandFor(server.id));
     const [now, setNow] = useState(() => Date.now());
     const [error, setError] = useState('');
@@ -1868,7 +1748,7 @@ function Waiting({ server }: { server: ServerDetail }) {
         }
     }
     return (
-        <FormLayout aside={<ConnectionStatus server={server} expired={expired} />}>
+        <FormLayout aside={<ConnectionStatus server={server} reveal={reveal} expired={expired} />}>
             <Card>
                 <CardHeader icon="terminal" title="Install command" description={server.name} />
                 <div className="grid min-w-0 grid-cols-1 gap-3 p-5 text-ui">

@@ -69,6 +69,8 @@ pub fn routes(route: &mut Router) {
         route.get("/audit", audit_logs::index);
 
         route.get("/settings/profile", settings::show);
+        route.patch("/settings/profile", settings::update);
+        route.put("/settings/password", settings::password::update);
         route.get("/settings/about", settings::about::show);
         route.get("/settings/team", teams::show);
         route.get("/settings/security", two_factor::show);

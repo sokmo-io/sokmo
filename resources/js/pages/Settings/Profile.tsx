@@ -1,39 +1,186 @@
-import { FormLayout, Context } from '@/layouts/FormLayout';
-import { Link, usePage } from '@inertiajs/react';
+import { Link, useForm, usePage } from '@inertiajs/react';
+import { useRef } from 'react';
+
+import { ActionBar } from '@/components/ActionBar';
+import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
+import { Field, TextInput } from '@/components/Field';
 import { PageHeader } from '@/components/PageHeader';
 import { SettingsNav } from '@/components/SettingsNav';
+import { Time } from '@/components/Time';
+import { useFocusFirstError } from '@/hooks/useFocusFirstError';
+import { FormLayout, Context } from '@/layouts/FormLayout';
 
-export default function Profile() {
+interface ProfileProps {
+    two_factor: boolean;
+    ssh_key_count: number;
+    activity: [string, string | null][];
+}
+
+export default function Profile({ two_factor, ssh_key_count, activity }: ProfileProps) {
     const { auth, team } = usePage().props;
+    const profile = useForm({ name: auth.user?.name ?? '' });
+    const password = useForm({ current_password: '', password: '', password_confirmation: '' });
+    const nameRef = useRef<HTMLFormElement>(null);
+    const passwordRef = useRef<HTMLFormElement>(null);
+    const focusName = useFocusFirstError(nameRef, profile.errors);
+    const focusPassword = useFocusFirstError(passwordRef, password.errors);
+    const row = 'flex items-center justify-between gap-3 text-fg hover:underline';
     return (
         <>
             <PageHeader title="Profile" crumbs={[{ label: 'Settings' }, { label: 'Profile' }]} />
             <SettingsNav />
             <FormLayout
                 aside={
-                    <Context icon="team" title="Current workspace">
-                        <p>{team?.name}</p>
-                        <Link href="/settings/team" className="text-accent-fg hover:underline">
-                            Members and roles
-                        </Link>
-                    </Context>
+                    <>
+                        <Context icon="firewall" title="Account access">
+                            <Link href="/settings/security" className={row}>
+                                Two-factor sign-in{' '}
+                                <span className={two_factor ? 'text-success-fg' : 'text-attention-fg'}>
+                                    {two_factor ? 'On' : 'Turn on'}
+                                </span>
+                            </Link>
+                            <Link href="/settings/ssh-keys" className={row}>
+                                SSH keys{' '}
+                                <span className={ssh_key_count ? 'nums text-fg-2' : 'text-accent-fg'}>
+                                    {ssh_key_count ? `${ssh_key_count} saved` : 'Add a key'}
+                                </span>
+                            </Link>
+                            <p className="border-t border-line pt-3">
+                                Changing your password signs you out on other devices.
+                            </p>
+                        </Context>
+                        {activity.length > 0 && (
+                            <Context icon="history" title="Recent sessions">
+                                <p>Last activity for up to five sessions on your account.</p>
+                                <ul className="nums divide-y divide-line-muted">
+                                    {activity.map(([at, ip], i) => (
+                                        <li key={i} className="flex flex-wrap justify-between gap-2 py-1">
+                                            <span className="font-mono text-fg">{ip ?? 'Unknown address'}</span>
+                                            <Time at={at} mode="date" focusable />
+                                        </li>
+                                    ))}
+                                </ul>
+                            </Context>
+                        )}
+                        <Context icon="team" title="Current workspace">
+                            <Link href="/settings/team" className={row}>
+                                {team?.name} <span className="text-accent-fg">Members and roles</span>
+                            </Link>
+                        </Context>
+                    </>
                 }
             >
                 <Card>
-                    <CardHeader
-                        title="Signed in as"
-                        icon="user"
-                        actions={
-                            <Link className="text-accent-fg hover:underline" href="/settings/security">
-                                Security
-                            </Link>
-                        }
-                    />
-                    <div className="px-4 pb-4">
-                        <p className="text-title [overflow-wrap:anywhere]">{auth.user?.name}</p>
-                        <p className="mt-1 text-ui text-fg-muted [overflow-wrap:anywhere]">{auth.user?.email}</p>
-                    </div>
+                    <CardHeader title="Personal details" icon="user" />
+                    <form
+                        ref={nameRef}
+                        className="grid gap-4 p-4"
+                        onSubmit={(event) => {
+                            event.preventDefault();
+                            profile.patch('/settings/profile', {
+                                preserveScroll: true,
+                                onError: focusName,
+                                onSuccess: () => {
+                                    const name = profile.data.name.trim();
+                                    profile.setData('name', name);
+                                    profile.setDefaults({ name });
+                                },
+                            });
+                        }}
+                    >
+                        <Field label="Name" error={profile.errors.name}>
+                            {({ id, describedBy, invalid }) => (
+                                <TextInput
+                                    id={id}
+                                    name="name"
+                                    autoComplete="name"
+                                    aria-describedby={describedBy}
+                                    aria-invalid={invalid}
+                                    required
+                                    maxLength={255}
+                                    value={profile.data.name}
+                                    onChange={(e) => profile.setData('name', e.target.value)}
+                                />
+                            )}
+                        </Field>
+                        <div>
+                            <p className="text-[12.5px] font-medium text-fg">Sign-in email</p>
+                            <p className="mt-1.5 font-mono text-ui text-fg-2">{auth.user?.email}</p>
+                        </div>
+                        <ActionBar
+                            busy={profile.processing}
+                            cancel={() => {
+                                profile.reset();
+                                profile.clearErrors();
+                            }}
+                        >
+                            <Button
+                                type="submit"
+                                variant="primary"
+                                loading={profile.processing}
+                                disabled={!profile.isDirty}
+                            >
+                                Save name
+                            </Button>
+                        </ActionBar>
+                    </form>
+                </Card>
+                <Card>
+                    <CardHeader title="Change password" id="password" className="scroll-mt-20" icon="firewall" />
+                    <form
+                        ref={passwordRef}
+                        className="grid gap-4 p-4"
+                        onSubmit={(event) => {
+                            event.preventDefault();
+                            password.put('/settings/password', {
+                                preserveScroll: true,
+                                onError: focusPassword,
+                                onSuccess: () => password.reset(),
+                            });
+                        }}
+                    >
+                        <input type="hidden" autoComplete="username" value={auth.user?.email ?? ''} />
+                        {(
+                            [
+                                ['current_password', 'Current password'],
+                                ['password', 'New password'],
+                                ['password_confirmation', 'Confirm new password'],
+                            ] as const
+                        ).map(([name, label]) => (
+                            <Field
+                                key={name}
+                                label={label}
+                                error={password.errors[name]}
+                                hint={name === 'password' ? 'Use at least 12 characters.' : undefined}
+                            >
+                                {({ id, describedBy, invalid }) => (
+                                    <TextInput
+                                        id={id}
+                                        name={name}
+                                        type="password"
+                                        autoComplete={name === 'current_password' ? 'current-password' : 'new-password'}
+                                        aria-describedby={describedBy}
+                                        aria-invalid={invalid}
+                                        required
+                                        value={password.data[name]}
+                                        onChange={(e) => password.setData(name, e.target.value)}
+                                    />
+                                )}
+                            </Field>
+                        ))}
+                        <ActionBar
+                            busy={password.processing}
+                            cancel={() => {
+                                password.reset();
+                                password.clearErrors();
+                            }}
+                        >
+                            <Button type="submit" variant="primary" loading={password.processing}>
+                                Change password
+                            </Button>
+                        </ActionBar>
+                    </form>
                 </Card>
             </FormLayout>
         </>

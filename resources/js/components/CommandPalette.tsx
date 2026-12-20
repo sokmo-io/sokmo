@@ -1,3 +1,4 @@
+import { EmptyArt } from '@/components/illustrations';
 import { router, usePage } from '@inertiajs/react';
 import {
     Fragment,
@@ -809,30 +810,28 @@ export function CommandPalette() {
         }
         if (grouped.length === 0 && typed) {
             const domainish = typed.toLowerCase().replace(/\s+/g, '');
+            const suggestSite = manage && /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(typed.toLowerCase());
             grouped = [
                 {
                     group: 'Nothing found',
                     best: 0,
                     more: 0,
                     items: [
-                        ...(manage
-                            ? [
-                                  {
-                                      id: 'create-site-for',
-                                      group: 'Nothing found' as const,
-                                      label: `Create a site for “${typed}”`,
-                                      icon: Plus,
-                                      run: () => router.visit(`/sites/create?domain=${encodeURIComponent(domainish)}`),
-                                  },
-                              ]
-                            : []),
-                        {
-                            id: 'search-diary-for',
-                            group: 'Nothing found',
-                            label: `Search the diary for “${typed}”`,
-                            icon: 'history',
-                            run: () => router.visit(`/audit?q=${encodeURIComponent(typed)}`),
-                        },
+                        suggestSite
+                            ? {
+                                  id: 'create-site-for',
+                                  group: 'Nothing found',
+                                  label: `Create a site for “${typed}”`,
+                                  icon: Plus,
+                                  run: () => router.visit(`/sites/create?domain=${encodeURIComponent(domainish)}`),
+                              }
+                            : {
+                                  id: 'search-diary-for',
+                                  group: 'Nothing found',
+                                  label: `Search the diary for “${typed}”`,
+                                  icon: 'history',
+                                  run: () => router.visit(`/audit?q=${encodeURIComponent(typed)}`),
+                              },
                     ],
                 },
             ];
@@ -950,9 +949,14 @@ export function CommandPalette() {
                                 className="pb-1"
                             >
                                 <div id={`${listId}-${section.group}`} className="lbl px-2.5 pt-3 pb-1.5">
-                                    {section.group === 'Nothing found'
-                                        ? `No results for “${query.trim()}”`
-                                        : section.group}
+                                    {section.group === 'Nothing found' ? (
+                                        <span className="flex items-center gap-3 text-ui normal-case tracking-normal [overflow-wrap:anywhere]">
+                                            <EmptyArt name="search" />
+                                            No results for “{query.trim()}”.
+                                        </span>
+                                    ) : (
+                                        section.group
+                                    )}
                                 </div>
                                 {section.items.map((command) => {
                                     const selected = command === activeCommand;
