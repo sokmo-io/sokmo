@@ -23,12 +23,15 @@ Sokmo has its own MCP server, built with the `rmcp` crate (the official Rust SDK
 | `server_metrics` | v0.2 | read | CPU, memory, disk |
 | `run_command` | v0.2 | deploy | Run one allowlisted app command (`migrate --force`, `cache:clear`, …) |
 | `create_connect_command` | v0.1 | admin | Create a draft with PostgreSQL 18 and return `command` (curl), `wget_command` and `expires_at`. Both commands use the same one-time token. |
-| `set_env` | v0.2 | admin | Change `.env` keys; values are never echoed back |
+| `list_env` | v0.1 | read | List key names and types for a `site_id`. Values are omitted. |
+| `get_env` | v0.1 | admin | Reveal a Config value by `site_id` and `key`. Each reveal is recorded in the Diary and shares the panel’s 30 per minute limit per user. |
+| `set_env` | v0.1 | admin | Set `key` and `value` for a `site_id`. Optional `type` is `config` or `secret`. Existing secrets stay secret by default. Only a switch from Config to Secret permits omitting the value. Returns only the key and type. |
 | `create_database` | v0.2 | admin | Create a PostgreSQL database and user |
 
 ## Tokens
 
 - Each token has one scope, `read`, `deploy` or `admin`, and each level includes the ones before it.
+- Both environment admin tools check that the token owner is still an owner or admin of the active team.
 - Tokens are stored hashed and shown once.
 - They can be revoked from the panel.
 - Treat the install command as a secret. It expires in one hour or on the first report. Keep it out of logs and chat transcripts.

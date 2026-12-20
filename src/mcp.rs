@@ -278,7 +278,89 @@ async fn admin_user(call: &Call, caller: &Caller) -> Result<User> {
     Ok(user)
 }
 
+async fn managed_site(call: &Call, caller: &Caller, site_id: i64) -> Result<(User, Site)> {
+    use laravel::prelude::*;
+    let user = admin_user(call, caller).await?;
+    let site = find_site(caller, site_id).await?;
+    if !user
+        .can(crate::models::SitePolicy::update, &site)
+        .await
+        .map_err(internal)?
+    {
+        return Err(admin_required());
+    }
+    Ok((user, site))
+}
+
 impl PanelApi for Panel {
+    async fn list_env(&self, caller: &Caller, site_id: i64) -> Result<sokmo_mcp::EnvList> {
+        self.context
+            .clone()
+            .scope(async move {
+                let site = find_site(caller, site_id).await?;
+                Ok(sokmo_mcp::EnvList {
+                    keys: actions::environments::keys(&site),
+                })
+            })
+            .await
+    }
+
+    async fn get_env(&self, caller: &Caller, site_id: i64, key: &str) -> Result<sokmo_mcp::EnvValue> {
+        self.context
+            .clone()
+            .scope(async move {
+                let (user, site) = managed_site(&self.call, caller, site_id).await?;
+                let value = actions::environments::config_value(&user, &site, key)
+                    .await
+                    .map_err(|error| {
+                        if error.status().as_u16() == 429 {
+                            PanelError::Conflict("Too many reveals. Try again later.".into())
+                        } else {
+                            internal(error)
+                        }
+                    })?
+                    .ok_or_else(|| PanelError::InvalidInput("Only Config values can be shown.".into()))?;
+                Ok(sokmo_mcp::EnvValue { value })
+            })
+            .await
+    }
+
+    async fn set_env(&self, caller: &Caller, input: sokmo_mcp::SetEnv) -> Result<sokmo_mcp::EnvKey> {
+        use crate::actions::environments::UpdateEnvironment;
+        use laravel::validation::Validate;
+        self.context
+            .clone()
+            .scope(async move {
+                let (_, mut site) = managed_site(&self.call, caller, input.site_id).await?;
+                let change = UpdateEnvironment {
+                    key: input.key,
+                    value: input.value,
+                    kind: input.kind.map(|kind| match kind {
+                        sokmo_mcp::EnvType::Config => "config".into(),
+                        sokmo_mcp::EnvType::Secret => "secret".into(),
+                    }),
+                    remove: false,
+                };
+                change.validate().await.map_err(|_| {
+                    PanelError::InvalidInput(
+                        "Use an uppercase key and a single-line value of at most 4096 characters.".into(),
+                    )
+                })?;
+                change.save(&mut site).await.map_err(|error| {
+                    if error.is::<laravel::validation::InvalidInput>() {
+                        PanelError::InvalidInput("Enter a new value.".into())
+                    } else {
+                        internal(error)
+                    }
+                })?;
+                Ok(actions::environments::metadata(
+                    change.key,
+                    &site.environment_config_keys,
+                ))
+            })
+            .await
+    }
+
     async fn list_repositories(&self, caller: &Caller, search: &str) -> Result<sokmo_mcp::RepositoryList> {
         self.context
             .clone()
@@ -765,6 +847,7 @@ impl AuditSink for Audit {
                     result: entry.outcome.as_str(),
                     meta: json!({
                         "via": "mcp",
+                        "key": entry.environment_key,
                         "reason": reason,
                         "target": entry.target,
                         // Nested, so the diary line (which shows the top-level values) stays short.

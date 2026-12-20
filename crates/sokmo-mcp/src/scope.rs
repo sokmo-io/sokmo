@@ -18,7 +18,7 @@ pub enum Scope {
     Read,
     /// Everything in `read`, plus deploy, roll back and restart.
     Deploy,
-    /// Everything in `deploy`, plus creating sites and server connect commands.
+    /// Everything in `deploy`, plus managing environments, creating sites and server connect commands.
     Admin,
 }
 
@@ -87,7 +87,10 @@ mod tests {
         for tool in ToolName::ALL {
             assert_eq!(
                 authorize(Scope::Deploy, tool),
-                !matches!(tool, ToolName::CreateConnectCommand | ToolName::CreateSite),
+                !matches!(
+                    tool,
+                    ToolName::CreateConnectCommand | ToolName::CreateSite | ToolName::GetEnv | ToolName::SetEnv
+                ),
                 "{tool}"
             );
             assert!(authorize(Scope::Admin, tool), "{tool}");

@@ -1,12 +1,191 @@
 //! A site's `.env`: the panel keeps the source copy (encrypted in `sites.environment`) and writes it
 //! to `shared/.env` on the server.
 
+use laravel::db;
 use laravel::model::update;
+use laravel::rate_limit::{self, Limit};
+use laravel::validation::invalid;
 use sokmo_engine::env_write_command;
+use sokmo_mcp::{EnvKey, EnvType};
 
-use crate::models::{Site, environment_key};
+use crate::jobs::PushEnvironment;
+use crate::models::{Site, SitePolicy, User, environment_key};
 use crate::services::commands;
 use crate::services::remote::Connection;
+
+#[laravel::input]
+#[validate(authorize(SitePolicy::update, route))]
+pub struct UpdateEnvironment {
+    #[validate(required, max_length(128), regex(r"\A[A-Z_][A-Z0-9_]*\z").message("Use capital letters, digits and underscores, like ORDER_EXPORT_BUCKET."))]
+    pub key: String,
+    #[validate(max_length(4096), not_regex(r"[\r\n]").message("A value must fit on one line."))]
+    pub value: Option<String>,
+    #[serde(rename = "type")]
+    #[validate(regex(r"\A(config|secret)\z"))]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub remove: bool,
+}
+
+pub fn default_type(key: &str, value: &str) -> EnvType {
+    let name = key.to_ascii_uppercase();
+    let sensitive = [
+        "KEY",
+        "SECRET",
+        "TOKEN",
+        "PASSWORD",
+        "PASS",
+        "PASSWD",
+        "PRIVATE",
+        "CREDENTIAL",
+        "AUTH",
+        "SALT",
+        "DSN",
+    ];
+    let credentials = name.ends_with("_URL")
+        && value.split("://").skip(1).any(|rest| {
+            rest.split(['/', '?', '#'])
+                .next()
+                .is_some_and(|authority| authority.contains('@'))
+        });
+    if sensitive.iter().any(|word| name.contains(word))
+        || matches!(name.as_str(), "DATABASE_URL" | "REDIS_URL")
+        || credentials
+    {
+        EnvType::Secret
+    } else {
+        EnvType::Config
+    }
+}
+
+pub fn keys(site: &Site) -> Vec<EnvKey> {
+    site.environment_keys()
+        .into_iter()
+        .map(|key| metadata(key, &site.environment_config_keys))
+        .collect()
+}
+
+pub fn metadata(key: String, config: &[String]) -> EnvKey {
+    let kind = if config.contains(&key) {
+        EnvType::Config
+    } else {
+        EnvType::Secret
+    };
+    EnvKey { key, kind }
+}
+
+fn contents(site: &Site) -> &str {
+    site.environment.as_deref().map(String::as_str).unwrap_or_default()
+}
+
+/// Read only the literal line we wrote. A dotenv loader could expand references to other secrets.
+pub async fn config_value(user: &User, site: &Site, key: &str) -> laravel::Result<Option<String>> {
+    rate_limit::attempt(&format!("environment:reveal:{}", user.id), Limit::per_minute(30)).await??;
+    Ok(read_config(contents(site), &site.environment_config_keys, key))
+}
+
+fn read_config(environment: &str, config: &[String], key: &str) -> Option<String> {
+    if !config.iter().any(|name| name == key) {
+        return None;
+    }
+    environment
+        .lines()
+        .find(|line| environment_key(line) == Some(key))
+        .and_then(|line| line.split_once('='))
+        .map(|(_, raw)| unquote(raw))
+}
+
+pub(crate) fn unquote(raw: &str) -> String {
+    match raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        Some(inner) => inner.replace("\\\"", "\"").replace("\\\\", "\\"),
+        None => raw.to_owned(),
+    }
+}
+
+// Setup, push and both interactive writers must change the ciphertext and allowlist together.
+async fn modify(
+    site: &mut Site,
+    change: impl FnOnce(&str, &mut Vec<String>) -> laravel::Result<String>,
+) -> laravel::Result<()> {
+    *site = db::transaction(async |_| {
+        let mut latest = Site::query()
+            .filter(Site::id.eq(site.id) & Site::team_id.eq(site.team_id))
+            .lock_for_update()
+            .first_or_fail()
+            .await?;
+        let mut config = latest.environment_config_keys.0.clone();
+        let environment = change(contents(&latest), &mut config)?;
+        update!(latest {
+            environment: environment.as_str(),
+            environment_config_keys: config,
+        })
+        .await?;
+        Ok(latest)
+    })
+    .await?;
+    Ok(())
+}
+
+impl UpdateEnvironment {
+    pub async fn save(&self, site: &mut Site) -> laravel::Result<()> {
+        modify(site, |current, config| self.apply(current, config)).await?;
+        if self.remove || self.replacement().is_some() {
+            PushEnvironment { site: site.clone() }.dispatch().await?;
+        }
+        Ok(())
+    }
+
+    fn replacement(&self) -> Option<&str> {
+        self.value.as_deref().filter(|v| !v.trim().is_empty())
+    }
+
+    fn apply(&self, current: &str, config: &mut Vec<String>) -> laravel::Result<String> {
+        let key = self.key.as_str();
+        let exists = current.lines().any(|line| environment_key(line) == Some(key));
+        let readable = config.contains(&self.key);
+        if self.remove {
+            config.retain(|name| name != key);
+            return Ok(without_key(current, key));
+        }
+        let Some(value) = self.replacement() else {
+            if exists && readable && self.kind.as_deref() == Some("secret") {
+                config.retain(|name| name != key);
+                return Ok(current.to_owned());
+            }
+            invalid!(value => "Enter a new value.");
+        };
+        let kind = match self.kind.as_deref() {
+            Some("config") => EnvType::Config,
+            Some("secret") => EnvType::Secret,
+            Some(_) => invalid!("type" => "Choose Config or Secret."),
+            None if exists && !readable => EnvType::Secret,
+            None => default_type(key, value),
+        };
+        config.retain(|name| name != key);
+        if kind == EnvType::Config {
+            config.push(self.key.clone());
+        }
+        Ok(with_key(current, key, value))
+    }
+}
+
+pub async fn add_baseline(site: &mut Site) -> laravel::Result<String> {
+    let defaults = baseline(site, None);
+    modify(site, |current, config| {
+        config.retain(|key| current.lines().any(|line| environment_key(line) == Some(key)));
+        Ok(with_missing(current, &defaults))
+    })
+    .await?;
+    Ok(contents(site).to_owned())
+}
+
+pub async fn set_database_url(site: &mut Site, url: &str) -> laravel::Result<()> {
+    modify(site, |current, config| {
+        config.retain(|name| name != "DATABASE_URL");
+        Ok(with_key(current, "DATABASE_URL", url))
+    })
+    .await
+}
 
 /// The `.env` every new site starts with (`ops/templates/README.md`). Keys the owner already set
 /// are kept.
@@ -45,14 +224,7 @@ pub fn with_missing(environment: &str, values: &[(&str, String)]) -> String {
 /// the next deploy generate a new key, and the app could no longer read what it encrypted.
 pub async fn push(connection: &Connection, site: &mut Site) -> laravel::Result<()> {
     let target = site.target()?;
-    let mut environment = site
-        .environment
-        .as_deref()
-        .map(String::as_str)
-        .unwrap_or_default()
-        .to_owned();
-
-    if !has_value(&environment, "APP_KEY") {
+    if !has_value(contents(site), "APP_KEY") {
         let read = commands::capture(
             &*connection.runner,
             &commands::read_app_key(&target, connection.agent()),
@@ -70,15 +242,18 @@ pub async fn push(connection: &Connection, site: &mut Site) -> laravel::Result<(
             .find_map(|line| line.strip_prefix("APP_KEY="))
             .filter(|key| !key.trim().is_empty());
         if let Some(key) = key {
-            environment = with_key(&environment, "APP_KEY", key.trim());
-            update!(site {
-                environment: environment.as_str()
+            modify(site, |current, config| {
+                if has_value(current, "APP_KEY") {
+                    return Ok(current.to_owned());
+                }
+                config.retain(|name| name != "APP_KEY");
+                Ok(with_key(current, "APP_KEY", key.trim()))
             })
             .await?;
         }
     }
 
-    let command = env_write_command(&connection.target, &target, &environment)?;
+    let command = env_write_command(&connection.target, &target, contents(site))?;
     let written = commands::capture(&*connection.runner, &command).await?;
     if !written.succeeded {
         return Err(laravel::Error::msg(format!(
@@ -145,6 +320,90 @@ fn quote(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sensitive_names_and_credential_urls_default_to_secret() {
+        for key in [
+            "APP_KEY",
+            "key_id",
+            "api_SeCreT",
+            "TOKEN",
+            "PASSWORD",
+            "DB_PASS",
+            "passwd",
+            "PRIVATE",
+            "CREDENTIALS",
+            "auth",
+            "SALT",
+            "SENTRY_DSN",
+            "database_url",
+            "REDIS_URL",
+        ] {
+            assert_eq!(default_type(key, "test"), EnvType::Secret, "{key}");
+        }
+        for url in ["https://me:p%40ss@host", "redis://:pass@host", "https://user@host"] {
+            assert_eq!(default_type("proxy_url", url), EnvType::Secret);
+        }
+        assert_eq!(default_type("APP_URL", "https://example.test/@team"), EnvType::Config);
+        assert_eq!(default_type("APP_ENV", "production"), EnvType::Config);
+    }
+
+    #[test]
+    fn the_allowlist_controls_listing_and_literal_reveals() {
+        let environment = "APP_ENV=private\nREGION=west\n";
+        assert_eq!(read_config(environment, &[], "APP_ENV"), None);
+        let config = vec!["REGION".to_owned()];
+        let keys = environment
+            .lines()
+            .filter_map(environment_key)
+            .map(|key| metadata(key.into(), &config))
+            .collect();
+        let list = sokmo_mcp::EnvList { keys };
+        assert_eq!(
+            serde_json::json!(list),
+            serde_json::json!({"keys": [
+                {"key":"APP_ENV","type":"secret"}, {"key":"REGION","type":"config"}
+            ]})
+        );
+        assert_eq!(read_config(environment, &config, "APP_ENV"), None);
+        assert_eq!(read_config(environment, &config, "REGION").as_deref(), Some("west"));
+        assert_eq!(read_config(environment, &config, "MISSING"), None);
+    }
+
+    #[test]
+    fn changing_access_never_exposes_the_previous_secret() -> laravel::Result<()> {
+        let mut config = Vec::new();
+        let mut change = UpdateEnvironment {
+            key: "COLOR".into(),
+            value: None,
+            kind: Some("config".into()),
+            remove: false,
+        };
+        let legacy = "COLOR=private\n";
+        assert!(change.apply(legacy, &mut config).is_err());
+        assert!(config.is_empty());
+        change.kind = None;
+        change.value = Some("new-private".into());
+        let replaced = change.apply(legacy, &mut config)?;
+        assert!(config.is_empty());
+        change.kind = Some("config".into());
+        change.value = Some("green".into());
+        let public = change.apply(&replaced, &mut config)?;
+        assert_eq!(public, "COLOR=green\n");
+        assert_eq!(config, ["COLOR"]);
+        change.kind = Some("secret".into());
+        change.value = None;
+        assert_eq!(change.apply(&public, &mut config)?, public);
+        assert!(config.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn config_round_trips_literal_values() {
+        for value in [r#"a "quote" and \ slash"#, "one#two", "${APP_KEY}", "a=b", r#"a\\b"#] {
+            assert_eq!(unquote(&quote(value)), value);
+        }
+    }
 
     #[test]
     fn missing_keys_are_added_and_set_keys_kept() {

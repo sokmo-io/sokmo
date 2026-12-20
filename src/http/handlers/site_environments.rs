@@ -1,45 +1,18 @@
 use laravel::head::{self, Head};
 use laravel::inertia::{self, Page, props};
-use laravel::model::update;
 use laravel::prelude::*;
-use serde::Serialize;
 use serde_json::json;
 
-use crate::actions::environments::{with_key, without_key};
+use crate::actions::environments::{self, UpdateEnvironment};
 use crate::http::resources::SiteDetail;
-use crate::jobs::PushEnvironment;
 use crate::models::{AuditLog, SetupStatus, Site, SitePolicy, User};
-
-/// What a masked value looks like: the same for every key, so nothing about the value leaks...
-const MASK: &str = "••••••••";
-
-#[laravel::input]
-#[validate(authorize(SitePolicy::update, route))]
-pub struct UpdateEnvironment {
-    #[validate(required, max_length(128), regex(r"\A[A-Z_][A-Z0-9_]*\z").message("Use capital letters, digits and underscores, like ORDER_EXPORT_BUCKET."))]
-    pub key: String,
-    #[validate(max_length(4096), not_regex(r"[\r\n]").message("A value must fit on one line."))]
-    pub value: Option<String>,
-    #[serde(default)]
-    pub remove: bool,
-}
-
-#[derive(Serialize)]
-struct EnvironmentKey {
-    key: String,
-    masked: &'static str,
-}
 
 pub async fn edit(Authenticated(user): Authenticated<User>, mut site: Site) -> laravel::Result<Page> {
     user.authorize(SitePolicy::view, &site).await?;
 
     site.load(SiteDetail::relations()).await?;
 
-    let keys: Vec<EnvironmentKey> = site
-        .environment_keys()
-        .into_iter()
-        .map(|key| EnvironmentKey { key, masked: MASK })
-        .collect();
+    let keys = environments::keys(&site);
     let can_manage = user.can(SitePolicy::update, &site).await?;
 
     head::merge(Head::new().title(format!("Environment · {}", site.domain)));
@@ -50,26 +23,13 @@ pub async fn edit(Authenticated(user): Authenticated<User>, mut site: Site) -> l
     ))
 }
 
-/// Sets or removes one key. Values never come back to the browser...
+/// Sets or removes one key without echoing its value.
 pub async fn update(
     Authenticated(user): Authenticated<User>,
     mut site: Site,
     Valid(input): Valid<UpdateEnvironment>,
 ) -> laravel::Result<Redirect> {
-    let current = site.environment.as_deref().map(String::as_str).unwrap_or_default();
-    let environment = if input.remove {
-        without_key(current, &input.key)
-    } else {
-        with_key(current, &input.key, input.value.as_deref().unwrap_or_default())
-    };
-
-    update!(site {
-        environment: environment.as_str()
-    })
-    .await?;
-
-    // The server gets the new `.env` in the background; the app reads it at its next restart.
-    PushEnvironment { site: site.clone() }.dispatch().await?;
+    input.save(&mut site).await?;
 
     AuditLog::user(
         &user,
@@ -85,7 +45,7 @@ pub async fn update(
     } else {
         format!("Saved {}.", input.key)
     };
-    if site.setup_status == SetupStatus::Ok {
+    if site.setup_status == SetupStatus::Ok && (input.remove || input.value.is_some()) {
         message.push_str(" Restart the app to apply it.");
     }
     if input.key == "APP_DEBUG"
@@ -95,10 +55,42 @@ pub async fn update(
             .as_deref()
             .is_some_and(|value| value.eq_ignore_ascii_case("true"))
     {
-        message.push_str(" APP_DEBUG=true shows error details to every visitor: turn it off again soon.");
+        message.push_str(" Debug mode shows error details to every visitor. Turn it off again soon.");
     }
 
     inertia::flash("success", message)?;
 
     Ok(Redirect::back())
+}
+
+pub mod reveals {
+    use super::*;
+
+    #[laravel::input]
+    #[validate(authorize(SitePolicy::update, route))]
+    pub struct Reveal {
+        #[validate(required, max_length(128), regex(r"\A[A-Z_][A-Z0-9_]*\z"))]
+        key: String,
+    }
+
+    pub async fn store(
+        Authenticated(user): Authenticated<User>,
+        site: Site,
+        Valid(input): Valid<Reveal>,
+    ) -> laravel::Result<Response> {
+        let Some(value) = environments::config_value(&user, &site, &input.key).await? else {
+            return Ok("Only Config values can be shown."
+                .with_status(403)
+                .with_header("cache-control", "no-store"));
+        };
+        AuditLog::user(
+            &user,
+            "environment.reveal",
+            &site.domain,
+            "succeeded",
+            Some(json!({"key": input.key})),
+        )
+        .await?;
+        Ok(Json(json!({"value": value})).with_header("cache-control", "no-store"))
+    }
 }

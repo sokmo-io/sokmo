@@ -236,12 +236,15 @@ async fn tools_list_returns_the_v0_1_tools_with_schemas() {
             "deploy_log",
             "deploy_site",
             "dns_status",
+            "get_env",
             "list_branches",
+            "list_env",
             "list_repositories",
             "list_servers",
             "list_sites",
             "restart_daemon",
             "rollback_site",
+            "set_env",
             "site_status",
         ]
     );
@@ -441,10 +444,10 @@ async fn app_log_returns_the_last_lines() {
 #[tokio::test]
 async fn an_unknown_tool_is_an_error_and_audited() {
     let fixture = fixture();
-    let (_, body) = post(&fixture.service, Some(DEPLOY_TOKEN), call(13, "set_env", json!({}))).await;
+    let (_, body) = post(&fixture.service, Some(DEPLOY_TOKEN), call(13, "dump_env", json!({}))).await;
     assert_eq!(body["error"]["code"], -32602);
     let entries = fixture.audit.entries();
-    assert_eq!(entries[0].tool, "set_env");
+    assert_eq!(entries[0].tool, "dump_env");
     assert_eq!(entries[0].outcome, AuditOutcome::Failed(FailureKind::UnknownTool));
 }
 
@@ -821,4 +824,31 @@ async fn discovery_is_read_only_and_site_creation_requires_admin() {
     )
     .await;
     assert_eq!(body["error"]["data"]["required_scope"], "admin");
+}
+
+#[tokio::test]
+async fn environment_values_need_admin_scope_and_are_not_echoed_in_errors() {
+    let fixture = fixture();
+    for name in ["get_env", "set_env"] {
+        let (_, body) = post(
+            &fixture.service,
+            Some(DEPLOY_TOKEN),
+            call(701, name, json!({"site_id":10,"key":"APP_ENV"})),
+        )
+        .await;
+        assert_eq!(body["error"]["code"], -32003);
+    }
+    let (_, body) = post(
+        &fixture.service,
+        Some("sokmo_admin"),
+        call(
+            702,
+            "set_env",
+            json!({"site_id":10,"key":"APP_ENV","value":"never-echo","type":"never-echo"}),
+        ),
+    )
+    .await;
+    assert_eq!(body["result"]["isError"], true);
+    assert!(!body.to_string().contains("never-echo"));
+    assert!(!json!(fixture.audit.entries()).to_string().contains("never-echo"));
 }

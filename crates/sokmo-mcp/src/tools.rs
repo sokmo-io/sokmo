@@ -15,6 +15,12 @@ use crate::scope::Scope;
 /// One of Sokmo's MCP tools.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ToolName {
+    /// `list_env`
+    ListEnv,
+    /// `get_env`
+    GetEnv,
+    /// `set_env`
+    SetEnv,
     /// `list_repositories`
     ListRepositories,
     /// `list_branches`
@@ -45,7 +51,7 @@ pub enum ToolName {
 
 impl ToolName {
     /// Every tool, in the order of `docs/mcp.md`.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 16] = [
         Self::ListServers,
         Self::ListSites,
         Self::SiteStatus,
@@ -59,12 +65,18 @@ impl ToolName {
         Self::ListBranches,
         Self::DnsStatus,
         Self::CreateSite,
+        Self::ListEnv,
+        Self::GetEnv,
+        Self::SetEnv,
     ];
 
     /// The name agents call.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::ListEnv => "list_env",
+            Self::GetEnv => "get_env",
+            Self::SetEnv => "set_env",
             Self::ListRepositories => "list_repositories",
             Self::ListBranches => "list_branches",
             Self::DnsStatus => "dns_status",
@@ -85,8 +97,8 @@ impl ToolName {
     #[must_use]
     pub const fn required_scope(self) -> Scope {
         match self {
-            Self::CreateSite | Self::CreateConnectCommand => Scope::Admin,
-            Self::ListRepositories | Self::ListBranches | Self::DnsStatus => Scope::Read,
+            Self::GetEnv | Self::SetEnv | Self::CreateSite | Self::CreateConnectCommand => Scope::Admin,
+            Self::ListEnv | Self::ListRepositories | Self::ListBranches | Self::DnsStatus => Scope::Read,
             Self::ListServers | Self::ListSites | Self::SiteStatus | Self::DeployLog | Self::AppLog => Scope::Read,
             Self::DeploySite | Self::RollbackSite | Self::RestartDaemon => Scope::Deploy,
         }
@@ -96,6 +108,11 @@ impl ToolName {
     #[must_use]
     pub const fn description(self) -> &'static str {
         match self {
+            Self::ListEnv => "List environment key names and types only.",
+            Self::GetEnv => "Reveal one Config value. Admin only, recorded in the Diary. Secrets cannot be read.",
+            Self::SetEnv => {
+                "Set one environment key and queue a push. Admin only. Making a Secret readable requires a replacement value. Returns metadata only."
+            }
             Self::ListRepositories => "Search repositories on the team’s GitHub installation by owner or name",
             Self::ListBranches => "List branches of an accessible repository by owner/name",
             Self::DnsStatus => "Compare a domain’s A and AAAA records with a team server and show the record to set",
@@ -156,6 +173,15 @@ impl ToolName {
     pub fn definition(self) -> Tool {
         let tool = Tool::new(self.as_str(), self.description(), rmcp::model::JsonObject::new());
         let tool = match self {
+            Self::ListEnv => tool
+                .with_input_schema::<SiteArguments>()
+                .with_output_schema::<crate::EnvList>(),
+            Self::GetEnv => tool
+                .with_input_schema::<GetEnvArguments>()
+                .with_output_schema::<crate::EnvValue>(),
+            Self::SetEnv => tool
+                .with_input_schema::<crate::SetEnv>()
+                .with_output_schema::<crate::EnvKey>(),
             Self::ListRepositories => tool
                 .with_input_schema::<SearchArguments>()
                 .with_output_schema::<crate::RepositoryList>(),
@@ -204,6 +230,9 @@ impl ToolName {
             self,
             Self::ListRepositories | Self::ListBranches | Self::DnsStatus
         ));
+        if self == Self::GetEnv {
+            return hints.read_only(true);
+        }
         match self.required_scope() {
             Scope::Read => hints.read_only(true),
             Scope::Deploy | Scope::Admin => hints.read_only(false).destructive(true).idempotent(false),
@@ -344,6 +373,13 @@ pub(crate) struct RollbackSiteArguments {
     pub release_id: Option<i64>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GetEnvArguments {
+    pub site_id: i64,
+    pub key: String,
+}
+
 /// Arguments of `restart_daemon`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -372,7 +408,7 @@ mod tests {
         for tool in ToolName::ALL {
             assert_eq!(tool.as_str().parse::<ToolName>(), Ok(tool));
         }
-        assert_eq!("set_env".parse::<ToolName>(), Err(UnknownTool));
+        assert_eq!("dump_env".parse::<ToolName>(), Err(UnknownTool));
     }
 
     #[test]

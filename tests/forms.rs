@@ -371,3 +371,147 @@ async fn a_saved_server_waits_and_can_only_be_edited_before_start(app: Applicati
         .assert_redirect_back_with_errors(&["server"]);
     Ok(())
 }
+
+#[laravel::test]
+async fn reveals_are_explicit_audited_and_never_cached(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::member(TeamRole::Admin).await?;
+    let mut site = Site::factory().recycle(&team).create().await?;
+    laravel::model::update!(site {
+        environment: "LEGACY=old-private\n"
+    })
+    .await?;
+    assert!(site.environment_config_keys.is_empty());
+    let path = format!("/sites/{}/environment", site.public_id);
+    let reveal = format!("{path}/reveal");
+    for key in ["LEGACY", "UNKNOWN"] {
+        app.post(&reveal)
+            .acting_as(&user)
+            .json(json!({"key": key}))
+            .await
+            .assert_forbidden()
+            .assert_header("cache-control", "no-store")
+            .assert_dont_see("old-private");
+    }
+    let value = r#"UniqueValue "Live" #1"#;
+    app.post(&path)
+        .acting_as(&user)
+        .from(&path)
+        .form([("key", "APP_ENV"), ("value", value)])
+        .await
+        .assert_redirect_to(&path);
+    app.get(&path)
+        .acting_as(&user)
+        .await
+        .assert_dont_see("UniqueValue")
+        .assert_dont_see("old-private")
+        .assert_inertia()
+        .equals("keys.0.type", "secret")
+        .equals("keys.1.type", "config");
+
+    let response = app.post(&reveal).acting_as(&user).json(json!({"key":"APP_ENV"})).await;
+    response.assert_ok().assert_header("cache-control", "no-store");
+    assert_eq!(response.json(), json!({"value":value}));
+    let logs = app::models::AuditLog::query()
+        .filter(app::models::AuditLog::action.eq("environment.reveal"))
+        .get()
+        .await?;
+    assert_eq!(logs.len(), 1);
+    assert_eq!(logs[0].actor_name, user.name);
+    assert_eq!(logs[0].target, site.domain);
+    assert_eq!(logs[0].meta, Some(json!({"key":"APP_ENV"})));
+    Ok(())
+}
+
+#[laravel::test]
+async fn non_managers_cannot_reveal_even_config(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::member(TeamRole::Deployer).await?;
+    let mut site = Site::factory().recycle(&team).create().await?;
+    laravel::model::update!(site {
+        environment: "APP_ENV=private\n",
+        environment_config_keys: vec![String::from("APP_ENV")]
+    })
+    .await?;
+    let path = format!("/sites/{}/environment/reveal", site.public_id);
+    app.post(&path)
+        .acting_as(&user)
+        .json(json!({"key":"APP_ENV"}))
+        .await
+        .assert_forbidden();
+    let (other, _) = support::owner().await?;
+    app.post(&path)
+        .acting_as(&other)
+        .json(json!({"key":"APP_ENV"}))
+        .await
+        .assert_not_found();
+    app.post(&path).json(json!({"key":"APP_ENV"})).await.assert_status(401);
+    Ok(())
+}
+
+#[laravel::test]
+async fn secrets_require_a_replacement_to_become_config(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let site = Site::factory().recycle(&team).create().await?;
+    let path = format!("/sites/{}/environment", site.public_id);
+    for body in [
+        json!({"key":"COLOR","value":"blue"}),
+        json!({"key":"COLOR","type":"secret"}),
+    ] {
+        app.post(&path)
+            .acting_as(&user)
+            .from(&path)
+            .json(body)
+            .await
+            .assert_redirect_to(&path);
+    }
+    let stored = Site::find_or_fail(site.id).await?;
+    assert_eq!(stored.environment.as_deref().map(String::as_str), Some("COLOR=blue\n"));
+    assert!(stored.environment_config_keys.is_empty());
+    for body in [
+        json!({"key":"COLOR","type":"config"}),
+        json!({"key":"COLOR","type":"config","value":" "}),
+        json!({"key":"COLOR","type":"bogus","value":"x"}),
+    ] {
+        app.post(&path).acting_as(&user).json(body).await.assert_status(422);
+    }
+    app.post(format!("{path}/reveal"))
+        .acting_as(&user)
+        .json(json!({"key":"COLOR"}))
+        .await
+        .assert_forbidden();
+    app.post(&path)
+        .acting_as(&user)
+        .from(&path)
+        .form([("key", "COLOR"), ("type", "config"), ("value", "green")])
+        .await
+        .assert_redirect_to(&path);
+    let result = app
+        .post(format!("{path}/reveal"))
+        .acting_as(&user)
+        .json(json!({"key":"COLOR"}))
+        .await;
+    assert_eq!(result.json(), json!({"value":"green"}));
+    app.post(&path)
+        .acting_as(&user)
+        .from(&path)
+        .form([("key", "COLOR"), ("remove", "1")])
+        .await
+        .assert_redirect_to(&path);
+    assert!(Site::find_or_fail(site.id).await?.environment_config_keys.is_empty());
+    Ok(())
+}
+
+#[laravel::test]
+async fn reveal_limit_is_shared_across_sites_for_the_user(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let site = Site::factory().recycle(&team).create().await?;
+    let second = Site::factory().recycle(&team).create().await?;
+    for attempt in 0..31 {
+        let id = if attempt < 30 { site.public_id } else { second.public_id };
+        app.post(format!("/sites/{id}/environment/reveal"))
+            .acting_as(&user)
+            .json(json!({"key":"UNKNOWN"}))
+            .await
+            .assert_status(if attempt < 30 { 403 } else { 429 });
+    }
+    Ok(())
+}

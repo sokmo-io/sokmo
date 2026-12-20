@@ -5,7 +5,7 @@ use laravel::{cache, db, prelude::*};
 use serde_json::json;
 use sokmo_engine::{SitePlan, SiteSetupOutcome, SiteTemplates, StepEvent, run_site_setup};
 
-use crate::actions::environments::{self, baseline, with_key, with_missing};
+use crate::actions::environments;
 use crate::models::{
     ActorType, AuditLog, Deployment, DeploymentStatus, Server, ServerStatus, SetupStatus, Site, SiteDatabase,
 };
@@ -162,14 +162,7 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     create_database(&connection, site).await?;
     progress(site, "files").await;
 
-    let environment = with_missing(
-        site.environment.as_deref().map(String::as_str).unwrap_or_default(),
-        &baseline(site, None),
-    );
-    update!(site {
-        environment: environment.as_str()
-    })
-    .await?;
+    let environment = environments::add_baseline(site).await?;
 
     if connection.agent() {
         let directories = sokmo_engine::site::agent_directories(&target, environment)?;
@@ -230,15 +223,5 @@ async fn create_database(connection: &Connection, site: &mut Site) -> laravel::R
     .await?;
 
     let url = format!("postgres://{name}:{password}@127.0.0.1:5432/{name}");
-    let environment = with_key(
-        site.environment.as_deref().map(String::as_str).unwrap_or_default(),
-        "DATABASE_URL",
-        &url,
-    );
-    update!(site {
-        environment: environment.as_str()
-    })
-    .await?;
-
-    Ok(())
+    environments::set_database_url(site, &url).await
 }

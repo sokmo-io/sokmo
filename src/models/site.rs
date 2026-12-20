@@ -37,6 +37,9 @@ pub struct Site {
     pub status: SiteStatus,
     #[serde(skip)]
     pub environment: Option<Encrypted<String>>,
+    #[default]
+    #[serde(skip)]
+    pub environment_config_keys: Json<Vec<String>>,
     /// Whether the units, Caddy block, timer and database are on the server yet...
     #[default]
     pub setup_status: SetupStatus,
@@ -172,7 +175,7 @@ impl Site {
         names
     }
 
-    /// The `KEY` names of the site's `.env`, in file order. Values never leave this model...
+    /// The `KEY` names of the site's `.env`, in file order. No values are included.
     pub fn environment_keys(&self) -> Vec<String> {
         let Some(environment) = &self.environment else {
             return Vec::new();

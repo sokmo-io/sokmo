@@ -39,10 +39,71 @@ pub struct ConnectCommand {
     pub expires_at: String,
 }
 
+/// How an environment key can be accessed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum EnvType {
+    /// Readable by admins on demand.
+    Config,
+    /// Write-only.
+    Secret,
+}
+
+/// Metadata safe to list.
+#[derive(Serialize, JsonSchema)]
+pub struct EnvKey {
+    /// Environment variable name.
+    pub key: String,
+    /// Access level.
+    #[serde(rename = "type")]
+    pub kind: EnvType,
+}
+
+/// Environment inventory, without values.
+#[derive(Serialize, JsonSchema)]
+pub struct EnvList {
+    /// Keys in file order.
+    pub keys: Vec<EnvKey>,
+}
+
+/// A single audited Config read.
+#[derive(Serialize, JsonSchema)]
+pub struct EnvValue {
+    /// The literal value without dotenv quoting.
+    pub value: String,
+}
+
+/// Change one key.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetEnv {
+    /// Site from list_sites.
+    pub site_id: i64,
+    /// Uppercase variable name.
+    pub key: String,
+    /// Required except when making an existing Config key Secret.
+    pub value: Option<String>,
+    /// Defaults to Secret for existing secrets, sensitive names and credential URLs.
+    #[serde(rename = "type")]
+    pub kind: Option<EnvType>,
+}
+
 /// Panel operations behind the MCP tools.
 ///
 /// The methods return `impl Future + Send`, so an implementation may write them as `async fn`.
 pub trait PanelApi: Send + Sync + 'static {
+    /// List names and types only.
+    fn list_env(&self, caller: &Caller, site_id: i64) -> impl Future<Output = Result<EnvList, PanelError>> + Send;
+    /// Reveal a Config value to an admin.
+    fn get_env(
+        &self,
+        caller: &Caller,
+        site_id: i64,
+        key: &str,
+    ) -> impl Future<Output = Result<EnvValue, PanelError>> + Send;
+    /// Store a key, returning only its metadata.
+    fn set_env(&self, caller: &Caller, input: SetEnv) -> impl Future<Output = Result<EnvKey, PanelError>> + Send;
+
     /// Search installation repositories.
     fn list_repositories(
         &self,

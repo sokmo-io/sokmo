@@ -276,7 +276,7 @@ export interface HealthCheck {
 
 export interface EnvKey {
     key: string;
-    masked: string;
+    type: 'config' | 'secret';
 }
 
 export interface AccessToken {
@@ -301,6 +301,7 @@ export interface McpTool {
 
 /** What a denied or failed agent call recorded. */
 export interface AuditMeta {
+    key?: string | null;
     token_name?: string | null;
     required_scope?: string | null;
     held_scope?: string | null;

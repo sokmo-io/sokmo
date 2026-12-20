@@ -13,7 +13,12 @@ fn stdin(command: &RemoteCommand) -> String {
 #[laravel::test]
 async fn setting_up_a_site_creates_its_database_units_caddy_block_and_env(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);
-    let site = Site::factory().create().await?;
+    let mut site = Site::factory().create().await?;
+    update!(site {
+        environment: "DATABASE_URL=temporary",
+        environment_config_keys: vec!["DATABASE_URL".to_owned()],
+    })
+    .await?;
 
     app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
 
@@ -60,6 +65,7 @@ async fn setting_up_a_site_creates_its_database_units_caddy_block_and_env(app: A
         .await?
         .or_abort(404)?;
     assert_eq!(database.name, name);
+    assert!(site.environment_config_keys.is_empty());
     let environment = site.environment.as_deref().or_abort(500)?.clone();
     let url = environment
         .lines()
@@ -156,7 +162,8 @@ async fn saving_the_environment_keeps_the_servers_app_key(app: Application) -> l
     let mut site = Site::factory().recycle(&team).create().await?;
     update!(site {
         setup_status: SetupStatus::Ok,
-        environment: "APP_ENV=production\n",
+        environment: "APP_ENV=production\nAPP_KEY=\n",
+        environment_config_keys: vec!["APP_KEY".to_owned()],
     })
     .await?;
 
@@ -168,6 +175,7 @@ async fn saving_the_environment_keeps_the_servers_app_key(app: Application) -> l
 
     let site = Site::find_or_fail(site.id).await?;
     let environment = site.environment.as_deref().or_abort(500)?.clone();
+    assert_eq!(site.environment_config_keys.0, ["MAIL_FROM_NAME"]);
     assert!(environment.contains("APP_KEY=base64:c2VydmVyLWdlbmVyYXRlZC1rZXk=\n"));
     let written = runner
         .history()

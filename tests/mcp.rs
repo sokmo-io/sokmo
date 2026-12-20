@@ -354,3 +354,96 @@ async fn an_admin_creates_a_site_with_form_defaults_and_the_same_validation(app:
     queue.assert_pushed_where::<app::jobs::SetUpSite>(|job| job.site.id == site.id);
     Ok(())
 }
+
+#[laravel::test]
+async fn environment_tools_list_only_metadata_and_require_an_admin_for_values(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let site = Site::factory().recycle(&team).create().await?;
+    let admin = AccessToken::issue(&user, "admin-env", TokenScope::Admin).await?;
+    let reader = AccessToken::issue(&user, "read-env", TokenScope::Read).await?;
+    let write = |args: Value| call("set_env", args);
+    let get = |key: &str| call("get_env", json!({"site_id":site.id,"key":key}));
+    for (key, value) in [("APP_ENV", "staging-private"), ("API_KEY", "first-private")] {
+        let result = mcp(
+            &app,
+            Some(&admin.plain_text),
+            write(json!({"site_id":site.id,"key":key,"value":value})),
+        )
+        .await;
+        result.assert_ok().assert_dont_see(value);
+        assert_eq!(result.json()["result"]["structuredContent"]["key"], key);
+    }
+    let list = mcp(
+        &app,
+        Some(&reader.plain_text),
+        call("list_env", json!({"site_id":site.id})),
+    )
+    .await;
+    list.assert_ok()
+        .assert_dont_see("staging-private")
+        .assert_dont_see("first-private");
+    assert_eq!(
+        list.json()["result"]["structuredContent"],
+        json!({"keys":[{"key":"APP_ENV","type":"config"},{"key":"API_KEY","type":"secret"}]})
+    );
+    for body in [
+        get("APP_ENV"),
+        write(json!({"site_id":site.id,"key":"APP_ENV","value":"bad"})),
+    ] {
+        let denied = mcp(&app, Some(&reader.plain_text), body).await;
+        assert_eq!(denied.json()["error"]["code"], -32003);
+    }
+    for body in [
+        get("API_KEY"),
+        write(json!({"site_id":site.id,"key":"API_KEY","type":"config"})),
+        write(json!({"site_id":site.id,"key":"APP_ENV","value":"x\nINJECTED=y"})),
+    ] {
+        let denied = mcp(&app, Some(&admin.plain_text), body).await;
+        denied.assert_dont_see("first-private");
+        assert_eq!(denied.json()["result"]["isError"], true);
+    }
+    let saved = mcp(
+        &app,
+        Some(&admin.plain_text),
+        write(json!({"site_id":site.id,"key":"API_KEY","type":"config","value":"replacement"})),
+    )
+    .await;
+    saved.assert_dont_see("replacement");
+    let shown = mcp(&app, Some(&admin.plain_text), get("API_KEY")).await;
+    shown.assert_header("cache-control", "no-store");
+    assert_eq!(
+        shown.json()["result"]["structuredContent"],
+        json!({"value":"replacement"})
+    );
+    let log = AuditLog::query()
+        .filter(AuditLog::action.eq("get_env") & AuditLog::result.eq("succeeded"))
+        .first_or_fail()
+        .await?;
+    assert_eq!(
+        log.meta.as_ref().and_then(|meta| meta.get("key")),
+        Some(&json!("API_KEY"))
+    );
+    assert!(!json!(log).to_string().contains("replacement"));
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_admin_token_still_requires_a_current_manager(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::member(TeamRole::Viewer).await?;
+    let mut site = Site::factory().recycle(&team).create().await?;
+    update!(site {
+        environment: "REGION=not-for-viewers\n",
+        environment_config_keys: vec!["REGION".to_owned()],
+    })
+    .await?;
+    let token = AccessToken::issue(&user, "former-admin", TokenScope::Admin).await?;
+    for body in [
+        call("get_env", json!({"site_id":site.id,"key":"REGION"})),
+        call("set_env", json!({"site_id":site.id,"key":"REGION","value":"bad"})),
+    ] {
+        let denied = mcp(&app, Some(&token.plain_text), body).await;
+        denied.assert_dont_see("not-for-viewers");
+        assert_eq!(denied.json()["result"]["isError"], true);
+    }
+    Ok(())
+}

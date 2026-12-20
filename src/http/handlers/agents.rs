@@ -30,7 +30,7 @@ struct Tool {
 }
 
 /// The v0.1 MCP tools, as `docs/mcp.md` lists them...
-const TOOLS: [Tool; 13] = [
+const TOOLS: [Tool; 16] = [
     Tool {
         name: "list_servers",
         scope: TokenScope::Read,
@@ -95,6 +95,21 @@ const TOOLS: [Tool; 13] = [
         name: "create_site",
         scope: TokenScope::Admin,
         description: "Create a site on a ready server and queue setup. Admin only",
+    },
+    Tool {
+        name: "list_env",
+        scope: TokenScope::Read,
+        description: "List environment key names and types",
+    },
+    Tool {
+        name: "get_env",
+        scope: TokenScope::Admin,
+        description: "Reveal a Config value and record it in the Diary",
+    },
+    Tool {
+        name: "set_env",
+        scope: TokenScope::Admin,
+        description: "Set an environment key without returning its value",
     },
 ];
 

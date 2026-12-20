@@ -113,6 +113,9 @@ const verbs: Record<string, Verb> = {
     'server.provision': verb('provisioned', 'provision'),
     'server.delete': verb('removed the server', 'remove the server'),
     'server.host_key': verb('re-trusted the host key of', 're-trust the host key of'),
+    'environment.update': verb('changed the environment of', 'change the environment of'),
+    set_env: verb('changed the environment of', 'change the environment of'),
+    list_env: verb('listed the environment keys on', 'list the environment keys on'),
     'env.update': verb('changed the environment of', 'change the environment of'),
     'env.set': verb('changed the environment of', 'change the environment of'),
     'env.delete': verb('removed a key from', 'remove a key from'),
@@ -129,6 +132,9 @@ function sentence(entry: AuditEntry): string {
     const target = entry.target ?? '';
     const over = entry.actor_type === 'agent' ? ' over MCP' : '';
     const kind = resultKind(entry.result);
+    if ((entry.action === 'environment.reveal' || entry.action === 'get_env') && entry.result === 'succeeded') {
+        return `revealed ${entry.meta?.key ?? 'a Config value'} on ${target}${over}.`;
+    }
     if (!known) {
         const what = `ran ${entry.action}${target ? ` on ${target}` : ''}`;
         return kind === 'denied'

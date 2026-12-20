@@ -721,7 +721,7 @@ fn target_of(entry: &AuditLog) -> Option<(TargetKind, TargetKey)> {
             }
             TargetKind::Site
         }
-        "environment.update" | "environment.push" => TargetKind::Environment,
+        "environment.update" | "environment.push" | "environment.reveal" => TargetKind::Environment,
         "daemon.restart" | "site_status" | "deploy_log" | "app_log" | "deploy_site" | "rollback_site"
         | "restart_daemon" => TargetKind::Site,
         "token.create" | "token.revoke" => TargetKind::Token,
@@ -771,6 +771,8 @@ fn path_of(url: &str) -> String {
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub struct AuditDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub token_name: Option<String>,
     /// The scope the MCP tool needs: `read`, `deploy` or `admin`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -797,6 +799,7 @@ impl AuditDetail {
         let over_mcp = entry.actor_type == ActorType::Agent;
 
         let detail = Self {
+            key: text(meta.and_then(|meta| meta.get("key"))),
             token_name: from_call("token_name").or_else(|| over_mcp.then(|| entry.actor_name.clone())),
             required_scope: from_call("required_scope").or_else(|| {
                 over_mcp
@@ -852,6 +855,17 @@ fn describe(entry: &AuditLog) -> String {
         ("server.provision", "failed") => format!("couldn't finish setting up {target}."),
         ("server.provision", _) => format!("is setting up {target}."),
         ("site.create", _) => format!("created the site {target}."),
+        ("environment.reveal" | "get_env", "succeeded") => {
+            let key = entry
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.get("key"))
+                .and_then(Value::as_str)
+                .unwrap_or("a Config value");
+            format!("revealed {key} on {target}{over_mcp}.")
+        }
+        ("set_env", "succeeded") => format!("changed the environment of {target}{over_mcp}."),
+        ("list_env", "succeeded") => format!("listed the environment keys on {target}{over_mcp}."),
         ("environment.update", _) => format!("changed the environment of {target}."),
         ("token.create", _) => format!("created the access token {target}."),
         ("token.revoke", _) => format!("revoked the access token {target}."),

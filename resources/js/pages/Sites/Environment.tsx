@@ -1,10 +1,14 @@
 import { FormLayout } from '@/layouts/FormLayout';
 import { ActionBar } from '@/components/ActionBar';
 import { usePermissions } from '@/hooks/usePermissions';
-import { router, useForm } from '@inertiajs/react';
-import { useRef, useState, type FormEvent } from 'react';
+import { http, router, useForm } from '@inertiajs/react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 
-import { ConfirmButton } from '@/components/Actions';
+import { Lock, glyph } from '@/components/icons';
+import { notify } from '@/components/Toast';
+import { cn } from '@/lib/cn';
+import type { EnvKey } from '@/types/models';
+import { ConfirmButton, CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
@@ -16,25 +20,183 @@ import { useQueryParam } from '@/hooks/useQueryParam';
 import { checkEnvKey, compact } from '@/lib/validate';
 import type { SiteEnvironmentPageProps } from '@/types/pages';
 
+type KeyType = EnvKey['type'];
+
+function defaultType(key: string, value: string): KeyType {
+    const name = key.toUpperCase();
+    const sensitive = /KEY|SECRET|TOKEN|PASSWORD|PASS|PASSWD|PRIVATE|CREDENTIAL|AUTH|SALT|DSN/;
+    const credentials = name.endsWith('_URL') && /:\/\/[^/?#]*@/.test(value);
+    return sensitive.test(name) || name === 'DATABASE_URL' || name === 'REDIS_URL' || credentials ? 'secret' : 'config';
+}
+
+const Eye = glyph(
+    'Eye',
+    <>
+        <path d="M1 8s2.5-5 7-5 7 5 7 5-2.5 5-7 5-7-5-7-5Z" />
+        <circle cx="8" cy="8" r="2" />
+    </>,
+);
+
+function EnvironmentValue({ siteId, entry, canManage }: { siteId: string; entry: EnvKey; canManage: boolean }) {
+    const [value, setValue] = useState<string | null>(null);
+    const [pending, setPending] = useState(false);
+    const [animate, setAnimate] = useState(false);
+    const request = useRef<AbortController | null>(null);
+    const secret = entry.type !== 'config';
+    const shown = value !== null;
+
+    function hide() {
+        request.current?.abort();
+        request.current = null;
+        setPending(false);
+        setValue(null);
+    }
+
+    useEffect(() => {
+        if (!shown && !pending) return;
+        function onVisibility() {
+            if (document.hidden) hide();
+        }
+        document.addEventListener('visibilitychange', onVisibility);
+        window.addEventListener('pagehide', hide);
+        const timer = shown ? window.setTimeout(hide, 30_000) : undefined;
+        return () => {
+            document.removeEventListener('visibilitychange', onVisibility);
+            window.removeEventListener('pagehide', hide);
+            window.clearTimeout(timer);
+        };
+    }, [pending, shown]);
+
+    useEffect(() => () => request.current?.abort(), []);
+
+    async function toggle(pointer: boolean) {
+        setAnimate(pointer);
+        if (shown || request.current) {
+            hide();
+            return;
+        }
+        const controller = new AbortController();
+        request.current = controller;
+        setPending(true);
+        try {
+            const response = await http.getClient().request({
+                method: 'post',
+                url: `/sites/${siteId}/environment/reveal`,
+                headers: { Accept: 'application/json' },
+                data: { key: entry.key },
+                signal: controller.signal,
+            });
+            if (controller.signal.aborted || document.hidden) return;
+            const data: unknown = JSON.parse(response.data);
+            if (!data || typeof data !== 'object' || !('value' in data) || typeof data.value !== 'string') {
+                throw new Error('Invalid reveal response');
+            }
+            setValue(data.value);
+        } catch {
+            if (!controller.signal.aborted) notify('error', `Couldn’t show ${entry.key}. Try again later.`);
+        } finally {
+            if (request.current === controller) {
+                request.current = null;
+                setPending(false);
+            }
+        }
+    }
+
+    const fade = animate ? 'motion-safe:transition-[opacity,filter] motion-safe:duration-150 motion-safe:ease-out' : '';
+    return (
+        <>
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="overflow-x-auto font-mono text-[12.5px] font-medium whitespace-nowrap text-fg [scrollbar-width:none]">
+                    {entry.key}
+                </span>
+                <span className="flex min-h-5 min-w-0 items-start gap-1.5">
+                    <span
+                        title={secret ? 'Secret: can be replaced, not read' : undefined}
+                        className="mt-0.5 inline-flex shrink-0 items-center gap-0.5 rounded border border-line bg-subtle px-1 text-[10px] font-medium text-fg-muted"
+                    >
+                        {secret && <Lock size={10} />}
+                        {secret ? 'Secret' : 'Config'}
+                        {secret && <span className="sr-only">: can be replaced, not read</span>}
+                    </span>
+                    <span className="relative min-h-5 min-w-0 flex-1 font-mono text-[11px] leading-5">
+                        <span
+                            aria-hidden={shown}
+                            className={cn(
+                                'absolute inset-0 overflow-hidden text-fg-subtle select-none',
+                                fade,
+                                shown && 'opacity-0 blur-[2px]',
+                            )}
+                        >
+                            <span className="sr-only">Value hidden: </span>••••••••
+                        </span>
+                        <span
+                            className={cn(
+                                // Shown, the value wraps in full (long URLs included); hidden, it takes no room.
+                                'text-fg select-text',
+                                fade,
+                                shown
+                                    ? 'relative block break-all whitespace-pre-wrap'
+                                    : 'pointer-events-none absolute inset-0 overflow-hidden whitespace-pre opacity-0 blur-[2px]',
+                            )}
+                        >
+                            {value}
+                        </span>
+                    </span>
+                </span>
+            </span>
+            {canManage && !secret && (
+                <span className="flex shrink-0 items-center gap-1">
+                    <span className="w-7">
+                        {shown && (
+                            <CopyButton
+                                value={value}
+                                variant="invisible"
+                                label={`Copy value of ${entry.key}`}
+                                className="tap-compact w-7 gap-0 px-0 pointer-coarse:h-8! [&_.grid]:sr-only"
+                            />
+                        )}
+                    </span>
+                    <Button
+                        variant="invisible"
+                        size="sm"
+                        className="tap-compact w-7 px-0 pointer-coarse:h-8!"
+                        aria-label={`${shown ? 'Hide' : 'Show'} value of ${entry.key}`}
+                        aria-busy={pending}
+                        onClick={(event) => void toggle(event.detail > 0)}
+                    >
+                        <span className="relative block">
+                            <Eye size={15} />
+                            {shown && <span className="absolute top-1/2 left-0 h-px w-full rotate-45 bg-current" />}
+                        </span>
+                    </Button>
+                </span>
+            )}
+        </>
+    );
+}
+
 interface EnvForm {
+    type: KeyType | null;
     key: string;
     value: string;
 }
 
-function check(data: EnvForm) {
+function check(data: EnvForm, canKeep: boolean) {
     return compact<keyof EnvForm>({
         key: checkEnvKey(data.key),
-        value: data.value === '' ? 'Enter a value. To delete the key, use Remove in the list.' : undefined,
+        value: !canKeep && !data.value.trim() ? 'Enter a value. To delete the key, use Remove in the list.' : undefined,
     });
 }
 
 export default function SitesEnvironment({ site, keys, can_manage }: SiteEnvironmentPageProps) {
-    // Owners and admins change the .env; everyone else reads the key names. Missing = allowed.
     const canManage = can_manage === true;
     const { deploy } = usePermissions();
     const asked = useQueryParam('key') ?? '';
-    const form = useForm<EnvForm>({ key: asked.toUpperCase(), value: '' });
-    const exists = keys.some((entry) => entry.key === form.data.key);
+    const form = useForm<EnvForm>({ key: asked.toUpperCase(), value: '', type: null });
+    const existing = keys.find((entry) => entry.key === form.data.key);
+    const exists = Boolean(existing);
+    const type = form.data.type ?? existing?.type ?? defaultType(form.data.key, form.data.value);
+    const canKeep = existing?.type === 'config' && type === 'secret';
     const formRef = useRef<HTMLFormElement>(null);
     const keyRef = useRef<HTMLInputElement>(null);
     const valueRef = useRef<HTMLTextAreaElement>(null);
@@ -65,13 +227,14 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
 
     function submit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
-        const problems = check(form.data);
+        const problems = check(form.data, canKeep);
         if (Object.keys(problems).length > 0) {
             form.clearErrors();
             form.setError(problems as Record<keyof EnvForm, string>);
             focusError();
             return;
         }
+        form.transform((data) => ({ ...data, type }));
         form.post(`/sites/${site.id}/environment`, {
             preserveScroll: true,
             onSuccess: () => form.reset(),
@@ -81,7 +244,7 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
 
     function edit(key: string) {
         form.clearErrors();
-        form.setData({ key, value: '' });
+        form.setData({ key, value: '', type: null });
         valueRef.current?.focus();
     }
 
@@ -124,33 +287,20 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                 </EmptyState>
             ) : (
                 <Card>
-                    <CardHeader
-                        id="keys-title"
-                        title="Keys"
-                        icon="env"
-                        description={`${keys.length} set · values hidden`}
-                    />
+                    <CardHeader id="keys-title" title="Keys" icon="env" description={`${keys.length} set`} />
                     <ul className="flex flex-col divide-y border-t border-line">
                         {keys.map((entry) => (
                             <li
-                                key={entry.key}
-                                className="flex min-h-12 items-center gap-x-3 px-4 py-2 transition-colors duration-100 hover:bg-hover"
+                                key={`${site.id}:${entry.key}:${entry.type}:${canManage}`}
+                                className="flex min-h-12 items-center gap-x-1 px-2.5 py-2 sm:gap-x-2 sm:px-4 transition-colors duration-100 hover:bg-hover"
                             >
-                                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                                    <span className="font-mono text-[12.5px] font-medium break-all text-fg">
-                                        {entry.key}
-                                    </span>
-                                    <span className="font-mono text-[11px] break-all text-fg-subtle">
-                                        <span className="sr-only">Value hidden: </span>
-                                        {entry.masked}
-                                    </span>
-                                </span>
+                                <EnvironmentValue entry={entry} siteId={site.id} canManage={canManage} />
                                 {canManage && (
                                     <span className="ml-auto flex shrink-0 items-center gap-1">
                                         <Button
                                             variant="invisible"
                                             size="sm"
-                                            className="tap-compact pointer-coarse:h-8!"
+                                            className="tap-compact px-1.5 pointer-coarse:h-8! sm:px-2"
                                             onClick={() => edit(entry.key)}
                                         >
                                             Change<span className="sr-only"> {entry.key}</span>
@@ -169,7 +319,7 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                                             dialogIcon="env"
                                             variant="invisible"
                                             size="sm"
-                                            className="tap-compact text-danger-fg! hover:bg-danger-muted! pointer-coarse:h-8!"
+                                            className="tap-compact px-1.5 text-danger-fg! sm:px-2 hover:bg-danger-muted! pointer-coarse:h-8!"
                                             onConfirm={() => remove(entry.key)}
                                             busy={removing === entry.key}
                                             disabled={removing !== null && removing !== entry.key}
@@ -196,7 +346,7 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                     { label: 'Environment' },
                 ]}
                 title="Environment"
-                description={`The keys in ${site.domain}'s shared .env. Values are encrypted and never sent back to this page, not even to you. The app reads a change when it restarts or deploys.`}
+                description={`The keys in ${site.domain}'s shared .env. Owners and admins can show Config values. Each look is recorded in the Diary. Secret values are never sent back. The app reads a change when it restarts or deploys.`}
                 actions={
                     deploy && (
                         <ConfirmButton
@@ -247,7 +397,13 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                                             aria-describedby={describedBy}
                                             aria-invalid={invalid}
                                             value={form.data.key}
-                                            onChange={(event) => form.setData('key', event.target.value.toUpperCase())}
+                                            onChange={(event) =>
+                                                form.setData({
+                                                    ...form.data,
+                                                    key: event.target.value.toUpperCase(),
+                                                    type: null,
+                                                })
+                                            }
                                             placeholder="ORDER_EXPORT_BUCKET"
                                             autoComplete="off"
                                             autoCapitalize="characters"
@@ -256,9 +412,39 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                                         />
                                     )}
                                 </Field>
+                                <fieldset className="flex flex-col gap-1.5">
+                                    <legend className="mb-1.5 text-[12.5px] font-medium text-fg">Type</legend>
+                                    <div className="inline-flex self-start rounded-lg border border-line bg-subtle p-0.5">
+                                        {(['config', 'secret'] as const).map((option) => (
+                                            <label
+                                                key={option}
+                                                className="ui-press flex h-8 cursor-pointer items-center gap-1 rounded-md px-3 text-[12px] font-medium text-fg-muted has-checked:bg-panel has-checked:text-fg has-checked:shadow-sm has-focus-visible:outline-2 has-focus-visible:outline-accent"
+                                            >
+                                                <input
+                                                    className="sr-only"
+                                                    type="radio"
+                                                    name="type"
+                                                    value={option}
+                                                    checked={type === option}
+                                                    onChange={() => form.setData('type', option)}
+                                                />
+                                                {option === 'secret' && <Lock size={12} />}
+                                                {option === 'config' ? 'Config' : 'Secret'}
+                                            </label>
+                                        ))}
+                                    </div>
+                                </fieldset>
                                 <Field
                                     label="Value"
-                                    hint={exists ? 'This replaces the current value.' : undefined}
+                                    hint={
+                                        canKeep
+                                            ? 'Leave blank to keep the value and make it Secret.'
+                                            : existing?.type === 'secret'
+                                              ? 'Enter a new value. The current Secret cannot be read.'
+                                              : exists
+                                                ? 'This replaces the current value.'
+                                                : undefined
+                                    }
                                     error={form.errors.value}
                                 >
                                     {({ id, describedBy, invalid }) => (
@@ -271,6 +457,7 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                                             onChange={(event) => form.setData('value', event.target.value)}
                                             autoComplete="off"
                                             spellCheck={false}
+                                            required={!canKeep}
                                             rows={3}
                                         />
                                     )}
@@ -294,7 +481,11 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                                         loading={form.processing}
                                         loadingText="Saving…"
                                     >
-                                        {exists ? 'Replace value' : 'Save key'}
+                                        {canKeep && !form.data.value.trim()
+                                            ? 'Make secret'
+                                            : exists
+                                              ? 'Replace value'
+                                              : 'Save key'}
                                     </Button>
                                 </ActionBar>
                             </div>

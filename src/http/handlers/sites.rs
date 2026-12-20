@@ -246,7 +246,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut site: Site) -> l
         .await?;
     let setup_stage = SetUpSite::stage(&site).await;
     let latest_steps = match recent.first() {
-        Some(latest) => step_timeline(latest).await?,
+        Some(latest) => step_timeline(latest, &site).await?,
         None => Vec::new(),
     };
     let deployments: Vec<DeploymentRow> = recent.into_iter().map(DeploymentRow::from).collect();

@@ -32,7 +32,7 @@ const MAX_UNKNOWN_TOOL_NAME: usize = 64;
 
 const INSTRUCTIONS: &str = "Sokmo runs this team's servers and sites. Find ids with list_servers \
 and list_sites, check a site with site_status, deploy_log and app_log, and ship with deploy_site, \
-then follow deploy_log until the deploy finishes. Read tools work with any token; deploy_site, \
+then follow deploy_log until the deploy finishes. list_env shows names and types. get_env and set_env require admin scope; deploy_site, \
 rollback_site and restart_daemon need a token with the deploy scope. Use list_repositories, list_branches and dns_status before create_site (admin only). Only admins can create a secret one-time install command with create_connect_command. Every call is audited.";
 
 /// Sokmo's MCP server.
@@ -62,22 +62,45 @@ impl<P: PanelApi, A: AuditSink> SokmoMcp<P, A> {
         Self { panel, audit, tools }
     }
 
-    async fn record(&self, caller: &Caller, tool: &str, target: Option<String>, outcome: AuditOutcome) {
+    async fn record(
+        &self,
+        caller: &Caller,
+        tool: &str,
+        target: Option<String>,
+        outcome: AuditOutcome,
+        environment_key: Option<String>,
+    ) -> bool {
         let entry = AuditEntry {
             team_id: caller.team_id,
             actor_name: caller.token_name.clone(),
             tool: tool.to_owned(),
             target,
             outcome,
+            environment_key,
         };
         if let Err(error) = self.audit.record(entry).await {
             tracing::error!(%error, tool, team_id = caller.team_id, "MCP audit entry was not written");
+            return false;
         }
+        true
     }
 
     async fn run(&self, tool: ToolName, caller: &Caller, arguments: JsonObject) -> Result<Value, PanelError> {
         let panel = self.panel.as_ref();
         match tool {
+            ToolName::ListEnv => {
+                let input: SiteArguments = parse(arguments)?;
+                to_json(&panel.list_env(caller, input.site_id).await?)
+            }
+            ToolName::GetEnv => {
+                let input: crate::tools::GetEnvArguments = parse(arguments)?;
+                to_json(&panel.get_env(caller, input.site_id, &input.key).await?)
+            }
+            ToolName::SetEnv => {
+                let input =
+                    parse(arguments).map_err(|_| PanelError::InvalidInput("Invalid set_env arguments.".into()))?;
+                to_json(&panel.set_env(caller, input).await?)
+            }
             ToolName::ListRepositories => {
                 let input: SearchArguments = parse(arguments)?;
                 to_json(
@@ -195,8 +218,14 @@ impl<P: PanelApi, A: AuditSink> ServerHandler for SokmoMcp<P, A> {
 
         let Ok(tool) = request.name.parse::<ToolName>() else {
             let name = printable_tool_name(&request.name);
-            self.record(&caller, &name, target, AuditOutcome::Failed(FailureKind::UnknownTool))
-                .await;
+            self.record(
+                &caller,
+                &name,
+                target,
+                AuditOutcome::Failed(FailureKind::UnknownTool),
+                None,
+            )
+            .await;
             return Err(ErrorData::invalid_params(
                 format!("Sokmo has no tool named `{name}`. Call tools/list to see the tools."),
                 None,
@@ -204,16 +233,27 @@ impl<P: PanelApi, A: AuditSink> ServerHandler for SokmoMcp<P, A> {
         };
 
         if !authorize(caller.scope, tool) {
-            self.record(&caller, tool.as_str(), target, AuditOutcome::Denied).await;
+            self.record(&caller, tool.as_str(), target, AuditOutcome::Denied, None)
+                .await;
             return Err(denied(tool, &caller));
         }
 
+        let key = if matches!(tool, ToolName::GetEnv | ToolName::SetEnv) {
+            arguments.get("key").and_then(Value::as_str).map(str::to_owned)
+        } else {
+            None
+        };
         let result = self.run(tool, &caller, arguments).await;
         let outcome = match &result {
             Ok(_) => AuditOutcome::Succeeded,
             Err(error) => AuditOutcome::Failed(error.kind()),
         };
-        self.record(&caller, tool.as_str(), target, outcome).await;
+        let recorded = self
+            .record(&caller, tool.as_str(), target, outcome, key.filter(|_| result.is_ok()))
+            .await;
+        if tool == ToolName::GetEnv && !recorded {
+            return Err(ErrorData::internal_error("Could not record the reveal.", None));
+        }
 
         Ok(match result {
             Ok(value) => CallToolResult::structured(value),

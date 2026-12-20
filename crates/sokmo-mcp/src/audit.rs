@@ -23,6 +23,8 @@ pub struct AuditEntry {
     pub tool: String,
     /// What the call was about, such as `site:12` or `server:3`, when the arguments name it.
     pub target: Option<String>,
+    /// Verified key name for a successful environment read or write.
+    pub environment_key: Option<String>,
     /// How the call ended.
     pub outcome: AuditOutcome,
 }

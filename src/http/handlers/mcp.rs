@@ -25,7 +25,11 @@ pub async fn handle(request: Request) -> laravel::Result<http::Response<McpBody>
             .with_allowed_origins(allowed_origins(app_url)),
     );
 
-    Ok(service.handle(request.into_http()).await)
+    let mut response = service.handle(request.into_http()).await;
+    response
+        .headers_mut()
+        .insert(http::header::CACHE_CONTROL, http::HeaderValue::from_static("no-store"));
+    Ok(response)
 }
 
 /// The `Host` values the endpoint answers: the panel's own host from `APP_URL`, with and without

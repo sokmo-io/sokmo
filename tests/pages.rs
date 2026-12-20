@@ -317,7 +317,7 @@ async fn the_environment_page_shows_keys_but_never_values(app: Application) -> l
                 .etc()
         })
         .has_count("keys", 8)
-        .equals("keys.0", json!({ "key": "APP_NAME", "masked": "••••••••" }))
+        .equals("keys.0", json!({ "key": "APP_NAME", "type": "secret" }))
         .equals("keys.5.key", "DATABASE_URL")
         .equals("can_manage", true);
 
@@ -410,7 +410,7 @@ async fn the_agents_and_audit_pages_render(app: Application) -> laravel::Result<
             token.has("id").equals("name", "Claude Code").equals("scope", "deploy").has("last_used_at").has("created_at").has_count("calls_per_day", 14)
         })
         .equals("mcp_url", format!("{}/mcp", laravel::config().app.url.trim_end_matches('/')))
-        .has_count("tools", 13)
+        .has_count("tools", 16)
         .equals("tools.5", json!({ "name": "deploy_site", "scope": "deploy", "description": "Deploy a recorded release by its full SHA" }))
         .equals("can_manage", true);
 

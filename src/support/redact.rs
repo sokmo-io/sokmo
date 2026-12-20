@@ -2,9 +2,11 @@
 //!
 //! An app can print its own configuration, and a failing command can echo a connection string, so
 //! every line Sokmo stores or hands to an agent passes through [`Redactor::redact`] first. It
-//! replaces the values of the site's `.env` that could be secret: everything except a short list of
-//! keys that only pick a driver or a mode.
+//! replaces the values of the site's `.env` that could be secret: every Secret key's value, except a
+//! short list of keys that only pick a driver or a mode. Config values are readable in the panel
+//! anyway, so they stay. A password inside any URL value is always replaced.
 
+use crate::actions::environments::unquote;
 use crate::models::Site;
 
 const REDACTED: &str = "[redacted]";
@@ -44,10 +46,17 @@ pub struct Redactor {
 impl Redactor {
     /// A redactor for the site's current `.env`.
     pub fn for_site(site: &Site) -> Self {
-        Self::for_environment(site.environment.as_deref().map(String::as_str).unwrap_or_default())
+        Self::for_environment_with_config(
+            site.environment.as_deref().map(String::as_str).unwrap_or_default(),
+            &site.environment_config_keys,
+        )
     }
 
     pub fn for_environment(environment: &str) -> Self {
+        Self::for_environment_with_config(environment, &[])
+    }
+
+    pub fn for_environment_with_config(environment: &str, config: &[String]) -> Self {
         let mut secrets = Vec::new();
 
         for line in environment.lines() {
@@ -58,15 +67,19 @@ impl Redactor {
             let Some((key, value)) = line.trim_start_matches("export ").split_once('=') else {
                 continue;
             };
-            if PLAIN_KEYS.contains(&key.trim()) {
-                continue;
+            let key = key.trim();
+            let raw = value.trim();
+            let value = unquote(raw);
+            let readable = PLAIN_KEYS.contains(&key) || config.iter().any(|name| name == key);
+            if !readable {
+                secrets.push(value.clone());
+                if raw != value {
+                    secrets.push(raw.trim_matches('"').to_owned());
+                }
             }
 
-            let value = unquote(value.trim());
-            secrets.push(value.to_owned());
-
             // A connection string's password also shows up on its own, such as in an error message.
-            if let Ok(url) = url::Url::parse(value)
+            if let Ok(url) = url::Url::parse(&value)
                 && let Some(password) = url.password()
             {
                 secrets.push(password.to_owned());
@@ -92,18 +105,19 @@ impl Redactor {
         let mut text = text.to_owned();
         for secret in &self.secrets {
             if text.contains(secret.as_str()) {
-                text = text.replace(secret.as_str(), REDACTED);
+                // A short value like "a" must not repeatedly expand previous redactions.
+                text = if REDACTED.contains(secret) {
+                    text.split(REDACTED)
+                        .map(|part| part.replace(secret, REDACTED))
+                        .collect::<Vec<_>>()
+                        .join(REDACTED)
+                } else {
+                    text.replace(secret, REDACTED)
+                };
             }
         }
         text
     }
-}
-
-fn unquote(value: &str) -> &str {
-    value
-        .strip_prefix('"')
-        .and_then(|value| value.strip_suffix('"'))
-        .unwrap_or(value)
 }
 
 fn urlencoding_decode(value: &str) -> Result<String, std::string::FromUtf8Error> {
@@ -130,20 +144,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hides_secret_values_but_not_settings() {
+    fn repeated_redaction_preserves_the_marker() {
+        let redactor = Redactor::for_environment("TOKEN=apple-pie-123\nOTHER=banana-split-9");
+        assert_eq!(
+            redactor.redact(&redactor.redact("apple-pie-123 banana-split-9")),
+            "[redacted] [redacted]"
+        );
+    }
+
+    #[test]
+    fn hides_secrets_but_not_settings_or_short_words() {
         let redactor = Redactor::for_environment(
             "APP_ENV=production\nAPP_KEY=base64:c2VjcmV0LWtleS1ieXRlcw==\n\
              DATABASE_URL=postgres://shop:pa%2Fss-w0rd@127.0.0.1:5432/shop\n\
              STRIPE_SECRET=\"sk_live_123456\"\nDEBUG_FLAG=on\n# COMMENT=ignored-value\n",
         );
 
-        let line = "env: production key=base64:c2VjcmV0LWtleS1ieXRlcw== raw=c2VjcmV0LWtleS1ieXRlcw== \
+        let line = "env: production key=base64:c2VjcmV0LWtleS1ieXRlcw== \
                     url=postgres://shop:pa%2Fss-w0rd@127.0.0.1:5432/shop pw=pa/ss-w0rd stripe=sk_live_123456 on";
 
         assert_eq!(
             redactor.redact(line),
-            "env: production key=[redacted] raw=[redacted] url=[redacted] pw=[redacted] stripe=[redacted] on"
+            "env: production key=[redacted] url=[redacted] pw=[redacted] stripe=[redacted] on"
         );
         assert_eq!(redactor.redact("ignored-value"), "ignored-value");
+    }
+
+    #[test]
+    fn config_values_stay_readable_but_url_passwords_never_do() {
+        let config = vec!["BUCKET".to_owned(), "CACHE_URL".to_owned()];
+        let redactor = Redactor::for_environment_with_config(
+            "BUCKET=orders-export-eu\nCACHE_URL=redis://cache:hunter2-long@10.0.0.5:6379\nTOKEN=tok_9876543",
+            &config,
+        );
+        assert_eq!(
+            redactor.redact("bucket=orders-export-eu pw=hunter2-long token=tok_9876543"),
+            "bucket=orders-export-eu pw=[redacted] token=[redacted]"
+        );
     }
 }

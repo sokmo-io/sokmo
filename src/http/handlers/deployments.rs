@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use crate::http::resources::SiteDetail;
 use crate::models::{
-    Deployment, DeploymentPolicy, DeploymentStatus, DeploymentStep, SitePolicy, StepStatus, Trigger, User,
+    Deployment, DeploymentPolicy, DeploymentStatus, DeploymentStep, Site, SitePolicy, StepStatus, Trigger, User,
 };
 
 #[derive(Serialize)]
@@ -107,7 +107,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut deployment: Depl
         ))
         .await?;
 
-    let steps = deployment.steps().order_by(DeploymentStep::position).get().await?;
+    let steps = redacted_steps(&deployment, &deployment.site).await?;
     let log = log(&deployment, &steps);
     let cause = cause(&deployment, &steps);
     let can_deploy = user.can(SitePolicy::deploy, &*deployment.site).await?;
@@ -207,9 +207,19 @@ fn step_clock(deploy_started_at: Timestamp, elapsed_ms: i64, step: &DeploymentSt
     (start, end)
 }
 
+// Older deployments may include values that were previously considered harmless.
+async fn redacted_steps(deployment: &Deployment, site: &Site) -> laravel::Result<Vec<DeploymentStep>> {
+    let mut steps = deployment.steps().order_by(DeploymentStep::position).get().await?;
+    let redactor = crate::support::redact::Redactor::for_site(site);
+    for step in &mut steps {
+        step.output = redactor.redact(&step.output);
+    }
+    Ok(steps)
+}
+
 /// The deployment's steps with their times and typical durations: two queries.
-pub(crate) async fn step_timeline(deployment: &Deployment) -> laravel::Result<Vec<StepRow>> {
-    let steps = deployment.steps().order_by(DeploymentStep::position).get().await?;
+pub(crate) async fn step_timeline(deployment: &Deployment, site: &Site) -> laravel::Result<Vec<StepRow>> {
+    let steps = redacted_steps(deployment, site).await?;
     let typical = typical_durations(deployment, &steps).await?;
 
     Ok(step_rows(deployment, steps, &typical))

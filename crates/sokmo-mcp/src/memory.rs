@@ -142,6 +142,17 @@ impl InMemoryPanel {
 }
 
 impl PanelApi for InMemoryPanel {
+    async fn list_env(&self, caller: &Caller, site_id: i64) -> Result<crate::EnvList, PanelError> {
+        lock(&self.state).site_mut(caller, site_id)?;
+        Ok(crate::EnvList { keys: vec![] })
+    }
+    async fn get_env(&self, _: &Caller, _: i64, _: &str) -> Result<crate::EnvValue, PanelError> {
+        Err(PanelError::NotFound("No environment in memory".into()))
+    }
+    async fn set_env(&self, _: &Caller, _: crate::SetEnv) -> Result<crate::EnvKey, PanelError> {
+        Err(PanelError::Conflict("No environment in memory".into()))
+    }
+
     async fn list_repositories(&self, _: &Caller, _: &str) -> Result<crate::RepositoryList, PanelError> {
         Ok(crate::RepositoryList { repositories: vec![] })
     }
