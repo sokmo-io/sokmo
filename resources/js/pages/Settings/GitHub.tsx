@@ -268,14 +268,17 @@ export default function SettingsGitHub({
                             GitHub sends pushes and finished workflow runs here. The manifest sets it for you, so there
                             is nothing to paste. Each delivery is checked against the app&apos;s secret.
                         </p>
-                        <div className="flex flex-wrap items-center gap-2">
-                            <span className="flex min-w-0 flex-[1_1_240px] items-center gap-2.5 rounded-md border border-line bg-sunken px-3 py-[7px]">
+                        <div className="flex items-center gap-2">
+                            <span className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md border border-line bg-sunken px-3 py-[7px]">
                                 <Webhook size={14} aria-hidden="true" className="shrink-0 text-fg-2" />
-                                <code className="min-w-0 font-mono text-[12px] leading-[18px] break-all text-fg">
+                                <code
+                                    title={webhook_url}
+                                    className="min-w-0 truncate font-mono text-[12px] leading-[18px] text-fg"
+                                >
                                     {webhook_url}
                                 </code>
                             </span>
-                            <CopyButton value={webhook_url} label="Copy URL" />
+                            <CopyButton value={webhook_url} label="Copy" />
                         </div>
                     </div>
                     {asked && (asked.permissions.length > 0 || asked.events.length > 0) && (

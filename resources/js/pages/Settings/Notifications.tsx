@@ -220,17 +220,19 @@ export default function SettingsNotifications({
             <FormLayout
                 asideAt="2xl"
                 aside={
-                    <Context icon="bell" title="Alert routing">
-                        <p>
-                            {channels.length
-                                ? plural(channels.length, 'channel') + ' configured for this team.'
-                                : 'Alerts are recorded in the Diary until you add a channel.'}
-                        </p>
-                        <p>
-                            Choose events for each destination. Send a test after changing a channel and check recent
-                            deliveries for errors.
-                        </p>
-                    </Context>
+                    channels.length > 0 && (
+                        <Context icon="bell" title="Alert routing">
+                            <p>
+                                {channels.length
+                                    ? plural(channels.length, 'channel') + ' configured for this team.'
+                                    : 'Alerts are recorded in the Diary until you add a channel.'}
+                            </p>
+                            <p>
+                                Choose events for each destination. Send a test after changing a channel and check
+                                recent deliveries for errors.
+                            </p>
+                        </Context>
+                    )
                 }
             >
                 {secret && (
@@ -346,7 +348,8 @@ export default function SettingsNotifications({
                     />
                 )}
 
-                <Deliveries deliveries={deliveries} label={label} />
+                {/* Nothing can have been delivered before there is a channel. */}
+                {(channels.length > 0 || deliveries.length > 0) && <Deliveries deliveries={deliveries} label={label} />}
             </FormLayout>
         </SettingsLayout>
     );

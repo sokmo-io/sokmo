@@ -106,22 +106,21 @@ export default function Profile({ two_factor, ssh_key_count, activity }: Profile
                             <p className="text-[12.5px] font-medium text-fg">Sign-in email</p>
                             <p className="mt-1.5 font-mono text-ui text-fg-2">{auth.user?.email}</p>
                         </div>
-                        <ActionBar
-                            busy={profile.processing}
-                            cancel={() => {
-                                profile.reset();
-                                profile.clearErrors();
-                            }}
-                        >
-                            <Button
-                                type="submit"
-                                variant="primary"
-                                loading={profile.processing}
-                                disabled={!profile.isDirty}
+                        {/* The buttons appear once the name changes, settling in (ui-enter). */}
+                        {profile.isDirty && (
+                            <ActionBar
+                                className="ui-enter"
+                                busy={profile.processing}
+                                cancel={() => {
+                                    profile.reset();
+                                    profile.clearErrors();
+                                }}
                             >
-                                Save name
-                            </Button>
-                        </ActionBar>
+                                <Button type="submit" variant="primary" loading={profile.processing}>
+                                    Save name
+                                </Button>
+                            </ActionBar>
+                        )}
                     </form>
                 </Card>
                 <Card>
@@ -169,10 +168,14 @@ export default function Profile({ two_factor, ssh_key_count, activity }: Profile
                         ))}
                         <ActionBar
                             busy={password.processing}
-                            cancel={() => {
-                                password.reset();
-                                password.clearErrors();
-                            }}
+                            cancel={
+                                password.isDirty
+                                    ? () => {
+                                          password.reset();
+                                          password.clearErrors();
+                                      }
+                                    : undefined
+                            }
                         >
                             <Button type="submit" variant="primary" loading={password.processing}>
                                 Change password
