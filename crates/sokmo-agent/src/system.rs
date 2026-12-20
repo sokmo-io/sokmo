@@ -240,6 +240,31 @@ AllowAgentForwarding no
 ClientAliveInterval 300
 ClientAliveCountMax 2
 ";
+
+/// sshd keeps the first value it reads and this file sorts first, so it decides root login.
+/// Some cloud images ship `PermitRootLogin yes`; keys only is the floor, and an admin's
+/// stricter `PermitRootLogin no` anywhere else is kept.
+fn ssh_policy(host: &impl Host) -> Result<String> {
+    // Lists the files that say `no`. One inside a Match block counts too: stricter, never weaker.
+    let stricter = host.run(
+        "/usr/bin/grep",
+        &[
+            "-rlsiE",
+            "--exclude=00-sokmo.conf",
+            r"^[[:space:]]*PermitRootLogin[[:space:]]+no([[:space:]]|$)",
+            "/etc/ssh/sshd_config",
+            "/etc/ssh/sshd_config.d",
+        ],
+        &[],
+        &[0, 1],
+    )?;
+    let root = if stricter.trim().is_empty() {
+        "prohibit-password"
+    } else {
+        "no"
+    };
+    Ok(format!("{SSH_POLICY}PermitRootLogin {root}\n"))
+}
 const NEEDRESTART: &str = r"# Managed by Sokmo. Edits are overwritten on the next provision.
 $nrconf{restart} = 'a';
 $nrconf{override_rc}{qr(^[a-z0-9-]+-(web|worker@\d+|scheduler)\.service$)} = 0;
@@ -317,10 +342,11 @@ fn install_files<'a>(
 }
 
 fn ssh(host: &impl Host) -> Result<()> {
+    let policy = ssh_policy(host)?;
     change(
         host,
         [
-            (SSH_KEYS_ONLY, Some(SSH_POLICY)),
+            (SSH_KEYS_ONLY, Some(policy.as_str())),
             (SSHD_CONF_PATH, Some(SSHD_CONF)),
             (LEGACY_SSHD_CONF, None),
         ],
@@ -333,6 +359,12 @@ fn ssh(host: &impl Host) -> Result<()> {
             ensure!(
                 root.lines().any(|line| line == "pubkeyauthentication yes"),
                 "Public key authentication is disabled for root"
+            );
+            // sshd -T prints prohibit-password by its older name.
+            ensure!(
+                root.lines()
+                    .any(|line| line == "permitrootlogin without-password" || line == "permitrootlogin no"),
+                "A Match block lets root log in with a password"
             );
             let effective = host.exec(
                 "/usr/sbin/sshd",

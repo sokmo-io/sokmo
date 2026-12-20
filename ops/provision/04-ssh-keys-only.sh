@@ -95,6 +95,15 @@ X11Forwarding no
 AllowAgentForwarding no
 ClientAliveInterval 300
 ClientAliveCountMax 2'
+# sshd keeps the first value it reads and this file sorts first, so it decides
+# root login. Some cloud images ship PermitRootLogin yes: keys only is the floor,
+# and a stricter PermitRootLogin no anywhere else is kept. sokmo-agent does the same.
+root_login=prohibit-password
+if grep -rlsiE --exclude=00-sokmo.conf '^[[:space:]]*PermitRootLogin[[:space:]]+no([[:space:]]|$)' \
+    /etc/ssh/sshd_config /etc/ssh/sshd_config.d >/dev/null; then
+    root_login=no
+fi
+desired+=$'\n'"PermitRootLogin $root_login"
 
 changed=
 backup=
@@ -146,6 +155,9 @@ require_setting 'passwordauthentication no'
 require_setting 'kbdinteractiveauthentication no'
 root_config=$("$sshd" -T -C user=root,host=localhost,addr=127.0.0.1) || rejected "Could not check root SSH settings."
 grep -Fxq 'pubkeyauthentication yes' <<<"$root_config" || rejected "Public key authentication is disabled for root."
+# sshd -T prints prohibit-password by its older name.
+if [[ $root_login == no ]]; then expected_root='permitrootlogin no'; else expected_root='permitrootlogin without-password'; fi
+grep -Fxq "$expected_root" <<<"$root_config" || rejected "Expected \"$expected_root\" for root, but a Match block overrides it."
 
 # AuthenticationMethods can demand a password or a code on top of the key
 # (such as "publickey,keyboard-interactive"). With those off, nobody could log in.

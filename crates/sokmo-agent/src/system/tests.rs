@@ -56,6 +56,7 @@ struct Machine {
     preload: Cell<&'static str>,
     override_preload: Cell<bool>,
     deny_root_keys: Cell<bool>,
+    root_login_no: Cell<bool>,
 }
 
 impl Host for Machine {
@@ -112,6 +113,13 @@ impl Host for Machine {
                 ""
             }
             ("/usr/sbin/sshd", "-t") => "",
+            ("/usr/bin/grep", "-rlsiE") => {
+                if self.root_login_no.get() {
+                    "/etc/ssh/sshd_config.d/10-admin.conf"
+                } else {
+                    ""
+                }
+            }
             ("/usr/sbin/sysctl", _) => "10",
             ("/usr/bin/pg_lsclusters", _) => "17 main 5433 down postgres\n18 main 5432 online postgres /data",
             ("/usr/sbin/runuser", _) if args.contains(&"pg-config") => {
@@ -159,9 +167,9 @@ impl Host for Machine {
             }
             ("/usr/sbin/sshd", "-T") if args[2] == "user=root,host=localhost,addr=127.0.0.1" => {
                 if self.deny_root_keys.get() {
-                    "pubkeyauthentication no"
+                    "pubkeyauthentication no\npermitrootlogin without-password"
                 } else {
-                    "pubkeyauthentication yes"
+                    "pubkeyauthentication yes\npermitrootlogin without-password"
                 }
             }
             ("/usr/sbin/sshd", "-T") => "authorizedkeysfile /etc/ssh/sokmo/authorized_keys/%u",
@@ -316,6 +324,15 @@ fn ssh_pg_and_apt_restore_rejected_changes() -> Result<()> {
     host.deny_root_keys.set(false);
     ssh(&host)?;
     assert!(!SSH_POLICY.contains("PermitRootLogin") && !SSH_POLICY.contains("MaxAuthTries"));
+    assert!(
+        host.config(SSH_KEYS_ONLY)?
+            .unwrap()
+            .ends_with("ClientAliveCountMax 2\nPermitRootLogin prohibit-password\n")
+    );
+    host.root_login_no.set(true);
+    ssh(&host)?;
+    assert!(host.config(SSH_KEYS_ONLY)?.unwrap().ends_with("\nPermitRootLogin no\n"));
+    host.root_login_no.set(false);
     host.reject.set("main reload");
     assert!(postgres_config::configure(&host, &Tuning::new(1024, 0)).is_err());
     assert!(!host.exists(PG)?);

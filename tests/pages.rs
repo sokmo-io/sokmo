@@ -157,7 +157,7 @@ async fn a_provisioning_server_shows_its_steps(app: Application) -> laravel::Res
                 .equals("agent_version", serde_json::Value::Null)
                 .equals("agent_update_error", serde_json::Value::Null)
                 .equals("tuning_error", serde_json::Value::Null)
-                .equals("agent_required", "0.5.0")
+                .equals("agent_required", "0.5.1")
                 .equals("reboot_window", false)
                 .equals("postgres_restart_pending", false)
                 .equals("postgres_version", 18)
