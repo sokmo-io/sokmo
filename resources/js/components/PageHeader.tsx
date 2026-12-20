@@ -1,5 +1,6 @@
+import { ActionBar } from '@/components/ActionBar';
 import { Link } from '@inertiajs/react';
-import type { ReactNode } from 'react';
+import { createContext, useContext, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 import { cn } from '@/lib/cn';
@@ -7,6 +8,14 @@ import { cn } from '@/lib/cn';
 import { CrumbSwitcher, type SwitchItem } from './CrumbSwitcher';
 import { Icon, type IconSource } from './Icon';
 import { useTopbarSlot } from './TopbarSlot';
+
+export const ListOrigin = createContext<{
+    path: string;
+    href: string;
+    scroll: number;
+    destination: string;
+    workspace: string | null;
+} | null>(null);
 
 export interface Crumb {
     label: string;
@@ -32,14 +41,23 @@ interface PageHeaderProps {
 function Crumbs({ crumbs, className }: { crumbs: Crumb[]; className?: string }) {
     // Back goes one level up: the nearest crumb with a link before the current page.
     const parent = crumbs.slice(0, -1).findLast((crumb) => crumb.href);
+    const origin = useContext(ListOrigin);
+    const back = origin?.path === parent?.href ? origin : null;
     return (
         <nav aria-label="Breadcrumb" className={cn('flex min-w-0 items-center gap-2', className)}>
             {parent?.href && (
                 <Link
-                    href={parent.href}
+                    href={back?.href ?? parent.href}
+                    onSuccess={
+                        back
+                            ? () => {
+                                  window.requestAnimationFrame(() => window.scrollTo(0, back.scroll));
+                              }
+                            : undefined
+                    }
                     aria-label={`Back to ${parent.label}`}
                     title={`Back to ${parent.label}`}
-                    className="-ml-1 grid size-7 shrink-0 place-items-center rounded-md text-fg-muted transition-colors duration-[120ms] hover:bg-hover hover:text-fg"
+                    className="-ml-2 grid size-11 shrink-0 place-items-center rounded-md text-fg-muted transition-colors duration-[120ms] hover:bg-hover hover:text-fg"
                 >
                     <Icon name="arrow-left" size={16} />
                 </Link>
@@ -119,11 +137,7 @@ export function PageHeader({
                         </div>
                     )}
                 </div>
-                {actions && (
-                    <div className={cn('flex flex-wrap items-center gap-2 max-sm:w-full', actionsClassName)}>
-                        {actions}
-                    </div>
-                )}
+                {actions && <ActionBar className={cn('sm:w-auto', actionsClassName)}>{actions}</ActionBar>}
             </div>
         </header>
     );

@@ -1,3 +1,5 @@
+import { FormLayout, Context } from '@/layouts/FormLayout';
+import { ActionBar } from '@/components/ActionBar';
 import { Link, router, useForm, usePage } from '@inertiajs/react';
 import { CircleX, Clock, Globe } from '@/components/icons';
 import { useLayoutEffect, useEffect, useRef, useState, type FormEvent } from 'react';
@@ -305,7 +307,7 @@ export default function SitesShow({
                     dirty
                         ? 'max-sm:hidden'
                         : canDeploy
-                          ? 'max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-30 max-sm:grid max-sm:grid-cols-2 max-sm:border-t max-sm:border-line max-sm:bg-(--s-topbar) max-sm:backdrop-blur-md max-sm:px-4 max-sm:pt-2 max-sm:pb-[max(0.5rem,env(safe-area-inset-bottom))]'
+                          ? 'max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-30 max-sm:border-t max-sm:border-line max-sm:bg-(--s-topbar) max-sm:backdrop-blur-md max-sm:px-4 max-sm:pt-2 max-sm:pb-[max(0.5rem,env(safe-area-inset-bottom))]'
                           : undefined
                 }
                 actions={
@@ -313,7 +315,7 @@ export default function SitesShow({
                         {canDeploy && (
                             <>
                                 <span
-                                    className="grid"
+                                    className="grid max-sm:flex-1 max-sm:[&>button]:min-h-11"
                                     tabIndex={rollback_target ? undefined : 0}
                                     title={!rollback_target ? 'No previous healthy release is available.' : undefined}
                                 >
@@ -419,7 +421,19 @@ export default function SitesShow({
                     )}
                 </section>
             ) : tab === 'settings' ? (
-                <div className="max-w-3xl">
+                <FormLayout
+                    aside={
+                        <Context icon="settings" title="Current configuration">
+                            <p>
+                                {site.domain} · {site.server_name}
+                            </p>
+                            <p>
+                                {site.repository} · {site.branch}
+                            </p>
+                            <p>Saving rewrites the Caddy configuration and worker units on this server.</p>
+                        </Context>
+                    }
+                >
                     <SiteSettingsCard
                         onDirty={setDirty}
                         site={site}
@@ -427,7 +441,7 @@ export default function SitesShow({
                         workerUnit={daemons.find((daemon) => daemon.kind === 'worker')?.unit_name}
                     />
                     {ssh_access && <SshAccessCard siteId={site.id} access={ssh_access} canManage={canManage} />}
-                </div>
+                </FormLayout>
             ) : (
                 <>
                     <div className="grid grid-cols-1 items-stretch gap-3.5 lg:grid-cols-[minmax(0,1fr)_auto]">
@@ -650,8 +664,7 @@ export default function SitesShow({
                                 {setupStatus === 'ok' && canManage && (
                                     <div className="flex flex-col gap-2 border-t border-line-muted px-4 pt-3 pb-1">
                                         <p className="text-xs leading-normal text-fg-muted">
-                                            Changed the port, binary or health path? Write the units and Caddy block
-                                            again.
+                                            Reapply the current service units and Caddy configuration.
                                         </p>
                                         <FormAlert messages={[setupError, pageErrors?.setup]} />
                                         <Button
@@ -661,7 +674,7 @@ export default function SitesShow({
                                             onClick={runSetup}
                                             loading={settingUp}
                                             loadingText="Starting…"
-                                            className="self-start"
+                                            className="self-end"
                                         >
                                             Run setup again
                                         </Button>
@@ -687,14 +700,11 @@ export default function SitesShow({
                     <code className="select-all rounded-md bg-sunken p-2 text-xs">{rollback?.sha}</code>
                     <p>Processes restart. Database migrations stay in place.</p>
                 </div>
-                <div className="flex justify-end gap-2">
-                    <Button variant="default" data-autofocus disabled={busy} onClick={() => setRollback(null)}>
-                        Cancel
-                    </Button>
-                    <Button icon="rollback" loading={busy} onClick={restore}>
+                <ActionBar cancel={() => setRollback(null)} busy={busy} focusCancel>
+                    <Button variant="destructive" icon="rollback" loading={busy} onClick={restore}>
                         Roll back
                     </Button>
-                </div>
+                </ActionBar>
             </Dialog>
         </>
     );
@@ -734,12 +744,9 @@ function SiteTabs({
     ];
     const current = tabs.some((t) => t.value === tab) ? tab : 'overview';
     const base =
-        'relative -mb-px flex h-9 items-center gap-1.5 border-b-2 px-1 text-[12.5px] whitespace-nowrap transition-colors duration-[120ms]';
+        'relative -mb-px flex min-h-11 items-center justify-center gap-1.5 border-b-2 px-1 text-[12.5px] whitespace-nowrap transition-colors duration-[120ms]';
     return (
-        <nav
-            aria-label="Site sections"
-            className="flex gap-5 overflow-x-auto border-b border-line [scrollbar-width:none]"
-        >
+        <nav aria-label="Site sections" className="grid grid-cols-2 border-b border-line sm:flex sm:gap-5">
             {tabs.map((t) =>
                 t.value === 'environment' ? (
                     <Link
@@ -970,33 +977,21 @@ function SiteSettingsCard({
                 </fieldset>
                 {canManage ? (
                     form.isDirty || form.processing ? (
-                        <div className="max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-30 max-sm:pb-[max(0.625rem,env(safe-area-inset-bottom))] max-sm:justify-end sm:sticky sm:bottom-0 z-10 flex min-h-14 flex-wrap items-center gap-x-4 gap-y-2 border-t border-line bg-canvas px-4 py-2.5">
-                            <p className="hidden min-w-0 flex-[1_1_240px] text-ui text-fg-muted sm:block">
-                                <span className="font-medium text-fg">{plural(changedCount, 'unsaved change')}</span> ·
-                                saving rewrites the Caddy block and the worker units on{' '}
-                                {site.server_name ?? 'the server'}.
-                            </p>
-                            <div className="flex flex-wrap gap-2">
-                                {!form.processing && (
-                                    <Button
-                                        variant="default"
-                                        onClick={() => {
-                                            form.reset();
-                                            form.clearErrors();
-                                        }}
-                                    >
-                                        Discard
-                                    </Button>
-                                )}
-                                <Button type="submit" loading={form.processing} loadingText="Saving…">
-                                    Save changes
-                                </Button>
-                            </div>
-                        </div>
+                        <ActionBar
+                            sticky
+                            cancel={() => {
+                                form.reset();
+                                form.clearErrors();
+                            }}
+                            busy={form.processing}
+                        >
+                            <Button type="submit" loading={form.processing} loadingText="Saving…">
+                                Save {plural(changedCount, 'change')}
+                            </Button>
+                        </ActionBar>
                     ) : (
                         <p className="border-t border-line-muted px-4 py-3 text-meta text-fg-muted">
-                            Change a field and a save bar appears. Saving rewrites the Caddy block and the worker units
-                            on {site.server_name ?? 'the server'}.
+                            No unsaved changes.
                         </p>
                     )
                 ) : (
@@ -1073,12 +1068,7 @@ function SetupBanner({ status, error, serverName, serverId, busy, actionError, o
                 {failed && (
                     <div className="flex flex-col items-start gap-3 pt-1">
                         <FormAlert title="Couldn’t retry" messages={[actionError]} className="bg-panel" />
-                        <div className="flex flex-wrap gap-2">
-                            {hostKey && serverId && (
-                                <Button href={`/servers/${serverId}#host-key`} icon="firewall">
-                                    Check the host key
-                                </Button>
-                            )}
+                        <div className="flex w-full flex-wrap justify-end gap-2">
                             {canManage ? (
                                 <Button
                                     icon="restart"
@@ -1091,6 +1081,11 @@ function SetupBanner({ status, error, serverName, serverId, busy, actionError, o
                                 </Button>
                             ) : (
                                 <p className="text-xs text-fg-muted">An owner or admin can retry the setup.</p>
+                            )}
+                            {hostKey && serverId && (
+                                <Button href={`/servers/${serverId}#host-key`} icon="firewall">
+                                    Check the host key
+                                </Button>
                             )}
                         </div>
                     </div>

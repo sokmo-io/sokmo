@@ -25,7 +25,7 @@ export function FormAlert({ messages, title, className }: FormAlertProps) {
         <div
             role="alert"
             className={cn(
-                'flex items-start gap-3 rounded-lg border border-danger-line bg-panel bg-[linear-gradient(90deg,var(--color-danger-muted),transparent_70%)] px-3 py-2.5 text-fg outline-offset-2',
+                'flex items-start gap-3 rounded-lg border border-danger-line bg-danger-muted px-3 py-2.5 text-fg outline-offset-2',
                 className,
             )}
         >
@@ -49,7 +49,6 @@ export function FormAlert({ messages, title, className }: FormAlertProps) {
 
 type BannerTone = 'info' | 'success' | 'warning' | 'danger';
 
-// E's alert: a hairline in the tone, a wash of it fading right, a small glyph tile.
 const bannerLook: Record<BannerTone, { box: string; chip: string; icon: GlyphComponent }> = {
     info: {
         box: 'border-line bg-subtle',
@@ -57,17 +56,17 @@ const bannerLook: Record<BannerTone, { box: string; chip: string; icon: GlyphCom
         icon: Info,
     },
     success: {
-        box: 'border-success-line bg-panel bg-[linear-gradient(90deg,var(--color-success-muted),transparent_70%)]',
+        box: 'border-success-line bg-success-muted',
         chip: 'bg-success-muted text-success-fg',
         icon: Check,
     },
     warning: {
-        box: 'border-attention-line bg-panel bg-[linear-gradient(90deg,var(--color-attention-muted),transparent_70%)]',
+        box: 'border-attention-line bg-attention-muted',
         chip: 'bg-attention-muted text-attention-fg',
         icon: Alert,
     },
     danger: {
-        box: 'border-danger-line bg-panel bg-[linear-gradient(90deg,var(--color-danger-muted),transparent_70%)]',
+        box: 'border-danger-line bg-danger-muted',
         chip: 'bg-danger-muted text-danger-fg',
         icon: Alert,
     },
@@ -111,7 +110,9 @@ export function Banner({
                 {title && <p className="font-semibold">{title}</p>}
                 {children && <div className="text-fg">{children}</div>}
             </div>
-            {actions && <div className="flex flex-wrap items-center gap-2 max-sm:pl-9">{actions}</div>}
+            {actions && (
+                <div className="ml-auto flex flex-wrap items-center justify-end gap-2 max-sm:pl-9">{actions}</div>
+            )}
         </div>
     );
 }

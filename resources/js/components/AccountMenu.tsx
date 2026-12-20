@@ -1,0 +1,100 @@
+import { Link, usePage } from '@inertiajs/react';
+import { useId, useRef, useState } from 'react';
+
+import { useTheme, type ThemeChoice } from '@/hooks/useTheme';
+import { cn } from '@/lib/cn';
+import { initials } from '@/lib/format';
+import type { AuthUser } from '@/types/shared';
+
+import { ChevronUp, LogOut } from './icons';
+
+const themes: ThemeChoice[] = ['light', 'dark', 'system'];
+const item = 'flex min-h-10 w-full items-center gap-2 rounded-md px-2 hover:bg-hover';
+
+export function AccountMenu({ user, rail, tip }: { user: AuthUser; rail: boolean; tip: object }) {
+    const [theme, setTheme] = useTheme();
+    const [pending, setPending] = useState(false);
+    const id = useId();
+    const { panel_version } = usePage().props;
+    const menu = useRef<HTMLDivElement>(null);
+    const close = () => menu.current?.hidePopover();
+    return (
+        <div className="shrink-0 border-t border-line p-2">
+            <button
+                type="button"
+                popoverTarget={id}
+                aria-label={`Account, ${user.name}`}
+                aria-controls={id}
+                className={cn(item, 'text-ui', rail && 'justify-center px-0')}
+                {...tip}
+            >
+                <span
+                    aria-hidden="true"
+                    className="grid size-6 shrink-0 place-items-center rounded-full bg-raised font-mono text-[11px]"
+                >
+                    {initials(user.name)}
+                </span>
+                {!rail && (
+                    <>
+                        <span className="truncate">{user.name}</span>
+                        <ChevronUp size={15} className="ml-auto" />
+                    </>
+                )}
+            </button>
+            <div
+                popover="auto"
+                ref={menu}
+                id={id}
+                role="group"
+                aria-label="Account"
+                className="fixed inset-auto bottom-14 left-2 m-0 max-h-[calc(100dvh-4rem)] w-[min(17rem,calc(100vw-1rem))] overflow-y-auto rounded-lg border border-line-strong bg-overlay p-1.5 text-ui text-fg shadow-popover"
+            >
+                <p className="px-2 py-2 text-fg-muted [overflow-wrap:anywhere]">{user.email}</p>
+                <Link className={item} href="/settings/profile" onClick={close}>
+                    Profile
+                </Link>
+                <Link className={item} href="/settings/security" onClick={close}>
+                    Security
+                </Link>
+                <fieldset className="mx-2 my-2">
+                    <legend className="mb-1.5 text-xs text-fg-muted">Theme</legend>
+                    <div className="grid grid-cols-3 rounded-md bg-sunken p-0.5">
+                        {themes.map((choice) => (
+                            <label key={choice} className="cursor-pointer">
+                                <input
+                                    className="peer sr-only"
+                                    type="radio"
+                                    name={id}
+                                    value={choice}
+                                    checked={theme === choice}
+                                    onChange={() => setTheme(choice)}
+                                />
+                                <span className="grid min-h-9 place-items-center rounded-sm text-xs text-fg-muted capitalize peer-checked:bg-raised peer-checked:text-fg peer-focus-visible:outline-2 peer-focus-visible:outline-accent-fg">
+                                    {choice[0].toUpperCase() + choice.slice(1)}
+                                </span>
+                            </label>
+                        ))}
+                    </div>
+                </fieldset>
+                <Link href="/settings/about" onClick={close} className={cn(item, 'font-mono text-xs text-fg-muted')}>
+                    Sokmo v{panel_version}
+                </Link>
+                <div className="mt-1 border-t border-line pt-1">
+                    <Link
+                        href="/logout"
+                        method="post"
+                        as="button"
+                        disabled={pending}
+                        aria-busy={pending}
+                        onStart={() => setPending(true)}
+                        onFinish={() => setPending(false)}
+                        className={item}
+                    >
+                        <LogOut size={16} />
+                        Sign out
+                    </Link>
+                </div>
+            </div>
+        </div>
+    );
+}

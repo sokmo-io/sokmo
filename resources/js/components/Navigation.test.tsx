@@ -17,10 +17,13 @@ it.each(['viewer', 'deployer', 'admin', 'owner'])(
     (role) => {
         current.role = role;
         const html = renderToStaticMarkup(<SettingsNav />);
-        for (const path of ['profile', 'security', 'ssh-keys', 'team', 'notifications']) {
+        for (const path of ['profile', 'security', 'ssh-keys', 'team', 'notifications', 'about']) {
             expect(html).toContain(`href="/settings/${path}"`);
         }
         expect(html).toContain('href="/agents"');
+        expect(html).toMatch(
+            /<select aria-label="Settings section".*?selected="">Profile.*?Notifications.*?About<\/option>/s,
+        );
         expect(html.includes('href="/settings/github"')).toBe(role === 'admin' || role === 'owner');
     },
 );

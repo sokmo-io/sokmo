@@ -1,3 +1,5 @@
+import { SiGithub } from '@icons-pack/react-simple-icons';
+import type { GlyphComponent } from './glyph';
 import { glyph } from './glyph';
 
 export { glyph, type GlyphComponent, type GlyphProps } from './glyph';
@@ -156,10 +158,12 @@ export const Token = glyph(
 export const Key = Token;
 export const KeyRound = Token;
 
-export const GitHub = glyph(
-    'GitHub',
-    <path d="M8 .75a7.25 7.25 0 0 0-2.3 14.13c.36.12.5-.14.5-.37v-1.35c-2.05.46-2.5-.85-2.5-.85-.32-.84-.8-1.06-.8-1.06-.65-.45.05-.44.05-.44.73.05 1.12.75 1.12.75.65 1.1 1.67.8 2.1.6.1-.46.28-.78.5-.96-1.62-.2-3.32-.82-3.32-3.65 0-.8.28-1.46.75-1.98-.07-.18-.32-.95.08-1.96 0 0 .62-.2 2.02.76a7 7 0 0 1 3.68 0c1.4-.96 2.02-.76 2.02-.76.4 1.01.15 1.78.08 1.96.47.52.75 1.18.75 1.98 0 2.83-1.7 3.45-3.32 3.65.28.25.51.7.51 1.38v1.93c0 .23.13.49.5.37A7.25 7.25 0 0 0 8 .75Z" />,
-    { fill: true },
+export const GitHub: GlyphComponent = ({ size = 16, className }) => (
+    <SiGithub size={size} className={className} aria-hidden="true" focusable="false" />
+);
+export const Cloud = glyph(
+    'Cloud',
+    <path d="M4.5 13a3.5 3.5 0 0 1-.55-6.96 4.6 4.6 0 0 1 8.93 1.22A2.9 2.9 0 0 1 12 13Z" {...tint} />,
 );
 export const Git = GitHub;
 export const GitBranch = glyph(

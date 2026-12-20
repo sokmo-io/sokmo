@@ -167,6 +167,12 @@ async fn navigation_and_site_actions_follow_the_current_role(app: Application) -
         ] {
             app.get(page).acting_as(&user).await.assert_ok();
         }
+        app.get("/settings/about")
+            .acting_as(&user)
+            .await
+            .assert_inertia()
+            .component("Settings/About")
+            .equals("panel_version", env!("CARGO_PKG_VERSION"));
         app.get(&url)
             .acting_as(&user)
             .await

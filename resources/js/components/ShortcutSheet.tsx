@@ -1,3 +1,4 @@
+import { ActionBar } from '@/components/ActionBar';
 import { useSyncExternalStore } from 'react';
 
 import { useRegisteredHotkeys } from '@/hooks/useHotkeys';
@@ -92,7 +93,7 @@ export function ShortcutSheet() {
                     </section>
                 ))}
             </div>
-            <div className="flex justify-end">
+            <ActionBar>
                 <button
                     type="button"
                     data-autofocus
@@ -101,7 +102,7 @@ export function ShortcutSheet() {
                 >
                     Close
                 </button>
-            </div>
+            </ActionBar>
         </Dialog>
     );
 }

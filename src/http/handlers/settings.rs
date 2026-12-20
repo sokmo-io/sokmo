@@ -6,3 +6,12 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
     Team::current(&user).await?;
     Ok(inertia::render("Settings/Profile", ()))
 }
+
+pub mod about {
+    use super::*;
+
+    pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
+        Team::current(&user).await?;
+        Ok(inertia::render("Settings/About", ()))
+    }
+}

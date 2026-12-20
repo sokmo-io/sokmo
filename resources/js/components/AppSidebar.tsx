@@ -1,12 +1,11 @@
 import { Link, usePage } from '@inertiajs/react';
 import { useCallback, useEffect, useState, type FocusEvent, type PointerEvent } from 'react';
 
-import { LogOut as LogOutIcon, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Search, Sun, X } from '@/components/icons';
-
+import { PanelLeftClose, PanelLeftOpen, Search, X } from '@/components/icons';
+import { AccountMenu } from './AccountMenu';
 import { useFleetCounts } from '@/hooks/useFleetCounts';
-import { useTheme, type ThemeChoice } from '@/hooks/useTheme';
 import { cn } from '@/lib/cn';
-import { initials, plural } from '@/lib/format';
+import { plural } from '@/lib/format';
 import { keyCaps, withShortcut } from '@/lib/hotkeys';
 import type { IconName } from '@/lib/status';
 
@@ -14,7 +13,6 @@ import { openPalette, useShortcutLabel } from './CommandPalette';
 import { Icon } from './Icon';
 import { Logo } from './Logo';
 import { settingsPages } from './SettingsNav';
-import { Spinner } from './Spinner';
 import { TeamSwitcher } from './TeamSwitcher';
 import { Tooltip } from './Tooltip';
 
@@ -225,6 +223,10 @@ type AppSidebarProps =
 export function AppSidebar(props: AppSidebarProps) {
     const rail = props.variant === 'sidebar' && props.rail;
     const idPrefix = props.variant;
+    const visibleGroups =
+        props.variant === 'drawer'
+            ? groups.filter((group) => group.label === 'Record' || group.label === 'Panel')
+            : groups;
     const page = usePage();
     const [path, query = ''] = page.url.split('?');
     const user = page.props.auth?.user ?? null;
@@ -243,17 +245,29 @@ export function AppSidebar(props: AppSidebarProps) {
                     rail ? 'justify-center px-2' : 'pr-2 pl-4',
                 )}
             >
-                <Link
-                    href="/"
-                    className={cn(
-                        'flex h-8 min-w-0 items-center gap-2 rounded-md',
-                        rail ? 'w-8 justify-center' : 'flex-1 px-0.5',
-                    )}
-                    aria-label="Sokmo, overview"
-                    {...bind('Overview')}
-                >
-                    <Logo wordmark={!rail} size={22} />
-                </Link>
+                {!rail && (
+                    <Link
+                        href="/"
+                        className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-0.5"
+                        aria-label="Sokmo, overview"
+                    >
+                        <Logo size={22} />
+                    </Link>
+                )}
+                {props.variant === 'sidebar' && (
+                    <button
+                        type="button"
+                        className={iconButton}
+                        onClick={props.onToggleRail}
+                        aria-label={rail ? 'Expand sidebar' : 'Collapse sidebar'}
+                        aria-expanded={!rail}
+                        aria-keyshortcuts="Meta+B Control+B ["
+                        title={rail ? undefined : 'Collapse sidebar (⌘B)'}
+                        {...bind('Expand sidebar  ⌘B')}
+                    >
+                        {rail ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+                    </button>
+                )}
                 {props.variant === 'drawer' && (
                     <button
                         type="button"
@@ -308,7 +322,7 @@ export function AppSidebar(props: AppSidebarProps) {
                 aria-label="Main"
                 className="mt-2 min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-2.5 pb-3"
             >
-                {groups.map((group, index) => {
+                {visibleGroups.map((group, index) => {
                     const headingId = `${idPrefix}-group-${index}`;
                     return (
                         <div key={group.label ?? 'top'} className={cn(group.label && 'mt-3.5')}>
@@ -409,54 +423,7 @@ export function AppSidebar(props: AppSidebarProps) {
                 })}
             </nav>
 
-            {/* Who is signed in, the theme and the rail toggle */}
-            {user && (
-                <div
-                    className={cn(
-                        'flex shrink-0 items-center gap-0.5 border-t border-line py-2.5',
-                        rail ? 'flex-col px-2' : 'pr-2 pl-3',
-                    )}
-                >
-                    <span
-                        className={cn('flex min-w-0 items-center gap-2.5', !rail && 'flex-1 px-1')}
-                        {...bind(user.name)}
-                    >
-                        <span
-                            aria-hidden="true"
-                            className="grid size-[22px] shrink-0 place-items-center rounded-full bg-gradient-to-br from-raised to-line-strong font-mono text-[10px] font-medium text-fg"
-                        >
-                            {initials(user.name)}
-                        </span>
-                        <span className="sr-only">Signed in as {user.name}</span>
-                        {!rail && (
-                            <span aria-hidden="true" className="flex min-w-0 flex-1 flex-col leading-tight">
-                                <span className="truncate text-[12px] text-fg-2">{user.name}</span>
-                                <span className="truncate font-mono text-[10.5px] text-fg-subtle">{user.email}</span>
-                            </span>
-                        )}
-                    </span>
-                    <ThemeButton bind={bind} />
-                    <LogOut bind={bind('Log out')} />
-                    {props.variant === 'sidebar' && (
-                        <button
-                            type="button"
-                            onClick={props.onToggleRail}
-                            aria-label={rail ? 'Expand sidebar' : 'Collapse sidebar'}
-                            aria-expanded={!rail}
-                            aria-keyshortcuts="["
-                            title={rail ? undefined : 'Collapse sidebar  ['}
-                            className={iconButton}
-                            {...bind('Expand sidebar  [')}
-                        >
-                            {rail ? (
-                                <PanelLeftOpen size={16} aria-hidden="true" />
-                            ) : (
-                                <PanelLeftClose size={16} aria-hidden="true" />
-                            )}
-                        </button>
-                    )}
-                </div>
-            )}
+            {user && <AccountMenu user={user} rail={rail} tip={bind('Account · ' + user.name)} />}
             {tipNode}
         </div>
     );
@@ -464,46 +431,3 @@ export function AppSidebar(props: AppSidebarProps) {
 
 const iconButton =
     'ui-press grid size-8 shrink-0 place-items-center rounded-md text-fg-2 hover:bg-hover hover:text-fg pointer-coarse:size-10';
-
-const themeOrder: ThemeChoice[] = ['dark', 'light', 'system'];
-const themeName: Record<ThemeChoice, string> = { system: 'System', light: 'Light', dark: 'Dark' };
-
-/** Cycles the theme: dark, light, system. Says which one is on and which comes next. */
-function ThemeButton({ bind }: { bind: (label: string) => object }) {
-    const [theme, setTheme] = useTheme();
-    const next = themeOrder[(themeOrder.indexOf(theme) + 1) % themeOrder.length];
-    const ThemeIcon = theme === 'light' ? Sun : theme === 'dark' ? Moon : Monitor;
-    const label = `Theme: ${themeName[theme]}. Switch to ${themeName[next].toLowerCase()}`;
-    return (
-        <button
-            type="button"
-            onClick={() => setTheme(next)}
-            aria-label={label}
-            title={label}
-            className={iconButton}
-            {...bind(`Theme: ${themeName[theme]}`)}
-        >
-            <ThemeIcon size={16} aria-hidden="true" />
-        </button>
-    );
-}
-
-function LogOut({ bind }: { bind: object }) {
-    const [pending, setPending] = useState(false);
-    return (
-        <Link
-            href="/logout"
-            method="post"
-            as="button"
-            disabled={pending}
-            aria-busy={pending || undefined}
-            aria-label="Log out"
-            onStart={() => setPending(true)}
-            onFinish={() => setPending(false)}
-            className={cn(iconButton, 'disabled:opacity-60')}
-            {...bind}
-        >
-            {pending ? <Spinner size={16} /> : <LogOutIcon size={16} aria-hidden="true" />}
-        </Link>
-    );
-}

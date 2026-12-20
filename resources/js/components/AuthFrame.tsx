@@ -4,16 +4,7 @@ import { HealthFieldArt } from '@/components/illustrations';
 import { Logo } from '@/components/Logo';
 import { cn } from '@/lib/cn';
 
-/**
- * The frame for the pages outside the panel (sign in, two-factor, errors),
- * in direction E: the logo on the top line, the work in one bordered panel
- * in a calm left column, and on wide screens a sunken pane on the right
- * past a hairline, holding the site-health field (most cells healthy, one
- * deploying, one slow) and one sentence of what Sokmo does. On phones the
- * pane is left out, so the form comes first.
- *
- * `panel={false}` drops the box around the content (the error page).
- */
+/** Standalone account and error pages. The example fleet is hidden on phones. */
 export function AuthFrame({
     children,
     aside = true,
@@ -37,7 +28,7 @@ export function AuthFrame({
                 <main
                     className={cn(
                         'flex w-full flex-1 flex-col justify-start pt-12 pb-10 sm:pt-16 lg:justify-center lg:py-16',
-                        aside ? 'mx-auto max-w-[400px]' : 'max-w-[460px] sm:ml-[max(0px,calc((100%-920px)/2))]',
+                        aside ? 'mx-auto max-w-[400px]' : 'mx-auto max-w-[460px]',
                     )}
                 >
                     {panel ? <div className="plane flex flex-col p-5 sm:p-6">{children}</div> : children}
@@ -51,10 +42,7 @@ export function AuthFrame({
                     <figure className="flex w-full max-w-[30rem] flex-col gap-4">
                         <figcaption className="flex items-center justify-between">
                             <span className="lbl">Site health</span>
-                            <span className="ui-live">
-                                <i aria-hidden="true" />
-                                LIVE
-                            </span>
+                            <span className="text-xs text-fg-muted">Example fleet</span>
                         </figcaption>
                         <HealthFieldArt />
                         <ul aria-hidden="true" className="flex flex-wrap gap-x-4 gap-y-1.5 text-[12px] text-fg-muted">
@@ -72,15 +60,6 @@ export function AuthFrame({
                             </li>
                         </ul>
                     </figure>
-                    <div className="flex max-w-[30rem] flex-col gap-3">
-                        <p className="text-hero leading-[1.15] text-balance text-fg">
-                            Your Laravel apps, on your own servers.
-                        </p>
-                        <p className="max-w-[46ch] text-[13px] leading-relaxed text-pretty text-fg-muted">
-                            Sokmo deploys each release, checks its health, and puts the last good release back when a
-                            check fails.
-                        </p>
-                    </div>
                 </aside>
             )}
         </div>

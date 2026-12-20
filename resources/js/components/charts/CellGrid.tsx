@@ -202,8 +202,11 @@ export function CellGrid({
                         </>
                     ) : (
                         <>
-                            <span className="truncate">Hover a cell to see the site</span>
-                            <span className="ml-auto shrink-0 max-sm:hidden">← → to move · Enter to open</span>
+                            <span className="hidden pointer-coarse:block">Tap a site to open it</span>
+                            <span className="truncate pointer-coarse:hidden">Hover a cell to see the site</span>
+                            <span className="ml-auto shrink-0 max-sm:hidden pointer-coarse:hidden">
+                                ← → to move · Enter to open
+                            </span>
                         </>
                     )}
                 </div>

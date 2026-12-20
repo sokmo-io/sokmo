@@ -1,7 +1,13 @@
+import { useFocusFirstError } from '@/hooks/useFocusFirstError';
+import { BrandMark } from '@/components/icons/Chips';
+import { Icon } from '@/components/Icon';
+import type { ReactNode } from 'react';
+import { FormLayout, Context } from '@/layouts/FormLayout';
+import { ActionBar } from '@/components/ActionBar';
 import { router, useHttp } from '@inertiajs/react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Button } from '@/components/Button';
-import { Card } from '@/components/Card';
+import { Card, CardHeader } from '@/components/Card';
 import { Field, Select, TextInput } from '@/components/Field';
 import { PageHeader } from '@/components/PageHeader';
 import { handoff, type InstallCommand } from '@/lib/installCommand';
@@ -17,6 +23,8 @@ export default function ServersCreate({ postgres_versions, postgres_default }: S
         postgres_version: postgres_default,
     });
     const [error, setError] = useState('');
+    const formRef = useRef<HTMLFormElement>(null);
+    const focusError = useFocusFirstError(formRef, form.errors);
     async function submit() {
         setError('');
         try {
@@ -25,6 +33,7 @@ export default function ServersCreate({ postgres_versions, postgres_default }: S
             handoff(command);
             router.visit('/servers/' + command.id);
         } catch {
+            focusError();
             setError('Couldn’t get a command. Try again.');
         }
     }
@@ -35,59 +44,116 @@ export default function ServersCreate({ postgres_versions, postgres_default }: S
                 crumbs={[{ label: 'Servers', href: '/servers' }, { label: 'New' }]}
                 title="Add a server"
             />
-            <Card className="max-w-xl">
-                <form
-                    className="grid gap-5 p-5"
-                    onSubmit={(event) => {
-                        event.preventDefault();
-                        void submit();
-                    }}
-                >
-                    <Field label="Name (optional)" error={form.errors.name}>
-                        {({ id, describedBy, invalid }) => (
-                            <TextInput
-                                id={id}
-                                aria-describedby={describedBy}
-                                aria-invalid={invalid}
-                                maxLength={64}
-                                placeholder="Taken from the server's hostname"
-                                value={form.data.name}
-                                onChange={(e) => form.setData('name', e.target.value)}
-                            />
-                        )}
-                    </Field>
-                    <details>
-                        <summary className="cursor-pointer text-ui text-fg-2">Advanced</summary>
-                        <Field className="mt-3" label="PostgreSQL version" error={form.errors.postgres_version}>
-                            {({ id }) => (
-                                <Select
+            <FormLayout
+                aside={
+                    <Context icon="terminal" title="Before you start">
+                        <SpecList
+                            label="The server"
+                            rows={[
+                                { mark: <BrandMark name="ubuntu" />, text: 'Ubuntu 24.04 LTS, x86-64' },
+                                { mark: <Icon name="memory" size={16} />, text: '1 GB RAM and 2 GB free disk or more' },
+                                { mark: <Icon name="firewall" size={16} />, text: 'Ports 22, 80 and 443 open' },
+                            ]}
+                        />
+                        <SpecList
+                            className="mt-2"
+                            label="Sokmo sets up"
+                            rows={[
+                                {
+                                    mark: <BrandMark name="postgresql" />,
+                                    text: `PostgreSQL ${form.data.postgres_version}`,
+                                },
+                                { mark: <BrandMark name="caddy" />, text: 'Caddy with automatic HTTPS' },
+                                { mark: <Icon name="agent" size={16} />, text: 'The Sokmo agent' },
+                            ]}
+                        />
+                        <p className="border-t border-line pt-3">
+                            You paste one command on the server. Nothing changes until its checks pass.
+                        </p>
+                    </Context>
+                }
+            >
+                <Card>
+                    <CardHeader title="Server details" icon="server" description="Connect an existing machine" />
+                    <form
+                        noValidate
+                        ref={formRef}
+                        className="grid gap-5 p-5"
+                        onSubmit={(event) => {
+                            event.preventDefault();
+                            void submit();
+                        }}
+                    >
+                        <Field label="Name (optional)" error={form.errors.name}>
+                            {({ id, describedBy, invalid }) => (
+                                <TextInput
                                     id={id}
-                                    value={form.data.postgres_version}
-                                    onChange={(e) => form.setData('postgres_version', Number(e.target.value))}
-                                >
-                                    {postgres_versions.map((version) => (
-                                        <option key={version}>{version}</option>
-                                    ))}
-                                </Select>
+                                    aria-describedby={describedBy}
+                                    aria-invalid={invalid}
+                                    maxLength={64}
+                                    placeholder="Taken from the server's hostname"
+                                    value={form.data.name}
+                                    onChange={(e) => form.setData('name', e.target.value)}
+                                />
                             )}
                         </Field>
-                    </details>
-                    <div className="grid justify-items-start gap-2.5">
-                        <Button type="submit" loading={form.processing} variant="primary">
-                            Get the install command
-                        </Button>
+                        <details open={form.errors.postgres_version ? true : undefined}>
+                            <summary className="cursor-pointer text-ui text-fg-2">Advanced</summary>
+                            <Field className="mt-3" label="PostgreSQL version" error={form.errors.postgres_version}>
+                                {({ id, invalid, describedBy }) => (
+                                    <Select
+                                        aria-invalid={invalid}
+                                        aria-describedby={describedBy}
+                                        id={id}
+                                        value={form.data.postgres_version}
+                                        onChange={(e) => form.setData('postgres_version', Number(e.target.value))}
+                                    >
+                                        {postgres_versions.map((version) => (
+                                            <option key={version}>{version}</option>
+                                        ))}
+                                    </Select>
+                                )}
+                            </Field>
+                        </details>
                         {error && !form.hasErrors && (
                             <p role="alert" className="text-ui text-danger-fg">
                                 {error}
                             </p>
                         )}
-                        <p className="text-xs leading-relaxed text-fg-muted">
-                            Fresh Ubuntu 24.04 (x86-64) with at least 1 GB RAM and 2 GB free disk. Ports 22, 80 and 443
-                            open.
-                        </p>
-                    </div>
-                </form>
-            </Card>
+                        <ActionBar cancel="/servers" busy={form.processing}>
+                            <Button type="submit" loading={form.processing}>
+                                Get the install command
+                            </Button>
+                        </ActionBar>
+                    </form>
+                </Card>
+            </FormLayout>
         </>
+    );
+}
+
+function SpecList({
+    label,
+    rows,
+    className,
+}: {
+    label: string;
+    rows: { mark: ReactNode; text: string }[];
+    className?: string;
+}) {
+    return (
+        <section className={className}>
+            <h3 className="lbl mb-2">{label}</h3>
+            <ul className="grid gap-2">
+                {rows.map((row) => (
+                    <li key={row.text} className="flex items-center gap-2.5 text-ui text-fg-2">
+                        <span className="grid size-6 shrink-0 place-items-center rounded-md bg-raised text-fg-muted ring-1 ring-line ring-inset">
+                            {row.mark}
+                        </span>
+                        {row.text}
+                    </li>
+                ))}
+            </ul>
+        </section>
     );
 }

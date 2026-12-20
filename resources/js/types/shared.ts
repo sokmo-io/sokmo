@@ -64,6 +64,7 @@ export interface PaletteIndex {
 
 /** Props the backend shares with every page (HandleInertiaRequests::share). */
 export interface SharedProps {
+    panel_version?: string;
     auth: { user: AuthUser | null };
     team: Team | null;
     /** Every team the user belongs to, by name. */

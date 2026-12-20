@@ -1,3 +1,6 @@
+import { useRef } from 'react';
+import { useFocusFirstError } from '@/hooks/useFocusFirstError';
+import { ActionBar } from '@/components/ActionBar';
 import { useForm } from '@inertiajs/react';
 import { AuthFrame } from '@/components/AuthFrame';
 import { Button } from '@/components/Button';
@@ -5,13 +8,17 @@ import { Field, TextInput } from '@/components/Field';
 
 export default function Owner() {
     const form = useForm({ name: '', email: '', team: 'Personal', password: '' });
+    const formRef = useRef<HTMLFormElement>(null);
+    const focusError = useFocusFirstError(formRef, form.errors);
     return (
         <AuthFrame>
             <form
+                noValidate
+                ref={formRef}
                 className="flex flex-col gap-4"
                 onSubmit={(event) => {
                     event.preventDefault();
-                    form.post('/setup', { onFinish: () => form.reset('password') });
+                    form.post('/setup', { onError: focusError, onFinish: () => form.reset('password') });
                 }}
             >
                 <h1 className="text-display">Create the owner account</h1>
@@ -41,9 +48,11 @@ export default function Owner() {
                         )}
                     </Field>
                 ))}
-                <Button type="submit" loading={form.processing}>
-                    Create account
-                </Button>
+                <ActionBar>
+                    <Button type="submit" loading={form.processing}>
+                        Create account
+                    </Button>
+                </ActionBar>
             </form>
         </AuthFrame>
     );

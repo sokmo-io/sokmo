@@ -1,3 +1,4 @@
+import { ActionBar } from '@/components/ActionBar';
 import { router } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/Button';
@@ -128,14 +129,11 @@ export function DeployDialog() {
                 !error && <p role="status">Checking the build…</p>
             )}
             <FormAlert messages={[error]} />
-            <div className="flex justify-end gap-2">
-                <Button data-autofocus variant="default" disabled={busy} onClick={close}>
-                    Cancel
-                </Button>
+            <ActionBar cancel={close} busy={busy} focusCancel>
                 <Button icon="rocket" disabled={!plan} loading={busy} onClick={confirm}>
                     {plan?.redeploy ? 'Redeploy' : 'Deploy now'}
                 </Button>
-            </div>
+            </ActionBar>
         </Dialog>
     );
 }

@@ -1,3 +1,5 @@
+import { FormLayout } from '@/layouts/FormLayout';
+import { ActionBar } from '@/components/ActionBar';
 import { router, useForm, usePage } from '@inertiajs/react';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
@@ -37,32 +39,38 @@ export default function SettingsSecurity({
             <PageHeader
                 crumbs={[{ label: 'Settings' }, { label: 'Security' }]}
                 title="Security"
-                description="Sokmo holds the keys to your servers. A code from your phone on top of the password keeps a leaked password from being enough."
+                description="Manage sign-in and recovery for your account."
             />
             <SettingsNav />
+            <FormLayout
+                aside={
+                    <>
+                        <RecoveryCodesLeft state={two_factor} />
+                        <Password changedAt={password_changed_at} />
+                    </>
+                }
+            >
+                {two_factor.required && (
+                    <Banner tone="warning" title="Turn on two-factor sign-in to keep using Sokmo">
+                        Owners and admins can change servers, secrets and who has access, so Sokmo asks for a code from
+                        your phone as well as your password. Setting it up takes about a minute; the rest of the panel
+                        opens as soon as it is on.
+                    </Banner>
+                )}
 
-            {two_factor.required && (
-                <Banner tone="warning" title="Turn on two-factor sign-in to keep using Sokmo">
-                    Owners and admins can change servers, secrets and who has access, so Sokmo asks for a code from your
-                    phone as well as your password. Setting it up takes about a minute; the rest of the panel opens as
-                    soon as it is on.
-                </Banner>
-            )}
+                {recovery_codes && <RecoveryCodes codes={recovery_codes} />}
 
-            {recovery_codes && <RecoveryCodes codes={recovery_codes} />}
+                {two_factor.enabled ? (
+                    <Enabled state={two_factor} />
+                ) : two_factor.pending ? (
+                    <Pending state={two_factor} />
+                ) : (
+                    <Off />
+                )}
 
-            {two_factor.enabled ? (
-                <Enabled state={two_factor} />
-            ) : two_factor.pending ? (
-                <Pending state={two_factor} />
-            ) : (
-                <Off />
-            )}
-
-            <RecoveryCodesLeft state={two_factor} />
-            <Sessions sessions={sessions} />
-            <RecentSignIns signIns={recent_sign_ins} />
-            <Password changedAt={password_changed_at} />
+                <Sessions sessions={sessions} />
+                <RecentSignIns signIns={recent_sign_ins} />
+            </FormLayout>
         </>
     );
 }
@@ -111,7 +119,7 @@ function RecoveryCodesLeft({ state }: { state: TwoFactorState }) {
                     )}
                 </div>
             ) : (
-                <NotReported>Recovery codes come with two-factor sign-in. Turn it on above to get them.</NotReported>
+                <NotReported>Recovery codes come with two-factor sign-in. Turn it on to get them.</NotReported>
             )}
         </Card>
     );
@@ -296,9 +304,11 @@ function Off() {
                     Authenticator, Authy, or any TOTP app) after your password.
                 </p>
                 <FormAlert title="Couldn’t start the setup" messages={[error, errors.code]} className="w-full" />
-                <Button icon="firewall" onClick={start} loading={busy} loadingText="Starting…">
-                    Turn on two-factor sign-in
-                </Button>
+                <ActionBar>
+                    <Button icon="firewall" onClick={start} loading={busy} loadingText="Starting…">
+                        Turn on two-factor sign-in
+                    </Button>
+                </ActionBar>
             </div>
         </Card>
     );
@@ -307,7 +317,12 @@ function Off() {
 /** The box header shared by every two-factor state. */
 function TwoFactorHeader({ title = 'Two-factor sign-in', state }: { title?: string; state: ReactNode }) {
     return (
-        <CardHeader id="tfa-title" title={title} description="a code from your phone after the password">
+        <CardHeader
+            icon="firewall"
+            id="tfa-title"
+            title={title}
+            description="a code from your phone after the password"
+        >
             <span className="ml-auto">{state}</span>
         </CardHeader>
     );
@@ -445,15 +460,11 @@ function Pending({ state }: { state: TwoFactorState }) {
                                 />
                             )}
                         </Field>
-                        <Button
-                            type="submit"
-                            icon="firewall"
-                            loading={form.processing}
-                            loadingText="Checking…"
-                            className="self-start"
-                        >
-                            Confirm and turn on
-                        </Button>
+                        <ActionBar>
+                            <Button type="submit" icon="firewall" loading={form.processing} loadingText="Checking…">
+                                Confirm and turn on
+                            </Button>
+                        </ActionBar>
                     </form>
                 </div>
             </div>
@@ -545,19 +556,15 @@ function DisableDialog({ open, onClose }: { open: boolean; onClose: () => void }
                             value={form.data.password}
                             onChange={(event) => form.setData('password', event.target.value)}
                             autoComplete="current-password"
-                            data-autofocus
                             required
                         />
                     )}
                 </Field>
-                <div className="flex flex-wrap justify-end gap-2">
-                    <Button variant="default" onClick={close} disabled={form.processing}>
-                        Keep it on
-                    </Button>
-                    <Button type="submit" variant="danger" loading={form.processing} loadingText="Turning off…">
+                <ActionBar cancel={close} busy={form.processing} focusCancel>
+                    <Button type="submit" variant="destructive" loading={form.processing} loadingText="Turning off…">
                         Turn it off
                     </Button>
-                </div>
+                </ActionBar>
             </form>
         </Dialog>
     );
@@ -631,19 +638,18 @@ function RecoveryCodes({ codes }: { codes: string[] }) {
                         </li>
                     ))}
                 </ul>
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap justify-end gap-2">
                     <CopyButton value={text} label="Copy all codes" />
                     <Button variant="default" icon="backup" onClick={download}>
                         Download .txt
                     </Button>
                     <Button
-                        variant="default"
+                        variant="primary"
                         onClick={() => {
                             setHidden(true);
                             document.getElementById('main')?.focus();
                             notify('success', 'Recovery codes hidden. They won’t be shown again.');
                         }}
-                        className="sm:ml-auto"
                     >
                         I saved them
                     </Button>

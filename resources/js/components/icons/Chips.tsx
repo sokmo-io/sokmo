@@ -1,88 +1,78 @@
+import {
+    SiAkamai,
+    SiCaddy,
+    SiDigitalocean,
+    SiGo,
+    SiGooglecloud,
+    SiHetzner,
+    SiPhp,
+    SiPostgresql,
+    SiRust,
+    SiUbuntu,
+    SiUpcloud,
+    SiVultr,
+} from '@icons-pack/react-simple-icons';
 import { cn } from '@/lib/cn';
+import { Cloud, Server, Terminal } from './index';
 
-interface Badge {
+interface Brand {
     name: string;
-    mono: string;
-    tint: string;
+    mark: typeof SiRust | typeof Server;
 }
-
-const providers: Record<string, Badge> = {
-    digitalocean: { mono: 'DO', name: 'DigitalOcean', tint: 'text-info-fg' },
-    hetzner: { mono: 'HZ', name: 'Hetzner', tint: 'text-danger-fg' },
-    aws: { mono: 'AW', name: 'AWS', tint: 'text-fg' },
-    custom: { mono: 'SH', name: 'Own server', tint: 'text-accent-fg' },
+const providers: Record<string, Brand> = {
+    digitalocean: { name: 'DigitalOcean', mark: SiDigitalocean },
+    hetzner: { name: 'Hetzner', mark: SiHetzner },
+    vultr: { name: 'Vultr', mark: SiVultr },
+    akamai: { name: 'Akamai', mark: SiAkamai },
+    linode: { name: 'Linode', mark: SiAkamai },
+    googlecloud: { name: 'Google Cloud', mark: SiGooglecloud },
+    upcloud: { name: 'UpCloud', mark: SiUpcloud },
+    aws: { name: 'AWS', mark: Cloud },
+    custom: { name: 'Own server', mark: Server },
+};
+const software: Record<string, Brand> = {
+    rust: { name: 'Rust', mark: SiRust },
+    go: { name: 'Go', mark: SiGo },
+    php: { name: 'PHP', mark: SiPhp },
+    ubuntu: { name: 'Ubuntu', mark: SiUbuntu },
+    postgresql: { name: 'PostgreSQL', mark: SiPostgresql },
+    caddy: { name: 'Caddy', mark: SiCaddy },
 };
 
-const runtimes: Record<string, Badge> = {
-    rust: { mono: 'Rs', name: 'Rust', tint: 'text-fg' },
-    go: { mono: 'Go', name: 'Go', tint: 'text-accent-fg' },
-    php: { mono: 'Ph', name: 'PHP', tint: 'text-info-fg' },
-};
-
-function badgeFor(badges: Record<string, Badge>, id: string): Badge {
-    const key = id.toLowerCase();
-    return Object.hasOwn(badges, key)
-        ? badges[key]
-        : { mono: id.slice(0, 2).toUpperCase(), name: id, tint: 'text-fg-2' };
+function brand(brands: Record<string, Brand>, id: string, fallback: typeof Server) {
+    const key = id.toLowerCase().replace(/[ _-]/g, '');
+    return Object.hasOwn(brands, key) ? brands[key] : { name: id, mark: fallback };
 }
 
-function Tile({ badge }: { badge: Badge }) {
-    return (
-        <span
-            aria-hidden="true"
-            className={cn(
-                'inline-grid size-4 shrink-0 place-items-center rounded-[4px] bg-raised bg-linear-to-b from-current/15 to-current/5 ring-1 ring-current/25 ring-inset',
-                'font-mono text-[9.5px] leading-none font-bold tracking-[-0.04em]',
-                badge.tint,
-            )}
-        >
-            {badge.mono}
-        </span>
-    );
-}
-
-export function providerName(provider: string | null | undefined): string | null {
-    return provider ? badgeFor(providers, provider).name : null;
-}
-
-/** Decorative by default when the provider name appears beside the tile. */
-export function ProviderChip({
-    provider,
-    label,
-    className,
-}: {
-    provider: string;
-    label?: boolean;
-    className?: string;
-}) {
-    const badge = badgeFor(providers, provider);
+function Chip({ item, className }: { item: Brand; className?: string }) {
+    const Mark = item.mark;
     return (
         <span className={cn('inline-flex items-center gap-1.5', className)}>
-            <Tile badge={badge} />
-            {label && <span>{badge.name}</span>}
+            <Mark aria-hidden="true" focusable="false" size={16} className="shrink-0" />
+            {item.name}
         </span>
     );
 }
 
-export function RuntimeChip({
-    runtime,
-    className,
-    bare = false,
-}: {
-    runtime: string;
-    className?: string;
-    bare?: boolean;
-}) {
-    const badge = badgeFor(runtimes, runtime);
+export function providerName(provider: string | null | undefined) {
+    return provider ? brand(providers, provider, Server).name : null;
+}
+
+export function ProviderChip({ provider, className }: { provider: string; className?: string }) {
+    return <Chip item={brand(providers, provider, Server)} className={className} />;
+}
+
+export function RuntimeChip({ runtime, className }: { runtime: string; className?: string }) {
     return (
-        <span
-            className={cn(
-                'inline-flex shrink-0 items-center gap-1.5 font-mono text-[11px] leading-none whitespace-nowrap text-fg-2',
-                className,
-            )}
-        >
-            <Tile badge={badge} />
-            {bare ? <span className="sr-only">{badge.name}</span> : badge.name}
-        </span>
+        <Chip
+            item={brand(software, runtime, Terminal)}
+            className={cn('font-mono text-[11px] leading-none whitespace-nowrap text-fg-2', className)}
+        />
     );
+}
+
+/** A product's mark alone, for lists that print the name themselves. Decorative. */
+export function BrandMark({ name, size = 16, className }: { name: string; size?: number; className?: string }) {
+    const Mark = brand(software, name, Terminal).mark;
+    return <Mark aria-hidden="true" focusable="false" size={size} className={cn('shrink-0', className)} />;
 }

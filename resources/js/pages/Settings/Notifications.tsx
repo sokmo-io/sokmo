@@ -1,3 +1,5 @@
+import { FormLayout, Context } from '@/layouts/FormLayout';
+import { ActionBar } from '@/components/ActionBar';
 import { router, useForm } from '@inertiajs/react';
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
@@ -216,122 +218,139 @@ export default function SettingsNotifications({
                 icon="bell"
                 crumbs={[{ label: 'Settings' }, { label: 'Notifications' }]}
                 title="Notifications"
-                description="When a site goes down at 3 a.m. or a deploy rolls back, Sokmo tells someone. Pick where alerts go and what each place hears about."
+                description="Choose where the team receives alerts for site and deployment events."
             />
             <SettingsNav />
-
-            {secret && (
-                <Card
-                    as="section"
-                    tone="attention"
-                    aria-labelledby="secret-title"
-                    className="flex flex-col gap-3 px-4 py-3.5 ui-enter"
-                >
-                    <div className="flex flex-col gap-0.5">
-                        <h2
-                            ref={secretRef}
-                            tabIndex={-1}
-                            id="secret-title"
-                            className="self-start rounded-sm text-title outline-offset-2"
-                        >
-                            Copy the signing secret
-                        </h2>
-                        <p className="text-[12.5px] text-fg-2">
-                            It is shown once. Your endpoint uses it to check the{' '}
-                            <code className="font-mono text-[12px] text-fg">X-Sokmo-Signature-256</code> header of every
-                            request.
+            <FormLayout
+                aside={
+                    <Context icon="bell" title="Alert routing">
+                        <p>
+                            {channels.length
+                                ? plural(channels.length, 'channel') + ' configured for this team.'
+                                : 'Alerts are recorded in the Diary until you add a channel.'}
                         </p>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                        <code className="min-w-0 flex-[1_1_280px] rounded-md border border-line bg-panel px-3 py-[7px] font-mono text-[12px] leading-[18px] break-all text-fg">
-                            {secret}
-                        </code>
-                        <CopyButton value={secret} label="Copy secret" />
-                    </div>
-                </Card>
-            )}
-
-            {!can_manage && (
-                <Banner tone="info" title="Read only">
-                    You can see where alerts go. Only team owners and admins can add, change or test channels.
-                </Banner>
-            )}
-
-            <section aria-labelledby="channels-title" className="flex min-w-0 flex-col">
-                {channels.length === 0 ? (
-                    <>
-                        <h2 id="channels-title" className="sr-only">
-                            Channels
-                        </h2>
-                        <EmptyState
-                            icon="bell"
-                            title="No notification channels"
-                            level="h3"
-                            action={
-                                can_manage && !adding ? (
-                                    <Button onClick={openAddForm}>Add your first channel</Button>
-                                ) : undefined
-                            }
-                        >
-                            {can_manage
-                                ? 'Alerts only go to the Diary for now. Add Slack, Discord, Telegram, an email inbox or your own webhook.'
-                                : 'Alerts only go to the Diary for now. Ask a team owner or admin to add a channel.'}
-                        </EmptyState>
-                    </>
-                ) : (
-                    <Card>
-                        <CardHeader
-                            id="channels-title"
-                            title="Channels"
-                            icon="bell"
-                            description={plural(channels.length, 'channel')}
-                            actions={
-                                can_manage ? (
-                                    <Button
-                                        size="sm"
-                                        variant="default"
-                                        icon="bell"
-                                        id="add-channel-open"
-                                        onClick={openAddForm}
-                                        aria-expanded={adding}
-                                        aria-controls="add-channel-form"
-                                    >
-                                        Add channel
-                                    </Button>
-                                ) : undefined
-                            }
-                        />
-                        <ul className="flex flex-col px-2 pb-2">
-                            {channels.map((channel) => (
-                                <ChannelCard
-                                    key={channel.id}
-                                    channel={channel}
-                                    eventTypes={event_types}
-                                    types={channel_types}
-                                    label={label}
-                                    canManage={can_manage}
-                                    onTested={watch}
-                                />
-                            ))}
-                        </ul>
+                        <p>
+                            Choose events for each destination. Send a test after changing a channel and check recent
+                            deliveries for errors.
+                        </p>
+                    </Context>
+                }
+            >
+                {secret && (
+                    <Card
+                        as="section"
+                        tone="attention"
+                        aria-labelledby="secret-title"
+                        className="flex flex-col gap-3 px-4 py-3.5 ui-enter"
+                    >
+                        <div className="flex flex-col gap-0.5">
+                            <h2
+                                ref={secretRef}
+                                tabIndex={-1}
+                                id="secret-title"
+                                className="self-start rounded-sm text-title outline-offset-2"
+                            >
+                                Copy the signing secret
+                            </h2>
+                            <p className="text-[12.5px] text-fg-2">
+                                It is shown once. Your endpoint uses it to check the{' '}
+                                <code className="font-mono text-[12px] text-fg">X-Sokmo-Signature-256</code> header of
+                                every request.
+                            </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <code className="min-w-0 flex-[1_1_280px] rounded-md border border-line bg-panel px-3 py-[7px] font-mono text-[12px] leading-[18px] break-all text-fg">
+                                {secret}
+                            </code>
+                            <CopyButton value={secret} label="Copy secret" />
+                        </div>
                     </Card>
                 )}
-            </section>
 
-            {can_manage && adding && (
-                <AddChannel
-                    types={channel_types}
-                    eventTypes={event_types}
-                    signal={addSignal}
-                    onClose={() => {
-                        setAdding(false);
-                        // The form is gone; put focus back on what opened it.
-                        window.requestAnimationFrame(() => document.getElementById('add-channel-open')?.focus());
-                    }}
-                />
-            )}
+                {!can_manage && (
+                    <Banner tone="info" title="Read only">
+                        You can see where alerts go. Only team owners and admins can add, change or test channels.
+                    </Banner>
+                )}
 
-            <Deliveries deliveries={deliveries} label={label} />
+                <section aria-labelledby="channels-title" className="flex min-w-0 flex-col">
+                    {channels.length === 0 ? (
+                        <>
+                            <h2 id="channels-title" className="sr-only">
+                                Channels
+                            </h2>
+                            <EmptyState
+                                icon="bell"
+                                title="No notification channels"
+                                level="h3"
+                                action={
+                                    can_manage && !adding ? (
+                                        <Button id="add-channel-open" onClick={openAddForm}>
+                                            Add your first channel
+                                        </Button>
+                                    ) : undefined
+                                }
+                            >
+                                {can_manage
+                                    ? 'Alerts only go to the Diary for now. Add Slack, Discord, Telegram, an email inbox or your own webhook.'
+                                    : 'Alerts only go to the Diary for now. Ask a team owner or admin to add a channel.'}
+                            </EmptyState>
+                        </>
+                    ) : (
+                        <Card>
+                            <CardHeader
+                                id="channels-title"
+                                title="Channels"
+                                icon="bell"
+                                description={plural(channels.length, 'channel')}
+                                actions={
+                                    can_manage ? (
+                                        <Button
+                                            size="sm"
+                                            variant="default"
+                                            icon="bell"
+                                            id="add-channel-open"
+                                            onClick={openAddForm}
+                                            aria-expanded={adding}
+                                            aria-controls="add-channel-form"
+                                        >
+                                            Add channel
+                                        </Button>
+                                    ) : undefined
+                                }
+                            />
+                            <ul className="flex flex-col px-2 pb-2">
+                                {channels.map((channel) => (
+                                    <ChannelCard
+                                        key={channel.id}
+                                        channel={channel}
+                                        eventTypes={event_types}
+                                        types={channel_types}
+                                        label={label}
+                                        canManage={can_manage}
+                                        onTested={watch}
+                                    />
+                                ))}
+                            </ul>
+                        </Card>
+                    )}
+                </section>
+
+                {can_manage && adding && (
+                    <AddChannel
+                        types={channel_types}
+                        eventTypes={event_types}
+                        signal={addSignal}
+                        onClose={() => {
+                            setAdding(false);
+                            // The form is gone; put focus back on what opened it.
+                            window.requestAnimationFrame(() => document.getElementById('add-channel-open')?.focus());
+                        }}
+                    />
+                )}
+
+                <Deliveries deliveries={deliveries} label={label} />
+            </FormLayout>
         </>
     );
 }
@@ -532,17 +551,9 @@ function ChannelCard({ channel, eventTypes, types, label, canManage, onTested }:
                             : `Alerts stop going to ${channel.target} at once. You can add it again any time.`
                     }
                 >
-                    <div className="flex flex-wrap justify-end gap-2 pt-1">
+                    <ActionBar cancel={() => setAsking(null)} busy={busy !== null} focusCancel>
                         <Button
-                            variant="default"
-                            onClick={() => setAsking(null)}
-                            disabled={busy !== null}
-                            data-autofocus
-                        >
-                            Cancel
-                        </Button>
-                        <Button
-                            variant="danger"
+                            variant="destructive"
                             loading={busy !== null}
                             loadingText={asking === 'rotate' ? 'Rotating…' : 'Deleting…'}
                             onClick={() => {
@@ -554,7 +565,7 @@ function ChannelCard({ channel, eventTypes, types, label, canManage, onTested }:
                         >
                             {asking === 'rotate' ? 'Make a new secret' : 'Delete channel'}
                         </Button>
-                    </div>
+                    </ActionBar>
                 </Dialog>
             )}
         </li>
@@ -829,14 +840,11 @@ function AddChannel({ types, eventTypes, signal, onClose }: AddChannelProps) {
                     error={eventsError(errors)}
                 />
 
-                <div className="flex flex-wrap gap-2 border-t border-line pt-4">
+                <ActionBar sticky cancel={onClose} busy={form.processing}>
                     <Button type="submit" loading={form.processing} loadingText="Adding…">
                         Add channel
                     </Button>
-                    <Button variant="default" onClick={onClose} disabled={form.processing}>
-                        Cancel
-                    </Button>
-                </div>
+                </ActionBar>
             </form>
         </Card>
     );
@@ -989,14 +997,11 @@ function EditChannel({
                 onChange={(events) => form.setData('events', events)}
                 error={eventsError(errors)}
             />
-            <div className="flex flex-wrap gap-2">
+            <ActionBar sticky cancel={onDone} busy={form.processing}>
                 <Button type="submit" loading={form.processing} loadingText="Saving…" disabled={!form.isDirty}>
                     Save changes
                 </Button>
-                <Button variant="default" onClick={onDone} disabled={form.processing}>
-                    Cancel
-                </Button>
-            </div>
+            </ActionBar>
         </form>
     );
 }

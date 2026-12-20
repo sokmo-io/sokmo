@@ -6,7 +6,7 @@ import { cn } from '@/lib/cn';
 import { Icon, type IconSource } from './Icon';
 import { Spinner } from './Spinner';
 
-export type ButtonVariant = 'primary' | 'default' | 'danger' | 'invisible';
+export type ButtonVariant = 'primary' | 'default' | 'danger' | 'destructive' | 'invisible';
 export type ButtonSize = 'sm' | 'md' | 'lg';
 
 // The primary button is the brand green with white on it (5.4:1 dark, 5.8:1 light).
@@ -15,6 +15,7 @@ const variants: Record<ButtonVariant, string> = {
         'border-transparent bg-accent text-fg-on-accent shadow-[inset_0_1px_0_rgb(255_255_255/0.12)] hover:bg-accent-hover active:bg-accent-active [&_svg]:text-fg-on-accent',
     default:
         'border-line-strong/70 bg-subtle text-fg hover:border-line-strong hover:bg-raised [&_svg]:text-fg-2 light:bg-panel light:hover:bg-subtle',
+    destructive: 'border-transparent bg-destructive text-white hover:bg-destructive-hover [&_svg]:text-white',
     danger: 'border-danger-line bg-transparent text-danger-fg hover:bg-danger-muted [&_svg]:text-danger-fg',
     invisible: 'border-transparent bg-transparent text-fg-2 hover:bg-hover hover:text-fg [&_svg]:text-current',
 };

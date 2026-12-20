@@ -1,3 +1,4 @@
+import { ActionBar } from '@/components/ActionBar';
 import { CopyButton } from '@/components/Actions';
 import { AuthFrame } from '@/components/AuthFrame';
 import { Button } from '@/components/Button';
@@ -63,9 +64,11 @@ export default function Error({ status, error, request_id }: ErrorPageProps) {
                     <p className="text-[13px] leading-relaxed text-pretty text-fg-muted">{copy.body}</p>
                 </div>
                 {request_id && code >= 500 && <RequestId id={request_id} />}
-                <Button href="/" variant="default" icon="overview">
-                    Back to the overview
-                </Button>
+                <ActionBar>
+                    <Button href="/" icon="overview">
+                        Back to the overview
+                    </Button>
+                </ActionBar>
             </div>
         </AuthFrame>
     );

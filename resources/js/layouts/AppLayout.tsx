@@ -1,5 +1,6 @@
+import { ListOrigin } from '@/components/PageHeader';
 import { Link, router, usePage } from '@inertiajs/react';
-import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type ContextType, type ReactNode, type RefObject } from 'react';
 
 import { Help, Menu, Search } from '@/components/icons';
 
@@ -51,10 +52,33 @@ function PageFrame({ component, children }: { component: string; children: React
 export default function AppLayout({ children }: { children: ReactNode }) {
     const [crumbSlot, setCrumbSlot] = useState<HTMLElement | null>(null);
     const {
+        url,
         component,
         props: { auth, team },
     } = usePage();
     const workspace = auth?.user && team ? `${auth.user.id}:${team.id}` : null;
+    const [origin, setOrigin] = useState<ContextType<typeof ListOrigin>>(null);
+    const path = url.split(/[?#]/)[0];
+    useEffect(
+        () =>
+            router.on('start', ({ detail: { visit } }) => {
+                if (visit.method !== 'get' || visit.url.pathname === location.pathname) return;
+                const { pathname, search } = location;
+                if (
+                    (pathname === '/sites' || pathname === '/servers') &&
+                    visit.url.pathname.startsWith(pathname + '/')
+                ) {
+                    setOrigin({
+                        path: pathname,
+                        href: pathname + search,
+                        scroll: window.scrollY,
+                        destination: visit.url.pathname,
+                        workspace,
+                    });
+                } else setOrigin(null);
+            }),
+        [workspace],
+    );
     const [collapsed, setCollapsed] = useSidebarCollapsed();
     const [drawerOpen, setDrawerOpen] = useState(false);
     const menuButton = useRef<HTMLButtonElement>(null);
@@ -69,17 +93,30 @@ export default function AppLayout({ children }: { children: ReactNode }) {
         wasOpen.current = drawerOpen;
     }, [drawerOpen]);
 
-    // `[` folds and unfolds the sidebar. No animation: it is a keyboard
-    // shortcut, and it should feel instant.
-    useHotkey(
-        '[',
-        () => {
-            if (window.matchMedia(DESKTOP).matches) {
-                setCollapsed(!collapsed);
-            }
-        },
-        { description: 'Fold the sidebar', group: 'General' },
-    );
+    const toggleRail = useCallback(() => {
+        if (window.matchMedia(DESKTOP).matches) setCollapsed(!collapsed);
+    }, [collapsed, setCollapsed]);
+    useHotkey('[', toggleRail, { description: 'Fold the sidebar', group: 'General' });
+    useEffect(() => {
+        function shortcut(event: KeyboardEvent) {
+            if (
+                event.defaultPrevented ||
+                event.isComposing ||
+                event.altKey ||
+                event.shiftKey ||
+                !(event.metaKey || event.ctrlKey) ||
+                event.key.toLowerCase() !== 'b' ||
+                !window.matchMedia(DESKTOP).matches ||
+                document.querySelector('dialog[open]') ||
+                (event.target instanceof HTMLElement && event.target.closest('input,textarea,[contenteditable]'))
+            )
+                return;
+            event.preventDefault();
+            if (!event.repeat) toggleRail();
+        }
+        window.addEventListener('keydown', shortcut);
+        return () => window.removeEventListener('keydown', shortcut);
+    }, [toggleRail]);
     useGlobalHotkeys();
 
     return (
@@ -97,7 +134,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                     aria-label="Sidebar"
                     className={cn(
                         // Pinned to the viewport at full height: the rule runs top to bottom and the
-                        // footer (who is signed in, theme, collapse) stays at the bottom while the page scrolls.
+                        // account menu stays at the bottom while the page scrolls.
                         'sticky top-0 z-20 hidden h-dvh shrink-0 self-start overflow-y-auto overscroll-contain border-r border-line bg-sunken lg:block',
                         collapsed ? 'w-[52px]' : 'w-[232px]',
                     )}
@@ -107,17 +144,21 @@ export default function AppLayout({ children }: { children: ReactNode }) {
 
                 <div className="flex min-w-0 flex-1 flex-col">
                     <TopBar slotRef={setCrumbSlot} />
-                    <MobileBar drawerOpen={drawerOpen} onOpen={() => setDrawerOpen(true)} menuButton={menuButton} />
-                    <MobileTabs />
+                    <MobileBar />
+                    <MobileTabs drawerOpen={drawerOpen} onOpen={() => setDrawerOpen(true)} menuButton={menuButton} />
 
                     <div id="connection-notice" className="px-3 empty:hidden" />
                     <main
                         id="main"
                         tabIndex={-1}
-                        className="relative flex w-full max-w-[1408px] flex-col gap-3.5 px-3.5 pt-4 pb-20 outline-none sm:px-6 sm:pt-[22px] lg:pb-12"
+                        className="relative mx-auto flex w-full max-w-[1408px] flex-col gap-3.5 px-3.5 pt-4 pb-20 outline-none sm:px-6 sm:pt-[22px] lg:pb-12"
                     >
                         <PageFrame key={`${workspace}-${component}`} component={component}>
-                            {children}
+                            <ListOrigin.Provider
+                                value={origin?.workspace === workspace && origin.destination === path ? origin : null}
+                            >
+                                {children}
+                            </ListOrigin.Provider>
                         </PageFrame>
                     </main>
                 </div>
@@ -165,6 +206,10 @@ const pageTitles: Record<string, string> = {
     'Sites/Create': 'Create a site',
     'Agents/Index': 'Agents',
     'Audit/Index': 'Diary',
+    'Settings/Profile': 'Profile',
+    'Settings/Team': 'Team',
+    'Settings/SshKeys': 'SSH keys',
+    'Settings/About': 'About',
     'Settings/GitHub': 'GitHub',
     'Settings/Security': 'Security',
     'Settings/Notifications': 'Notifications',
@@ -192,30 +237,10 @@ function usePageTitle(): string {
     return pageTitles[page.component] ?? '';
 }
 
-/** Phones and tablets: the menu, the current page's name and search. */
-function MobileBar({
-    drawerOpen,
-    onOpen,
-    menuButton,
-}: {
-    drawerOpen: boolean;
-    onOpen: () => void;
-    menuButton: RefObject<HTMLButtonElement | null>;
-}) {
+function MobileBar() {
     const title = usePageTitle();
     return (
         <header className="sticky top-0 z-30 flex h-[52px] items-center gap-1 border-b border-line bg-(--s-topbar) px-2 backdrop-blur-md sm:px-4 lg:hidden">
-            <button
-                ref={menuButton}
-                type="button"
-                onClick={onOpen}
-                aria-haspopup="dialog"
-                aria-expanded={drawerOpen}
-                aria-label="Menu"
-                className="grid size-10 place-items-center rounded-md text-fg-muted hover:bg-hover hover:text-fg"
-            >
-                <Menu size={18} aria-hidden="true" />
-            </button>
             <Link
                 href="/"
                 className="flex h-10 shrink-0 items-center gap-2 rounded-md px-1.5"
@@ -382,34 +407,36 @@ const tabs: Array<{ label: string; href: string; icon: IconName; match: string[]
     { label: 'Sites', href: '/sites', icon: 'site', match: ['/sites'] },
     { label: 'Servers', href: '/servers', icon: 'server', match: ['/servers'] },
     { label: 'Deploys', href: '/audit?q=deploy', icon: 'deploy', match: ['/deployments'] },
-    { label: 'Diary', href: '/audit', icon: 'diary', match: ['/audit'] },
-    { label: 'Agents', href: '/agents', icon: 'agent', match: ['/agents'] },
 ];
 
-/** Phones and tablets: the sections as a row of tabs under the bar, scrolled sideways within itself. */
-function MobileTabs() {
+function MobileTabs({
+    drawerOpen,
+    onOpen,
+    menuButton,
+}: {
+    drawerOpen: boolean;
+    onOpen: () => void;
+    menuButton: RefObject<HTMLButtonElement | null>;
+}) {
     const page = usePage();
     const [path, query = ''] = page.url.split('?');
     const deploysFilter = path === '/audit' && new URLSearchParams(query).get('q') === 'deploy';
     return (
-        <nav
-            aria-label="Sections"
-            className="flex gap-1 overflow-x-auto border-b border-line px-3.5 py-2 [scrollbar-width:none] lg:hidden"
-        >
+        <nav aria-label="Sections" className="grid grid-cols-5 border-b border-line px-1 py-1 lg:hidden">
             {tabs.map((tab) => {
                 let current =
                     tab.href === '/'
                         ? path === '/'
                         : tab.match.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
                 if (tab.label === 'Deploys') current = current || deploysFilter;
-                if (tab.label === 'Diary') current = current && !deploysFilter;
+
                 return (
                     <Link
                         key={tab.label}
                         href={tab.href}
                         aria-current={current ? 'page' : undefined}
                         className={cn(
-                            'flex h-[30px] shrink-0 items-center gap-[7px] rounded-md px-2.5 text-[12.5px] transition-colors duration-[120ms]',
+                            'flex min-h-11 flex-col items-center justify-center gap-1 rounded-md text-[11px] sm:flex-row sm:text-ui transition-colors duration-[120ms]',
                             current ? 'bg-accent-muted text-fg' : 'text-fg-2 hover:bg-hover hover:text-fg',
                         )}
                     >
@@ -418,6 +445,22 @@ function MobileTabs() {
                     </Link>
                 );
             })}
+            <button
+                ref={menuButton}
+                type="button"
+                onClick={onOpen}
+                aria-haspopup="dialog"
+                aria-expanded={drawerOpen}
+                className={cn(
+                    'flex min-h-11 flex-col items-center justify-center gap-1 rounded-md text-[11px] sm:flex-row sm:text-ui',
+                    path.startsWith('/settings') || path === '/agents' || (path === '/audit' && !deploysFilter)
+                        ? 'bg-accent-muted text-fg'
+                        : 'text-fg-2 hover:bg-hover',
+                )}
+            >
+                <Menu size={16} />
+                More
+            </button>
         </nav>
     );
 }

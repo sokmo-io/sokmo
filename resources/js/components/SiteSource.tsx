@@ -1,3 +1,4 @@
+import { ActionBar } from '@/components/ActionBar';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
@@ -81,7 +82,7 @@ export function GitHubError({ status, retry }: { status: number; retry: () => vo
                 : status === 409 || status === 404
                   ? 'Check your GitHub connection and repository access.'
                   : 'Couldn’t reach GitHub.'}
-            <Button size="sm" onClick={retry}>
+            <Button variant="default" size="sm" onClick={retry}>
                 Try again
             </Button>
             <Button size="sm" href="/settings/github" variant="invisible">
@@ -214,7 +215,7 @@ export function DnsHelp({
     }, [query, retry]);
     if (!server) return null;
     return (
-        <div className="-mt-3 flex flex-col items-start gap-2 text-xs text-fg-muted">
+        <div className="flex flex-col items-start gap-2 text-xs text-fg-muted">
             <div role="status" className="w-full [overflow-wrap:anywhere]">
                 {loading && 'Checking DNS…'}
                 {error && (
@@ -225,9 +226,9 @@ export function DnsHelp({
                 )}
                 {data && <DnsAnswer answer={data} />}
             </div>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex w-full flex-wrap justify-end gap-2">
                 {ip && domain !== temporaryAddress(ip) && (
-                    <Button size="sm" onClick={() => fill(temporaryAddress(ip))}>
+                    <Button variant="default" size="sm" onClick={() => fill(temporaryAddress(ip))}>
                         Use a temporary address
                     </Button>
                 )}
@@ -242,7 +243,13 @@ export function DnsHelp({
 }
 
 export function DnsAnswer({ answer }: { answer: Answer }) {
-    if (answer.status === 'matches') return <span className="text-success-fg">Points to {answer.value} ✓</span>;
+    if (answer.status === 'matches')
+        return (
+            <>
+                <span className="text-success-fg">Points to {answer.value}</span>
+                <RecordToAdd {...answer} />
+            </>
+        );
 
     return (
         <>
@@ -302,7 +309,7 @@ export function WorkflowHelp(props: Build) {
     const url =
         'https://github.com/' + props.repository + '/new/' + props.branch + '?filename=.github/workflows/sokmo.yml';
     return (
-        <Card as="aside" className="min-w-0 flex-[1_1_330px]">
+        <Card as="section">
             <CardHeader icon="github" title="This repo needs a build workflow" />
             <div className="flex flex-col gap-3 border-t border-line p-4 text-[12.5px] leading-relaxed text-fg-muted">
                 <p>You can create the site now. The first deploy waits for a build.</p>
@@ -312,12 +319,12 @@ export function WorkflowHelp(props: Build) {
                             Copy this file and commit it to{' '}
                             <code className="text-fg [overflow-wrap:anywhere]">{props.branch}</code> on GitHub.
                         </p>
-                        <div className="flex flex-wrap gap-2">
+                        <ActionBar>
                             <CopyButton value={file} />
                             <Button external newTab href={url}>
                                 Open on GitHub
                             </Button>
-                        </div>
+                        </ActionBar>
                         <details>
                             <summary className="cursor-pointer font-mono text-xs text-fg">
                                 .github/workflows/sokmo.yml

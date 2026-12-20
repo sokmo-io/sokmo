@@ -1,7 +1,11 @@
+import { StatusChip } from '@/components/SettingsNav';
+import { useFocusFirstError } from '@/hooks/useFocusFirstError';
+import { FormLayout, Context } from '@/layouts/FormLayout';
+import { ActionBar } from '@/components/ActionBar';
 import { Field, TextInput } from '@/components/Field';
 import { router, useHttp, usePage, useForm, Link } from '@inertiajs/react';
 import { commandFor, handoff, type InstallCommand } from '@/lib/installCommand';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useRef, useEffect, useState, type ReactNode } from 'react';
 
 import { ConfirmButton, CopyButton } from '@/components/Actions';
 import { Badge, StateLabel } from '@/components/Badge';
@@ -12,7 +16,7 @@ import { Dialog } from '@/components/Dialog';
 import { EmptyState } from '@/components/EmptyState';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Check, ChevronRight, Plus, X } from '@/components/icons';
-import { ProviderChip, providerName } from '@/components/icons/Chips';
+import { ProviderChip, providerName, RuntimeChip } from '@/components/icons/Chips';
 import { copyText, Ident, sshCommand } from '@/components/Ident';
 import { Kpi, type KpiTone } from '@/components/Kpi';
 import { Menu, type MenuItem } from '@/components/Menu';
@@ -169,28 +173,39 @@ export default function ServersShow({
                     actions={waiting && canManage && <EditServer server={server} />}
                 />
                 {canManage ? (
-                    <section className="grid max-w-xl justify-items-start gap-3">
-                        {accessCheck}
-                        {accessBlocked && (
-                            <p className="text-ui text-attention-fg">
-                                No matching owner key found. Check both copies of your key.
-                            </p>
-                        )}
-                        {[...new Set(startMessages.filter(Boolean))].map((message) => (
-                            <p role="alert" key={message} className="text-ui text-attention-fg">
-                                {message}
-                            </p>
-                        ))}
-                        <Button variant="primary" loading={starting} onClick={provision}>
-                            Continue setup
-                        </Button>
-                        {waiting && (
-                            <details className="group">
-                                <Summary>Server options</Summary>
-                                <RemoveServerButton server={server} disabled={false} />
-                            </details>
-                        )}
-                    </section>
+                    <FormLayout aside={<ConnectionStatus server={server} />}>
+                        <Card>
+                            <CardHeader
+                                title="Confirm access"
+                                icon="ssh-key"
+                                description="Check your recovery options before setup"
+                            />
+                            <div className="grid gap-3 p-4">
+                                {accessCheck}
+                                {accessBlocked && (
+                                    <p className="text-ui text-attention-fg">
+                                        No matching owner key found. Check both copies of your key.
+                                    </p>
+                                )}
+                                {[...new Set(startMessages.filter(Boolean))].map((message) => (
+                                    <p role="alert" key={message} className="text-ui text-attention-fg">
+                                        {message}
+                                    </p>
+                                ))}
+                                <ActionBar cancel="/servers" busy={starting}>
+                                    <Button variant="primary" loading={starting} onClick={provision}>
+                                        Continue setup
+                                    </Button>
+                                </ActionBar>
+                                {waiting && (
+                                    <details className="group">
+                                        <Summary>Server options</Summary>
+                                        <RemoveServerButton server={server} disabled={false} />
+                                    </details>
+                                )}
+                            </div>
+                        </Card>
+                    </FormLayout>
                 ) : (
                     <ReadOnlyNote>An owner or admin needs to confirm access.</ReadOnlyNote>
                 )}
@@ -270,7 +285,6 @@ export default function ServersShow({
                         {provider && (
                             <span className="inline-flex items-center gap-1.5 font-sans">
                                 <ProviderChip provider={server.provider} />
-                                {server.provider === 'custom' ? 'Own server' : provider}
                             </span>
                         )}
                         {server.created_at && (
@@ -281,12 +295,12 @@ export default function ServersShow({
                 actions={
                     <>
                         {waiting && canManage && <EditServer server={server} />}
+                        <Menu label={`More actions for ${server.name}`} items={menu} />
                         {ready && canManage && sites.length > 0 && (
                             <Button href={`/sites/create?server=${server.id}`} icon="site" variant="primary">
                                 Add a site
                             </Button>
                         )}
-                        <Menu label={`More actions for ${server.name}`} items={menu} />
                     </>
                 }
             />
@@ -294,6 +308,7 @@ export default function ServersShow({
             {ready && sites.length === 0 && (
                 <Card>
                     <CardHeader
+                        icon="site"
                         title="Ready for your first site"
                         actions={
                             canManage && (
@@ -307,76 +322,90 @@ export default function ServersShow({
             )}
 
             {waiting && (
-                <Card as="section" aria-labelledby="access-title">
-                    <CardHeader
-                        id="access-title"
-                        title="Authorize Sokmo, then press Start"
-                        description="two steps, then the server sets itself up"
-                    />
-                    <ol className="flex list-none flex-col divide-y divide-line-muted border-t border-line">
-                        <li className="flex gap-3 px-4 py-4">
-                            <StepNumber n={1} />
-                            <div className="flex min-w-0 flex-auto flex-col gap-2.5">
-                                <p className="text-[13px] leading-relaxed">
-                                    Add Sokmo&apos;s key to <strong className="font-semibold">root</strong>&apos;s{' '}
-                                    <InlineCode>~/.ssh/authorized_keys</InlineCode> on{' '}
-                                    <InlineCode>{server.ip_address}</InlineCode>. On DigitalOcean you can also paste it
-                                    as an SSH key when you create the droplet.
-                                </p>
-                                {server.public_key ? (
-                                    <>
-                                        <PublicKey value={server.public_key} />
-                                        <p className="text-[12.5px] text-fg-muted">
-                                            Already on the server as root? This adds the key and nothing else:
-                                        </p>
-                                        <CommandBox value={authorizeCommand(server.public_key)} label="Copy command" />
-                                    </>
-                                ) : (
-                                    <Banner tone="danger">
-                                        This server has no key yet. Reload the page; if it stays empty, add the server
-                                        again.
-                                    </Banner>
-                                )}
-                            </div>
-                        </li>
-                        <li className="flex gap-3 px-4 py-4">
-                            <StepNumber n={2} />
-                            <div className="flex min-w-0 flex-auto flex-col items-start gap-3">
-                                <p className="text-[13px] leading-relaxed">
-                                    Press Start. Sokmo connects over SSH
-                                    {server.ssh_port && server.ssh_port !== 22 ? ` on port ${server.ssh_port}` : ''} and
-                                    works through the eight steps below.
-                                </p>
-                                {canManage ? (
-                                    <>
-                                        {accessCheck}
-                                        <FormAlert title="Couldn’t start" messages={startMessages} />
-                                        <Button
-                                            icon="deploy"
-                                            variant="primary"
-                                            onClick={provision}
-                                            loading={starting}
-                                            loadingText="Starting…"
-                                        >
-                                            Start provisioning
-                                        </Button>
-                                    </>
-                                ) : (
-                                    <ReadOnlyNote>Only owners and admins can start provisioning.</ReadOnlyNote>
-                                )}
-                            </div>
-                        </li>
-                    </ol>
-                    <details className="group border-t border-line">
-                        <Summary>What happens next</Summary>
-                        <Timeline items={items} />
-                    </details>
-                </Card>
+                <FormLayout
+                    aside={
+                        <Card>
+                            <CardHeader title="What happens next" icon="system" description="Provisioning steps" />
+                            <Timeline items={items} />
+                        </Card>
+                    }
+                >
+                    <Card as="section" aria-labelledby="access-title">
+                        <CardHeader
+                            id="access-title"
+                            icon="ssh-key"
+                            title="Authorize Sokmo, then press Start"
+                            description="two steps, then the server sets itself up"
+                        />
+                        <ol className="flex list-none flex-col divide-y divide-line-muted border-t border-line">
+                            <li className="flex gap-3 px-4 py-4">
+                                <StepNumber n={1} />
+                                <div className="flex min-w-0 flex-auto flex-col gap-2.5">
+                                    <p className="text-[13px] leading-relaxed">
+                                        Add Sokmo&apos;s key to <strong className="font-semibold">root</strong>&apos;s{' '}
+                                        <InlineCode>~/.ssh/authorized_keys</InlineCode> on{' '}
+                                        <InlineCode>{server.ip_address}</InlineCode>. On DigitalOcean you can also paste
+                                        it as an SSH key when you create the droplet.
+                                    </p>
+                                    {server.public_key ? (
+                                        <>
+                                            <PublicKey value={server.public_key} />
+                                            <p className="text-[12.5px] text-fg-muted">
+                                                Already on the server as root? This adds the key and nothing else:
+                                            </p>
+                                            <CommandBox
+                                                value={authorizeCommand(server.public_key)}
+                                                label="Copy command"
+                                            />
+                                        </>
+                                    ) : (
+                                        <Banner tone="danger">
+                                            This server has no key yet. Reload the page; if it stays empty, add the
+                                            server again.
+                                        </Banner>
+                                    )}
+                                </div>
+                            </li>
+                            <li className="flex gap-3 px-4 py-4">
+                                <StepNumber n={2} />
+                                <div className="flex min-w-0 flex-auto flex-col items-start gap-3">
+                                    <p className="text-[13px] leading-relaxed">
+                                        Press Start. Sokmo connects over SSH
+                                        {server.ssh_port && server.ssh_port !== 22
+                                            ? ` on port ${server.ssh_port}`
+                                            : ''}{' '}
+                                        and works through the eight steps below.
+                                    </p>
+                                    {canManage ? (
+                                        <>
+                                            {accessCheck}
+                                            <FormAlert title="Couldn’t start" messages={startMessages} />
+                                            <ActionBar cancel="/servers" busy={starting}>
+                                                <Button
+                                                    icon="deploy"
+                                                    variant="primary"
+                                                    onClick={provision}
+                                                    loading={starting}
+                                                    loadingText="Starting…"
+                                                >
+                                                    Start provisioning
+                                                </Button>
+                                            </ActionBar>
+                                        </>
+                                    ) : (
+                                        <ReadOnlyNote>Only owners and admins can start provisioning.</ReadOnlyNote>
+                                    )}
+                                </div>
+                            </li>
+                        </ol>
+                    </Card>
+                </FormLayout>
             )}
 
             {(provisioning || failed) && (
                 <Card as="section" aria-labelledby="setup-title" className={cn(failed && 'border-danger-line')}>
                     <CardHeader
+                        icon="server"
                         id="setup-title"
                         title={
                             hostKeyMismatch
@@ -427,12 +456,7 @@ export default function ServersShow({
                             {canManage ? (
                                 <>
                                     <FormAlert title="Couldn’t retry" messages={startMessages} />
-                                    <div className="flex flex-wrap gap-2">
-                                        {hostKeyMismatch && (
-                                            <Button href="#host-key" icon="firewall">
-                                                Check the host key
-                                            </Button>
-                                        )}
+                                    <ActionBar>
                                         <Button
                                             icon="rollback"
                                             variant={hostKeyMismatch ? 'default' : 'primary'}
@@ -442,7 +466,12 @@ export default function ServersShow({
                                         >
                                             Retry
                                         </Button>
-                                    </div>
+                                        {hostKeyMismatch && (
+                                            <Button href="#host-key" icon="firewall">
+                                                Check the host key
+                                            </Button>
+                                        )}
+                                    </ActionBar>
                                 </>
                             ) : (
                                 <ReadOnlyNote>Only owners and admins can retry provisioning.</ReadOnlyNote>
@@ -454,7 +483,7 @@ export default function ServersShow({
 
             {ready && (
                 <Card>
-                    <CardHeader title="Panel SSH access" />
+                    <CardHeader icon="ssh-key" title="Panel SSH access" />
                     <div
                         className="flex flex-col items-start gap-3 px-4 pb-4 text-[13px] text-fg-muted"
                         aria-live="polite"
@@ -500,31 +529,31 @@ export default function ServersShow({
                                     </details>
                                 )}
                                 {canManage && (
-                                    <Button
-                                        loading={server.switching_agent || starting}
-                                        loadingText="Switching…"
-                                        onClick={() =>
-                                            router.post(
-                                                `/servers/${server.id}/agent`,
-                                                {},
-                                                {
-                                                    preserveScroll: true,
-                                                    onStart: () => setStarting(true),
-                                                    onFinish: () => setStarting(false),
-                                                },
-                                            )
-                                        }
-                                    >
-                                        Switch to the Sokmo agent
-                                    </Button>
+                                    <ActionBar>
+                                        <Button
+                                            loading={server.switching_agent || starting}
+                                            loadingText="Switching…"
+                                            onClick={() =>
+                                                router.post(
+                                                    `/servers/${server.id}/agent`,
+                                                    {},
+                                                    {
+                                                        preserveScroll: true,
+                                                        onStart: () => setStarting(true),
+                                                        onFinish: () => setStarting(false),
+                                                    },
+                                                )
+                                            }
+                                        >
+                                            Switch to the Sokmo agent
+                                        </Button>
+                                    </ActionBar>
                                 )}
                             </>
                         )}
                     </div>
                 </Card>
             )}
-
-            {ready && <Maintenance server={server} canManage={canManage} />}
 
             {panel_ip_missing && ready && (
                 <section aria-labelledby="panel-ip-title">
@@ -551,6 +580,7 @@ export default function ServersShow({
             )}
 
             {ready && <Health metrics={metrics} onFix={canManage ? setFix : undefined} siteCount={sites.length} />}
+            {ready && <Maintenance server={server} canManage={canManage} sites={sites} />}
 
             {sites.length > 0 && (
                 <Card as="section" aria-labelledby="sites-title">
@@ -576,13 +606,15 @@ export default function ServersShow({
                     />
 
                     <>
-                        <div className="px-4 pb-3">
-                            <CellGrid
-                                cells={orderedSites.map((site) => siteCell(site, server.name))}
-                                size="small"
-                                label={`Sites on ${server.name}`}
-                            />
-                        </div>
+                        {orderedSites.length > 5 && (
+                            <div className="px-4 pb-3">
+                                <CellGrid
+                                    cells={orderedSites.map((site) => siteCell(site, server.name))}
+                                    size="small"
+                                    label={`Sites on ${server.name}`}
+                                />
+                            </div>
+                        )}
                         <ul
                             className="flex flex-col divide-y border-t border-line"
                             aria-label={`Sites on ${server.name}`}
@@ -745,12 +777,9 @@ function FixDialog({
                     {command}
                 </code>
             </div>
-            <div className="flex flex-wrap justify-end gap-2 pt-1">
-                <Button variant="default" onClick={onClose} data-autofocus>
-                    Close
-                </Button>
+            <ActionBar cancel={onClose} focusCancel>
                 <Button
-                    variant="default"
+                    variant="primary"
                     onClick={() => {
                         copyText(command, 'the command');
                         onClose();
@@ -758,7 +787,7 @@ function FixDialog({
                 >
                     Copy the command
                 </Button>
-            </div>
+            </ActionBar>
         </Dialog>
     );
 }
@@ -1427,7 +1456,7 @@ function StepOutput({ output, open }: { output: string; open: boolean }) {
     );
 }
 
-function Maintenance({ server, canManage }: { server: ServerDetail; canManage: boolean }) {
+function Maintenance({ server, canManage, sites }: { server: ServerDetail; canManage: boolean; sites: SiteUnit[] }) {
     const [busy, setBusy] = useState(false);
     const errors = usePage().props.errors as Record<string, string | undefined> | undefined;
     const enrolled = server.ssh_user === 'sokmo' && !server.public_key && !server.switching_agent;
@@ -1444,8 +1473,8 @@ function Maintenance({ server, canManage }: { server: ServerDetail; canManage: b
     }
     return (
         <Card>
-            <CardHeader title="Server maintenance" />
-            <div className="flex flex-col items-start gap-3 px-4 pb-4 text-[13px] text-fg-muted">
+            <CardHeader icon="settings" title="Server maintenance" description="Update windows and service restarts" />
+            <div className="divide-y divide-line border-t border-line px-4 text-ui text-fg">
                 {server.tuning_error && (
                     <Banner tone="warning" title="Some server settings need attention">
                         <span className="block font-mono whitespace-pre-wrap [overflow-wrap:anywhere]">
@@ -1454,49 +1483,67 @@ function Maintenance({ server, canManage }: { server: ServerDetail; canManage: b
                         Review the listed settings with your server administrator. Sokmo retries every hour.
                     </Banner>
                 )}
-                <p>Restart for kernel updates at 03:30 (server time) when needed</p>
-                {!enrolled ? (
-                    <p>Available after switching to the Sokmo agent.</p>
-                ) : (
-                    <>
-                        <p>
-                            <strong>{server.reboot_window ? 'On' : 'Off'}</strong> · Ubuntu can also request a reboot
-                            for other security updates. All sites go offline briefly during a reboot.
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-2 py-3">
+                    <div className="min-w-0 flex-[1_1_180px]">
+                        <p className="flex flex-wrap items-center gap-2 font-medium">
+                            Automatic reboots
+                            <StatusChip tone={server.reboot_window ? 'ok' : 'muted'}>
+                                {server.reboot_window ? 'On' : 'Off'}
+                            </StatusChip>
                         </p>
-                        {canManage && (
-                            <Button
-                                loading={busy}
-                                onClick={() => apply(server.reboot_window ? 'disable_reboots' : 'enable_reboots')}
+                        <p className="mt-1 text-xs text-fg-muted">
+                            {enrolled
+                                ? 'At 03:30 server time when security updates require a restart.'
+                                : 'Available after switching to the Sokmo agent.'}
+                        </p>
+                    </div>
+                    {canManage && enrolled && (
+                        <ConfirmButton
+                            question={`Turn ${server.reboot_window ? 'off' : 'on'} automatic reboots for ${server.name}?`}
+                            description={
+                                server.reboot_window ? (
+                                    'You will need to reboot manually after updates that require it.'
+                                ) : (
+                                    <>
+                                        Ubuntu may restart at 03:30 server time after a kernel or security update.
+                                        {sites.length > 0 && (
+                                            <p className="mt-2 [overflow-wrap:anywhere]">
+                                                Briefly offline · {sites.map((site) => site.domain).join(', ')}
+                                            </p>
+                                        )}
+                                    </>
+                                )
+                            }
+                            confirmLabel={server.reboot_window ? 'Turn off' : 'Turn on'}
+                            busy={busy}
+                            onConfirm={() => apply(server.reboot_window ? 'disable_reboots' : 'enable_reboots')}
+                        >
+                            Configure
+                        </ConfirmButton>
+                    )}
+                </div>
+                {server.postgres_restart_pending && (
+                    <div className="flex flex-wrap items-center gap-3 py-3">
+                        <div className="flex-[1_1_180px]">
+                            <RuntimeChip runtime="postgresql" />
+                            <p className="mt-1 text-xs text-attention-fg">Restart needed to apply database settings.</p>
+                        </div>
+                        {enrolled && canManage && (
+                            <ConfirmButton
+                                question={`Restart PostgreSQL on ${server.name}?`}
+                                description="This closes all active database connections and interrupts transactions."
+                                confirmLabel="Restart PostgreSQL"
+                                busyLabel="Restarting…"
+                                busy={busy}
+                                onConfirm={() => apply('restart_postgres')}
                             >
-                                {server.reboot_window ? 'Turn off automatic reboots' : 'Turn on automatic reboots'}
-                            </Button>
+                                Restart PostgreSQL
+                            </ConfirmButton>
                         )}
-                        {server.postgres_restart_pending && (
-                            <>
-                                <Banner tone="warning" title="PostgreSQL restart needed">
-                                    Database settings will take effect at the next restart. Choose a quiet time because
-                                    restarting disconnects all sites on this server.
-                                </Banner>
-                                {canManage && (
-                                    <ConfirmButton
-                                        question={`Restart PostgreSQL on ${server.name}?`}
-                                        description="This closes all active database connections and interrupts transactions."
-                                        confirmLabel="Restart PostgreSQL"
-                                        busyLabel="Restarting…"
-                                        busy={busy}
-                                        onConfirm={() => apply('restart_postgres')}
-                                    >
-                                        Restart PostgreSQL
-                                    </ConfirmButton>
-                                )}
-                            </>
-                        )}
-                        {!canManage && (
-                            <ReadOnlyNote>Only owners and admins can change maintenance settings.</ReadOnlyNote>
-                        )}
-                        <FormAlert title="Couldn’t apply the change" messages={[errors?.operation]} />
-                    </>
+                    </div>
                 )}
+                {!canManage && <ReadOnlyNote>Only owners and admins can change maintenance settings.</ReadOnlyNote>}
+                <FormAlert title="Couldn’t apply the change" messages={[errors?.operation]} />
             </div>
         </Card>
     );
@@ -1624,7 +1671,7 @@ function RetrustButton({ server, mismatch }: { server: ServerDetail; mismatch: b
     }
 
     return (
-        <div data-retrust className="flex flex-col items-start gap-2.5">
+        <div data-retrust className="ml-auto flex flex-col items-end gap-2.5">
             <FormAlert title="Couldn’t re-trust it" messages={[error, pageErrors?.server]} />
             <ConfirmButton
                 icon="firewall"
@@ -1749,7 +1796,7 @@ function ReadOnlyNote({ children }: { children: ReactNode }) {
 /** A long single line (a key, a command) that wraps, with a copy button beside it (under it on phones). */
 function CommandBox({ value, label, primary = false }: { value: string; label: string; primary?: boolean }) {
     return (
-        <div className="flex flex-wrap items-start gap-2">
+        <div className="flex flex-wrap items-start justify-end gap-2">
             <code className="min-w-0 flex-[1_1_260px] select-all rounded-md border border-line bg-code px-3 py-2 font-mono text-[11.5px] leading-relaxed break-all text-code-fg">
                 {value}
             </code>
@@ -1762,6 +1809,38 @@ function PublicKey({ value }: { value: string }) {
     return <CommandBox value={value.trim()} label="Copy key" />;
 }
 
+function ConnectionStatus({ server, expired = false }: { server: ServerDetail; expired?: boolean }) {
+    const state = server.connection;
+    return (
+        <Context icon="health" title="Connection checks">
+            <div role="status">
+                {state?.failures.length ? (
+                    <Banner tone="warning" title="Fix these checks first">
+                        <ul className="list-disc pl-4">
+                            {state.failures.map((hint) => (
+                                <li key={hint}>{hint}</li>
+                            ))}
+                        </ul>
+                    </Banner>
+                ) : state?.reported ? (
+                    <p className="text-success-fg">Server checks passed · {server.ip_address}</p>
+                ) : state?.active && !expired ? (
+                    <p>Waiting for the server to report its operating system, memory and free disk space.</p>
+                ) : (
+                    <p>No active command.</p>
+                )}
+            </div>
+            <ol className="list-decimal space-y-2 border-t border-line pt-3 pl-4">
+                <li>Confirm you can get back in through SSH or the provider console.</li>
+                <li>
+                    Start setup to install PostgreSQL{server.postgres_version ? ' ' + server.postgres_version : ''},
+                    configure the firewall and install Caddy.
+                </li>
+                <li>Once the agent is connected, add your first site.</li>
+            </ol>
+        </Context>
+    );
+}
 function Waiting({ server }: { server: ServerDetail }) {
     const [command, setCommand] = useState(() => commandFor(server.id));
     const [now, setNow] = useState(() => Date.now());
@@ -1789,73 +1868,77 @@ function Waiting({ server }: { server: ServerDetail }) {
         }
     }
     return (
-        <Card className="max-w-2xl">
-            <div className="grid gap-3 p-5 text-ui">
-                {state.reported && (
-                    <Banner tone="warning" title="Fix these checks first">
-                        <ul className="list-disc pl-4">
-                            {state.failures.map((hint) => (
-                                <li key={hint}>{hint}</li>
-                            ))}
-                        </ul>
-                    </Banner>
-                )}
-                {state.active && !expired ? (
-                    <>
-                        {state.reported ? (
-                            <p>After fixing the checks, run the same command again.</p>
-                        ) : currentCommand ? (
-                            <p>
-                                Run it on your new server as root, or as a user with sudo. You can paste it in your
-                                provider&apos;s web console.
+        <FormLayout aside={<ConnectionStatus server={server} expired={expired} />}>
+            <Card>
+                <CardHeader icon="terminal" title="Install command" description={server.name} />
+                <div className="grid min-w-0 grid-cols-1 gap-3 p-5 text-ui">
+                    {state.active && !expired ? (
+                        <>
+                            {state.reported ? (
+                                <p>After fixing the checks, run the same command again.</p>
+                            ) : currentCommand ? (
+                                <p>
+                                    Run it on your new server as root, or as a user with sudo. You can paste it in your
+                                    provider&apos;s web console.
+                                </p>
+                            ) : (
+                                <p>Already ran the command? Leave this page open. Otherwise, get a new one.</p>
+                            )}
+                            {currentCommand && (
+                                <div className="grid gap-1">
+                                    <CommandBox value={currentCommand.command} label="Copy" primary />
+                                    <details>
+                                        <summary className="w-fit cursor-pointer py-1 text-xs text-fg-muted hover:text-fg">
+                                            No curl? Use wget instead
+                                        </summary>
+                                        <CommandBox value={currentCommand.wget_command} label="Copy" />
+                                    </details>
+                                </div>
+                            )}
+                            <p role="status">
+                                Waiting for your server…{' '}
+                                <span className="text-fg-muted">
+                                    Token expires in {minutes > 0 ? minutes : '<1'} min
+                                </span>
                             </p>
-                        ) : (
-                            <p>Already ran the command? Leave this page open. Otherwise, get a new one.</p>
-                        )}
-                        {currentCommand && (
-                            <div className="grid gap-1">
-                                <CommandBox value={currentCommand.command} label="Copy" primary />
-                                <details>
-                                    <summary className="w-fit cursor-pointer py-1 text-xs text-fg-muted hover:text-fg">
-                                        No curl? Use wget instead
-                                    </summary>
-                                    <CommandBox value={currentCommand.wget_command} label="Copy" />
-                                </details>
-                            </div>
-                        )}
-                        <p role="status">
-                            Waiting for your server…{' '}
-                            <span className="text-fg-muted">Token expires in {minutes > 0 ? minutes : '<1'} min</span>
-                        </p>
-                    </>
-                ) : (
-                    <p role="status">{expired ? 'Token expired' : 'This command is no longer valid.'}</p>
-                )}
-                <div>
-                    <Button variant="invisible" loading={renew.processing} onClick={replace}>
-                        Get a new command
-                    </Button>
+                        </>
+                    ) : (
+                        <p role="status">{expired ? 'Token expired' : 'This command is no longer valid.'}</p>
+                    )}
+                    <ActionBar cancel="/servers" busy={renew.processing}>
+                        <Button
+                            variant={currentCommand && state.active && !expired ? 'invisible' : 'primary'}
+                            loading={renew.processing}
+                            onClick={replace}
+                        >
+                            Get a new command
+                        </Button>
+                    </ActionBar>
+                    {error && <FormAlert messages={[error]} />}
                 </div>
-                {error && <p role="alert">{error}</p>}
-            </div>
-            {!state.reported && (
+                {!state.reported && (
+                    <details className="group border-t border-line">
+                        <Summary>Can&apos;t run commands on it? Add Sokmo&apos;s key by hand</Summary>
+                        <div className="grid gap-3 px-4 pb-4 text-ui">
+                            <p>Enter the IP address and SSH port. This cancels the command.</p>
+                            <ActionBar>
+                                <EditServer server={server} manual />
+                            </ActionBar>
+                        </div>
+                    </details>
+                )}
+                {state.host_changed && server.host_key_fingerprint && (
+                    <HostKeyCard server={server} mismatch canManage />
+                )}
                 <details className="group border-t border-line">
-                    <Summary>Can&apos;t run commands on it? Add Sokmo&apos;s key by hand</Summary>
-                    <div className="grid justify-items-start gap-3 px-4 pb-4 text-ui">
-                        <p>Enter the IP address and SSH port. This cancels the command.</p>
-                        <EditServer server={server} manual />
+                    <Summary>Server options</Summary>
+                    <div className="flex justify-end gap-2 px-4 pb-4">
+                        {state.reported && <EditServer server={server} />}
+                        <RemoveServerButton server={server} disabled={false} />
                     </div>
                 </details>
-            )}
-            {state.host_changed && server.host_key_fingerprint && <HostKeyCard server={server} mismatch canManage />}
-            <details className="group border-t border-line">
-                <Summary>Server options</Summary>
-                <div className="flex gap-2 px-4 pb-4">
-                    {state.reported && <EditServer server={server} />}
-                    <RemoveServerButton server={server} disabled={false} />
-                </div>
-            </details>
-        </Card>
+            </Card>
+        </FormLayout>
     );
 }
 function EditServer({ server, manual = false }: { server: ServerDetail; manual?: boolean }) {
@@ -1865,6 +1948,8 @@ function EditServer({ server, manual = false }: { server: ServerDetail; manual?:
         ip_address: server.ip_address === '0.0.0.0' ? '' : server.ip_address,
         ssh_port: String(server.ssh_port),
     });
+    const formRef = useRef<HTMLFormElement>(null);
+    const focusError = useFocusFirstError(formRef, form.errors);
     const close = () => {
         setOpen(false);
         form.reset();
@@ -1872,13 +1957,18 @@ function EditServer({ server, manual = false }: { server: ServerDetail; manual?:
     };
     return (
         <>
-            <Button onClick={() => setOpen(true)}>{manual ? 'Enter server details' : 'Edit'}</Button>
+            <Button variant="default" onClick={() => setOpen(true)}>
+                {manual ? 'Enter server details' : 'Edit'}
+            </Button>
             <Dialog open={open} title="Edit server" onClose={close} locked={form.processing}>
                 <form
+                    ref={formRef}
+                    noValidate
                     className="grid gap-4"
                     onSubmit={(event) => {
                         event.preventDefault();
                         form.put(`/servers/${server.id}`, {
+                            onError: focusError,
                             onSuccess: () => {
                                 form.setDefaults();
                                 setOpen(false);
@@ -1912,14 +2002,11 @@ function EditServer({ server, manual = false }: { server: ServerDetail; manual?:
                             .filter(([key]) => key === 'server')
                             .map(([, value]) => value)}
                     />
-                    <div className="flex justify-end gap-2">
-                        <Button variant="default" onClick={close}>
-                            Cancel
-                        </Button>
+                    <ActionBar cancel={close} busy={form.processing}>
                         <Button type="submit" loading={form.processing}>
                             Save changes
                         </Button>
-                    </div>
+                    </ActionBar>
                 </form>
             </Dialog>
         </>

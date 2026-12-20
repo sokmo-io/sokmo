@@ -1,3 +1,5 @@
+import { FormLayout } from '@/layouts/FormLayout';
+import { ActionBar } from '@/components/ActionBar';
 import { usePermissions } from '@/hooks/usePermissions';
 import { router, useForm } from '@inertiajs/react';
 import { useRef, useState, type FormEvent } from 'react';
@@ -98,6 +100,82 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
         );
     }
 
+    const inventory = (
+        <section
+            aria-labelledby={keys.length > 0 ? 'keys-title' : undefined}
+            aria-label={keys.length === 0 ? 'Keys' : undefined}
+            className="flex min-w-0 flex-col gap-3"
+        >
+            <FormAlert messages={[removeError]} />
+            {keys.length === 0 ? (
+                <EmptyState art="search" title="No keys yet" level="h2">
+                    Add the keys your app reads, like{' '}
+                    <code className="rounded-[4px] border border-line bg-subtle px-1 font-mono text-[11.5px] text-fg">
+                        DATABASE_URL
+                    </code>{' '}
+                    or{' '}
+                    <code className="rounded-[4px] border border-line bg-subtle px-1 font-mono text-[11.5px] text-fg">
+                        APP_KEY
+                    </code>
+                    . Sokmo links the file into every release.
+                </EmptyState>
+            ) : (
+                <Card>
+                    <CardHeader
+                        id="keys-title"
+                        title="Keys"
+                        icon="env"
+                        description={`${keys.length} set · values hidden`}
+                    />
+                    <ul className="flex flex-col divide-y border-t border-line">
+                        {keys.map((entry) => (
+                            <li
+                                key={entry.key}
+                                className="flex min-h-12 flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 transition-colors duration-100 hover:bg-hover"
+                            >
+                                <span className="flex min-w-0 flex-[1_1_220px] flex-col gap-0.5">
+                                    <span className="font-mono text-[12.5px] font-medium break-all text-fg">
+                                        {entry.key}
+                                    </span>
+                                    <span className="font-mono text-[11px] break-all text-fg-subtle">
+                                        <span className="sr-only">Value hidden: </span>
+                                        {entry.masked}
+                                    </span>
+                                </span>
+                                {canManage && (
+                                    <span className="ml-auto flex items-center gap-1">
+                                        <Button variant="invisible" onClick={() => edit(entry.key)}>
+                                            Change<span className="sr-only"> {entry.key}</span>
+                                        </Button>
+                                        <ConfirmButton
+                                            question={`Remove ${entry.key}?`}
+                                            description={
+                                                <>
+                                                    Sokmo deletes it from {site.domain}&apos;s shared .env. The running
+                                                    app keeps the old value until it restarts or deploys, and an app
+                                                    that needs the key will fail its health check then.
+                                                </>
+                                            }
+                                            confirmLabel="Remove key"
+                                            busyLabel="Removing…"
+                                            dialogIcon="env"
+                                            variant="danger"
+                                            onConfirm={() => remove(entry.key)}
+                                            busy={removing === entry.key}
+                                            disabled={removing !== null && removing !== entry.key}
+                                            srLabel={entry.key}
+                                        >
+                                            Remove
+                                        </ConfirmButton>
+                                    </span>
+                                )}
+                            </li>
+                        ))}
+                    </ul>
+                </Card>
+            )}
+        </section>
+    );
     return (
         <>
             <PageHeader
@@ -135,87 +213,12 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                 </Banner>
             )}
 
-            <div className="flex flex-wrap items-start gap-4">
-                <section
-                    aria-labelledby={keys.length > 0 ? 'keys-title' : undefined}
-                    aria-label={keys.length === 0 ? 'Keys' : undefined}
-                    className="flex min-w-0 flex-[999_1_520px] flex-col gap-3"
-                >
-                    <FormAlert messages={[removeError]} />
-                    {keys.length === 0 ? (
-                        <EmptyState art="search" title="No keys yet" level="h2">
-                            Add the keys your app reads, like{' '}
-                            <code className="rounded-[4px] border border-line bg-subtle px-1 font-mono text-[11.5px] text-fg">
-                                DATABASE_URL
-                            </code>{' '}
-                            or{' '}
-                            <code className="rounded-[4px] border border-line bg-subtle px-1 font-mono text-[11.5px] text-fg">
-                                APP_KEY
-                            </code>
-                            . Sokmo links the file into every release.
-                        </EmptyState>
-                    ) : (
-                        <Card>
-                            <CardHeader
-                                id="keys-title"
-                                title="Keys"
-                                icon="env"
-                                description={`${keys.length} set · values hidden`}
-                            />
-                            <ul className="flex flex-col divide-y border-t border-line">
-                                {keys.map((entry) => (
-                                    <li
-                                        key={entry.key}
-                                        className="flex min-h-12 flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 transition-colors duration-100 hover:bg-hover"
-                                    >
-                                        <span className="flex min-w-0 flex-[1_1_220px] flex-col gap-0.5">
-                                            <span className="font-mono text-[12.5px] font-medium break-all text-fg">
-                                                {entry.key}
-                                            </span>
-                                            <span className="font-mono text-[11px] break-all text-fg-subtle">
-                                                <span className="sr-only">Value hidden: </span>
-                                                {entry.masked}
-                                            </span>
-                                        </span>
-                                        {canManage && (
-                                            <span className="ml-auto flex items-center gap-1">
-                                                <Button variant="invisible" onClick={() => edit(entry.key)}>
-                                                    Change<span className="sr-only"> {entry.key}</span>
-                                                </Button>
-                                                <ConfirmButton
-                                                    question={`Remove ${entry.key}?`}
-                                                    description={
-                                                        <>
-                                                            Sokmo deletes it from {site.domain}&apos;s shared .env. The
-                                                            running app keeps the old value until it restarts or
-                                                            deploys, and an app that needs the key will fail its health
-                                                            check then.
-                                                        </>
-                                                    }
-                                                    confirmLabel="Remove key"
-                                                    busyLabel="Removing…"
-                                                    dialogIcon="env"
-                                                    variant="danger"
-                                                    onConfirm={() => remove(entry.key)}
-                                                    busy={removing === entry.key}
-                                                    disabled={removing !== null && removing !== entry.key}
-                                                    srLabel={entry.key}
-                                                >
-                                                    Remove
-                                                </ConfirmButton>
-                                            </span>
-                                        )}
-                                    </li>
-                                ))}
-                            </ul>
-                        </Card>
-                    )}
-                </section>
-
-                {canManage && (
-                    <Card as="section" aria-labelledby="set-title" className="min-w-0 flex-[1_1_320px]">
+            <FormLayout aside={canManage && inventory}>
+                {canManage ? (
+                    <Card as="section" aria-labelledby="set-title">
                         <CardHeader
                             id="set-title"
+                            icon="env"
                             title={exists ? 'Change a key' : 'Add a key'}
                             description="encrypted at rest"
                         />
@@ -233,12 +236,7 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                                             aria-describedby={describedBy}
                                             aria-invalid={invalid}
                                             value={form.data.key}
-                                            onChange={(event) =>
-                                                form.setData(
-                                                    'key',
-                                                    event.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, '_'),
-                                                )
-                                            }
+                                            onChange={(event) => form.setData('key', event.target.value.toUpperCase())}
                                             placeholder="ORDER_EXPORT_BUCKET"
                                             autoComplete="off"
                                             autoCapitalize="characters"
@@ -268,14 +266,29 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                                 </Field>
                             </div>
                             <div className="flex border-t border-line px-4 py-3">
-                                <Button type="submit" variant="primary" loading={form.processing} loadingText="Saving…">
-                                    {exists ? 'Replace value' : 'Save key'}
-                                </Button>
+                                <ActionBar
+                                    cancel={() => {
+                                        form.reset();
+                                        form.clearErrors();
+                                    }}
+                                    busy={form.processing}
+                                >
+                                    <Button
+                                        type="submit"
+                                        variant="primary"
+                                        loading={form.processing}
+                                        loadingText="Saving…"
+                                    >
+                                        {exists ? 'Replace value' : 'Save key'}
+                                    </Button>
+                                </ActionBar>
                             </div>
                         </form>
                     </Card>
+                ) : (
+                    inventory
                 )}
-            </div>
+            </FormLayout>
         </>
     );
 }

@@ -1,4 +1,6 @@
-import { router, useForm, usePage } from '@inertiajs/react';
+import { useFocusFirstError } from '@/hooks/useFocusFirstError';
+import { ActionBar } from '@/components/ActionBar';
+import { Link, router, useForm, usePage } from '@inertiajs/react';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 
 import { Check, ChevronsUpDown, Plus } from '@/components/icons';
@@ -123,6 +125,13 @@ export function TeamSwitcher({ rail, tip }: TeamSwitcherProps) {
                 })}
             </ul>
             <FormAlert messages={[error]} />
+            <Link
+                href="/settings/team"
+                onClick={() => setOpen(false)}
+                className="flex min-h-9 items-center rounded-md px-2 text-ui text-fg-2 hover:bg-hover"
+            >
+                Members and roles
+            </Link>
             <button
                 type="button"
                 onClick={() => {
@@ -132,7 +141,7 @@ export function TeamSwitcher({ rail, tip }: TeamSwitcherProps) {
                 className="flex min-h-8 items-center gap-2 rounded-md border-t border-line-muted px-2 pt-1 text-ui text-fg-muted hover:bg-hover hover:text-fg"
             >
                 <Plus size={14} aria-hidden="true" />
-                Create a team
+                New workspace
             </button>
         </div>
     );
@@ -198,14 +207,18 @@ function TeamMark({ name }: { name: string }) {
 
 function CreateTeamDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
     const form = useForm({ name: '' });
+    const formRef = useRef<HTMLFormElement>(null);
+    const focusError = useFocusFirstError(formRef, form.errors);
 
     function submit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
         if (!form.data.name.trim()) {
+            focusError();
             form.setError('name', 'Give the team a name, like “Acme” or “Side projects”.');
             return;
         }
         form.post('/teams', {
+            onError: focusError,
             onSuccess: () => {
                 form.reset();
                 onClose();
@@ -220,12 +233,12 @@ function CreateTeamDialog({ open, onClose }: { open: boolean; onClose: () => voi
                 form.clearErrors();
                 onClose();
             }}
-            title="Create a team"
+            title="New workspace"
             description="A team has its own servers, sites, tokens and alerts. You become its owner, and Sokmo switches you to it."
             icon="team"
             locked={form.processing}
         >
-            <form onSubmit={submit} noValidate className="flex flex-col gap-4">
+            <form ref={formRef} onSubmit={submit} noValidate className="flex flex-col gap-4">
                 <Field label="Team name" error={form.errors.name}>
                     {({ id, describedBy, invalid }) => (
                         <TextInput
@@ -245,14 +258,11 @@ function CreateTeamDialog({ open, onClose }: { open: boolean; onClose: () => voi
                         />
                     )}
                 </Field>
-                <div className="flex flex-wrap justify-end gap-3">
-                    <Button variant="default" onClick={onClose} disabled={form.processing}>
-                        Cancel
-                    </Button>
+                <ActionBar cancel={onClose} busy={form.processing}>
                     <Button type="submit" loading={form.processing} loadingText="Creating…">
-                        Create team
+                        Create workspace
                     </Button>
-                </div>
+                </ActionBar>
             </form>
         </Dialog>
     );

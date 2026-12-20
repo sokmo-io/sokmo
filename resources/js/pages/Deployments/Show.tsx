@@ -472,7 +472,7 @@ export default function DeploymentsShow({
             <PageHeader
                 crumbs={[
                     { label: 'Sites', href: '/sites' },
-                    { label: site.domain, href: `/sites/${site.id}` },
+                    { label: site.domain, href: `/sites/${site.id}?tab=deployments` },
                     { label: shortSha(deployment.sha) },
                 ]}
                 title={deployment.message}
@@ -593,7 +593,7 @@ export default function DeploymentsShow({
                                 </p>
                             )}
                         </div>
-                        <div className="flex flex-wrap gap-2">
+                        <div className="ml-auto flex flex-wrap justify-end gap-2">
                             {envKey && (
                                 <Button
                                     href={`/sites/${site.id}/environment?key=${encodeURIComponent(envKey)}`}

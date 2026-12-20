@@ -1,3 +1,4 @@
+import { ActionBar } from '@/components/ActionBar';
 import { Link, useForm } from '@inertiajs/react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 
@@ -144,14 +145,11 @@ export default function TwoFactorChallenge({ errors }: TwoFactorChallengePagePro
                                 )}
                             </Field>
                         )}
-                        <Button
-                            type="submit"
-                            loading={form.processing}
-                            loadingText="Verifying…"
-                            className="mt-1 h-9 w-full justify-center"
-                        >
-                            Verify
-                        </Button>
+                        <ActionBar>
+                            <Button type="submit" loading={form.processing} loadingText="Verifying…">
+                                Verify
+                            </Button>
+                        </ActionBar>
                     </form>
                 </section>
                 <div className="-mx-5 -mb-5 flex flex-col items-start gap-0.5 rounded-b-lg border-t border-line bg-subtle px-5 py-3 text-[12.5px] sm:-mx-6 sm:-mb-6 sm:px-6">

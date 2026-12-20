@@ -64,9 +64,7 @@ export function Kpi({
         <div
             className={cn(
                 'ui-lift min-w-0 rounded-lg border bg-panel px-3.5 pt-[13px] pb-3',
-                alarm
-                    ? 'border-danger-line bg-[linear-gradient(180deg,var(--color-danger-muted),transparent_70%)]'
-                    : 'border-line hover:border-line-strong hover:bg-subtle',
+                alarm ? 'border-danger-line bg-danger-muted' : 'border-line hover:border-line-strong hover:bg-subtle',
                 className,
             )}
         >

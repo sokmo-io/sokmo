@@ -1,3 +1,4 @@
+import { ActionBar } from '@/components/ActionBar';
 import { router, useForm, usePage } from '@inertiajs/react';
 import { useEffect, useRef, type FormEvent } from 'react';
 
@@ -31,7 +32,11 @@ export default function Login({ errors }: LoginPageProps) {
     function submit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
         const missing = {
-            ...(form.data.email.trim() ? {} : { email: 'Enter the email you sign in with.' }),
+            ...(!form.data.email.trim()
+                ? { email: 'Enter the email you sign in with.' }
+                : event.currentTarget.querySelector<HTMLInputElement>('[name=email]')?.validity.typeMismatch
+                  ? { email: 'Enter a valid email address.' }
+                  : {}),
             ...(form.data.password ? {} : { password: 'Enter your password.' }),
         };
         if (Object.keys(missing).length > 0) {
@@ -101,14 +106,11 @@ export default function Login({ errors }: LoginPageProps) {
                             />
                         )}
                     </Field>
-                    <Button
-                        type="submit"
-                        loading={form.processing}
-                        loadingText="Signing in…"
-                        className="mt-1 h-9 w-full justify-center"
-                    >
-                        Sign in
-                    </Button>
+                    <ActionBar>
+                        <Button type="submit" loading={form.processing} loadingText="Signing in…">
+                            Sign in
+                        </Button>
+                    </ActionBar>
                 </form>
             </div>
         </AuthFrame>

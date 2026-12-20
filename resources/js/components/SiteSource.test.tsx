@@ -67,7 +67,10 @@ it('selects the repo default and only ready server, hiding detected fields and a
     expect(html).toMatch(/<details[^>]*>.*?Advanced.*?>Port<.*?placeholder="auto".*?Health path.*?value="\/up"/s);
     expect(html).toContain('This repo needs a build workflow');
     expect(html).toContain('https://github.com/acme/shop/new/trunk?filename=.github/workflows/sokmo.yml');
-    expect(html).toContain('Create site');
+    expect(html).toMatch(
+        /<aside.*?Deployment source.*?acme\/shop.*?trunk.*?Build workflow missing.*?DNS record.*?After creation/s,
+    );
+    expect(html).toMatch(/sticky.*?>Cancel<.*?>Create site</s);
 });
 it('offers editable fallbacks, respects a server link and avoids guessing between servers', () => {
     state.selected = true;
@@ -99,7 +102,7 @@ it('shows the observed records, the exact record to copy and the temporary hostn
     const view = (status: 'missing' | 'elsewhere' | 'matches') => render(<DnsAnswer answer={{ ...record, status }} />);
     expect(view('missing')).toMatch(/No record yet.*?>A<.*?app.test.*?203.0.113.8.*?Copy/s);
     expect(view('elsewhere')).toContain('Points elsewhere (192.0.2.1)');
-    expect(view('matches')).toContain('Points to 203.0.113.8 ✓');
+    expect(view('matches')).toMatch(/Points to 203.0.113.8.*?>A<.*?app.test.*?Copy/s);
 });
 
 it('summarises the available user on the selected server', () => {

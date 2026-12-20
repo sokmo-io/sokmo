@@ -82,7 +82,12 @@ export function CardHeader({
 }) {
     const Heading = level;
     return (
-        <div className={cn('flex min-h-11 flex-wrap items-center gap-x-2.5 gap-y-1 px-4 pt-3 pb-2', className)}>
+        <div
+            className={cn(
+                'card-header flex min-h-11 flex-wrap items-center gap-x-2.5 gap-y-1 px-4 pt-3 pb-2',
+                className,
+            )}
+        >
             {title !== undefined && (
                 <div className="flex min-w-0 flex-[1_1_auto] flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
                     <Heading id={id} className="flex items-center gap-2 text-title text-fg">
@@ -93,7 +98,9 @@ export function CardHeader({
                 </div>
             )}
             {children}
-            {actions && <div className="ml-auto flex flex-wrap items-center gap-2 text-[12px]">{actions}</div>}
+            {actions && (
+                <div className="ml-auto flex flex-wrap items-center justify-end gap-2 text-[12px]">{actions}</div>
+            )}
         </div>
     );
 }

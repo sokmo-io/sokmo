@@ -1,3 +1,4 @@
+import { ActionBar } from '@/components/ActionBar';
 import type { ReactNode } from 'react';
 
 import { cn } from '@/lib/cn';
@@ -33,19 +34,19 @@ export function EmptyState({ title, children, action, art, level = 'h2', classNa
     return (
         <section
             className={cn(
-                'flex flex-col items-center gap-4 text-center',
+                'flex flex-col items-start gap-4 sm:flex-row sm:flex-wrap sm:items-center',
                 bare ? 'px-4 py-6' : 'rounded-lg border border-dashed border-line-strong/70 bg-panel/40 px-6 pt-8 pb-9',
                 className,
             )}
         >
             {art && <EmptyArt name={art} />}
-            <div className="flex max-w-[52ch] flex-col items-center gap-1.5">
+            <div className="flex min-w-0 max-w-[52ch] sm:flex-[1_1_13rem] flex-col gap-1.5">
                 <Heading className="text-[15px] leading-snug font-semibold tracking-[-0.01em] text-balance text-fg">
                     {title}
                 </Heading>
                 <div className="text-[12.5px] leading-relaxed text-pretty text-fg-muted">{children}</div>
             </div>
-            {action && <div className="flex flex-wrap justify-center gap-2">{action}</div>}
+            {action && <ActionBar className="ml-auto sm:w-auto">{action}</ActionBar>}
         </section>
     );
 }

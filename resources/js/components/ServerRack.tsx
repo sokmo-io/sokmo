@@ -207,12 +207,39 @@ export function SetupBar({
     );
 }
 
+export function SiteHealthRows({ cells, highlight }: { cells: Cell[]; highlight?: string | null }) {
+    return (
+        <ul className="divide-y divide-line-muted border-t border-line">
+            {cells.map((cell) => (
+                <li key={cell.id}>
+                    <Link
+                        href={cell.href}
+                        className={cn(
+                            'flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 rounded-sm py-2 text-[12px] hover:bg-hover',
+                            highlight === cell.id && 'bg-hover',
+                        )}
+                    >
+                        <div className="min-w-0 flex-[1_1_140px] [overflow-wrap:anywhere]">
+                            <span className="font-medium">{cell.name}</span>
+                            {cell.place && <p className="text-fg-muted">{cell.place}</p>}
+                        </div>
+                        <span className="num min-w-0 text-fg-muted [overflow-wrap:anywhere]">{cell.detail}</span>
+                        <span className={cn('font-medium', toneText[cellTone[cell.state]])}>{cell.stateLabel}</span>
+                    </Link>
+                </li>
+            ))}
+        </ul>
+    );
+}
+
+export const serverGrid = 'grid grid-cols-[repeat(auto-fit,minmax(min(100%,19rem),1fr))] gap-2.5 px-4 pt-1 pb-4';
+
 /** A server as ServerCard reads it (the summary carries its provider). */
 export type ServerCardData = ServerSummary;
 
 /**
  * A server as a card (direction E): state dot, mono name and site count;
- * a mono spec line with the provider's chip; its sites as small cells;
+ * a mono spec line with the provider's chip; its sites as names or cells;
  * CPU, memory and disk as level bars; when it was measured. A failed setup
  * gets a red outline and the step it stopped at; setting up shows the step
  * with a segmented bar.
@@ -247,9 +274,7 @@ export function ServerCard({
             {...keys}
             className={cn(
                 'kbd-row ui-lift relative flex min-w-0 flex-col rounded-lg border bg-sunken px-[13px] py-3',
-                failed
-                    ? 'border-danger-line bg-[linear-gradient(180deg,var(--color-danger-muted),transparent_55%)]'
-                    : 'border-line hover:border-line-strong',
+                failed ? 'border-danger-line bg-danger-muted' : 'border-line hover:border-line-strong',
                 className,
             )}
         >
@@ -265,7 +290,7 @@ export function ServerCard({
                 </Link>
                 <span className="num ml-auto shrink-0 text-[11px] text-fg-subtle">{plural(own.length, 'site')}</span>
             </div>
-            <p className="mt-[3px] flex min-w-0 items-center gap-1.5 font-mono text-[11px] text-fg-subtle">
+            <p className="mt-[3px] flex min-w-0 flex-wrap items-center gap-1.5 font-mono text-[11px] text-fg-subtle">
                 <span className="truncate">{[server.size_label, server.ip_address].filter(Boolean).join(' · ')}</span>
                 {server.agent_version && (
                     <span
@@ -281,9 +306,8 @@ export function ServerCard({
                     </span>
                 )}
                 {provider && (
-                    <span className="ml-auto inline-flex shrink-0 items-center gap-1.5 max-[380px]:hidden">
+                    <span className="ml-auto inline-flex items-center gap-1.5">
                         <ProviderChip provider={server.provider} />
-                        <span className="sr-only">{provider}</span>
                     </span>
                 )}
             </p>
@@ -307,7 +331,9 @@ export function ServerCard({
                 </>
             )}
             <div className="relative z-10 my-3 min-h-8">
-                {cells.length > 0 ? (
+                {cells.length > 0 && cells.length <= 5 ? (
+                    <SiteHealthRows cells={cells} />
+                ) : cells.length > 0 ? (
                     <CellGrid cells={cells} size="small" label={`Sites on ${server.name}`} />
                 ) : (
                     <p className="text-[11.5px] text-fg-subtle">

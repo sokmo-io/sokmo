@@ -1,3 +1,4 @@
+import { ActionBar } from '@/components/ActionBar';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 import { cn } from '@/lib/cn';
@@ -125,19 +126,16 @@ export function ConfirmButton({
                 locked={Boolean(busy)}
                 className={dialogClassName}
             >
-                <div className="flex flex-wrap justify-end gap-2 pt-1">
-                    <Button variant="default" onClick={() => setOpen(false)} disabled={Boolean(busy)} data-autofocus>
-                        Cancel
-                    </Button>
+                <ActionBar cancel={() => setOpen(false)} busy={Boolean(busy)} focusCancel>
                     <Button
-                        variant="danger"
+                        variant="destructive"
                         onClick={confirm}
                         loading={Boolean(busy)}
                         loadingText={busyLabel ?? `${confirmLabel}…`}
                     >
                         {confirmLabel}
                     </Button>
-                </div>
+                </ActionBar>
             </Dialog>
         </>
     );

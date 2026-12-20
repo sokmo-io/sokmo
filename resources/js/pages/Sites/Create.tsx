@@ -1,3 +1,6 @@
+import { RuntimeChip } from '@/components/icons/Chips';
+import { FormLayout, Context } from '@/layouts/FormLayout';
+import { ActionBar } from '@/components/ActionBar';
 import { useForm } from '@inertiajs/react';
 import { useRef, useState, type FormEvent } from 'react';
 
@@ -250,9 +253,45 @@ export default function SitesCreate({ servers, github_connected, reserved_names 
         return (
             <>
                 {header}
-                <div className="w-full max-w-2xl">
+                <FormLayout
+                    aside={
+                        <Context icon="github" title="Three steps">
+                            <ol className="grid gap-3">
+                                {[
+                                    ['Choose the repository', 'Sokmo reads its branch, build workflow and binary.'],
+                                    ['Add a domain', 'Sokmo checks DNS and shows the record to add.'],
+                                    ['Create the site', 'The first deploy ships the latest build.'],
+                                ].map(([title, detail], index) => (
+                                    <li key={title} className="flex gap-3">
+                                        <span
+                                            className={
+                                                'grid size-5 shrink-0 place-items-center rounded-full font-mono text-[10.5px] ring-1 ring-inset ' +
+                                                (index === 0
+                                                    ? 'bg-accent-muted text-accent-fg ring-accent/40'
+                                                    : 'text-fg-muted ring-line')
+                                            }
+                                        >
+                                            {index + 1}
+                                        </span>
+                                        <span>
+                                            <span className={index === 0 ? 'text-fg' : 'text-fg-2'}>{title}</span>
+                                            <span className="block">{detail}</span>
+                                        </span>
+                                    </li>
+                                ))}
+                            </ol>
+                            <p className="border-t border-line pt-3">
+                                {server
+                                    ? 'Server · ' + server.name
+                                    : ready.length
+                                      ? ready.length + ' servers ready'
+                                      : 'Finish setting up a server before creating the site.'}
+                            </p>
+                        </Context>
+                    }
+                >
                     <RepositoryPicker choose={choose} />
-                </div>
+                </FormLayout>
             </>
         );
     }
@@ -260,18 +299,77 @@ export default function SitesCreate({ servers, github_connected, reserved_names 
     return (
         <>
             {header}
-            <div className="flex flex-wrap items-start gap-4">
-                <Card
-                    as="section"
-                    aria-labelledby="site-details-title"
-                    className="min-w-0 max-w-2xl flex-[999_1_520px]"
-                >
+            <FormLayout
+                aside={
+                    <>
+                        <Context icon="github" title="Deployment source">
+                            <div className="font-mono text-fg">
+                                {repository}
+                                <p className="text-fg-muted">{branch}</p>
+                            </div>
+                            <div role="status">
+                                {source.loading
+                                    ? 'Checking GitHub Actions…'
+                                    : source.data?.workflow === true
+                                      ? 'Build workflow found'
+                                      : source.data?.workflow === false
+                                        ? 'Build workflow missing'
+                                        : 'Workflow not verified'}
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <RuntimeChip runtime={runtime} />
+                                <code>{binary_name}</code>
+                            </div>
+                        </Context>
+                        <Context icon="domain" title="DNS record">
+                            {!server ? (
+                                <p>Select a server to see the target address.</p>
+                            ) : (
+                                <>
+                                    {checkDomain(values.domain) && (
+                                        <p>
+                                            Enter a domain to check its {ip.includes(':') ? 'AAAA' : 'A'} record against{' '}
+                                            {ip}.
+                                        </p>
+                                    )}
+                                    <DnsHelp
+                                        server={server_id}
+                                        domain={values.domain}
+                                        ip={ip}
+                                        fill={(value) => set('domain', value)}
+                                    />
+                                </>
+                            )}
+                        </Context>
+                        <Context icon="deploy" title="After creation">
+                            <p>
+                                Sokmo sets up services, Caddy, the scheduler and a database on{' '}
+                                {server?.name || 'the selected server'}. Deploy a successful build from{' '}
+                                {branch || 'the selected branch'} to serve traffic.
+                            </p>
+                            <p>
+                                Health check · <code>{values.health_path}</code>
+                            </p>
+                        </Context>
+                        {source.data?.workflow === false && (
+                            <WorkflowHelp
+                                repository={repository}
+                                branch={branch}
+                                binary_name={binary_name}
+                                runtime={runtime}
+                                command={source.data.go_command}
+                            />
+                        )}
+                    </>
+                }
+            >
+                <Card as="section" aria-labelledby="site-details-title">
                     <CardHeader id="site-details-title" title="Site details" icon="site" />
                     <form ref={formRef} onSubmit={submit} className="flex flex-col" noValidate>
                         <div className="flex flex-col gap-5 border-t border-line px-4 pt-4 pb-5">
                             <div className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
                                 <span className="font-mono text-fg [overflow-wrap:anywhere]">{repository}</span>
-                                <Button size="sm" onClick={() => set('repository', '')}>
+                                <Button variant="default" size="sm" onClick={() => set('repository', '')}>
                                     Change repository
                                 </Button>
                             </div>
@@ -311,7 +409,7 @@ export default function SitesCreate({ servers, github_connected, reserved_names 
                             {branches.data?.branches.length === 0 && (
                                 <p className="text-xs text-fg-muted">
                                     Push your first commit to GitHub.{' '}
-                                    <Button size="sm" onClick={branches.retry}>
+                                    <Button variant="default" size="sm" onClick={branches.retry}>
                                         Check again
                                     </Button>
                                 </p>
@@ -325,14 +423,14 @@ export default function SitesCreate({ servers, github_connected, reserved_names 
                                     {(source.error || source.data?.workflow === null) && (
                                         <div className="text-xs text-fg-muted">
                                             Couldn’t check the workflow.{' '}
-                                            <Button size="sm" onClick={source.retry}>
+                                            <Button variant="default" size="sm" onClick={source.retry}>
                                                 Try again
                                             </Button>
                                         </div>
                                     )}
                                     {!showFields && source.data?.runtime && (
                                         <div className="flex flex-wrap items-center gap-2 rounded-md bg-sunken px-3 py-2 text-xs text-fg-muted">
-                                            <span className="text-fg">{runtime === 'go' ? 'Go' : 'Rust'}</span>
+                                            <RuntimeChip runtime={runtime} />
                                             {source.data.binary && (
                                                 <code className="min-w-0 [overflow-wrap:anywhere]">{binary_name}</code>
                                             )}
@@ -461,12 +559,6 @@ export default function SitesCreate({ servers, github_connected, reserved_names 
                                 )}
                             </Field>
 
-                            <DnsHelp
-                                server={server_id}
-                                domain={domain}
-                                ip={ip}
-                                fill={(value) => set('domain', value)}
-                            />
                             <SiteUser
                                 key={server_id}
                                 name={user_name}
@@ -565,7 +657,7 @@ export default function SitesCreate({ servers, github_connected, reserved_names 
                                 </div>
                             </details>
                         </div>
-                        <div className="flex flex-wrap gap-2 border-t border-line px-4 py-3">
+                        <ActionBar sticky cancel="/sites" busy={form.processing}>
                             <Button
                                 type="submit"
                                 icon="site"
@@ -576,23 +668,10 @@ export default function SitesCreate({ servers, github_connected, reserved_names 
                             >
                                 Create site
                             </Button>
-                            <Button href="/sites" variant="default">
-                                Cancel
-                            </Button>
-                        </div>
+                        </ActionBar>
                     </form>
                 </Card>
-
-                {source.data?.workflow === false && (
-                    <WorkflowHelp
-                        repository={repository}
-                        branch={branch}
-                        binary_name={binary_name}
-                        runtime={runtime}
-                        command={source.data.go_command}
-                    />
-                )}
-            </div>
+            </FormLayout>
         </>
     );
 }

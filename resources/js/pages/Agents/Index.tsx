@@ -1,3 +1,6 @@
+import { SettingsNav } from '@/components/SettingsNav';
+import { FormLayout } from '@/layouts/FormLayout';
+import { ActionBar } from '@/components/ActionBar';
 import { router, useForm } from '@inertiajs/react';
 import { Check, Mcp, Plus, Token } from '@/components/icons';
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
@@ -104,6 +107,78 @@ export default function AgentsIndex({ tokens, mcp_url, tools, can_manage }: Agen
 
     const used = tokens.filter((token) => token.last_used_at).length;
 
+    const inventory = (
+        <div className="flex min-w-0 flex-col gap-3.5">
+            <Card as="section" aria-labelledby="mcp-label">
+                <CardHeader
+                    id="mcp-label"
+                    title="MCP server"
+                    icon="mcp"
+                    description="the URL every client connects to"
+                    actions={
+                        <span className="num text-[11.5px] text-fg-muted">
+                            <b className="font-medium text-fg">{tools.length}</b> tools
+                        </span>
+                    }
+                />
+                <div className="flex flex-wrap items-center gap-2 px-4 pt-1 pb-4">
+                    <span className="flex min-w-0 flex-[1_1_240px] items-center gap-2.5 rounded-md border border-line bg-sunken px-3 py-[7px]">
+                        <Mcp size={14} aria-hidden="true" className="shrink-0 text-accent-fg" />
+                        <code className="min-w-0 font-mono text-[12.5px] leading-[18px] break-all text-fg">
+                            {mcp_url}
+                        </code>
+                    </span>
+                    <CopyButton value={mcp_url} label="Copy URL" />
+                </div>
+            </Card>
+
+            <Card as="section" aria-labelledby="tokens-title">
+                <CardHeader
+                    id="tokens-title"
+                    title="Tokens"
+                    icon="token"
+                    description="MCP access"
+                    actions={
+                        <span className="num text-[11.5px] text-fg-muted">
+                            <b className="font-medium text-fg">{tokens.length}</b> active
+                            {tokens.length > 0 && <> · {used} used</>}
+                        </span>
+                    }
+                />
+                {revokeError && (
+                    <div className="px-4 pt-1 pb-2">
+                        <FormAlert messages={[revokeError]} />
+                    </div>
+                )}
+                {tokens.length === 0 ? (
+                    <EmptyState bare art="agents" title="No tokens yet">
+                        {canManage
+                            ? 'Use the MCP server URL and the new token in your agent’s settings.'
+                            : 'An owner or admin can make one for your agents.'}
+                    </EmptyState>
+                ) : (
+                    <ul className="flex flex-col px-2 pb-2">
+                        {tokens.map((token) => (
+                            <TokenRow
+                                key={token.id}
+                                token={token}
+                                revoke={
+                                    canManage && (
+                                        <RevokeButton
+                                            token={token}
+                                            busy={revoking === token.id}
+                                            disabled={revoking !== null && revoking !== token.id}
+                                            onConfirm={() => revoke(token.id, token.name)}
+                                        />
+                                    )
+                                }
+                            />
+                        ))}
+                    </ul>
+                )}
+            </Card>
+        </div>
+    );
     return (
         <>
             <PageHeader
@@ -116,6 +191,7 @@ export default function AgentsIndex({ tokens, mcp_url, tools, can_manage }: Agen
                 }
             />
 
+            <SettingsNav />
             {newToken && (
                 <Card
                     as="section"
@@ -159,100 +235,8 @@ export default function AgentsIndex({ tokens, mcp_url, tools, can_manage }: Agen
                 </Banner>
             )}
 
-            <div
-                className={cn(
-                    'grid grid-cols-1 items-start gap-3.5',
-                    canManage && 'xl:grid-cols-[minmax(0,1fr)_330px]',
-                )}
-            >
-                <div className="flex min-w-0 flex-col gap-3.5">
-                    <Card as="section" aria-labelledby="mcp-label">
-                        <CardHeader
-                            id="mcp-label"
-                            title="MCP server"
-                            icon="mcp"
-                            description="the URL every client connects to"
-                            actions={
-                                <span className="num text-[11.5px] text-fg-muted">
-                                    <b className="font-medium text-fg">{tools.length}</b> tools
-                                </span>
-                            }
-                        />
-                        <div className="flex flex-wrap items-center gap-2 px-4 pt-1 pb-4">
-                            <span className="flex min-w-0 flex-[1_1_240px] items-center gap-2.5 rounded-md border border-line bg-sunken px-3 py-[7px]">
-                                <Mcp size={14} aria-hidden="true" className="shrink-0 text-accent-fg" />
-                                <code className="min-w-0 font-mono text-[12.5px] leading-[18px] break-all text-fg">
-                                    {mcp_url}
-                                </code>
-                            </span>
-                            <CopyButton value={mcp_url} label="Copy URL" />
-                        </div>
-                    </Card>
-
-                    <Card as="section" aria-labelledby="tokens-title">
-                        <CardHeader
-                            id="tokens-title"
-                            title="Tokens"
-                            icon="token"
-                            description="MCP access"
-                            actions={
-                                <span className="num text-[11.5px] text-fg-muted">
-                                    <b className="font-medium text-fg">{tokens.length}</b> active
-                                    {tokens.length > 0 && <> · {used} used</>}
-                                </span>
-                            }
-                        />
-                        {revokeError && (
-                            <div className="px-4 pt-1 pb-2">
-                                <FormAlert messages={[revokeError]} />
-                            </div>
-                        )}
-                        {tokens.length === 0 ? (
-                            <EmptyState
-                                bare
-                                art="agents"
-                                title="No tokens yet"
-                                action={
-                                    canManage && (
-                                        <Button
-                                            variant="default"
-                                            size="sm"
-                                            icon={Token}
-                                            onClick={() => formRef.current?.querySelector('input')?.focus()}
-                                        >
-                                            Make your first token
-                                        </Button>
-                                    )
-                                }
-                            >
-                                {canManage
-                                    ? 'Make one, then paste it into your agent’s MCP settings with the URL above.'
-                                    : 'An owner or admin can make one for your agents.'}
-                            </EmptyState>
-                        ) : (
-                            <ul className="flex flex-col px-2 pb-2">
-                                {tokens.map((token) => (
-                                    <TokenRow
-                                        key={token.id}
-                                        token={token}
-                                        revoke={
-                                            canManage && (
-                                                <RevokeButton
-                                                    token={token}
-                                                    busy={revoking === token.id}
-                                                    disabled={revoking !== null && revoking !== token.id}
-                                                    onConfirm={() => revoke(token.id, token.name)}
-                                                />
-                                            )
-                                        }
-                                    />
-                                ))}
-                            </ul>
-                        )}
-                    </Card>
-                </div>
-
-                {canManage && (
+            <FormLayout aside={canManage && inventory}>
+                {canManage ? (
                     <Card as="section" aria-labelledby="make-title">
                         <CardHeader
                             id="make-title"
@@ -285,19 +269,23 @@ export default function AgentsIndex({ tokens, mcp_url, tools, can_manage }: Agen
                                 onChange={(value) => form.setData('scope', value)}
                                 error={form.errors.scope}
                             />
-                            <Button
-                                type="submit"
-                                icon={Plus}
-                                loading={form.processing}
-                                loadingText="Creating…"
-                                className="self-start"
+                            <ActionBar
+                                cancel={() => {
+                                    form.reset();
+                                    form.clearErrors();
+                                }}
+                                busy={form.processing}
                             >
-                                Create token
-                            </Button>
+                                <Button type="submit" icon={Plus} loading={form.processing} loadingText="Creating…">
+                                    Create token
+                                </Button>
+                            </ActionBar>
                         </form>
                     </Card>
+                ) : (
+                    inventory
                 )}
-            </div>
+            </FormLayout>
 
             <ConnectClient url={mcp_url} />
 
@@ -424,12 +412,9 @@ function RevokeButton({
                 description="Any agent using it loses access at once, mid-task or not. You can make a new token any time."
                 locked={busy}
             >
-                <div className="flex flex-wrap justify-end gap-2 pt-1">
-                    <Button variant="default" onClick={() => setOpen(false)} disabled={busy} data-autofocus>
-                        Cancel
-                    </Button>
+                <ActionBar cancel={() => setOpen(false)} busy={busy} focusCancel>
                     <Button
-                        variant="danger"
+                        variant="destructive"
                         loading={busy}
                         loadingText="Revoking…"
                         onClick={() => {
@@ -439,7 +424,7 @@ function RevokeButton({
                     >
                         Revoke token
                     </Button>
-                </div>
+                </ActionBar>
             </Dialog>
         </>
     );

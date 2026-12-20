@@ -38,7 +38,7 @@ function view(changes: Partial<ServerDetail>) {
 it('asks for an optional name and keeps PostgreSQL 18 in Advanced', () => {
     const html = renderToStaticMarkup(<Create postgres_default={18} postgres_versions={[19, 18, 17]} />);
     expect(html.match(/<input/g)).toHaveLength(1);
-    expect(html).toContain('Get the install command');
+    expect(html).toMatch(/>Cancel<.*?>Get the install command<.*?<aside.*?Before you start/s);
     expect(html).toContain('<details>');
     expect(html).toContain('selected="">18');
 });
@@ -63,7 +63,7 @@ it('only renders a fresh command for the right draft, then shows the failed chec
     expect(waiting).not.toContain('Start provisioning');
     const retry = { ...connection, reported: true, failures: ['Free disk space.'] };
     const failed = view({ connection: retry });
-    expect(failed).toContain('Free disk space.');
+    expect(failed).toMatch(/<aside.*?Connection checks.*?Free disk space./s);
     expect(failed).toContain('run the same command again');
     expect(failed).toContain(command);
     expect(failed).toContain(wget_command);
@@ -85,4 +85,11 @@ it('offers SSH recovery and the first site on the same server page', () => {
     expect(ready).toContain('Ready for your first site');
     expect(ready).toContain('Add a site on web');
     expect(ready).toContain('/sites/create?server=one');
+});
+
+it('places maintenance after metrics and offers a configuration dialog', () => {
+    const html = view({ status: 'ready', ssh_user: 'sokmo', postgres_restart_pending: true });
+    expect(html).toMatch(
+        /Health.*?Server maintenance.*?Automatic reboots.*?>Off<.*?aria-haspopup="dialog".*?>Configure<.*?Restart PostgreSQL/s,
+    );
 });

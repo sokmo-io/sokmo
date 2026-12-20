@@ -1,4 +1,4 @@
-import { Link, usePage } from '@inertiajs/react';
+import { Link, router, usePage } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 
 import { usePermissions } from '@/hooks/usePermissions';
@@ -37,6 +37,7 @@ export const settingsPages: SettingsPage[] = [
     },
     { label: 'GitHub', href: '/settings/github', icon: 'github', keywords: 'github app webhook repositories install' },
     { label: 'Agents', href: '/agents', icon: 'agent', keywords: 'tokens mcp' },
+    { label: 'About', href: '/settings/about', icon: 'book', keywords: 'panel version credits licenses' },
 ];
 
 export function useSettingsPages() {
@@ -49,7 +50,19 @@ export function SettingsNav() {
     const path = usePage().url.split('?')[0];
     return (
         <nav aria-label="Settings" className="-mt-2">
-            <ul className="-mx-1 flex flex-wrap gap-1 px-1 py-0.5">
+            <select
+                aria-label="Settings section"
+                className="h-11 w-full rounded-md border border-line-strong bg-panel px-3 text-ui text-fg sm:hidden"
+                value={path}
+                onChange={(event) => router.visit(event.target.value)}
+            >
+                {available.map((item) => (
+                    <option key={item.href} value={item.href}>
+                        {item.label}
+                    </option>
+                ))}
+            </select>
+            <ul className="-mx-1 hidden sm:flex flex-wrap gap-1 px-1 py-0.5">
                 {available.map((item) => {
                     const current = path === item.href;
                     return (

@@ -1,3 +1,5 @@
+import { FormLayout } from '@/layouts/FormLayout';
+import { ActionBar } from '@/components/ActionBar';
 import { router, usePage } from '@inertiajs/react';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
@@ -87,123 +89,175 @@ export default function SettingsGitHub({
                 description="Sokmo deploys when a push to a site's branch finishes its GitHub Actions build. For that it needs its own GitHub App on your account or organization."
             />
             <SettingsNav />
-
-            <FormAlert title="GitHub didn’t finish connecting" messages={flowErrors} />
-
-            {!canManage && (
-                <Banner tone="info" title="Read only">
-                    Only team owners and admins can register or install the GitHub App.
-                </Banner>
-            )}
-
-            {/*
-             * GitHub's manifest flow: a plain form POST to github.com with the manifest JSON.
-             * A full page navigation on purpose, so it is not an Inertia form.
-             */}
-            <form
-                ref={registerForm}
-                method="post"
-                action={register_url}
-                onSubmit={() => setLeaving(true)}
-                aria-label="Register the GitHub App"
-                className="contents"
-            >
-                <input type="hidden" name="manifest" value={manifest} />
-
-                {app ? (
-                    <Card as="section" aria-labelledby="app-title">
-                        <CardHeader title="GitHub App" icon="github" description="pushes that deploy" />
-                        <div className="flex flex-col gap-3 px-4 pt-1 pb-4">
-                            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                                <span
-                                    aria-hidden="true"
-                                    className="grid size-9 shrink-0 place-items-center rounded-lg border border-line-strong/70 bg-subtle text-fg-2"
-                                >
-                                    <Icon name="github" size={16} />
-                                </span>
-                                <h2
-                                    id="app-title"
-                                    className="min-w-0 font-mono text-[13px] font-medium [overflow-wrap:anywhere]"
-                                >
-                                    {app.name}
-                                </h2>
-                                {app.installed ? (
-                                    <StatusChip tone="ok">connected</StatusChip>
-                                ) : (
-                                    <StatusChip tone="warn">not installed yet</StatusChip>
-                                )}
-                            </div>
-                            <p className="max-w-2xl text-[12.5px] leading-relaxed text-fg-muted">
-                                {app.installed
-                                    ? 'The app is on watch. A push to a site’s branch deploys it once its GitHub Actions build passes.'
-                                    : 'The app is registered. Install it on the repositories you deploy, so GitHub tells Sokmo about pushes.'}
-                            </p>
-                            <div className="flex flex-wrap gap-2">
-                                {canManage && app.install_url && (
-                                    <Button
-                                        href={app.install_url}
-                                        external
-                                        icon="github"
-                                        variant={app.installed ? 'default' : 'primary'}
-                                    >
-                                        {app.installed ? 'Choose repositories' : 'Install on repositories'}
-                                    </Button>
-                                )}
-                                <Button href={app.html_url} external newTab variant="default" icon="settings">
-                                    App settings on GitHub
-                                </Button>
-                            </div>
-                        </div>
-                    </Card>
-                ) : (
-                    <Card as="section" aria-labelledby="connect-title">
-                        <CardHeader
-                            id="connect-title"
-                            title="Connect GitHub"
-                            icon="github"
-                            description="two steps on github.com"
-                            actions={<StatusChip tone="muted">not connected</StatusChip>}
-                        />
-                        <div className="flex flex-col gap-4 px-4 pt-1 pb-4">
-                            <ol className="flex flex-col gap-2.5 text-[12.5px]">
-                                <Step n={1}>
-                                    <strong className="font-semibold">Register.</strong> GitHub opens with Sokmo&apos;s
-                                    settings filled in. Check the name and press <em>Create GitHub App</em>.
-                                </Step>
-                                <Step n={2}>
-                                    <strong className="font-semibold">Install.</strong> Pick the repositories Sokmo
-                                    deploys. GitHub sends you back here.
-                                </Step>
-                            </ol>
-                            <p className="text-[12.5px] text-fg-muted">
-                                Registering under{' '}
-                                {organization ? (
+            <FormLayout
+                aside={
+                    canManage && (
+                        <Card as="section" aria-labelledby="where-title">
+                            <CardHeader
+                                id="where-title"
+                                icon="team"
+                                title={app ? 'App ownership' : 'An organization’s repos?'}
+                            />
+                            <div className="flex flex-col gap-3 px-4 pt-1 pb-4">
+                                {app ? (
                                     <>
-                                        the organization{' '}
-                                        <strong className="font-semibold text-fg">{organization}</strong>
+                                        <p className="text-[12.5px] text-fg-muted">
+                                            Register a new app if the old one was deleted on GitHub or you want it under
+                                            another account. Sokmo forgets {app.name} here; delete it on GitHub
+                                            yourself.
+                                        </p>
+                                        <OrganizationForm current={organization} />
+                                        <div className="flex justify-end border-t border-line pt-3">
+                                            <ConfirmButton
+                                                icon="rollback"
+                                                variant="danger"
+                                                question={`Replace ${app.name}?`}
+                                                description={
+                                                    <>
+                                                        Sokmo forgets {app.name} as soon as GitHub registers the new
+                                                        app, and pushes stop deploying until you install the new one.
+                                                        {organization ? ` The new app goes under ${organization}.` : ''}
+                                                    </>
+                                                }
+                                                confirmLabel="Register a new app"
+                                                onConfirm={() => {
+                                                    setLeaving(true);
+                                                    registerForm.current?.submit();
+                                                }}
+                                                busy={leaving}
+                                            >
+                                                Register a new app
+                                            </ConfirmButton>
+                                        </div>
                                     </>
                                 ) : (
-                                    <strong className="font-semibold text-fg">your own GitHub account</strong>
+                                    <>
+                                        <p className="text-[12.5px] text-fg-muted">
+                                            Register the app under the organization that owns them. You need to be an
+                                            owner of it.
+                                        </p>
+                                        <OrganizationForm current={organization} />
+                                    </>
                                 )}
-                                . The private key and secrets go straight from GitHub to Sokmo and are stored encrypted.
-                            </p>
-                            {canManage && (
-                                <Button
-                                    type="submit"
-                                    icon="github"
-                                    loading={leaving}
-                                    loadingText="Opening GitHub…"
-                                    className="self-start"
-                                >
-                                    Register on GitHub
-                                </Button>
-                            )}
-                        </div>
-                    </Card>
-                )}
-            </form>
+                            </div>
+                        </Card>
+                    )
+                }
+            >
+                <FormAlert title="GitHub didn’t finish connecting" messages={flowErrors} />
 
-            <div className="grid grid-cols-1 items-start gap-3.5 lg:grid-cols-[minmax(0,1fr)_320px]">
+                {!canManage && (
+                    <Banner tone="info" title="Read only">
+                        Only team owners and admins can register or install the GitHub App.
+                    </Banner>
+                )}
+
+                {/*
+                 * GitHub's manifest flow: a plain form POST to github.com with the manifest JSON.
+                 * A full page navigation on purpose, so it is not an Inertia form.
+                 */}
+                <form
+                    ref={registerForm}
+                    method="post"
+                    action={register_url}
+                    onSubmit={() => setLeaving(true)}
+                    aria-label="Register the GitHub App"
+                    className="contents"
+                    noValidate
+                >
+                    <input type="hidden" name="manifest" value={manifest} />
+
+                    {app ? (
+                        <Card as="section" aria-labelledby="app-title">
+                            <CardHeader title="GitHub App" icon="github" description="Repository access" />
+                            <div className="flex flex-col gap-3 px-4 pt-1 pb-4">
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                                    <span
+                                        aria-hidden="true"
+                                        className="grid size-9 shrink-0 place-items-center rounded-lg border border-line-strong/70 bg-subtle text-fg-2"
+                                    >
+                                        <Icon name="github" size={16} />
+                                    </span>
+                                    <h2
+                                        id="app-title"
+                                        className="min-w-0 font-mono text-[13px] font-medium [overflow-wrap:anywhere]"
+                                    >
+                                        {app.name}
+                                    </h2>
+                                    {app.installed ? (
+                                        <StatusChip tone="ok">connected</StatusChip>
+                                    ) : (
+                                        <StatusChip tone="warn">not installed yet</StatusChip>
+                                    )}
+                                </div>
+                                <p className="max-w-2xl text-[12.5px] leading-relaxed text-fg-muted">
+                                    {app.installed
+                                        ? 'If a repository is missing, check which repositories the app can access.'
+                                        : 'The app is registered. Install it on the repositories you deploy, so GitHub tells Sokmo about pushes.'}
+                                </p>
+                                <ActionBar>
+                                    <Button href={app.html_url} external newTab variant="default" icon="settings">
+                                        App settings on GitHub
+                                    </Button>
+                                    {canManage && app.install_url && (
+                                        <Button href={app.install_url} external icon="github" variant="primary">
+                                            {app.installed ? 'Choose repositories' : 'Install on repositories'}
+                                        </Button>
+                                    )}
+                                </ActionBar>
+                            </div>
+                        </Card>
+                    ) : (
+                        <Card as="section" aria-labelledby="connect-title">
+                            <CardHeader
+                                id="connect-title"
+                                title="Connect GitHub"
+                                icon="github"
+                                description="two steps on github.com"
+                                actions={<StatusChip tone="muted">not connected</StatusChip>}
+                            />
+                            <div className="flex flex-col gap-4 px-4 pt-1 pb-4">
+                                <ol className="flex flex-col gap-2.5 text-[12.5px]">
+                                    <Step n={1}>
+                                        <strong className="font-semibold">Register.</strong> GitHub opens with
+                                        Sokmo&apos;s settings filled in. Check the name and press{' '}
+                                        <em>Create GitHub App</em>.
+                                    </Step>
+                                    <Step n={2}>
+                                        <strong className="font-semibold">Install.</strong> Pick the repositories Sokmo
+                                        deploys. GitHub sends you back here.
+                                    </Step>
+                                </ol>
+                                <p className="text-[12.5px] text-fg-muted">
+                                    Registering under{' '}
+                                    {organization ? (
+                                        <>
+                                            the organization{' '}
+                                            <strong className="font-semibold text-fg">{organization}</strong>
+                                        </>
+                                    ) : (
+                                        <strong className="font-semibold text-fg">your own GitHub account</strong>
+                                    )}
+                                    . The private key and secrets go straight from GitHub to Sokmo and are stored
+                                    encrypted.
+                                </p>
+                                {canManage && (
+                                    <ActionBar>
+                                        <Button
+                                            type="submit"
+                                            icon="github"
+                                            loading={leaving}
+                                            loadingText="Opening GitHub…"
+                                        >
+                                            Register on GitHub
+                                        </Button>
+                                    </ActionBar>
+                                )}
+                            </div>
+                        </Card>
+                    )}
+                </form>
+
                 <Card as="section" aria-labelledby="webhook-title">
                     <CardHeader
                         id="webhook-title"
@@ -263,54 +317,7 @@ export default function SettingsGitHub({
                         </div>
                     )}
                 </Card>
-
-                {canManage && (
-                    <Card as="section" aria-labelledby="where-title">
-                        <CardHeader id="where-title" title={app ? 'Start over' : 'An organization’s repos?'} />
-                        <div className="flex flex-col gap-3 px-4 pt-1 pb-4">
-                            {app ? (
-                                <>
-                                    <p className="text-[12.5px] text-fg-muted">
-                                        Register a new app if the old one was deleted on GitHub or you want it under
-                                        another account. Sokmo forgets {app.name} here; delete it on GitHub yourself.
-                                    </p>
-                                    <OrganizationForm current={organization} />
-                                    <div className="border-t border-line pt-3">
-                                        <ConfirmButton
-                                            icon="rollback"
-                                            variant="danger"
-                                            question={`Replace ${app.name}?`}
-                                            description={
-                                                <>
-                                                    Sokmo forgets {app.name} as soon as GitHub registers the new app,
-                                                    and pushes stop deploying until you install the new one.
-                                                    {organization ? ` The new app goes under ${organization}.` : ''}
-                                                </>
-                                            }
-                                            confirmLabel="Register a new app"
-                                            onConfirm={() => {
-                                                setLeaving(true);
-                                                registerForm.current?.submit();
-                                            }}
-                                            busy={leaving}
-                                        >
-                                            Register a new app
-                                        </ConfirmButton>
-                                    </div>
-                                </>
-                            ) : (
-                                <>
-                                    <p className="text-[12.5px] text-fg-muted">
-                                        Register the app under the organization that owns them. You need to be an owner
-                                        of it.
-                                    </p>
-                                    <OrganizationForm current={organization} />
-                                </>
-                            )}
-                        </div>
-                    </Card>
-                )}
-            </div>
+            </FormLayout>
         </>
     );
 }
@@ -381,9 +388,21 @@ function OrganizationForm({ current }: { current: string | null }) {
                     />
                 )}
             </Field>
-            <Button type="submit" variant="default" loading={busy} loadingText="Switching…" className="self-start">
-                {value.trim() === '' ? 'Use my account' : 'Use this organization'}
-            </Button>
+            <ActionBar
+                cancel={
+                    value !== (current ?? '')
+                        ? () => {
+                              setValue(current ?? '');
+                              setError(undefined);
+                          }
+                        : undefined
+                }
+                busy={busy}
+            >
+                <Button type="submit" loading={busy} loadingText="Switching…">
+                    {value.trim() === '' ? 'Use my account' : 'Use this organization'}
+                </Button>
+            </ActionBar>
         </form>
     );
 }

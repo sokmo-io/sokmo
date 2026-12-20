@@ -43,6 +43,7 @@ impl inertia::Middleware for HandleInertiaRequests {
         let palette = Palette::for_team(user.current_team_id).await?;
 
         Ok(props! {
+            panel_version => env!("CARGO_PKG_VERSION"),
             auth => Auth { user: Some(UserSummary { id: user.id, name: user.name, email: user.email }) },
             team,
             teams,

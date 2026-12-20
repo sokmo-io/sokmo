@@ -1,3 +1,5 @@
+import { RuntimeChip } from '@/components/icons/Chips';
+import { PageHeader } from '@/components/PageHeader';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { Link } from '@inertiajs/react';
@@ -6,38 +8,31 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { Banner } from '@/components/Banner';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
-import { Bars, CellGrid, LineChart, SegBar, type Cell, type CellState } from '@/components/charts';
+import { Bars, CellGrid, LineChart, SegBar, type CellState } from '@/components/charts';
 import { openPalette } from '@/components/CommandPalette';
 import { DiaryList } from '@/components/DiaryList';
 import { EmptyState } from '@/components/EmptyState';
 import { EmptyArt } from '@/components/illustrations';
-import { Alert, Check, Plus } from '@/components/icons';
-import { Icon } from '@/components/Icon';
+import { Check, Plus } from '@/components/icons';
 import { Kpi } from '@/components/Kpi';
 import { meterTone } from '@/components/Meters';
-import { siteRank } from '@/components/ServerRack';
-import { StepBar } from '@/components/Steps';
-import { Time } from '@/components/Time';
+import {
+    siteRank,
+    siteCell,
+    siteCellState,
+    SLOW_MS,
+    ServerCard,
+    SiteHealthRows,
+    serverGrid,
+} from '@/components/ServerRack';
 import { useFleetCounts, type FleetCounts } from '@/hooks/useFleetCounts';
 import { useListNav } from '@/hooks/useHotkeys';
 import { useNow } from '@/hooks/useNow';
 import { cn } from '@/lib/cn';
 import { plural, shortSha } from '@/lib/format';
-import { fleetLooks, provisionLabels, runtimeLabel, tidyNote, type IconName, type Tone } from '@/lib/status';
+import { fleetLooks, provisionLabels, tidyNote, type Tone } from '@/lib/status';
 import type { OverviewSummary, RecentCheck, ServerSummary, SiteUnit } from '@/types/models';
 import type { DeployDay, OverviewPageProps } from '@/types/pages';
-
-/*
- * The fleet at a glance, as direction E: what is wrong in one banner, six
- * numbers, every site as a cell (coloured by its state, hover to name it,
- * arrows to move, Enter to open), what needs a look grouped by kind, the
- * fleet's response times from the last checks, and each server as a card
- * with its own sites as cells. Every figure comes from the page's props;
- * a chart whose data isn't sent is left out.
- */
-
-/** A site answering slower than this is "slow" (amber). */
-const SLOW_MS = 500;
 
 interface Located {
     site: SiteUnit;
@@ -262,43 +257,6 @@ function isSlow(site: SiteUnit): boolean {
     return site.status === 'up' && typeof site.response_ms === 'number' && site.response_ms >= SLOW_MS;
 }
 
-function cellState(site: SiteUnit): CellState {
-    switch (site.status) {
-        case 'down':
-            return 'bad';
-        case 'deploying':
-            return 'info';
-        case 'waiting':
-            return 'off';
-        default:
-            return isSlow(site) ? 'warn' : 'ok';
-    }
-}
-
-const cellLabel: Record<CellState, string> = {
-    ok: 'Healthy',
-    warn: 'Slow',
-    info: 'Deploying',
-    bad: 'Down',
-    off: 'No data',
-};
-
-function cellDetail(site: SiteUnit): string {
-    if (site.status === 'down' || site.status === 'deploying') {
-        return siteEvidence(site);
-    }
-    if (site.status === 'waiting') {
-        return 'waiting for a first deploy';
-    }
-    return typeof site.response_ms === 'number' ? `${site.response_ms} ms` : '';
-}
-
-function lastStamp(pulse: RecentCheck[] | null | undefined): string | number | null {
-    const last = pulse?.[pulse.length - 1];
-    if (!last) return null;
-    return last.checked_at ?? `${pulse!.length}:${last.status_code}:${last.response_ms ?? ''}`;
-}
-
 function quantile(sorted: number[], q: number): number {
     if (sorted.length === 0) return NaN;
     const i = (sorted.length - 1) * q;
@@ -367,19 +325,7 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
     const attention = attentionItems(sites, servers);
     const slow = sites.filter(({ site }) => isSlow(site));
 
-    const cells: Cell[] = byId.map(({ site, server }) => {
-        const state = cellState(site);
-        return {
-            id: site.id,
-            name: site.domain,
-            state,
-            stateLabel: cellLabel[state],
-            detail: cellDetail(site),
-            place: server.name,
-            href: `/sites/${site.id}`,
-            stamp: lastStamp(site.pulse),
-        };
-    });
+    const cells = byId.map(({ site, server }) => siteCell(site, server.name));
     const count = (state: CellState) => cells.filter((c) => c.state === state).length;
 
     // "Updated Ns ago" ticks between polls.
@@ -420,37 +366,40 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
 
     return (
         <>
-            <header className="flex flex-wrap items-end gap-x-4 gap-y-3 pb-1">
-                <div className="min-w-0 flex-1">
-                    <h1 className="text-[19px] leading-tight font-semibold tracking-[-0.02em] text-fg sm:text-display">
+            <PageHeader
+                title={
+                    <>
                         Fleet overview<span className="sr-only">: {look.title}</span>
-                    </h1>
-                    {scope && <p className="mt-[5px] text-[12.5px] text-fg-muted">{scope}</p>}
-                </div>
-                <div className="flex flex-wrap gap-2 max-sm:w-full max-sm:[&>*]:flex-1">
-                    {summary.sites_total > 0 && (
-                        <Button
-                            onClick={() => openPalette('deploy ')}
-                            variant="default"
-                            icon="rocket"
-                            aria-haspopup="dialog"
-                            aria-keyshortcuts="Meta+K Control+K"
-                        >
-                            Deploy a site
-                        </Button>
-                    )}
-                    {manage &&
-                        (summary.servers_total > 0 ? (
-                            <Button href="/sites/create" icon={Plus}>
-                                New site
+                    </>
+                }
+                description={scope}
+                actionsClassName="max-sm:[&>*]:flex-1"
+                actions={
+                    <>
+                        {summary.sites_total > 0 && (
+                            <Button
+                                onClick={() => openPalette('deploy ')}
+                                variant="default"
+                                icon="rocket"
+                                aria-haspopup="dialog"
+                                aria-keyshortcuts="Meta+K Control+K"
+                            >
+                                Deploy a site
                             </Button>
-                        ) : (
-                            <Button href="/servers/create" icon={Plus}>
-                                Add a server
-                            </Button>
-                        ))}
-                </div>
-            </header>
+                        )}
+                        {manage &&
+                            (summary.servers_total > 0 ? (
+                                <Button href="/sites/create" icon={Plus}>
+                                    New site
+                                </Button>
+                            ) : (
+                                <Button href="/servers/create" icon={Plus}>
+                                    Add a server
+                                </Button>
+                            ))}
+                    </>
+                }
+            />
 
             {head.tone !== 'ok' && head.tone !== 'neutral' && (
                 <Banner
@@ -503,43 +452,60 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                         className="grid min-w-0 grid-cols-1 2xl:grid-cols-[minmax(0,1fr)_270px] xl:max-2xl:grid-cols-[minmax(0,1fr)_260px]"
                     >
                         <div className="min-w-0 px-4 pt-3.5 pb-4">
-                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                                <h2 id="health-title" className="text-title text-fg">
-                                    Site health
-                                </h2>
-                                <span className="text-[12px] text-fg-muted">
-                                    {plural(cells.length, 'site')} · /up every 30 s
-                                </span>
-                                <span className="ui-live ml-auto">
-                                    <i />
-                                    LIVE
-                                </span>
-                            </div>
-                            <CellGrid
-                                cells={cells}
-                                label={`Site health: ${plural(cells.length, 'site')}. Arrow keys move, Enter opens.`}
-                                highlight={hl}
-                                readout
-                                className="mt-4 max-w-[680px]"
+                            <CardHeader
+                                id="health-title"
+                                title="Site health"
+                                icon="health"
+                                description={plural(cells.length, 'site')}
+                                className="-mx-4 -mt-3.5"
                             />
-                            <SegBar
-                                className="mt-3.5"
-                                label="Status"
-                                segments={[
-                                    { key: 'ok', label: 'Healthy', value: count('ok'), tone: 'ok' },
-                                    { key: 'warn', label: 'Slow', value: count('warn'), tone: 'warn' },
-                                    { key: 'info', label: 'Deploying', value: count('info'), tone: 'info' },
-                                    { key: 'bad', label: 'Down', value: count('bad'), tone: 'bad' },
-                                    { key: 'off', label: 'No data', value: count('off'), tone: 'off' },
-                                ]}
-                                keepZero
-                            />
-                            <div className="mt-4 grid grid-cols-1 gap-x-6 gap-y-4 border-t border-line pt-3.5 sm:grid-cols-2">
-                                <ByServer servers={servers} />
-                                <ByRuntime sites={sites.map(({ site }) => site)} />
-                            </div>
+                            {cells.length <= 5 ? (
+                                <div>
+                                    <SiteHealthRows cells={cells} highlight={hl} />
+                                </div>
+                            ) : (
+                                <>
+                                    <CellGrid
+                                        cells={cells}
+                                        label={`Site health: ${plural(cells.length, 'site')}. Arrow keys move, Enter opens.`}
+                                        highlight={hl}
+                                        readout
+                                        className="mt-4 max-w-[680px]"
+                                    />
+                                    <SegBar
+                                        className="mt-3.5"
+                                        label="Status"
+                                        segments={[
+                                            { key: 'ok', label: 'Healthy', value: count('ok'), tone: 'ok' },
+                                            { key: 'warn', label: 'Slow', value: count('warn'), tone: 'warn' },
+                                            { key: 'info', label: 'Deploying', value: count('info'), tone: 'info' },
+                                            { key: 'bad', label: 'Down', value: count('bad'), tone: 'bad' },
+                                            { key: 'off', label: 'No data', value: count('off'), tone: 'off' },
+                                        ]}
+                                        keepZero
+                                    />
+                                </>
+                            )}
+                            {cells.length > 5 && (
+                                <div className="mt-4 grid grid-cols-1 gap-x-6 gap-y-4 border-t border-line pt-3.5 sm:grid-cols-2">
+                                    <ByServer servers={servers} />
+                                    <ByRuntime sites={sites.map(({ site }) => site)} />
+                                </div>
+                            )}
                         </div>
-                        <NeedsALook items={attention} slow={slow} onHover={setHl} rowProps={(i) => nav.rowProps(i)} />
+                        <NeedsALook
+                            summary={
+                                count('off')
+                                    ? plural(count('off'), 'site') + ' awaiting a first deploy'
+                                    : checkedSeconds === null
+                                      ? 'Waiting for the first health check'
+                                      : plural(cells.length, 'site') + ' · last check ' + ago(checkedSeconds) + ' ago'
+                            }
+                            items={attention}
+                            slow={slow}
+                            onHover={setHl}
+                            rowProps={(i) => nav.rowProps(i)}
+                        />
                     </Card>
 
                     <Card as="section" aria-labelledby="diary-title" className="flex min-w-0 flex-col">
@@ -559,7 +525,10 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                                 Every deploy, rollback and agent visit is noted here.
                             </EmptyState>
                         ) : (
-                            <DiaryList entries={diary.slice(0, 7)} className="px-2 pb-2" />
+                            <DiaryList
+                                entries={diary.slice(0, cells.length <= 5 ? Math.max(3, cells.length) : 7)}
+                                className="px-2 pb-2"
+                            />
                         )}
                     </Card>
                 </div>
@@ -578,14 +547,13 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                         description={plural(servers.length, 'server')}
                         actions={
                             <>
-                                <span className="lbl tracking-[0.06em] max-sm:hidden">each cell is a site</span>
                                 <Link href="/servers" className="text-accent-fg hover:underline">
                                     All servers
                                 </Link>
                             </>
                         }
                     />
-                    <ul className="grid grid-cols-1 gap-2.5 px-4 pt-1 pb-4 md:grid-cols-2 xl:grid-cols-3">
+                    <ul className={serverGrid}>
                         {servers.map((server, i) => (
                             <ServerCard key={server.id} server={server} {...nav.rowProps(lookRows.length + i)} />
                         ))}
@@ -637,7 +605,9 @@ function Kpis({
                 tone="ok"
                 value={up}
                 unit={`/${total}`}
-                foot={slow > 0 ? `${slow} slow · over ${SLOW_MS} ms` : 'all answer /up'}
+                foot={
+                    slow > 0 ? `${slow} slow · ≥ ${SLOW_MS} ms` : up === total ? 'all healthy' : 'passing health checks'
+                }
             />
             <Kpi
                 label="Down"
@@ -734,7 +704,7 @@ function ByServer({ servers }: { servers: ServerSummary[] }) {
                                 aria-hidden="true"
                             >
                                 {tones.map(([state, bg]) => {
-                                    const n = own.filter((site) => cellState(site) === state).length;
+                                    const n = own.filter((site) => siteCellState(site) === state).length;
                                     return n > 0 ? (
                                         <i
                                             key={state}
@@ -768,7 +738,7 @@ function ByRuntime({ sites }: { sites: SiteUnit[] }) {
                         key={runtime}
                         className="grid h-6 grid-cols-[92px_minmax(0,1fr)_26px] items-center gap-2.5 text-[11.5px]"
                     >
-                        <span className="truncate font-mono text-fg-2">Laravel {runtimeLabel[runtime] ?? runtime}</span>
+                        <RuntimeChip runtime={runtime} />
                         <span className="flex h-1.5 overflow-hidden rounded-[3px] bg-line" aria-hidden="true">
                             <i className="ui-reveal-x block h-full bg-fg-2" style={{ width: `${(n / most) * 100}%` }} />
                         </span>
@@ -793,11 +763,13 @@ const PEEK = 5;
 
 /** What needs a look, grouped by kind; the first group leads with a big count. */
 function NeedsALook({
+    summary,
     items,
     slow,
     onHover,
     rowProps,
 }: {
+    summary: string;
     items: Attention[];
     slow: Located[];
     onHover: (id: string | null) => void;
@@ -833,14 +805,12 @@ function NeedsALook({
                 Needs a look
             </p>
             {groups.length === 0 ? (
-                <div className="flex flex-1 flex-col items-center justify-center gap-2 py-8 text-center">
+                <div className="flex flex-1 flex-col items-center justify-center gap-1 py-3 text-center">
                     <span className="grid size-10 place-items-center rounded-xl bg-success-muted text-success-fg">
                         <Check size={20} aria-hidden="true" />
                     </span>
                     <p className="mt-1 font-medium text-fg">All clear</p>
-                    <p className="max-w-[200px] text-[12.5px] text-fg-muted">
-                        Every site answers its health check. Problems will show up here.
-                    </p>
+                    <p className="max-w-[200px] text-[12.5px] text-fg-muted">{summary}</p>
                 </div>
             ) : (
                 groups.map((group, gi) => (
@@ -1101,155 +1071,6 @@ function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days: DeployDay[
         >
             {cards}
         </section>
-    );
-}
-
-// ---------------------------------------------------------------- servers
-
-function Level({ label, icon, percent }: { label: string; icon: IconName; percent: number | null | undefined }) {
-    const has = typeof percent === 'number';
-    const tone = meterTone(percent);
-    return (
-        <div className="grid grid-cols-[52px_minmax(0,1fr)_38px] items-center gap-2.5 font-mono text-[10.5px] text-fg-muted">
-            <span className="flex items-center gap-1.5">
-                <Icon name={icon} size={14} className="text-fg-2" />
-                {label}
-            </span>
-            <span
-                className={cn(
-                    'h-1 overflow-hidden rounded-[2px]',
-                    has
-                        ? 'bg-line'
-                        : 'bg-[repeating-linear-gradient(-45deg,var(--color-line)_0_2px,transparent_2px_5px)]',
-                )}
-            >
-                {has && (
-                    <i
-                        className={cn(
-                            'ui-meter block h-full rounded-[2px]',
-                            tone === 'bad' ? 'bg-danger-fg' : tone === 'warn' ? 'bg-attention-fg' : 'bg-fg-2',
-                        )}
-                        style={{ ['--v' as string]: `${Math.min(100, Math.max(0, percent))}%` }}
-                    />
-                )}
-            </span>
-            <span
-                className={cn(
-                    'text-right',
-                    !has
-                        ? 'text-fg-subtle'
-                        : tone === 'bad'
-                          ? 'text-danger-fg'
-                          : tone === 'warn'
-                            ? 'text-attention-fg'
-                            : 'text-fg-2',
-                )}
-            >
-                {has ? `${Math.round(percent)}%` : '—'}
-                <span className="sr-only"> {label} used</span>
-            </span>
-        </div>
-    );
-}
-
-/** A server as a card: state, name, size, its sites as cells, CPU, memory and disk. */
-function ServerCard({ server, ...keys }: { server: ServerSummary } & Record<string, unknown>) {
-    const failed = server.status === 'failed';
-    const waiting = server.status === 'waiting';
-    const settingUp = server.status === 'provisioning';
-    const own = [...(server.sites ?? [])].sort((a, b) => a.domain.localeCompare(b.domain));
-    const done = Math.min(Math.max(server.provision_step, 0), provisionLabels.length);
-    const measured = [server.cpu_percent, server.mem_used_percent, server.disk_used_percent].some(
-        (v) => typeof v === 'number',
-    );
-    const cells: Cell[] = own.map((site) => {
-        const state = cellState(site);
-        return {
-            id: site.id,
-            name: site.domain,
-            state,
-            stateLabel: cellLabel[state],
-            detail: cellDetail(site),
-            href: `/sites/${site.id}`,
-            stamp: lastStamp(site.pulse),
-        };
-    });
-    const dot = waiting ? 'bg-fg-subtle' : failed ? 'bg-danger-fg' : settingUp ? 'bg-info-fg' : 'bg-success-fg';
-    return (
-        <li
-            {...keys}
-            className={cn(
-                'kbd-row ui-lift relative flex min-w-0 flex-col rounded-lg border bg-sunken px-[13px] py-3',
-                failed
-                    ? 'border-danger-line bg-[linear-gradient(180deg,var(--color-danger-muted),transparent_55%)]'
-                    : 'border-line hover:border-line-strong',
-            )}
-        >
-            <div className="flex min-w-0 items-center gap-2">
-                <span aria-hidden="true" className={cn('size-[7px] shrink-0 rounded-full', dot)} />
-                <Link
-                    href={`/servers/${server.id}`}
-                    className="stretch-link min-w-0 truncate font-mono text-[12.5px] font-medium text-fg"
-                    title={server.name}
-                >
-                    {server.name}
-                </Link>
-                <span className="num ml-auto shrink-0 text-[11px] text-fg-subtle">{plural(own.length, 'site')}</span>
-            </div>
-            <p className="mt-[3px] flex min-w-0 items-center gap-1.5 truncate font-mono text-[11px] text-fg-subtle">
-                {[server.size_label, server.ip_address].filter(Boolean).join(' · ')}
-            </p>
-            {failed && (
-                <>
-                    <p className="mt-2.5 mb-2 flex items-center gap-2 rounded-md bg-danger-muted px-2.5 py-2 text-[12px] text-danger-fg">
-                        <Alert size={14} aria-hidden="true" className="shrink-0" />
-                        <span className="min-w-0 flex-1">
-                            Setup failed at step {done + 1}/{provisionLabels.length}
-                        </span>
-                        <span aria-hidden="true" className="text-[11.5px] underline underline-offset-2">
-                            Log
-                        </span>
-                    </p>
-                    <StepBar total={provisionLabels.length} done={done} failed className="mb-2.5" />
-                </>
-            )}
-            {waiting && (
-                <p className="mt-2.5 rounded-md bg-raised px-2.5 py-2 text-[12px] text-fg-2">Waiting for setup</p>
-            )}
-            {settingUp && (
-                <>
-                    <p className="mt-2.5 mb-2 rounded-md bg-info-muted px-2.5 py-2 text-[12px] text-info-fg">
-                        Setting up · step {Math.min(done + 1, provisionLabels.length)}/{provisionLabels.length}:{' '}
-                        {provisionLabels[Math.min(done, provisionLabels.length - 1)].toLowerCase()}
-                    </p>
-                    <StepBar total={provisionLabels.length} done={done} className="mb-2.5" />
-                </>
-            )}
-            <div className="relative z-10 my-3 min-h-8">
-                {cells.length > 0 ? (
-                    <CellGrid cells={cells} size="small" label={`Sites on ${server.name}`} />
-                ) : (
-                    <p className="text-[11.5px] text-fg-subtle">No sites yet.</p>
-                )}
-            </div>
-            <div className="flex flex-col gap-[7px]">
-                <Level label="CPU" icon="cpu" percent={server.cpu_percent} />
-                <Level label="MEM" icon="memory" percent={server.mem_used_percent} />
-                <Level label="DISK" icon="disk" percent={server.disk_used_percent} />
-            </div>
-            <div className="mt-auto flex justify-between gap-2 pt-3 font-mono text-[10.5px] text-fg-subtle">
-                <span>
-                    {measured && server.metrics_at ? (
-                        <Time at={server.metrics_at} mode="short" prefix="measured " />
-                    ) : failed ? (
-                        'no metrics'
-                    ) : (
-                        'not measured yet'
-                    )}
-                </span>
-                {server.reboot_required && <span className="text-attention-fg">reboot needed</span>}
-            </div>
-        </li>
     );
 }
 

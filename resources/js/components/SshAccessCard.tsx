@@ -1,5 +1,7 @@
+import { useFocusFirstError } from '@/hooks/useFocusFirstError';
+import { ActionBar } from '@/components/ActionBar';
 import { router, useForm } from '@inertiajs/react';
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 
 import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
@@ -20,13 +22,15 @@ export function SshAccessCard({
     canManage: boolean;
 }) {
     const form = useForm({ ssh_key: access.available[0]?.id ?? '' });
+    const formRef = useRef<HTMLFormElement>(null);
+    const focusError = useFocusFirstError(formRef, form.errors);
     const shared = access.shared_sites.join(', ');
     const port = access.port === 22 ? '' : ` -p ${access.port}`;
     const command = `ssh${port} ${access.user}@${access.host}`;
 
     const grant = (event: FormEvent) => {
         event.preventDefault();
-        form.post(`/sites/${siteId}/ssh-keys`, { preserveScroll: true });
+        form.post(`/sites/${siteId}/ssh-keys`, { onError: focusError, preserveScroll: true });
     };
     const [revoking, setRevoking] = useState<SshKeyOption | null>(null);
     const [busy, setBusy] = useState(false);
@@ -41,7 +45,7 @@ export function SshAccessCard({
         });
 
     return (
-        <Card as="section" aria-labelledby="ssh-access-title" className="mt-3.5">
+        <Card as="section" aria-labelledby="ssh-access-title">
             <CardHeader
                 id="ssh-access-title"
                 title="SSH access"
@@ -105,8 +109,8 @@ export function SshAccessCard({
                 {canManage &&
                     access.agent &&
                     (access.available.length > 0 ? (
-                        <form onSubmit={grant} className="flex flex-wrap items-end gap-2">
-                            <Field label="Grant a key" error={form.errors.ssh_key} className="min-w-64 flex-1">
+                        <form noValidate ref={formRef} onSubmit={grant} className="flex flex-wrap items-end gap-2">
+                            <Field label="Grant a key" error={form.errors.ssh_key} className="min-w-0 w-full">
                                 {({ id, describedBy, invalid }) => (
                                     <Select
                                         id={id}
@@ -123,9 +127,21 @@ export function SshAccessCard({
                                     </Select>
                                 )}
                             </Field>
-                            <Button type="submit" loading={form.processing}>
-                                Grant access
-                            </Button>
+                            <ActionBar
+                                cancel={
+                                    form.isDirty
+                                        ? () => {
+                                              form.reset();
+                                              form.clearErrors();
+                                          }
+                                        : undefined
+                                }
+                                busy={form.processing}
+                            >
+                                <Button type="submit" loading={form.processing}>
+                                    Grant access
+                                </Button>
+                            </ActionBar>
                         </form>
                     ) : (
                         <p className="text-[12.5px] text-fg-muted">
@@ -151,20 +167,16 @@ export function SshAccessCard({
                           ' will close.'
                 }
             >
-                <div className="flex justify-end gap-2">
-                    <Button onClick={() => setRevoking(null)} disabled={busy}>
-                        Keep access
-                    </Button>
+                <ActionBar cancel={() => setRevoking(null)} busy={busy} focusCancel>
                     <Button
-                        variant="danger"
+                        variant="destructive"
                         loading={busy}
                         loadingText="Removing…"
                         onClick={() => revoking && revoke(revoking)}
-                        data-autofocus
                     >
                         {revoking?.via.length ? 'Remove grant' : 'Remove access'}
                     </Button>
-                </div>
+                </ActionBar>
             </Dialog>
         </Card>
     );

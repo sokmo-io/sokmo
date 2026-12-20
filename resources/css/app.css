@@ -82,6 +82,8 @@
     --color-attention-muted: var(--s-attention-muted);
     --color-attention-line: var(--s-attention-line);
     --color-danger-fg: var(--s-danger-fg);
+    --color-destructive: #b42332;
+    --color-destructive-hover: #961e2a;
     --color-danger-emphasis: var(--s-danger-emphasis);
     --color-danger-muted: var(--s-danger-muted);
     --color-danger-line: var(--s-danger-line);
@@ -1158,4 +1160,27 @@ html[data-input='keyboard'] .kbd-row * {
 }
 html[data-input='keyboard'] .ui-press:active {
     transform: none;
+}
+
+@layer components {
+    .card-header:has(+ :not(.border-t)):not(:has(+ * > .border-t:first-child)) {
+        border-bottom: 1px solid var(--color-line);
+        margin-bottom: 0.625rem;
+    }
+}
+
+@media (width < 40rem) {
+    .action-bar > :is(a, button) {
+        flex: 1 1 0;
+        min-width: 0;
+        height: auto;
+        min-height: 44px;
+        padding: 0.5rem;
+        white-space: normal;
+        text-align: center;
+        overflow-wrap: anywhere;
+    }
+    .action-bar {
+        align-items: stretch;
+    }
 }
