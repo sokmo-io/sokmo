@@ -148,7 +148,7 @@ pub fn restart_unit(site: &SiteTarget, kind: DaemonKind) -> laravel::Result<Remo
         ),
         display: format!("systemctl restart {}", units.join(" ")),
         stdin: None,
-        timeout: Duration::from_secs(120),
+        timeout: sokmo_engine::UNIT_RESTART_TIMEOUT,
     })
 }
 

@@ -941,7 +941,8 @@ done
         }
         display.push_str(&format!("{sudo}systemctl restart {}", self.site.app_units().join(" ")));
         let script = format!("set -eu\n{}", self.restart_lines());
-        self.command(keys::RESTART, script, display, self.command_timeout)
+        let timeout = self.command_timeout.max(crate::site::UNIT_RESTART_TIMEOUT);
+        self.command(keys::RESTART, script, display, timeout)
     }
 
     /// `schedule:interrupt` only writes a signal to the cache for a `schedule:run` that repeats

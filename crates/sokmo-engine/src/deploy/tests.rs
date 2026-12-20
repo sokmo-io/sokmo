@@ -1361,3 +1361,11 @@ fn a_malformed_sha256_is_refused_when_planning() {
         .is_err()
     );
 }
+
+#[test]
+fn restarting_waits_longer_than_a_worker_may_take_to_stop() {
+    let plan = plan(Runtime::Rust);
+    let restart = plan.command("restart").unwrap();
+    let stop = Duration::from_secs(u64::from(crate::site::WORKER_STOP_SECS));
+    assert!(restart.timeout > stop, "{:?} <= {stop:?}", restart.timeout);
+}

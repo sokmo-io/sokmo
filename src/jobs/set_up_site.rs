@@ -13,9 +13,6 @@ use crate::services::commands;
 use crate::services::remote::{Connection, Remote};
 use crate::support::redact::Redactor;
 
-/// Seconds systemd gives the queue worker to finish its jobs (`ops/templates/README.md`).
-const WORKER_STOP_TIMEOUT: u32 = 150;
-
 /// Puts a new site on its server: a PostgreSQL role and database, the systemd units, the Caddy
 /// site block, the scheduler's cron entry, and the first `shared/.env`.
 ///
@@ -135,7 +132,7 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
 
     let templates = SiteTemplates::from_dir(&laravel::config().app.base_path.join("ops/templates"))
         .map_err(|error| laravel::Error::msg(format!("Sokmo could not read its site templates: {error}")))?;
-    let files = templates.render(&target, WORKER_STOP_TIMEOUT)?;
+    let files = templates.render(&target, sokmo_engine::WORKER_STOP_SECS)?;
     let plan = SitePlan::new(&connection.target, &target, &files, Some(environment))?;
 
     let mut output = Vec::new();

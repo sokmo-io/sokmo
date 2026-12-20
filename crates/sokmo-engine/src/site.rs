@@ -29,6 +29,15 @@ use crate::shell::quote;
 use crate::step::{self, Observer, PlannedStep};
 use crate::target::{ServerTarget, SiteTarget};
 
+/// Seconds systemd gives a queue worker to finish its current job before it is killed
+/// (`TimeoutStopSec` in the worker unit): 150, or more than twice the app's longest job timeout.
+pub const WORKER_STOP_SECS: u32 = 150;
+
+/// How long a command that stops or restarts the site's units may take: the workers' stop time
+/// plus 30 seconds. Shorter, and a worker draining a long job would fail the deploy that restarts
+/// it, and roll it back for nothing.
+pub const UNIT_RESTART_TIMEOUT: Duration = Duration::from_secs(WORKER_STOP_SECS as u64 + 30);
+
 /// A template could not be read or filled.
 #[derive(Debug, thiserror::Error)]
 pub enum TemplateError {
@@ -209,7 +218,7 @@ impl SitePlan {
         server.validate()?;
         site.validate()?;
         let root = !server.needs_sudo();
-        let timeout = Duration::from_secs(120);
+        let timeout = UNIT_RESTART_TIMEOUT;
         let base = quote(&site.base_dir);
 
         let mut directories = format!(
