@@ -157,6 +157,12 @@ const verbs: Record<string, Verb> = {
 /** Actions whose target would only repeat the person (their own email). */
 const untargeted = new Set(['two_factor.enable', 'two_factor.disable', 'login']);
 
+/** An agent can name a site this workspace doesn't have; the panel then keeps its raw id ("site:4"). */
+function readableTarget(target: string | null | undefined): string {
+    const unknown = target?.match(/^(site|server):(\d+)$/);
+    return unknown ? `an unknown ${unknown[1]} (#${unknown[2]})` : (target ?? '');
+}
+
 function sentence(entry: AuditEntry): string {
     if (entry.action === 'oauth.grant') {
         return `connected ${entry.target} with ${entry.meta?.grant_scope} access via ${entry.meta?.redirect_host}.`;
@@ -165,7 +171,7 @@ function sentence(entry: AuditEntry): string {
         return `blocked a reused refresh token for ${entry.target} and disconnected the app.`;
     }
     const known = verbs[entry.action];
-    const target = untargeted.has(entry.action) ? '' : (entry.target ?? '');
+    const target = untargeted.has(entry.action) ? '' : readableTarget(entry.target);
     const over = entry.actor_type === 'agent' ? ' over MCP' : '';
     const kind = resultKind(entry.result);
     if ((entry.action === 'environment.reveal' || entry.action === 'get_env') && entry.result === 'succeeded') {
@@ -174,16 +180,16 @@ function sentence(entry: AuditEntry): string {
     if (!known) {
         const what = `ran ${entry.action}${target ? ` on ${target}` : ''}`;
         return kind === 'denied'
-            ? `tried to run ${entry.action}${target ? ` on ${target}` : ''}${over}. Denied.`
+            ? `tried to run ${entry.action}${target ? ` on ${target}` : ''}${over}.`
             : kind === 'failed'
-              ? `tried to run ${entry.action}${target ? ` on ${target}` : ''}${over}. It failed.`
+              ? `tried to run ${entry.action}${target ? ` on ${target}` : ''}${over}.`
               : `${what}${over}.`;
     }
     if (kind === 'denied') {
-        return `tried to ${known.tried(target)}${over}. Denied.`;
+        return `tried to ${known.tried(target)}${over}.`;
     }
     if (kind === 'failed') {
-        return `tried to ${known.tried(target)}${over}. It failed.`;
+        return `tried to ${known.tried(target)}${over}.`;
     }
     return `${known.done(target)}${over}.`;
 }
@@ -213,16 +219,20 @@ function linkFor(entry: AuditEntry, domains: Map<string, string>): string | null
 }
 
 const actorWord: Record<string, string> = {
-    user: 'person',
-    agent: 'agent',
-    github: 'github',
-    sokmo: 'auto',
+    user: 'Person',
+    agent: 'Agent',
+    github: 'GitHub',
+    sokmo: 'Automatic',
 };
 
-/** The mono line under a sentence: who kind, the action's name, and the token or address it came with. */
+/**
+ * The quiet line under a sentence, in words: who kind, the token when it isn't the name already shown,
+ * and where the call came from. The action's internal name stays in the details and in search.
+ */
 function metaLine(entry: AuditEntry): string {
     const meta = entry.meta ?? {};
-    return [actorWord[entry.actor_type] ?? entry.actor_type, entry.action, meta.token_name, meta.ip]
+    const token = meta.token_name && meta.token_name !== entry.actor_name ? `token ${meta.token_name}` : null;
+    return [actorWord[entry.actor_type] ?? entry.actor_type, token, meta.ip ? `from ${meta.ip}` : null]
         .filter((part): part is string => Boolean(part))
         .join(' · ');
 }
@@ -602,14 +612,14 @@ function DiaryRow({ entry, href, open, onToggle, fresh, ...keys }: DiaryRowProps
                     </p>
                     <div className="mt-[3px] flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                         {meta && (
-                            <p className="min-w-0 truncate font-mono text-[11px] text-fg-subtle" title={meta}>
+                            <p className="min-w-0 truncate text-[11.5px] text-fg-subtle" title={meta}>
                                 {meta}
                             </p>
                         )}
                         {tone !== 'ok' && (
                             <span
                                 className={cn(
-                                    'inline-flex h-[18px] items-center gap-1.5 rounded-full px-1.5 font-mono text-[10.5px] font-medium',
+                                    'inline-flex h-[18px] items-center gap-1.5 rounded-full px-1.5 text-[11px] font-medium capitalize',
                                     resultChip[tone],
                                 )}
                             >
@@ -623,7 +633,7 @@ function DiaryRow({ entry, href, open, onToggle, fresh, ...keys }: DiaryRowProps
                                 onClick={onToggle}
                                 aria-expanded={open}
                                 aria-controls={detailsId}
-                                className="tap-compact relative z-[1] -my-1 inline-flex h-6 items-center gap-0.5 rounded-sm px-1 font-mono text-[11px] text-fg-muted hover:bg-hover hover:text-fg pointer-coarse:h-8"
+                                className="tap-compact relative z-[1] -my-1 inline-flex h-6 items-center gap-0.5 rounded-sm px-1 text-[11.5px] text-fg-muted hover:bg-hover hover:text-fg pointer-coarse:h-8"
                             >
                                 <ChevronRight
                                     size={12}
