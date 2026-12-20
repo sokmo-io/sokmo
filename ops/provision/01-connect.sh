@@ -76,3 +76,13 @@ if [[ -f /var/run/reboot-required ]]; then
 fi
 
 ok "Server can be provisioned"
+
+# Only unrestricted keys in root's active login file can establish independent access.
+if [[ -s /root/.ssh/authorized_keys ]] &&
+    ! grep -rlsiE --exclude=00-sokmo.conf '^[[:space:]]*PermitRootLogin[[:space:]]+no([[:space:]]|$)' /etc/ssh/sshd_config /etc/ssh/sshd_config.d >/dev/null &&
+    /usr/sbin/sshd -T -C user=root,host=localhost,addr=127.0.0.1 2>/dev/null |
+        awk '$1 == "authorizedkeysfile" { for(i=2;i<=NF;i++) if ($i == ".ssh/authorized_keys" || $i == "/root/.ssh/authorized_keys" || $i == "%h/.ssh/authorized_keys") found=1 } END {exit !found}'; then
+    awk '$1 ~ /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp[0-9]+)$/ {print $1, $2}' /root/.ssh/authorized_keys |
+        ssh-keygen -lf - -E sha256 2>/dev/null |
+        awk '$2 ~ /^SHA256:/ {print "sokmo:root-key " $2}' || true
+fi

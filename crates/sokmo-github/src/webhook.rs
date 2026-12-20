@@ -264,6 +264,9 @@ pub enum Conclusion {
 /// The `workflow_run` object.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct WorkflowRun {
+    /// GitHub can omit the commit on a workflow run.
+    #[serde(default)]
+    pub head_commit: Option<RunCommit>,
     /// The run ID, used to list its artifacts.
     pub id: u64,
     /// The workflow name.
@@ -293,6 +296,13 @@ pub struct WorkflowRun {
     /// The attempt number (re-runs increase it).
     #[serde(default)]
     pub run_attempt: Option<u64>,
+}
+
+/// The commit message as reported by the Actions API.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RunCommit {
+    /// Full commit message.
+    pub message: String,
 }
 
 /// The repository a workflow run built (`workflow_run.head_repository`).

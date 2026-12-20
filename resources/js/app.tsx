@@ -4,10 +4,17 @@ import { createInertiaApp, router } from '@inertiajs/react';
 import AppLayout from './layouts/AppLayout';
 import { trackInputModality } from './lib/motion';
 
+import { watchPanelConnection } from './lib/panelConnection';
+import { watchWorkspace } from './lib/workspace';
+
 trackInputModality();
+if (typeof window !== 'undefined') {
+    watchWorkspace();
+    watchPanelConnection();
+}
 
 /** Pages drawn without the panel's navbar. */
-const standalonePages = new Set(['Auth/Login', 'Auth/TwoFactorChallenge', 'Error']);
+const standalonePages = new Set(['Auth/Login', 'Auth/Owner', 'Auth/TwoFactorChallenge', 'Error']);
 
 void createInertiaApp({
     serverHead: true,

@@ -353,7 +353,7 @@ async fn record(deployment: &Deployment, release: &Release, is_rollback: bool, e
         target: &deployment.site.domain,
         result,
         meta: json!({
-            "sha": release.short_sha(),
+            "sha": release.sha,
             "deployment_id": deployment.id,
             "step": ending.failed_step,
             "reason": ending.reason,

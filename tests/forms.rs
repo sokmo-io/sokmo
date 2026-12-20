@@ -23,7 +23,7 @@ async fn owners_can_add_a_server(app: Application) -> laravel::Result<()> {
     response.assert_redirect_to(format!("/servers/{}", server.public_id));
     assert_eq!(server.team_id, team.id);
     assert_eq!(server.ssh_port, 2222);
-    assert_eq!(server.status, ServerStatus::Provisioning);
+    assert_eq!(server.status, ServerStatus::Waiting);
     assert_eq!(server.provision_step, 0);
     assert_eq!(server.size_label, "");
     assert_eq!(server.postgres_version, 18, "PostgreSQL 18 unless another is chosen");
@@ -315,5 +315,59 @@ async fn environment_values_are_stored_encrypted_and_never_shown(app: Applicatio
         .await
         .assert_redirect_back_with_errors(&["key"]);
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_saved_server_waits_and_can_only_be_edited_before_start(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let server = Server::factory()
+        .recycle(&team)
+        .provisioning(0)
+        .state(|s, _| s.status(ServerStatus::Waiting))
+        .create()
+        .await?;
+    let url = format!("/servers/{}", server.public_id);
+    for page in ["/", "/servers", "/sites/create"] {
+        app.get(page)
+            .acting_as(&user)
+            .await
+            .assert_inertia()
+            .equals("servers.0.status", "waiting")
+            .equals("fleet.counts.servers_provisioning", 0);
+    }
+    app.get(&url)
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("server.status", "waiting")
+        .equals("steps.0.status", "pending");
+    let edit = [("name", "corrected"), ("ip_address", "192.0.2.5"), ("ssh_port", "2200")];
+    app.put(&url).acting_as(&user).form(edit).await.assert_redirect_to(&url);
+    let saved = Server::find_or_fail(server.id).await?;
+    assert_eq!(saved.ssh_port, 2200);
+    assert_eq!(saved.name, "corrected");
+    assert_eq!(saved.ip_address.to_string(), "192.0.2.5");
+    let queue = laravel::queue::fake();
+    app.post(format!("{url}/provision"))
+        .acting_as(&user)
+        .from(&url)
+        .form([("console_access", "1"), ("address", "192.0.2.1:22")])
+        .await
+        .assert_redirect_back_with_errors(&["server"]);
+    queue.assert_nothing_pushed();
+    app.post(format!("{url}/provision"))
+        .acting_as(&user)
+        .form([("console_access", "1"), ("address", "192.0.2.5:2200")])
+        .await
+        .assert_redirect_to(&url);
+    queue.assert_pushed_where::<app::jobs::ProvisionServer>(|job| job.server.console_access);
+    assert!(Server::find_or_fail(server.id).await?.console_access);
+    app.put(&url)
+        .acting_as(&user)
+        .from(&url)
+        .form(edit)
+        .await
+        .assert_redirect_back_with_errors(&["server"]);
     Ok(())
 }

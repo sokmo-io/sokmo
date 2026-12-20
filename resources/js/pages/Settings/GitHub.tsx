@@ -63,8 +63,7 @@ export default function SettingsGitHub({
     webhook_url,
     can_manage,
 }: SettingsGitHubPageProps) {
-    // Owners and admins register and install the app; a missing flag means allowed.
-    const canManage = can_manage !== false;
+    const canManage = can_manage === true;
     const pageErrors = (usePage().props.errors ?? {}) as Record<string, string | undefined>;
     const registerForm = useRef<HTMLFormElement>(null);
     const [leaving, setLeaving] = useState(false);

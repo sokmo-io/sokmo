@@ -1,3 +1,4 @@
+import { usePermissions } from '@/hooks/usePermissions';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { SegBar } from '@/components/charts';
@@ -9,7 +10,7 @@ import { useLivePoll } from '@/hooks/useLivePoll';
 import { plural } from '@/lib/format';
 import type { ServersIndexPageProps } from '@/types/pages';
 
-const serverRank: Record<string, number> = { failed: 0, provisioning: 1, ready: 2 };
+const serverRank: Record<string, number> = { failed: 0, provisioning: 1, waiting: 2, ready: 3 };
 
 /**
  * Every server as a card (direction E): its state, size and address, its
@@ -17,6 +18,7 @@ const serverRank: Record<string, number> = { failed: 0, provisioning: 1, ready: 
  * a failed setup, then servers setting up, then the rest by name.
  */
 export default function ServersIndex({ servers }: ServersIndexPageProps) {
+    const { manage } = usePermissions();
     const settingUp = servers.some((server) => server.status === 'provisioning');
     const ordered = [...servers].sort(
         (a, b) => (serverRank[a.status] ?? 3) - (serverRank[b.status] ?? 3) || a.name.localeCompare(b.name),
@@ -26,7 +28,7 @@ export default function ServersIndex({ servers }: ServersIndexPageProps) {
     const nav = useListNav(ordered.map((server) => `/servers/${server.id}`));
 
     const sites = servers.flatMap((server) => server.sites ?? []);
-    const counts = { ready: 0, provisioning: 0, failed: 0 };
+    const counts = { waiting: 0, ready: 0, provisioning: 0, failed: 0 };
     servers.forEach((server) => {
         if (server.status in counts) counts[server.status] += 1;
     });
@@ -42,6 +44,7 @@ export default function ServersIndex({ servers }: ServersIndexPageProps) {
                         : undefined
                 }
                 actions={
+                    manage &&
                     servers.length > 0 && (
                         <Button href="/servers/create" icon="server" variant="primary">
                             Add a server
@@ -55,9 +58,11 @@ export default function ServersIndex({ servers }: ServersIndexPageProps) {
                     art="servers"
                     title="No servers yet"
                     action={
-                        <Button href="/servers/create" icon="server" variant="primary">
-                            Add your first server
-                        </Button>
+                        manage && (
+                            <Button href="/servers/create" icon="server" variant="primary">
+                                Add your first server
+                            </Button>
+                        )
                     }
                 >
                     Paste the IP of a fresh Ubuntu 24.04 server. Sokmo sets it up with a deploy user, SSH keys only, a
@@ -78,6 +83,12 @@ export default function ServersIndex({ servers }: ServersIndexPageProps) {
                                     height={5}
                                     segments={[
                                         { key: 'ready', label: 'Ready', value: counts.ready, tone: 'ok' },
+                                        {
+                                            key: 'waiting',
+                                            label: 'Waiting for its key',
+                                            value: counts.waiting,
+                                            tone: 'off',
+                                        },
                                         { key: 'setup', label: 'Setting up', value: counts.provisioning, tone: 'info' },
                                         { key: 'failed', label: 'Failed', value: counts.failed, tone: 'bad' },
                                     ]}

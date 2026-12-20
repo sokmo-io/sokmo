@@ -1,6 +1,6 @@
 import { Link, router, useForm, usePage } from '@inertiajs/react';
 import { CircleX, Clock, Globe } from '@/components/icons';
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useLayoutEffect, useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { ConfirmButton } from '@/components/Actions';
 import { StatusPill } from '@/components/Badge';
@@ -14,6 +14,7 @@ import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Field, TextInput } from '@/components/Field';
 import { Dialog } from '@/components/Dialog';
+import { previewDeploy } from '@/components/deploy/DeployDialog';
 import { Ident } from '@/components/Ident';
 import { Time } from '@/components/Time';
 import { EmptyState } from '@/components/EmptyState';
@@ -78,18 +79,20 @@ export default function SitesShow({
     daemons,
     pulse,
     releases_kept,
+    rollback_target,
     can_manage,
     can_deploy,
     uptime_days,
     latest_steps,
     ssh_access,
 }: SiteShowPageProps) {
-    // Missing means allowed: older backends don't send them.
-    const canManage = can_manage !== false;
-    const canDeploy = can_deploy !== false;
+    const canManage = can_manage === true;
+    const canDeploy = can_deploy === true;
     const paletteSites = usePage().props.palette?.sites ?? [];
     const pageErrors = usePage().props.errors as Record<string, string | undefined> | undefined;
-    const [busy, setBusy] = useState<'deploy' | 'rollback' | null>(null);
+    const [busy, setBusy] = useState(false);
+    const [rollback, setRollback] = useState<SiteShowPageProps['rollback_target']>(null);
+    const [dirty, setDirty] = useState(false);
     const [actionErrors, setActionErrors] = useState<Record<string, string | undefined>>({});
     const [settingUp, setSettingUp] = useState(false);
     const [setupError, setSetupError] = useState<string | null>(null);
@@ -109,6 +112,7 @@ export default function SitesShow({
         'pulse',
         'latest_steps',
         'releases_kept',
+        'rollback_target',
         'fleet',
     ]);
 
@@ -145,18 +149,20 @@ export default function SitesShow({
         );
     }
 
-    function post(action: 'deploy' | 'rollback') {
+    function restore() {
+        if (!rollback || busy) return;
+        const { release_id, live_id, sha } = rollback;
+        setBusy(true);
+        setActionErrors({});
         router.post(
-            `/sites/${site.id}/${action}`,
-            {},
+            `/sites/${site.id}/rollback`,
+            { release_id, live_id, sha },
             {
-                preserveScroll: true,
-                onStart: () => {
-                    setBusy(action);
-                    setActionErrors({});
+                onError: setActionErrors,
+                onFinish: () => {
+                    setBusy(false);
+                    setRollback(null);
                 },
-                onError: (errors) => setActionErrors(errors),
-                onFinish: () => setBusy(null),
             },
         );
     }
@@ -164,9 +170,7 @@ export default function SitesShow({
     const actionMessages = actionErrorKeys.map((key) => actionErrors[key] ?? pageErrors?.[key]);
 
     const [tab, setTab] = useUrlState('tab', 'overview');
-    const [rollbackSignal, setRollbackSignal] = useState(0);
     const [restartSignal, setRestartSignal] = useState(0);
-    const [confirmDeploy, setConfirmDeploy] = useState(false);
     const latest = deployments[0];
 
     // ⌘K hands over here: `?confirm=rollback`, `?confirm=restart-worker` open the confirm,
@@ -183,8 +187,9 @@ export default function SitesShow({
         window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
         if (open === 'latest' && latest) {
             router.visit(`/deployments/${latest.id}`, { replace: true });
-        } else if (confirm === 'rollback' && canDeploy) {
-            setRollbackSignal((n) => n + 1);
+        } else if (confirm === 'rollback' && canDeploy && !deploying) {
+            if (!rollback_target) setActionErrors({ release_id: 'No previous healthy release is available.' });
+            setRollback(rollback_target);
         } else if (confirm === 'restart-worker' && canDeploy) {
             setTab('overview');
             setRestartSignal((n) => n + 1);
@@ -192,15 +197,15 @@ export default function SitesShow({
         // Read once, when the page opens.
     }, []);
 
-    useHotkey('d', () => setConfirmDeploy(true), {
+    useHotkey('d', () => previewDeploy(site.id), {
         description: 'Deploy now',
         group: 'This site',
-        enabled: canDeploy && !deploying && busy === null,
+        enabled: canDeploy && !deploying && !busy && !dirty,
     });
-    useHotkey('r', () => setRollbackSignal((n) => n + 1), {
+    useHotkey('r', () => setRollback(rollback_target), {
         description: 'Roll back',
         group: 'This site',
-        enabled: canDeploy && !deploying && busy === null,
+        enabled: canDeploy && !deploying && !busy && !dirty && Boolean(rollback_target),
     });
     useHotkey('e', () => router.visit(`/sites/${site.id}/environment`), {
         description: 'Environment',
@@ -297,39 +302,44 @@ export default function SitesShow({
                     </span>
                 }
                 actionsClassName={
-                    canDeploy
-                        ? 'max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-30 max-sm:grid max-sm:grid-cols-2 max-sm:border-t max-sm:border-line max-sm:bg-(--s-topbar) max-sm:backdrop-blur-md max-sm:px-4 max-sm:pt-2 max-sm:pb-[max(0.5rem,env(safe-area-inset-bottom))]'
-                        : undefined
+                    dirty
+                        ? 'max-sm:hidden'
+                        : canDeploy
+                          ? 'max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-30 max-sm:grid max-sm:grid-cols-2 max-sm:border-t max-sm:border-line max-sm:bg-(--s-topbar) max-sm:backdrop-blur-md max-sm:px-4 max-sm:pt-2 max-sm:pb-[max(0.5rem,env(safe-area-inset-bottom))]'
+                          : undefined
                 }
                 actions={
                     <>
                         {canDeploy && (
                             <>
-                                <ConfirmButton
-                                    icon="rollback"
-                                    question={`Roll ${site.domain} back?`}
-                                    description={
-                                        <RollbackPreview deployments={deployments} liveSha={site.release_sha} />
-                                    }
-                                    confirmLabel="Roll back"
-                                    busyLabel="Rolling back…"
-                                    onConfirm={() => post('rollback')}
-                                    busy={busy === 'rollback'}
-                                    disabled={deploying || (busy !== null && busy !== 'rollback')}
-                                    shortcut="r"
-                                    openSignal={rollbackSignal}
-                                    dialogClassName="w-[min(520px,calc(100vw-2rem))]"
+                                <span
+                                    className="grid"
+                                    tabIndex={rollback_target ? undefined : 0}
+                                    title={!rollback_target ? 'No previous healthy release is available.' : undefined}
                                 >
-                                    Roll back
-                                </ConfirmButton>
+                                    <Button
+                                        variant="default"
+                                        icon="rollback"
+                                        disabled={!rollback_target || deploying || busy}
+                                        aria-keyshortcuts="r"
+                                        title={
+                                            rollback_target
+                                                ? withShortcut('Roll back', 'r')
+                                                : 'No previous healthy release is available.'
+                                        }
+                                        onClick={() => setRollback(rollback_target)}
+                                    >
+                                        Roll back
+                                    </Button>
+                                </span>
                                 <Button
                                     icon="rocket"
                                     title={withShortcut('Deploy now', 'd')}
                                     aria-keyshortcuts={ariaKeys('d')}
-                                    onClick={() => post('deploy')}
-                                    loading={busy === 'deploy' || deploying}
+                                    onClick={() => previewDeploy(site.id)}
+                                    loading={deploying}
                                     loadingText="Deploying…"
-                                    disabled={busy !== null}
+                                    disabled={busy}
                                     className="max-sm:order-last"
                                 >
                                     Deploy now
@@ -411,6 +421,7 @@ export default function SitesShow({
             ) : tab === 'settings' ? (
                 <div className="max-w-3xl">
                     <SiteSettingsCard
+                        onDirty={setDirty}
                         site={site}
                         canManage={canManage}
                         workerUnit={daemons.find((daemon) => daemon.kind === 'worker')?.unit_name}
@@ -476,8 +487,8 @@ export default function SitesShow({
                                                 canDeploy && (
                                                     <Button
                                                         icon="rocket"
-                                                        onClick={() => post('deploy')}
-                                                        loading={busy === 'deploy' || deploying}
+                                                        onClick={() => previewDeploy(site.id)}
+                                                        loading={deploying}
                                                         loadingText="Deploying…"
                                                     >
                                                         Deploy now
@@ -664,24 +675,24 @@ export default function SitesShow({
             )}
 
             <Dialog
-                open={confirmDeploy}
-                onClose={() => setConfirmDeploy(false)}
-                title={`Deploy ${site.domain} now?`}
-                description="Sokmo downloads the latest build of the branch, switches to it after its health check passes, and rolls back by itself if it doesn’t."
+                open={Boolean(rollback)}
+                locked={busy}
+                onClose={() => setRollback(null)}
+                title={`Roll ${site.domain} back?`}
             >
-                <div className="flex flex-wrap justify-end gap-2 pt-1">
-                    <Button variant="default" onClick={() => setConfirmDeploy(false)}>
+                <div className="grid gap-2 text-ui [overflow-wrap:anywhere]">
+                    <p>
+                        Restore {rollback?.message} on {site.server_name}
+                    </p>
+                    <code className="select-all rounded-md bg-sunken p-2 text-xs">{rollback?.sha}</code>
+                    <p>Processes restart. Database migrations stay in place.</p>
+                </div>
+                <div className="flex justify-end gap-2">
+                    <Button variant="default" data-autofocus disabled={busy} onClick={() => setRollback(null)}>
                         Cancel
                     </Button>
-                    <Button
-                        data-autofocus
-                        icon="rocket"
-                        onClick={() => {
-                            setConfirmDeploy(false);
-                            post('deploy');
-                        }}
-                    >
-                        Deploy now
+                    <Button icon="rollback" loading={busy} onClick={restore}>
+                        Roll back
                     </Button>
                 </div>
             </Dialog>
@@ -760,99 +771,6 @@ function SiteTabs({
                 ),
             )}
         </nav>
-    );
-}
-
-/** How long a release served: from its deploy to the next one's. */
-function servedFor(from: string, until: string | undefined): string | null {
-    if (!until) {
-        return null;
-    }
-    const ms = new Date(until).getTime() - new Date(from).getTime();
-    if (!Number.isFinite(ms) || ms <= 0) {
-        return null;
-    }
-    const minutes = Math.round(ms / 60000);
-    if (minutes < 60) {
-        return plural(Math.max(minutes, 1), 'minute');
-    }
-    const hours = Math.round(minutes / 60);
-    return hours < 48 ? plural(hours, 'hour') : plural(Math.round(hours / 24), 'day');
-}
-
-/**
- * What a rollback changes, before it changes: the release serving now, and
- * the one that will serve (the newest earlier release that shipped), with
- * how long it was live. Migrations are not undone, so it says so.
- */
-function RollbackPreview({ deployments, liveSha }: { deployments: DeploymentRow[]; liveSha?: string | null }) {
-    const liveIndex = deployments.findIndex((d) => d.status === 'succeeded' && d.sha === liveSha);
-    const live = liveIndex >= 0 ? deployments[liveIndex] : null;
-    const targetIndex = deployments.findIndex(
-        (d, i) => i > Math.max(liveIndex, -1) && d.status === 'succeeded' && d.sha !== liveSha,
-    );
-    const target = targetIndex >= 0 ? deployments[targetIndex] : null;
-    const liveFor = target ? servedFor(target.created_at, deployments[targetIndex - 1]?.created_at) : null;
-
-    const row = (label: string, d: DeploymentRow | null, note: ReactNode, tone: 'now' | 'next') => (
-        <div
-            className={cn(
-                'flex flex-col gap-0.5 rounded-md px-3 py-2',
-                tone === 'now' ? 'bg-subtle' : 'border border-line',
-            )}
-        >
-            <span className="text-meta text-fg-subtle">{label}</span>
-            {d ? (
-                <>
-                    <span className="flex min-w-0 items-baseline gap-2 text-body text-fg">
-                        <span className="font-mono text-mono-sm">{shortSha(d.sha)}</span>
-                        <span className="truncate">{d.message}</span>
-                    </span>
-                    <span className="text-meta text-fg-muted">{note}</span>
-                </>
-            ) : (
-                <span className="text-body text-fg-muted">{note}</span>
-            )}
-        </div>
-    );
-
-    return (
-        <span className="flex flex-col gap-2 pt-1">
-            {row(
-                'Serving now',
-                live,
-                live ? (
-                    <>
-                        {live.actor}, <Time at={live.created_at} />
-                    </>
-                ) : liveSha ? (
-                    `${shortSha(liveSha)}, not in the recent deploys`
-                ) : (
-                    'Nothing is serving yet.'
-                ),
-                'now',
-            )}
-            <span aria-hidden="true" className="pl-3 text-fg-subtle">
-                ↓
-            </span>
-            {row(
-                'Will serve',
-                target,
-                target ? (
-                    <>
-                        {target.actor}, <Time at={target.created_at} />
-                        {liveFor && <>; was live for {liveFor}</>}
-                    </>
-                ) : (
-                    'The release before this one, if the server still keeps it.'
-                ),
-                'next',
-            )}
-            <span className="pt-1 text-ui text-fg-muted">
-                Sokmo points <code className={code}>current</code> at it and restarts the processes. Migrations that ran
-                since stay as they are. You can deploy again any time.
-            </span>
-        </span>
     );
 }
 
@@ -958,11 +876,13 @@ function WorkerDetail({ daemon, site }: { daemon: Daemon; site: SiteDetail }) {
 
 /** Aliases, the www redirect, workers and queues, saved with PUT /sites/{site}. */
 function SiteSettingsCard({
+    onDirty,
     site,
     workerUnit,
     canManage,
 }: {
     site: SiteDetail;
+    onDirty: (dirty: boolean) => void;
     workerUnit?: string;
     canManage: boolean;
 }) {
@@ -975,6 +895,10 @@ function SiteSettingsCard({
         queues: site.queues ?? [],
     };
     const form = useForm<Settings>(initial);
+    useLayoutEffect(() => {
+        onDirty(form.isDirty || form.processing);
+        return () => onDirty(false);
+    }, [form.isDirty, form.processing, onDirty]);
     const formRef = useRef<HTMLFormElement>(null);
     const focusError = useFocusFirstError(formRef, form.errors);
     const errors = form.errors as Record<string, string | undefined>;
@@ -1046,8 +970,8 @@ function SiteSettingsCard({
                 </fieldset>
                 {canManage ? (
                     form.isDirty || form.processing ? (
-                        <div className="sticky bottom-0 z-10 flex min-h-14 flex-wrap items-center gap-x-4 gap-y-2 border-t border-line bg-canvas px-4 py-2.5">
-                            <p className="min-w-0 flex-[1_1_240px] text-ui text-fg-muted">
+                        <div className="max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-30 max-sm:pb-[max(0.625rem,env(safe-area-inset-bottom))] max-sm:justify-end sm:sticky sm:bottom-0 z-10 flex min-h-14 flex-wrap items-center gap-x-4 gap-y-2 border-t border-line bg-canvas px-4 py-2.5">
+                            <p className="hidden min-w-0 flex-[1_1_240px] text-ui text-fg-muted sm:block">
                                 <span className="font-medium text-fg">{plural(changedCount, 'unsaved change')}</span> ·
                                 saving rewrites the Caddy block and the worker units on{' '}
                                 {site.server_name ?? 'the server'}.

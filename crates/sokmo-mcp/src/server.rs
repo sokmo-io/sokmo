@@ -112,16 +112,14 @@ impl<P: PanelApi, A: AuditSink> SokmoMcp<P, A> {
             }
             ToolName::DeploySite => {
                 let arguments: DeploySiteArguments = parse(arguments)?;
-                if let Some(sha) = arguments.sha.as_deref()
-                    && !is_commit_sha(sha)
-                {
+                if !is_commit_sha(&arguments.sha) {
                     return Err(PanelError::InvalidInput(
-                        "sha must be a commit SHA: 7 to 40 hex characters".to_owned(),
+                        "Use the full 40-character commit SHA from site_status.".to_owned(),
                     ));
                 }
-                // Git and GitHub write SHAs in lowercase, and so does the artifact name.
-                let sha = arguments.sha.map(|sha| sha.to_ascii_lowercase());
-                let started = panel.deploy_site(caller, arguments.site_id, sha.as_deref()).await?;
+                let started = panel
+                    .deploy_site(caller, arguments.site_id, &arguments.sha.to_ascii_lowercase())
+                    .await?;
                 to_json(&started)
             }
             ToolName::RollbackSite => {

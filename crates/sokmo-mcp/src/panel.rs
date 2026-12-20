@@ -65,14 +65,12 @@ pub trait PanelApi: Send + Sync + 'static {
         lines: u32,
     ) -> impl Future<Output = Result<AppLog, PanelError>> + Send;
 
-    /// Queue a deploy of `sha`, or of the latest artifact when `None`. A `sha` is 7 to 40
-    /// lowercase hex characters, possibly a short SHA the implementation must resolve. The deployment's trigger
-    /// is `mcp` and its actor is `caller.token_name`. Returns once the deployment is queued.
+    /// Queue a deploy of an explicit 40-character SHA as the calling agent.
     fn deploy_site(
         &self,
         caller: &Caller,
         site_id: i64,
-        sha: Option<&str>,
+        sha: &str,
     ) -> impl Future<Output = Result<DeploymentStarted, PanelError>> + Send;
 
     /// Roll back to a kept release, the one before the current release when `release_id` is
@@ -177,6 +175,8 @@ impl FailureKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ServerStatus {
+    /// Saved, waiting for the SSH key.
+    Waiting,
     /// Sokmo is still setting the server up.
     Provisioning,
     /// The server is ready for sites.

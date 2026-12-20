@@ -5,7 +5,11 @@ use crate::http::handlers::overview;
 use crate::models::{Team, TeamPolicy, User};
 
 /// Makes `team` the one the user works in. Only teams the user belongs to; any other answers 404.
-pub async fn store(Authenticated(mut user): Authenticated<User>, team: Team) -> laravel::Result<Redirect> {
+pub async fn store(
+    history: laravel::inertia::Inertia,
+    Authenticated(mut user): Authenticated<User>,
+    team: Team,
+) -> laravel::Result<Redirect> {
     user.authorize(TeamPolicy::switch, &team).await?;
 
     if user.current_team_id != team.id {
@@ -15,5 +19,6 @@ pub async fn store(Authenticated(mut user): Authenticated<User>, team: Team) -> 
         .await?;
     }
 
+    history.clear_history();
     Ok(redirect!(overview::show))
 }

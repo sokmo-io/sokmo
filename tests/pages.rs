@@ -158,6 +158,7 @@ async fn a_provisioning_server_shows_its_steps(app: Application) -> laravel::Res
                 .equals("agent_update_error", serde_json::Value::Null)
                 .equals("tuning_error", serde_json::Value::Null)
                 .equals("agent_required", "0.6.0")
+                .equals("console_access", false)
                 .equals("reboot_window", false)
                 .equals("postgres_restart_pending", false)
                 .equals("postgres_version", 18)
@@ -340,6 +341,7 @@ async fn a_rolled_back_deployment_explains_the_cause(app: Application) -> larave
                 .equals("trigger", "push")
                 .equals("actor", "GitHub")
                 .equals("sha", "e19c3f4")
+                .has("full_sha")
                 .equals("message", "Cache the cart in Redis")
                 .has("started_at")
                 .has("finished_at")
@@ -402,7 +404,7 @@ async fn the_agents_and_audit_pages_render(app: Application) -> laravel::Result<
         })
         .equals("mcp_url", format!("{}/mcp", laravel::config().app.url.trim_end_matches('/')))
         .has_count("tools", 8)
-        .equals("tools.5", json!({ "name": "deploy_site", "scope": "deploy", "description": "Start a deploy of a given or latest artifact" }))
+        .equals("tools.5", json!({ "name": "deploy_site", "scope": "deploy", "description": "Deploy a recorded release by its full SHA" }))
         .equals("can_manage", true);
 
     app.get("/audit")
@@ -430,7 +432,7 @@ async fn the_agents_and_audit_pages_render(app: Application) -> laravel::Result<
 }
 
 /// `can_manage` (owner or admin) and `can_deploy` (deployer and up) follow the member's role. The
-/// environment and GitHub pages are for managers only, so the others never see them.
+/// environment is readable by every member. GitHub setup is for managers.
 #[laravel::test]
 async fn the_pages_say_what_the_members_role_allows(app: Application) -> laravel::Result<()> {
     for (role, can_manage, can_deploy) in [
@@ -471,16 +473,17 @@ async fn the_pages_say_what_the_members_role_allows(app: Application) -> laravel
             .equals("can_manage", can_manage)
             .missing("can_deploy");
 
-        for path in [
-            format!("/sites/{}/environment", site.public_id),
-            "/settings/github".to_owned(),
-        ] {
-            let response = app.get(path).acting_as(&user).await;
-            if can_manage {
-                response.assert_ok().assert_inertia().equals("can_manage", true);
-            } else {
-                response.assert_forbidden();
-            }
+        app.get(format!("/sites/{}/environment", site.public_id))
+            .acting_as(&user)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals("can_manage", can_manage);
+        let github = app.get("/settings/github").acting_as(&user).await;
+        if can_manage {
+            github.assert_ok().assert_inertia().equals("can_manage", true);
+        } else {
+            github.assert_forbidden();
         }
     }
 

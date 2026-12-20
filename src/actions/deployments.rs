@@ -56,6 +56,44 @@ impl Actor<'_> {
 #[error("A deploy or the site setup is already running for this site. Wait for it to finish.")]
 pub struct SiteBusy;
 
+#[derive(Debug, thiserror::Error)]
+#[error("The release changed. Reload the site and review the target again.")]
+pub struct ReleaseChanged;
+
+/// Only a kept, previously healthy release older than the live one is a rollback target.
+pub async fn rollback_target(site: &Site) -> laravel::Result<Option<Release>> {
+    let Some(current) = site.current_release_id else {
+        return Ok(None);
+    };
+    let kept = site
+        .releases()
+        .order_by(Release::created_at.desc())
+        .order_by(Release::id.desc())
+        .limit(crate::models::RELEASES_KEPT)
+        .get()
+        .await?;
+    let candidates: Vec<_> = kept.into_iter().skip_while(|r| r.id != current).skip(1).collect();
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+    let last_attempts = site
+        .deployments()
+        .filter(Deployment::release_id.is_in(candidates.iter().map(|r| r.id).collect::<Vec<_>>()))
+        .group_by([Deployment::release_id])
+        .select_column(Deployment::id.max());
+    let healthy = site
+        .deployments()
+        .filter(Deployment::id.is_in(last_attempts) & Deployment::status.eq(DeploymentStatus::Succeeded))
+        .pluck(Deployment::release_id)
+        .await?;
+    Ok(candidates.into_iter().find(|release| healthy.contains(&release.id)))
+}
+
+enum Operation {
+    Deploy,
+    Rollback,
+}
+
 /// Queues a deploy of the release. Fails with [`SiteBusy`] while another deploy of the site is queued or running...
 pub async fn deploy(site: &Site, release: &Release, trigger: Trigger, actor: Actor<'_>) -> laravel::Result<Deployment> {
     let previous = match site.current_release_id {
@@ -63,7 +101,7 @@ pub async fn deploy(site: &Site, release: &Release, trigger: Trigger, actor: Act
         _ => None,
     };
 
-    let deployment = start(site, release, previous.as_ref(), trigger, actor, &DEPLOY_STEPS).await?;
+    let deployment = start(site, release, previous.as_ref(), trigger, actor, Operation::Deploy).await?;
     record_queued(site, release, &deployment, actor, "deploy").await?;
 
     Ok(deployment)
@@ -80,7 +118,7 @@ pub async fn rollback(site: &Site, release: &Release, actor: Actor<'_>) -> larav
         Actor::User(_) | Actor::GitHub => Trigger::Manual,
     };
 
-    let deployment = start(site, release, previous.as_ref(), trigger, actor, &ROLLBACK_STEPS).await?;
+    let deployment = start(site, release, previous.as_ref(), trigger, actor, Operation::Rollback).await?;
     record_queued(site, release, &deployment, actor, "rollback").await?;
 
     Ok(deployment)
@@ -93,7 +131,7 @@ async fn record_queued(
     actor: Actor<'_>,
     action: &str,
 ) -> laravel::Result<()> {
-    let meta = json!({ "sha": release.short_sha(), "deployment_id": deployment.id });
+    let meta = json!({ "sha": release.sha, "deployment_id": deployment.id });
 
     match actor {
         Actor::User(user) => {
@@ -123,7 +161,7 @@ async fn start(
     previous: Option<&Release>,
     trigger: Trigger,
     actor: Actor<'_>,
-    steps: &[(&'static str, &'static str)],
+    operation: Operation,
 ) -> laravel::Result<Deployment> {
     db::transaction(async |_| {
         let server = Server::query()
@@ -151,6 +189,16 @@ async fn start(
             return Err(SiteBusy.into());
         }
 
+        if locked.current_release_id != site.current_release_id
+            || (matches!(actor, Actor::User(_))
+                && matches!(operation, Operation::Rollback)
+                && rollback_target(&locked)
+                    .await?
+                    .is_none_or(|r| r.id != release.id || r.sha != release.sha))
+        {
+            return Err(ReleaseChanged.into());
+        }
+
         let deployment = create!(Deployment {
             team_id: site.team_id,
             site,
@@ -161,6 +209,10 @@ async fn start(
         })
         .await?;
 
+        let steps: &[(&str, &str)] = match operation {
+            Operation::Deploy => &DEPLOY_STEPS,
+            Operation::Rollback => &ROLLBACK_STEPS,
+        };
         // The commands are filled in when the job builds the engine's plan...
         for (position, (key, label)) in (1..).zip(steps) {
             create!(deployment.steps() {

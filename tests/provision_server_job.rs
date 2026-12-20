@@ -9,6 +9,7 @@ use sokmo_engine::FakeResponse;
 async fn new_server() -> laravel::Result<Server> {
     let mut server = Server::factory().provisioning(0).create().await?;
     update!(server {
+        console_access: true,
         ssh_public_key: Some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTests sokmo@test"),
     })
     .await?;
@@ -332,5 +333,49 @@ async fn retry_finishes_provisioning_with_only_the_enrolled_agent(app: Applicati
         assert_eq!(statuses(&ready).await?, vec![StepStatus::Ok; 8]);
         assert_eq!(runner.keys(), ["agent.version"]);
     }
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_panel_key_is_not_an_owner_key_even_on_retry(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).provisioning(3).create().await?;
+    let key = server.ssh_public_key.as_deref().unwrap();
+    let fingerprint = app::services::ssh_keys::fingerprint(key).unwrap();
+    laravel::model::create!(app::models::SshKey {
+        user_id: owner.id,
+        name: "Copied",
+        public_key: key,
+        fingerprint: &fingerprint
+    })
+    .await?;
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key(
+        "provision.connect",
+        FakeResponse::ok().stdout(format!("sokmo:root-key {fingerprint}")),
+    );
+    app.job(ProvisionServer { server: server.clone() })
+        .await
+        .assert_succeeded();
+    assert_eq!(runner.keys(), ["provision.connect"]);
+    let stopped = Server::find_or_fail(server.id).await?;
+    assert!(stopped.provision_error.as_deref().unwrap().contains("console access"));
+    let key = app::services::ssh_keys::generate("owner")?.public_key;
+    let fingerprint = app::services::ssh_keys::fingerprint(&key).unwrap();
+    laravel::model::create!(app::models::SshKey {
+        user_id: owner.id,
+        name: "Personal",
+        public_key: key,
+        fingerprint: &fingerprint
+    })
+    .await?;
+    let retry = support::FakeRemote::new().install(&app);
+    retry.on_key(
+        "provision.connect",
+        FakeResponse::ok().stdout(format!("sokmo:root-key {fingerprint}")),
+    );
+    retry.on_key("provision.ssh_keys_only", FakeResponse::exit(2));
+    app.job(ProvisionServer { server: stopped }).await.assert_succeeded();
+    assert_eq!(retry.keys(), ["provision.connect", "provision.ssh_keys_only"]);
     Ok(())
 }

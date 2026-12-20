@@ -4,7 +4,7 @@ use std::net::IpAddr;
 use laravel::config::Section;
 use laravel::head::{self, Head};
 use laravel::inertia::{self, Page, props};
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use laravel::validation::invalid;
@@ -58,6 +58,7 @@ struct ServerDetail {
     public_key: Option<String>,
     /// Whether provisioning has run at least once...
     provision_started: bool,
+    console_access: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     provision_error: Option<String>,
     ssh_user: String,
@@ -140,6 +141,43 @@ pub async fn store(
     Ok(redirect!(show, &server))
 }
 
+#[laravel::input]
+#[validate(authorize(ServerPolicy::provision, route))]
+pub struct EditServer {
+    #[validate(required, max_length(64), regex(r"\A[a-z0-9][a-z0-9-]*\z").message("Use lowercase letters, digits and dashes."))]
+    name: String,
+    ip_address: IpAddr,
+    #[validate(between(1, 65535))]
+    ssh_port: i32,
+}
+
+pub async fn update(
+    Authenticated(user): Authenticated<User>,
+    server: Server,
+    Valid(input): Valid<EditServer>,
+) -> laravel::Result<Redirect> {
+    laravel::db::transaction(async |_| {
+        let mut current = Server::query()
+            .filter(Server::id.eq(server.id))
+            .lock_for_update()
+            .first_or_fail()
+            .await?;
+        if current.status != ServerStatus::Waiting {
+            invalid!(server => "Setup has started. You can no longer edit this server.");
+        }
+        update!(current {
+            name: &input.name,
+            ip_address: input.ip_address,
+            ssh_port: input.ssh_port
+        })
+        .await?;
+        AuditLog::user(&user, "server.update", &current.name, "succeeded", None).await?;
+        Ok(())
+    })
+    .await?;
+    Ok(redirect!(show, &server))
+}
+
 pub async fn show(
     Authenticated(user): Authenticated<User>,
     server: Server,
@@ -161,8 +199,8 @@ pub async fn show(
         .order_by(crate::models::ProvisionStep::position)
         .get()
         .await?;
-    let provision_started = !rows.is_empty();
-    let steps = if provision_started {
+    let provision_started = server.status != ServerStatus::Waiting;
+    let steps = if !rows.is_empty() {
         rows.into_iter()
             .map(|step| ProvisionStepRow {
                 position: step.position,
@@ -232,6 +270,7 @@ impl ServerDetail {
         Self {
             public_key: server.ssh_public_key,
             provision_started,
+            console_access: server.console_access,
             provision_error: server.provision_error,
             ssh_user: server.ssh_user,
             switching_agent: server.switching_agent,

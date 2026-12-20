@@ -267,6 +267,9 @@ pub async fn store(
             .first_or_fail()
             .await?;
 
+        if server.status == ServerStatus::Waiting {
+            invalid!(server_id => "This server is waiting for its key. Start setup first.");
+        }
         if server.switching_agent {
             invalid!(server_id => "Wait for the server to finish switching to the agent.");
         }
@@ -386,6 +389,11 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut site: Site) -> l
         .rev()
         .map(PulseCheck::from)
         .collect();
+    let rollback_target = crate::actions::deployments::rollback_target(&site).await?.map(|r| {
+        serde_json::json!({
+            "release_id": r.id, "sha":r.sha, "message":r.message, "live_id":site.current_release_id
+        })
+    });
     let releases_kept = site.releases().count().await?.min(RELEASES_KEPT);
     let uptime_days = daily::uptime_days(site.id).await?;
     let can_manage = user.can(SitePolicy::update, &site).await?;
@@ -402,6 +410,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut site: Site) -> l
             daemons,
             pulse,
             releases_kept,
+            rollback_target,
             can_manage,
             can_deploy,
             uptime_days,

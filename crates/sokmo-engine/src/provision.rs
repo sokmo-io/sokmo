@@ -153,6 +153,7 @@ pub enum ProvisionOutcome {
 pub struct ProvisionPlan {
     steps: Vec<PlannedStep>,
     commands: Vec<RemoteCommand>,
+    owner_keys: Option<Vec<String>>,
 }
 
 impl ProvisionPlan {
@@ -195,7 +196,21 @@ impl ProvisionPlan {
                 command: display,
             });
         }
-        Ok(Self { steps, commands })
+        Ok(Self {
+            steps,
+            commands,
+            owner_keys: None,
+        })
+    }
+
+    /// Require a personal key on root before making changes, including on a resumed run.
+    pub fn require_owner_key(mut self, keys: Vec<String>, panel: Option<&str>) -> Self {
+        self.owner_keys = Some(
+            keys.into_iter()
+                .filter(|key| panel.is_some_and(|own| own != key))
+                .collect(),
+        );
+        self
     }
 
     /// Gives every step `timeout` instead of the default.
@@ -243,7 +258,39 @@ where
     R: Runner + ?Sized,
     O: Observer + ?Sized,
 {
-    match step::run_sequence(runner, observer, &plan.steps, &plan.commands, completed_steps).await {
+    let mut offset = 0;
+    if completed_steps < 4
+        && let Some(keys) = &plan.owner_keys
+    {
+        let connect = &plan.steps[0];
+        let started = step::start(observer, connect);
+        let run = step::run_command(runner, observer, connect, &plan.commands[0]).await;
+        let result = run.result.and_then(|()| {
+            if run.control.iter().filter_map(|line| line.strip_prefix("root-key ")).any(|fingerprint| keys.iter().any(|key| key == fingerprint)) {
+                Ok(())
+            } else {
+                Err("Setup stopped before changing SSH passwords. Add an owner's SSH key to Settings and root's authorized_keys, or confirm provider console access. Then retry.".to_owned())
+            }
+        });
+        step::finish(observer, connect, started, &result);
+        if let Err(reason) = result {
+            return ProvisionOutcome::Failed {
+                position: 1,
+                step: "connect",
+                reason,
+            };
+        }
+        offset = 1;
+    }
+    match step::run_sequence(
+        runner,
+        observer,
+        &plan.steps[offset..],
+        &plan.commands[offset..],
+        completed_steps,
+    )
+    .await
+    {
         None => ProvisionOutcome::Succeeded,
         Some((position, step, reason)) => ProvisionOutcome::Failed { position, step, reason },
     }
@@ -298,6 +345,37 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[tokio::test]
+    async fn owner_access_is_checked_before_changes_and_again_on_resume() {
+        let plan = ProvisionPlan::new(&server("root"), scripts(), &[])
+            .unwrap()
+            .require_owner_key(vec!["SHA256:panel".into(), "SHA256:owner".into()], Some("SHA256:panel"));
+        for completed in [0, 3] {
+            for key in ["SHA256:panel", "SHA256:unrelated", ""] {
+                let runner = FakeRunner::new();
+                runner.on_key(
+                    "provision.connect",
+                    FakeResponse::ok().stdout(format!("sokmo:root-key {key}")),
+                );
+                let outcome = run_provision(&plan, &runner, &mut |_| {}, completed).await;
+                assert!(matches!(outcome, ProvisionOutcome::Failed { position: 1, .. }));
+                assert_eq!(runner.keys(), ["provision.connect"]);
+            }
+            let runner = FakeRunner::new();
+            runner.on_key(
+                "provision.connect",
+                FakeResponse::ok().stdout("sokmo:root-key SHA256:owner"),
+            );
+            let mut events = Vec::new();
+            assert_eq!(
+                run_provision(&plan, &runner, &mut |e| events.push(e), completed).await,
+                ProvisionOutcome::Succeeded
+            );
+            assert!(runner.keys().iter().any(|k| k == "provision.ssh_keys_only"));
+            assert!(!events.iter().any(|e| matches!(e, StepEvent::Output { .. })));
+        }
     }
 
     #[tokio::test]

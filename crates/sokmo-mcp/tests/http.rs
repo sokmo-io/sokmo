@@ -245,7 +245,7 @@ async fn tools_list_returns_the_v0_1_tools_with_schemas() {
         .find(|tool| tool["name"] == "deploy_site")
         .expect("deploy_site");
     assert_eq!(deploy["inputSchema"]["type"], "object");
-    assert_eq!(deploy["inputSchema"]["required"], json!(["site_id"]));
+    assert_eq!(deploy["inputSchema"]["required"], json!(["site_id", "sha"]));
     assert!(deploy["outputSchema"]["properties"]["deployment_id"].is_object());
     assert_eq!(deploy["annotations"]["readOnlyHint"], false);
     let app_log = tools.iter().find(|tool| tool["name"] == "app_log").expect("app_log");
@@ -324,12 +324,25 @@ async fn a_read_token_cannot_deploy() {
 }
 
 #[tokio::test]
+async fn deploy_requires_an_explicit_full_sha() {
+    let fixture = fixture();
+    for args in [json!({"site_id":10}), json!({"site_id":10,"sha":"abc1234"})] {
+        let (_, body) = post(&fixture.service, Some(DEPLOY_TOKEN), call(23, "deploy_site", args)).await;
+        assert_eq!(body["result"]["isError"], true);
+    }
+}
+
+#[tokio::test]
 async fn a_deploy_token_deploys_and_every_call_is_audited() {
     let fixture = fixture();
     let (_, body) = post(
         &fixture.service,
         Some(DEPLOY_TOKEN),
-        call(6, "deploy_site", json!({ "site_id": 10, "sha": "c3d4e5f" })),
+        call(
+            6,
+            "deploy_site",
+            json!({ "site_id": 10, "sha": "c3d4e5f000000000000000000000000000000000" }),
+        ),
     )
     .await;
     let started = &body["result"]["structuredContent"];
@@ -341,7 +354,11 @@ async fn a_deploy_token_deploys_and_every_call_is_audited() {
     let (_, again) = post(
         &fixture.service,
         Some(DEPLOY_TOKEN),
-        call(7, "deploy_site", json!({ "site_id": 10 })),
+        call(
+            7,
+            "deploy_site",
+            json!({ "site_id": 10, "sha":"c3d4e5f000000000000000000000000000000000" }),
+        ),
     )
     .await;
     assert_eq!(again["result"]["isError"], true);
@@ -355,7 +372,7 @@ async fn a_deploy_token_deploys_and_every_call_is_audited() {
     let deployment = &log["result"]["structuredContent"]["deployment"];
     assert_eq!(deployment["trigger"], "mcp");
     assert_eq!(deployment["actor"], "claude-deploy");
-    assert_eq!(deployment["sha"], "c3d4e5f");
+    assert_eq!(deployment["sha"], "c3d4e5f000000000000000000000000000000000");
 
     let entries = fixture.audit.entries();
     let outcomes: Vec<_> = entries
@@ -641,7 +658,11 @@ async fn a_sha_is_deployed_in_lowercase() {
     let (_, body) = post(
         &fixture.service,
         Some(DEPLOY_TOKEN),
-        call(32, "deploy_site", json!({ "site_id": 10, "sha": "C3D4E5F" })),
+        call(
+            32,
+            "deploy_site",
+            json!({ "site_id": 10, "sha": "C3D4E5F000000000000000000000000000000000" }),
+        ),
     )
     .await;
     assert_eq!(body["result"]["isError"], false, "{body}");
@@ -652,7 +673,10 @@ async fn a_sha_is_deployed_in_lowercase() {
         call(33, "deploy_log", json!({ "site_id": 10 })),
     )
     .await;
-    assert_eq!(log["result"]["structuredContent"]["deployment"]["sha"], "c3d4e5f");
+    assert_eq!(
+        log["result"]["structuredContent"]["deployment"]["sha"],
+        "c3d4e5f000000000000000000000000000000000"
+    );
 }
 
 fn request_from(origin: &str, token: Option<&str>) -> Request<Full<Bytes>> {

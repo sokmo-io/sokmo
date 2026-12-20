@@ -1,3 +1,4 @@
+import { usePermissions } from '@/hooks/usePermissions';
 import { router, useForm } from '@inertiajs/react';
 import { useRef, useState, type FormEvent } from 'react';
 
@@ -27,7 +28,8 @@ function check(data: EnvForm) {
 
 export default function SitesEnvironment({ site, keys, can_manage }: SiteEnvironmentPageProps) {
     // Owners and admins change the .env; everyone else reads the key names. Missing = allowed.
-    const canManage = can_manage !== false;
+    const canManage = can_manage === true;
+    const { deploy } = usePermissions();
     const asked = useQueryParam('key') ?? '';
     const form = useForm<EnvForm>({ key: asked.toUpperCase(), value: '' });
     const exists = keys.some((entry) => entry.key === form.data.key);
@@ -108,7 +110,7 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
                 title="Environment"
                 description={`The keys in ${site.domain}'s shared .env. Values are encrypted and never sent back to this page, not even to you. The app reads a change when it restarts or deploys.`}
                 actions={
-                    canManage && (
+                    deploy && (
                         <ConfirmButton
                             icon="settings"
                             question={`Restart ${site.domain}?`}
@@ -129,7 +131,7 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
 
             {!canManage && (
                 <Banner tone="info" title="Read only">
-                    Only owners and admins of this team can add, change or remove keys, or restart the app.
+                    Only owners and admins of this team can add, change or remove keys.
                 </Banner>
             )}
 

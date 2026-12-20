@@ -23,6 +23,7 @@ struct DeploymentDetail {
     trigger: Trigger,
     actor: String,
     sha: String,
+    full_sha: String,
     message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     started_at: Option<Timestamp>,
@@ -334,6 +335,7 @@ impl From<Deployment> for DeploymentDetail {
                 .previous_release
                 .as_ref()
                 .map(|release| release.short_sha().to_owned()),
+            full_sha: deployment.release.sha.clone(),
             sha: deployment.release.short_sha().to_owned(),
             message: deployment.release.message.clone(),
             status: deployment.status,

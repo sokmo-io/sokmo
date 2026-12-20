@@ -300,6 +300,15 @@ async fn rolling_back_runs_the_engines_rollback_plan(app: Application) -> larave
             .stdout(format!("sokmo:previous={}", releases[1].sha))
             .stdout("sokmo:switched"),
     );
+    laravel::model::create!(Deployment {
+        team_id: site.team_id,
+        site: &site,
+        release: &releases[0],
+        actor: "Test",
+        trigger: Trigger::Manual,
+        status: DeploymentStatus::Succeeded
+    })
+    .await?;
     let deployment = actions::deployments::rollback(&site, &releases[0], Actor::User(&user)).await?;
 
     app.job(RunDeployment {

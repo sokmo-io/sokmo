@@ -12,7 +12,7 @@ export type PublicId = string;
 /** An ISO 8601 timestamp, as the backend serializes it. */
 export type Timestamp = string;
 
-export type ServerStatus = 'provisioning' | 'ready' | 'failed';
+export type ServerStatus = 'waiting' | 'provisioning' | 'ready' | 'failed';
 export type ServerProvider = 'digitalocean' | 'hetzner' | 'aws' | 'custom';
 export type SiteStatus = 'up' | 'down' | 'deploying' | 'waiting';
 export type Runtime = 'rust' | 'go' | 'php';
@@ -86,6 +86,7 @@ export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
     public_key?: string | null;
     /** Whether provisioning has run at least once. */
     provision_started?: boolean;
+    console_access: boolean;
     /** Why the last provisioning run stopped. */
     provision_error?: string | null;
     ssh_user: 'root' | 'sokmo';
@@ -212,6 +213,7 @@ export interface DeploymentRow {
 }
 
 export interface DeploymentDetail extends DeploymentRow {
+    full_sha: string;
     started_at?: Timestamp | null;
     finished_at?: Timestamp | null;
     /** The release a rollback restored, when there was one. */

@@ -1,4 +1,6 @@
-import { Link, usePoll } from '@inertiajs/react';
+import { usePermissions } from '@/hooks/usePermissions';
+import { useLivePoll } from '@/hooks/useLivePoll';
+import { Link } from '@inertiajs/react';
 import { useMemo, useState, type ReactNode } from 'react';
 
 import { Banner } from '@/components/Banner';
@@ -125,6 +127,9 @@ function headline(fleet: FleetCounts, summary: OverviewSummary, sites: Located[]
             lead: 'A deploy failed its health check, so the last good release was put back. Your sites are up.',
             tone: 'warn',
         };
+    }
+    if (total === 0 && fleet.serversWaiting > 0 && fleet.serversWaiting === summary.servers_total) {
+        return { title: 'Not set up yet', lead: 'Open a server to add its key and start setup.', tone: 'neutral' };
     }
     if (total === 0) {
         return summary.servers_total === 0
@@ -347,7 +352,12 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
     const look = fleetLooks[fleet.overall] ?? fleetLooks.ok;
     const [hl, setHl] = useState<string | null>(null);
 
-    usePoll(15000, { only: ['summary', 'servers', 'diary', 'fleet', 'counts', 'deploys_per_day'] });
+    const { manage, deploy } = usePermissions();
+    useLivePoll(
+        servers.some((server) => server.status !== 'waiting'),
+        15000,
+        ['summary', 'servers', 'diary', 'fleet', 'counts', 'deploys_per_day'],
+    );
 
     const sites: Located[] = servers
         .flatMap((server) => (server.sites ?? []).map((site) => ({ site, server })))
@@ -392,7 +402,7 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
             <span className="num text-fg-2">{summary.sites_total}</span> {summary.sites_total === 1 ? 'site' : 'sites'}{' '}
             on <span className="num text-fg-2">{summary.servers_total}</span>{' '}
             {summary.servers_total === 1 ? 'server' : 'servers'}
-            {summary.sites_total > 0 && (
+            {deploy && summary.sites_total > 0 && (
                 <>
                     {' '}
                     ·{' '}
@@ -429,15 +439,16 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                             Deploy a site
                         </Button>
                     )}
-                    {summary.servers_total > 0 ? (
-                        <Button href="/sites/create" icon={Plus}>
-                            New site
-                        </Button>
-                    ) : (
-                        <Button href="/servers/create" icon={Plus}>
-                            Add a server
-                        </Button>
-                    )}
+                    {manage &&
+                        (summary.servers_total > 0 ? (
+                            <Button href="/sites/create" icon={Plus}>
+                                New site
+                            </Button>
+                        ) : (
+                            <Button href="/servers/create" icon={Plus}>
+                                Add a server
+                            </Button>
+                        ))}
                 </div>
             </header>
 
@@ -473,9 +484,10 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                 </Banner>
             )}
 
-            {summary.sites_total === 0 && (
+            {manage && summary.sites_total === 0 && (
                 <SetupChecklist
                     servers={summary.servers_total}
+                    waiting={servers.find((s) => s.status === 'waiting')?.id}
                     readyServers={servers.filter((server) => server.status === 'ready').length}
                     githubConnected={summary.github_connected}
                 />
@@ -1143,6 +1155,7 @@ function Level({ label, icon, percent }: { label: string; icon: IconName; percen
 /** A server as a card: state, name, size, its sites as cells, CPU, memory and disk. */
 function ServerCard({ server, ...keys }: { server: ServerSummary } & Record<string, unknown>) {
     const failed = server.status === 'failed';
+    const waiting = server.status === 'waiting';
     const settingUp = server.status === 'provisioning';
     const own = [...(server.sites ?? [])].sort((a, b) => a.domain.localeCompare(b.domain));
     const done = Math.min(Math.max(server.provision_step, 0), provisionLabels.length);
@@ -1161,7 +1174,7 @@ function ServerCard({ server, ...keys }: { server: ServerSummary } & Record<stri
             stamp: lastStamp(site.pulse),
         };
     });
-    const dot = failed ? 'bg-danger-fg' : settingUp ? 'bg-info-fg' : 'bg-success-fg';
+    const dot = waiting ? 'bg-fg-subtle' : failed ? 'bg-danger-fg' : settingUp ? 'bg-info-fg' : 'bg-success-fg';
     return (
         <li
             {...keys}
@@ -1199,6 +1212,9 @@ function ServerCard({ server, ...keys }: { server: ServerSummary } & Record<stri
                     </p>
                     <StepBar total={provisionLabels.length} done={done} failed className="mb-2.5" />
                 </>
+            )}
+            {waiting && (
+                <p className="mt-2.5 rounded-md bg-raised px-2.5 py-2 text-[12px] text-fg-2">Waiting for its key</p>
             )}
             {settingUp && (
                 <>
@@ -1256,10 +1272,12 @@ interface ChecklistStep {
 function SetupChecklist({
     servers,
     readyServers,
+    waiting,
     githubConnected,
 }: {
     servers: number;
     readyServers: number;
+    waiting?: string;
     githubConnected?: boolean | null;
 }) {
     const githubUnknown = githubConnected === undefined || githubConnected === null;
@@ -1278,15 +1296,17 @@ function SetupChecklist({
         {
             key: 'server',
             label: 'Add a server',
-            done: servers > 0,
+            done: readyServers > 0,
             detail:
                 servers > 0
                     ? readyServers > 0
                         ? `${plural(readyServers, 'server')} ready.`
-                        : 'Your server is still being set up.'
+                        : waiting
+                          ? 'Waiting for its key'
+                          : 'Not set up yet.'
                     : 'Ubuntu 24.04 with root SSH. Sokmo installs a deploy user, a firewall, PostgreSQL and Caddy.',
-            href: '/servers/create',
-            action: 'Add a server',
+            href: waiting ? `/servers/${waiting}` : servers ? '/servers' : '/servers/create',
+            action: servers ? 'Finish setup' : 'Add a server',
         },
         {
             key: 'site',

@@ -1,4 +1,5 @@
-import { router, usePage } from '@inertiajs/react';
+import { Field, TextInput } from '@/components/Field';
+import { router, usePage, useForm, Link } from '@inertiajs/react';
 import { useState, type ReactNode } from 'react';
 
 import { ConfirmButton, CopyButton } from '@/components/Actions';
@@ -73,20 +74,38 @@ export default function ServersShow({
 }: ServerShowPageProps) {
     const pageErrors = usePage().props.errors as Record<string, string | undefined> | undefined;
     const [starting, setStarting] = useState(false);
-    /** Set once a start was accepted: the job may not have written its first step yet. */
-    const [requested, setRequested] = useState(false);
+    const [confirmedAddress, setConfirmedAddress] = useState<string | null>(null);
+    const address = `${server.ip_address}:${server.ssh_port}`;
+    const consoleAccess = confirmedAddress === address;
     const [startError, setStartError] = useState<string | null>(null);
     /** The server-side fix whose command dialog is open. */
     const [fix, setFix] = useState<FixKind | null>(null);
-    // Owners and admins start, retry and re-trust; a missing flag means the backend allows it.
-    const canManage = can_manage !== false;
+    const canManage = can_manage === true;
 
     const failed = server.status === 'failed';
     const hostKeyMismatch = failed && isHostKeyMismatch(server.provision_error);
-    const started = Boolean(server.provision_started) || requested;
-    // A new server sits in "provisioning" until someone presses Start; only a started one is building.
-    const waiting = server.status === 'provisioning' && !started;
-    const provisioning = server.status === 'provisioning' && started;
+    const waiting = server.status === 'waiting';
+    const provisioning = server.status === 'provisioning';
+    const accessCheck = server.provision_step < 4 && !server.console_access && (
+        <div className="grid gap-2 text-[13px]">
+            <p>
+                Step 4 turns off SSH passwords. Add a team owner’s key to{' '}
+                <Link className="underline" href="/settings/ssh-keys">
+                    SSH keys
+                </Link>{' '}
+                and root’s authorized_keys. Test it in a new terminal. Otherwise, confirm console access.
+            </p>
+            <label className="flex items-start gap-2">
+                <input
+                    type="checkbox"
+                    className="mt-1"
+                    checked={consoleAccess}
+                    onChange={(e) => setConfirmedAddress(e.target.checked ? address : null)}
+                />
+                I have console access to this server from my provider
+            </label>
+        </div>
+    );
     const items = checklist(steps, waiting);
     const done = items.filter((item) => item.state === 'ok' || item.state === 'skipped').length;
 
@@ -95,14 +114,13 @@ export default function ServersShow({
     function provision() {
         router.post(
             `/servers/${server.id}/provision`,
-            {},
+            { console_access: consoleAccess, address },
             {
                 preserveScroll: true,
                 onStart: () => {
                     setStarting(true);
                     setStartError(null);
                 },
-                onSuccess: () => setRequested(true),
                 onError: (errors) =>
                     setStartError(Object.values(errors)[0] ?? 'Couldn’t start provisioning. Try again.'),
                 onFinish: () => setStarting(false),
@@ -192,7 +210,8 @@ export default function ServersShow({
                 }
                 actions={
                     <>
-                        {ready && (
+                        {waiting && canManage && <EditServer server={server} />}
+                        {ready && canManage && (
                             <Button href={`/sites/create?server=${server.id}`} icon="site" variant="primary">
                                 Add a site
                             </Button>
@@ -245,6 +264,7 @@ export default function ServersShow({
                                 </p>
                                 {canManage ? (
                                     <>
+                                        {accessCheck}
                                         <FormAlert title="Couldn’t start" messages={startMessages} />
                                         <Button
                                             icon="deploy"
@@ -317,6 +337,7 @@ export default function ServersShow({
                         <div className="flex flex-col items-start gap-3 border-t border-line px-4 py-3.5">
                             {canManage ? (
                                 <>
+                                    {accessCheck}
                                     <FormAlert title="Couldn’t retry" messages={startMessages} />
                                     <div className="flex flex-wrap gap-2">
                                         {hostKeyMismatch && (
@@ -417,7 +438,7 @@ export default function ServersShow({
 
             {ready && <Maintenance server={server} canManage={canManage} />}
 
-            {panel_ip_missing && server.status !== 'provisioning' && (
+            {panel_ip_missing && ready && (
                 <section aria-labelledby="panel-ip-title">
                     <Banner tone="warning" title={<span id="panel-ip-title">fail2ban may lock the panel out</span>}>
                         <p>Sokmo doesn’t know its own public IP, so a few failed SSH logins could get it banned.</p>
@@ -451,6 +472,7 @@ export default function ServersShow({
                     description={sites.length > 0 ? `${plural(sites.length, 'site')} · problems first` : undefined}
                     actions={
                         ready &&
+                        canManage &&
                         sites.length > 0 && (
                             <Button
                                 href={`/sites/create?server=${server.id}`}
@@ -488,7 +510,8 @@ export default function ServersShow({
                         level="h3"
                         title="No sites yet"
                         action={
-                            ready && (
+                            ready &&
+                            canManage && (
                                 <Button href={`/sites/create?server=${server.id}`} variant="primary" icon="site">
                                     Create a site
                                 </Button>
@@ -1663,4 +1686,68 @@ function CommandBox({ value, label }: { value: string; label: string }) {
 
 function PublicKey({ value }: { value: string }) {
     return <CommandBox value={value.trim()} label="Copy key" />;
+}
+
+function EditServer({ server }: { server: ServerDetail }) {
+    const [open, setOpen] = useState(false);
+    const form = useForm({ name: server.name, ip_address: server.ip_address, ssh_port: String(server.ssh_port) });
+    const close = () => {
+        setOpen(false);
+        form.reset();
+        form.clearErrors();
+    };
+    return (
+        <>
+            <Button onClick={() => setOpen(true)}>Edit</Button>
+            <Dialog open={open} title="Edit server" onClose={close} locked={form.processing}>
+                <form
+                    className="grid gap-4"
+                    onSubmit={(event) => {
+                        event.preventDefault();
+                        form.put(`/servers/${server.id}`, {
+                            onSuccess: () => {
+                                form.setDefaults();
+                                setOpen(false);
+                            },
+                        });
+                    }}
+                >
+                    {(
+                        [
+                            ['name', 'Name'],
+                            ['ip_address', 'IP address'],
+                            ['ssh_port', 'SSH port'],
+                        ] as const
+                    ).map(([key, label]) => (
+                        <Field key={key} label={label} error={form.errors[key]}>
+                            {({ id, describedBy, invalid }) => (
+                                <TextInput
+                                    id={id}
+                                    aria-describedby={describedBy}
+                                    aria-invalid={invalid}
+                                    type={key === 'ssh_port' ? 'number' : 'text'}
+                                    required
+                                    value={form.data[key]}
+                                    onChange={(e) => form.setData(key, e.target.value)}
+                                />
+                            )}
+                        </Field>
+                    ))}
+                    <FormAlert
+                        messages={Object.entries(form.errors)
+                            .filter(([key]) => key === 'server')
+                            .map(([, value]) => value)}
+                    />
+                    <div className="flex justify-end gap-2">
+                        <Button variant="default" onClick={close}>
+                            Cancel
+                        </Button>
+                        <Button type="submit" loading={form.processing}>
+                            Save changes
+                        </Button>
+                    </div>
+                </form>
+            </Dialog>
+        </>
+    );
 }

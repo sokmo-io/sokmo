@@ -1,10 +1,11 @@
-import { useForm, usePage } from '@inertiajs/react';
-import { useRef, type FormEvent } from 'react';
+import { router, useForm, usePage } from '@inertiajs/react';
+import { useEffect, useRef, type FormEvent } from 'react';
 
 import { Button } from '@/components/Button';
 import { Field, TextInput } from '@/components/Field';
 import { Banner } from '@/components/FormAlert';
 import { AuthFrame } from '@/components/AuthFrame';
+import { useFlash } from '@/hooks/useFlash';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import type { LoginPageProps } from '@/types/pages';
 
@@ -14,7 +15,14 @@ interface LoginForm {
 }
 
 export default function Login({ errors }: LoginPageProps) {
-    const notice = usePage().props.status ?? null;
+    useEffect(() => {
+        const token = new URLSearchParams(location.hash.slice(1)).get('setup');
+        if (!token) return;
+        history.replaceState(history.state, '', location.pathname);
+        router.post('/setup/link', { token }, { replace: true });
+    }, []);
+    const { success } = useFlash();
+    const notice = usePage().props.status ?? success;
 
     const form = useForm<LoginForm>({ email: '', password: '' });
     const formRef = useRef<HTMLFormElement>(null);
@@ -49,7 +57,7 @@ export default function Login({ errors }: LoginPageProps) {
                 </div>
 
                 {notice && (
-                    <Banner tone="warning" role="status">
+                    <Banner tone={success ? 'info' : 'warning'} role="status">
                         {notice}
                     </Banner>
                 )}

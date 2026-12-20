@@ -71,7 +71,7 @@ const groups: NavGroup[] = [
         links: [
             {
                 label: 'Settings',
-                href: settingsPages[0]?.href ?? '/settings/github',
+                href: settingsPages[0].href,
                 icon: 'settings',
                 match: ['/settings'],
                 noPrefetch: true,
@@ -98,7 +98,7 @@ function isCurrent(link: NavLink, path: string, query: string): boolean {
 }
 
 interface StatusHint {
-    tone: 'bad' | 'info';
+    tone: 'bad' | 'info' | 'neutral';
     /** The badge text, e.g. "3". */
     short: string;
     /** Spoken after the link name. */
@@ -125,6 +125,12 @@ function useHints(): { hints: Record<Hint, StatusHint | null>; counts: Record<Hi
         serversHint = { tone: 'bad', short: String(failed), spoken: `${plural(failed, 'server')} failed to set up` };
     } else if (settingUp > 0) {
         serversHint = { tone: 'info', short: String(settingUp), spoken: `${plural(settingUp, 'server')} setting up` };
+    } else if (fleet.serversWaiting) {
+        serversHint = {
+            tone: 'neutral',
+            short: `${fleet.serversWaiting} waiting`,
+            spoken: `${plural(fleet.serversWaiting, 'server')} waiting for a key`,
+        };
     }
 
     return {
@@ -365,7 +371,11 @@ export function AppSidebar(props: AppSidebarProps) {
                                                               aria-hidden="true"
                                                               className={cn(
                                                                   'absolute top-1 right-1 size-1.5 rounded-full',
-                                                                  hint.tone === 'bad' ? 'bg-danger-fg' : 'bg-info-fg',
+                                                                  hint.tone === 'bad'
+                                                                      ? 'bg-danger-fg'
+                                                                      : hint.tone === 'neutral'
+                                                                        ? 'bg-fg-subtle'
+                                                                        : 'bg-info-fg',
                                                               )}
                                                           />
                                                       )
@@ -379,7 +389,9 @@ export function AppSidebar(props: AppSidebarProps) {
                                                                             'rounded-full px-1.5 py-0.5',
                                                                             hint.tone === 'bad'
                                                                                 ? 'bg-danger-muted text-danger-fg'
-                                                                                : 'bg-info-muted text-info-fg',
+                                                                                : hint.tone === 'neutral'
+                                                                                  ? 'bg-raised text-fg-2'
+                                                                                  : 'bg-info-muted text-info-fg',
                                                                         )
                                                                       : 'text-fg-subtle',
                                                               )}

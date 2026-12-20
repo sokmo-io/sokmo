@@ -40,6 +40,11 @@ export function notify(kind: ToastKind, message: string): void {
     emit();
 }
 
+export function clearToasts() {
+    toasts = [];
+    emit();
+}
+
 function dismiss(id: number): void {
     toasts = toasts.filter((toast) => toast.id !== id);
     emit();

@@ -1,6 +1,7 @@
 import { Link, usePage } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 
+import { usePermissions } from '@/hooks/usePermissions';
 import { cn } from '@/lib/cn';
 import type { IconName } from '@/lib/status';
 
@@ -13,21 +14,8 @@ export interface SettingsPage {
     keywords: string;
 }
 
-/*
- * Notifications is linked only once its page exists, so the sidebar, these
- * tabs and Cmd+K never point at a 404 while the backend is still adding it.
- * The glob is resolved at build time and loads nothing by itself.
- */
-const settingsModules = import.meta.glob('../pages/Settings/*.tsx');
-const hasNotifications = '../pages/Settings/Notifications.tsx' in settingsModules;
-
 export const settingsPages: SettingsPage[] = [
-    {
-        label: 'GitHub',
-        href: '/settings/github',
-        icon: 'github',
-        keywords: 'github app webhook repositories install',
-    },
+    { label: 'Profile', href: '/settings/profile', icon: 'user', keywords: 'account email name' },
     {
         label: 'Security',
         href: '/settings/security',
@@ -40,31 +28,29 @@ export const settingsPages: SettingsPage[] = [
         icon: 'ssh-key',
         keywords: 'ssh public key developer access login terminal',
     },
-    ...(hasNotifications
-        ? [
-              {
-                  label: 'Notifications',
-                  href: '/settings/notifications',
-                  icon: 'bell' as const,
-                  keywords: 'alerts email slack discord webhook notify',
-              },
-          ]
-        : []),
+    { label: 'Team', href: '/settings/team', icon: 'team', keywords: 'members roles' },
+    {
+        label: 'Notifications',
+        href: '/settings/notifications',
+        icon: 'bell',
+        keywords: 'alerts email slack discord webhook notify',
+    },
+    { label: 'GitHub', href: '/settings/github', icon: 'github', keywords: 'github app webhook repositories install' },
+    { label: 'Agents', href: '/agents', icon: 'agent', keywords: 'tokens mcp' },
 ];
 
-/**
- * The tabs above every settings page, below 1024px only, as E's phone tabs:
- * soft pills, the current one in the green accent tint. On desktop the sidebar's
- * Settings group already lists the same pages. No prefetch: showing the
- * GitHub page makes a new one-time state for its form, so a prefetch would
- * break it.
- */
+export function useSettingsPages() {
+    const { manage } = usePermissions();
+    return settingsPages.filter((page) => manage || page.href !== '/settings/github');
+}
+
 export function SettingsNav() {
+    const available = useSettingsPages();
     const path = usePage().url.split('?')[0];
     return (
-        <nav aria-label="Settings" className="-mt-2 lg:hidden">
-            <ul className="-mx-1 flex gap-1 overflow-x-auto px-1 py-0.5 [scrollbar-width:none]">
-                {settingsPages.map((item) => {
+        <nav aria-label="Settings" className="-mt-2">
+            <ul className="-mx-1 flex flex-wrap gap-1 px-1 py-0.5">
+                {available.map((item) => {
                     const current = path === item.href;
                     return (
                         <li key={item.href} className="shrink-0">

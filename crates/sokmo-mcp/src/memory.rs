@@ -210,13 +210,8 @@ impl PanelApi for InMemoryPanel {
         })
     }
 
-    async fn deploy_site(
-        &self,
-        caller: &Caller,
-        site_id: i64,
-        sha: Option<&str>,
-    ) -> Result<DeploymentStarted, PanelError> {
-        lock(&self.state).queue(caller, site_id, sha.map(str::to_owned))
+    async fn deploy_site(&self, caller: &Caller, site_id: i64, sha: &str) -> Result<DeploymentStarted, PanelError> {
+        lock(&self.state).queue(caller, site_id, Some(sha.to_owned()))
     }
 
     async fn rollback_site(

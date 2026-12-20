@@ -63,6 +63,8 @@ pub struct Server {
     #[default]
     pub switching_agent: bool,
     #[default]
+    pub console_access: bool,
+    #[default]
     pub reboot_window: bool,
     #[default]
     pub postgres_restart_pending: bool,
@@ -141,6 +143,8 @@ pub enum Provider {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum ServerStatus {
+    /// Saved, waiting for the SSH key.
+    Waiting,
     Provisioning,
     Ready,
     Failed,

@@ -1,10 +1,8 @@
 use laravel::console::{Console, command};
-use laravel::db;
 use laravel::hash::Password;
-use laravel::model::{create, joined};
 use laravel::validation::Validate;
 
-use crate::models::{Membership, Team, TeamRole, User};
+use crate::models::{OwnerSetup, User};
 
 #[derive(Validate)]
 struct Owner {
@@ -61,24 +59,7 @@ pub async fn install(
     };
     owner.validate().await?;
 
-    db::transaction(async |_| {
-        let team = create!(Team { name: &team_name }).await?;
-        let user = create!(User {
-            name: &owner.name,
-            email: &owner.email,
-            password: &owner.password,
-            email_verified_at: laravel::now(),
-            current_team: &team,
-        })
-        .await?;
-
-        user.teams()
-            .attach((&team, joined!(Membership { role: TeamRole::Owner })))
-            .await?;
-
-        Ok(())
-    })
-    .await?;
+    OwnerSetup::finish(None, &owner.name, &owner.email, &owner.password, &team_name).await?;
 
     console.success(format!(
         "Welcome, {}. {team_name} is ready. Sign in at /login.",
@@ -86,4 +67,13 @@ pub async fn install(
     ));
 
     Ok(0)
+}
+
+/// Issue a fresh setup token only while the first owner is missing.
+#[command("sokmo:setup-token")]
+pub async fn setup_token(console: &mut Console) -> laravel::Result<()> {
+    if let Some(token) = OwnerSetup::issue().await? {
+        console.line(token);
+    }
+    Ok(())
 }

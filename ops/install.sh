@@ -490,6 +490,14 @@ main() {
     fi
     prune_releases
 
+    local token
+    token=$(cd "$app_dir/releases/$version" && as_sokmo "./$binary" sokmo:setup-token) ||
+        fail 3 "Could not check owner setup. Run sokmo:setup-token from the panel release."
+    if [[ -n $token ]]; then
+        info "Create the owner account within 24 hours. Keep this one-time link private."
+        printf 'https://%s/login#setup=%s\n' "$domain" "$token"
+        info "Run the installer again if the link expires."
+    fi
     ok "Sokmo $version is installed: https://$domain"
     info "Point the domain's DNS at this server if it does not yet; Caddy gets the certificate on the first visit."
     info "Logs: journalctl -u sokmo-web -u sokmo-worker -f"

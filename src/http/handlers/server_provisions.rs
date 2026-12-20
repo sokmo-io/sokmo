@@ -6,19 +6,55 @@ use crate::http::handlers::servers;
 use crate::jobs::ProvisionServer;
 use crate::models::{AuditLog, Server, ServerPolicy, ServerStatus, User};
 
-/// Starts provisioning, or continues it after a failed step...
-pub async fn store(Authenticated(user): Authenticated<User>, server: Server) -> laravel::Result<Redirect> {
-    user.authorize(ServerPolicy::provision, &server).await?;
+#[laravel::input]
+#[validate(authorize(ServerPolicy::provision, route))]
+pub struct Provision {
+    #[serde(default)]
+    console_access: bool,
+    address: Option<String>,
+}
 
-    if server.status == ServerStatus::Ready {
-        invalid!(server => "This server is already provisioned.");
-    }
-
-    let name = server.name.clone();
+pub async fn store(
+    Authenticated(user): Authenticated<User>,
+    server: Server,
+    Valid(input): Valid<Provision>,
+) -> laravel::Result<Redirect> {
     let id = server.public_id;
-    ProvisionServer { server }.dispatch().await?;
-
-    AuditLog::user(&user, "server.provision", &name, "queued", None).await?;
+    let name = laravel::db::transaction(async |_| {
+        let mut current = Server::query()
+            .filter(Server::id.eq(server.id))
+            .lock_for_update()
+            .first_or_fail()
+            .await?;
+        if current.status == ServerStatus::Ready {
+            invalid!(server => "This server is already provisioned.");
+        }
+        let address = format!("{}:{}", current.ip_address, current.ssh_port);
+        if current.ip_address != server.ip_address
+            || current.ssh_port != server.ssh_port
+            || ((input.console_access || input.address.is_some()) && input.address.as_ref() != Some(&address))
+        {
+            invalid!(server => "The server address changed. Reload before starting setup.");
+        }
+        let console_access = current.console_access || input.console_access;
+        laravel::model::update!(current {
+            status: ServerStatus::Provisioning,
+            console_access
+        })
+        .await?;
+        let name = current.name.clone();
+        ProvisionServer { server: current }.dispatch().await?;
+        AuditLog::user(
+            &user,
+            "server.provision",
+            &name,
+            "queued",
+            Some(serde_json::json!({"console_access":console_access})),
+        )
+        .await?;
+        Ok(name)
+    })
+    .await?;
 
     inertia::flash("success", format!("Setting up {name}. Each step shows up below."))?;
 

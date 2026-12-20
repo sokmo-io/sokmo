@@ -1,4 +1,6 @@
-import { router } from '@inertiajs/react';
+import { previewDeploy } from '@/components/deploy/DeployDialog';
+import { Menu } from '@/components/Menu';
+import { usePermissions } from '@/hooks/usePermissions';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { StatusPill } from '@/components/Badge';
@@ -6,12 +8,10 @@ import { Kpi } from '@/components/Kpi';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { DeployRail, type RailEvent, type RailRelease } from '@/components/deploy/DeployRail';
-import { DeploymentDiagnosis } from '@/components/deploy/DeploymentDiagnosis';
 import { Elapsed, useNow } from '@/components/deploy/Elapsed';
 import { goToLines, LOG_LINES_EVENT, lineNumber, LogViewer, parseLineHash } from '@/components/deploy/LogViewer';
 import { StepSpine, type SpineStep } from '@/components/deploy/StepSpine';
 import { normaliseLog, type DeployLogLine, type DeployStep } from '@/components/deploy/types';
-import { FormAlert } from '@/components/FormAlert';
 import { PageHeader } from '@/components/PageHeader';
 import type { StepState } from '@/components/Steps';
 import { useLivePoll } from '@/hooks/useLivePoll';
@@ -365,16 +365,25 @@ export default function DeploymentsShow({
     cause,
     can_deploy,
 }: DeploymentShowPageProps) {
-    // Missing means allowed: older backends don't send it.
-    const canDeploy = can_deploy !== false;
-    const [redeploying, setRedeploying] = useState(false);
-    const [redeployError, setRedeployError] = useState<string | null>(null);
+    const canDeploy = can_deploy === true;
+    const { manage } = usePermissions();
+    const broken = deployment.status === 'failed' || deployment.status === 'rolled_back';
     const live = deployment.status === 'queued' || deployment.status === 'running';
     const rolledBack = deployment.status === 'rolled_back';
     const look = lookFor(deploymentStatus, deployment.status);
     const ordered = [...(steps as DeployStep[])].sort((a, b) => a.position - b.position);
     const log = useMemo(() => normaliseLog(rawLog as DeployLogLine[]), [rawLog]);
-    const why = deployment.cause === 'server' || deployment.restored_healthy === false ? null : normaliseCause(cause);
+    const why = broken ? normaliseCause(cause) : null;
+    const outcome =
+        deployment.restored_healthy === false
+            ? 'Rolled back. The previous release is also failing.'
+            : rolledBack
+              ? deployment.restored_healthy
+                  ? 'Rolled back. The previous release is healthy.'
+                  : 'Rolled back.'
+              : deployment.cause === 'server'
+                ? 'Server problem. No rollback ran.'
+                : 'Deploy failed.';
     const now = useNow(1000, live);
     const times = timeline(deployment, ordered, log);
     const slices = sliceLog(ordered, log);
@@ -445,19 +454,11 @@ export default function DeploymentsShow({
               : `by ${deployment.actor}`;
 
     function redeploy() {
-        router.post(
-            `/sites/${site.id}/deploy`,
-            {},
-            {
-                preserveScroll: true,
-                onStart: () => {
-                    setRedeploying(true);
-                    setRedeployError(null);
-                },
-                onError: (errors) => setRedeployError(errors.deploy ?? errors.sha ?? 'Couldn’t start a new deploy.'),
-                onFinish: () => setRedeploying(false),
-            },
-        );
+        previewDeploy(site.id, deployment.full_sha);
+    }
+    function viewLogs() {
+        setLogOpen(true);
+        requestAnimationFrame(() => document.getElementById('log-title')?.scrollIntoView());
     }
 
     const meta = [
@@ -514,17 +515,115 @@ export default function DeploymentsShow({
                         <Button href={`/sites/${site.id}`} variant="default" icon="site">
                             View site
                         </Button>
-                        {canDeploy && !live && !why && (
-                            <Button icon="rocket" onClick={redeploy} loading={redeploying} loadingText="Starting…">
-                                Deploy again
-                            </Button>
-                        )}
+                        {canDeploy &&
+                            !live &&
+                            (broken ? (
+                                <Menu
+                                    label="More deployment actions"
+                                    items={[
+                                        {
+                                            label: 'Deploy again',
+                                            detail: `Retry ${deployment.sha}`,
+                                            onSelect: redeploy,
+                                        },
+                                    ]}
+                                />
+                            ) : (
+                                <Button icon="rocket" onClick={redeploy}>
+                                    Deploy again
+                                </Button>
+                            ))}
                     </>
                 }
             />
 
             <div className="flex flex-col gap-3.5">
-                <DeploymentDiagnosis deployment={deployment} serverId={site.server_id} />
+                {broken && (
+                    <Card
+                        as="section"
+                        tone="attention"
+                        aria-labelledby="cause-title"
+                        className="flex flex-wrap items-center gap-x-6 gap-y-3 px-5 py-3.5"
+                    >
+                        <div className="flex min-w-0 flex-[1_1_24rem] flex-col gap-1">
+                            <h2
+                                id="cause-title"
+                                className="text-[13.5px] leading-snug font-semibold [overflow-wrap:anywhere]"
+                            >
+                                {outcome}
+                            </h2>
+                            {deployment.findings?.map(({ message, action }) => (
+                                <p key={message} className="text-ui text-fg-2">
+                                    {message}. {action}
+                                </p>
+                            ))}
+                            {why && !deployment.findings?.length && (
+                                <p className="text-ui text-fg-2">
+                                    {envKey ? (
+                                        <>
+                                            <span className="font-mono text-[14px]">{envKey}</span> isn’t set in this
+                                            site’s environment.
+                                        </>
+                                    ) : restatesStep && why.detail ? (
+                                        <span className="font-mono text-[14px] font-medium">{headline}</span>
+                                    ) : (
+                                        headline
+                                    )}
+                                </p>
+                            )}
+                            {(detail || evidence >= 0) && (
+                                <p className="text-[12.5px] leading-relaxed text-fg-2 [overflow-wrap:anywhere]">
+                                    {detail}
+                                    {detail && evidence >= 0 && ' '}
+                                    {evidence >= 0 && (
+                                        <a
+                                            href={`#L${lineNumber(log, evidence)}`}
+                                            onClick={(event) => {
+                                                event.preventDefault();
+                                                goToLines({
+                                                    from: lineNumber(log, evidence),
+                                                    to: lineNumber(log, evidence),
+                                                });
+                                            }}
+                                            className="nums whitespace-nowrap text-fg underline decoration-line-strong underline-offset-4 hover:decoration-fg"
+                                        >
+                                            Log line {lineNumber(log, evidence)}
+                                        </a>
+                                    )}
+                                </p>
+                            )}
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                            {envKey && (
+                                <Button
+                                    href={`/sites/${site.id}/environment?key=${encodeURIComponent(envKey)}`}
+                                    variant="default"
+                                >
+                                    {manage ? 'Add to environment' : 'View environment'}
+                                </Button>
+                            )}
+                            {manage && why && !envKey && mentionsGitHubApp(why) && (
+                                <Button href="/settings/github" icon="github" variant="default">
+                                    Set up GitHub
+                                </Button>
+                            )}
+                            {site.server_id && why && isHostKeyMismatch(`${why.summary} ${why.detail ?? ''}`) && (
+                                <Button href={`/servers/${site.server_id}#host-key`} variant="default">
+                                    Check the host key
+                                </Button>
+                            )}
+                            {(deployment.cause === 'server' || deployment.restored_healthy === false) &&
+                                site.server_id && (
+                                    <Button href={`/servers/${site.server_id}`} variant="default">
+                                        View server
+                                    </Button>
+                                )}
+                            <Button icon="logs" onClick={viewLogs}>
+                                View logs
+                            </Button>
+                        </div>
+                    </Card>
+                )}
                 <DeployRail releases={releasesFor(deployment, site)} events={events} />
 
                 <section aria-label="Deploy numbers" className="grid grid-cols-2 gap-2 sm:gap-2.5 lg:grid-cols-4">
@@ -575,83 +674,6 @@ export default function DeploymentsShow({
                         foot={deployment.previous_sha ? `was ${shortSha(deployment.previous_sha)}` : 'first release'}
                     />
                 </section>
-
-                {!why && <FormAlert messages={[redeployError]} />}
-
-                {why && (
-                    <Card
-                        as="section"
-                        tone="attention"
-                        aria-labelledby="cause-title"
-                        className="flex flex-wrap items-center gap-x-6 gap-y-3 px-5 py-3.5"
-                    >
-                        <div className="flex min-w-0 flex-[1_1_24rem] flex-col gap-1">
-                            <h2
-                                id="cause-title"
-                                className="text-[13.5px] leading-snug font-semibold [overflow-wrap:anywhere]"
-                            >
-                                Likely cause:{' '}
-                                {envKey ? (
-                                    <>
-                                        <span className="font-mono text-[14px]">{envKey}</span> isn’t set in this site’s
-                                        environment.
-                                    </>
-                                ) : restatesStep && why.detail ? (
-                                    <span className="font-mono text-[14px] font-medium">{headline}</span>
-                                ) : (
-                                    headline
-                                )}
-                            </h2>
-                            {(detail || evidence >= 0) && (
-                                <p className="text-[12.5px] leading-relaxed text-fg-2 [overflow-wrap:anywhere]">
-                                    {detail}
-                                    {detail && evidence >= 0 && ' '}
-                                    {evidence >= 0 && (
-                                        <a
-                                            href={`#L${lineNumber(log, evidence)}`}
-                                            onClick={(event) => {
-                                                event.preventDefault();
-                                                goToLines({
-                                                    from: lineNumber(log, evidence),
-                                                    to: lineNumber(log, evidence),
-                                                });
-                                            }}
-                                            className="nums whitespace-nowrap text-fg underline decoration-line-strong underline-offset-4 hover:decoration-fg"
-                                        >
-                                            Log line {lineNumber(log, evidence)}
-                                        </a>
-                                    )}
-                                </p>
-                            )}
-                            <FormAlert messages={[redeployError]} className="bg-panel" />
-                        </div>
-                        <div className="flex flex-wrap gap-2">
-                            {envKey && (
-                                <Button
-                                    href={`/sites/${site.id}/environment?key=${encodeURIComponent(envKey)}`}
-                                    variant="default"
-                                >
-                                    Add to environment
-                                </Button>
-                            )}
-                            {!envKey && mentionsGitHubApp(why) && (
-                                <Button href="/settings/github" icon="github" variant="default">
-                                    Set up GitHub
-                                </Button>
-                            )}
-                            {site.server_id && isHostKeyMismatch(`${why.summary} ${why.detail ?? ''}`) && (
-                                <Button href={`/servers/${site.server_id}#host-key`} variant="default">
-                                    Check the host key
-                                </Button>
-                            )}
-                            {canDeploy && (
-                                <Button icon="rocket" onClick={redeploy} loading={redeploying} loadingText="Starting…">
-                                    Deploy again
-                                </Button>
-                            )}
-                        </div>
-                    </Card>
-                )}
             </div>
 
             <Card as="section" aria-labelledby="steps-title">

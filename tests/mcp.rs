@@ -137,18 +137,18 @@ async fn a_read_token_cannot_deploy(app: Application) -> laravel::Result<()> {
 }
 
 #[laravel::test]
-async fn a_deploy_token_deploys_a_build_by_its_short_sha(app: Application) -> laravel::Result<()> {
+async fn a_deploy_token_deploys_a_build_by_its_exact_sha(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
     let (user, team) = support::owner().await?;
     let (site, mut releases) = support::site_with_releases(&team, 2).await?;
     support::built_by_run(&mut releases[0], 901).await?;
     let token = AccessToken::issue(&user, "claude-deploy", TokenScope::Deploy).await?;
-    let short = releases[0].sha[..7].to_uppercase();
+    let sha = releases[0].sha.to_uppercase();
 
     let response = mcp(
         &app,
         Some(&token.plain_text),
-        call("deploy_site", json!({ "site_id": site.id, "sha": short })),
+        call("deploy_site", json!({ "site_id": site.id, "sha": sha })),
     )
     .await;
 
@@ -167,7 +167,7 @@ async fn a_deploy_token_deploys_a_build_by_its_short_sha(app: Application) -> la
     let again = mcp(
         &app,
         Some(&token.plain_text),
-        call("deploy_site", json!({ "site_id": site.id })),
+        call("deploy_site", json!({ "site_id": site.id, "sha":sha })),
     )
     .await;
     let again = again.json();
@@ -178,7 +178,10 @@ async fn a_deploy_token_deploys_a_build_by_its_short_sha(app: Application) -> la
     let unknown = mcp(
         &app,
         Some(&token.plain_text),
-        call("deploy_site", json!({ "site_id": site.id, "sha": "abcdef0" })),
+        call(
+            "deploy_site",
+            json!({ "site_id": site.id, "sha": "abcdef0abcdef0abcdef0abcdef0abcdef0abcde" }),
+        ),
     )
     .await
     .json();

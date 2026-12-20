@@ -67,3 +67,75 @@ async fn install_runs_only_on_a_fresh_panel(app: Application) -> laravel::Result
 
     Ok(())
 }
+
+#[laravel::test]
+async fn setup_requires_the_current_link_and_consumes_it(app: Application) -> laravel::Result<()> {
+    use app::models::OwnerSetup;
+    app.get("/setup").await.assert_not_found();
+    app.post("/setup/link")
+        .form([("token", "wrong")])
+        .await
+        .assert_not_found();
+    let old = OwnerSetup::issue().await?.unwrap();
+    let token = OwnerSetup::issue().await?.unwrap();
+    app.post("/setup/link").form([("token", old)]).await.assert_not_found();
+    let grant = json!({"owner_setup": OwnerSetup::digest(&token)});
+    let link = app.post("/setup/link").form([("token", &token)]).await;
+    link.assert_redirect_to("/setup").assert_session_present("owner_setup");
+    app.get("/setup")
+        .with_cookies_from(&link)
+        .await
+        .assert_inertia()
+        .component("Auth/Owner");
+    let owner = [
+        ("name", "Owner"),
+        ("email", "owner@example.test"),
+        ("team", "Personal"),
+        ("password", "correct horse battery"),
+    ];
+    app.post("/setup").form(owner).await.assert_not_found();
+    app.post("/setup")
+        .with_session(grant.clone())
+        .form(owner)
+        .await
+        .assert_redirect_to("/login");
+    app.get("/setup").with_session(grant.clone()).await.assert_not_found();
+    app.post("/setup")
+        .with_session(grant)
+        .form(owner)
+        .await
+        .assert_not_found();
+    app.post("/setup/link")
+        .form([("token", &token)])
+        .await
+        .assert_not_found();
+    assert!(OwnerSetup::issue().await?.is_none());
+    app.assert_database_count("users", 1).await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn expiry_or_an_existing_user_closes_setup(app: Application) -> laravel::Result<()> {
+    use app::models::OwnerSetup;
+    let token = OwnerSetup::issue().await?.unwrap();
+    app.travel(24.hours());
+    app.post("/setup/link")
+        .form([("token", &token)])
+        .await
+        .assert_not_found();
+    app.get("/setup")
+        .with_session(json!({"owner_setup":OwnerSetup::digest(&token)}))
+        .await
+        .assert_not_found();
+    let token = OwnerSetup::issue().await?.unwrap();
+    User::factory().create().await?;
+    app.post("/setup/link")
+        .form([("token", &token)])
+        .await
+        .assert_not_found();
+    app.get("/setup")
+        .with_session(json!({"owner_setup":OwnerSetup::digest(&token)}))
+        .await
+        .assert_not_found();
+    Ok(())
+}

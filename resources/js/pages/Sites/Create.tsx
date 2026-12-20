@@ -59,6 +59,7 @@ function isReady(server: ServerOption): boolean {
 }
 
 const serverState: Record<string, string> = {
+    waiting: 'Waiting for its key',
     provisioning: 'still setting up',
     failed: 'setup failed',
 };
@@ -187,7 +188,7 @@ export default function SitesCreate({ servers }: SiteCreatePageProps) {
                                 error={form.errors.server_id}
                                 hint={
                                     ready.length === 0
-                                        ? 'None of your servers is ready yet. Wait for setup to finish, or retry a failed one.'
+                                        ? 'None of your servers is ready yet. Open Servers to finish setup.'
                                         : notReady > 0
                                           ? 'Only ready servers can take a site. The others are listed with their state.'
                                           : undefined

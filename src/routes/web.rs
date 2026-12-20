@@ -2,15 +2,18 @@ use laravel::auth::{Authenticate, RedirectIfAuthenticated};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    access_tokens, agents, audit_logs, deployments, github_settings, overview, server_agents, server_host_keys,
-    server_maintenance, server_provisions, servers, sessions, site_deployments, site_environments, site_restarts,
-    site_rollbacks, site_setups, site_ssh_keys, sites, ssh_keys, team_switches, teams, two_factor,
-    two_factor_challenges,
+    access_tokens, agents, audit_logs, deployments, github_settings, overview, owner_setup, server_agents,
+    server_host_keys, server_maintenance, server_provisions, servers, sessions, settings, site_deployments,
+    site_environments, site_restarts, site_rollbacks, site_setups, site_ssh_keys, sites, ssh_keys, team_switches,
+    teams, two_factor, two_factor_challenges,
 };
 use crate::http::handlers::{notification_channel_tests, notification_channels, notification_settings};
 
 pub fn routes(route: &mut Router) {
     route.middleware(RedirectIfAuthenticated).group(|route| {
+        route.post("/setup/link", owner_setup::links::store);
+        route.get("/setup", owner_setup::create);
+        route.post("/setup", owner_setup::store);
         route.get("/login", sessions::create);
         route.post("/login", sessions::store);
         route.get("/two-factor-challenge", two_factor_challenges::create);
@@ -29,6 +32,7 @@ pub fn routes(route: &mut Router) {
         route.get("/servers/create", servers::create);
         route.post("/servers", servers::store);
         route.get("/servers/{server}", servers::show);
+        route.put("/servers/{server}", servers::update);
         route.delete("/servers/{server}", servers::destroy);
         route.post("/servers/{server}/agent", server_agents::store);
         route.post("/servers/{server}/maintenance", server_maintenance::store);
@@ -40,6 +44,7 @@ pub fn routes(route: &mut Router) {
         route.post("/sites", sites::store);
         route.get("/sites/{site}", sites::show);
         route.put("/sites/{site}", sites::update);
+        route.get("/sites/{site}/deploy", site_deployments::show);
         route.post("/sites/{site}/deploy", site_deployments::store);
         route.post("/sites/{site}/rollback", site_rollbacks::store);
         route.post("/sites/{site}/restart", site_restarts::store);
@@ -57,6 +62,8 @@ pub fn routes(route: &mut Router) {
 
         route.get("/audit", audit_logs::index);
 
+        route.get("/settings/profile", settings::show);
+        route.get("/settings/team", teams::show);
         route.get("/settings/security", two_factor::show);
         route.post("/settings/two-factor", two_factor::store);
         route.post("/settings/two-factor/confirm", two_factor::confirm);

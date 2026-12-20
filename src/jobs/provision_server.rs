@@ -10,6 +10,7 @@ use sokmo_engine::{ProvisionOutcome, ProvisionPlan, ProvisionScripts, ServerTarg
 use crate::actions::server_agents;
 use crate::config::sokmo::Sokmo;
 use crate::models::{ActorType, AuditLog, PROVISION_STEPS, ProvisionStep, Server, ServerStatus, StepStatus};
+use crate::models::{SshKey, Team, TeamRole};
 use crate::notifications;
 use crate::services::remote::Remote;
 use crate::services::step_log::{self, StepSink};
@@ -57,7 +58,28 @@ impl ProvisionServer {
                 Err(error) => failed(error.to_string()),
                 Ok(connection) => match plan(&server, &connection.target, &config) {
                     Err(reason) => failed(reason),
-                    Ok(plan) => {
+                    Ok(mut plan) => {
+                        if !server.console_access && completed < 4 {
+                            let panel = server
+                                .ssh_public_key
+                                .as_deref()
+                                .and_then(crate::services::ssh_keys::fingerprint);
+                            let owners: Vec<_> = Team::find_or_fail(server.team_id)
+                                .await?
+                                .users()
+                                .joined()
+                                .get()
+                                .await?
+                                .into_iter()
+                                .filter(|member| member.join.role == TeamRole::Owner)
+                                .map(|member| member.model.id)
+                                .collect();
+                            let keys = SshKey::query()
+                                .filter(SshKey::user_id.is_in(owners))
+                                .pluck(SshKey::fingerprint)
+                                .await?;
+                            plan = plan.require_owner_key(keys, panel.as_deref());
+                        }
                         let (observer, events) = step_log::channel();
                         let engine = async {
                             let mut observer = observer;
@@ -174,6 +196,7 @@ fn is_address_list(list: &str) -> bool {
 pub struct ProvisionSteps {
     server_id: u64,
     steps: Vec<ProvisionStep>,
+    completed: i16,
 }
 
 impl ProvisionSteps {
@@ -191,6 +214,14 @@ impl ProvisionSteps {
                         status: StepStatus::Pending,
                         output: "",
                         duration_ms: None::<i32>,
+                    })
+                    .await?;
+                }
+                Some(mut step) if position == 1 && server.console_access && step.status == StepStatus::Failed => {
+                    // A resumed run can fail the access check even after step 1 originally passed.
+                    update!(step {
+                        status: StepStatus::Ok,
+                        output: "Provider console access confirmed.",
                     })
                     .await?;
                 }
@@ -222,6 +253,7 @@ impl ProvisionSteps {
         Ok(Self {
             server_id: server.id,
             steps,
+            completed: server.provision_step,
         })
     }
 
@@ -290,7 +322,7 @@ impl StepSink for ProvisionSteps {
             .await?;
         }
 
-        if status == StepStatus::Ok {
+        if status == StepStatus::Ok && position > self.completed {
             // Each finished step counts at once, so a crash later resumes after it.
             update!(Server::query().filter(Server::id.eq(self.server_id)) {
                 provision_step: position,

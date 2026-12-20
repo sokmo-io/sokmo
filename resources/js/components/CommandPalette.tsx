@@ -24,6 +24,8 @@ import {
     Users,
 } from '@/components/icons';
 
+import { previewDeploy } from './deploy/DeployDialog';
+import { usePermissions } from '@/hooks/usePermissions';
 import { useTheme } from '@/hooks/useTheme';
 import { cn } from '@/lib/cn';
 import { trapTab } from '@/lib/focus';
@@ -35,7 +37,7 @@ import type { PaletteServer, PaletteSite } from '@/types/shared';
 import { Icon, type IconSource } from './Icon';
 import { copyText, sshCommand } from './Ident';
 import { Keys } from './Kbd';
-import { settingsPages } from './SettingsNav';
+import { useSettingsPages } from './SettingsNav';
 import { StatusMark } from './StatusLed';
 import { notify } from './Toast';
 
@@ -123,124 +125,111 @@ interface Recent {
     tone?: Tone;
 }
 
-const RECENTS_KEY = 'sokmo:recents';
-const RECENTS_MAX = 5;
-
-export function readRecents(): Recent[] {
-    try {
-        const parsed: unknown = JSON.parse(window.localStorage.getItem(RECENTS_KEY) ?? '[]');
-        return Array.isArray(parsed) ? (parsed as Recent[]).filter((item) => item && item.href && item.label) : [];
-    } catch {
-        return [];
+// This instance belongs to one authenticated user and team. Unmounting discards all metadata.
+function workspaceHistory() {
+    let history: Recent[] = [];
+    function recordRecent(item: Recent) {
+        history = [item, ...history.filter((old) => old.key !== item.key)].slice(0, 5);
     }
-}
+    const seenSites = new Map<PublicId, PaletteSite>();
+    const seenServers = new Map<PublicId, PaletteServer>();
 
-function recordRecent(item: Recent): void {
-    try {
-        const next = [item, ...readRecents().filter((old) => old.key !== item.key)].slice(0, RECENTS_MAX);
-        window.localStorage.setItem(RECENTS_KEY, JSON.stringify(next));
-    } catch {
-        // Storage blocked: no recents, nothing else breaks.
+    function isRecord(value: unknown): value is Record<string, unknown> {
+        return typeof value === 'object' && value !== null;
     }
-}
 
-// ------------------------------------------------- what the palette knows
-
-const seenSites = new Map<PublicId, PaletteSite>();
-const seenServers = new Map<PublicId, PaletteServer>();
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null;
-}
-
-function str(value: unknown): string | undefined {
-    return typeof value === 'string' ? value : undefined;
-}
-
-function rememberSite(value: unknown, serverName?: string): void {
-    if (isRecord(value) && typeof value.id === 'string' && typeof value.domain === 'string') {
-        const before = seenSites.get(value.id);
-        seenSites.set(value.id, {
-            id: value.id,
-            domain: value.domain,
-            status: str(value.status) ?? before?.status,
-            server_name: str(value.server_name) ?? serverName ?? before?.server_name,
-            release_sha: str(value.release_sha) ?? before?.release_sha,
-        });
+    function str(value: unknown): string | undefined {
+        return typeof value === 'string' ? value : undefined;
     }
-}
 
-function rememberServer(value: unknown): void {
-    if (isRecord(value) && typeof value.id === 'string' && typeof value.name === 'string') {
-        const before = seenServers.get(value.id);
-        seenServers.set(value.id, {
-            id: value.id,
-            name: value.name,
-            status: str(value.status) ?? before?.status,
-            ip_address: str(value.ip_address) ?? before?.ip_address,
-            ssh_port: typeof value.ssh_port === 'number' ? value.ssh_port : before?.ssh_port,
-        });
-        if (Array.isArray(value.sites)) {
-            value.sites.forEach((site) => rememberSite(site, value.name as string));
+    function rememberSite(value: unknown, serverName?: string): void {
+        if (isRecord(value) && typeof value.id === 'string' && typeof value.domain === 'string') {
+            const before = seenSites.get(value.id);
+            seenSites.set(value.id, {
+                id: value.id,
+                domain: value.domain,
+                status: str(value.status) ?? before?.status,
+                server_name: str(value.server_name) ?? serverName ?? before?.server_name,
+                release_sha: str(value.release_sha) ?? before?.release_sha,
+            });
         }
     }
-}
 
-/** Picks sites and servers out of whatever page is showing. */
-function harvest(props: Record<string, unknown>): void {
-    if (Array.isArray(props.servers)) {
-        props.servers.forEach(rememberServer);
+    function rememberServer(value: unknown): void {
+        if (isRecord(value) && typeof value.id === 'string' && typeof value.name === 'string') {
+            const before = seenServers.get(value.id);
+            seenServers.set(value.id, {
+                id: value.id,
+                name: value.name,
+                status: str(value.status) ?? before?.status,
+                ip_address: str(value.ip_address) ?? before?.ip_address,
+                ssh_port: typeof value.ssh_port === 'number' ? value.ssh_port : before?.ssh_port,
+            });
+            if (Array.isArray(value.sites)) {
+                value.sites.forEach((site) => rememberSite(site, value.name as string));
+            }
+        }
     }
-    if (Array.isArray(props.sites)) {
-        const server = isRecord(props.server) && typeof props.server.name === 'string' ? props.server.name : undefined;
-        props.sites.forEach((site) => rememberSite(site, server));
-    }
-    if (props.server) {
-        rememberServer({ ...(props.server as object), sites: undefined });
-    }
-    if (props.site) {
-        rememberSite(props.site);
-    }
-}
 
-/** Notes the entity this page is about, for "Recent". */
-function noteVisit(component: string, props: Record<string, unknown>): void {
-    const site = isRecord(props.site) ? props.site : null;
-    const server = isRecord(props.server) ? props.server : null;
-    const deployment = isRecord(props.deployment) ? props.deployment : null;
-    if (component === 'Sites/Show' && site && typeof site.id === 'string' && typeof site.domain === 'string') {
-        recordRecent({
-            key: `site-${site.id}`,
-            kind: 'site',
-            label: site.domain,
-            hint: str(site.server_name),
-            href: `/sites/${site.id}`,
-            tone: lookFor(siteStatus, str(site.status)).tone,
-        });
-    } else if (
-        component === 'Servers/Show' &&
-        server &&
-        typeof server.id === 'string' &&
-        typeof server.name === 'string'
-    ) {
-        recordRecent({
-            key: `server-${server.id}`,
-            kind: 'server',
-            label: server.name,
-            hint: str(server.ip_address),
-            href: `/servers/${server.id}`,
-            tone: lookFor(serverStatus, str(server.status)).tone,
-        });
-    } else if (component === 'Deployments/Show' && deployment && typeof deployment.id === 'string') {
-        const domain = site && typeof site.domain === 'string' ? site.domain : 'a site';
-        recordRecent({
-            key: `deployment-${deployment.id}`,
-            kind: 'deployment',
-            label: `Deploy ${shortSha(str(deployment.sha))} of ${domain}`,
-            hint: str(deployment.message),
-            href: `/deployments/${deployment.id}`,
-        });
+    /** Picks sites and servers out of whatever page is showing. */
+    function harvest(props: Record<string, unknown>): void {
+        if (Array.isArray(props.servers)) {
+            props.servers.forEach(rememberServer);
+        }
+        if (Array.isArray(props.sites)) {
+            const server =
+                isRecord(props.server) && typeof props.server.name === 'string' ? props.server.name : undefined;
+            props.sites.forEach((site) => rememberSite(site, server));
+        }
+        if (props.server) {
+            rememberServer({ ...(props.server as object), sites: undefined });
+        }
+        if (props.site) {
+            rememberSite(props.site);
+        }
     }
+
+    /** Notes the entity this page is about, for "Recent". */
+    function noteVisit(component: string, props: Record<string, unknown>): void {
+        const site = isRecord(props.site) ? props.site : null;
+        const server = isRecord(props.server) ? props.server : null;
+        const deployment = isRecord(props.deployment) ? props.deployment : null;
+        if (component === 'Sites/Show' && site && typeof site.id === 'string' && typeof site.domain === 'string') {
+            recordRecent({
+                key: `site-${site.id}`,
+                kind: 'site',
+                label: site.domain,
+                hint: str(site.server_name),
+                href: `/sites/${site.id}`,
+                tone: lookFor(siteStatus, str(site.status)).tone,
+            });
+        } else if (
+            component === 'Servers/Show' &&
+            server &&
+            typeof server.id === 'string' &&
+            typeof server.name === 'string'
+        ) {
+            recordRecent({
+                key: `server-${server.id}`,
+                kind: 'server',
+                label: server.name,
+                hint: str(server.ip_address),
+                href: `/servers/${server.id}`,
+                tone: lookFor(serverStatus, str(server.status)).tone,
+            });
+        } else if (component === 'Deployments/Show' && deployment && typeof deployment.id === 'string') {
+            const domain = site && typeof site.domain === 'string' ? site.domain : 'a site';
+            recordRecent({
+                key: `deployment-${deployment.id}`,
+                kind: 'deployment',
+                label: `Deploy ${shortSha(str(deployment.sha))} of ${domain}`,
+                hint: str(deployment.message),
+                href: `/deployments/${deployment.id}`,
+            });
+        }
+    }
+
+    return { harvest, noteVisit, seenSites, seenServers, readRecents: () => history };
 }
 
 // ------------------------------------------------------------- matching
@@ -351,15 +340,7 @@ const IDLE_LIMIT = 5;
 // ------------------------------------------------------------ site verbs
 
 function deploySite(site: PaletteSite): void {
-    router.post(
-        `/sites/${site.id}/deploy`,
-        {},
-        {
-            preserveScroll: true,
-            onError: (errors) =>
-                notify('error', errors.deploy ?? errors.sha ?? `Couldn’t start a deploy of ${site.domain}.`),
-        },
-    );
+    previewDeploy(site.id);
 }
 
 /** Roll back through the site page's own confirm, which shows what will serve. */
@@ -371,6 +352,10 @@ function rollBackSite(site: PaletteSite): void {
 
 export function CommandPalette() {
     const page = usePage();
+    const [{ harvest, noteVisit, seenSites, seenServers, readRecents }] = useState(workspaceHistory);
+    const { manage, deploy } = usePermissions();
+    const settingsPages = useSettingsPages();
+    useEffect(() => () => setOpen(false), []);
     const open = usePaletteOpen();
     const [theme, setTheme] = useTheme();
     const dialogRef = useRef<HTMLDialogElement>(null);
@@ -544,7 +529,7 @@ export function CommandPalette() {
                 icon: 'settings',
                 keywords: settingsPages.map((p) => `${p.label} ${p.keywords}`).join(' '),
                 shortcut: 'g ,',
-                run: visit(settingsPages[0]?.href ?? '/settings/github'),
+                run: visit(settingsPages[0].href),
             },
             ...settingsPages.map<Command>((p) => ({
                 id: `go-settings-${p.href}`,
@@ -779,8 +764,12 @@ export function CommandPalette() {
             typedOnly: true,
             run: () => router.post('/logout'),
         });
-        return list;
-    }, [open, shared, setTheme, theme, recents, teams, team]);
+        return list.filter(({ id }) => {
+            if (['new-server', 'new-site', 'new-token', 'add-channel'].includes(id)) return manage;
+            if (/^(deploy|rollback|restart)-/.test(id)) return deploy;
+            return true;
+        });
+    }, [open, shared, setTheme, theme, recents, teams, team, manage, deploy, settingsPages, seenServers, seenSites]);
 
     const results = useMemo(() => {
         const typed = query.trim();
@@ -826,13 +815,17 @@ export function CommandPalette() {
                     best: 0,
                     more: 0,
                     items: [
-                        {
-                            id: 'create-site-for',
-                            group: 'Nothing found',
-                            label: `Create a site for “${typed}”`,
-                            icon: Plus,
-                            run: () => router.visit(`/sites/create?domain=${encodeURIComponent(domainish)}`),
-                        },
+                        ...(manage
+                            ? [
+                                  {
+                                      id: 'create-site-for',
+                                      group: 'Nothing found' as const,
+                                      label: `Create a site for “${typed}”`,
+                                      icon: Plus,
+                                      run: () => router.visit(`/sites/create?domain=${encodeURIComponent(domainish)}`),
+                                  },
+                              ]
+                            : []),
                         {
                             id: 'search-diary-for',
                             group: 'Nothing found',
@@ -849,7 +842,7 @@ export function CommandPalette() {
             flat: grouped.flatMap((section) => section.items),
             hits,
         };
-    }, [commands, query]);
+    }, [commands, query, manage]);
 
     const activeIndex = Math.min(active, Math.max(results.flat.length - 1, 0));
     const activeCommand = results.flat[activeIndex];
@@ -866,9 +859,9 @@ export function CommandPalette() {
     function run(command: Command, modifiers?: { mod: boolean; alt: boolean; shift: boolean }) {
         const site = command.site;
         setOpen(false);
-        if (site && modifiers?.mod) {
+        if (site && deploy && modifiers?.mod) {
             deploySite(site);
-        } else if (site && modifiers?.alt) {
+        } else if (site && deploy && modifiers?.alt) {
             rollBackSite(site);
         } else if (site && modifiers?.shift) {
             copyText(site.domain, site.domain);
@@ -1034,12 +1027,16 @@ export function CommandPalette() {
                                 <span>
                                     <kbd className={kbd}>↵</kbd> open
                                 </span>
-                                <span>
-                                    <kbd className={kbd}>{mod}↵</kbd> deploy
-                                </span>
-                                <span>
-                                    <kbd className={kbd}>⌥↵</kbd> roll back
-                                </span>
+                                {deploy && (
+                                    <>
+                                        <span>
+                                            <kbd className={kbd}>{mod}↵</kbd> deploy
+                                        </span>
+                                        <span>
+                                            <kbd className={kbd}>⌥↵</kbd> roll back
+                                        </span>
+                                    </>
+                                )}
                                 <span>
                                     <kbd className={kbd}>⇧↵</kbd> copy domain
                                 </span>

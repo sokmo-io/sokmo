@@ -31,7 +31,7 @@ struct EnvironmentKey {
 }
 
 pub async fn edit(Authenticated(user): Authenticated<User>, mut site: Site) -> laravel::Result<Page> {
-    user.authorize(SitePolicy::update, &site).await?;
+    user.authorize(SitePolicy::view, &site).await?;
 
     site.load(SiteDetail::relations()).await?;
 

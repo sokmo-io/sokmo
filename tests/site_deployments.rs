@@ -2,7 +2,7 @@ mod support;
 
 use app::http::handlers::deployments;
 use app::jobs::RunDeployment;
-use app::models::{AuditLog, Deployment, DeploymentStatus, DeploymentStep, StepStatus, Trigger};
+use app::models::{AuditLog, Deployment, DeploymentStatus, DeploymentStep, Release, StepStatus, Trigger};
 use std::sync::Arc;
 
 use app::services::github::GitHub;
@@ -14,17 +14,30 @@ use sokmo_github::FakeHttpClient;
 async fn deploying_a_commit_queues_a_deployment_with_its_steps(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
     let (user, team) = support::owner().await?;
-    let (site, _) = support::site_with_releases(&team, 1).await?;
-    let sha = "e19c3f4ca9ece4cb3afa8627c1a8f8485117d67a";
+    let (site, mut releases) = support::site_with_releases(&team, 2).await?;
+    support::built_by_run(&mut releases[0], 901).await?;
+    let plan = app
+        .get(format!("/sites/{}/deploy", site.public_id))
+        .acting_as(&user)
+        .await
+        .json();
+    assert_eq!(plan["sha"], releases[0].sha);
+    assert_eq!(plan["message"], releases[0].message);
+    assert_eq!(plan["redeploy"], false);
+    assert_eq!(plan["branch"], site.branch);
+    assert_eq!(plan["site"], site.domain);
+    assert!(plan["server"].is_string());
+    queue.assert_nothing_pushed();
+    let sha = plan["sha"].as_str().unwrap();
 
     let response = app
         .post(format!("/sites/{}/deploy", site.public_id))
         .acting_as(&user)
-        .form([("sha", sha)])
+        .form([("sha", sha), ("live_sha", releases[1].sha.as_str())])
         .await;
 
     let deployment = Deployment::query()
-        .filter(Deployment::site_id.eq(site.id))
+        .filter(Deployment::site_id.eq(site.id) & Deployment::status.eq(DeploymentStatus::Queued))
         .first_or_fail()
         .await?;
     response.assert_redirect_to_route(deployments::show, &deployment);
@@ -32,6 +45,8 @@ async fn deploying_a_commit_queues_a_deployment_with_its_steps(app: Application)
     deployment_is_queued(&deployment, &user.name, site.team_id);
     let release = deployment.release().first_or_fail().await?;
     assert_eq!(release.sha, sha);
+    let entry = AuditLog::first_where(AuditLog::action.eq("deploy")).await?.unwrap();
+    assert_eq!(entry.meta.unwrap()["sha"], sha);
 
     let steps = deployment
         .steps()
@@ -72,24 +87,32 @@ async fn deploying_a_commit_queues_a_deployment_with_its_steps(app: Application)
 }
 
 #[laravel::test]
-async fn deploying_without_a_sha_redeploys_the_current_release(app: Application) -> laravel::Result<()> {
+async fn redeploy_is_identified_and_a_missing_sha_cannot_queue_work(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
     let (user, team) = support::owner().await?;
     let (site, releases) = support::site_with_releases(&team, 2).await?;
-
-    app.post(format!("/sites/{}/deploy", site.public_id))
+    let url = format!("/sites/{}/deploy", site.public_id);
+    let plan = app.get(&url).acting_as(&user).await.json();
+    assert_eq!(plan["redeploy"], true);
+    assert_eq!(plan["sha"], releases[1].sha);
+    app.post(&url)
         .acting_as(&user)
+        .from("/sites")
+        .await
+        .assert_redirect_back_with_errors(&["sha"]);
+    app.post(&url)
+        .acting_as(&user)
+        .from("/sites")
+        .form([("sha", &releases[1].sha), ("live_sha", &releases[0].sha)])
+        .await
+        .assert_redirect_back_with_errors(&["deploy"]);
+    queue.assert_nothing_pushed();
+    app.post(&url)
+        .acting_as(&user)
+        .form([("sha", &releases[1].sha), ("live_sha", &releases[1].sha)])
         .await
         .assert_redirect();
-
-    let deployment = Deployment::query()
-        .filter(Deployment::site_id.eq(site.id))
-        .first_or_fail()
-        .await?;
-    assert_eq!(deployment.release_id, releases[1].id);
-    assert_eq!(deployment.steps().count().await?, 8);
     queue.assert_pushed_times::<RunDeployment>(1);
-
     Ok(())
 }
 
@@ -111,11 +134,12 @@ async fn a_site_without_a_release_deploys_the_latest_build_of_its_branch(app: Ap
 
     app.post(format!("/sites/{}/deploy", site.public_id))
         .acting_as(&user)
+        .form([("sha", NEWEST)])
         .await
         .assert_redirect();
 
     let deployment = Deployment::query()
-        .filter(Deployment::site_id.eq(site.id))
+        .filter(Deployment::site_id.eq(site.id) & Deployment::status.eq(DeploymentStatus::Queued))
         .first_or_fail()
         .await?;
     let release = deployment.release().first_or_fail().await?;
@@ -151,6 +175,7 @@ async fn builds_from_pull_requests_or_forks_are_skipped(app: Application) -> lar
 
     app.post(format!("/sites/{}/deploy", site.public_id))
         .acting_as(&user)
+        .form([("sha", NEWEST)])
         .from(&format!("/sites/{}", site.public_id))
         .await
         .assert_redirect_back_with_errors(&["deploy"]);
@@ -174,6 +199,7 @@ async fn a_branch_without_a_build_cannot_be_deployed_yet(app: Application) -> la
 
     app.post(format!("/sites/{}/deploy", site.public_id))
         .acting_as(&user)
+        .form([("sha", NEWEST)])
         .from(&format!("/sites/{}", site.public_id))
         .await
         .assert_redirect_back_with_errors(&["deploy"]);
@@ -192,6 +218,7 @@ async fn a_first_deploy_needs_the_github_app(app: Application) -> laravel::Resul
 
     app.post(format!("/sites/{}/deploy", site.public_id))
         .acting_as(&user)
+        .form([("sha", NEWEST)])
         .from(&format!("/sites/{}", site.public_id))
         .await
         .assert_redirect_back_with_errors(&["deploy"]);
@@ -213,14 +240,16 @@ async fn a_first_deploy_needs_the_github_app(app: Application) -> laravel::Resul
 async fn a_second_deploy_waits_for_the_first(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
     let (user, team) = support::owner().await?;
-    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let (site, releases) = support::site_with_releases(&team, 1).await?;
 
     app.post(format!("/sites/{}/deploy", site.public_id))
         .acting_as(&user)
+        .form([("sha", &releases[0].sha), ("live_sha", &releases[0].sha)])
         .await
         .assert_redirect();
     app.post(format!("/sites/{}/deploy", site.public_id))
         .acting_as(&user)
+        .form([("sha", &releases[0].sha), ("live_sha", &releases[0].sha)])
         .from(&format!("/sites/{}", site.public_id))
         .await
         .assert_redirect_back_with_errors(&["deploy"]);
@@ -236,14 +265,20 @@ async fn rolling_back_switches_to_the_release_before_the_current_one(app: Applic
     let queue = queue::fake();
     let (user, team) = support::owner().await?;
     let (site, releases) = support::site_with_releases(&team, 3).await?;
+    succeeded(&site, &releases[1]).await?;
 
     app.post(format!("/sites/{}/rollback", site.public_id))
         .acting_as(&user)
+        .form([
+            ("release_id", releases[1].id.to_string()),
+            ("sha", releases[1].sha.clone()),
+            ("live_id", releases[2].id.to_string()),
+        ])
         .await
         .assert_redirect();
 
     let deployment = Deployment::query()
-        .filter(Deployment::site_id.eq(site.id))
+        .filter(Deployment::site_id.eq(site.id) & Deployment::status.eq(DeploymentStatus::Queued))
         .first_or_fail()
         .await?;
     assert_eq!(deployment.release_id, releases[1].id);
@@ -275,7 +310,11 @@ async fn a_rollback_target_must_be_a_kept_release_of_the_site(app: Application) 
         app.post(format!("/sites/{}/rollback", site.public_id))
             .acting_as(&user)
             .from(&format!("/sites/{}", site.public_id))
-            .form([("release_id", release_id.to_string())])
+            .form([
+                ("release_id", release_id.to_string()),
+                ("live_id", releases[0].id.to_string()),
+                ("sha", releases[0].sha.clone()),
+            ])
             .await
             .assert_redirect_back_with_errors(&["release_id"]);
     }
@@ -321,4 +360,58 @@ fn deployment_is_queued(deployment: &Deployment, actor: &str, team_id: u64) {
     assert_eq!(deployment.actor, actor);
     assert_eq!(deployment.team_id, team_id);
     assert!(deployment.started_at.is_none());
+}
+
+async fn succeeded(site: &app::models::Site, release: &Release) -> laravel::Result<()> {
+    laravel::model::create!(Deployment {
+        team_id: site.team_id,
+        site,
+        release,
+        trigger: Trigger::Manual,
+        actor: "Test",
+        status: DeploymentStatus::Succeeded
+    })
+    .await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn rollback_skips_failures_and_rejects_a_stale_preview(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 3).await?;
+    let url = format!("/sites/{}", site.public_id);
+    app.get(&url)
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("rollback_target", serde_json::Value::Null);
+    succeeded(&site, &releases[0]).await?;
+    laravel::model::create!(Deployment {
+        team_id: site.team_id,
+        site: &site,
+        release: &releases[1],
+        trigger: Trigger::Manual,
+        actor: "Test",
+        status: DeploymentStatus::RolledBack
+    })
+    .await?;
+    app.get(&url)
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("rollback_target.sha", &releases[0].sha);
+    succeeded(&site, &releases[1]).await?;
+    app.post(format!("{url}/rollback"))
+        .acting_as(&user)
+        .from(&url)
+        .form([
+            ("release_id", releases[0].id.to_string()),
+            ("sha", releases[0].sha.clone()),
+            ("live_id", releases[2].id.to_string()),
+        ])
+        .await
+        .assert_redirect_back_with_errors(&["release_id"]);
+    queue.assert_nothing_pushed();
+    Ok(())
 }

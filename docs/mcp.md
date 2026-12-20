@@ -13,7 +13,7 @@ Sokmo has its own MCP server, built with the `rmcp` crate (the official Rust SDK
 | `site_status` | v0.1 | read | Current release, last deploy, unit states, `/up` result |
 | `deploy_log` | v0.1 | read | Steps and output of a deployment (latest by default) |
 | `app_log` | v0.1 | read | Last N lines (max 500) of a unit's journal |
-| `deploy_site` | v0.1 | deploy | Start a deploy of a given or latest artifact; returns the deployment ID |
+| `deploy_site` | v0.1 | deploy | Deploy a recorded release by its full SHA; returns the deployment ID |
 | `rollback_site` | v0.1 | deploy | Roll back to a kept release |
 | `restart_daemon` | v0.1 | deploy | Restart the web server or a worker unit |
 | `server_metrics` | v0.2 | read | CPU, memory, disk |

@@ -268,6 +268,7 @@ impl PanelApi for Panel {
                         },
                         size_label: Some(server.size_label).filter(|label| !label.is_empty()),
                         status: match server.status {
+                            ServerStatus::Waiting => sokmo_mcp::ServerStatus::Waiting,
                             ServerStatus::Provisioning => sokmo_mcp::ServerStatus::Provisioning,
                             ServerStatus::Ready => sokmo_mcp::ServerStatus::Ready,
                             ServerStatus::Failed => sokmo_mcp::ServerStatus::Failed,
@@ -427,53 +428,22 @@ impl PanelApi for Panel {
             .await
     }
 
-    async fn deploy_site(&self, caller: &Caller, site_id: i64, sha: Option<&str>) -> Result<DeploymentStarted> {
+    async fn deploy_site(&self, caller: &Caller, site_id: i64, sha: &str) -> Result<DeploymentStarted> {
         let caller = caller.clone();
-        let sha = sha.map(str::to_lowercase);
+        let sha = sha.to_owned();
         self.context
             .clone()
             .scope(async move {
                 let site = find_site(&caller, site_id).await?;
-                let releases = site
+                let release = site
                     .releases()
-                    .order_by(Release::created_at.desc())
-                    .order_by(Release::id.desc())
-                    .get()
+                    .filter(Release::sha.eq(&sha))
+                    .first()
                     .await
-                    .map_err(internal)?;
-
-                let release = match &sha {
-                    Some(sha) => {
-                        let matching: Vec<&Release> = releases
-                            .iter()
-                            .filter(|release| release.sha.starts_with(sha.as_str()))
-                            .collect();
-                        match matching.as_slice() {
-                            [release] => (*release).clone(),
-                            [] => {
-                                return Err(PanelError::InvalidInput(format!(
-                                    "No build of {sha} is known. Releases come from the GitHub Actions workflow: \
-                                     push the commit to {} and deploy once its run succeeds.",
-                                    site.branch
-                                )));
-                            }
-                            _ => {
-                                return Err(PanelError::InvalidInput(format!(
-                                    "{sha} matches more than one release; give more of the SHA."
-                                )));
-                            }
-                        }
-                    }
-                    None => releases
-                        .iter()
-                        .find(|release| release.github_artifact_id.is_some() || release.github_run_id.is_some())
-                        .cloned()
-                        .ok_or_else(|| {
-                            PanelError::InvalidInput(
-                                "This site has no build yet. Push to its branch so the workflow builds one.".to_owned(),
-                            )
-                        })?,
-                };
+                    .map_err(internal)?
+                    .ok_or_else(|| {
+                        PanelError::InvalidInput(format!("No build of {sha} is known. Check site_status."))
+                    })?;
 
                 let deployment =
                     actions::deployments::deploy(&site, &release, Trigger::Mcp, Actor::Agent(&caller.token_name))
@@ -499,17 +469,8 @@ impl PanelApi for Panel {
                             "release {release_id} is not one of the {RELEASES_KEPT} releases kept for site {site_id}"
                         ))
                     })?,
-                    None => {
-                        let current = site.current_release_id;
-                        kept.into_iter()
-                            .skip_while(|release| Some(release.id) != current)
-                            .nth(1)
-                            .ok_or_else(|| {
-                                PanelError::InvalidInput(
-                                    "There is no earlier release kept on the server to roll back to.".to_owned(),
-                                )
-                            })?
-                    }
+                    None => actions::deployments::rollback_target(&site).await.map_err(internal)?
+                            .ok_or_else(||PanelError::InvalidInput("No previous healthy release is available.".to_owned()))?,
                 };
                 if site.current_release_id == Some(target.id) {
                     return Err(PanelError::InvalidInput(

@@ -1,0 +1,78 @@
+import { router } from '@inertiajs/react';
+
+let banner: HTMLDivElement | undefined;
+let timer: number | undefined;
+let delay = 2000;
+let retry: (() => void) | undefined;
+
+export function panelConnected() {
+    window.clearTimeout(timer);
+    timer = undefined;
+    retry = undefined;
+    delay = 2000;
+    banner?.remove();
+    banner = undefined;
+}
+
+export function panelUnavailable(read: () => void) {
+    if (!banner) {
+        banner = document.createElement('div');
+        banner.setAttribute('role', 'alert');
+        banner.className =
+            'fixed inset-x-3 top-3 z-[100] mx-auto flex max-w-xl items-center justify-between gap-3 rounded-lg border border-attention-line bg-panel px-4 py-3 text-ui text-fg shadow-overlay';
+        banner.textContent = "Can't reach the Sokmo panel. Your apps keep running. Retrying…";
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'shrink-0 font-medium text-accent-fg underline';
+        button.textContent = 'Try again';
+        button.onclick = tryAgain;
+        banner.append(button);
+        const dialog = document.querySelector('dialog[open]');
+        if (dialog) {
+            const notice = banner;
+            dialog.append(notice);
+            dialog.addEventListener(
+                'close',
+                () => {
+                    if (banner === notice) document.body.append(notice);
+                },
+                { once: true },
+            );
+        } else document.body.append(banner);
+    }
+    retry ??= read;
+    timer ??= window.setTimeout(tryAgain, delay);
+}
+
+function tryAgain() {
+    window.clearTimeout(timer);
+    timer = undefined;
+    delay = Math.min(30000, delay * 2);
+    retry?.();
+}
+
+export function watchPanelConnection() {
+    let destination: URL | undefined;
+    router.on('start', ({ detail: { visit } }) => {
+        if (!visit.async && !visit.prefetch) destination = visit.method === 'get' ? visit.url : undefined;
+    });
+    router.on('finish', ({ detail: { visit } }) => {
+        if (visit.url === destination) destination = undefined;
+    });
+    function failed() {
+        const url = destination;
+        // Only GETs can be replayed. After an interrupted write, refresh the current page.
+        panelUnavailable(url ? () => router.visit(url) : () => router.reload());
+    }
+    router.on('networkError', (event) => {
+        event.preventDefault();
+        failed();
+    });
+    router.on('httpException', (event) => {
+        const { headers, data, status } = event.detail.response;
+        if (headers['x-inertia'] && status < 500 && typeof data === 'object' && data && 'component' in data) return;
+        event.preventDefault();
+        failed();
+    });
+    router.on('success', panelConnected);
+}

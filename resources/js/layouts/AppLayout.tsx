@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObjec
 
 import { Help, Menu, Search } from '@/components/icons';
 
+import { DeployDialog } from '@/components/deploy/DeployDialog';
 import { AppSidebar } from '@/components/AppSidebar';
 import { settingsPages } from '@/components/SettingsNav';
 import { CommandPalette, openPalette } from '@/components/CommandPalette';
@@ -49,7 +50,11 @@ function PageFrame({ component, children }: { component: string; children: React
 
 export default function AppLayout({ children }: { children: ReactNode }) {
     const [crumbSlot, setCrumbSlot] = useState<HTMLElement | null>(null);
-    const component = usePage().component;
+    const {
+        component,
+        props: { auth, team },
+    } = usePage();
+    const workspace = auth?.user && team ? `${auth.user.id}:${team.id}` : null;
     const [collapsed, setCollapsed] = useSidebarCollapsed();
     const [drawerOpen, setDrawerOpen] = useState(false);
     const menuButton = useRef<HTMLButtonElement>(null);
@@ -110,15 +115,16 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                         tabIndex={-1}
                         className="relative flex w-full max-w-[1408px] flex-col gap-3.5 px-3.5 pt-4 pb-20 outline-none sm:px-6 sm:pt-[22px] lg:pb-12"
                     >
-                        <PageFrame key={component} component={component}>
+                        <PageFrame key={`${workspace}-${component}`} component={component}>
                             {children}
                         </PageFrame>
                     </main>
                 </div>
 
                 <Drawer open={drawerOpen} onClose={closeDrawer} />
-                <ToastViewport />
-                <CommandPalette />
+                <ToastViewport key={`toast-${workspace}`} />
+                {workspace && <CommandPalette key={workspace} />}
+                {workspace && <DeployDialog key={`deploy-${workspace}`} />}
                 <ShortcutSheet />
             </div>
         </TopbarSlot.Provider>
@@ -144,7 +150,7 @@ function useGlobalHotkeys() {
     useHotkey('g v', () => router.visit('/servers'), { description: 'Servers', group: 'Go to' });
     useHotkey('g a', () => router.visit('/agents'), { description: 'Agents', group: 'Go to' });
     useHotkey('g d', () => router.visit('/audit'), { description: 'Diary', group: 'Go to' });
-    useHotkey('g ,', () => router.visit(settingsPages[0]?.href ?? '/settings/github'), {
+    useHotkey('g ,', () => router.visit(settingsPages[0].href), {
         description: 'Settings',
         group: 'Go to',
     });

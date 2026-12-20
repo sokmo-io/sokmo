@@ -4,6 +4,8 @@ mod daemon;
 mod deployment;
 mod github_app;
 mod health_check;
+mod owner_setup;
+pub use owner_setup::OwnerSetup;
 mod release;
 mod server;
 mod server_metric;

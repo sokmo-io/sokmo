@@ -143,3 +143,97 @@ async fn viewers_can_look_but_not_deploy(app: Application) -> laravel::Result<()
 
     Ok(())
 }
+
+#[laravel::test]
+async fn navigation_and_site_actions_follow_the_current_role(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    for role in [TeamRole::Viewer, TeamRole::Deployer, TeamRole::Admin, TeamRole::Owner] {
+        let (user, team) = support::member(role).await?;
+        let (site, releases) = support::site_with_releases(&team, 1).await?;
+        let server = Server::find_or_fail(site.server_id).await?;
+        let url = format!("/sites/{}", site.public_id);
+        let server_url = format!("/servers/{}", server.public_id);
+        for page in [
+            "/",
+            "/sites",
+            "/servers",
+            "/audit",
+            "/agents",
+            "/settings/profile",
+            "/settings/security",
+            "/settings/ssh-keys",
+            "/settings/team",
+            "/settings/notifications",
+        ] {
+            app.get(page).acting_as(&user).await.assert_ok();
+        }
+        app.get(&url)
+            .acting_as(&user)
+            .await
+            .assert_inertia()
+            .equals("can_manage", role.can_manage())
+            .equals("can_deploy", role.can_deploy());
+        app.get(&server_url)
+            .acting_as(&user)
+            .await
+            .assert_inertia()
+            .equals("can_manage", role.can_manage());
+        app.get(format!("{url}/environment"))
+            .acting_as(&user)
+            .await
+            .assert_inertia()
+            .equals("can_manage", role.can_manage());
+        for page in ["/settings/github", "/servers/create", "/sites/create"] {
+            app.get(page)
+                .acting_as(&user)
+                .await
+                .assert_status(if role.can_manage() { 200 } else { 403 });
+        }
+        if !role.can_manage() {
+            app.post(format!("{url}/environment"))
+                .acting_as(&user)
+                .form([("key", "APP_DEBUG"), ("value", "true")])
+                .await
+                .assert_forbidden();
+            app.put(&server_url)
+                .acting_as(&user)
+                .form([("name", "draft"), ("ip_address", "192.0.2.4"), ("ssh_port", "22")])
+                .await
+                .assert_forbidden();
+            app.post(format!("{server_url}/provision"))
+                .acting_as(&user)
+                .form([("console_access", "1")])
+                .await
+                .assert_forbidden();
+        }
+        app.get(format!("{url}/deploy"))
+            .acting_as(&user)
+            .await
+            .assert_status(if role.can_deploy() { 200 } else { 403 });
+        let response = app
+            .post(format!("{url}/deploy"))
+            .acting_as(&user)
+            .form([("sha", &releases[0].sha), ("live_sha", &releases[0].sha)])
+            .await;
+        if role.can_deploy() {
+            response.assert_redirect();
+            let deployment = site.deployments().first_or_fail().await?;
+            app.get(format!("/deployments/{}", deployment.public_id))
+                .acting_as(&user)
+                .await
+                .assert_inertia()
+                .equals("can_deploy", true);
+        } else {
+            response.assert_forbidden();
+            app.post(format!("{url}/restart"))
+                .acting_as(&user)
+                .await
+                .assert_forbidden();
+            app.post(format!("{url}/rollback"))
+                .acting_as(&user)
+                .await
+                .assert_forbidden();
+        }
+    }
+    Ok(())
+}

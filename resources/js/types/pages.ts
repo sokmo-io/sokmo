@@ -66,13 +66,13 @@ export interface ServerShowPageProps {
     metrics?: ServerMetrics | null;
     /** SOKMO_PANEL_IP is not set, so fail2ban on the server may ban the panel itself. */
     panel_ip_missing?: boolean;
-    /** Owners and admins change settings; when false, owner/admin-only actions are hidden. Missing = allowed. */
-    can_manage?: boolean;
+    /** Owners and admins change settings; when false, owner/admin-only actions are hidden. */
+    can_manage: boolean;
 }
 
 export interface SitesIndexPageProps {
     sites: SiteRow[];
-    /** Deploy is allowed from the row; missing = allowed. */
+    /** The team role controls access when there is no additional row restriction. */
     can_deploy?: boolean;
 }
 
@@ -87,10 +87,11 @@ export interface SiteShowPageProps {
     /** The last 60 health checks, oldest first. */
     pulse: HealthCheck[];
     releases_kept: number;
-    /** Owners and admins change settings; when false, owner/admin-only actions are hidden. Missing = allowed. */
-    can_manage?: boolean;
-    /** Deploy, roll back and restart are allowed; when false they are hidden. Missing = allowed. */
-    can_deploy?: boolean;
+    rollback_target: { release_id: number; live_id: number; sha: string; message: string } | null;
+    /** Owners and admins change settings; when false, owner/admin-only actions are hidden. */
+    can_manage: boolean;
+    /** Deploy, roll back and restart are allowed; when false they are hidden. */
+    can_deploy: boolean;
     /** Daily uptime for the last 90 days, oldest first (always 90 entries), for the calendar heatmap. */
     uptime_days: Array<{ date: string; percent: number | null }>;
     /** The latest deploy's steps, for the step timeline on the site page; empty before the first deploy. */
@@ -143,8 +144,8 @@ export interface SettingsSshKeysPageProps {
 export interface SiteEnvironmentPageProps {
     site: SiteDetail;
     keys: EnvKey[];
-    /** Owners and admins change settings; when false, owner/admin-only actions are hidden. Missing = allowed. */
-    can_manage?: boolean;
+    /** Owners and admins change settings; when false, owner/admin-only actions are hidden. */
+    can_manage: boolean;
 }
 
 export interface DeploymentShowPageProps {
@@ -153,16 +154,16 @@ export interface DeploymentShowPageProps {
     steps: DeploymentStep[];
     log: LogLine[];
     cause?: DeploymentCause | string | null;
-    /** Deploy, roll back and restart are allowed; when false they are hidden. Missing = allowed. */
-    can_deploy?: boolean;
+    /** Deploy, roll back and restart are allowed; when false they are hidden. */
+    can_deploy: boolean;
 }
 
 export interface AgentsIndexPageProps {
     tokens: AccessToken[];
     mcp_url: string;
     tools: McpTool[];
-    /** Owners and admins change settings; when false, owner/admin-only actions are hidden. Missing = allowed. */
-    can_manage?: boolean;
+    /** Owners and admins change settings; when false, owner/admin-only actions are hidden. */
+    can_manage: boolean;
 }
 
 export interface AuditIndexPageProps {
@@ -189,8 +190,8 @@ export interface SettingsGitHubPageProps {
     /** GitHub's "new app from manifest" URL, with the one-time state. */
     register_url: string;
     webhook_url: string;
-    /** Owners and admins change settings; when false, owner/admin-only actions are hidden. Missing = allowed. */
-    can_manage?: boolean;
+    /** Owners and admins change settings; when false, owner/admin-only actions are hidden. */
+    can_manage: boolean;
     errors?: Partial<Record<'organization' | 'state' | 'code' | 'installation_id', string>>;
 }
 

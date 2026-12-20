@@ -102,8 +102,7 @@ impl ToolName {
                  check fails or a unit keeps restarting. Read-only."
             }
             Self::DeploySite => {
-                "Start a deploy of the site. Without sha, Sokmo deploys the latest build \
-                 artifact of the site's branch; with sha, the artifact built for that commit. \
+                "Deploy a recorded release by its full SHA. Check site_status and confirm the SHA first. \
                  Returns the deployment_id at once while the deploy runs in the background: \
                  poll deploy_log until its status is succeeded, failed or rolled_back. A deploy \
                  rolls back after a failed health check unless diagnosis finds a server problem. Needs a token with the deploy \
@@ -265,11 +264,9 @@ pub(crate) struct AppLogArguments {
 pub(crate) struct DeploySiteArguments {
     /// The site's id, from `list_sites`.
     pub site_id: i64,
-    /// The commit to deploy, a full or short (at least 7 characters) hex SHA. Leave it out to
-    /// deploy the latest artifact of the site's branch.
-    #[serde(default)]
-    #[schemars(length(min = 7, max = 40), regex(pattern = r"^[0-9a-fA-F]{7,40}$"))]
-    pub sha: Option<String>,
+    /// The exact commit to deploy, from site_status.
+    #[schemars(length(min = 40, max = 40), regex(pattern = r"^[0-9a-fA-F]{40}$"))]
+    pub sha: String,
 }
 
 /// Arguments of `rollback_site`.
@@ -299,7 +296,7 @@ pub(crate) const DEFAULT_APP_LOG_LINES: u32 = 100;
 /// Whether `sha` looks like a git commit SHA. Checked before it reaches the engine, so no other
 /// text ends up in a download URL or a shell command.
 pub(crate) fn is_commit_sha(sha: &str) -> bool {
-    (7..=40).contains(&sha.len()) && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+    sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 #[cfg(test)]
@@ -339,7 +336,7 @@ mod tests {
 
     #[test]
     fn only_hex_shas_pass() {
-        assert!(is_commit_sha("a1b2c3d"));
+        assert!(!is_commit_sha("a1b2c3d"));
         assert!(is_commit_sha(&"f".repeat(40)));
         assert!(!is_commit_sha("a1b2c3"));
         assert!(!is_commit_sha("main"));

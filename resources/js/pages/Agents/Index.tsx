@@ -60,7 +60,7 @@ interface TokenForm {
 }
 
 export default function AgentsIndex({ tokens, mcp_url, tools, can_manage }: AgentsIndexPageProps) {
-    const canManage = can_manage !== false;
+    const canManage = can_manage === true;
     const { token: newToken } = useFlash();
     const form = useForm<TokenForm>({ name: '', scope: 'deploy' });
     const formRef = useRef<HTMLFormElement>(null);

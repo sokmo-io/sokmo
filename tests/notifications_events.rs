@@ -270,6 +270,7 @@ async fn a_broken_channel_never_holds_up_a_deploy(app: Application) -> laravel::
 async fn new_server(team: &Team) -> laravel::Result<Server> {
     let mut server = Server::factory().recycle(team).provisioning(0).create().await?;
     update!(server {
+        console_access: true,
         ssh_public_key: Some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTests sokmo@test"),
     })
     .await?;

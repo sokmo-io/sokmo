@@ -1,4 +1,5 @@
-import { Link, router } from '@inertiajs/react';
+import { usePermissions } from '@/hooks/usePermissions';
+import { Link } from '@inertiajs/react';
 import { ArrowDown, Filter, Search, Sort } from '@/components/icons';
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 
@@ -14,7 +15,7 @@ import { PageHeader } from '@/components/PageHeader';
 import { Pulse } from '@/components/Pulse';
 import { siteCellState } from '@/components/ServerRack';
 import { Time } from '@/components/Time';
-import { notify } from '@/components/Toast';
+import { previewDeploy } from '@/components/deploy/DeployDialog';
 import { useChangedKeys } from '@/hooks/useChanges';
 import { useHotkey, useListNav } from '@/hooks/useHotkeys';
 import { useLivePoll } from '@/hooks/useLivePoll';
@@ -60,7 +61,8 @@ function compare(sort: SortKey, a: SiteRow, b: SiteRow): number {
 }
 
 export default function SitesIndex({ sites, can_deploy }: SitesIndexPageProps) {
-    const canDeploy = can_deploy !== false;
+    const { manage, deploy: allowed } = usePermissions();
+    const canDeploy = allowed && can_deploy !== false;
     const up = sites.filter((site) => site.status === 'up').length;
     const busy = sites.some((site) => site.status === 'deploying');
     const [query, setQuery] = useUrlState('q', '');
@@ -71,7 +73,6 @@ export default function SitesIndex({ sites, can_deploy }: SitesIndexPageProps) {
     const searchRef = useRef<HTMLInputElement>(null);
     const sentinel = useRef<HTMLDivElement>(null);
     const [stuck, setStuck] = useState(false);
-    const [deploying, setDeploying] = useState<string | null>(null);
 
     useLivePoll(busy, 4000, ['sites', 'fleet']);
 
@@ -148,20 +149,6 @@ export default function SitesIndex({ sites, can_deploy }: SitesIndexPageProps) {
     const hasPulse = sites.some((site) => Array.isArray(site.pulse));
     const filtering = query !== '' || statusFilter !== 'all' || server !== '';
 
-    function deploy(site: SiteRow) {
-        router.post(
-            `/sites/${site.id}/deploy`,
-            {},
-            {
-                preserveScroll: true,
-                onStart: () => setDeploying(site.id),
-                onError: (errors) =>
-                    notify('error', errors.deploy ?? errors.sha ?? `Couldn’t start a deploy of ${site.domain}.`),
-                onFinish: () => setDeploying(null),
-            },
-        );
-    }
-
     // Health distribution for the bar above the list: slow is an up site answering past SLOW_MS.
     const distribution = useMemo(() => {
         const result = { ok: 0, warn: 0, info: 0, bad: 0, off: 0 };
@@ -184,10 +171,11 @@ export default function SitesIndex({ sites, can_deploy }: SitesIndexPageProps) {
                 title="Sites"
                 description={
                     sites.length > 0
-                        ? `${up} of ${plural(sites.length, 'site')} up. Pick one to deploy, roll back or read its log.`
+                        ? `${up} of ${plural(sites.length, 'site')} up. Pick one to view its releases and logs.`
                         : undefined
                 }
                 actions={
+                    manage &&
                     sites.length > 0 && (
                         <Button href="/sites/create" icon="site" variant="primary">
                             Create a site
@@ -387,9 +375,9 @@ export default function SitesIndex({ sites, can_deploy }: SitesIndexPageProps) {
                                         columns={columns}
                                         hasPulse={hasPulse}
                                         canDeploy={canDeploy}
-                                        deploying={deploying === site.id}
+
                                         changed={changed.has(String(site.id))}
-                                        onDeploy={() => deploy(site)}
+                                        onDeploy={() => previewDeploy(site.id)}
                                         {...nav.rowProps(index)}
                                     />
                                 ))}
@@ -453,7 +441,7 @@ interface SiteLineProps {
     columns: string;
     hasPulse: boolean;
     canDeploy: boolean;
-    deploying: boolean;
+
     /** Its status changed in the last poll: the row flashes once. */
     changed?: boolean;
     onDeploy: () => void;
@@ -461,7 +449,7 @@ interface SiteLineProps {
     ref?: (node: HTMLElement | null) => void;
 }
 
-function SiteLine({ site, columns, hasPulse, canDeploy, deploying, changed, onDeploy, ...keys }: SiteLineProps) {
+function SiteLine({ site, columns, hasPulse, canDeploy, changed, onDeploy, ...keys }: SiteLineProps) {
     const state = siteCellState(site);
     const look = lookFor(siteStatus, site.status);
     const word = state === 'warn' ? 'Slow' : look.label;
@@ -580,7 +568,7 @@ function SiteLine({ site, columns, hasPulse, canDeploy, deploying, changed, onDe
                             variant="invisible"
                             icon="rocket"
                             onClick={onDeploy}
-                            loading={deploying}
+
                             loadingText="Deploying…"
                         >
                             Deploy
@@ -613,6 +601,8 @@ const stateDot: Record<CellState, string> = {
 
 /** No sites: what a site needs first, with links to check each. */
 function SitesEmpty() {
+    const { manage } = usePermissions();
+    if (!manage) return <EmptyState title="No sites yet">An owner or admin can add a site.</EmptyState>;
     return (
         <EmptyState
             art="sites"

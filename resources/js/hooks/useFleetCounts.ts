@@ -21,6 +21,7 @@ export interface FleetCounts {
     waiting: number;
     serversFailed: number;
     serversSettingUp: number;
+    serversWaiting: number;
     /** How many servers the page or palette lists; null when nothing does. */
     servers: number | null;
     downSites: FleetSite[];
@@ -117,6 +118,7 @@ export function useFleetCounts(): FleetCounts {
             waiting,
             serversFailed,
             serversSettingUp,
+            serversWaiting: serverList.filter((s) => s.status === 'waiting').length,
             servers: servers ? serverList.length : null,
             downSites,
             deployingSites,

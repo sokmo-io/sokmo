@@ -59,7 +59,7 @@ const TOOLS: [Tool; 8] = [
     Tool {
         name: "deploy_site",
         scope: TokenScope::Deploy,
-        description: "Start a deploy of a given or latest artifact",
+        description: "Deploy a recorded release by its full SHA",
     },
     Tool {
         name: "rollback_site",

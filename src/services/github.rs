@@ -30,6 +30,7 @@ impl HttpClient for Transport {
 
 /// A branch's newest build, from [`GitHub::latest_build`].
 pub struct LatestBuild {
+    pub message: String,
     pub sha: String,
     pub run_id: u64,
     pub installation_id: u64,
@@ -110,7 +111,7 @@ impl GitHub {
                     }
                     result => result.map_err(github_error)?,
                 };
-                let run_id = self
+                let (run_id, _) = self
                     .trusted_run(&token.token, &repo, &artifact, &release.sha, &site.branch)
                     .await?;
                 update!(release {
@@ -185,11 +186,12 @@ impl GitHub {
             let Some(sha) = artifact.name.strip_prefix("sokmo-").map(str::to_owned) else {
                 continue;
             };
-            if let Ok(run_id) = self
+            if let Ok((run_id, message)) = self
                 .trusted_run(&token.token, &repo, &artifact, &sha, &site.branch)
                 .await
             {
                 return Ok(Some(LatestBuild {
+                    message,
                     sha,
                     run_id,
                     installation_id,
@@ -203,7 +205,7 @@ impl GitHub {
 
     /// Checks that `artifact` is a build a webhook would deploy for this site: its run finished with `success`, a
     /// `push` or `workflow_dispatch` started it, it built this repository rather than a fork, and it built
-    /// `sha` on `branch`. Returns the run ID.
+    /// `sha` on `branch`. Returns the run ID and commit message.
     ///
     /// The error is written for the deploy log.
     async fn trusted_run(
@@ -213,7 +215,7 @@ impl GitHub {
         artifact: &sokmo_github::Artifact,
         sha: &str,
         branch: &str,
-    ) -> laravel::Result<u64> {
+    ) -> laravel::Result<(u64, String)> {
         let untrusted = |why: &str| {
             Err(laravel::Error::msg(format!(
                 "Sokmo will not deploy the artifact {}: {why}",
@@ -244,7 +246,13 @@ impl GitHub {
             ));
         }
 
-        Ok(run.id)
+        Ok((
+            run.id,
+            run.head_commit
+                .as_ref()
+                .map(|c| c.message.clone())
+                .unwrap_or_else(|| format!("Build #{} on {branch}", run.run_number)),
+        ))
     }
 
     /// Whether the workflow run uploaded the release's artifact. A successful run of another
