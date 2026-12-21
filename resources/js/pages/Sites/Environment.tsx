@@ -480,7 +480,7 @@ export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase }: Sit
                             : 'Encrypted at rest. The app reads it at its next restart or deploy.'
                     }
                 >
-                    <form ref={formRef} onSubmit={submit} className="flex flex-col" noValidate>
+                    <form ref={formRef} onSubmit={submit} className="flex flex-col gap-5" noValidate>
                         <div className="flex flex-col gap-4">
                             {editing !== 'edit' && (
                                 <Field
