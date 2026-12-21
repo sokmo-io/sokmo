@@ -810,7 +810,7 @@ async fn only_managers_of_the_site_can_retry_setup_or_delete_it(app: Application
 
     app.post(&setup).acting_as(&owner).await.assert_redirect_to(&path);
     queue.assert_pushed_times::<SetUpSite>(1);
-    queue.assert_pushed_where::<SetUpSite>(|job| job.site.id == site.id);
+    queue.assert_pushed_where::<SetUpSite>(|job| job.queue() == "high" && job.site.id == site.id);
     app.delete(&path)
         .acting_as(&owner)
         .form(confirm)
@@ -941,7 +941,7 @@ async fn local_removal_requires_confirmation_and_records_only_the_database_decis
         assert!(queued.removing());
         assert_eq!(queued.drop_database, drop_database);
         queue.assert_pushed_where::<RemoveSite>(|job| {
-            job.site_id == site.id && Some(job.removal_id) == queued.removal_id
+            job.queue() == "high" && job.site_id == site.id && Some(job.removal_id) == queued.removal_id
         });
         app.assert_database_has(
             "audit_logs",

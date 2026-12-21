@@ -59,6 +59,9 @@ and database servers show hosted sites while sizes load in the background.
 
 ### Fixed
 
+- Deploys, environment updates and other user actions now have a dedicated worker. The panel
+  flags unreachable servers and backs off SSH polling so deleted hosts no longer delay actions.
+
 - Site deletion now runs in the queue so agent upgrades and remote database cleanup can finish
   after the HTTP request ends. Failed or interrupted deletions can be retried.
 

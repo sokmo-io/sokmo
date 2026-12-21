@@ -31,6 +31,10 @@ pub struct ServerCard {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub database_count: Option<u64>,
     pub status: ServerStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unreachable_since: Option<Timestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metrics_error: Option<String>,
     pub provision_step: i16,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command_expires_at: Option<Timestamp>,
@@ -397,12 +401,13 @@ impl ServerCard {
     fn new(server: Server, command_expires_at: Option<Timestamp>) -> Self {
         let sites = server.sites.iter().map(SiteCard::from).collect();
         let now = laravel::now().timestamp();
-        let fresh = server
-            .latest_metric
-            .as_ref()
-            .filter(|metric| metric.captured_at.diff_in_seconds(&now) <= METRICS_FRESH_SECONDS);
+        let fresh = server.latest_metric.as_ref().filter(|metric| {
+            server.unreachable_since().is_none() && metric.captured_at.diff_in_seconds(&now) <= METRICS_FRESH_SECONDS
+        });
 
         Self {
+            unreachable_since: server.unreachable_since(),
+            metrics_error: server.unreachable_since().and(server.metrics_error),
             id: server.public_id,
             name: server.name,
             ip_address: if server.ip_address.is_unspecified() {

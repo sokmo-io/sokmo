@@ -284,8 +284,22 @@ export function ServerCard({
         (v) => typeof v === 'number',
     );
     const cells = own.map((site) => siteCell(site));
-    const dot = waiting ? 'bg-fg-subtle' : failed ? 'bg-danger-fg' : settingUp ? 'bg-info-fg' : 'bg-success-fg';
-    const stateText = waiting ? 'Waiting for setup' : failed ? 'Setup failed' : settingUp ? 'Setting up' : 'Ready';
+    const dot = waiting
+        ? 'bg-fg-subtle'
+        : failed || server.unreachable_since
+          ? 'bg-danger-fg'
+          : settingUp
+            ? 'bg-info-fg'
+            : 'bg-success-fg';
+    const stateText = server.unreachable_since
+        ? 'Unreachable'
+        : waiting
+          ? 'Waiting for setup'
+          : failed
+            ? 'Setup failed'
+            : settingUp
+              ? 'Setting up'
+              : 'Ready';
     const provider = providerName(server.provider);
     const step = provisionLabels[Math.min(done, total - 1)];
 
@@ -294,7 +308,9 @@ export function ServerCard({
             {...keys}
             className={cn(
                 'kbd-row ui-lift relative flex min-w-0 flex-col rounded-lg border bg-sunken px-[13px] py-3',
-                failed ? 'border-danger-line bg-danger-muted' : 'border-line hover:border-line-strong',
+                failed || server.unreachable_since
+                    ? 'border-danger-line bg-danger-muted'
+                    : 'border-line hover:border-line-strong',
                 className,
             )}
         >
@@ -345,6 +361,14 @@ export function ServerCard({
                     </span>
                 )}
             </p>
+            {server.unreachable_since && (
+                <div className="mt-2.5 text-[12px] text-danger-fg">
+                    <strong>
+                        Unreachable since <Time at={server.unreachable_since} mode="date" />
+                    </strong>
+                    <p className="[overflow-wrap:anywhere]">{server.metrics_error}</p>
+                </div>
+            )}
             {failed && (
                 <>
                     <p className="mt-2.5 mb-2 rounded-md bg-danger-muted px-2.5 py-2 text-[12px] text-danger-fg">
@@ -410,7 +434,7 @@ export function ServerCard({
                         <span>
                             {measured && server.metrics_at ? (
                                 <Time at={server.metrics_at} mode="short" prefix="measured " />
-                            ) : failed ? (
+                            ) : failed || server.unreachable_since ? (
                                 'no metrics'
                             ) : (
                                 'not measured yet'

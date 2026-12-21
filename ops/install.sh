@@ -401,9 +401,9 @@ EOF
 install_services() {
     write_unit sokmo-web "Sokmo panel web server" \
         "/usr/bin/env SERVER_HOST=127.0.0.1 SERVER_PORT=$port $app_dir/current/$binary" 30
-    # Provision and deploy steps run as queued workflow jobs, and one step (the
-    # package upgrade) can take minutes. A restart waits for running jobs.
-    write_unit sokmo-worker "Sokmo panel queue worker" "$app_dir/current/$binary queue:work" 600
+    # Keep user actions independent of polling, including old metrics jobs on default.
+    write_unit sokmo-worker "Sokmo panel actions" "$app_dir/current/$binary queue:work --queue=high --sleep=1" 600
+    write_unit sokmo-background "Sokmo panel polling" "$app_dir/current/$binary queue:work --queue=default,background --sleep=1" 600
 
     # cron skips files whose names contain a dot, so the temporary name has none.
     cat >/etc/cron.d/sokmo-panel-new <<EOF
@@ -418,13 +418,13 @@ EOF
     mv -f /etc/cron.d/sokmo-panel-new /etc/cron.d/sokmo-panel
 
     systemctl daemon-reload
-    systemctl enable sokmo-web.service sokmo-worker.service >/dev/null
+    systemctl enable sokmo-web.service sokmo-worker.service sokmo-background.service >/dev/null
     restart_services
 }
 
 restart_services() {
-    systemctl restart sokmo-web.service sokmo-worker.service
-    ok "Services sokmo-web and sokmo-worker started"
+    systemctl restart sokmo-web.service sokmo-worker.service sokmo-background.service
+    ok "Services sokmo-web, sokmo-worker and sokmo-background started"
 }
 
 configure_caddy() {
@@ -532,7 +532,7 @@ main() {
     fi
     ok "Sokmo $version is installed: https://$domain"
     info "Point the domain's DNS at this server if it does not yet; Caddy gets the certificate on the first visit."
-    info "Logs: journalctl -u sokmo-web -u sokmo-worker -f"
+    info "Logs: journalctl -u sokmo-web -u sokmo-worker -u sokmo-background -f"
 }
 
 # Everything runs from main, so a download cut off halfway through `curl | bash` runs nothing.

@@ -186,7 +186,8 @@ export default function ServersShow({
     const startMessages = [startError, pageErrors?.server];
     const ssh = sshCommand(server.ip_address, server.ssh_port);
     const ready = server.status === 'ready';
-    const needsSizes = ready && server.role === 'database' && databases.length > 0 && database_sizes === undefined;
+    const available = ready && !server.unreachable_since;
+    const needsSizes = available && server.role === 'database' && databases.length > 0 && database_sizes === undefined;
     useEffect(() => {
         if (needsSizes) {
             router.reload({ only: ['database_sizes'] });
@@ -371,7 +372,9 @@ export default function ServersShow({
                         look={
                             waiting
                                 ? { label: 'Waiting for its key', tone: 'neutral', icon: 'ssh-key' }
-                                : lookFor(serverStatus, server.status)
+                                : server.unreachable_since
+                                  ? { label: 'Unreachable', tone: 'bad', icon: 'badge-failed' }
+                                  : lookFor(serverStatus, server.status)
                         }
                     />
                 }
@@ -401,7 +404,7 @@ export default function ServersShow({
                     <>
                         {canManage && (waiting || ready) && <EditServer server={server} />}
                         <Menu label={`More actions for ${server.name}`} items={menu} />
-                        {ready && canManage && sites.length > 0 && (
+                        {available && canManage && sites.length > 0 && (
                             <Button href={`/sites/create?server=${server.id}`} icon="site" variant="primary">
                                 Add a site
                             </Button>
@@ -409,6 +412,22 @@ export default function ServersShow({
                     </>
                 }
             />
+
+            {server.unreachable_since && (
+                <div className="flex flex-wrap items-center gap-3 rounded-lg border border-danger-line bg-danger-muted px-4 py-3 text-ui text-danger-fg">
+                    <div className="min-w-0 flex-1 basis-64">
+                        <strong>
+                            Unreachable since <Time at={server.unreachable_since} mode="date" focusable />
+                        </strong>
+                        <p className="[overflow-wrap:anywhere]">{server.metrics_error}</p>
+                    </div>
+                    {canManage && (
+                        <a className="underline" href="#remove-server">
+                            Remove server
+                        </a>
+                    )}
+                </div>
+            )}
 
             {!pinned && <HostKeyCard server={server} mismatch={false} />}
 
@@ -442,23 +461,27 @@ export default function ServersShow({
                                         </p>
                                     </div>
                                     <span className="shrink-0 tabular-nums text-fg-muted">
-                                        {database_sizes === undefined
-                                            ? 'Loading size…'
-                                            : database_sizes[db.name] === undefined
-                                              ? 'Size unavailable'
-                                              : formatBytes(database_sizes[db.name])}
+                                        {server.unreachable_since
+                                            ? 'Size unavailable'
+                                            : database_sizes === undefined
+                                              ? 'Loading size…'
+                                              : database_sizes[db.name] === undefined
+                                                ? 'Size unavailable'
+                                                : formatBytes(database_sizes[db.name])}
                                     </span>
                                 </li>
                             ))}
                         </ul>
                     ) : (
                         <p className="px-4 pb-4 text-ui text-fg-muted">
-                            No databases yet. Choose this server when creating a site.
+                            {available
+                                ? 'No databases yet. Choose this server when creating a site.'
+                                : 'No databases yet.'}
                         </p>
                     )}
                 </Card>
             )}
-            {ready && server.role !== 'database' && sites.length === 0 && (
+            {available && server.role !== 'database' && sites.length === 0 && (
                 <EmptyState
                     art="sites"
                     title="Ready for your first site"
@@ -740,7 +763,9 @@ export default function ServersShow({
                 </section>
             )}
 
-            {ready && <Health metrics={metrics} onFix={canManage ? setFix : undefined} siteCount={sites.length} />}
+            {(available || (ready && metrics)) && (
+                <Health metrics={metrics} onFix={canManage ? setFix : undefined} siteCount={sites.length} />
+            )}
             {ready && <Maintenance server={server} canManage={canManage} sites={sites} />}
 
             {sites.length > 0 && (
@@ -751,7 +776,7 @@ export default function ServersShow({
                         icon="site"
                         description={sites.length > 0 ? `${plural(sites.length, 'site')} · problems first` : undefined}
                         actions={
-                            ready &&
+                            available &&
                             canManage &&
                             sites.length > 0 && (
                                 <Button
@@ -830,11 +855,15 @@ export default function ServersShow({
                     {canManage && (
                         <div className="flex flex-wrap items-center gap-x-6 gap-y-3 border-t border-line px-4 py-3.5">
                             <div className="flex min-w-0 flex-[1_1_320px] flex-col gap-0.5">
-                                <h3 className="text-[13px] font-medium text-fg">Remove from Sokmo</h3>
+                                <h3 id="remove-server" className="scroll-mt-24 text-[13px] font-medium text-fg">
+                                    Remove from Sokmo
+                                </h3>
                                 <p className="text-[12.5px] text-fg-muted">
-                                    {sites.length > 0
-                                        ? `Move or remove its ${sites.length === 1 ? 'site' : `${sites.length} sites`} first.`
-                                        : 'Sokmo forgets the server, its setup record and metrics. The server itself keeps running until you delete it at its provider.'}
+                                    {databases.length > 0
+                                        ? 'Move or remove the hosted databases first.'
+                                        : sites.length > 0
+                                          ? `Move or remove its ${sites.length === 1 ? 'site' : `${sites.length} sites`} first.`
+                                          : 'Sokmo forgets the server, its setup record and metrics. The server itself keeps running until you delete it at its provider.'}
                                 </p>
                             </div>
                             <RemoveServerButton server={server} disabled={sites.length > 0 || databases.length > 0} />

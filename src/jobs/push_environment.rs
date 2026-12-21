@@ -31,7 +31,7 @@ impl PushEnvironment {
     pub const TIMEOUT_MINUTES: i64 = 20;
 }
 
-#[job(name = "sites.push_environment", tries = 1, timeout = PushEnvironment::TIMEOUT_MINUTES.minutes())]
+#[job(name = "sites.push_environment", queue = "high", tries = 1, timeout = PushEnvironment::TIMEOUT_MINUTES.minutes())]
 impl PushEnvironment {
     async fn handle(self, remote: Inject<dyn Remote>) -> laravel::Result<()> {
         let Some(mut site) = Box::pin(self.claim()).await? else {

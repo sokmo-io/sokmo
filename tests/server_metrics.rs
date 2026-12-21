@@ -8,7 +8,9 @@ use laravel::http::client::{self, HttpFake};
 use laravel::model::create;
 use laravel::queue;
 use laravel::testing::prelude::*;
+use laravel::time::{Dates, Timestamp};
 use sokmo_engine::{FakeResponse, FakeRunner};
+use std::time::Duration;
 
 const GB: i64 = 1_000_000_000;
 
@@ -191,10 +193,15 @@ async fn nothing_is_stored_when_no_script_reports(app: Application) -> laravel::
         .assert_succeeded();
     app.assert_database_count("server_metrics", 0).await;
 
+    assert_eq!(Server::find_or_fail(server.id).await?.metrics_failures, 0);
+    app.travel(5.minutes());
     support::FakeRemote::new()
         .refusing("ssh: connect to host 203.0.113.10 port 22: Connection timed out")
         .install(&app);
-    app.job(CollectServerMetrics { server }).await.assert_succeeded();
+    app.job(CollectServerMetrics { server: server.clone() })
+        .await
+        .assert_succeeded();
+    assert_eq!(Server::find_or_fail(server.id).await?.metrics_failures, 1);
     app.assert_database_count("server_metrics", 0).await;
 
     Ok(())
@@ -380,7 +387,7 @@ async fn the_schedule_queues_ready_servers_and_prunes_old_snapshots(app: Applica
 
     app::console::collect_server_metrics().await?;
 
-    queue.assert_pushed_where::<CollectServerMetrics>(|job| job.server.id == ready.id);
+    queue.assert_pushed_where::<CollectServerMetrics>(|job| job.queue() == "background" && job.server.id == ready.id);
     queue.assert_not_pushed_where::<CollectServerMetrics>(|job| job.server.id == provisioning.id);
     app.assert_model_missing(&old).await;
     app.assert_model_exists(&recent).await;
@@ -536,5 +543,81 @@ async fn server_cards_summarise_a_fresh_snapshot_only(app: Application) -> larav
         .missing("servers.0.reboot_required")
         .missing("servers.0.metrics_at");
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_slow_metrics_connection_is_cancelled_in_seconds(app: Application) -> laravel::Result<()> {
+    let mut remote = support::FakeRemote::new();
+    remote.connect_delay = Some(Duration::from_secs(45));
+    let runner = remote.install(&app);
+    let server = Server::factory().create().await?;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        app.job(CollectServerMetrics { server: server.clone() }),
+    )
+    .await?
+    .assert_succeeded();
+    let saved = Server::find_or_fail(server.id).await?;
+    assert_eq!(saved.metrics_failures, 1);
+    assert!(saved.metrics_error.as_deref().unwrap().contains("timed out"));
+    assert!(runner.keys().is_empty());
+    Ok(())
+}
+
+#[laravel::test]
+async fn failed_ssh_polls_back_off_until_a_successful_connection(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    let first = "2026-12-22T01:00:00Z".parse::<Timestamp>()?;
+    app.travel_to(first);
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key("health.disk", FakeResponse::exit(255).stderr("Connection refused"));
+    let poll = || CollectServerMetrics { server: server.clone() };
+    for (index, minutes) in [1, 2, 5, 15, 30, 30].into_iter().enumerate() {
+        Box::pin(app.job(poll()).into_future()).await.assert_succeeded();
+        let saved = Server::find_or_fail(server.id).await?;
+        assert_eq!(saved.metrics_failures, index as i32 + 1);
+        assert_eq!(saved.unreachable_since(), (index > 0).then_some(first));
+        assert_eq!(saved.metrics_error.as_deref(), Some("Connection refused"));
+        assert_eq!(
+            saved.next_metrics_at,
+            Some(laravel::now().plus(minutes.minutes()).timestamp())
+        );
+
+        app.travel((minutes * 60 - 1).seconds());
+        let queue = queue::fake();
+        Box::pin(app::console::collect_server_metrics()).await?;
+        queue.assert_nothing_pushed();
+        // Already queued copies also recheck the deadline.
+        Box::pin(app.job(poll()).into_future()).await.assert_succeeded();
+        assert_eq!(runner.keys(), vec!["health.disk"; index + 1]);
+        app.travel(1.second());
+        Box::pin(app::console::collect_server_metrics()).await?;
+        queue.assert_pushed_times::<CollectServerMetrics>(1);
+    }
+    for (path, key) in [
+        ("/servers".to_owned(), "servers.0"),
+        (format!("/servers/{}", server.public_id), "server"),
+    ] {
+        app.get(path)
+            .acting_as(&owner)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals(&format!("{key}.unreachable_since"), json!(first))
+            .equals(&format!("{key}.metrics_error"), "Connection refused");
+    }
+    let runner = support::FakeRemote::new().install(&app);
+    healthy(&runner, &disk(42, 29 * GB, None));
+    Box::pin(app.job(poll()).into_future()).await.assert_succeeded();
+    let saved = Server::find_or_fail(server.id).await?;
+    assert_eq!(saved.metrics_failures, 0);
+    assert_eq!(saved.metrics_failed_at, None);
+    assert_eq!(saved.metrics_error, None);
+    assert_eq!(
+        saved.next_metrics_at,
+        Some(laravel::now().plus(5.minutes()).timestamp())
+    );
     Ok(())
 }

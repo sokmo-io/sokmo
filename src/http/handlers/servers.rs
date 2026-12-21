@@ -79,6 +79,10 @@ struct ServerDetail {
     role: ServerRole,
     size_label: String,
     status: ServerStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unreachable_since: Option<Timestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    metrics_error: Option<String>,
     provision_step: i16,
     postgres_version: i16,
     /// The line to add to `root`'s `authorized_keys` before provisioning starts...
@@ -443,6 +447,8 @@ impl ServerDetail {
         root_key_choices: Option<Vec<RootKeyRow>>,
     ) -> Self {
         Self {
+            unreachable_since: server.unreachable_since(),
+            metrics_error: server.unreachable_since().and(server.metrics_error),
             root_key_choices,
             connection,
             public_key: server.ssh_public_key,

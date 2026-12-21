@@ -42,6 +42,7 @@ pub struct FakeRemote {
     pub runner: sokmo_engine::FakeRunner,
     pub health: sokmo_engine::FakeHealthChecker,
     pub refuse: Option<String>,
+    pub connect_delay: Option<std::time::Duration>,
     pub connections: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     paused: Option<std::sync::Arc<PausedCommand>>,
 }
@@ -52,6 +53,7 @@ impl FakeRemote {
             runner: sokmo_engine::FakeRunner::new(),
             health: sokmo_engine::FakeHealthChecker::always(200),
             refuse: None,
+            connect_delay: None,
             connections: Default::default(),
             paused: None,
         }
@@ -98,10 +100,17 @@ impl app::services::remote::Remote for FakeRemote {
         None
     }
 
-    async fn connect(&self, server: &app::models::Server) -> laravel::Result<app::services::remote::Connection> {
+    async fn connect_with_timeout(
+        &self,
+        server: &app::models::Server,
+        _timeout: Option<std::time::Duration>,
+    ) -> laravel::Result<app::services::remote::Connection> {
         self.connections.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if self.paused.is_some() {
             assert!(!laravel::db::in_transaction()?, "SSH connection inside a transaction");
+        }
+        if let Some(delay) = self.connect_delay {
+            tokio::time::sleep(delay).await;
         }
         if let Some(reason) = &self.refuse {
             return Err(laravel::Error::msg(reason.clone()));

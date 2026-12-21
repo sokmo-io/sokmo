@@ -77,7 +77,7 @@ async fn deploying_a_commit_queues_a_deployment_with_its_steps(app: Application)
     );
 
     queue.assert_pushed_times::<RunDeployment>(1);
-    queue.assert_pushed_where::<RunDeployment>(|job| job.deployment.id == deployment.id);
+    queue.assert_pushed_where::<RunDeployment>(|job| job.queue() == "high" && job.deployment.id == deployment.id);
     app.assert_database_has(
         "audit_logs",
         json!({ "team_id": site.team_id, "actor_type": "user", "action": "deploy", "target": site.domain, "result": "queued" }),
@@ -290,7 +290,7 @@ async fn rolling_back_switches_to_the_release_before_the_current_one(app: Applic
         .await?;
     assert_eq!(steps, ["switch", "restart", "schedule_interrupt", "health_check"]);
     queue.assert_pushed_times::<RunDeployment>(1);
-    queue.assert_pushed_where::<RunDeployment>(|job| job.deployment.id == deployment.id);
+    queue.assert_pushed_where::<RunDeployment>(|job| job.queue() == "high" && job.deployment.id == deployment.id);
     assert!(
         AuditLog::query()
             .filter(AuditLog::action.eq("rollback"))
@@ -554,6 +554,6 @@ async fn concurrent_deploys_queue_only_one_run(app: Application) -> laravel::Res
         DeploymentStatus::Queued
     );
     queue.assert_pushed_times::<RunDeployment>(1);
-    queue.assert_pushed_where::<RunDeployment>(|job| job.deployment.id == queued.id);
+    queue.assert_pushed_where::<RunDeployment>(|job| job.queue() == "high" && job.deployment.id == queued.id);
     Ok(())
 }

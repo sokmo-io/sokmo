@@ -361,7 +361,7 @@ pub async fn undo_setup(remote: &dyn Remote, site: &mut Site) -> laravel::Result
 /// Fetch all sizes in a single SSH round trip without reading table names.
 pub async fn sizes(server: &Server) -> laravel::Result<std::collections::HashMap<String, u64>> {
     let remote = laravel::resolve::<dyn Remote>().await?;
-    let connection = remote.connect(server).await?;
+    let connection = remote.connect_for_poll(server).await?;
     let output = commands::require(&connection, &RemoteDatabase::Sizes {}.command()?).await?;
     Ok(output
         .lines

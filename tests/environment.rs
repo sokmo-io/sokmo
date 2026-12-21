@@ -315,3 +315,47 @@ async fn an_old_agent_must_upgrade_before_the_restart_group_can_run(app: Applica
     assert_eq!(runner.keys(), ["agent.version", "agent.update", "agent.version"]);
     Ok(())
 }
+
+#[laravel::test]
+async fn save_and_restart_can_finish_while_the_polling_worker_is_stuck(app: Application) -> laravel::Result<()> {
+    use app::jobs::{CheckSites, CollectServerMetrics};
+    use std::time::Duration;
+
+    let queue = queue::fake();
+    let mut remote = support::FakeRemote::new();
+    let paused = remote.pause("health.disk");
+    let runner = remote.install(&app);
+    runner.on_key("health.disk", FakeResponse::exit(255).stderr("Connection timed out"));
+    let servers = Server::factory().count(3).create().await?;
+    app::console::collect_server_metrics().await?;
+    app::console::check_sites().await?;
+    queue.assert_pushed_times::<CollectServerMetrics>(3);
+    queue.assert_not_pushed_where::<CollectServerMetrics>(|job| job.queue() != "background");
+    queue.assert_pushed_where::<CheckSites>(|job| job.queue() == "background");
+
+    let (owner, site) = live().await?;
+    let mut poll = Box::pin(
+        app.job(CollectServerMetrics {
+            server: servers[0].clone(),
+        })
+        .into_future(),
+    );
+    tokio::select! {
+        _ = &mut poll => panic!("metrics did not pause"),
+        () = paused.started.notified() => {}
+    }
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        Box::pin(async {
+            let job = Box::pin(save(&app, &owner, &site, true)).await?;
+            queue.assert_pushed_where::<PushEnvironment>(|job| job.queue() == "high" && job.site_id == site.id);
+            Box::pin(app.job(job).into_future()).await.assert_succeeded();
+            assert!(runner.keys().iter().any(|key| key == "site.restart"));
+            Ok::<_, laravel::Error>(())
+        }),
+    )
+    .await??;
+    paused.resume.notify_one();
+    poll.await.assert_succeeded();
+    Ok(())
+}

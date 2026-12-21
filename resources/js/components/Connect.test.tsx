@@ -509,3 +509,24 @@ it('shows the owner both addresses before continuing setup', () => {
     expect(html).not.toContain('Continue setup');
     expect(view({ connection: { ...connection, confirmation: {} } })).toContain('An owner needs to confirm');
 });
+
+it('shows when SSH failed and links to removal on an unreachable server', () => {
+    const offline = {
+        ...server,
+        status: 'ready' as const,
+        provision_step: 8,
+        unreachable_since: '2026-12-22T09:00:00Z',
+        metrics_error: 'Connection timed out',
+    };
+    const card = renderToStaticMarkup(<ServerCard server={{ ...offline, sites: [] }} />);
+    const page = view(offline);
+    for (const html of [card, page]) {
+        expect(html).toContain('Unreachable since');
+        expect(html).toContain(offline.unreachable_since);
+        expect(html).toContain(offline.metrics_error);
+    }
+    expect(card).not.toContain('Ready');
+    expect(page).not.toContain('Ready for your first site');
+    expect(page).toContain('href="#remove-server"');
+    expect(page).toContain('id="remove-server"');
+});

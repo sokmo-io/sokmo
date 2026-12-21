@@ -29,6 +29,8 @@ pub const SCRIPTS: [(&str, &str, Duration); 3] = [
 /// Why a report was not used.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ReportError {
+    #[error("{0}")]
+    Connection(String),
     #[error("{exit}: {reason}")]
     Failed { exit: String, reason: String },
     #[error("printed nothing")]
@@ -300,11 +302,14 @@ pub fn command(key: &str, file: &str, script: String, timeout: Duration) -> Remo
 /// Runs a health script and returns its standard output, or why it failed: the exit status and
 /// the last `[err]` line from standard error.
 pub async fn run(runner: &dyn Runner, command: &RemoteCommand) -> Result<String, ReportError> {
-    let failed = |exit: String, reason: String| ReportError::Failed { exit, reason };
-    let mut running = runner
-        .run(command)
-        .await
-        .map_err(|error| failed("no exit status".to_owned(), error.to_string()))?;
+    let failed = |error: sokmo_engine::RunnerError| match error {
+        sokmo_engine::RunnerError::HostKeyMismatch { .. } => ReportError::Connection(error.to_string()),
+        _ => ReportError::Failed {
+            exit: "no exit status".into(),
+            reason: error.to_string(),
+        },
+    };
+    let mut running = runner.run(command).await.map_err(failed)?;
 
     let mut stdout = String::new();
     let mut lines = 0usize;
@@ -323,10 +328,7 @@ pub async fn run(runner: &dyn Runner, command: &RemoteCommand) -> Result<String,
             OutputStream::Stderr => {}
         }
     }
-    let exit = running
-        .wait()
-        .await
-        .map_err(|error| failed("no exit status".to_owned(), error.to_string()))?;
+    let exit = running.wait().await.map_err(failed)?;
 
     if !exit.success() {
         let reason = if last_error.is_empty() {
@@ -334,7 +336,17 @@ pub async fn run(runner: &dyn Runner, command: &RemoteCommand) -> Result<String,
         } else {
             last_error.chars().take(300).collect()
         };
-        return Err(failed(exit.describe(), reason));
+        if exit.code == Some(255) {
+            return Err(ReportError::Connection(if last_error.is_empty() {
+                "SSH could not connect".into()
+            } else {
+                reason
+            }));
+        }
+        return Err(ReportError::Failed {
+            exit: exit.describe(),
+            reason,
+        });
     }
 
     Ok(stdout)
@@ -343,6 +355,22 @@ pub async fn run(runner: &dyn Runner, command: &RemoteCommand) -> Result<String,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn ssh_disconnects_are_distinct_from_script_failures() {
+        use sokmo_engine::{FakeResponse, FakeRunner};
+
+        let runner = FakeRunner::new();
+        let cmd = command("health.disk", "disk.sh", String::new(), Duration::from_secs(30));
+        runner.on_key("health.disk", FakeResponse::exit(255).stderr("Connection timed out"));
+        assert_eq!(
+            run(&runner, &cmd).await,
+            Err(ReportError::Connection("Connection timed out".into()))
+        );
+        let runner = FakeRunner::new();
+        runner.on_key("health.disk", FakeResponse::exit(1).stderr("disk report failed"));
+        assert!(matches!(run(&runner, &cmd).await, Err(ReportError::Failed { .. })));
+    }
 
     #[test]
     fn unknown_keys_are_ignored_and_minus_one_is_unknown() {

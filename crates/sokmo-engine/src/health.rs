@@ -54,9 +54,14 @@ pub struct HttpHealthChecker {
 impl HttpHealthChecker {
     /// A checker whose requests give up after `timeout`.
     pub fn new(timeout: Duration) -> Result<Self, HealthError> {
+        Self::with_connect_timeout(timeout, timeout)
+    }
+
+    /// Limit connection setup separately from the complete HTTP request.
+    pub fn with_connect_timeout(timeout: Duration, connect_timeout: Duration) -> Result<Self, HealthError> {
         let client = reqwest::Client::builder()
             .timeout(timeout)
-            .connect_timeout(timeout)
+            .connect_timeout(connect_timeout)
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(concat!("sokmo-health/", env!("CARGO_PKG_VERSION")))
             .build()

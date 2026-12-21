@@ -23,7 +23,7 @@ pub struct SetUpSite {
     pub site: Site,
 }
 
-#[job(name = "sites.set_up", tries = 1, timeout = 20.minutes(), unique_for = 30.minutes())]
+#[job(name = "sites.set_up", queue = "high", tries = 1, timeout = 20.minutes(), unique_for = 30.minutes())]
 impl SetUpSite {
     fn unique_id(&self) -> u64 {
         self.site.id

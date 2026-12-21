@@ -21,7 +21,7 @@ impl RemoveSite {
     pub const TIMEOUT_MINUTES: i64 = 20;
 }
 
-#[job(name = "sites.remove", tries = 1, timeout = RemoveSite::TIMEOUT_MINUTES.minutes())]
+#[job(name = "sites.remove", queue = "high", tries = 1, timeout = RemoveSite::TIMEOUT_MINUTES.minutes())]
 impl RemoveSite {
     async fn handle(self, remote: Inject<dyn Remote>) -> laravel::Result<()> {
         // Start the timeout clock again on claim. A delayed delivery cannot claim a retry.

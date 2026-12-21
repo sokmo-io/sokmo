@@ -48,7 +48,10 @@ pub async fn read(
     }
     let target = site.target()?;
     let server = Server::find_or_fail(site.server_id).await?;
-    let connection = remote.connect(&server).await.map_err(|_| laravel::abort(502))?;
+    let connection = remote
+        .connect_for_poll(&server)
+        .await
+        .map_err(|_| laravel::abort(502))?;
     let limit = lines.clamp(1, 2000);
     let command = commands::journal_entries(&target, kind, limit, since, connection.agent());
     let running = connection.runner.run(&command).await.map_err(|_| laravel::abort(502))?;

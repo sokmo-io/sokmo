@@ -59,7 +59,9 @@ async fn a_successful_build_on_the_sites_branch_queues_its_deploy(app: Applicati
     deliver(&app, "workflow_run", "d-1", &body, support::WEBHOOK_SECRET)
         .await
         .assert_status(202);
-    queue.assert_pushed_where::<DeployWorkflowRun>(|job| job.site.id == site.id && job.sha == SHA && job.run_id == 555);
+    queue.assert_pushed_where::<DeployWorkflowRun>(|job| {
+        job.queue() == "high" && job.site.id == site.id && job.sha == SHA && job.run_id == 555
+    });
 
     // The same delivery, or the same run under a new delivery id, is not deployed twice.
     deliver(&app, "workflow_run", "d-1", &body, support::WEBHOOK_SECRET)
