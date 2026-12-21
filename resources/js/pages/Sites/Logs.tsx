@@ -45,11 +45,11 @@ export function LogsPanel({ siteId, name }: LogsProps) {
     const [live, setLive] = useState(false);
     return (
         <section aria-label="Application logs" className="flex w-full min-w-0 flex-col gap-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center justify-between gap-2">
                 <div
                     role="group"
                     aria-label="Log source"
-                    className="flex flex-wrap gap-0.5 rounded-lg border border-line bg-sunken p-0.5 max-sm:w-full"
+                    className="flex min-w-0 gap-0.5 rounded-lg border border-line bg-sunken p-0.5 max-sm:flex-1"
                 >
                     {(Object.keys(sources) as Source[]).map((key) => (
                         <button
@@ -68,18 +68,23 @@ export function LogsPanel({ siteId, name }: LogsProps) {
                         </button>
                     ))}
                 </div>
-                <Button
-                    size="sm"
+                {/* A quiet toggle, not a primary button: a dot that breathes while new lines stream in. */}
+                <button
+                    type="button"
                     aria-pressed={live}
                     onClick={() => setLive(!live)}
-                    className="aria-pressed:border-success-line aria-pressed:text-success-fg"
+                    className="tap-compact focus-inset inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-line px-2.5 text-xs font-medium text-fg-muted hover:text-fg aria-pressed:border-success-line aria-pressed:text-success-fg pointer-coarse:h-9"
                 >
                     <span
                         aria-hidden="true"
-                        className={live ? 'size-2 rounded-full bg-success-fg' : 'size-2 rounded-full bg-fg-subtle'}
+                        className={
+                            live
+                                ? 'size-1.5 rounded-full bg-success-fg animate-pulse-dot'
+                                : 'size-1.5 rounded-full bg-fg-subtle'
+                        }
                     />
                     Live
-                </Button>
+                </button>
             </div>
             <JournalView key={source} siteId={siteId} name={name} source={source} live={live} />
         </section>
