@@ -29,6 +29,7 @@ import type {
     ServerSummary,
     SiteDetail,
     SiteRow,
+    SiteStatus,
     SiteUnit,
     Timestamp,
     TokenScope,
@@ -66,7 +67,10 @@ export interface ServerShowPageProps {
         name: string;
         site_id: string;
         site_name: string;
-        app_server?: string | null;
+        status: SiteStatus;
+        response_ms?: number | null;
+        app_server: string;
+        app_server_id: PublicId;
         network?: string | null;
     }[];
     server: ServerDetail;

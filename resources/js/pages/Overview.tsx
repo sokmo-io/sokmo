@@ -26,6 +26,7 @@ import {
     SiteHealthRows,
     serverGrid,
 } from '@/components/ServerRack';
+import { Topology, type TopologyLink } from '@/components/Topology';
 import { useFleetCounts, type FleetCounts } from '@/hooks/useFleetCounts';
 import { useListNav } from '@/hooks/useHotkeys';
 import { useNow } from '@/hooks/useNow';
@@ -336,6 +337,7 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
     );
 
     const siteServers = servers.filter((server) => server.role !== 'database');
+    const databaseServers = servers.filter((server) => server.role === 'database' && server.status === 'ready');
     const sites: Located[] = servers
         .flatMap((server) => (server.sites ?? []).map((site) => ({ site, server })))
         .sort((a, b) => siteRank(a.site) - siteRank(b.site));
@@ -569,6 +571,24 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                 <Metrics sites={sites.map(({ site }) => site)} days={deploys_per_day} summary={summary} />
             )}
 
+            {databaseServers.length > 0 && (
+                <Card as="section" aria-labelledby="connections-title">
+                    <CardHeader
+                        id="connections-title"
+                        title="Database connections"
+                        icon="database"
+                        description="which sites use which database server"
+                    />
+                    <ul className="divide-y divide-line px-4">
+                        {databaseServers.map((database) => (
+                            <li key={database.id} className="py-4">
+                                <Topology database={database} links={databaseLinks(database, sites)} linked />
+                            </li>
+                        ))}
+                    </ul>
+                </Card>
+            )}
+
             {servers.length > 0 && (
                 <Card as="section" aria-labelledby="servers-title">
                     <CardHeader
@@ -593,6 +613,13 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
             )}
         </>
     );
+}
+
+function databaseLinks(database: ServerSummary, sites: Located[]): TopologyLink[] {
+    return (database.hosted ?? []).flatMap(({ site_id, network }) => {
+        const found = sites.find(({ site }) => site.id === site_id);
+        return found ? [{ site: found.site, app: found.server, network }] : [];
+    });
 }
 
 function ago(seconds: number): string {

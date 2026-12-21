@@ -408,6 +408,8 @@ async fn remote_setup_probes_falls_back_reads_and_revokes_on_confirmed_delete(ap
         page.component("Servers/Show")
             .equals("databases.0.site_id", site.public_id)
             .equals("databases.0.app_server", &web.name)
+            .equals("databases.0.app_server_id", web.public_id)
+            .equals("databases.0.status", site.status)
             .missing("database_sizes");
         assert_eq!(runner.history().len(), before);
         page.reload_only(&["database_sizes"])
@@ -422,10 +424,12 @@ async fn remote_setup_probes_falls_back_reads_and_revokes_on_confirmed_delete(ap
                 .any(|cmd| cmd.key == "site.database.status" && cmd.script.contains("db remote"))
         );
         let cards = app::http::resources::ServerCard::for_team(team.id).await?;
-        assert_eq!(
-            cards.iter().find(|s| s.id == db.public_id).unwrap().database_count,
-            Some(1)
-        );
+        let card = cards.iter().find(|s| s.id == db.public_id).unwrap();
+        assert_eq!(card.database_count, Some(1));
+        let hosted = card.hosted.as_deref().unwrap();
+        assert_eq!(hosted[0].site_id, site.public_id);
+        assert_eq!(hosted[0].network, site.database_network);
+        assert!(cards.iter().find(|s| s.id == web.public_id).unwrap().hosted.is_none());
         app.delete(&path)
             .acting_as(&owner)
             .json(json!({"confirmation":"wrong"}))

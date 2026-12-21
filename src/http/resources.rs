@@ -29,7 +29,10 @@ pub struct ServerCard {
     pub provider: Provider,
     pub role: ServerRole,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub database_count: Option<u64>,
+    pub database_count: Option<usize>,
+    /// On a database server, the sites that keep their database there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hosted: Option<Vec<HostedSite>>,
     pub status: ServerStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unreachable_since: Option<Timestamp>,
@@ -58,6 +61,14 @@ pub struct ServerCard {
     /// The agent is out of date or its settings are not applied (the server page says why).
     pub agent_needs_attention: bool,
     pub sites: Vec<SiteCard>,
+}
+
+/// A site whose database lives on another server.
+#[derive(Serialize)]
+pub struct HostedSite {
+    pub site_id: Uuid,
+    /// `private` or `public`.
+    pub network: Option<String>,
 }
 
 /// How old a snapshot may be for the server cards to show it: three missed runs.
@@ -373,7 +384,7 @@ impl ServerCard {
                     .query(|sites| sites.order_by(Site::domain))
                     .with(SiteCard::relations()),
             )
-            .with_count(Server::hosted_databases)
+            .with(Server::hosted_databases.query(|sites| sites.filter(Site::team_id.eq(team_id)).order_by(Site::name)))
             .with(Server::latest_metric)
             .get()
             .await?;
@@ -400,6 +411,16 @@ impl ServerCard {
 
     fn new(server: Server, command_expires_at: Option<Timestamp>) -> Self {
         let sites = server.sites.iter().map(SiteCard::from).collect();
+        let hosted: Option<Vec<_>> = (server.role == ServerRole::Database).then(|| {
+            server
+                .hosted_databases
+                .iter()
+                .map(|site| HostedSite {
+                    site_id: site.public_id,
+                    network: site.database_network.clone(),
+                })
+                .collect()
+        });
         let now = laravel::now().timestamp();
         let fresh = server.latest_metric.as_ref().filter(|metric| {
             server.unreachable_since().is_none() && metric.captured_at.diff_in_seconds(&now) <= METRICS_FRESH_SECONDS
@@ -418,7 +439,8 @@ impl ServerCard {
             size_label: server.size_label,
             provider: server.provider,
             role: server.role,
-            database_count: (server.role == ServerRole::Database).then(|| server.hosted_databases.count()),
+            database_count: hosted.as_ref().map(Vec::len),
+            hosted,
             status: server.status,
             provision_step: server.provision_step,
             command_expires_at,

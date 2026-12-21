@@ -474,7 +474,17 @@ it.each([390, 1440])('shows hosted sites before loading their sizes at %i px', (
     const root = createRoot(container);
     const props = {
         server: { ...server, status: 'ready', role: 'database' } as ServerDetail,
-        databases: [{ name: 'shop_2', site_id: 'web', site_name: 'Shop' }],
+        databases: [
+            {
+                name: 'shop_2',
+                site_id: 'web',
+                site_name: 'Shop',
+                status: 'up' as const,
+                app_server: 'app-1',
+                app_server_id: 'app',
+                network: 'private',
+            },
+        ],
         sites: [],
         steps: [],
         can_manage: true,
@@ -483,6 +493,8 @@ it.each([390, 1440])('shows hosted sites before loading their sizes at %i px', (
         act(() => root.render(<Show {...props} />));
         expect(container.querySelector('a[href="/sites/web?tab=database"]')?.textContent).toBe('Shop');
         expect(container.textContent).toContain('shop_2');
+        expect(container.querySelector('a[href="/servers/app"]')?.textContent).toBe('app-1');
+        expect(container.textContent).toContain('Private network');
         expect(container.textContent).toContain('Loading size…');
         expect(container.textContent).not.toContain('Add a site');
         expect(reload).toHaveBeenCalledWith({ only: ['database_sizes'] });

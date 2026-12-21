@@ -28,6 +28,7 @@ import { PageHeader } from '@/components/PageHeader';
 import { RoleChip, RoleChoices } from '@/components/ServerRole';
 import { RackUnit, SetupBar, siteCell, siteRank } from '@/components/ServerRack';
 import { StatusMark } from '@/components/StatusLed';
+import { Topology } from '@/components/Topology';
 import { Time } from '@/components/Time';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useLivePoll } from '@/hooks/useLivePoll';
@@ -434,6 +435,23 @@ export default function ServersShow({
             {ready && server.role === 'database' && (
                 <Card as="section">
                     <CardHeader title="Databases" icon="database" />
+                    {databases.length > 0 && (
+                        <div className="border-b border-line px-4 pt-1 pb-4">
+                            <Topology
+                                database={server}
+                                links={databases.map((db) => ({
+                                    site: {
+                                        id: db.site_id,
+                                        name: db.site_name,
+                                        status: db.status,
+                                        response_ms: db.response_ms,
+                                    },
+                                    app: { id: db.app_server_id, name: db.app_server },
+                                    network: db.network,
+                                }))}
+                            />
+                        </div>
+                    )}
                     {databases.length ? (
                         <ul className="mx-4 mb-3 divide-y divide-line text-ui">
                             {databases.map((db) => (
@@ -448,16 +466,6 @@ export default function ServersShow({
                                             >
                                                 {db.site_name}
                                             </Link>
-                                            {db.app_server && <> on {db.app_server}</>}
-                                            {db.network && (
-                                                <>
-                                                    {' '}
-                                                    ·{' '}
-                                                    {db.network === 'private'
-                                                        ? 'private network'
-                                                        : 'over the internet, encrypted'}
-                                                </>
-                                            )}
                                         </p>
                                     </div>
                                     <span className="shrink-0 tabular-nums text-fg-muted">
