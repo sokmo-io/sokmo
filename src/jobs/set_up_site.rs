@@ -153,7 +153,7 @@ async fn progress(site: &Site, stage: &str) {
 
 async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     progress(site, "connect").await;
-    let server = Server::find_or_fail(site.server_id).await?;
+    let mut server = Server::find_or_fail(site.server_id).await?;
     if server.status != ServerStatus::Ready {
         return Err(laravel::Error::msg(format!(
             "{} is not provisioned yet. Sokmo sets the site up once it is.",
@@ -163,6 +163,21 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
 
     let target = site.target()?;
     let connection = remote.connect(&server).await?;
+    // Apply restarts running units. Install trust and push the upgraded URL first.
+    let existing_public = site.database_network.as_deref() == Some("public");
+    if existing_public {
+        progress(site, "database").await;
+        Box::pin(crate::actions::databases::refresh_public(
+            remote,
+            &mut server,
+            &connection,
+            site,
+        ))
+        .await?;
+        if connection.agent() {
+            Box::pin(agent_files(&connection, site)).await?;
+        }
+    }
     progress(site, "account").await;
 
     if connection.agent() {
@@ -193,23 +208,31 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
         )?;
         commands::require(&connection, &account).await?;
     }
-    if site.database != "none" && !site.databases().exists().await? {
+    if existing_public && connection.agent() {
+        return Ok(());
+    }
+    if !existing_public && site.database != "none" && !site.databases().exists().await? {
         progress(site, "database").await;
         if site.database_server_id.is_some() {
-            Box::pin(crate::actions::databases::create(remote, &server, &connection, site)).await?;
+            Box::pin(crate::actions::databases::create(
+                remote,
+                &mut server,
+                &connection,
+                site,
+            ))
+            .await?;
         } else {
             create_database(&connection, site).await?;
         }
     }
     progress(site, "files").await;
 
-    let environment = environments::add_baseline(site).await?;
-
     if connection.agent() {
-        let directories = sokmo_engine::site::agent_directories(&target, environment)?;
-        commands::require(&connection, &directories).await?;
-        progress(site, "environment").await;
-        return environments::push(&connection, site).await;
+        return Box::pin(agent_files(&connection, site)).await;
+    }
+    let environment = environments::add_baseline(site).await?;
+    if existing_public {
+        Box::pin(environments::push(&connection, site)).await?;
     }
     let templates = SiteTemplates::from_dir(&laravel::config().app.base_path.join("ops/templates"))
         .map_err(|error| laravel::Error::msg(format!("Sokmo could not read its site templates: {error}")))?;
@@ -227,10 +250,21 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
         return Err(laravel::Error::msg(reason));
     }
 
+    if existing_public {
+        return Ok(());
+    }
     progress(site, "environment").await;
     // The plan writes `.env` only when the server has none; writing it again keeps the server in
     // step with the panel when the setup runs a second time.
     environments::push(&connection, site).await
+}
+
+async fn agent_files(connection: &Connection, site: &mut Site) -> laravel::Result<()> {
+    let environment = environments::add_baseline(site).await?;
+    let directories = sokmo_engine::site::agent_directories(&site.target()?, environment)?;
+    commands::require(connection, &directories).await?;
+    progress(site, "environment").await;
+    environments::push(connection, site).await
 }
 
 /// The site's role and database, once. The password goes into `DATABASE_URL` and nowhere else.

@@ -34,16 +34,29 @@ impl Captured {
 
 /// Runs a command and collects its output (standard output and standard error, in order).
 pub async fn capture(runner: &dyn Runner, command: &RemoteCommand) -> laravel::Result<Captured> {
+    capture_output(runner, command, false).await
+}
+
+/// Successful data responses must not include diagnostics from SSH or OpenSSL.
+pub async fn capture_data(runner: &dyn Runner, command: &RemoteCommand) -> laravel::Result<Captured> {
+    capture_output(runner, command, true).await
+}
+
+async fn capture_output(runner: &dyn Runner, command: &RemoteCommand, data: bool) -> laravel::Result<Captured> {
     let mut running = runner.run(command).await?;
     let mut lines = Vec::new();
     while let Some(line) = running.next_line().await {
-        lines.push(line.text);
+        lines.push(line);
     }
     let exit = running.wait().await?;
 
     Ok(Captured {
         succeeded: exit.success(),
-        lines,
+        lines: lines
+            .into_iter()
+            .filter(|line| !data || !exit.success() || line.stream == sokmo_engine::OutputStream::Stdout)
+            .map(|line| line.text)
+            .collect(),
         exit: exit.describe(),
     })
 }

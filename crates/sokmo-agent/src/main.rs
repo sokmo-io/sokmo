@@ -139,6 +139,7 @@ fn main() -> Result<()> {
         | ["journal", id, _, _, "json", _]
         | ["site", "remove", id]
         | ["site", "keys", id]
+        | ["site", "pg-ca", id]
         | ["db", "create", id] => id.parse()?,
         _ => bail!("Unknown operation"),
     };
@@ -147,6 +148,28 @@ fn main() -> Result<()> {
         return unregister(&System, &records, id);
     }
     let (record, site, _, _) = registered(&System, &records, id)?;
+    if matches!(args.as_slice(), ["site", "pg-ca", _]) {
+        ensure!(
+            sokmo_engine::agent::valid_postgres_ca(std::str::from_utf8(&data)?),
+            "Invalid PostgreSQL CA"
+        );
+        System.run(
+            "/usr/sbin/runuser",
+            &[
+                "-u",
+                &site.user,
+                "--",
+                "/usr/bin/dash",
+                "-c",
+                sokmo_engine::agent::INSTALL_POSTGRES_CA,
+                "pg-ca",
+                &site.base_dir,
+            ],
+            &data,
+            &[0],
+        )?;
+        return Ok(());
+    }
     if args[0] == "db" {
         ensure!(role.needs("postgresql"), "No local PostgreSQL");
         return create_database(&System, record, &data);

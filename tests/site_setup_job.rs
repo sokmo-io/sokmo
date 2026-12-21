@@ -6,6 +6,8 @@ use laravel::model::update;
 use laravel::testing::prelude::*;
 use sokmo_engine::{FakeResponse, RemoteCommand};
 
+const CA: &str = "-----BEGIN CERTIFICATE-----\nU29rbW8=\n-----END CERTIFICATE-----\n";
+
 fn stdin(command: &RemoteCommand) -> String {
     String::from_utf8(command.stdin.clone().unwrap_or_default()).unwrap_or_default()
 }
@@ -257,6 +259,14 @@ async fn remote_setup_probes_falls_back_reads_and_revokes_on_confirmed_delete(ap
     for fallback in [false, true] {
         let runner = support::FakeRemote::new().install(&app);
         if fallback {
+            runner.on_key(
+                "agent.version",
+                FakeResponse::ok().stdout("sokmo-agent 0.8.2 protocol 1 configured"),
+            );
+            runner.on(
+                |cmd| cmd.key == "database.grant" && stdin(cmd).contains("\"public\":true"),
+                FakeResponse::ok().stderr("OpenSSL diagnostic").stdout(CA),
+            );
             runner.on(
                 |cmd| cmd.key == "database.probe" && cmd.script.contains("10.9.2.5"),
                 FakeResponse::exit(1),
@@ -305,7 +315,34 @@ async fn remote_setup_probes_falls_back_reads_and_revokes_on_confirmed_delete(ap
         } else {
             "@10.9.2.5:5432/"
         }));
-        assert_eq!(url.ends_with("?sslmode=require"), fallback);
+        let db = Server::find_or_fail(db.id).await?;
+        assert_eq!(db.postgres_ca_pem.as_deref(), fallback.then_some(CA));
+        let commands = runner.history();
+        let install = commands.iter().position(|c| c.key == "site.pg-ca");
+        if fallback {
+            assert!(url.ends_with(&format!(
+                "?sslmode=verify-full&sslrootcert={}/shared/pg-ca.pem",
+                site.base_dir()
+            )));
+            let index = install.unwrap();
+            assert_eq!(stdin(&commands[index]), CA);
+            assert_eq!(
+                commands[index].script,
+                format!("sudo -n /usr/sbin/sokmo-agent site pg-ca {}", site.id)
+            );
+            assert!(
+                commands[index + 1..]
+                    .iter()
+                    .any(|c| c.key == "site.env" && stdin(c).contains(url))
+            );
+            assert_eq!(db.required_agent().await?, (0, 8, 2));
+            assert_eq!(web.required_agent().await?, (0, 8, 2));
+        } else {
+            assert!(!url.contains('?'));
+            assert_eq!(install, None);
+            assert_eq!(db.required_agent().await?, (0, 8, 0));
+            assert_eq!(web.required_agent().await?, (0, 8, 1));
+        }
         assert!(!site.environment_config_keys.iter().any(|k| k == "DATABASE_URL"));
         let password = url.split(':').nth(2).unwrap().split('@').next().unwrap();
         let history = runner.history();
@@ -580,5 +617,98 @@ async fn failed_site_removal_releases_its_claim_and_allows_a_deploy(app: Applica
     assert!(remove.await.is_err());
     assert!(Site::find_or_fail(site.id).await?.removing_at.is_none());
     deploy().await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn retry_upgrades_public_tls_before_restarting_and_preserves_the_grant(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key("database.certificate", FakeResponse::ok().stdout(CA));
+    runner.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout("sokmo-agent 0.8.2 protocol 1 configured"),
+    );
+    let (_, team) = support::owner().await?;
+    let mut site = Site::factory().recycle(&team).create().await?;
+    let mut web = Server::find_or_fail(site.server_id).await?;
+    let keys = app::services::ssh_keys::generate("sokmo@test")?;
+    update!(web {
+        ssh_user: "sokmo",
+        agent_private_key: &keys.private_key
+    })
+    .await?;
+    let db = Server::factory()
+        .recycle(&team)
+        .create()
+        .role(app::models::ServerRole::Database)
+        .ip_address(std::net::IpAddr::from([203, 0, 113, 7]))
+        .await?;
+    let name = site.database_name();
+    let base = format!("DATABASE_URL=postgres://{name}:keepme@203.0.113.7:5432/{name}");
+    let old = format!("{base}?sslmode=require\n");
+    update!(site {
+        database: "server",
+        database_server_id: Some(db.id),
+        database_network: Some("public"),
+        environment: old.as_str(),
+        setup_status: SetupStatus::Failed
+    })
+    .await?;
+    laravel::model::create!(SiteDatabase {
+        site: &site,
+        name: &name,
+        username: &name
+    })
+    .await?;
+    for _ in 0..2 {
+        let before = runner.history().len();
+        app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+        site = Site::find_or_fail(site.id).await?;
+        assert_eq!(site.setup_status, SetupStatus::Ok, "{:?}", site.setup_error);
+        let expected = format!(
+            "{base}?sslmode=verify-full&sslrootcert={}/shared/pg-ca.pem",
+            site.base_dir()
+        );
+        assert!(
+            site.environment
+                .as_deref()
+                .unwrap()
+                .lines()
+                .any(|line| line == expected)
+        );
+        assert_eq!(site.databases().count().await?, 1);
+        let history = runner.history();
+        let commands = &history[before..];
+        let index = |key: &str| commands.iter().position(|c| c.key == key).unwrap();
+        assert_eq!(stdin(&commands[index("site.pg-ca")]), CA);
+        assert!(index("site.pg-ca") < index("site.env") && index("site.env") < index("site.apply"));
+        assert!(stdin(&commands[index("site.env")]).contains(&expected));
+        assert!(
+            !commands
+                .iter()
+                .any(|c| matches!(c.key.as_str(), "database.grant" | "database.revoke"))
+        );
+    }
+    let changed = support::FakeRemote::new().install(&app);
+    changed.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout("sokmo-agent 0.8.2 protocol 1 configured"),
+    );
+    changed.on_key(
+        "database.certificate",
+        FakeResponse::ok().stdout(CA.replace("U29rbW8=", "VGVzdA==")),
+    );
+    app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+    let failed = Site::find_or_fail(site.id).await?;
+    assert_eq!(failed.setup_status, SetupStatus::Failed);
+    assert_eq!(failed.environment.as_deref(), site.environment.as_deref());
+    assert_eq!(Server::find_or_fail(db.id).await?.postgres_ca_pem.as_deref(), Some(CA));
+    assert!(changed.keys().contains(&"database.certificate".to_owned()));
+    assert!(
+        !changed
+            .keys()
+            .iter()
+            .any(|key| matches!(key.as_str(), "site.pg-ca" | "site.env" | "database.revoke"))
+    );
     Ok(())
 }

@@ -481,6 +481,9 @@ fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<re
             tune_postgres(host, empty && role != ProvisionRole::Database),
         );
     }
+    if role == ProvisionRole::Database {
+        report.step("PostgreSQL TLS", crate::remote_db::configure(host));
+    }
     let path = "/etc/needrestart/conf.d/50-sokmo.conf";
     report.step(
         "needrestart",

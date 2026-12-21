@@ -24,20 +24,20 @@ pub fn tunnel_address(site: &Site) -> Option<IpAddr> {
     match site.database.as_str() {
         "local" => Some(std::net::Ipv4Addr::LOCALHOST.into()),
         "server" if site.database_server_id.is_some() && site.database_network.is_some() => {
-            remote_address(site.environment.as_deref()?)
+            remote_url(site.environment.as_deref()?).map(|(ip, _)| ip)
         }
         _ => None,
     }
 }
 
-fn remote_address(environment: &str) -> Option<IpAddr> {
+fn remote_url(environment: &str) -> Option<(IpAddr, String)> {
     let raw = environment
         .lines()
         .find_map(|line| line.strip_prefix("DATABASE_URL="))?;
     let url = super::environments::unquote(raw);
     let (_, authority) = url.strip_prefix("postgres://")?.split_once('@')?;
     let endpoint = authority.split_once('/')?.0.parse::<SocketAddr>().ok()?;
-    (endpoint.port() == 5432 && !endpoint.ip().is_loopback()).then_some(endpoint.ip())
+    (endpoint.port() == 5432 && !endpoint.ip().is_loopback()).then_some((endpoint.ip(), url))
 }
 
 pub async fn host(site: &Site) -> laravel::Result<Server> {
@@ -51,9 +51,103 @@ pub async fn host(site: &Site) -> laravel::Result<Server> {
         .await
 }
 
+async fn tls_agent(connection: &Connection, server: &mut Server) -> laravel::Result<()> {
+    if (!connection.agent() && server.role != ServerRole::Database)
+        || server
+            .agent_version
+            .as_deref()
+            .and_then(|v| agent::parse_version(&format!("sokmo-agent {v}")))
+            .is_some_and(|v| v >= agent::DATABASE_TLS_AGENT)
+    {
+        return Ok(());
+    }
+    let version = if connection.agent() {
+        Box::pin(super::agent_updates::ensure_version(
+            connection,
+            server,
+            agent::DATABASE_TLS_AGENT,
+        ))
+        .await?
+    } else {
+        let report = commands::require(connection, &agent::version()).await?;
+        agent::parse_version(&report.lines.join("\n"))
+    };
+    if version.is_none_or(|v| v < agent::DATABASE_TLS_AGENT) {
+        return Err(laravel::Error::msg(format!(
+            "{} needs sokmo-agent 0.8.2 for public PostgreSQL. Check the server page.",
+            server.name
+        )));
+    }
+    Ok(())
+}
+
+async fn install_ca(
+    connection: &Connection,
+    server: &mut Server,
+    site: &Site,
+    output: commands::Captured,
+) -> laravel::Result<()> {
+    let pem = format!("{}\n", output.lines.join("\n").trim_end());
+    if !agent::valid_postgres_ca(&pem) || server.postgres_ca_pem.as_ref().is_some_and(|saved| saved != &pem) {
+        return Err(laravel::Error::msg(
+            "The PostgreSQL CA is missing, invalid or has changed. Check the database server.",
+        ));
+    }
+    let install = agent::postgres_ca(&site.target()?, connection.agent(), &pem)?;
+    commands::require(connection, &install).await?;
+    if server.postgres_ca_pem.is_none() {
+        update!(server {
+            postgres_ca_pem: Some(pem)
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+fn verified_url(url: &str, base_dir: &str) -> String {
+    let base = url.split_once('?').map_or(url, |(base, _)| base);
+    format!("{base}?sslmode=verify-full&sslrootcert={base_dir}/shared/pg-ca.pem")
+}
+
+/// Refresh an existing public placement without rotating its password or re-opening access.
+pub async fn refresh_public(
+    remote: &dyn Remote,
+    app: &mut Server,
+    connection: &Connection,
+    site: &mut Site,
+) -> laravel::Result<()> {
+    let mut server = host(site).await?;
+    if server.status != ServerStatus::Ready || server.switching_agent {
+        return Err(laravel::Error::msg("Database server is not ready."));
+    }
+    let environment = site.environment.as_deref().map(String::as_str).unwrap_or_default();
+    let (_, url) = remote_url(environment)
+        .filter(|(address, _)| *address == server.ip_address)
+        .ok_or_else(|| laravel::Error::msg("Missing or unexpected managed PostgreSQL address."))?;
+    let verified = verified_url(&url, &site.base_dir());
+    let db = remote.connect(&server).await?;
+    tls_agent(&db, &mut server).await?;
+    tls_agent(connection, app).await?;
+    let command = RemoteDatabase::Certificate {
+        site: site.database_identity(),
+    }
+    .command()?;
+    let output = commands::capture_data(&*db.runner, &command).await?;
+    if !output.succeeded {
+        return Err(laravel::Error::msg(
+            "Could not verify the existing public PostgreSQL grant.",
+        ));
+    }
+    install_ca(connection, &mut server, site, output).await?;
+    if url != verified {
+        super::environments::set_database_url(site, &verified).await?;
+    }
+    Ok(())
+}
+
 pub async fn create(
     remote: &dyn Remote,
-    app: &Server,
+    app: &mut Server,
     connection: &Connection,
     site: &mut Site,
 ) -> laravel::Result<()> {
@@ -92,6 +186,10 @@ pub async fn create(
                 "The app server cannot reach PostgreSQL on port 5432.",
             ));
         };
+        if public {
+            tls_agent(&db, &mut server).await?;
+            tls_agent(connection, app).await?;
+        }
         let grant = RemoteDatabase::Grant {
             site: site.database_identity(),
             password: password.clone(),
@@ -100,9 +198,9 @@ pub async fn create(
             public,
         }
         .command()?;
-        let result = commands::capture(&*db.runner, &grant).await;
-        match result {
-            Ok(output) if output.succeeded => {}
+        let result = commands::capture_data(&*db.runner, &grant).await;
+        let output = match result {
+            Ok(output) if output.succeeded => output,
             failure => {
                 let pending = failure.is_ok_and(|out| out.last_line().contains("Restart PostgreSQL"));
                 if pending {
@@ -117,23 +215,28 @@ pub async fn create(
                 }
                 revoke(&db, site, false).await?;
                 return Err(laravel::Error::msg(
-                    "Could not create the remote database. Check agent 0.8.0, role ownership, TLS and ufw.",
+                    "Could not create the remote database. Check the agent version, role ownership, TLS and ufw.",
                 ));
             }
-        }
+        };
         let probe = commands::capture(&*connection.runner, &probe(address)).await;
         if probe.is_ok_and(|out| out.succeeded) {
+            if public && let Err(error) = install_ca(connection, &mut server, site, output).await {
+                revoke(&db, site, false).await?;
+                return Err(error);
+            }
             break (address, public);
         }
         revoke(&db, site, false).await?;
     };
     let name = site.database_name();
     let network = if public { "public" } else { "private" };
-    let tls = if public { "?sslmode=require" } else { "" };
-    let url = format!(
-        "postgres://{name}:{password}@{}/{name}{tls}",
-        SocketAddr::new(address, 5432)
-    );
+    let base = format!("postgres://{name}:{password}@{}/{name}", SocketAddr::new(address, 5432));
+    let url = if public {
+        verified_url(&base, &site.base_dir())
+    } else {
+        base
+    };
     let saved = db::transaction(async |_| {
         create!(SiteDatabase {
             site: &*site,
@@ -272,11 +375,18 @@ mod tests {
             let env = format!(
                 "OTHER_URL=postgres://other@10.0.0.1:5432/db\nDATABASE_URL=postgres://shop:secret@{host}:5432/shop?sslmode=require\n"
             );
-            assert_eq!(remote_address(&env), Some(ip.parse().unwrap()));
+            let (address, url) = remote_url(&env).unwrap();
+            assert_eq!(address, ip.parse::<IpAddr>().unwrap());
+            let expected = format!(
+                "postgres://shop:secret@{host}:5432/shop?sslmode=verify-full&sslrootcert=/home/shop/api/shared/pg-ca.pem"
+            );
+            assert_eq!(verified_url(&url, "/home/shop/api"), expected);
+            assert_eq!(verified_url(&expected, "/home/shop/api"), expected);
+            assert_eq!(remote_url(&format!("DATABASE_URL={expected}")).unwrap().0, address);
         }
         for host in ["example.org:5432", "10.2.4.5:22", "127.0.0.1:5432", "10.2.4.5"] {
             assert_eq!(
-                remote_address(&format!("DATABASE_URL=postgres://shop:secret@{host}/shop")),
+                remote_url(&format!("DATABASE_URL=postgres://shop:secret@{host}/shop")),
                 None
             );
         }
