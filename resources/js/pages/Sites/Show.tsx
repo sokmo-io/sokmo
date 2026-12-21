@@ -361,20 +361,20 @@ export default function SitesShow({
                             target="_blank"
                             rel="noopener noreferrer"
                             title={`Open ${site.domain} in a new tab`}
-                            className="tap-compact inline-flex max-w-full items-center gap-1.5 self-start text-fg-muted underline-offset-4 hover:text-fg hover:underline"
+                            className="tap-compact inline-flex max-w-full items-center gap-1.5 self-start text-fg-muted underline-offset-4 hover:text-fg hover:underline pointer-coarse:min-h-7"
                         >
                             <span className="truncate">{site.domain}</span>
                             <ExternalLink size={13} aria-hidden="true" className="shrink-0" />
                             <span className="sr-only"> (opens in a new tab)</span>
                         </a>
-                        <span className="flex flex-wrap items-center gap-x-3.5 gap-y-1 font-mono text-[11.5px] text-fg-muted">
+                        <span className="flex flex-wrap items-center gap-x-3.5 gap-y-1 font-mono text-[11.5px] text-fg-muted pointer-coarse:[&>span]:inline-flex pointer-coarse:[&>span]:min-h-7 pointer-coarse:[&>span]:items-center">
                             <RuntimeChip runtime={site.runtime} className="text-[11.5px]" />
                             {site.server_name && (
                                 <span className="inline-flex max-lg:flex-wrap items-center gap-1.5">
                                     {site.server_id ? (
                                         <Link
                                             href={`/servers/${site.server_id}`}
-                                            className="inline-flex items-center text-fg-2 hover:text-accent-fg hover:underline"
+                                            className="tap-compact inline-flex items-center text-fg-2 hover:text-accent-fg hover:underline"
                                         >
                                             {site.server_name}
                                         </Link>

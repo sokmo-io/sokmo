@@ -96,6 +96,10 @@ const verbs: Record<string, Verb> = {
         done: (t) => `rolled ${t || 'a site'} back`,
         tried: (t) => `roll ${t || 'a site'} back`,
     },
+    rollback: {
+        done: (t) => `rolled ${t || 'a site'} back`,
+        tried: (t) => `roll ${t || 'a site'} back`,
+    },
     rollback_site: {
         done: (t) => `rolled ${t || 'a site'} back`,
         tried: (t) => `roll ${t || 'a site'} back`,
@@ -111,6 +115,16 @@ const verbs: Record<string, Verb> = {
     'site.rename': verb('renamed the site', 'rename the site'),
     'site.update': verb('changed the settings of', 'change the settings of'),
     'site.delete': verb('removed the site', 'remove the site'),
+    'server.update': verb('changed the settings of', 'change the settings of'),
+    'server.reboot_window': verb('changed the reboot window of', 'change the reboot window of'),
+    'agent.configure': verb('configured the agent on', 'configure the agent on'),
+    'notification_channel.create': verb('added the notification channel', 'add the notification channel'),
+    'notification_channel.update': verb('changed the notification channel', 'change the notification channel'),
+    'notification_channel.delete': verb('removed the notification channel', 'remove the notification channel'),
+    'notification_channel.test': verb('sent a test message to', 'send a test message to'),
+    'team.create': verb('created the team', 'create the team'),
+    'profile.update': verb('changed their name', 'change their name'),
+    'password.update': verb('changed their password', 'change their password'),
     'site.setup': verb('set up', 'set up'),
     'server.create': verb('added the server', 'add the server'),
     'server.root_key.add': verb('added an SSH key to root on', 'add an SSH key to root on'),
@@ -137,6 +151,7 @@ const verbs: Record<string, Verb> = {
     login: verb('signed in', 'sign in'),
     deploy: verb('deployed', 'deploy'),
     'environment.push': verb('pushed the environment to', 'push the environment to'),
+    get_env: verb('revealed a Config value on', 'reveal a Config value on'),
     'environment.reveal': verb('revealed a Config value on', 'reveal a Config value on'),
     'server.connect.create': verb('made an install command for', 'make an install command for'),
     create_connect_command: verb('made an install command for', 'make an install command for'),
@@ -163,8 +178,8 @@ const verbs: Record<string, Verb> = {
     dns_status: verb('checked the DNS of', 'check the DNS of'),
 };
 
-/** Actions whose target would only repeat the person (their own email). */
-const untargeted = new Set(['two_factor.enable', 'two_factor.disable', 'login']);
+/** Actions whose target would only repeat the person or the sentence. */
+const untargeted = new Set(['two_factor.enable', 'two_factor.disable', 'login', 'profile.update', 'password.update']);
 
 /** An agent can name a site this workspace doesn't have; the panel then keeps its raw id ("site:4"). */
 function readableTarget(target: string | null | undefined): string {

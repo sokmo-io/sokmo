@@ -1038,6 +1038,69 @@ fn describe(entry: &AuditLog) -> String {
         ("deploy_site" | "rollback_site" | "restart_daemon" | "retry_failed_job", "denied") => {
             format!("tried to change {target}{over_mcp}, but its token may only read.")
         }
-        (action, result) => format!("{action} {target} ({result})."),
+        (action, result) => match phrase(action) {
+            Some((done, tried)) => {
+                let words = if matches!(result, "denied" | "failed") {
+                    format!("tried to {tried}")
+                } else {
+                    done.to_owned()
+                };
+                let target = readable_target(target);
+                let space = if target.is_empty() { "" } else { " " };
+                format!("{words}{space}{target}{over_mcp}.")
+            }
+            None => format!("{action} {target} ({result})."),
+        },
+    }
+}
+
+/// An action as what was done and what was tried, both followed by its target.
+fn phrase(action: &str) -> Option<(&'static str, &'static str)> {
+    Some(match action {
+        "agent.configure" => ("configured the agent on", "configure the agent on"),
+        "agent.update" => ("updated the agent on", "update the agent on"),
+        "app_log" => ("read the app log of", "read the app log of"),
+        "create_site" => ("created the site", "create the site"),
+        "deploy_log" => ("read the deploy log of", "read the deploy log of"),
+        "deploy_site" => ("started a deploy of", "deploy"),
+        "dns_status" => ("checked the DNS of", "check the DNS of"),
+        "get_env" | "environment.reveal" => ("revealed a Config value on", "reveal a Config value on"),
+        "list_branches" => ("listed the branches of", "list the branches of"),
+        "list_env" => ("listed the environment keys on", "list the environment keys on"),
+        "list_repositories" => ("listed the GitHub repositories", "list the GitHub repositories"),
+        "notification_channel.create" => ("added the notification channel", "add the notification channel"),
+        "notification_channel.delete" => ("removed the notification channel", "remove the notification channel"),
+        "notification_channel.test" => ("sent a test message to", "send a test message to"),
+        "notification_channel.update" => ("changed the notification channel", "change the notification channel"),
+        "queue_status" => ("checked the queue on", "check the queue on"),
+        "restart_daemon" => ("restarted a process of", "restart a process of"),
+        "retry_failed_job" | "site.queue.retry" => ("retried failed jobs on", "retry failed jobs on"),
+        "rollback_site" => ("asked for a rollback of", "roll back"),
+        "server.delete" => ("removed the server", "remove the server"),
+        "server.host_key.pin" => ("verified the host key of", "verify the host key of"),
+        "server.host_key.reset" => ("removed the host key of", "remove the host key of"),
+        "server.postgres_restart" => ("restarted PostgreSQL on", "restart PostgreSQL on"),
+        "server.reboot_window" => ("changed the reboot window of", "change the reboot window of"),
+        "server.root_key.add" => ("added an SSH key to root on", "add an SSH key to root on"),
+        "server.update" => ("changed the settings of", "change the settings of"),
+        "set_env" => ("changed the environment of", "change the environment of"),
+        "site.queue.flush" => ("deleted all failed jobs on", "delete all failed jobs on"),
+        "site.queue.forget" => ("deleted a failed job on", "delete a failed job on"),
+        "site.update" => ("changed the settings of", "change the settings of"),
+        "site_status" => ("checked", "check"),
+        "ssh_access.grant" => ("granted SSH access to", "grant SSH access to"),
+        "ssh_access.revoke" => ("revoked SSH access to", "revoke SSH access to"),
+        "ssh_key.claim" => ("saved an SSH key found on", "save an SSH key found on"),
+        "ssh_key.create" => ("added the SSH key", "add the SSH key"),
+        "ssh_key.delete" => ("removed the SSH key", "remove the SSH key"),
+        _ => return None,
+    })
+}
+
+/// A call can name a site the team does not have. The log then keeps its raw id, such as `site:4`.
+fn readable_target(target: &str) -> String {
+    match target.split_once(':') {
+        Some((kind @ ("site" | "server"), id)) => format!("an unknown {kind} (#{id})"),
+        _ => target.to_owned(),
     }
 }

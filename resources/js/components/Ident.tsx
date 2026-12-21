@@ -119,7 +119,7 @@ export function Ident({
     const text = href ? (
         <Link
             href={href}
-            className="relative z-[1] inline-flex items-center rounded-sm underline-offset-4 hover:text-accent-fg hover:underline"
+            className="tap-compact relative z-[1] inline-flex items-center rounded-sm underline-offset-4 hover:text-accent-fg hover:underline"
             title={kind === 'sha' ? value : undefined}
         >
             {shown}
