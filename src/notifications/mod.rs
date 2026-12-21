@@ -21,8 +21,8 @@ pub use channel::{Channel, ChannelKind, ChannelPolicy, ChannelSecrets, ChannelSe
 pub use config::NotificationSettings;
 pub use delivery::{DeliverNotification, Delivery, DeliveryStatus, MAX_ATTEMPTS, backoff};
 pub use events::{
-    deploy_finished, environment_failed, provision_finished, scheduler_status, server_disk_low, site_down,
-    site_recovered, site_removal_failed, test_message,
+    deploy_finished, deploy_start_failed, environment_failed, provision_finished, scheduler_status, server_disk_low,
+    site_down, site_recovered, site_removal_failed, test_message,
 };
 pub use monitor::{SiteMonitor, observe};
 pub(crate) use transport::is_local_name;

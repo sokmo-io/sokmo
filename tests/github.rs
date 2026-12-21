@@ -447,3 +447,125 @@ async fn installs_require_local_state_and_a_verified_app(app: Application) -> la
     api.assert_sent_count(2);
     Ok(())
 }
+
+fn deploy_run(site: &Site, run_id: u64) -> DeployWorkflowRun {
+    DeployWorkflowRun {
+        site: site.clone(),
+        sha: SHA.to_owned(),
+        run_id,
+        installation_id: 77,
+        message: "Build on main".to_owned(),
+    }
+}
+
+#[laravel::test]
+async fn busy_runs_wait_once_per_site_even_after_a_github_error(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let mut first = Site::factory().recycle(&team).create().await?;
+    let mut second = Site::factory().recycle(&team).create().await?;
+    update!(first {
+        environment_pending_at: laravel::now()
+    })
+    .await?;
+    update!(second {
+        environment_pending_at: laravel::now()
+    })
+    .await?;
+    let http = Arc::new(FakeHttpClient::new());
+    http.respond(500, "ghs_private");
+    app.swap(GitHub::fake(http.clone()));
+
+    let failed = app.job(deploy_run(&first, 555)).await;
+    failed.assert_failed();
+    assert!(!failed.error().unwrap().to_string().contains("ghs_private"));
+    app.assert_database_count("audit_logs", 0).await;
+
+    for (site, run_id, attempt) in [(&first, 555, 2), (&first, 555, 40), (&second, 555, 1), (&first, 556, 1)] {
+        http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
+        http.respond(200, support::artifacts_json(SHA));
+        app.job(deploy_run(site, run_id))
+            .attempt(attempt)
+            .await
+            .assert_released_after(30.seconds());
+    }
+    queue.assert_nothing_pushed();
+    app.get("/audit?actor=github&q=waiting")
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .has_count("entries", 3)
+        .equals("entries.0.result", "waiting");
+    let entries = app::models::AuditLog::query().get().await?;
+    let diary = app::http::resources::DiaryEntry::for_team(team.id, entries).await?;
+    assert!(diary.iter().all(|entry| entry.text.contains("waiting to deploy")));
+
+    update!(first {
+        environment_pending_at: None::<laravel::time::Timestamp>
+    })
+    .await?;
+    http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
+    http.respond(200, support::artifacts_json(SHA));
+    app.job(deploy_run(&first, 555)).attempt(41).await.assert_succeeded();
+    queue.assert_pushed_times::<RunDeployment>(1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn giving_up_on_a_run_records_and_notifies_once_without_the_raw_error(app: Application) -> laravel::Result<()> {
+    use app::notifications::{Channel, ChannelKind, ChannelSecrets, DeliverNotification, Delivery, EventType};
+    use laravel::model::create;
+
+    let queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = Site::factory().recycle(&team).create().await?;
+    for event in [EventType::DeployFailed, EventType::DeploySucceeded] {
+        let secrets = ChannelSecrets::Email {
+            address: "alerts@example.com".into(),
+        };
+        create!(Channel {
+            team_id: team.id,
+            kind: ChannelKind::Email,
+            name: event.label(),
+            target: "alerts@example.com",
+            secrets,
+            events: vec![event],
+        })
+        .await?;
+    }
+
+    for (run_id, error, reason) in [
+        (555, "`github.deploy_run` has run past its `retry_for`", "30-minute"),
+        (556, "GitHub: {\"token\":\"ghs_private\"}", "repeated errors"),
+    ] {
+        let error = laravel::Error::msg(error);
+        for _ in 0..2 {
+            deploy_run(&site, run_id).failed(&error).await?;
+        }
+        let delivery = Delivery::query().order_by(Delivery::id.desc()).first_or_fail().await?;
+        assert_eq!(delivery.event, EventType::DeployFailed);
+        assert!(delivery.message.text.contains(reason));
+        assert!(!serde_json::to_string(&delivery.message)?.contains("ghs_private"));
+        let row = app::models::AuditLog::query()
+            .order_by(app::models::AuditLog::id.desc())
+            .first_or_fail()
+            .await?;
+        let meta = row.meta.unwrap();
+        assert_eq!(meta["reason"], delivery.message.text);
+        assert_eq!(meta["run_id"], run_id);
+        assert!(!meta.to_string().contains("ghs_private"));
+    }
+    queue.assert_pushed_times::<DeliverNotification>(2);
+    app.assert_database_count("notification_deliveries", 2).await;
+    app.get("/audit?actor=github&result=failed")
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .has_count("entries", 2)
+        .equals("entries.0.result", "failed")
+        .has("entries.0.meta.reason");
+    Ok(())
+}

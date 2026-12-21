@@ -517,3 +517,30 @@ it('shows the domain and database outcome in the Diary after site removal', () =
     expect(document.body.textContent).toContain('shop.test and deleted its database and role');
     expect(document.body.textContent).toContain('blog.test and kept its database with access revoked');
 });
+
+it('shows a waiting GitHub deploy and the reason it gave up in the Diary', () => {
+    page.url = '/audit';
+    const entry = {
+        actor_type: 'github' as const,
+        actor_name: 'GitHub',
+        action: 'deploy',
+        target: 'shop.test',
+        created_at: '2026-12-22T10:00:00Z',
+    };
+    act(() =>
+        root.render(
+            <Audit
+                entries={[
+                    { ...entry, id: 2, result: 'failed', meta: { reason: 'The site stayed busy.' } },
+                    { ...entry, id: 1, result: 'waiting' },
+                ]}
+                activity={[]}
+                next_page={null}
+            />,
+        ),
+    );
+    expect(document.body.textContent).toContain('is waiting to deploy to shop.test');
+    expect(document.body.textContent).toContain('tried to deploy shop.test');
+    act(() => document.querySelector<HTMLButtonElement>('[aria-controls="diary-2-details"]')!.click());
+    expect(document.body.textContent).toContain('The site stayed busy.');
+});

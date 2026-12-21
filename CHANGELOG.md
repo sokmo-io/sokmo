@@ -73,6 +73,9 @@ The uptime calendar keeps daily totals for 90 UTC days, even after checks leave 
 Panel refreshes skip unrequested site and navigation queries. Deployments send log output once,
 and database servers show hosted sites while sizes load in the background.
 
+GitHub deploys wait up to 30 minutes for a busy site and appear just once in the Diary while waiting.
+If a deploy can’t start, the Diary explains why and channels that receive failed deploy alerts get a notice.
+
 ### Fixed
 
 - Deploys, environment updates and other user actions now have a dedicated worker. The panel

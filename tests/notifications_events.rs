@@ -611,3 +611,23 @@ async fn environment_failure_notifies_subscribers_without_ssh_output(app: Applic
     support::assert_no_secrets(&json!(sent[0].message));
     Ok(())
 }
+
+#[laravel::test(app = support::unavailable_queue)]
+async fn a_disk_alert_can_be_retried_as_soon_as_the_queue_recovers(_app: Application) -> laravel::Result<()> {
+    use app::notifications::{DeliverNotification, server_disk_low};
+
+    let (_, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    slack_channel(&team, "disk", vec![EventType::DiskLow]).await?;
+    assert!(server_disk_low(&server, 93, 1_000_000_000).await.is_err());
+
+    let queue = queue::fake();
+    let (first, second) = tokio::join!(
+        server_disk_low(&server, 94, 1_000_000_000),
+        server_disk_low(&server, 95, 1_000_000_000),
+    );
+    assert_eq!(first? + second?, 1);
+    assert_eq!(server_disk_low(&server, 96, 1_000_000_000).await?, 0);
+    queue.assert_pushed_times::<DeliverNotification>(1);
+    Ok(())
+}

@@ -4,7 +4,7 @@
 //! The panel's grants are the truth. Every grant or revoke raises `sites.ssh_keys_version`; a
 //! sync sends the whole current list and records the version it read once the server accepted
 //! it. A sync that fails, or one that lost a race with a newer change, leaves the versions apart,
-//! and [`reconcile`] (run with the metrics every five minutes) tries again until they match. So
+//! and [`reconcile`] (run after a metrics poll) tries again until they match. So
 //! a revoke always reaches the server in the end, even if it could not right away.
 
 use laravel::model::update;
@@ -57,6 +57,11 @@ pub async fn placement_changed(site: &mut Site) -> laravel::Result<()> {
 
 /// Brings one site's server in step with its grants over `connection`.
 pub async fn sync_over(connection: &Connection, server: &mut Server, site: &Site) -> laravel::Result<usize> {
+    require_agent(connection, server).await?;
+    send_keys(connection, site).await
+}
+
+async fn require_agent(connection: &Connection, server: &mut Server) -> laravel::Result<()> {
     if server.ssh_user != agent::USER {
         return Err(laravel::Error::msg(
             "Switch this server to the Sokmo agent first (server page), then grant SSH access.",
@@ -69,6 +74,10 @@ pub async fn sync_over(connection: &Connection, server: &mut Server, site: &Site
             || "This server's sokmo-agent is too old for SSH access. Sokmo updates it within the hour.".to_owned(),
         )));
     }
+    Ok(())
+}
+
+async fn send_keys(connection: &Connection, site: &Site) -> laravel::Result<usize> {
     // The version is read before the list. The agent refuses a version older than the last it
     // applied, so if a later change was applied meanwhile this list is ignored, never applied
     // over it.
@@ -110,16 +119,33 @@ pub async fn sync(remote: &dyn Remote, site: &Site) -> laravel::Result<usize> {
     result
 }
 
-/// Retries every site on `server` whose grants the server does not have yet.
+/// Retries pending grants, oldest first.
 pub async fn reconcile(connection: &Connection, server: &mut Server) -> laravel::Result<()> {
     let behind = Site::query()
         .filter(Site::server_id.eq(server.id))
+        .filter(Site::ssh_keys_synced_version.lt(Site::ssh_keys_version))
+        .order_by(Site::updated_at)
+        .order_by(Site::id)
         .get()
-        .await?
-        .into_iter()
-        .filter(|site| site.ssh_keys_synced_version < site.ssh_keys_version);
+        .await?;
+    if behind.is_empty() {
+        return Ok(());
+    }
+
+    // An update is server-wide. Don't retry a ten-minute install for every site.
+    let agent = require_agent(connection, server).await;
+    let started = std::time::Instant::now();
     for site in behind {
-        if let Err(error) = sync_over(connection, server, &site).await {
+        // Leave two minutes for the last write. Outstanding grants stay pending for the next poll.
+        if started.elapsed().as_secs() >= 13 * 60 {
+            break;
+        }
+        let result = match &agent {
+            Ok(()) => send_keys(connection, &site).await,
+            Err(error) => Err(error.clone()),
+        };
+        if let Err(error) = result {
+            tracing::warn!(site_id = site.id, %error, "could not sync SSH keys");
             Site::query()
                 .filter(Site::id.eq(site.id))
                 .update()

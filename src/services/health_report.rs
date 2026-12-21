@@ -31,6 +31,8 @@ pub const SCRIPTS: [(&str, &str, Duration); 3] = [
 pub enum ReportError {
     #[error("{0}")]
     Connection(String),
+    #[error("no exit status: {0}")]
+    NoExit(String),
     #[error("{exit}: {reason}")]
     Failed { exit: String, reason: String },
     #[error("printed nothing")]
@@ -304,10 +306,7 @@ pub fn command(key: &str, file: &str, script: String, timeout: Duration) -> Remo
 pub async fn run(runner: &dyn Runner, command: &RemoteCommand) -> Result<String, ReportError> {
     let failed = |error: sokmo_engine::RunnerError| match error {
         sokmo_engine::RunnerError::HostKeyMismatch { .. } => ReportError::Connection(error.to_string()),
-        _ => ReportError::Failed {
-            exit: "no exit status".into(),
-            reason: error.to_string(),
-        },
+        _ => ReportError::NoExit(error.to_string()),
     };
     let mut running = runner.run(command).await.map_err(failed)?;
 
@@ -336,6 +335,9 @@ pub async fn run(runner: &dyn Runner, command: &RemoteCommand) -> Result<String,
         } else {
             last_error.chars().take(300).collect()
         };
+        if exit.code.is_none() {
+            return Err(ReportError::NoExit(exit.describe()));
+        }
         if exit.code == Some(255) {
             return Err(ReportError::Connection(if last_error.is_empty() {
                 "SSH could not connect".into()

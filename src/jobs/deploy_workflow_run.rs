@@ -1,11 +1,14 @@
 use laravel::container::Inject;
+use laravel::db;
 use laravel::model::{create, update};
-use laravel::queue::{Queueable, job};
+use laravel::queue::{Attempt, Queueable, job};
+use laravel::time::ToSpan;
 use serde_json::json;
 
 use crate::actions;
 use crate::actions::deployments::Actor;
-use crate::models::{ActorType, AuditLog, GitHubApp, Release, Site, Trigger};
+use crate::models::{ActorType, AuditLog, GitHubApp, Release, Site, Trigger, short_sha};
+use crate::notifications;
 use crate::services::github::GitHub;
 
 /// Turns a successful GitHub Actions run into a deploy of the site.
@@ -22,10 +25,10 @@ pub struct DeployWorkflowRun {
     pub message: String,
 }
 
-#[job(name = "github.deploy_run", queue = "high", tries = 20, backoff = [30.seconds()], timeout = 2.minutes())]
+#[job(name = "github.deploy_run", queue = "high", retry_for = 30.minutes(), max_errors = 3, backoff = [30.seconds()], timeout = 2.minutes())]
 impl DeployWorkflowRun {
-    async fn handle(self, github: Inject<GitHub>) -> laravel::Result<()> {
-        let site = self.site;
+    async fn handle(self, github: Inject<GitHub>, attempt: &Attempt) -> laravel::Result<()> {
+        let site = &self.site;
         let Some(app) = GitHubApp::first_where(GitHubApp::team_id.eq(site.team_id)).await? else {
             return Ok(());
         };
@@ -34,7 +37,10 @@ impl DeployWorkflowRun {
         let artifact = github
             .run_has_artifact(&app, self.installation_id, &site.repository, self.run_id, &name)
             .await
-            .map_err(|error| laravel::Error::msg(format!("GitHub: {error}")))?;
+            .map_err(|error| {
+                tracing::warn!(site_id = site.id, run_id = self.run_id, %error, "could not check the build on GitHub");
+                laravel::Error::msg("Could not check the build on GitHub.")
+            })?;
         let Some(artifact) = artifact else {
             return Ok(());
         };
@@ -52,7 +58,7 @@ impl DeployWorkflowRun {
         let message = if self.message.is_empty() {
             release.message.clone()
         } else {
-            self.message
+            self.message.clone()
         };
         update!(release {
             message,
@@ -64,23 +70,65 @@ impl DeployWorkflowRun {
         })
         .await?;
 
-        match actions::deployments::deploy(&site, &release, Trigger::Push, Actor::GitHub).await {
+        match actions::deployments::deploy(site, &release, Trigger::Push, Actor::GitHub).await {
             Ok(_) => Ok(()),
             Err(error) if error.is::<actions::deployments::SiteBusy>() => {
-                create!(AuditLog {
-                    team_id: site.team_id,
-                    actor_type: ActorType::Github,
-                    actor_name: "GitHub",
-                    action: "deploy",
-                    target: &site.domain,
-                    result: "waiting",
-                    meta: json!({ "sha": release.short_sha(), "reason": "another deploy is running" }),
-                })
-                .await?;
-                // Fail this attempt so the queue tries again after the backoff.
-                Err(error)
+                self.record_once("waiting", "The site is busy.").await?;
+                attempt.release(30.seconds());
+                Ok(())
             }
             Err(error) => Err(error),
         }
+    }
+
+    pub async fn failed(self, error: &laravel::Error) -> laravel::Result<()> {
+        // Laravel 0.4 reports an expired window as a message, including after a release.
+        let reason = if error.to_string().contains("`retry_for`") {
+            "The 30-minute wait ended before the deploy could start."
+        } else {
+            "Sokmo couldn’t start the deploy after repeated errors. Check the GitHub build and try again."
+        };
+        if self.record_once("failed", reason).await? {
+            notifications::deploy_start_failed(&self.site, short_sha(&self.sha), reason).await;
+        }
+        Ok(())
+    }
+}
+
+impl DeployWorkflowRun {
+    async fn record_once(&self, result: &str, reason: &str) -> laravel::Result<bool> {
+        let site = &self.site;
+        db::transaction(async |_| {
+            Site::query()
+                .filter(Site::id.eq(site.id))
+                .lock_for_update()
+                .first_or_fail()
+                .await?;
+            if AuditLog::query()
+                .filter(AuditLog::team_id.eq(site.team_id) & AuditLog::actor_type.eq(ActorType::Github))
+                .filter(AuditLog::action.eq("deploy") & AuditLog::result.eq(result))
+                .filter(db::col("meta->site_id").eq(site.id) & db::col("meta->run_id").eq(self.run_id))
+                .exists()
+                .await?
+            {
+                return Ok(false);
+            }
+
+            create!(AuditLog {
+                team_id: site.team_id,
+                actor_type: ActorType::Github,
+                actor_name: "GitHub",
+                action: "deploy",
+                target: &site.domain,
+                result,
+                meta: json!({
+                    "site_id": site.id, "run_id": self.run_id,
+                    "sha": short_sha(&self.sha), "reason": reason,
+                }),
+            })
+            .await?;
+            Ok(true)
+        })
+        .await
     }
 }

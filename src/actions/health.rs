@@ -31,7 +31,9 @@ pub async fn check_all(health: &dyn HealthChecker) -> laravel::Result<()> {
     .await?;
 
     for (site, answer) in answers {
-        record_answer(&site, answer).await?;
+        if let Err(error) = record_answer(&site, answer).await {
+            tracing::warn!(site_id = site.id, %error, "could not record health check");
+        }
     }
     Ok(())
 }
