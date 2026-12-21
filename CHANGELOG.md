@@ -7,6 +7,8 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Dashboard metrics, permissions and icon buttons now show help on hover and keyboard focus, with visible explanations on touchscreens.
+
 Deleting a site now requires its name, removes its files and services, and records the result in
 the Diary. You can also delete its local or remote PostgreSQL database and role. No backup is made.
 

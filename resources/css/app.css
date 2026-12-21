@@ -515,6 +515,25 @@
     }
 }
 
+/* Keep explanations visible where a pointer cannot hover. */
+@utility touch-only {
+    @media (hover: hover) and (pointer: fine) {
+        display: none;
+    }
+}
+
+@media (hover: none), (pointer: coarse) {
+    .touch-label {
+        width: max-content;
+        padding-inline: 0.375rem;
+        font-size: 12px;
+
+        & > svg {
+            display: none;
+        }
+    }
+}
+
 /* A <Time> that is focusable shows its absolute time on keyboard focus (hover uses the title). */
 @utility time-tip {
     position: relative;
@@ -850,7 +869,7 @@
         color: var(--color-fg);
     }
     /*
-     * Tooltip motion: the first one waits (--tip-delay) and fades in from
+     * Tooltip motion: the first one waits and fades in from
      * 97% over 150 ms, growing from the side that points at its target.
      * While one is open, or just closed, the next opens at once with no
      * motion (data-instant, set by <Tooltip>).
@@ -858,8 +877,8 @@
     .ui-tip-in {
         transform-origin: var(--tip-origin, bottom center);
         transition:
-            opacity var(--dur-tip) var(--ease-out) var(--tip-delay, 250ms),
-            transform var(--dur-tip) var(--ease-out) var(--tip-delay, 250ms);
+            opacity var(--dur-tip) var(--ease-out),
+            transform var(--dur-tip) var(--ease-out);
     }
     @starting-style {
         .ui-tip-in {

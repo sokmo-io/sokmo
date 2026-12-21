@@ -1,5 +1,5 @@
 import { ActionBar } from '@/components/ActionBar';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type HTMLAttributes, type ReactNode } from 'react';
 
 import { cn } from '@/lib/cn';
 import { ariaKeys, withShortcut } from '@/lib/hotkeys';
@@ -172,16 +172,15 @@ export function RestartPostgresButton({
     );
 }
 
-interface CopyButtonProps {
+interface CopyButtonProps extends Omit<HTMLAttributes<HTMLButtonElement>, 'onClick' | 'children'> {
     value: string;
     label?: string;
     variant?: ButtonVariant;
     size?: 'sm' | 'md';
-    className?: string;
 }
 
 /** Copies a value and says so. */
-export function CopyButton({ value, label = 'Copy', variant = 'default', size, className }: CopyButtonProps) {
+export function CopyButton({ value, label = 'Copy', variant = 'default', size, className, ...props }: CopyButtonProps) {
     const [copied, setCopied] = useState(false);
 
     useEffect(() => {
@@ -196,6 +195,7 @@ export function CopyButton({ value, label = 'Copy', variant = 'default', size, c
         <Button
             variant={variant}
             size={size}
+            {...props}
             icon={copied ? Check : Copy}
             className={className}
             onClick={() => {

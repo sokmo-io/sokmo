@@ -1,3 +1,4 @@
+import { Tip } from '@/components/Tip';
 import { Link, router, useHttp } from '@inertiajs/react';
 import { useState } from 'react';
 
@@ -298,7 +299,13 @@ export function ServerCard({
             )}
         >
             <div className="flex min-w-0 items-center gap-2">
-                <span aria-hidden="true" className={cn('size-[7px] shrink-0 rounded-full', dot)} />
+                <Tip text={stateText}>
+                    <Link
+                        href={`/servers/${server.id}`}
+                        aria-label={`${server.name} status`}
+                        className={cn('tap-compact relative z-10 size-[7px] shrink-0 rounded-full', dot)}
+                    />
+                </Tip>
                 <Link
                     href={`/servers/${server.id}`}
                     className="stretch-link min-w-0 lg:truncate font-mono text-[12.5px] font-medium text-fg"
@@ -318,6 +325,7 @@ export function ServerCard({
             <p className="mt-[3px] flex min-w-0 flex-wrap items-center gap-1.5 font-mono text-[11px] text-fg-subtle">
                 <span className="truncate">{[server.size_label, server.ip_address].filter(Boolean).join(' · ')}</span>
                 <RoleChip role={server.role} />
+                {server.status === 'ready' && <span className="touch-only">{stateText}</span>}
                 {server.agent_version && (
                     <span
                         className={cn('shrink-0', server.agent_needs_attention && 'text-attention-fg')}
@@ -381,9 +389,22 @@ export function ServerCard({
                         </div>
                     )}
                     <div className={cn('flex flex-col gap-[7px]', server.role === 'database' && 'mt-3')}>
-                        <MiniMeter label="CPU" icon="cpu" percent={server.cpu_percent} />
-                        <MiniMeter label="MEM" icon="memory" percent={server.mem_used_percent} />
-                        <MiniMeter label="DISK" icon="disk" percent={server.disk_used_percent} />
+                        <MiniMeter href={`/servers/${server.id}`} label="CPU" icon="cpu" percent={server.cpu_percent} />
+                        <MiniMeter
+                            href={`/servers/${server.id}`}
+                            label="MEM"
+                            icon="memory"
+                            percent={server.mem_used_percent}
+                        />
+                        <MiniMeter
+                            href={`/servers/${server.id}`}
+                            label="DISK"
+                            icon="disk"
+                            percent={server.disk_used_percent}
+                        />
+                        <p className="touch-only text-[11px] text-fg-muted">
+                            CPU, memory and disk usage. A dash means no measurement.
+                        </p>
                     </div>
                     <div className="mt-auto flex justify-between gap-2 pt-3 font-mono text-[10.5px] text-fg-subtle">
                         <span>

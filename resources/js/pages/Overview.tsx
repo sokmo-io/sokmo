@@ -1,4 +1,5 @@
-import { passed } from '@/lib/health';
+import { Tip } from '@/components/Tip';
+import { medianTip, medianUpTip, p95Tip, passed } from '@/lib/health';
 import { RuntimeChip } from '@/components/icons/Chips';
 import { PageHeader } from '@/components/PageHeader';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -660,18 +661,26 @@ function Kpis({
                     )
                 }
             />
-            {med !== null ? (
-                <Kpi
-                    label="Median /up"
-                    icon="clock"
-                    tone="neutral"
-                    value={Math.round(med)}
-                    unit="ms"
-                    foot={p95 !== null ? `p95 ${Math.round(p95)} ms` : undefined}
-                />
-            ) : (
-                <Kpi label="Median /up" icon="clock" tone="neutral" value="n/a" foot="no answers yet" />
-            )}
+            <Kpi
+                label={
+                    <Tip text={medianUpTip}>
+                        <span>Median /up</span>
+                    </Tip>
+                }
+                icon="clock"
+                tone="neutral"
+                value={med !== null ? Math.round(med) : 'n/a'}
+                unit={med !== null ? 'ms' : undefined}
+                foot={
+                    p95 !== null ? (
+                        <Tip text={p95Tip}>
+                            <span>p95 {Math.round(p95)} ms</span>
+                        </Tip>
+                    ) : (
+                        'no answers yet'
+                    )
+                }
+            />
             {okShare !== null ? (
                 <Kpi
                     label="Checks ok"
@@ -685,6 +694,9 @@ function Kpis({
             ) : (
                 <Kpi label="Checks ok" icon="health" tone="neutral" value="n/a" foot="no checks yet" />
             )}
+            <p className="touch-only col-span-full text-xs text-fg-muted">
+                {medianTip}. p95 · {p95Tip}.
+            </p>
         </section>
     );
 }
@@ -923,7 +935,7 @@ function MetricCard({
     actions,
     children,
 }: {
-    title: string;
+    title: ReactNode;
     value: ReactNode;
     unit?: string;
     note?: string;
@@ -990,7 +1002,11 @@ function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days: DeployDay[
         cards.push(
             <MetricCard
                 key="p50"
-                title="Median /up"
+                title={
+                    <Tip text={medianUpTip}>
+                        <span>Median /up</span>
+                    </Tip>
+                }
                 value={Math.round(p50)}
                 unit="ms"
                 note={slots.at(-1)?.p50 == null ? 'Last passing round' : `all sites · last ${slots.length} checks`}
@@ -1017,7 +1033,11 @@ function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days: DeployDay[
         cards.push(
             <MetricCard
                 key="p95"
-                title="p95 /up"
+                title={
+                    <Tip text={p95Tip}>
+                        <span>p95 /up</span>
+                    </Tip>
+                }
                 value={Math.round(p95)}
                 unit="ms"
                 note={

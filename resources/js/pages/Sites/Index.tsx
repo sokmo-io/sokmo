@@ -1,3 +1,4 @@
+import { Tip } from '@/components/Tip';
 import { usePermissions } from '@/hooks/usePermissions';
 import { Link } from '@inertiajs/react';
 import { ArrowDown, Filter, Search, Sort } from '@/components/icons';
@@ -367,6 +368,11 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
                                     />
                                 </span>
                             </div>
+                            <p className="touch-only px-4 pb-2 text-xs text-fg-muted">
+                                {sortKey === 'response'
+                                    ? 'Sorted by response time, slowest first. Tap Resp. to sort problems first.'
+                                    : 'Tap Resp. to sort by response time, slowest first.'}
+                            </p>
                             {sortKey === 'problems' && (
                                 <p className="sr-only">Sorted with problems first, then by name.</p>
                             )}
@@ -412,12 +418,16 @@ interface SortHeadProps {
 function SortHead({ value, label, align = 'left', sortKey, onSort }: SortHeadProps) {
     const on = sortKey === value;
     const order = value === 'name' ? 'A to Z' : value === 'response' ? 'slowest first' : 'newest first';
-    return (
+    const response = value === 'response';
+    const name = response ? 'Response time' : label;
+    const hint = on ? `Sorted ${order}. Press to sort problems first` : `Sort by ${name.toLowerCase()}, ${order}`;
+    const button = (
         <button
             type="button"
             onClick={() => onSort(on ? 'problems' : value)}
             aria-pressed={on}
-            title={on ? `Sorted ${order}. Press to sort problems first` : `Sort by ${label.toLowerCase()}, ${order}`}
+            aria-label={response ? name : undefined}
+            title={response ? undefined : hint}
             className={cn(
                 'group/sort inline-flex items-center gap-1 rounded-sm tracking-[inherit] uppercase hover:text-fg',
                 align === 'right' && 'justify-self-end',
@@ -437,6 +447,7 @@ function SortHead({ value, label, align = 'left', sortKey, onSort }: SortHeadPro
             )}
         </button>
     );
+    return response ? <Tip text={hint}>{button}</Tip> : button;
 }
 
 interface SiteLineProps {

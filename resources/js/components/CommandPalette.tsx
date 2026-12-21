@@ -1,3 +1,4 @@
+import { Tip } from '@/components/Tip';
 import { EmptyState } from '@/components/EmptyState';
 import { router, usePage } from '@inertiajs/react';
 import {
@@ -933,14 +934,17 @@ export function CommandPalette() {
                             className="h-12 min-w-0 flex-auto bg-transparent text-base outline-none placeholder:text-fg-subtle sm:text-[13.5px]"
                         />
                         <kbd className={cn(cap, 'hidden lg:inline-grid')}>esc</kbd>
-                        <button
-                            type="button"
-                            aria-label="Close search"
-                            onClick={() => setOpen(false)}
-                            className="grid size-11 shrink-0 place-items-center rounded-md text-fg-2 lg:hidden"
-                        >
-                            <X size={17} />
-                        </button>
+                        <Tip text="Close search">
+                            <button
+                                type="button"
+                                aria-label="Close search"
+                                onClick={() => setOpen(false)}
+                                className="touch-label grid size-11 shrink-0 place-items-center rounded-md text-fg-2 lg:hidden"
+                            >
+                                <X size={17} />
+                                <span className="touch-only">Close</span>
+                            </button>
+                        </Tip>
                     </div>
 
                     <div
