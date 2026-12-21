@@ -7,6 +7,8 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+The panel remembers log wrapping and timestamps, Overview and server chart ranges, the MCP client tab and the Sites sort order. Site log links now open the selected source.
+
 Dashboard metrics, permissions and icon buttons now show help on hover and keyboard focus, with visible explanations on touchscreens.
 
 Deleting a site now requires its name, removes its files and services, and records the result in

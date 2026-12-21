@@ -215,6 +215,29 @@ it('offers SSH recovery and the first site on the same server page', () => {
     expect(ready).toContain('/sites/create?server=one');
 });
 
+it('remembers the metrics range across servers', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    const ready = { ...server, status: 'ready' as const };
+    const series = ['09:00', '11:30', '12:00'].map((time) => ({ captured_at: `2026-12-21T${time}:00Z` }));
+    const health = (id: string) => (
+        <Show server={{ ...ready, id }} sites={[]} steps={[]} metrics={{ latest: series[2], series }} can_manage />
+    );
+    try {
+        act(() => root.render(health('one')));
+        act(() => document.querySelector<HTMLButtonElement>('[aria-label="Server history"] button')!.click());
+        expect(localStorage.getItem('sokmo:server-range')).toBe('1h');
+        act(() => root.render(null));
+        act(() => root.render(health('two')));
+        expect(document.querySelector('[aria-label="Server history"] [aria-pressed=true]')?.textContent).toBe('1h');
+    } finally {
+        act(() => root.unmount());
+        document.body.replaceChildren();
+        localStorage.clear();
+        vi.unstubAllGlobals();
+    }
+});
+
 it('places maintenance after metrics and offers a configuration dialog', () => {
     const html = view({ status: 'ready', ssh_user: 'sokmo', postgres_restart_pending: true });
     expect(html).toMatch(

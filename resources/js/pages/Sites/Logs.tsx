@@ -41,8 +41,13 @@ interface LogsProps {
     name: string;
 }
 
-export function LogsPanel({ siteId, name }: LogsProps) {
-    const [source, setSource] = useState<Source>('web');
+export function LogsPanel({
+    siteId,
+    name,
+    source: requested,
+    onSourceChange,
+}: LogsProps & { source: string; onSourceChange: (next: Source) => void }) {
+    const source = requested === 'worker' || requested === 'scheduler' ? requested : 'web';
     const [live, setLive] = useState(false);
     return (
         <section aria-label="Application logs" className="flex w-full min-w-0 flex-col gap-3">
@@ -62,7 +67,7 @@ export function LogsPanel({ siteId, name }: LogsProps) {
                                 if (source !== key && parseLineHash(location.hash)) {
                                     history.replaceState(history.state, '', location.pathname + location.search);
                                 }
-                                setSource(key);
+                                onSourceChange(key);
                             }}
                         >
                             {sources[key]}

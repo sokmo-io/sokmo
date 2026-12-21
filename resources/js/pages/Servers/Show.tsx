@@ -31,6 +31,7 @@ import { StatusMark } from '@/components/StatusLed';
 import { Time } from '@/components/Time';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useLivePoll } from '@/hooks/useLivePoll';
+import { usePersistentChoice } from '@/hooks/usePersistentChoice';
 import { cn } from '@/lib/cn';
 import { formatDateTime, plural } from '@/lib/format';
 import { FINGERPRINT_COMMAND, isHostKeyMismatch } from '@/lib/hostKey';
@@ -1146,6 +1147,7 @@ function pct(value: number | null | undefined): string {
 
 /** Readings older than this are called stale. */
 const STALE_MS = 20 * 60 * 1000;
+const serverRanges = ['1h', '24h'] as const;
 
 const kpiTone: Record<Tone, KpiTone> = {
     ok: 'ok',
@@ -1181,7 +1183,7 @@ function Health({
     onFix?: (kind: FixKind) => void;
     siteCount: number;
 }) {
-    const [range, setRange] = useState<'1h' | '24h'>('24h');
+    const [range, setRange] = usePersistentChoice('sokmo:server-range', serverRanges, '24h');
     if (!metrics) {
         return (
             <Card as="section" aria-labelledby="health-title">
@@ -1298,7 +1300,7 @@ function Health({
                             {canZoom && (
                                 <RangeControl
                                     label="Server history"
-                                    options={['1h', '24h'] as const}
+                                    options={serverRanges}
                                     value={range}
                                     onChange={setRange}
                                 />

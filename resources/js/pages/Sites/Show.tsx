@@ -183,6 +183,7 @@ export default function SitesShow({
     const actionMessages = actionErrorKeys.map((key) => actionErrors[key] ?? pageErrors?.[key]);
 
     const [tab, setTab] = useUrlState('tab', 'overview');
+    const [logSource, setLogSource] = useUrlState('source', 'web');
     const [restartSignal, setRestartSignal] = useState(0);
     const emptyDeploys = (
         <EmptyState
@@ -493,7 +494,13 @@ export default function SitesShow({
                     )}
                 </section>
             ) : tab === 'logs' ? (
-                <LogsPanel key={site.id} siteId={site.id} name={site.name} />
+                <LogsPanel
+                    key={site.id}
+                    siteId={site.id}
+                    name={site.name}
+                    source={logSource}
+                    onSourceChange={setLogSource}
+                />
             ) : tab === 'environment' ? (
                 <EnvironmentPanel
                     remoteDatabase={database_choice === 'server'}

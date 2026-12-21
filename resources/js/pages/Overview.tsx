@@ -29,6 +29,7 @@ import {
 import { useFleetCounts, type FleetCounts } from '@/hooks/useFleetCounts';
 import { useListNav } from '@/hooks/useHotkeys';
 import { useNow } from '@/hooks/useNow';
+import { usePersistentChoice } from '@/hooks/usePersistentChoice';
 import { cn } from '@/lib/cn';
 import { plural, shortSha } from '@/lib/format';
 import { fleetLooks, provisionLabels, tidyNote, type Tone } from '@/lib/status';
@@ -978,9 +979,11 @@ function signed(n: number, unit: string, digits = 0): string {
     return `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(digits)}${unit}`;
 }
 
+const deployRanges = ['7d', '14d'] as const;
+
 /** Response-time and error sparklines from the fleet's last checks, and deploys per day when sent. */
 function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days: DeployDay[]; summary: OverviewSummary }) {
-    const [range, setRange] = useState<'7d' | '14d'>('14d');
+    const [range, setRange] = usePersistentChoice('sokmo:overview-range', deployRanges, '14d');
     if (range === '7d') days = days.slice(-7);
     const slots = checkSlots(sites);
     const hasChecks = slots.length >= 2;
@@ -1094,12 +1097,7 @@ function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days: DeployDay[
                 key="deploys"
                 title="Deploys per day"
                 actions={
-                    <RangeControl
-                        label="Deploy history"
-                        options={['7d', '14d'] as const}
-                        value={range}
-                        onChange={setRange}
-                    />
+                    <RangeControl label="Deploy history" options={deployRanges} value={range} onChange={setRange} />
                 }
                 value={summary.deploys_today}
                 unit="today"
