@@ -232,6 +232,8 @@ pub struct SiteCard {
     pub id: Uuid,
     pub name: String,
     pub domain: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub favicon_url: Option<String>,
     pub runtime: Runtime,
     pub status: SiteStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -285,6 +287,8 @@ pub struct SiteDetail {
     pub id: Uuid,
     pub name: String,
     pub domain: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub favicon_url: Option<String>,
     pub slug: String,
     pub base_dir: String,
     pub repository: String,
@@ -331,13 +335,19 @@ pub struct SiteDetail {
 impl SiteDetail {
     /// What a site detail reads besides the site's own columns...
     pub fn relations() -> impl IntoEager<Site> {
-        (Site::server, Site::current_release, Site::latest_check)
+        (
+            Site::server,
+            Site::favicon_version,
+            Site::current_release,
+            Site::latest_check,
+        )
     }
 }
 
 impl From<&Site> for SiteDetail {
     fn from(site: &Site) -> Self {
         Self {
+            favicon_url: site.favicon_url(),
             id: site.public_id,
             name: site.name.clone(),
             domain: site.domain.clone(),
@@ -459,9 +469,10 @@ impl ServerCard {
 }
 
 impl SiteCard {
-    /// What a site card reads: its current release, last health check and last deployment...
+    /// What a site card reads besides the site's own columns...
     pub fn relations() -> impl IntoEager<Site> {
         (
+            Site::favicon_version,
             Site::current_release,
             Site::latest_check,
             Site::latest_deployment.with(Deployment::release),
@@ -473,6 +484,7 @@ impl SiteCard {
 impl From<&Site> for SiteCard {
     fn from(site: &Site) -> Self {
         Self {
+            favicon_url: site.favicon_url(),
             id: site.public_id,
             name: site.name.clone(),
             domain: site.domain.clone(),

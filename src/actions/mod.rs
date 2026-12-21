@@ -3,6 +3,7 @@ pub mod connect;
 pub mod databases;
 pub mod deployments;
 pub mod environments;
+pub mod favicons;
 pub mod health;
 pub mod metrics;
 pub mod oauth;

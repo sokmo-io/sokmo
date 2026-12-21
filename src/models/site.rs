@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use sokmo_engine::{SiteTarget, ValidationError, Workers};
 
 use crate::models::{
-    Daemon, Deployment, HealthCheck, Release, Server, SiteDatabase, Team, TeamRole, User, team_access,
+    Daemon, Deployment, FaviconVersion, HealthCheck, Release, Server, SiteDatabase, SiteFavicon, Team, TeamRole, User,
+    team_access,
 };
 
 #[model(route_key = "public_id")]
@@ -113,6 +114,10 @@ pub struct Site {
     pub server: BelongsTo<Server>,
     #[belongs_to]
     pub current_release: BelongsTo<Option<Release>>,
+    #[has_one]
+    pub favicon: HasOne<Option<SiteFavicon>>,
+    #[has_one]
+    pub favicon_version: HasOne<Option<FaviconVersion>>,
     #[has_many]
     pub releases: HasMany<Release>,
     #[has_many]
@@ -175,6 +180,11 @@ impl Site {
         } else {
             "saved"
         })
+    }
+
+    pub fn favicon_url(&self) -> Option<String> {
+        let version = self.favicon_version.as_ref()?.version.as_ref()?;
+        Some(format!("/sites/{}/favicon?v={version}", self.public_id))
     }
 
     pub fn removing(&self) -> bool {

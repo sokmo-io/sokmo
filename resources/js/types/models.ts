@@ -49,6 +49,7 @@ export interface SiteUnit {
     id: PublicId;
     name: string;
     domain: string;
+    favicon_url?: string;
     runtime: Runtime;
     status: SiteStatus;
     release_sha?: string | null;
@@ -174,6 +175,7 @@ export interface SiteRow {
     id: PublicId;
     name: string;
     domain: string;
+    favicon_url?: string;
     runtime: Runtime;
     server_name: string;
     server_id: PublicId;
@@ -214,6 +216,7 @@ export interface SiteDetail {
     slug: string;
     base_dir: string;
     domain: string;
+    favicon_url?: string;
     runtime: Runtime;
     status: SiteStatus;
     repository?: string;

@@ -97,6 +97,11 @@ export function BrandMark({ name, size = 16, className }: { name: string; size?:
     return <Mark aria-hidden="true" focusable="false" size={size} className={cn('shrink-0', className)} />;
 }
 
+/** A runtime's mark in its own colour, without its name. Decorative. */
+export function RuntimeMark({ runtime, size = 16 }: { runtime: string; size?: number }) {
+    return <BrandMark name={runtime} size={size} className={runtimeTints[runtime.toLowerCase()]} />;
+}
+
 /** The providers a server can be on, in the order the Add server picker shows them. */
 export const providerChoices = [
     'digitalocean',

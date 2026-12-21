@@ -7,6 +7,9 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Sites show their own favicon in the site list, the overview, the site page and the command palette. Sokmo fetches
+it after each deploy and once a day; a site without one shows its runtime's mark.
+
 The overview and a database server's page show which app servers and sites use that database server, how they
 connect, and whether each site is up.
 

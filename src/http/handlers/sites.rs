@@ -71,6 +71,8 @@ struct SiteRow {
     id: Uuid,
     name: String,
     domain: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    favicon_url: Option<String>,
     runtime: Runtime,
     server_name: String,
     server_id: Uuid,
@@ -157,6 +159,7 @@ pub async fn index(Authenticated(user): Authenticated<User>, session: Session) -
         .order_by(Site::domain)
         .with((
             Site::server,
+            Site::favicon_version,
             Site::current_release,
             Site::latest_check,
             Site::latest_deployment,
@@ -166,6 +169,7 @@ pub async fn index(Authenticated(user): Authenticated<User>, session: Session) -
         .await?
         .into_iter()
         .map(|site| SiteRow {
+            favicon_url: site.favicon_url(),
             id: site.public_id,
             removing: site.removing(),
             removal_error: site.removal_error.clone(),

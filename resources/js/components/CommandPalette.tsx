@@ -34,13 +34,14 @@ import { cn } from '@/lib/cn';
 import { trapTab } from '@/lib/focus';
 import { shortSha } from '@/lib/format';
 import { lookFor, serverStatus, siteStatus, type Tone } from '@/lib/status';
-import type { PublicId } from '@/types/models';
+import type { PublicId, Runtime } from '@/types/models';
 import type { PaletteServer, PaletteSite } from '@/types/shared';
 
 import { Icon, type IconSource } from './Icon';
 import { copyText, sshCommand } from './Ident';
 import { Keys } from './Kbd';
 import { useSettingsPages } from './SettingsNav';
+import { SiteMark } from '@/components/SiteMark';
 import { StatusMark } from './StatusLed';
 import { notify } from './Toast';
 
@@ -154,6 +155,8 @@ function workspaceHistory() {
                 domain: value.domain,
                 status: str(value.status) ?? before?.status,
                 server_name: str(value.server_name) ?? serverName ?? before?.server_name,
+                runtime: (str(value.runtime) as Runtime | undefined) ?? before?.runtime,
+                favicon_url: str(value.favicon_url) ?? before?.favicon_url,
                 release_sha: str(value.release_sha) ?? before?.release_sha,
             });
         }
@@ -1023,6 +1026,14 @@ export function CommandPalette() {
                                                         />
                                                     ) : null}
                                                 </span>
+                                                {command.site?.runtime && command.tone && (
+                                                    <SiteMark
+                                                        site={{
+                                                            runtime: command.site.runtime,
+                                                            favicon_url: command.site.favicon_url,
+                                                        }}
+                                                    />
+                                                )}
                                                 <span
                                                     title={command.label}
                                                     className="min-w-0 flex-auto truncate text-[13px]"

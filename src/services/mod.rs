@@ -4,6 +4,7 @@ pub mod github;
 pub mod health_report;
 pub mod oauth_clients;
 pub mod passkeys;
+pub mod public_http;
 pub mod remote;
 pub(crate) mod scheduler_report;
 pub mod site_data;

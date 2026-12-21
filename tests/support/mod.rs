@@ -1,8 +1,14 @@
 #![allow(dead_code)]
 
-use app::models::{Release, Site, Team, TeamRole, User};
+use std::sync::Arc;
+
+use app::actions::deployments::{self, Actor};
+use app::models::{Deployment, Release, Site, Team, TeamRole, Trigger, User};
+use app::services::github::GitHub;
 use laravel::model::update;
 use laravel::testing::MakesHttpRequests;
+use laravel::{Application, queue};
+use sokmo_github::FakeHttpClient;
 
 /// A user who belongs to their current team with the given role...
 pub async fn member(role: TeamRole) -> laravel::Result<(User, Team)> {
@@ -33,6 +39,39 @@ pub async fn site_with_releases(team: &Team, count: usize) -> laravel::Result<(S
     }
 
     Ok((site, releases))
+}
+
+pub async fn queued_deploy(
+    app: &Application,
+) -> laravel::Result<(Site, Vec<Release>, Deployment, Arc<FakeHttpClient>)> {
+    let _queue = queue::fake();
+    let (user, team) = owner().await?;
+    github_app(&team).await?;
+    let (mut site, mut releases) = site_with_releases(&team, 2).await?;
+    update!(site {
+        current_release: &releases[0]
+    })
+    .await?;
+    built_by_run(&mut releases[1], 555).await?;
+
+    let http = Arc::new(FakeHttpClient::new());
+    github_answers_for_deploy(&http, &releases[1].sha);
+    app.swap(GitHub::fake(Arc::clone(&http)));
+
+    let deployment = deployments::deploy(&site, &releases[1], Trigger::Manual, Actor::User(&user)).await?;
+
+    Ok((site, releases, deployment, http))
+}
+
+/// The switch step's report, as the engine's script prints it.
+pub fn switch_from(runner: &sokmo_engine::FakeRunner, previous: &str) {
+    runner.on_key(
+        "deploy.switch",
+        sokmo_engine::FakeResponse::ok()
+            .stdout(format!("sokmo:previous={previous}"))
+            .stdout("sokmo:switched")
+            .stdout("current now points at releases/x"),
+    );
 }
 
 /// A remote over the engine's `FakeRunner` and `FakeHealthChecker`: nothing leaves the machine.

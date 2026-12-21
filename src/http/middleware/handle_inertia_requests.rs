@@ -4,7 +4,7 @@ use laravel::str::Uuid;
 use serde::Serialize;
 
 use crate::http::resources::release_sha;
-use crate::models::{Server, ServerStatus, Site, SiteStatus, Team, TeamRole, User};
+use crate::models::{Runtime, Server, ServerStatus, Site, SiteStatus, Team, TeamRole, User};
 use crate::support::status::{FleetCounts, Overall};
 
 pub struct HandleInertiaRequests;
@@ -116,6 +116,9 @@ struct PaletteSite {
     id: Uuid,
     name: String,
     domain: String,
+    runtime: Runtime,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    favicon_url: Option<String>,
     status: SiteStatus,
     server_name: String,
     release_sha: Option<String>,
@@ -134,12 +137,14 @@ impl Palette {
     async fn for_team(team_id: u64) -> laravel::Result<Self> {
         let sites = Site::query()
             .filter(Site::team_id.eq(team_id))
-            .with((Site::server, Site::current_release))
+            .with((Site::server, Site::favicon_version, Site::current_release))
             .order_by(Site::domain)
             .get()
             .await?
             .into_iter()
             .map(|site| PaletteSite {
+                runtime: site.runtime,
+                favicon_url: site.favicon_url(),
                 id: site.public_id,
                 release_sha: release_sha(&site),
                 server_name: site.server.name.clone(),

@@ -14,6 +14,7 @@ mod server;
 mod server_metric;
 mod site;
 mod site_database;
+mod site_favicon;
 mod ssh_key;
 mod team;
 mod user;
@@ -37,6 +38,7 @@ pub use server::{
 pub use server_metric::{METRICS_KEPT_DAYS, ServerMetric};
 pub use site::{Runtime, SetupStatus, Site, SiteFactory, SitePolicy, SiteStatus, environment_key};
 pub use site_database::SiteDatabase;
+pub use site_favicon::{FaviconVersion, SiteFavicon};
 pub use ssh_key::{ParsedKey, SiteSshKey, SshKey, SshKeyPolicy, parse_public_key};
 pub use team::{Membership, Team, TeamFactory, TeamPolicy, TeamRole, team_access};
 pub use user::{User, UserFactory};
