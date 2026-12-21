@@ -9,6 +9,7 @@ import { Card, CardHeader } from '@/components/Card';
 import { SegBar, type CellState } from '@/components/charts';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { RuntimeChip } from '@/components/icons/Chips';
+import { SiteMark } from '@/components/SiteMark';
 import { control } from '@/components/Field';
 import { Ident } from '@/components/Ident';
 import { Kbd } from '@/components/Kbd';
@@ -494,6 +495,7 @@ function SiteLine({ site, columns, hasPulse, canDeploy, changed, onDeploy, ...ke
                         aria-hidden="true"
                         className={cn('size-[7px] shrink-0 rounded-full lg:hidden', stateDot[state])}
                     />
+                    <SiteMark site={site} size={18} />
                     <span className="flex min-w-0 flex-col gap-0.5">
                         <Link
                             href={`/sites/${site.id}`}

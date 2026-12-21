@@ -4,48 +4,18 @@ use std::sync::Arc;
 
 use app::actions;
 use app::actions::deployments::Actor;
-use app::jobs::RunDeployment;
+use app::jobs::{FetchFavicon, RunDeployment};
 use app::models::{
     AuditLog, DaemonKind, DaemonStatus, Deployment, DeploymentStatus, DeploymentStep, Release, Site, SiteStatus,
-    StepStatus, TeamRole, Trigger,
+    StepStatus, Trigger,
 };
 use app::services::github::GitHub;
 use laravel::queue;
 use laravel::testing::prelude::*;
-use sokmo_engine::{FakeHealthChecker, FakeResponse, FakeRunner};
+use sokmo_engine::{FakeHealthChecker, FakeResponse};
 use sokmo_github::FakeHttpClient;
 
-/// A queued deploy of a new release, built by a GitHub run, to a site that serves an older one.
-async fn queued_deploy(app: &Application) -> laravel::Result<(Site, Vec<Release>, Deployment, Arc<FakeHttpClient>)> {
-    let _queue = queue::fake();
-    let (user, team) = support::member(TeamRole::Owner).await?;
-    support::github_app(&team).await?;
-    let (mut site, mut releases) = support::site_with_releases(&team, 2).await?;
-    laravel::model::update!(site {
-        current_release: &releases[0]
-    })
-    .await?;
-    support::built_by_run(&mut releases[1], 555).await?;
-
-    let http = Arc::new(FakeHttpClient::new());
-    support::github_answers_for_deploy(&http, &releases[1].sha);
-    app.swap(GitHub::fake(Arc::clone(&http)));
-
-    let deployment = actions::deployments::deploy(&site, &releases[1], Trigger::Manual, Actor::User(&user)).await?;
-
-    Ok((site, releases, deployment, http))
-}
-
-/// The switch step's report, as the engine's script prints it.
-fn switch_from(runner: &FakeRunner, previous: &str) {
-    runner.on_key(
-        "deploy.switch",
-        FakeResponse::ok()
-            .stdout(format!("sokmo:previous={previous}"))
-            .stdout("sokmo:switched")
-            .stdout("current now points at releases/x"),
-    );
-}
+use support::{queued_deploy, switch_from};
 
 async fn steps(deployment: &Deployment) -> laravel::Result<Vec<DeploymentStep>> {
     deployment.steps().order_by(DeploymentStep::position).get().await
@@ -68,6 +38,7 @@ async fn a_passing_deploy_switches_the_site_to_the_release(app: Application) -> 
             .stdout("Migrated 2 migrations"),
     );
 
+    let queue = queue::fake().only::<FetchFavicon>();
     app.job(RunDeployment {
         deployment: deployment.clone(),
     })
@@ -142,6 +113,7 @@ async fn a_passing_deploy_switches_the_site_to_the_release(app: Application) -> 
     )
     .await;
 
+    queue.assert_pushed_times::<FetchFavicon>(1);
     Ok(())
 }
 
@@ -304,7 +276,7 @@ async fn an_unreachable_server_fails_the_deploy_with_the_reason(app: Application
 #[laravel::test]
 async fn rolling_back_runs_the_engines_rollback_plan(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);
-    let _queue = queue::fake();
+    let queue = queue::fake();
     let (user, team) = support::owner().await?;
     let (site, releases) = support::site_with_releases(&team, 2).await?;
     runner.on_key(
@@ -351,6 +323,7 @@ async fn rolling_back_runs_the_engines_rollback_plan(app: Application) -> larave
     let after = Site::find_or_fail(site.id).await?;
     assert_eq!(after.current_release_id, Some(releases[0].id));
 
+    queue.assert_pushed_where::<FetchFavicon>(|job| job.site.id == site.id);
     Ok(())
 }
 
@@ -360,6 +333,7 @@ async fn a_deployment_runs_only_once(app: Application) -> laravel::Result<()> {
     let (_, releases, deployment, _) = queued_deploy(&app).await?;
     switch_from(&runner, &releases[0].sha);
 
+    let queue = queue::fake().only::<FetchFavicon>();
     app.job(RunDeployment {
         deployment: deployment.clone(),
     })
@@ -373,6 +347,7 @@ async fn a_deployment_runs_only_once(app: Application) -> laravel::Result<()> {
 
     assert_eq!(runner.keys().len(), 7);
 
+    queue.assert_pushed_times::<FetchFavicon>(1);
     Ok(())
 }
 
@@ -395,6 +370,7 @@ async fn a_deploy_records_what_the_units_are_running_afterwards(app: Application
         .fold(FakeResponse::ok(), |answer, state| answer.stdout(*state));
     runner.on_key("site.status", answer);
 
+    let queue = queue::fake().only::<FetchFavicon>();
     app.job(RunDeployment {
         deployment: deployment.clone(),
     })
@@ -419,6 +395,7 @@ async fn a_deploy_records_what_the_units_are_running_afterwards(app: Application
     );
     assert_eq!(status(DaemonKind::Scheduler), Some(DaemonStatus::Active));
 
+    queue.assert_pushed_times::<FetchFavicon>(1);
     Ok(())
 }
 

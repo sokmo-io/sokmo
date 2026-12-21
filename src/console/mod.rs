@@ -3,12 +3,18 @@ mod install;
 use laravel::schedule::{self, Schedule};
 use laravel::time::ToSpan;
 
-use crate::actions::{connect, health, metrics, recovery};
+use crate::actions::{connect, favicons, health, metrics, recovery};
 use crate::jobs::CheckSites;
 
 #[schedule::tasks]
 fn schedule(schedule: &mut Schedule) {
     schedule.call(crate::actions::oauth::prune).name("oauth.prune").daily();
+
+    schedule
+        .call(favicons::refresh_due)
+        .name("sites.refresh-favicons")
+        .daily()
+        .without_overlapping_for(5.minutes());
 
     schedule
         .call(health::prune_uptime_days)

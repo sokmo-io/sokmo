@@ -1,5 +1,5 @@
 import { router } from '@inertiajs/react';
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 import { cn } from '@/lib/cn';
@@ -29,6 +29,8 @@ export interface Cell {
     /** Where it lives (the server). */
     place?: string;
     href: string;
+    /** The site's own icon, shown in rows but not in the grid. */
+    mark?: ReactNode;
     /** Changes when a new check arrives: the cell shimmers once. */
     stamp?: string | number | null;
 }

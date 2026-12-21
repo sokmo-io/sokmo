@@ -1,6 +1,7 @@
 mod check_sites;
 mod collect_server_metrics;
 mod deploy_workflow_run;
+mod fetch_favicon;
 mod provision_server;
 mod push_environment;
 mod remove_site;
@@ -11,6 +12,7 @@ mod switch_server_agent;
 pub use check_sites::CheckSites;
 pub use collect_server_metrics::CollectServerMetrics;
 pub use deploy_workflow_run::DeployWorkflowRun;
+pub use fetch_favicon::FetchFavicon;
 pub use provision_server::ProvisionServer;
 pub use push_environment::PushEnvironment;
 pub use remove_site::RemoveSite;
@@ -36,7 +38,11 @@ mod tests {
         ] {
             assert_eq!(job.queue, Some("high"));
         }
-        for job in [CollectServerMetrics::options(), CheckSites::options()] {
+        for job in [
+            CollectServerMetrics::options(),
+            CheckSites::options(),
+            FetchFavicon::options(),
+        ] {
             assert_eq!(job.queue, Some("background"));
         }
     }

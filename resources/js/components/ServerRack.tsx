@@ -15,6 +15,7 @@ import { Button } from './Button';
 import { CellGrid, type Cell, type CellState } from './charts';
 import { ProviderChip, providerName } from './icons/Chips';
 import { MiniMeter } from './Meters';
+import { SiteMark } from './SiteMark';
 import { Time } from './Time';
 
 /** A site answering slower than this is "slow" (amber). */
@@ -91,6 +92,7 @@ export function siteCell(site: SiteUnit, place?: string): Cell {
         detail,
         place,
         href: `/sites/${site.id}`,
+        mark: <SiteMark site={site} />,
         stamp: lastStamp(site.pulse),
     };
 }
@@ -145,6 +147,7 @@ export function RackUnit({ site, server }: { site: SiteUnit; server?: string }) 
                 className="focus-inset flex min-h-12 items-center gap-3 px-4 py-2.5 transition-colors duration-100 hover:bg-hover"
             >
                 <i aria-hidden="true" className={cn('size-[7px] shrink-0 rounded-full', toneDot[cellTone[state]])} />
+                <SiteMark site={site} />
                 <span className="flex min-w-0 flex-auto flex-col gap-0.5">
                     <span className="truncate text-[13px] font-medium text-fg" title={site.name}>
                         {site.name}
@@ -230,6 +233,7 @@ export function SiteHealthRows({ cells, highlight }: { cells: Cell[]; highlight?
                             highlight === cell.id && 'bg-hover',
                         )}
                     >
+                        {cell.mark}
                         <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                             <span className="block truncate font-medium" title={cell.name}>
                                 {cell.name}

@@ -1,4 +1,4 @@
-import type { FleetCountsProp, Id, PublicId } from './models';
+import type { FleetCountsProp, Id, PublicId, Runtime } from './models';
 
 /** The fleet's overall state: ok = every site up, deploying = a deploy is running,
  * failing = a site is down or a server failed, recovered = rolled back in the last 30 min. */
@@ -38,6 +38,8 @@ export interface PaletteSite {
     id: PublicId;
     name: string;
     domain: string;
+    runtime?: Runtime;
+    favicon_url?: string;
     status?: string;
     server_name?: string;
     /** The serving release, for "Copy the SHA of …". */

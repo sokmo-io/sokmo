@@ -3,7 +3,8 @@ import { CheckboxCard } from '@/components/Checkbox';
 import { FormLayout, Context } from '@/layouts/FormLayout';
 import { ActionBar } from '@/components/ActionBar';
 import { Link, router, useForm, usePage } from '@inertiajs/react';
-import { ExternalLink, Globe } from '@/components/icons';
+import { ExternalLink } from '@/components/icons';
+import { SiteMark } from '@/components/SiteMark';
 import { useLayoutEffect, useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { ConfirmButton, RestartPostgresButton } from '@/components/Actions';
@@ -337,7 +338,7 @@ export default function SitesShow({
                             aria-hidden="true"
                             className="grid size-[42px] shrink-0 place-items-center rounded-[9px] border border-line-strong/70 bg-subtle text-fg-2 max-sm:hidden"
                         >
-                            <Globe size={16} />
+                            <SiteMark site={site} size={20} />
                         </span>
                         <span className="truncate" title={site.name}>
                             {site.name}

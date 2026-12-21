@@ -7,7 +7,7 @@ use std::sync::Arc;
 use app::actions;
 use app::actions::deployments::Actor;
 use app::actions::health;
-use app::jobs::{ProvisionServer, RunDeployment};
+use app::jobs::{FetchFavicon, ProvisionServer, RunDeployment};
 use app::models::{Deployment, DeploymentStatus, Release, Server, Site, Team, TeamRole, Trigger, User};
 use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, DeliveryStatus, EventType, Severity};
 use app::services::github::GitHub;
@@ -99,6 +99,7 @@ async fn a_passing_deploy_reaches_only_its_subscribers(app: Application) -> lara
     let elsewhere = slack_channel(&other_team, "elsewhere", vec![EventType::DeploySucceeded]).await?;
     let http = slack_fake();
 
+    let queue = queue::fake().only::<FetchFavicon>();
     app.job(RunDeployment {
         deployment: deployment.clone(),
     })
@@ -130,6 +131,7 @@ async fn a_passing_deploy_reaches_only_its_subscribers(app: Application) -> lara
     http.assert_sent_count(1);
     http.assert_sent(|request| request.url() == hook_url("success"));
 
+    queue.assert_pushed_times::<FetchFavicon>(1);
     Ok(())
 }
 
@@ -142,6 +144,7 @@ async fn an_agent_deploy_reaches_agent_subscribers_once(app: Application) -> lar
     let both = slack_channel(&team, "both", vec![EventType::DeploySucceeded, EventType::AgentDeploy]).await?;
     let http = slack_fake();
 
+    let queue = queue::fake().only::<FetchFavicon>();
     app.job(RunDeployment { deployment }).await.assert_succeeded();
 
     let to_agents = deliveries(&agents_only).await?;
@@ -156,6 +159,7 @@ async fn an_agent_deploy_reaches_agent_subscribers_once(app: Application) -> lar
     assert_eq!(deliveries(&both).await?.len(), 1);
     http.assert_sent_count(2);
 
+    queue.assert_pushed_times::<FetchFavicon>(1);
     Ok(())
 }
 
@@ -260,6 +264,7 @@ async fn a_broken_channel_never_holds_up_a_deploy(app: Application) -> laravel::
         .with(hook_url("broken").as_str(), client::failed_connection())
         .with("*", 500);
 
+    let queue = queue::fake().only::<FetchFavicon>();
     app.job(RunDeployment {
         deployment: deployment.clone(),
     })
@@ -278,6 +283,7 @@ async fn a_broken_channel_never_holds_up_a_deploy(app: Application) -> laravel::
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].status, DeliveryStatus::Retrying);
 
+    queue.assert_pushed_times::<FetchFavicon>(1);
     Ok(())
 }
 
