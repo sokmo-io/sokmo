@@ -41,7 +41,48 @@ const overview = (
     </>
 );
 
+const phoneWithCode = (
+    <>
+        <rect x="18.5" y="4.5" width="26" height="40" rx="4.5" />
+        <path d="M28.5 9.5h6" opacity=".55" />
+        <g className="fill-current stroke-none">
+            <circle cx="23.5" cy="24.5" r="1.4" />
+            <circle cx="27" cy="24.5" r="1.4" />
+            <circle cx="30.5" cy="24.5" r="1.4" />
+            <circle cx="35" cy="24.5" r="1.4" />
+            <circle cx="38.5" cy="24.5" r="1.4" />
+            <circle cx="42" cy="24.5" r="1.4" opacity=".35" />
+        </g>
+        <path d="M27.5 39.5h8" opacity=".55" />
+    </>
+);
+
 const arts = {
+    verify: (
+        <>
+            {phoneWithCode}
+            <Arrow x={52.5} />
+            <path d="M86.5 6.5 99 11v10.5c0 8.5-5.2 14.8-12.5 18.5C79.2 36.3 74 30 74 21.5V11z" />
+            <path d="m80.5 23.5 4 4 7.5-8" className="stroke-accent-fg" />
+        </>
+    ),
+    passkey: (
+        <>
+            {phoneWithCode}
+            <Arrow x={52.5} />
+            <circle cx="81" cy="24" r="6.5" className="stroke-accent-fg" />
+            <path d="M87.5 24h13m-4 0v5m-4.5-5v3.5" className="stroke-accent-fg" />
+        </>
+    ),
+    recovery: (
+        <>
+            {phoneWithCode}
+            <Arrow x={52.5} />
+            <rect x="74.5" y="6.5" width="25" height="35" rx="3" />
+            <path d="M80 15h14M80 21h14M80 27h9" opacity=".55" />
+            <path d="m80.5 34 2.5 2.5 5-5" className="stroke-accent-fg" />
+        </>
+    ),
     servers: (
         <>
             {windowFrame}
