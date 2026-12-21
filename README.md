@@ -143,10 +143,6 @@ Bug reports, ideas and pull requests are welcome. Read the [contributing guide](
 
 To report a security problem, use [private reporting](https://github.com/sokmo-io/sokmo/security/advisories/new), never a public issue. See the [security policy](SECURITY.md).
 
-## The name
-
-*Sokmo* means "always" in the Kelantan dialect of Malay, as in *always up*.
-
 ## License
 
 Sokmo is open-source software under the [MIT licence](LICENSE).
