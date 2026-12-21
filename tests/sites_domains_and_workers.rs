@@ -15,6 +15,7 @@ async fn a_new_site_takes_aliases_a_www_redirect_workers_and_queues(app: Applica
         .acting_as(&user)
         .json(json!({
             "server_id": server.public_id,
+            "name": "Shop",
             "domain": "shop.example.com",
             "repository": "acme/shop",
             "branch": "main",
@@ -60,6 +61,7 @@ async fn a_site_without_the_new_fields_gets_one_worker_and_no_aliases(app: Appli
         .acting_as(&user)
         .form([
             ("server_id", server.public_id.to_string().as_str()),
+            ("name", "Blog"),
             ("domain", "blog.example.com"),
             ("repository", "acme/blog"),
             ("branch", "main"),
@@ -99,6 +101,7 @@ async fn aliases_and_queues_are_checked(app: Application) -> laravel::Result<()>
     let post = |extra: serde_json::Value| {
         let mut body = json!({
             "server_id": server.public_id,
+            "name": "Shop",
             "domain": "shop.example.com",
             "repository": "acme/shop",
             "branch": "main",
@@ -148,6 +151,48 @@ async fn aliases_and_queues_are_checked(app: Application) -> laravel::Result<()>
 
     assert_eq!(Site::query().count().await?, 1);
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn renaming_a_site_records_its_domain_in_the_diary_without_running_setup(
+    app: Application,
+) -> laravel::Result<()> {
+    let queue = laravel::queue::fake();
+    let (user, team) = support::owner().await?;
+    let mut site = Site::factory().recycle(&team).create().await?;
+    update!(site {
+        name: "Old",
+        workers: 3,
+        setup_status: SetupStatus::Ok
+    })
+    .await?;
+    let url = format!("/sites/{}", site.public_id);
+    for name in [" ", "Bad\tName", &"x".repeat(61)] {
+        app.put(&url)
+            .acting_as(&user)
+            .json(json!({"name": name}))
+            .await
+            .assert_invalid(&["name"]);
+    }
+    for _ in 0..2 {
+        app.put(&url)
+            .acting_as(&user)
+            .json(json!({"name": "  New site  "}))
+            .await
+            .assert_redirect_to(&url);
+    }
+    let saved = Site::find_or_fail(site.id).await?;
+    assert_eq!(saved.name, "New site");
+    assert_eq!(saved.workers, 3);
+    queue.assert_nothing_pushed();
+    let logs = AuditLog::query()
+        .filter(AuditLog::action.eq("site.rename"))
+        .get()
+        .await?;
+    assert_eq!(logs.len(), 1);
+    assert_eq!(logs[0].target, site.domain);
+    assert_eq!(logs[0].meta, Some(json!({"from": "Old", "to": "New site"})));
     Ok(())
 }
 
@@ -318,7 +363,7 @@ async fn reserved_ports_are_refused_and_old_settings_can_be_corrected(app: Appli
         app.post("/sites")
             .acting_as(&user)
             .json(json!({
-                "server_id": server.public_id, "domain": "another.example.com", "repository": "acme/shop",
+                "server_id": server.public_id, "name": "Shop", "domain": "another.example.com", "repository": "acme/shop",
                 "branch": "main", "runtime": "rust", "binary_name": "shop", "port": port
             }))
             .await
@@ -343,7 +388,7 @@ async fn site_users_are_scoped_reserved_and_shared_only_by_explicit_choice(app: 
     update!(server { ssh_user: "sokmo" }).await?;
     let post = |domain: &str, name: Option<&str>, share: Option<laravel::str::Uuid>| {
         app.post("/sites").acting_as(&owner).json(json!({
-            "server_id":server.public_id,"domain":domain,"repository":"acme/shop","branch":"main",
+            "server_id":server.public_id,"name":"Shop","domain":domain,"repository":"acme/shop","branch":"main",
             "runtime":"rust","binary_name":"shop","user_name":name,"share_with":share
         }))
     };
@@ -386,6 +431,7 @@ async fn site_users_are_scoped_reserved_and_shared_only_by_explicit_choice(app: 
     let second = Site::first_where(Site::domain.eq("shop.example"))
         .await?
         .or_abort(404)?;
+    assert_eq!(second.name, first.name);
     assert_eq!(second.unix_user(), first.unix_user());
     assert_eq!(second.database_name(), "shop_2");
     assert_eq!(second.shared_with, Some(first.public_id));

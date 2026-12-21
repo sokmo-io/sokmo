@@ -115,7 +115,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut deployment: Depl
     let typical = typical_durations(&deployment, &steps).await?;
     let steps = step_rows(&deployment, steps, &typical);
 
-    head::merge(Head::new().title(format!("Deploy {} · {}", deployment.release.short_sha(), site.domain)));
+    head::merge(Head::new().title(format!("Deploy {} · {}", deployment.release.short_sha(), site.name)));
 
     Ok(inertia::render(
         "Deployments/Show",

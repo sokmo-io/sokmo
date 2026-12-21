@@ -17,7 +17,10 @@ const page = vi.hoisted(() => ({
         auth: { user: { name: 'Ada Lee', email: 'ada@example.test' } },
         team: { id: 'one', name: 'Bluebird' },
         teams: [{ id: 'one', name: 'Bluebird', role: 'owner' }],
-        palette: { sites: [{ id: 'shop', domain: 'shop.test', status: 'down' }], servers: [{ status: 'waiting' }] },
+        palette: {
+            sites: [{ id: 'shop', name: 'Shop', domain: 'shop.test', status: 'down' }],
+            servers: [{ status: 'waiting' }],
+        },
     },
 }));
 vi.mock('@inertiajs/react', async (importOriginal) => ({

@@ -126,7 +126,7 @@ impl ToolName {
                  Read-only."
             }
             Self::ListSites => {
-                "List the team's sites with their id, domain, server, runtime, live release \
+                "List the team's sites with their id, name, domain, server, runtime, live release \
                  SHA and the latest /up health check. Pass server_id to list one server's \
                  sites. Every other site tool takes the site id from here. Read-only."
             }

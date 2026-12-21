@@ -7,6 +7,7 @@ import type { FleetOverall } from '@/types/shared';
 
 export interface FleetSite {
     id: PublicId;
+    name: string;
     domain: string;
     status?: string;
 }
@@ -33,6 +34,7 @@ export interface FleetCounts {
 
 interface SiteLike {
     id?: unknown;
+    name?: unknown;
     domain?: unknown;
     status?: unknown;
 }
@@ -47,6 +49,7 @@ function asSites(list: unknown): FleetSite[] {
               .filter((site) => typeof site?.id === 'string' && typeof site.domain === 'string')
               .map((site) => ({
                   id: site.id as PublicId,
+                  name: typeof site.name === 'string' ? site.name : (site.domain as string),
                   domain: site.domain as string,
                   status: typeof site.status === 'string' ? site.status : undefined,
               }))

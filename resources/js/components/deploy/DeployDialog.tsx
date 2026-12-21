@@ -8,6 +8,7 @@ import { Banner, FormAlert } from '@/components/FormAlert';
 import { panelConnected, panelUnavailable } from '@/lib/panelConnection';
 
 interface Plan {
+    name: string;
     site: string;
     server: string;
     branch: string;
@@ -93,9 +94,10 @@ export function DeployDialog() {
     return (
         <Dialog
             open={Boolean(target)}
+            description={plan?.site}
             locked={busy}
             onClose={close}
-            title={plan ? `Deploy ${plan.site}?` : 'Review deploy'}
+            title={plan ? `Deploy ${plan.name}?` : 'Review deploy'}
         >
             {plan ? (
                 <div className="grid gap-3 text-ui [overflow-wrap:anywhere]">

@@ -470,7 +470,7 @@ export default function DeploymentsShow({
             <PageHeader
                 crumbs={[
                     { label: 'Sites', href: '/sites' },
-                    { label: site.domain, href: `/sites/${site.id}?tab=deployments` },
+                    { label: site.name, href: `/sites/${site.id}?tab=deployments` },
                     { label: shortSha(deployment.sha) },
                 ]}
                 title={deployment.message}

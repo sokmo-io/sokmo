@@ -20,6 +20,7 @@ pub struct Site {
     pub public_id: Uuid,
     pub team_id: u64,
     pub server_id: u64,
+    pub name: String,
     pub domain: String,
     pub user_name: Option<String>,
     pub database_role: Option<String>,
@@ -233,6 +234,7 @@ impl SiteFactory {
         create!(Site {
             team: Team::factory(),
             server: Server::factory(),
+            name: &name,
             domain: format!("{name}.example.com"),
             repository: format!("acme/{name}"),
             runtime: Runtime::Rust,

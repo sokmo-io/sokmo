@@ -210,6 +210,7 @@ async fn site(
     let site = create!(Site {
         team,
         server,
+        name: binary_name,
         domain,
         repository: format!("asyraf/{binary_name}"),
         runtime,

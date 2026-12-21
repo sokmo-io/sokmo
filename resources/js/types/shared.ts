@@ -36,6 +36,7 @@ export interface FlashMessages {
 /** A site the command palette can jump to or deploy. */
 export interface PaletteSite {
     id: PublicId;
+    name: string;
     domain: string;
     status?: string;
     server_name?: string;

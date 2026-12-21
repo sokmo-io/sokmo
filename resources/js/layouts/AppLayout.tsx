@@ -206,11 +206,11 @@ const pageTitles: Record<string, string> = {
     'Audit/Index': 'Diary',
 };
 
-/** The current page's name for the phone top bar: a site's domain, a server's name, or the page. */
+/** The current page's name for the phone top bar: a site's name, a server's name, or the page. */
 function usePageTitle(): string {
     const page = usePage();
     const props = page.props as Record<string, unknown>;
-    const site = props.site as { domain?: string } | undefined;
+    const site = props.site as { name?: string } | undefined;
     const server = props.server as ServerDetail | undefined;
     const deployment = props.deployment as { sha?: string } | undefined;
     const query = useQueryParam('q');
@@ -221,8 +221,8 @@ function usePageTitle(): string {
     if (page.component === 'Sites/Environment') {
         return 'Environment';
     }
-    if (site?.domain && page.component.startsWith('Sites/')) {
-        return site.domain;
+    if (site?.name && page.component.startsWith('Sites/')) {
+        return site.name;
     }
     if (server?.name && page.component === 'Servers/Show') {
         if (
@@ -241,7 +241,9 @@ function MobileBar({ title, slotRef }: { title: string; slotRef: (node: HTMLElem
         <header className="mobile-header sticky top-0 z-30 flex items-center gap-1 border-b border-line bg-(--s-topbar) px-2 backdrop-blur-md sm:px-4 lg:hidden">
             <div ref={slotRef} className="flex shrink-0 empty:hidden" />
             {title ? (
-                <p className="min-w-0 truncate px-1.5 text-base font-semibold tracking-tight text-fg">{title}</p>
+                <p title={title} className="min-w-0 truncate px-1.5 text-base font-semibold tracking-tight text-fg">
+                    {title}
+                </p>
             ) : (
                 <Link href="/" className="flex h-11 items-center px-1.5" aria-label="Sokmo, overview">
                     <Logo />

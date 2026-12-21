@@ -46,6 +46,7 @@ export interface TargetRef {
 /** A site as one unit in a server rack. */
 export interface SiteUnit {
     id: PublicId;
+    name: string;
     domain: string;
     runtime: Runtime;
     status: SiteStatus;
@@ -161,6 +162,7 @@ export interface DiaryEntry extends TargetRef {
 
 export interface SiteRow {
     id: PublicId;
+    name: string;
     domain: string;
     runtime: Runtime;
     server_name: string;
@@ -181,7 +183,7 @@ export interface SiteRow {
 
 export interface ServerOption {
     taken_names?: string[];
-    site_users?: { id: PublicId; domain: string; user: string }[];
+    site_users?: { id: PublicId; name: string; domain: string; user: string }[];
     ip_address: string;
     id: PublicId;
     name: string;
@@ -191,6 +193,7 @@ export interface ServerOption {
 
 export interface SiteDetail {
     id: PublicId;
+    name: string;
     domain: string;
     runtime: Runtime;
     status: SiteStatus;

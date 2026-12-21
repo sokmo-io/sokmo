@@ -81,6 +81,7 @@ async fn the_overview_shows_the_fleet_and_the_diary(app: Application) -> laravel
                 .has_count("sites", 3)
                 .first("sites", |site| {
                     site.has("id")
+                        .equals("name", "admin")
                         .equals("domain", "admin.example.com")
                         .equals("runtime", "rust")
                         .equals("status", "up")
@@ -206,6 +207,7 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
         .has_count("sites", 3)
         .first("sites", |site| {
             site.has("id")
+                .equals("name", "admin")
                 .equals("domain", "admin.example.com")
                 .equals("runtime", "rust")
                 .equals("server_name", "sg-prod-1")
@@ -243,6 +245,7 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
         .component("Sites/Show")
         .scope("site", |site| {
             site.equals("id", shop.public_id)
+                .equals("name", "shop")
                 .equals("domain", "shop.example.com")
                 .equals("repository", "asyraf/shop")
                 .equals("branch", "main")
@@ -314,6 +317,7 @@ async fn the_environment_page_shows_keys_but_never_values(app: Application) -> l
         .component("Sites/Show")
         .scope("site", |site| {
             site.equals("id", shop.public_id)
+                .equals("name", "shop")
                 .equals("domain", "shop.example.com")
                 .equals("port", 8001)
                 .etc()
@@ -360,6 +364,7 @@ async fn a_rolled_back_deployment_explains_the_cause(app: Application) -> larave
         })
         .scope("site", |site| {
             site.equals("id", site_public_id)
+                .equals("name", "shop")
                 .equals("domain", "shop.example.com")
                 .etc()
         })

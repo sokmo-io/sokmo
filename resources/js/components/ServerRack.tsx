@@ -82,7 +82,8 @@ export function siteCell(site: SiteUnit, place?: string): Cell {
                 : '';
     return {
         id: site.id,
-        name: site.domain,
+        name: site.name,
+        domain: site.domain,
         state,
         stateLabel: cellLabel[state],
         detail,
@@ -127,7 +128,7 @@ export function StateWord({ tone, label, className }: { tone: Tone; label: strin
 }
 
 /**
- * One site as a row inside a panel: its state dot, the domain, a mono line
+ * One site as a row inside a panel: its state dot, name, domain, a mono line
  * of detail, and on the right its state in words and response time. Rows
  * take a hover fill; put them in a `divide-y` list inside a Card.
  */
@@ -143,7 +144,10 @@ export function RackUnit({ site, server }: { site: SiteUnit; server?: string }) 
             >
                 <i aria-hidden="true" className={cn('size-[7px] shrink-0 rounded-full', toneDot[cellTone[state]])} />
                 <span className="flex min-w-0 flex-auto flex-col gap-0.5">
-                    <span className="lg:truncate text-[13px] font-medium text-fg" title={site.domain}>
+                    <span className="truncate text-[13px] font-medium text-fg" title={site.name}>
+                        {site.name}
+                    </span>
+                    <span className="truncate text-[12px] text-fg-muted" title={site.domain}>
                         {site.domain}
                     </span>
                     <span className="truncate font-mono text-[11px] text-fg-subtle">
@@ -225,8 +229,12 @@ export function SiteHealthRows({ cells, highlight }: { cells: Cell[]; highlight?
                         )}
                     >
                         <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                            <span className="font-medium">{cell.name}</span>
-                            {cell.place && <p className="text-fg-muted">{cell.place}</p>}
+                            <span className="block truncate font-medium" title={cell.name}>
+                                {cell.name}
+                            </span>
+                            <p className="truncate text-fg-muted" title={cell.domain}>
+                                {[cell.domain, cell.place].filter(Boolean).join(' · ')}
+                            </p>
                         </div>
                         <div className="flex shrink-0 flex-col-reverse items-end text-right">
                             <span className="num text-fg-muted">{cell.detail}</span>
@@ -265,7 +273,9 @@ export function ServerCard({
     const failed = server.status === 'failed';
     const waiting = server.status === 'waiting';
     const settingUp = server.status === 'provisioning';
-    const own = [...(server.sites ?? [])].sort((a, b) => siteRank(a) - siteRank(b) || a.domain.localeCompare(b.domain));
+    const own = [...(server.sites ?? [])].sort(
+        (a, b) => siteRank(a) - siteRank(b) || a.name.localeCompare(b.name) || a.domain.localeCompare(b.domain),
+    );
     const total = provisionLabels.length;
     const done = Math.min(Math.max(server.provision_step, 0), total);
     const measured = [server.cpu_percent, server.mem_used_percent, server.disk_used_percent].some(

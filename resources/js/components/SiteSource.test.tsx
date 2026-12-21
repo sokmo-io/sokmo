@@ -2,6 +2,7 @@ import { renderToStaticMarkup as render } from 'react-dom/server';
 import { beforeEach, expect, it, vi } from 'vite-plus/test';
 import { SshAccessCard } from './SshAccessCard';
 import Create from '@/pages/Sites/Create';
+import Show from '@/pages/Sites/Show';
 import { DnsAnswer, RepositoryRows, temporaryAddress, workflowFile, type Detection } from './SiteSource';
 
 const state = vi.hoisted(() => ({
@@ -12,6 +13,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock('@inertiajs/react', () => ({
     Link: 'a',
+    usePoll: () => ({ start: vi.fn(), stop: vi.fn() }),
     usePage: () => ({ url: state.url, props: {} }),
     useForm: (data: object) => ({
         data: state.selected ? { ...data, repository: 'acme/shop', branch: 'trunk' } : data,
@@ -59,6 +61,7 @@ it('selects the repo default and only ready server, hiding detected fields and a
     const html = render(
         <Create reserved_names={['root']} github_connected servers={[server, { ...second, status: 'failed' }]} />,
     );
+    expect(html).toMatch(/Site details.*?>Name<\/label><input[^>]*name="name"[^>]*value="shop".*?>Branch<\/label>/s);
     expect(html).toContain('value="trunk" selected=""');
     expect(html).toContain('value="one" selected=""');
     expect(html).toContain('>Change<');
@@ -144,4 +147,26 @@ it('shows the shared SSH login and the site that owns an inherited grant', () =>
     expect(html).toContain('This key also gives access to shop.test.');
     expect(html).toContain('Granted on shop.test');
     expect(html).not.toContain('>Remove<');
+});
+
+it('shows the site name as the heading with the status and a separate domain link', () => {
+    state.url = '/sites/shop?tab=settings';
+    const html = render(
+        <Show
+            site={{ id: 'shop', name: 'Storefront', domain: 'shop.example.com', runtime: 'rust', status: 'up' }}
+            deployments={[]}
+            daemons={[]}
+            pulse={[]}
+            releases_kept={0}
+            rollback_target={null}
+            can_manage
+            can_deploy={false}
+            uptime_days={[]}
+            latest_steps={[]}
+        />,
+    );
+    expect(html).toMatch(/Site settings.*?>Name<\/label><input[^>]*value="Storefront"/s);
+    expect(html).toMatch(
+        /<h1[^>]*>.*?title="Storefront">Storefront<\/span>.*?<\/h1>.*?Up.*?href="https:\/\/shop.example.com".*?>shop.example.com<\/span>/s,
+    );
 });

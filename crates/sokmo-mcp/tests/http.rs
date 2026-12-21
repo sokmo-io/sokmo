@@ -41,6 +41,7 @@ fn release(id: i64, sha: &str) -> Release {
 fn site(id: i64, domain: &str, server_id: i64) -> Site {
     Site {
         id,
+        name: "Shop".to_owned(),
         domain: domain.to_owned(),
         server_id,
         server_name: "sg-prod-1".to_owned(),
@@ -271,6 +272,7 @@ async fn a_read_call_returns_only_the_callers_team() {
     assert_eq!(result["isError"], false);
     let sites = result["structuredContent"]["sites"].as_array().expect("sites");
     assert_eq!(sites.len(), 1);
+    assert_eq!(sites[0]["name"], "Shop");
     assert_eq!(sites[0]["domain"], "shop.example.com");
     assert_eq!(sites[0]["last_check"]["status_code"], 200);
 
@@ -279,6 +281,20 @@ async fn a_read_call_returns_only_the_callers_team() {
     assert_eq!(entries[0].tool, "list_sites");
     assert_eq!(entries[0].actor_name, "claude-read");
     assert_eq!(entries[0].outcome, AuditOutcome::Succeeded);
+}
+
+#[tokio::test]
+async fn site_status_returns_the_display_name_and_domain() {
+    let fixture = fixture();
+    let (_, body) = post(
+        &fixture.service,
+        Some(READ_TOKEN),
+        call(3, "site_status", json!({ "site_id": 10 })),
+    )
+    .await;
+    let site = &body["result"]["structuredContent"]["site"];
+    assert_eq!(site["name"], "Shop");
+    assert_eq!(site["domain"], "shop.example.com");
 }
 
 #[tokio::test]

@@ -466,6 +466,8 @@ pub struct HealthCheck {
 pub struct Site {
     /// The site's id.
     pub id: i64,
+    /// The site’s display name.
+    pub name: String,
     /// The domain.
     pub domain: String,
     /// The server the site runs on.
@@ -653,6 +655,8 @@ pub struct DnsStatus {
 pub struct NewSite {
     /// Ready server from list_servers.
     pub server_id: i64,
+    /// Display name, 1 to 60 characters.
+    pub name: String,
     /// Host name without a scheme.
     pub domain: String,
     /// Owner/name.

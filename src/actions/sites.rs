@@ -131,6 +131,8 @@ pub struct NewSite {
     pub user_name: Option<String>,
     #[fill(skip)]
     pub share_with: Option<Uuid>,
+    #[validate(required, max_length(60), not_regex(r"\p{Cc}").message("Remove control characters from the site name."))]
+    pub name: String,
     #[transform(lowercase)]
     #[validate(
         required,

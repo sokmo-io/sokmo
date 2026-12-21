@@ -149,6 +149,7 @@ function workspaceHistory() {
             const before = seenSites.get(value.id);
             seenSites.set(value.id, {
                 id: value.id,
+                name: str(value.name) ?? value.domain,
                 domain: value.domain,
                 status: str(value.status) ?? before?.status,
                 server_name: str(value.server_name) ?? serverName ?? before?.server_name,
@@ -200,8 +201,8 @@ function workspaceHistory() {
             recordRecent({
                 key: `site-${site.id}`,
                 kind: 'site',
-                label: site.domain,
-                hint: str(site.server_name),
+                label: str(site.name) ?? site.domain,
+                hint: site.domain,
                 href: `/sites/${site.id}`,
                 tone: lookFor(siteStatus, str(site.status)).tone,
             });
@@ -220,12 +221,12 @@ function workspaceHistory() {
                 tone: lookFor(serverStatus, str(server.status)).tone,
             });
         } else if (component === 'Deployments/Show' && deployment && typeof deployment.id === 'string') {
-            const domain = site && typeof site.domain === 'string' ? site.domain : 'a site';
+            const name = str(site?.name) ?? 'a site';
             recordRecent({
                 key: `deployment-${deployment.id}`,
                 kind: 'deployment',
-                label: `Deploy ${shortSha(str(deployment.sha))} of ${domain}`,
-                hint: str(deployment.message),
+                label: `Deploy ${shortSha(str(deployment.sha))} of ${name}`,
+                hint: [site?.domain, str(deployment.message)].filter(Boolean).join(' · '),
                 href: `/deployments/${deployment.id}`,
             });
         }
@@ -438,14 +439,15 @@ export function CommandPalette() {
         const list: Command[] = [];
 
         for (const recent of recents) {
+            const site = recent.kind === 'site' ? sites.get(recent.key.slice(5)) : undefined;
             list.push({
                 id: `recent-${recent.key}`,
                 group: 'Recent',
-                label: recent.label,
-                hint: recent.hint,
+                label: site?.name ?? recent.label,
+                hint: site?.domain ?? recent.hint,
                 tone: recent.tone,
                 icon: recent.kind === 'deployment' ? 'deploy' : undefined,
-                site: recent.kind === 'site' ? sites.get(recent.key.slice(5)) : undefined,
+                site,
                 typedOnly: false,
                 run: visit(recent.href),
             });
@@ -457,8 +459,8 @@ export function CommandPalette() {
                 list.push({
                     id: `look-site-${site.id}`,
                     group: 'Needs a look',
-                    label: site.domain,
-                    hint: [site.server_name, lookFor(siteStatus, site.status).label.toLowerCase()]
+                    label: site.name,
+                    hint: [site.domain, lookFor(siteStatus, site.status).label.toLowerCase()]
                         .filter(Boolean)
                         .join(' · '),
                     tone: lookFor(siteStatus, site.status).tone,
@@ -592,52 +594,52 @@ export function CommandPalette() {
             list.push({
                 id: `site-${site.id}`,
                 group: 'Sites',
-                label: site.domain,
-                hint: [site.server_name, look?.label.toLowerCase()].filter(Boolean).join(' · ') || undefined,
+                label: site.name,
+                hint: site.domain,
                 tone: look?.tone ?? 'neutral',
-                keywords: 'open site',
+                keywords: `open site ${site.server_name ?? ''} ${look?.label ?? ''}`,
                 site,
                 run: visit(`/sites/${site.id}`),
             });
             const verbs: Array<Omit<Command, 'group' | 'typedOnly'>> = [
                 {
                     id: `deploy-${site.id}`,
-                    label: `Deploy ${site.domain}`,
+                    label: `Deploy ${site.name}`,
                     icon: 'deploy',
                     keywords: 'ship release',
                     run: () => deploySite(site),
                 },
                 {
                     id: `rollback-${site.id}`,
-                    label: `Roll back ${site.domain}`,
+                    label: `Roll back ${site.name}`,
                     icon: 'rollback',
                     keywords: 'revert undo previous release',
                     run: () => rollBackSite(site),
                 },
                 {
                     id: `log-${site.id}`,
-                    label: `Open the last deploy of ${site.domain}`,
+                    label: `Open the last deploy of ${site.name}`,
                     icon: 'logs',
                     keywords: 'log latest deployment',
                     run: visit(`/sites/${site.id}?open=latest`),
                 },
                 {
                     id: `restart-${site.id}`,
-                    label: `Restart the worker of ${site.domain}`,
+                    label: `Restart the worker of ${site.name}`,
                     icon: 'rollback',
                     keywords: 'queue worker daemon process restart',
                     run: visit(`/sites/${site.id}?confirm=restart-worker`),
                 },
                 {
                     id: `env-${site.id}`,
-                    label: `Environment of ${site.domain}`,
+                    label: `Environment of ${site.name}`,
                     icon: 'env',
                     keywords: 'env keys secrets variables',
                     run: visit(`/sites/${site.id}/environment`),
                 },
                 {
                     id: `copy-domain-${site.id}`,
-                    label: `Copy the domain ${site.domain}`,
+                    label: `Copy the domain of ${site.name}`,
                     icon: Clipboard,
                     keywords: 'copy clipboard',
                     run: () => copyText(site.domain, site.domain),
@@ -647,14 +649,14 @@ export function CommandPalette() {
                 const sha = site.release_sha;
                 verbs.push({
                     id: `copy-sha-${site.id}`,
-                    label: `Copy the SHA of ${site.domain}`,
-                    hint: shortSha(sha),
+                    label: `Copy the SHA of ${site.name}`,
+                    hint: `${site.domain} · ${shortSha(sha)}`,
                     icon: Clipboard,
                     keywords: 'copy clipboard commit release sha',
                     run: () => copyText(sha, shortSha(sha)),
                 });
             }
-            verbs.forEach((verb) => list.push({ ...verb, group: 'Actions', typedOnly: true }));
+            verbs.forEach((verb) => list.push({ hint: site.domain, ...verb, group: 'Actions', typedOnly: true }));
         }
 
         for (const server of servers.values()) {
@@ -1017,14 +1019,20 @@ export function CommandPalette() {
                                                         />
                                                     ) : null}
                                                 </span>
-                                                <span className="min-w-0 flex-auto truncate text-[13px]">
+                                                <span
+                                                    title={command.label}
+                                                    className="min-w-0 flex-auto truncate text-[13px]"
+                                                >
                                                     <Highlighted
                                                         text={command.label}
                                                         hits={results.hits.get(command.id) ?? new Set()}
                                                     />
                                                 </span>
                                                 {command.hint && (
-                                                    <span className="max-w-[40%] shrink-0 truncate font-mono text-[11px] text-fg-subtle">
+                                                    <span
+                                                        title={command.hint}
+                                                        className="max-w-[40%] shrink-0 truncate font-mono text-[11px] text-fg-subtle"
+                                                    >
                                                         {command.hint}
                                                     </span>
                                                 )}

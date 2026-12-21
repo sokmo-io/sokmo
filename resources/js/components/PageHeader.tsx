@@ -26,6 +26,7 @@ export interface Crumb {
 
 interface PageHeaderProps {
     title: ReactNode;
+    truncateTitle?: boolean;
     /** A line icon shown before the title on wider screens. */
     icon?: IconSource;
     crumbs?: Crumb[];
@@ -72,7 +73,7 @@ function Crumbs({
                 </Link>
             )}
             {!mobile && (
-                <ol className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px] text-fg-muted">
+                <ol className="flex min-w-0 items-center gap-x-2 text-[13px] text-fg-muted">
                     {crumbs.map((crumb, index) => (
                         <li
                             key={`${crumb.label}-${index}`}
@@ -86,12 +87,14 @@ function Crumbs({
                             {crumb.href ? (
                                 <Link
                                     href={crumb.href}
-                                    className="-mx-1 rounded-sm px-1 py-0.5 hover:text-fg hover:underline hover:decoration-line-strong hover:underline-offset-4"
+                                    title={crumb.label}
+                                    className="-mx-1 truncate rounded-sm px-1 py-0.5 hover:text-fg hover:underline hover:decoration-line-strong hover:underline-offset-4"
                                 >
                                     {crumb.label}
                                 </Link>
                             ) : (
                                 <span
+                                    title={crumb.label}
                                     aria-current={index === crumbs.length - 1 ? 'page' : undefined}
                                     className="truncate aria-[current=page]:font-medium aria-[current=page]:text-fg"
                                 >
@@ -116,6 +119,7 @@ function Crumbs({
  */
 export function PageHeader({
     title,
+    truncateTitle,
     crumbs,
     backLink,
     description,
@@ -145,7 +149,8 @@ export function PageHeader({
                 <div className="flex min-w-0 flex-[1_1_auto] flex-col gap-[5px]">
                     <div
                         className={cn(
-                            'flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5',
+                            'flex min-w-0 items-center gap-x-2.5 gap-y-1.5',
+                            !truncateTitle && 'flex-wrap',
                             compact && 'max-lg:sr-only',
                         )}
                     >

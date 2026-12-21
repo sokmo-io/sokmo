@@ -63,7 +63,7 @@ function headline(fleet: FleetCounts, summary: OverviewSummary, sites: Located[]
         if (down === 1 && downSites[0]) {
             const others = total - 1;
             return {
-                title: `${downSites[0].domain} is down.`,
+                title: `${downSites[0].name} is down.`,
                 lead:
                     others > 0
                         ? `It is failing its health check; the other ${plural(others, 'site')} ${others === 1 ? 'is' : 'are'} fine. If a deploy caused it, Sokmo rolls it back by itself.`
@@ -110,7 +110,7 @@ function headline(fleet: FleetCounts, summary: OverviewSummary, sites: Located[]
                 deploying > 1
                     ? `${deploying} sites are deploying.`
                     : first
-                      ? `${first.domain} is deploying${sha ? ` ${shortSha(sha)}` : ''}.`
+                      ? `${first.name} is deploying${sha ? ` ${shortSha(sha)}` : ''}.`
                       : 'A deploy is running.',
             lead: 'Health is checked before a release goes live. A bad answer puts the last good release back.',
             tone: 'info',
@@ -165,6 +165,7 @@ interface Attention {
     tone: Tone;
     href: string;
     name: string;
+    domain?: string;
     /** What shows it: the failing answer, the release, the step. */
     evidence: string;
     /** Where it lives, e.g. the server. */
@@ -197,7 +198,8 @@ function attentionItems(sites: Located[], servers: ServerSummary[]): Attention[]
                 kind: site.status === 'down' ? 'down' : 'deploying',
                 tone: site.status === 'down' ? 'bad' : 'info',
                 href: `/sites/${site.id}`,
-                name: site.domain,
+                name: site.name,
+                domain: site.domain,
                 evidence: siteEvidence(site),
                 place: server.name,
                 mono: true,
@@ -322,7 +324,9 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
     const sites: Located[] = servers
         .flatMap((server) => (server.sites ?? []).map((site) => ({ site, server })))
         .sort((a, b) => siteRank(a.site) - siteRank(b.site));
-    const byId = [...sites].sort((a, b) => a.site.domain.localeCompare(b.site.domain));
+    const byId = [...sites].sort(
+        (a, b) => a.site.name.localeCompare(b.site.name) || a.site.domain.localeCompare(b.site.domain),
+    );
     const head = headline(fleet, summary, sites);
     const attention = attentionItems(sites, servers);
     const slow = sites.filter(({ site }) => isSlow(site));
@@ -410,7 +414,7 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                     meta={
                         top ? (
                             <>
-                                {top.name} · {top.evidence}
+                                {top.domain ?? top.name} · {top.evidence}
                                 {attention.length > 1 && ` · ${plural(attention.length - 1, 'more thing')} below`}
                             </>
                         ) : undefined
@@ -418,7 +422,7 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                     actions={
                         failing && fleet.down === 1 && fleet.downSites[0] ? (
                             <Button size="sm" href={`/sites/${fleet.downSites[0].id}`} variant="default">
-                                Open {fleet.downSites[0].domain}
+                                Open site
                             </Button>
                         ) : failing && fleet.down > 1 ? (
                             <Button size="sm" href="/sites?status=down" variant="default">
@@ -640,7 +644,7 @@ function Kpis({
                 tone="info"
                 value={fleet.deploying}
                 unit="now"
-                foot={deploying[0] ? deploying[0].site.domain : 'nothing running'}
+                foot={deploying[0] ? deploying[0].site.name : 'nothing running'}
             />
             <Kpi
                 label="Deploys today"
@@ -795,7 +799,8 @@ function NeedsALook({
             kind: 'slow' as unknown as AttentionKind,
             tone: 'warn' as Tone,
             href: `/sites/${site.id}`,
-            name: site.domain,
+            name: site.name,
+            domain: site.domain,
             evidence: `${site.response_ms} ms`,
             place: server.name,
             siteId: site.id,
@@ -858,7 +863,15 @@ function NeedsALook({
                                         onBlur={() => onHover(null)}
                                         className="stretch-link min-w-0 truncate text-[12.5px] text-fg"
                                     >
-                                        {item.name}
+                                        <span className="block truncate">{item.name}</span>
+                                        {item.domain && (
+                                            <span
+                                                className="block truncate text-[11px] text-fg-muted"
+                                                title={item.domain}
+                                            >
+                                                {item.domain}
+                                            </span>
+                                        )}
                                     </Link>
                                     <span
                                         className="ml-auto min-w-0 max-w-[55%] shrink truncate text-right font-mono text-[11px] text-fg-muted"

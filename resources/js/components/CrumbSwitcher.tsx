@@ -37,7 +37,9 @@ export function CrumbSwitcher({
     const listId = useId();
 
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-    const shown = items.filter((item) => words.every((word) => item.label.toLowerCase().includes(word))).slice(0, 50);
+    const shown = items
+        .filter((item) => words.every((word) => [item.label, item.hint].join(' ').toLowerCase().includes(word)))
+        .slice(0, 50);
     const at = Math.min(active, Math.max(shown.length - 1, 0));
 
     useEffect(() => {
@@ -142,6 +144,7 @@ export function CrumbSwitcher({
                             >
                                 {item.tone && <StatusMark tone={item.tone} size={8} pulse={false} />}
                                 <span
+                                    title={item.label}
                                     className={cn(
                                         'min-w-0 flex-1 truncate font-mono text-[12px]',
                                         item.current ? 'font-medium text-fg' : 'text-fg',
@@ -150,7 +153,12 @@ export function CrumbSwitcher({
                                     {item.label}
                                 </span>
                                 {item.hint && (
-                                    <span className="shrink-0 font-mono text-[10.5px] text-fg-subtle">{item.hint}</span>
+                                    <span
+                                        title={item.hint}
+                                        className="max-w-[55%] truncate font-mono text-[10.5px] text-fg-subtle"
+                                    >
+                                        {item.hint}
+                                    </span>
                                 )}
                             </div>
                         ))}

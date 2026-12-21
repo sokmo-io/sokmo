@@ -21,7 +21,7 @@ pub async fn deploy_finished(
     failed_step: Option<&str>,
     reason: Option<&str>,
 ) {
-    let domain = &site.domain;
+    let name = &site.name;
     let sha = release.short_sha();
     let by = started_by(deployment);
     let step = failed_step.map(step_label).unwrap_or_else(|| "a step".to_owned());
@@ -33,13 +33,13 @@ pub async fn deploy_finished(
     let (event, title, mut text, severity) = match (deployment.status, is_rollback) {
         (DeploymentStatus::Succeeded, false) => (
             EventType::DeploySucceeded,
-            format!("Deployed {sha} to {domain}"),
+            format!("Deployed {sha} to {name}"),
             format!("/up answered 200. {by}."),
             Severity::Success,
         ),
         (DeploymentStatus::Succeeded, true) => (
             EventType::DeployRolledBack,
-            format!("{domain} is back on {sha}"),
+            format!("{name} is back on {sha}"),
             format!("The rollback finished and /up answers 200. {by}."),
             Severity::Info,
         ),
@@ -49,34 +49,34 @@ pub async fn deploy_finished(
             } else {
                 EventType::DeployRolledBack
             },
-            format!("Rolled back {domain}"),
+            format!("Rolled back {name}"),
             format!("Rolled back, but the previous release is failing too: the server may be the problem. {by}."),
             Severity::Danger,
         ),
         (DeploymentStatus::Failed, true) if deployment.restored_healthy == Some(true) => (
             EventType::DeployFailed,
-            format!("{domain} is back on {sha}"),
+            format!("{name} is back on {sha}"),
             format!("The previous release is healthy again, but {step} failed: {reason}. {by}."),
             Severity::Warning,
         ),
         (DeploymentStatus::Failed, false) if deployment.cause.as_deref() == Some("server") => (
             EventType::DeployFailed,
-            format!("Deploy of {sha} to {domain} failed"),
+            format!("Deploy of {sha} to {name} failed"),
             format!("Not rolled back: the server has a problem. {by}."),
             Severity::Warning,
         ),
         (DeploymentStatus::RolledBack, _) => (
             EventType::DeployRolledBack,
-            format!("Rolled back {domain}"),
+            format!("Rolled back {name}"),
             format!("{sha} failed at {step}. The previous release is back, and it answers /up again. {by}."),
             Severity::Warning,
         ),
         (_, rollback) => (
             EventType::DeployFailed,
             if rollback {
-                format!("Rolling {domain} back to {sha} failed")
+                format!("Rolling {name} back to {sha} failed")
             } else {
-                format!("Deploy of {sha} to {domain} failed")
+                format!("Deploy of {sha} to {name} failed")
             },
             if site_up {
                 format!("It stopped at {step}: {reason}. The release that was live still is. {by}.")
@@ -92,7 +92,7 @@ pub async fn deploy_finished(
             text.push_str(&format!(" {}. {}", finding.message, finding.action));
         }
     }
-    let mut facts = vec![Fact::new("Site", domain.as_str()), Fact::new("Release", sha)];
+    let mut facts = vec![Fact::new("Site", site.domain.as_str()), Fact::new("Release", sha)];
     if let Some(step) = failed_step {
         facts.push(Fact::new("Step", step_label(step)));
     }
@@ -171,7 +171,7 @@ pub fn site_down(site: &Site, failures: u32, status_code: i32) -> Notice {
         event: EventType::SiteDown,
         also: None,
         message: Message {
-            title: format!("{} is down", site.domain),
+            title: format!("{} is down", site.name),
             text: format!(
                 "GET {} failed {failures} checks in a row; the last one got {last}. Checks continue every minute; you'll hear when it's back.",
                 site.health_path
@@ -195,7 +195,7 @@ pub fn site_recovered(site: &Site, down_for: Option<Duration>) -> Notice {
         event: EventType::SiteRecovered,
         also: None,
         message: Message {
-            title: format!("{} is back up", site.domain),
+            title: format!("{} is back up", site.name),
             text,
             severity: Severity::Success,
             url: Some(panel_url(&format!("/sites/{}", site.public_id))),

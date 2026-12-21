@@ -86,14 +86,15 @@ it('keeps list filters on the back link and the unfiltered breadcrumb available'
     expect(html).toMatch(/href="\/sites\?status=down".*?Back to Sites.*?size-11.*?href="\/sites"/s);
 });
 
-it('links a small fleet by domain with its host, latency and state', () => {
+it('links a small fleet by name and domain with its host, latency and state', () => {
     const html = render(
         <SiteHealthRows
             cells={[
                 {
                     id: 1,
                     href: '/sites/1',
-                    name: 'shop.test',
+                    name: 'Store',
+                    domain: 'shop.test',
                     place: 'web-01',
                     state: 'ok',
                     stateLabel: 'Healthy',
@@ -102,7 +103,7 @@ it('links a small fleet by domain with its host, latency and state', () => {
             ]}
         />,
     );
-    expect(html).toMatch(/href="\/sites\/1".*?shop.test.*?web-01.*?41 ms.*?Healthy/s);
+    expect(html).toMatch(/href="\/sites\/1".*?Store.*?shop.test.*?web-01.*?41 ms.*?Healthy/s);
 });
 
 it('keeps the settings breadcrumb separate from the filtered app page behind the back arrow', () => {
@@ -131,6 +132,7 @@ it('pairs the sign-in column with what Sokmo does, not a decorative fleet', () =
 it.each([1, 5, 6])('keeps named rows through five sites on the shared server card (%i sites)', (count) => {
     const sites = Array.from({ length: count }, (_, i) => ({
         id: String(i),
+        name: 'Site ' + i,
         domain: 'site' + i + '.test',
         runtime: 'go' as const,
         status: 'up' as const,

@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vite-plus/test';
 import { domainFrom } from '@/lib/validate';
 import { checkUserName, SiteUser, suggestUser } from './SiteUser';
 
-const sites = [{ id: 'abc', domain: 'shop.test', user: 'store' }];
+const sites = [{ id: 'abc', name: 'Shop', domain: 'shop.test', user: 'store' }];
 const reserved = ['root', 'postgres', 'admin'];
 
 it('checks the same names and suggests a valid first label with space for the suffix', () => {
@@ -39,7 +39,7 @@ it('shows the name field on change and a warning only for a shared user', () => 
     expect(custom).toContain('value="store"');
     expect(custom).not.toContain('Both sites');
     const shared = render(<SiteUser name={null} shareWith="abc" sites={sites} change={vi.fn()} />);
-    expect(shared).toContain('shop.test · store');
+    expect(shared).toContain('Shop · shop.test · store');
     expect(shared).toContain(
         'SSH access given to this user works for both, and anyone with access can change either site&#x27;s code.',
     );

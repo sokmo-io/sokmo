@@ -22,7 +22,12 @@ import { Card, CardHeader } from '@/components/Card';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { Choice, Field, Select, TextInput } from '@/components/Field';
 import { PageHeader } from '@/components/PageHeader';
-import { hasSettingsError, SiteSettingsFields, type SiteSettingsValue } from '@/components/SiteSettingsFields';
+import {
+    hasSettingsError,
+    SiteNameField,
+    SiteSettingsFields,
+    type SiteSettingsValue,
+} from '@/components/SiteSettingsFields';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useQueryParam } from '@/hooks/useQueryParam';
 import { checkDomain, checkPath, checkPort, checkRequired, compact, domainFrom, type Errors } from '@/lib/validate';
@@ -35,6 +40,7 @@ interface SiteForm extends SiteSettingsValue {
     server_id: PublicId;
     user_name: string | null;
     share_with: string | null;
+    name: string | null;
     domain: string;
     repository: string;
     branch: string;
@@ -50,6 +56,7 @@ type SiteField = Exclude<keyof SiteForm, keyof SiteSettingsValue>;
 function check(data: SiteForm, server: ServerOption | undefined, reserved: string[]): Errors<SiteField> {
     return compact<SiteField>({
         server_id: data.server_id === '' ? 'Pick the server this site runs on.' : undefined,
+        name: checkRequired(data.name ?? '', 'a site name'),
         domain: checkDomain(data.domain),
         user_name:
             data.share_with === null && data.user_name !== null
@@ -104,6 +111,7 @@ export default function SitesCreate({ servers, github_connected, reserved_names 
         server_id: preselected,
         user_name: null,
         share_with: null,
+        name: null,
         domain: typedDomain,
         repository: '',
         branch: '',
@@ -133,16 +141,18 @@ export default function SitesCreate({ servers, github_connected, reserved_names 
     const binary_name = binaryTouched
         ? form.data.binary_name
         : (source.data?.binary ?? binaryFromRepository(repository));
-    const values = { ...form.data, domain: domainFrom(domain), runtime, binary_name, user_name };
+    const name = form.data.name ?? repository.split('/').at(-1)?.slice(0, 60) ?? '';
+    const values = { ...form.data, name, domain: domainFrom(domain), runtime, binary_name, user_name };
     const showFields = editing || form.errors.binary_name || form.errors.runtime;
     const hasBranch = branches.data?.branches.includes(branch);
     function choose(repo: Repository) {
         setEditing(false);
         setRuntimeTouched(false);
         setBinaryTouched(false);
-        form.clearErrors('repository', 'branch', 'runtime', 'binary_name');
+        form.clearErrors('name', 'repository', 'branch', 'runtime', 'binary_name');
         form.setData((data) => ({
             ...data,
+            name: null,
             repository: repo.full_name,
             branch: repo.default_branch,
             runtime: 'rust',
@@ -195,6 +205,7 @@ export default function SitesCreate({ servers, github_connected, reserved_names 
         }
         form.transform(({ port, ...rest }) => ({
             ...rest,
+            name: name.trim(),
             domain: values.domain,
             runtime,
             binary_name,
@@ -360,6 +371,11 @@ export default function SitesCreate({ servers, github_connected, reserved_names 
                     <CardHeader id="site-details-title" title="Site details" icon="site" />
                     <form ref={formRef} onSubmit={submit} className="flex flex-col" noValidate>
                         <div className="flex flex-col gap-5 border-t border-line px-4 pt-4 pb-5">
+                            <SiteNameField
+                                value={name}
+                                onChange={(value) => set('name', value)}
+                                error={form.errors.name}
+                            />
                             <div className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
                                 <span className="font-mono text-fg [overflow-wrap:anywhere]">{repository}</span>
                                 <Button variant="default" size="sm" onClick={() => set('repository', '')}>

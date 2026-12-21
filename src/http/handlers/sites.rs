@@ -5,12 +5,12 @@ use laravel::model::update;
 use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
-use laravel::validation::invalid;
+use laravel::validation::{Sometimes, invalid};
 use serde::Serialize;
 use serde_json::json;
 
 pub use crate::actions::sites::NewSite;
-use crate::actions::sites::{check_hostnames, check_port, one_worker};
+use crate::actions::sites::{check_hostnames, check_port};
 use crate::http::daily;
 use crate::http::handlers::deployments::step_timeline;
 use crate::http::resources::{PulseCheck, SiteDetail, pulse_strip, recent_checks, release_sha};
@@ -22,15 +22,16 @@ use crate::models::{
 
 const DEPLOYMENTS_SHOWN: u64 = 20;
 
-/// The domains, workers and queues of a site that exists (`PUT /sites/{site}`)...
+/// The name, domains, workers and queues of a site that exists (`PUT /sites/{site}`)...
 #[laravel::input(fills = Site)]
 #[validate(authorize(SitePolicy::update, route))]
 pub struct SiteSettings {
+    #[validate(required, max_length(60), not_regex(r"\p{Cc}").message("Remove control characters from the site name."))]
+    pub name: Sometimes<String>,
     #[fill(skip)]
     #[validate(between(1024, 65535))]
     pub port: Option<i32>,
     /// Other domains that serve the same app, such as `shop.example.net`. No wildcards...
-    #[serde(default)]
     #[transform(lowercase)]
     #[validate(
         max_items(20),
@@ -41,16 +42,13 @@ pub struct SiteSettings {
                 .message("Enter each alias as a domain without https:// or a path, like shop.example.net.")
         )
     )]
-    pub aliases: Vec<String>,
+    pub aliases: Sometimes<Vec<String>>,
     /// Redirect `www.<domain>` to the domain (or the apex to a `www.` domain)...
-    #[serde(default)]
-    pub www_redirect: bool,
+    pub www_redirect: Sometimes<bool>,
     /// How many queue worker processes run...
-    #[serde(default = "one_worker")]
     #[validate(between(1, 8))]
-    pub workers: i16,
+    pub workers: Sometimes<i16>,
     /// The queues the workers take jobs from, in priority order (`--queue=high,default`)...
-    #[serde(default)]
     #[validate(
         max_items(10),
         distinct,
@@ -60,12 +58,13 @@ pub struct SiteSettings {
                 .message("Use letters, digits, dots, dashes and underscores, like high or emails.")
         )
     )]
-    pub queues: Vec<String>,
+    pub queues: Sometimes<Vec<String>>,
 }
 
 #[derive(Serialize)]
 struct SiteRow {
     id: Uuid,
+    name: String,
     domain: String,
     runtime: Runtime,
     server_name: String,
@@ -83,6 +82,7 @@ struct SiteRow {
 #[derive(Serialize)]
 struct ShareOption {
     id: Uuid,
+    name: String,
     domain: String,
     user: String,
 }
@@ -143,6 +143,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
             release_sha: release_sha(&site),
             last_deploy_at: site.latest_deployment.as_ref().map(|deployment| deployment.created_at),
             response_ms: site.latest_check.as_ref().and_then(|check| check.response_ms),
+            name: site.name,
             domain: site.domain,
             runtime: site.runtime,
             server_name: site.server.name.clone(),
@@ -172,6 +173,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
             .filter(|site| crate::actions::sites::can_share(&server, site))
             .map(|site| ShareOption {
                 id: site.public_id,
+                name: site.name.clone(),
                 domain: site.domain.clone(),
                 user: site.unix_user(),
             })
@@ -284,7 +286,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut site: Site) -> l
     let can_deploy = user.can(SitePolicy::deploy, &site).await?;
     let ssh_access = crate::http::handlers::site_ssh_keys::SshAccess::load(&site, can_manage).await?;
 
-    head::merge(Head::new().title(&site.domain));
+    head::merge(Head::new().title(&site.name));
 
     Ok(inertia::render(
         "Sites/Show",
@@ -306,45 +308,78 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut site: Site) -> l
     ))
 }
 
-/// Saves the site's aliases, www redirect, workers and queues, then queues the setup again so the
-/// server's Caddy block and worker units follow...
+/// Only changes to the server configuration need another setup run.
 pub async fn update(
     Authenticated(user): Authenticated<User>,
     mut site: Site,
     Valid(input): Valid<SiteSettings>,
 ) -> laravel::Result<Redirect> {
-    check_hostnames(
-        Some(site.id),
-        site.server_id,
-        site.team_id,
-        &site.domain,
-        &input.aliases,
-        input.www_redirect,
-    )
-    .await?;
+    let port = input.port.unwrap_or(site.port);
+    let aliases = input.aliases.present().unwrap_or(&site.aliases.0);
+    let www_redirect = input.www_redirect.present().copied().unwrap_or(site.www_redirect);
+    let reconfigure = port != site.port
+        || aliases != &site.aliases.0
+        || www_redirect != site.www_redirect
+        || input.workers.present().is_some_and(|workers| *workers != site.workers)
+        || input.queues.present().is_some_and(|queues| queues != &site.queues.0);
 
-    db::transaction(async |_| {
-        let server = Server::query()
-            .filter(Server::id.eq(site.server_id))
-            .lock_for_update()
-            .first_or_fail()
-            .await?;
-        if server.switching_agent {
-            invalid!(domain => "Wait for the server to finish switching to the agent.");
-        }
-        let port = input.port.unwrap_or(site.port);
+    if reconfigure {
+        check_hostnames(
+            Some(site.id),
+            site.server_id,
+            site.team_id,
+            &site.domain,
+            aliases,
+            www_redirect,
+        )
+        .await?;
+    }
+    if reconfigure || input.port.is_some() {
         check_port(port)?;
-        if Site::query()
-            .filter(Site::server_id.eq(server.id) & Site::id.ne(site.id) & Site::port.eq(port))
-            .exists()
-            .await?
-        {
-            invalid!(port => "Another site on this server uses this port. Pick another.");
+    }
+
+    let old_name = site.name.clone();
+    db::transaction(async |_| {
+        if reconfigure {
+            let server = Server::query()
+                .filter(Server::id.eq(site.server_id))
+                .lock_for_update()
+                .first_or_fail()
+                .await?;
+            if server.switching_agent {
+                invalid!(domain => "Wait for the server to finish switching to the agent.");
+            }
+            if Site::query()
+                .filter(Site::server_id.eq(server.id) & Site::id.ne(site.id) & Site::port.eq(port))
+                .exists()
+                .await?
+            {
+                invalid!(port => "Another site on this server uses this port. Pick another.");
+            }
+            update!(site { port, ..&input }).await?;
+        } else if let Some(name) = input.name.present().filter(|name| **name != old_name) {
+            update!(site { name }).await?;
         }
-        update!(site { port, ..&input }).await?;
+
+        if site.name != old_name {
+            AuditLog::user(
+                &user,
+                "site.rename",
+                &site.domain,
+                "succeeded",
+                Some(json!({ "from": old_name, "to": site.name })),
+            )
+            .await?;
+        }
         Ok(())
     })
     .await?;
+
+    if !reconfigure {
+        inertia::flash("success", "Site settings saved.")?;
+        return Ok(redirect!(show, &site));
+    }
+
     if site.setup_status != SetupStatus::Pending {
         SetUpSite { site: site.clone() }.dispatch().await?;
     }
@@ -356,10 +391,10 @@ pub async fn update(
         "succeeded",
         Some(json!({
             "port": site.port,
-            "aliases": input.aliases,
-            "www_redirect": input.www_redirect,
-            "workers": input.workers,
-            "queues": input.queues,
+            "aliases": site.aliases,
+            "www_redirect": site.www_redirect,
+            "workers": site.workers,
+            "queues": site.queues,
         })),
     )
     .await?;

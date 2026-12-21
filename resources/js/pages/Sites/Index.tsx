@@ -45,7 +45,7 @@ const statusRank: Record<string, number> = { down: 0, deploying: 1, waiting: 2, 
 const SEARCH_FROM = 6;
 
 function compare(sort: SortKey, a: SiteRow, b: SiteRow): number {
-    const byName = a.domain.localeCompare(b.domain);
+    const byName = a.name.localeCompare(b.name) || a.domain.localeCompare(b.domain);
     switch (sort) {
         case 'name':
             return byName;
@@ -130,7 +130,7 @@ export default function SitesIndex({ sites, can_deploy }: SitesIndexPageProps) {
                     return false;
                 }
                 const haystack =
-                    `${site.domain} ${site.server_name} ${site.runtime} ${site.release_sha ?? ''} ${site.release_message ?? ''}`.toLowerCase();
+                    `${site.name} ${site.domain} ${site.server_name} ${site.runtime} ${site.release_sha ?? ''} ${site.release_message ?? ''}`.toLowerCase();
                 return words.every((word) => haystack.includes(word));
             })
             .sort((a, b) => compare(sortKey, a, b));
@@ -142,7 +142,7 @@ export default function SitesIndex({ sites, can_deploy }: SitesIndexPageProps) {
         (id, _from, to) => {
             const site = sites.find((s) => String(s.id) === id);
             if (site && to) {
-                announce(`${site.domain} is now ${lookFor(siteStatus, to).label.toLowerCase()}.`);
+                announce(`${site.name} (${site.domain}) is now ${lookFor(siteStatus, to).label.toLowerCase()}.`);
             }
         },
     );
@@ -232,7 +232,7 @@ export default function SitesIndex({ sites, can_deploy }: SitesIndexPageProps) {
                                             event.currentTarget.blur();
                                         }
                                     }}
-                                    placeholder="Search by domain, server, runtime or SHA"
+                                    placeholder="Search by name, domain, server, runtime or SHA"
                                     aria-keyshortcuts="/"
                                     autoComplete="off"
                                     autoCapitalize="none"
@@ -475,12 +475,15 @@ function SiteLine({ site, columns, hasPulse, canDeploy, changed, onDeploy, ...ke
                     <span className="flex min-w-0 flex-col gap-0.5">
                         <Link
                             href={`/sites/${site.id}`}
-                            title={site.domain}
-                            className="stretch-link lg:truncate text-[13px] font-medium text-fg"
+                            title={site.name}
+                            className="stretch-link truncate text-[13px] font-medium text-fg"
                         >
-                            {site.domain}
+                            {site.name}
                             <span className="sr-only lg:hidden">, {word}</span>
                         </Link>
+                        <span className="truncate text-[12px] text-fg-muted" title={site.domain}>
+                            {site.domain}
+                        </span>
                         <span className="flex min-w-0 flex-wrap items-center gap-2 text-[11px] text-fg-subtle">
                             <RuntimeChip runtime={site.runtime} />
                             {site.status !== 'up' && (

@@ -20,6 +20,7 @@ export type CellState = 'ok' | 'warn' | 'bad' | 'info' | 'off';
 export interface Cell {
     id: number | string;
     name: string;
+    domain?: string;
     state: CellState;
     /** "Healthy", "Down"… */
     stateLabel: string;
@@ -171,7 +172,7 @@ export function CellGrid({
                         data-state={cell.state === 'ok' ? undefined : cell.state}
                         data-hl={highlight === cell.id ? '' : undefined}
                         data-fresh={fresh.has(cell.id) ? '' : undefined}
-                        aria-label={`${cell.name}, ${cell.stateLabel}${cell.detail ? `, ${cell.detail}` : ''}`}
+                        aria-label={[cell.name, cell.domain, cell.stateLabel, cell.detail].filter(Boolean).join(', ')}
                         style={entering && cols > 0 ? { ['--row' as string]: Math.floor(index / cols) } : undefined}
                         className={cn('ui-cell', size === 'small' && 'rounded-[3px]')}
                         onPointerEnter={(e) => show(index, e.currentTarget)}
@@ -192,7 +193,14 @@ export function CellGrid({
                 >
                     {shown ? (
                         <>
-                            <b className="truncate font-sans text-[12.5px] font-medium text-fg">{shown.name}</b>
+                            <b className="truncate font-sans text-[12.5px] font-medium text-fg" title={shown.name}>
+                                {shown.name}
+                            </b>
+                            {shown.domain && (
+                                <span className="truncate" title={shown.domain}>
+                                    {shown.domain}
+                                </span>
+                            )}
                             <span className={cn('inline-flex shrink-0 items-center gap-1.5', stateText[shown.state])}>
                                 <i className={cn('size-1.5 rounded-full', stateDot[shown.state])} />
                                 {shown.stateLabel}
@@ -218,9 +226,16 @@ export function CellGrid({
                         className="ui-tip -translate-x-1/2 -translate-y-full"
                         style={{ left: Math.min(Math.max(tip.left, 90), window.innerWidth - 90), top: tip.top - 8 }}
                     >
-                        {tip.cell.name}
+                        <span className="block truncate" title={tip.cell.name}>
+                            {tip.cell.name}
+                        </span>
                         <small className="mt-0.5 block font-mono text-[10.5px] text-fg-muted">
-                            {[tip.cell.stateLabel, tip.cell.detail, size === 'small' ? null : tip.cell.place]
+                            {[
+                                tip.cell.domain,
+                                tip.cell.stateLabel,
+                                tip.cell.detail,
+                                size === 'small' ? null : tip.cell.place,
+                            ]
                                 .filter(Boolean)
                                 .join(' · ')}
                         </small>

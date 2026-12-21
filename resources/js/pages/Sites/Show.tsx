@@ -24,7 +24,7 @@ import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { PageHeader } from '@/components/PageHeader';
 import { StepChecklist, type ChecklistItem } from '@/components/Steps';
-import { SiteSettingsFields, type SiteSettingsValue } from '@/components/SiteSettingsFields';
+import { SiteNameField, SiteSettingsFields, type SiteSettingsValue } from '@/components/SiteSettingsFields';
 import { StatusMark } from '@/components/StatusLed';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useHotkey } from '@/hooks/useHotkeys';
@@ -256,14 +256,15 @@ export default function SitesShow({
                 crumbs={[
                     { label: 'Sites', href: '/sites' },
                     {
-                        label: site.domain,
+                        label: site.name,
                         switcher:
                             paletteSites.length > 1
                                 ? {
                                       label: 'Switch to another site',
                                       placeholder: 'Find a site',
                                       items: paletteSites.map((other) => ({
-                                          label: other.domain,
+                                          label: other.name,
+                                          hint: other.domain,
                                           href: `/sites/${other.id}`,
                                           tone: lookFor(siteStatus, other.status).tone,
                                           current: other.id === site.id,
@@ -272,6 +273,7 @@ export default function SitesShow({
                                 : undefined,
                     },
                 ]}
+                truncateTitle
                 title={
                     <span className="flex min-w-0 items-center gap-3.5">
                         <span
@@ -280,21 +282,9 @@ export default function SitesShow({
                         >
                             <Globe size={16} />
                         </span>
-                        <a
-                            href={`https://${site.domain}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            title={`Open ${site.domain} in a new tab`}
-                            className="group/domain tap-compact min-w-0 [overflow-wrap:anywhere] decoration-fg-subtle/50 underline-offset-[5px] hover:underline"
-                        >
-                            {site.domain}
-                            <ExternalLink
-                                size={15}
-                                aria-hidden="true"
-                                className="ml-1.5 inline-block align-[0.05em] text-fg-subtle transition-colors group-hover/domain:text-fg"
-                            />
-                            <span className="sr-only"> (opens in a new tab)</span>
-                        </a>
+                        <span className="truncate" title={site.name}>
+                            {site.name}
+                        </span>
                     </span>
                 }
                 badge={
@@ -304,45 +294,58 @@ export default function SitesShow({
                     </StatusPill>
                 }
                 description={
-                    <span className="flex flex-wrap items-center gap-x-3.5 gap-y-1 font-mono text-[11.5px] text-fg-muted lg:pl-14">
-                        <RuntimeChip runtime={site.runtime} className="text-[11.5px]" />
-                        {site.server_name && (
-                            <span className="inline-flex max-lg:flex-wrap items-center gap-1.5">
-                                {site.server_id ? (
-                                    <Link
-                                        href={`/servers/${site.server_id}`}
-                                        className="inline-flex items-center text-fg-2 hover:text-accent-fg hover:underline"
-                                    >
-                                        {site.server_name}
-                                    </Link>
-                                ) : (
-                                    <span className="text-fg-2">{site.server_name}</span>
-                                )}
-                                {site.server_ip && (
-                                    <Ident kind="ip" value={site.server_ip} ssh className="text-fg-muted" />
-                                )}
-                            </span>
-                        )}
-                        {site.release_sha && (
-                            <span className="inline-flex items-center gap-1.5">
-                                serving
-                                <Ident
-                                    kind="sha"
-                                    value={site.release_sha}
-                                    repo={site.repository}
-                                    href={liveDeploymentHref(deployments, site.release_sha)}
-                                    className="text-fg"
-                                />
-                            </span>
-                        )}
-                        {site.repository && (
-                            <span className="min-w-0 [overflow-wrap:anywhere]">
-                                {site.repository}
-                                {site.branch ? `@${site.branch}` : ''}
-                            </span>
-                        )}
-                        {site.port && <span>port {site.port}</span>}
-                    </span>
+                    <div className="flex min-w-0 flex-col gap-1 sm:pl-14">
+                        <a
+                            href={`https://${site.domain}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title={`Open ${site.domain} in a new tab`}
+                            className="tap-compact inline-flex max-w-full items-center gap-1.5 self-start text-fg-muted underline-offset-4 hover:text-fg hover:underline"
+                        >
+                            <span className="truncate">{site.domain}</span>
+                            <ExternalLink size={13} aria-hidden="true" className="shrink-0" />
+                            <span className="sr-only"> (opens in a new tab)</span>
+                        </a>
+                        <span className="flex flex-wrap items-center gap-x-3.5 gap-y-1 font-mono text-[11.5px] text-fg-muted">
+                            <RuntimeChip runtime={site.runtime} className="text-[11.5px]" />
+                            {site.server_name && (
+                                <span className="inline-flex max-lg:flex-wrap items-center gap-1.5">
+                                    {site.server_id ? (
+                                        <Link
+                                            href={`/servers/${site.server_id}`}
+                                            className="inline-flex items-center text-fg-2 hover:text-accent-fg hover:underline"
+                                        >
+                                            {site.server_name}
+                                        </Link>
+                                    ) : (
+                                        <span className="text-fg-2">{site.server_name}</span>
+                                    )}
+                                    {site.server_ip && (
+                                        <Ident kind="ip" value={site.server_ip} ssh className="text-fg-muted" />
+                                    )}
+                                </span>
+                            )}
+                            {site.release_sha && (
+                                <span className="inline-flex items-center gap-1.5">
+                                    serving
+                                    <Ident
+                                        kind="sha"
+                                        value={site.release_sha}
+                                        repo={site.repository}
+                                        href={liveDeploymentHref(deployments, site.release_sha)}
+                                        className="text-fg"
+                                    />
+                                </span>
+                            )}
+                            {site.repository && (
+                                <span className="min-w-0 [overflow-wrap:anywhere]">
+                                    {site.repository}
+                                    {site.branch ? `@${site.branch}` : ''}
+                                </span>
+                            )}
+                            {site.port && <span>port {site.port}</span>}
+                        </span>
+                    </div>
                 }
                 actionsClassName={dirty ? 'max-lg:hidden' : canDeploy ? 'site-actions' : undefined}
                 actions={
@@ -468,7 +471,7 @@ export default function SitesShow({
                             <p>
                                 {site.repository} · {site.branch}
                             </p>
-                            <p>Saving rewrites the Caddy configuration and worker units on this server.</p>
+                            <p>Changing domains, the port or workers updates the server configuration.</p>
                         </Context>
                     }
                 >
@@ -712,7 +715,8 @@ export default function SitesShow({
                 open={Boolean(rollback)}
                 locked={busy}
                 onClose={() => setRollback(null)}
-                title={`Roll ${site.domain} back?`}
+                title={`Roll ${site.name} back?`}
+                description={site.domain}
             >
                 <div className="grid gap-2 text-ui [overflow-wrap:anywhere]">
                     <p>
@@ -894,8 +898,9 @@ function SiteSettingsCard({
     workerUnit?: string;
     canManage: boolean;
 }) {
-    type Settings = SiteSettingsValue & { port: number | '' };
+    type Settings = SiteSettingsValue & { name: string; port: number | '' };
     const initial: Settings = {
+        name: site.name,
         port: site.port ?? '',
         aliases: site.aliases ?? [],
         www_redirect: site.www_redirect ?? false,
@@ -942,13 +947,21 @@ function SiteSettingsCard({
         <Card as="section" aria-labelledby="site-settings-title">
             <CardHeader
                 id="site-settings-title"
-                title="Domains and workers"
+                title="Site settings"
                 icon="domain"
-                description="Port, aliases, the www redirect, queue workers and their queues."
+                description="Name, port, aliases, the www redirect, queue workers and their queues."
             />
             <form ref={formRef} onSubmit={submit} noValidate className="flex flex-col">
                 <fieldset disabled={!canManage} className="flex min-w-0 flex-col gap-6 p-4">
-                    <legend className="sr-only">Domains and workers</legend>
+                    <legend className="sr-only">Site settings</legend>
+                    <SiteNameField
+                        value={form.data.name}
+                        error={form.errors.name}
+                        onChange={(value) => {
+                            form.clearErrors('name');
+                            form.setData('name', value);
+                        }}
+                    />
                     <Field label="Port" error={form.errors.port}>
                         {({ id, describedBy, invalid }) => (
                             <TextInput

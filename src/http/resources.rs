@@ -212,6 +212,7 @@ impl From<ServerMetric> for MetricsSnapshot {
 #[derive(Serialize)]
 pub struct SiteCard {
     pub id: Uuid,
+    pub name: String,
     pub domain: String,
     pub runtime: Runtime,
     pub status: SiteStatus,
@@ -264,6 +265,7 @@ pub fn pulse_strip(site: &Site) -> Vec<PulseCheck> {
 #[derive(Serialize)]
 pub struct SiteDetail {
     pub id: Uuid,
+    pub name: String,
     pub domain: String,
     pub repository: String,
     pub branch: String,
@@ -308,6 +310,7 @@ impl From<&Site> for SiteDetail {
     fn from(site: &Site) -> Self {
         Self {
             id: site.public_id,
+            name: site.name.clone(),
             domain: site.domain.clone(),
             repository: site.repository.clone(),
             branch: site.branch.clone(),
@@ -419,6 +422,7 @@ impl From<&Site> for SiteCard {
     fn from(site: &Site) -> Self {
         Self {
             id: site.public_id,
+            name: site.name.clone(),
             domain: site.domain.clone(),
             runtime: site.runtime,
             status: site.status,
@@ -884,6 +888,7 @@ fn describe(entry: &AuditLog) -> String {
         ("server.provision", "succeeded") => format!("finished setting up {target}."),
         ("server.provision", "failed") => format!("couldn't finish setting up {target}."),
         ("server.provision", _) => format!("is setting up {target}."),
+        ("site.rename", _) => format!("renamed the site {target}."),
         ("site.create", _) => format!("created the site {target}."),
         ("environment.reveal" | "get_env", "succeeded") => {
             let key = entry

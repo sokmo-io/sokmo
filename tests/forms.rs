@@ -129,6 +129,34 @@ async fn format_errors_say_what_to_type(app: Application) -> laravel::Result<()>
 }
 
 #[laravel::test]
+async fn creating_a_site_requires_a_valid_display_name(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let (user, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    let mut body = json!({
+        "server_id": server.public_id, "domain": "shop.example.com", "repository": "acme/shop",
+        "branch": "main", "runtime": "rust", "binary_name": "shop"
+    });
+    app.post("/sites")
+        .acting_as(&user)
+        .json(body.clone())
+        .await
+        .assert_invalid(&["name"]);
+    for name in ["  ", "Shop\nWeb", "Shop\u{85}Web", &"a".repeat(61)] {
+        body["name"] = json!(name);
+        app.post("/sites")
+            .acting_as(&user)
+            .json(body.clone())
+            .await
+            .assert_invalid(&["name"]);
+    }
+    app.assert_database_count("sites", 0).await;
+    body["name"] = json!("界".repeat(60));
+    app.post("/sites").acting_as(&user).json(body).await.assert_redirect();
+    Ok(())
+}
+
+#[laravel::test]
 async fn owners_can_create_a_site_with_its_units(app: Application) -> laravel::Result<()> {
     let queue = laravel::queue::fake();
     let (user, team) = support::owner().await?;
@@ -149,6 +177,7 @@ async fn owners_can_create_a_site_with_its_units(app: Application) -> laravel::R
                     .to_string()
                     .as_str(),
             ),
+            ("name", "  Shop Web  "),
             ("domain", "Shop.Example.com"),
             ("repository", "asyraf/shop"),
             ("branch", "main"),
@@ -162,6 +191,7 @@ async fn owners_can_create_a_site_with_its_units(app: Application) -> laravel::R
         .or_abort(404)?;
     response.assert_redirect_to(format!("/sites/{}", site.public_id));
     assert_eq!(site.team_id, team.id);
+    assert_eq!(site.name, "Shop Web");
     assert_eq!(site.port, 8002);
     assert_eq!(site.health_path, "/up");
 
@@ -190,6 +220,7 @@ async fn a_site_on_a_server_still_provisioning_says_it_waits(app: Application) -
         .acting_as(&user)
         .form([
             ("server_id", server.public_id.to_string().as_str()),
+            ("name", "Blog"),
             ("domain", "blog.example.com"),
             ("repository", "acme/blog"),
             ("branch", "main"),
@@ -230,6 +261,7 @@ async fn a_site_cannot_use_another_teams_server_or_a_taken_port(app: Application
         .from("/sites/create")
         .form([
             ("server_id", theirs.public_id.to_string().as_str()),
+            ("name", "Shop"),
             ("domain", "shop.example.com"),
             ("repository", "asyraf/shop"),
             ("branch", "main"),
@@ -247,6 +279,7 @@ async fn a_site_cannot_use_another_teams_server_or_a_taken_port(app: Application
                 "server_id",
                 support::server_public_id(mine.server_id).await?.to_string().as_str(),
             ),
+            ("name", "Shop"),
             ("domain", "shop.example.com"),
             ("repository", "asyraf/shop"),
             ("branch", "main"),

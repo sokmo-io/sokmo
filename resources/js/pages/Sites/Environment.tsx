@@ -358,8 +358,8 @@ export function EnvironmentPanel({ site, keys, can_manage }: SiteEnvironmentPage
                 {deploy && (
                     <ConfirmButton
                         icon="settings"
-                        question={`Restart ${site.domain}?`}
-                        description="Sokmo restarts the web server and the queue worker, so they read the .env again. Requests that arrive in the second it takes may fail, and a running job goes back on the queue."
+                        question={`Restart ${site.name}?`}
+                        description={`Sokmo restarts the web server and queue worker for ${site.domain} so they read the .env again. Requests that arrive in the second it takes may fail, and a running job goes back on the queue.`}
                         confirmLabel="Restart the app"
                         busyLabel="Restarting…"
                         onConfirm={restart}

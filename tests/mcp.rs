@@ -48,7 +48,18 @@ async fn a_read_token_lists_only_its_teams_sites(app: Application) -> laravel::R
         .cloned()
         .unwrap_or_default();
     assert_eq!(sites.len(), 1, "{body}");
-    assert_eq!(sites[0]["domain"], mine.domain.as_str());
+    assert_eq!(sites[0]["name"], mine.name);
+    assert_eq!(sites[0]["domain"], mine.domain);
+    let status = mcp(
+        &app,
+        Some(&token.plain_text),
+        call("site_status", json!({"site_id": mine.id})),
+    )
+    .await
+    .json();
+    let site = &status["result"]["structuredContent"]["site"];
+    assert_eq!(site["name"], mine.name);
+    assert_eq!(site["domain"], mine.domain);
 
     let token = AccessToken::find_or_fail(token.token.id).await?;
     assert!(token.last_used_at.is_some());
@@ -335,7 +346,7 @@ async fn an_admin_creates_a_site_with_form_defaults_and_the_same_validation(app:
             "create_site",
             json!({
                 "server_id":server_id,"binary_name":binary,"repository":"acme/shop","branch":"stable",
-                "domain":"shop.test","runtime":"go"
+                "name":"  Shop  ","domain":"shop.test","runtime":"go"
             }),
         )
     };
@@ -349,6 +360,7 @@ async fn an_admin_creates_a_site_with_form_defaults_and_the_same_validation(app:
         .json();
     let site = Site::query().filter(Site::team_id.eq(team.id)).first_or_fail().await?;
     assert_eq!(result["result"]["structuredContent"]["site_id"], site.id);
+    assert_eq!(site.name, "Shop");
     assert_eq!((site.server_id, site.port, site.workers), (mine.id, 8001, 1));
     assert_eq!(site.health_path, "/up");
     queue.assert_pushed_where::<app::jobs::SetUpSite>(|job| job.site.id == site.id);

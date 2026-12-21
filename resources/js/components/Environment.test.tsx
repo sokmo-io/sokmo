@@ -11,7 +11,7 @@ vi.mock('@inertiajs/react', async (original) => ({
 }));
 
 let root: Root;
-const site = { id: 'site', domain: 'demo.test', runtime: 'rust', status: 'up' } as const;
+const site = { id: 'site', name: 'Demo', domain: 'demo.test', runtime: 'rust', status: 'up' } as const;
 const config = { key: 'APP_ENV', type: 'config' } as const;
 const secret = { key: 'LEGACY', type: 'secret' } as const;
 const response = { status: 200, headers: {}, data: JSON.stringify({ value: 'staging-private' }) };

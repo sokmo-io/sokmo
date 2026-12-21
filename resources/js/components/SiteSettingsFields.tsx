@@ -6,7 +6,37 @@ import { cn } from '@/lib/cn';
 import { domainFrom } from '@/lib/validate';
 
 import { Button } from './Button';
-import { control, ValidationMessage } from './Field';
+import { control, Field, TextInput, ValidationMessage } from './Field';
+
+export function SiteNameField({
+    value,
+    onChange,
+    error,
+}: {
+    value: string;
+    onChange: (value: string) => void;
+    error?: string;
+}) {
+    return (
+        <Field label="Name" hint="Up to 60 characters." error={error}>
+            {({ id, describedBy, invalid }) => (
+                <TextInput
+                    id={id}
+                    name="name"
+                    aria-describedby={describedBy}
+                    aria-invalid={invalid}
+                    value={value}
+                    onChange={(event) => onChange(event.target.value)}
+                    onBlur={() => {
+                        if (value !== value.trim()) onChange(value.trim());
+                    }}
+                    autoComplete="off"
+                    required
+                />
+            )}
+        </Field>
+    );
+}
 
 /** What `PUT /sites/{site}` and the create form take besides the basics. */
 export interface SiteSettingsValue {

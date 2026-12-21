@@ -177,7 +177,9 @@ export default function ServersShow({
     const ssh = sshCommand(server.ip_address, server.ssh_port);
     const ready = server.status === 'ready';
     const canRetrust = canManage && Boolean(server.host_key_fingerprint);
-    const orderedSites = [...sites].sort((a, b) => siteRank(a) - siteRank(b) || a.domain.localeCompare(b.domain));
+    const orderedSites = [...sites].sort(
+        (a, b) => siteRank(a) - siteRank(b) || a.name.localeCompare(b.name) || a.domain.localeCompare(b.domain),
+    );
 
     if (waiting && connection && (!connection.reported || connection.failures.length > 0)) {
         return (
@@ -987,8 +989,13 @@ function FixDialog({
             {kind === 'reboot' && sites.length > 0 && (
                 <ul aria-label="Sites that go down" className="flex flex-col gap-1 border-y border-line-muted py-2">
                     {sites.map((site) => (
-                        <li key={site.id} className="font-mono text-mono-sm text-fg [overflow-wrap:anywhere]">
-                            {site.domain}
+                        <li key={site.id} className="min-w-0 text-ui text-fg">
+                            <span className="block truncate" title={site.name}>
+                                {site.name}
+                            </span>
+                            <span className="block truncate text-xs text-fg-muted" title={site.domain}>
+                                {site.domain}
+                            </span>
                         </li>
                     ))}
                 </ul>
@@ -1596,7 +1603,8 @@ function Maintenance({ server, canManage, sites }: { server: ServerDetail; canMa
                                         Ubuntu may restart at 03:30 server time after a kernel or security update.
                                         {sites.length > 0 && (
                                             <p className="mt-2 [overflow-wrap:anywhere]">
-                                                Briefly offline · {sites.map((site) => site.domain).join(', ')}
+                                                Briefly offline ·{' '}
+                                                {sites.map((site) => `${site.name} (${site.domain})`).join(', ')}
                                             </p>
                                         )}
                                     </>

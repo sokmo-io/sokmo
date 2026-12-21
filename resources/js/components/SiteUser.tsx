@@ -88,7 +88,7 @@ export function SiteUser({ name, shareWith, sites, error, change }: Props) {
                                 </option>
                                 {sites.map((site) => (
                                     <option key={site.id} value={site.id}>
-                                        {site.domain} · {site.user}
+                                        {site.name} · {site.domain} · {site.user}
                                     </option>
                                 ))}
                             </Select>

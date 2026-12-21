@@ -25,6 +25,7 @@ async fn deploying_a_commit_queues_a_deployment_with_its_steps(app: Application)
     assert_eq!(plan["message"], releases[0].message);
     assert_eq!(plan["redeploy"], false);
     assert_eq!(plan["branch"], site.branch);
+    assert_eq!(plan["name"], site.name);
     assert_eq!(plan["site"], site.domain);
     assert!(plan["server"].is_string());
     queue.assert_nothing_pushed();

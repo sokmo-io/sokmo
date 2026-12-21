@@ -111,7 +111,7 @@ async fn a_passing_deploy_reaches_only_its_subscribers(app: Application) -> lara
     assert_eq!(sent[0].status, DeliveryStatus::Sent);
     assert_eq!(
         sent[0].title,
-        format!("Deployed {} to {}", releases[1].short_sha(), site.domain)
+        format!("Deployed {} to {}", releases[1].short_sha(), site.name)
     );
     assert_eq!(sent[0].message.severity, Severity::Success);
     assert!(
@@ -182,7 +182,7 @@ async fn a_rolled_back_deploy_says_so(app: Application) -> laravel::Result<()> {
     let sent = deliveries(&channel).await?;
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].event, EventType::DeployRolledBack);
-    assert_eq!(sent[0].title, format!("Rolled back {}", site.domain));
+    assert_eq!(sent[0].title, format!("Rolled back {}", site.name));
     // The previous release answers 500 too, so the site is down: the message says so.
     assert_eq!(sent[0].message.severity, Severity::Danger);
     assert!(
@@ -354,7 +354,8 @@ async fn a_site_incident_sends_one_alert_and_one_recovery(_app: Application) -> 
     let sent = deliveries(&channel).await?;
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].event, EventType::SiteDown);
-    assert_eq!(sent[0].title, format!("{} is down", site.domain));
+    assert_eq!(sent[0].title, format!("{} is down", site.name));
+    assert_eq!(sent[0].message.facts[0].value, site.domain);
     assert!(
         sent[0]
             .message
@@ -371,7 +372,7 @@ async fn a_site_incident_sends_one_alert_and_one_recovery(_app: Application) -> 
     let sent = deliveries(&channel).await?;
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[1].event, EventType::SiteRecovered);
-    assert_eq!(sent[1].title, format!("{} is back up", site.domain));
+    assert_eq!(sent[1].title, format!("{} is back up", site.name));
     assert!(deliveries(&quiet).await?.is_empty());
     http.assert_sent_count(2);
 

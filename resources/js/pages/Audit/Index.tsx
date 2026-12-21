@@ -106,6 +106,7 @@ const verbs: Record<string, Verb> = {
     'daemon.restart': verb('restarted', 'restart'),
     restart_daemon: verb('restarted', 'restart'),
     'site.create': verb('created the site', 'create the site'),
+    'site.rename': verb('renamed the site', 'rename the site'),
     'site.update': verb('changed the settings of', 'change the settings of'),
     'site.delete': verb('removed the site', 'remove the site'),
     'site.setup': verb('set up', 'set up'),

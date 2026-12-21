@@ -105,6 +105,7 @@ struct Palette {
 #[derive(Serialize)]
 struct PaletteSite {
     id: Uuid,
+    name: String,
     domain: String,
     status: SiteStatus,
     server_name: String,
@@ -129,6 +130,7 @@ impl Palette {
             .map(|site| PaletteSite {
                 id: site.public_id,
                 server_name: site.server.name.clone(),
+                name: site.name,
                 domain: site.domain,
                 status: site.status,
             })

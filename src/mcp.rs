@@ -154,6 +154,7 @@ fn kind(daemon: DaemonKind) -> Kind {
 fn site_summary(site: &Site) -> sokmo_mcp::Site {
     sokmo_mcp::Site {
         id: signed(site.id),
+        name: site.name.clone(),
         domain: site.domain.clone(),
         server_id: signed(site.server_id),
         server_name: site.server.name.clone(),
@@ -472,6 +473,7 @@ impl PanelApi for Panel {
                     user_name: None,
                     share_with: None,
                     server_id: server.public_id,
+                    name: site.name.trim().to_owned(),
                     domain: site.domain.to_ascii_lowercase(),
                     repository: site.repository,
                     branch: site.branch,
