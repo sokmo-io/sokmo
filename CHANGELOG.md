@@ -25,6 +25,10 @@ Work towards v0.1. Everything below has been tested end to end on DigitalOcean d
   - 0.7.2 Ubuntu 26.04 (OpenSSH 10, sudo-rs).
   - 0.7.3 SSH tunnels to a site's PostgreSQL only.
   - 0.7.4 log reading by cursor, for live logs.
+  - 0.7.5 server roles survive upgrades; split-role servers skip absent services.
+  - 0.8.0 databases for sites on other servers: grants, pg_hba, ufw and revoke.
+- Server roles: App + database, App only, or Database only. A database server opens SSH only and listens on
+  its private address.
 - Add your SSH key to root from the server page, and remove a server from the panel.
 
 ### Sites
@@ -36,6 +40,8 @@ Work towards v0.1. Everything below has been tested end to end on DigitalOcean d
   you can reveal and Secrets that stay hidden), Database (size, tables, an SSH tunnel), Queue (pending,
   running and failed jobs, with retry and delete) and Settings.
 - Developer SSH access per site, revoked instantly.
+- A site can keep its database on a database server, reached over the private network (or over the internet
+  with TLS), with access limited to the app server's address.
 
 ### Deploys
 
