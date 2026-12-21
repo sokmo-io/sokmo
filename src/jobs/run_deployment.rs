@@ -30,7 +30,11 @@ pub struct RunDeployment {
     pub deployment: Deployment,
 }
 
-#[job(name = "deployments.run", tries = 1, timeout = 40.minutes())]
+impl RunDeployment {
+    pub const TIMEOUT_MINUTES: i64 = 40;
+}
+
+#[job(name = "deployments.run", tries = 1, timeout = RunDeployment::TIMEOUT_MINUTES.minutes())]
 impl RunDeployment {
     async fn handle(
         self,

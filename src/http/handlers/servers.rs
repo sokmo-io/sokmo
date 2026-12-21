@@ -190,6 +190,9 @@ pub async fn update(
             .lock_for_update()
             .first_or_fail()
             .await?;
+        if current.adding_root_key() {
+            return Err(laravel::abort(423));
+        }
         let role = input.role.unwrap_or(current.role);
         if role != current.role && current.status != ServerStatus::Waiting {
             invalid!(role => "You can only change the role before setup starts.");

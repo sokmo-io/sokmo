@@ -41,13 +41,14 @@ impl SetUpSite {
         };
 
         let initial_remote = site.database_server_id.is_some() && site.database_network.is_none();
-        let mut result = set_up(&*remote, &mut site).await;
+        // Boxed: the setup future is large enough to overflow a worker thread's stack in debug builds.
+        let mut result = Box::pin(set_up(&*remote, &mut site)).await;
         let mut site = Site::find_or_fail(site.id).await?;
         // A later file or environment failure must not leave a new site reachable.
         if initial_remote
             && result.is_err()
             && site.database_network.is_some()
-            && let Err(error) = crate::actions::databases::undo_setup(&*remote, &mut site).await
+            && let Err(error) = Box::pin(crate::actions::databases::undo_setup(&*remote, &mut site)).await
         {
             result = Err(laravel::Error::msg(format!(
                 "Could not revoke the new database grant. Retry setup or remove the site. {error}"
@@ -61,6 +62,7 @@ impl SetUpSite {
             Ok(()) => {
                 update!(site {
                     setup_status: SetupStatus::Ok,
+                    setup_started_at: None::<laravel::time::Timestamp>,
                     setup_error: None::<String>,
                 })
                 .await?;
@@ -70,6 +72,7 @@ impl SetUpSite {
                 let reason = Redactor::for_site(&site).redact(&error.to_string());
                 update!(site {
                     setup_status: SetupStatus::Failed,
+                    setup_started_at: None::<laravel::time::Timestamp>,
                     setup_error: Some(reason.as_str()),
                 })
                 .await?;
@@ -114,12 +117,13 @@ async fn claim(server_id: u64, site_id: u64) -> laravel::Result<Option<Site>> {
             .filter(Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running]))
             .exists()
             .await?;
-        if deploying || site.setup_status == SetupStatus::Running {
+        if deploying || site.removing() || site.revoking_database() || site.setup_status == SetupStatus::Running {
             return Ok(None);
         }
 
         update!(site {
             setup_status: SetupStatus::Running,
+            setup_started_at: laravel::now(),
             setup_error: None::<String>,
         })
         .await?;
@@ -192,7 +196,7 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     if site.database != "none" && !site.databases().exists().await? {
         progress(site, "database").await;
         if site.database_server_id.is_some() {
-            crate::actions::databases::create(remote, &server, &connection, site).await?;
+            Box::pin(crate::actions::databases::create(remote, &server, &connection, site)).await?;
         } else {
             create_database(&connection, site).await?;
         }

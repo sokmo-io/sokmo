@@ -22,8 +22,11 @@ pub async fn store(
     remote: Inject<dyn Remote>,
     selection: ValidRequest<RootKey>,
 ) -> laravel::Result<Redirect> {
-    let verified = laravel::db::transaction(async |_| {
+    let (target, key, command) = laravel::db::transaction(async |_| {
         let mut current = lock_server(&user, &server).await?;
+        if current.adding_root_key() {
+            return Err(laravel::abort(423));
+        }
         let key = selected_key(&user, selection).await?;
         let Ok(parsed) = parse_public_key(&key.public_key) else {
             invalid!(ssh_key_id => "This key is invalid. Check your saved keys.");
@@ -34,13 +37,38 @@ pub async fn store(
             invalid!(ssh_key_id => "Use your own SSH key to confirm access.");
         }
 
-        let command = commands::add_root_key(&parsed);
-        let verified = match remote.connect(&current).await {
-            Ok(connection) => commands::require(&connection, &command)
-                .await
-                .is_ok_and(|output| output.lines.contains(&key.fingerprint)),
-            Err(_) => false,
-        };
+        update!(current {
+            root_key_started_at: laravel::now()
+        })
+        .await?;
+        current.refresh().await?;
+        Ok((current, key, commands::add_root_key(&parsed)))
+    })
+    .await?;
+
+    let installed = match remote.connect(&target).await {
+        Ok(connection) => commands::require(&connection, &command)
+            .await
+            .is_ok_and(|output| output.lines.contains(&key.fingerprint)),
+        Err(_) => false,
+    };
+    let verified = laravel::db::transaction(async |_| {
+        let mut current = lock_server(&user, &server).await?;
+        if current.root_key_started_at != target.root_key_started_at {
+            return Err(laravel::abort(409));
+        }
+        let verified = installed
+            && SshKey::query()
+                .filter(SshKey::id.eq(key.id) & SshKey::user_id.eq(user.id))
+                .filter(SshKey::fingerprint.eq(&key.fingerprint))
+                .shared_lock()
+                .first()
+                .await?
+                .is_some();
+        update!(current {
+            root_key_started_at: None::<laravel::time::Timestamp>
+        })
+        .await?;
         if verified {
             mark_verified(&mut current, &key).await?;
         }
@@ -129,7 +157,7 @@ pub mod claims {
     }
 }
 
-// Setup, edits and reports lock this row too. Keep the target fixed through verification.
+// Setup, edits and reports check the pending verification under this same lock.
 async fn lock_server(user: &User, server: &Server) -> laravel::Result<Server> {
     let current = Server::query()
         .filter(Server::id.eq(server.id) & Server::team_id.eq(user.current_team_id))

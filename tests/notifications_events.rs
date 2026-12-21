@@ -466,3 +466,29 @@ async fn a_server_problem_notification_includes_findings_and_next_steps(app: App
     assert!(text.contains("Start PostgreSQL"));
     Ok(())
 }
+
+#[laravel::test]
+async fn recovery_notifies_once_for_each_lost_queued_or_running_deploy(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let failures = slack_channel(&team, "failures", vec![EventType::DeployFailed]).await?;
+    for running in [false, true] {
+        let (site, releases) = support::site_with_releases(&team, 1).await?;
+        let mut deployment = actions::deployments::deploy(&site, &releases[0], Trigger::Push, Actor::GitHub).await?;
+        if running {
+            update!(deployment {
+                status: DeploymentStatus::Running,
+                started_at: laravel::now()
+            })
+            .await?;
+        }
+    }
+    app.travel(46.minutes());
+    assert_eq!(actions::recovery::recover_lost_runs().await?.deployments, 2);
+    assert_eq!(actions::recovery::recover_lost_runs().await?.deployments, 0);
+    let sent = deliveries(&failures).await?;
+    assert_eq!(sent.len(), 2);
+    assert_ne!(sent[0].message.url, sent[1].message.url);
+    assert!(sent.iter().all(|delivery| delivery.event == EventType::DeployFailed));
+    Ok(())
+}

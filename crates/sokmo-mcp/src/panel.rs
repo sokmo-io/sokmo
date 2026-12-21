@@ -252,6 +252,9 @@ pub trait PanelApi: Send + Sync + 'static {
 /// generic message instead.
 #[derive(Debug, thiserror::Error)]
 pub enum PanelError {
+    /// The token holder no longer has permission for this operation.
+    #[error("Site not available.")]
+    Denied,
     /// The record does not exist or belongs to another team.
     #[error("{0}")]
     NotFound(String),
@@ -276,6 +279,7 @@ impl PanelError {
     #[must_use]
     pub fn public_message(&self) -> String {
         match self {
+            Self::Denied => self.to_string(),
             Self::NotFound(message) | Self::InvalidInput(message) | Self::Conflict(message) => message.clone(),
             Self::Internal(_) => "Sokmo could not finish this call because of an internal error. \
                  Try again in a moment; the team can see the details in the panel logs."
@@ -287,7 +291,7 @@ impl PanelError {
     #[must_use]
     pub const fn kind(&self) -> FailureKind {
         match self {
-            Self::NotFound(_) => FailureKind::NotFound,
+            Self::Denied | Self::NotFound(_) => FailureKind::NotFound,
             Self::InvalidInput(_) => FailureKind::InvalidInput,
             Self::Conflict(_) => FailureKind::Conflict,
             Self::Internal(_) => FailureKind::Internal,

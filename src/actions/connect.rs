@@ -522,6 +522,9 @@ pub(crate) async fn record(
     user: &User,
     source: IpAddr,
 ) -> laravel::Result<Value> {
+    if server.adding_root_key() {
+        return Err(laravel::abort(423));
+    }
     report.validate()?;
     report.root_public_keys = report
         .plain_keys(server.ssh_public_key.as_deref())

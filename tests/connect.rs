@@ -1042,3 +1042,47 @@ async fn root_key_pastes_share_the_settings_limit_and_are_throttled(app: Applica
     assert!(runner.history().is_empty());
     Ok(())
 }
+
+#[laravel::test(app=panel)]
+async fn a_slow_root_key_check_releases_the_server_row_and_excludes_another_add(
+    app: Application,
+) -> laravel::Result<()> {
+    let mut remote = support::FakeRemote::new();
+    let pause = remote.pause("server.root_key.add");
+    let runner = remote.install(&app);
+    runner.on_key("server.root_key.add", sokmo_engine::FakeResponse::ok().stdout(OWNER_FP));
+    let (user, _) = support::owner().await?;
+    let server = connected(&app, &user, &[]).await?;
+    let path = format!("/servers/{}/root-keys", server.public_id);
+    let add = async {
+        app.post(&path)
+            .acting_as(&user)
+            .json(json!({"name":"MacBook","public_key":OWNER_KEY}))
+            .await
+    };
+    tokio::pin!(add);
+    tokio::select! {
+        response = &mut add => panic!("root key verification did not pause: {:?}", response.status()),
+        () = pause.started.notified() => {}
+    }
+    let mut current = Server::find_or_fail(server.id).await?;
+    assert!(current.adding_root_key());
+    assert!(current.verified_root_keys.is_empty());
+    update!(current {
+        size_label: "updated while waiting"
+    })
+    .await?;
+    app.post(&path)
+        .acting_as(&user)
+        .json(json!({"name":"Another","public_key":OWNER_KEY}))
+        .await
+        .assert_status(423);
+    pause.resume.notify_one();
+    add.await.assert_redirect();
+    let saved = Server::find_or_fail(server.id).await?;
+    assert!(saved.root_key_started_at.is_none());
+    assert_eq!(saved.verified_root_keys.as_slice(), [OWNER_FP]);
+    assert_eq!(saved.size_label, "updated while waiting");
+    assert_eq!(runner.keys(), ["server.root_key.add"]);
+    Ok(())
+}

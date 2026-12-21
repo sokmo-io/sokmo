@@ -324,13 +324,12 @@ async fn managed_site(call: &Call, caller: &Caller, site_id: i64) -> Result<(Use
     Ok((user, site))
 }
 
-async fn queue_site(call: &Call, caller: &Caller, site_id: i64, deploy: bool) -> Result<Site> {
+async fn authorized_site(call: &Call, caller: &Caller, site_id: i64, deploy: bool) -> Result<Site> {
     use crate::models::SitePolicy;
     use laravel::prelude::*;
 
     let site = find_site(caller, site_id).await?;
-    let denied = || PanelError::NotFound("Site not available.".into());
-    let user_id = match call.token().ok_or_else(denied)?.0 {
+    let user_id = match call.token().ok_or(PanelError::Denied)?.0 {
         Credential::Personal(id) => AccessToken::query()
             .filter(AccessToken::id.eq(id) & AccessToken::team_id.eq(site.team_id))
             .value(AccessToken::user_id)
@@ -342,13 +341,17 @@ async fn queue_site(call: &Call, caller: &Caller, site_id: i64, deploy: bool) ->
             .await
             .map_err(internal)?,
     }
-    .ok_or_else(denied)?;
-    let mut user = User::find_or_fail(user_id).await.map_err(internal)?;
+    .ok_or(PanelError::Denied)?;
+    let mut user = User::find(user_id).await.map_err(internal)?.ok_or(PanelError::Denied)?;
     user.current_team_id = site.team_id;
-    if deploy {
-        user.authorize(SitePolicy::deploy, &site).await.map_err(|_| denied())?;
+    let allowed = if deploy {
+        user.can(SitePolicy::deploy, &site).await
     } else {
-        user.authorize(SitePolicy::view, &site).await.map_err(|_| denied())?;
+        user.can(SitePolicy::view, &site).await
+    }
+    .map_err(internal)?;
+    if !allowed {
+        return Err(PanelError::Denied);
     }
     Ok(site)
 }
@@ -358,7 +361,7 @@ impl PanelApi for Panel {
         self.context
             .clone()
             .scope(async move {
-                let site = queue_site(&self.call, caller, site_id, false).await?;
+                let site = authorized_site(&self.call, caller, site_id, false).await?;
                 actions::site_data::queue(&site)
                     .await
                     .map_err(|_| PanelError::Conflict("Queue status is unavailable.".into()))
@@ -370,7 +373,7 @@ impl PanelApi for Panel {
         self.context
             .clone()
             .scope(async move {
-                let site = queue_site(&self.call, caller, site_id, true).await?;
+                let site = authorized_site(&self.call, caller, site_id, true).await?;
                 let id = JobId::parse(job_id)
                     .ok_or_else(|| PanelError::InvalidInput("Provide one UUID or numeric job ID.".into()))?;
                 actions::site_data::run(&site, &QueueAction::Retry(id))
@@ -830,7 +833,7 @@ impl PanelApi for Panel {
         self.context
             .clone()
             .scope(async move {
-                let site = find_site(&caller, site_id).await?;
+                let site = authorized_site(&self.call, &caller, site_id, true).await?;
                 let release = site
                     .releases()
                     .filter(Release::sha.eq(&sha))
@@ -856,7 +859,7 @@ impl PanelApi for Panel {
         self.context
             .clone()
             .scope(async move {
-                let site = find_site(&caller, site_id).await?;
+                let site = authorized_site(&self.call, &caller, site_id, true).await?;
                 let kept = kept_releases(&site).await?;
 
                 let target = match release_id {
@@ -888,7 +891,7 @@ impl PanelApi for Panel {
         self.context
             .clone()
             .scope(async move {
-                let site = find_site(&caller, site_id).await?;
+                let site = authorized_site(&self.call, &caller, site_id, true).await?;
                 if daemon == DaemonKind::Scheduler {
                     return Err(PanelError::InvalidInput(
                         "The systemd timer runs the scheduler every minute. It picks up the current release automatically.".to_owned(),

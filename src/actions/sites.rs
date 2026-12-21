@@ -236,6 +236,7 @@ pub(crate) fn can_share(server: &Server, site: &Site) -> bool {
     server.ssh_user == sokmo_engine::agent::USER
         && site.team_id == server.team_id
         && site.server_id == server.id
+        && !site.removing()
         && site.setup_status == crate::models::SetupStatus::Ok
 }
 
@@ -483,13 +484,13 @@ pub async fn remove(site: &Site, confirmation: &str, drop_database: bool) -> lar
     use crate::models::{Deployment, DeploymentStatus, SetupStatus};
     use sokmo_engine::agent;
     let remote = laravel::resolve::<dyn Remote>().await?;
-    db::transaction(async |_| {
+    let (app, site) = db::transaction(async |_| {
         let app = Server::query()
             .filter(Server::id.eq(site.server_id) & Server::team_id.eq(site.team_id))
             .lock_for_update()
             .first_or_fail()
             .await?;
-        let site = Site::query()
+        let mut site = Site::query()
             .filter(Site::id.eq(site.id) & Site::team_id.eq(app.team_id))
             .lock_for_update()
             .first_or_fail()
@@ -501,6 +502,8 @@ pub async fn remove(site: &Site, confirmation: &str, drop_database: bool) -> lar
             invalid!(drop_database => "Only remote databases can be dropped here.");
         }
         if app.switching_agent
+            || site.removing()
+            || site.revoking_database()
             || site.setup_status == SetupStatus::Running
             || site
                 .deployments()
@@ -513,6 +516,15 @@ pub async fn remove(site: &Site, confirmation: &str, drop_database: bool) -> lar
         if app.ssh_user != agent::USER {
             invalid!(confirmation => "Switch the server to the Sokmo agent before removing this site.");
         }
+        update!(site {
+            removing_at: laravel::now()
+        })
+        .await?;
+        Ok((app, site))
+    })
+    .await?;
+
+    let result = async {
         let connection = remote.connect(&app).await?;
         if site.database_server_id.is_some() {
             let host = super::databases::host(&site).await?;
@@ -532,8 +544,27 @@ pub async fn remove(site: &Site, confirmation: &str, drop_database: bool) -> lar
         if !result.succeeded && result.last_line() != "Error: Unregistered site" {
             invalid!(confirmation => "Could not remove the site on its server. Check the agent and retry.");
         }
-        site.delete().await?;
+        Ok(())
+    }
+    .await;
+
+    db::transaction(async |_| {
+        let mut current = Site::query()
+            .filter(Site::id.eq(site.id) & Site::team_id.eq(site.team_id))
+            .filter(Site::removing_at.eq(site.removing_at.or_abort(409)?))
+            .lock_for_update()
+            .first_or_fail()
+            .await?;
+        if result.is_ok() {
+            current.delete().await?;
+        } else {
+            update!(current {
+                removing_at: None::<laravel::time::Timestamp>
+            })
+            .await?;
+        }
         Ok(())
     })
-    .await
+    .await?;
+    result
 }

@@ -1,10 +1,10 @@
 mod support;
 
 use app::models::{
-    AccessToken, AuditLog, Deployment, DeploymentStep, Provider, Server, ServerRole, Site, StepStatus, TeamRole,
-    TokenScope, Trigger,
+    AccessToken, AuditLog, Deployment, DeploymentStep, Membership, Provider, Server, ServerRole, Site, StepStatus,
+    TeamRole, TokenScope, Trigger,
 };
-use laravel::model::{create, update};
+use laravel::model::{create, joined, update};
 use laravel::queue;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -559,5 +559,99 @@ async fn queue_tools_check_team_and_scope_and_retry_only_one_id(app: Application
     let result = mcp(&app, Some(&deploy.plain_text), retry(site.id, "42")).await.json();
     assert_eq!(result["result"]["structuredContent"]["job_id"], "42");
     assert_eq!(runner.keys(), ["site.queue.status", "site.queue.retry"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn deploy_tools_recheck_the_token_owners_membership_and_role(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    let (user, team) = support::owner().await?;
+    let (site, mut releases) = support::site_with_releases(&team, 2).await?;
+    support::built_by_run(&mut releases[0], 901).await?;
+    let token = AccessToken::issue(&user, "former-owner", TokenScope::Deploy).await?;
+
+    for removed in [false, true] {
+        if removed {
+            user.teams().detach(team.id).await?;
+        } else {
+            user.teams()
+                .update_join_row(&team, joined!(Membership { role: TeamRole::Viewer }))
+                .await?;
+        }
+        for (tool, args) in [
+            ("deploy_site", json!({"site_id":site.id,"sha":releases[0].sha})),
+            ("rollback_site", json!({"site_id":site.id,"release_id":releases[0].id})),
+            ("restart_daemon", json!({"site_id":site.id,"daemon":"web"})),
+        ] {
+            let response = mcp(&app, Some(&token.plain_text), call(tool, args)).await;
+            response.assert_ok();
+            assert_eq!(response.json()["result"]["isError"], true, "{tool}");
+            assert_eq!(
+                AuditLog::query()
+                    .filter(AuditLog::team_id.eq(team.id) & AuditLog::action.eq(tool))
+                    .filter(AuditLog::result.eq("denied") & AuditLog::actor_name.eq("former-owner"))
+                    .count()
+                    .await?,
+                if removed { 2 } else { 1 }
+            );
+        }
+    }
+    assert_eq!(Deployment::query().count().await?, 0);
+    assert!(runner.keys().is_empty());
+    queue.assert_nothing_pushed();
+    Ok(())
+}
+
+#[laravel::test]
+async fn every_site_tool_refuses_another_teams_site(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    let (user, _) = support::owner().await?;
+    let token = AccessToken::issue(&user, "admin", TokenScope::Admin).await?;
+    let (_, other) = support::owner().await?;
+    let (mut site, mut releases) = support::site_with_releases(&other, 2).await?;
+    support::built_by_run(&mut releases[0], 901).await?;
+    update!(site {
+        environment: "REGION=private-region",
+        environment_config_keys: vec!["REGION".to_owned()],
+    })
+    .await?;
+
+    for (tool, args) in [
+        ("site_status", json!({"site_id":site.id})),
+        ("deploy_log", json!({"site_id":site.id})),
+        ("app_log", json!({"site_id":site.id})),
+        ("list_env", json!({"site_id":site.id})),
+        ("get_env", json!({"site_id":site.id,"key":"REGION"})),
+        ("set_env", json!({"site_id":site.id,"key":"REGION","value":"changed"})),
+        ("queue_status", json!({"site_id":site.id})),
+        ("retry_failed_job", json!({"site_id":site.id,"job_id":"42"})),
+        ("deploy_site", json!({"site_id":site.id,"sha":releases[0].sha})),
+        ("rollback_site", json!({"site_id":site.id,"release_id":releases[0].id})),
+        ("restart_daemon", json!({"site_id":site.id,"daemon":"web"})),
+    ] {
+        let response = mcp(&app, Some(&token.plain_text), call(tool, args)).await;
+        response.assert_ok().assert_dont_see("private-region");
+        let body = response.json();
+        assert_eq!(body["result"]["isError"], true, "{tool}: {body}");
+        assert!(
+            body.to_string().contains("was not found in this team"),
+            "{tool}: {body}"
+        );
+    }
+    let saved = Site::find_or_fail(site.id).await?;
+    assert_eq!(saved.environment.as_deref().unwrap(), "REGION=private-region");
+    assert_eq!(saved.updated_at, site.updated_at);
+    assert_eq!(saved.status, site.status);
+    assert_eq!(saved.current_release_id, site.current_release_id);
+    assert_eq!(saved.environment_config_keys.0, site.environment_config_keys.0);
+    assert_eq!(Deployment::query().count().await?, 0);
+    assert_eq!(
+        AuditLog::query().filter(AuditLog::team_id.eq(other.id)).count().await?,
+        0
+    );
+    assert!(runner.keys().is_empty());
+    queue.assert_nothing_pushed();
     Ok(())
 }

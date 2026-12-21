@@ -25,6 +25,9 @@ pub async fn store(
             .lock_for_update()
             .first_or_fail()
             .await?;
+        if current.adding_root_key() {
+            return Err(laravel::abort(423));
+        }
         if current.status == ServerStatus::Ready {
             invalid!(server => "This server is already provisioned.");
         }

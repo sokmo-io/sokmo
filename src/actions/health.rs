@@ -52,13 +52,20 @@ pub async fn check_all(health: &dyn HealthChecker) -> laravel::Result<()> {
             SiteStatus::Down
         };
         // A deploy may have started since the list was read; its status wins.
-        let still_live = update!(Site::query()
+        let changed = update!(Site::query()
             .filter(Site::id.eq(site.id))
-            .filter(Site::status.is_in([SiteStatus::Up, SiteStatus::Down])) {
+            .filter(Site::status.is_in([SiteStatus::Up, SiteStatus::Down]))
+            .filter(Site::status.ne(status)) {
             status,
         })
         .await?;
-        if still_live > 0 {
+        // Repeated failures still count towards an incident.
+        if changed > 0
+            || Site::query()
+                .filter(Site::id.eq(site.id) & Site::status.eq(status))
+                .exists()
+                .await?
+        {
             notifications::observe(&site, status_code).await;
         }
 

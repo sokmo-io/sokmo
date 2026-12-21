@@ -38,19 +38,20 @@ fn schedule(schedule: &mut Schedule) {
 
 /// `GET /up` on every live site, every minute.
 pub async fn check_sites(remote: Inject<dyn Remote>) -> laravel::Result<()> {
-    health::check_all(&*remote.health()).await
+    // Boxed: these futures are large enough to overflow a runtime thread's stack in debug builds.
+    Box::pin(health::check_all(&*remote.health())).await
 }
 
 /// Disk, memory, load and pending updates of every ready server, every 5 minutes. Each server
 /// gets its own queued job.
 pub async fn collect_server_metrics() -> laravel::Result<()> {
-    metrics::collect_all().await
+    Box::pin(metrics::collect_all()).await
 }
 
 /// Deploys, site setups and provisioning runs that a dead queue worker left marked as running, every
 /// minute. See [`recovery`].
 pub async fn recover_lost_runs() -> laravel::Result<()> {
-    let recovered = recovery::recover_lost_runs().await?;
+    let recovered = Box::pin(recovery::recover_lost_runs()).await?;
     if recovered != recovery::Recovered::default() {
         tracing::warn!(?recovered, "marked runs the panel lost track of as failed");
     }

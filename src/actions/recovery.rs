@@ -4,6 +4,7 @@
 //! the same kind. Every minute, such runs are marked failed with a reason, so the site or server
 //! can be deployed, set up or provisioned again.
 
+use laravel::db;
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::time::ToSpan;
@@ -16,7 +17,7 @@ use crate::models::{
 
 /// A deploy job stops after 40 minutes (`RunDeployment`); a run still marked running 5 minutes
 /// after that is lost.
-pub const DEPLOY_LOST_AFTER_MINUTES: i64 = 45;
+pub const DEPLOY_LOST_AFTER_MINUTES: i64 = crate::jobs::RunDeployment::TIMEOUT_MINUTES + 5;
 
 /// A site setup job stops after 20 minutes (`SetUpSite`).
 pub const SETUP_LOST_AFTER_MINUTES: i64 = 25;
@@ -35,6 +36,7 @@ pub struct Recovered {
 }
 
 pub async fn recover_lost_runs() -> laravel::Result<Recovered> {
+    interrupted_revocations().await?;
     Ok(Recovered {
         deployments: lost_deployments().await?,
         setups: lost_setups().await?,
@@ -45,96 +47,143 @@ pub async fn recover_lost_runs() -> laravel::Result<Recovered> {
 async fn lost_deployments() -> laravel::Result<usize> {
     let cutoff = laravel::now().minus(DEPLOY_LOST_AFTER_MINUTES.minutes());
     let lost = Deployment::query()
-        .filter(Deployment::status.eq(DeploymentStatus::Running) & Deployment::started_at.lt(cutoff))
+        .filter(
+            (Deployment::status.eq(DeploymentStatus::Running) & Deployment::started_at.lt(&cutoff))
+                | (Deployment::status.eq(DeploymentStatus::Queued) & Deployment::created_at.lt(&cutoff)),
+        )
+        .with(Deployment::release)
         .get()
         .await?;
 
-    for deployment in &lost {
-        let steps = deployment.steps().get().await?;
-        for mut step in steps {
-            match step.status {
-                StepStatus::Running => {
-                    let output = format!("{}{LOST}\n", step.output);
-                    update!(step {
-                        status: StepStatus::Failed,
-                        output: output.as_str(),
-                        finished_at: laravel::now(),
-                    })
-                    .await?;
-                }
-                StepStatus::Pending => {
-                    update!(step {
-                        status: StepStatus::Skipped
-                    })
-                    .await?
-                }
-                _ => {}
+    let mut recovered = 0;
+    for mut deployment in lost {
+        let ended = db::transaction(async |_| {
+            let mut site = Site::query().lock_for_update().find_or_fail(deployment.site_id).await?;
+            // A worker may have claimed a queued deploy or finished a running one since the scan.
+            let changed = update!(Deployment::query()
+                .filter(Deployment::id.eq(deployment.id) & Deployment::status.eq(deployment.status)) {
+                status: DeploymentStatus::Failed,
+                finished_at: laravel::now(),
+            })
+            .await?;
+            if changed == 0 {
+                return Ok(None);
             }
-        }
-
-        // Only a deployment still marked running is ended, in case its job finished meanwhile.
-        let ended = update!(Deployment::query()
-            .filter(Deployment::id.eq(deployment.id) & Deployment::status.eq(DeploymentStatus::Running)) {
-            status: DeploymentStatus::Failed,
-            finished_at: laravel::now(),
+            let steps = deployment.steps().get().await?;
+            let is_rollback = !steps
+                .iter()
+                .any(|step| step.key == super::deployments::DEPLOY_STEPS[0].0);
+            let mut failed_step = None;
+            for mut step in steps {
+                match step.status {
+                    StepStatus::Running => {
+                        let output = format!("{}{LOST}\n", step.output);
+                        update!(step {
+                            status: StepStatus::Failed,
+                            output: output.as_str(),
+                            finished_at: laravel::now(),
+                        })
+                        .await?;
+                        failed_step = Some(step.key);
+                    }
+                    StepStatus::Pending => {
+                        update!(step {
+                            status: StepStatus::Skipped
+                        })
+                        .await?;
+                    }
+                    _ => {}
+                }
+            }
+            if site.status == SiteStatus::Deploying {
+                let resting = if site.current_release_id.is_some() {
+                    SiteStatus::Up
+                } else {
+                    SiteStatus::Waiting
+                };
+                update!(site { status: resting }).await?;
+            }
+            create!(AuditLog {
+                team_id: deployment.team_id,
+                actor_type: ActorType::Sokmo,
+                actor_name: "Sokmo",
+                action: "deploy",
+                target: &site.domain,
+                result: "failed",
+                meta: Some(json!({ "deployment_id": deployment.id, "reason": "lost" })),
+            })
+            .await?;
+            Ok(Some((site, is_rollback, failed_step)))
         })
         .await?;
-        if ended == 0 {
-            continue;
+        if let Some((site, is_rollback, failed_step)) = ended {
+            recovered += 1;
+            deployment.status = DeploymentStatus::Failed;
+            crate::notifications::deploy_finished(
+                &deployment,
+                &site,
+                &deployment.release,
+                is_rollback,
+                failed_step.as_deref(),
+                Some(LOST),
+            )
+            .await;
         }
-
-        let mut site = Site::find_or_fail(deployment.site_id).await?;
-        if site.status == SiteStatus::Deploying {
-            let resting = if site.current_release_id.is_some() {
-                SiteStatus::Up
-            } else {
-                SiteStatus::Waiting
-            };
-            update!(site { status: resting }).await?;
-        }
-
-        create!(AuditLog {
-            team_id: deployment.team_id,
-            actor_type: ActorType::Sokmo,
-            actor_name: "Sokmo",
-            action: "deploy",
-            target: &site.domain,
-            result: "failed",
-            meta: Some(json!({ "deployment_id": deployment.id, "reason": "lost" })),
-        })
-        .await?;
     }
-
-    Ok(lost.len())
+    Ok(recovered)
 }
 
 async fn lost_setups() -> laravel::Result<usize> {
     let cutoff = laravel::now().minus(SETUP_LOST_AFTER_MINUTES.minutes());
-    let lost = Site::query()
-        .filter(Site::setup_status.eq(SetupStatus::Running) & Site::updated_at.lt(cutoff))
-        .get()
-        .await?;
+    db::transaction(async |_| {
+        let lost = Site::query()
+            .filter(Site::setup_status.eq(SetupStatus::Running))
+            .filter(
+                Site::setup_started_at.lt(&cutoff) | (Site::setup_started_at.is_null() & Site::updated_at.lt(&cutoff)),
+            )
+            .lock_for_update()
+            .skip_locked()
+            .get()
+            .await?;
+        let count = lost.len();
+        for mut site in lost {
+            update!(site {
+                setup_status: SetupStatus::Failed,
+                setup_started_at: None::<laravel::time::Timestamp>,
+                setup_error: Some(LOST),
+            })
+            .await?;
+            create!(AuditLog {
+                team_id: site.team_id,
+                actor_type: ActorType::Sokmo,
+                actor_name: "Sokmo",
+                action: "site.setup",
+                target: &site.domain,
+                result: "failed",
+                meta: Some(json!({ "reason": "lost" })),
+            })
+            .await?;
+        }
+        Ok(count)
+    })
+    .await
+}
 
-    for site in &lost {
-        let mut site = Site::clone(site);
-        update!(site {
-            setup_status: SetupStatus::Failed,
-            setup_error: Some(LOST),
-        })
-        .await?;
-        create!(AuditLog {
-            team_id: site.team_id,
-            actor_type: ActorType::Sokmo,
-            actor_name: "Sokmo",
-            action: "site.setup",
-            target: &site.domain,
-            result: "failed",
-            meta: Some(json!({ "reason": "lost" })),
-        })
-        .await?;
-    }
-
-    Ok(lost.len())
+async fn interrupted_revocations() -> laravel::Result<()> {
+    let cutoff = laravel::now().minus(Site::REVOKE_TIMEOUT_MINUTES.minutes());
+    db::transaction(async |_| {
+        let interrupted = Site::query()
+            .filter(Site::database_revoking_at.lt(cutoff))
+            .lock_for_update()
+            .skip_locked()
+            .get()
+            .await?;
+        for mut site in interrupted {
+            super::databases::cancel_revoke(&mut site).await?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 async fn lost_provisions() -> laravel::Result<usize> {

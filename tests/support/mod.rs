@@ -41,6 +41,7 @@ pub struct FakeRemote {
     pub runner: sokmo_engine::FakeRunner,
     pub health: sokmo_engine::FakeHealthChecker,
     pub refuse: Option<String>,
+    paused: Option<std::sync::Arc<PausedCommand>>,
 }
 
 impl FakeRemote {
@@ -49,7 +50,19 @@ impl FakeRemote {
             runner: sokmo_engine::FakeRunner::new(),
             health: sokmo_engine::FakeHealthChecker::always(200),
             refuse: None,
+            paused: None,
         }
+    }
+
+    pub fn pause(&mut self, key: &'static str) -> std::sync::Arc<PausedCommand> {
+        let paused = std::sync::Arc::new(PausedCommand {
+            key,
+            runner: self.runner.clone(),
+            started: tokio::sync::Notify::new(),
+            resume: tokio::sync::Notify::new(),
+        });
+        self.paused = Some(paused.clone());
+        paused
     }
 
     pub fn with_health(mut self, health: sokmo_engine::FakeHealthChecker) -> Self {
@@ -79,6 +92,9 @@ impl FakeRemote {
 #[async_trait::async_trait]
 impl app::services::remote::Remote for FakeRemote {
     async fn connect(&self, server: &app::models::Server) -> laravel::Result<app::services::remote::Connection> {
+        if self.paused.is_some() {
+            assert!(!laravel::db::in_transaction()?, "SSH connection inside a transaction");
+        }
         if let Some(reason) = &self.refuse {
             return Err(laravel::Error::msg(reason.clone()));
         }
@@ -91,10 +107,11 @@ impl app::services::remote::Remote for FakeRemote {
             key_path: "/tmp/sokmo-fake-key".into(),
         };
 
-        Ok(app::services::remote::Connection::new(
-            target,
-            std::sync::Arc::new(self.runner.clone()),
-        ))
+        let runner: std::sync::Arc<dyn sokmo_engine::Runner> = match &self.paused {
+            Some(command) => command.clone(),
+            None => std::sync::Arc::new(self.runner.clone()),
+        };
+        Ok(app::services::remote::Connection::new(target, runner))
     }
 
     fn health(&self) -> std::sync::Arc<dyn sokmo_engine::HealthChecker> {
@@ -187,4 +204,30 @@ pub fn workflow_run_json(
         "repository": { "id": 4242, "name": "app", "full_name": "acme/app", "private": true },
     })
     .to_string()
+}
+
+pub struct PausedCommand {
+    key: &'static str,
+    runner: sokmo_engine::FakeRunner,
+    pub started: tokio::sync::Notify,
+    pub resume: tokio::sync::Notify,
+}
+
+#[async_trait::async_trait]
+impl sokmo_engine::Runner for PausedCommand {
+    async fn run(
+        &self,
+        command: &sokmo_engine::RemoteCommand,
+    ) -> Result<sokmo_engine::RunningCommand, sokmo_engine::RunnerError> {
+        assert!(
+            !laravel::db::in_transaction().unwrap(),
+            "SSH inside a transaction: {}",
+            command.key
+        );
+        if command.key == self.key {
+            self.started.notify_one();
+            self.resume.notified().await;
+        }
+        self.runner.run(command).await
+    }
 }

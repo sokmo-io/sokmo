@@ -35,7 +35,7 @@ pub struct AuditEntry {
 pub enum AuditOutcome {
     /// The tool ran and returned its result.
     Succeeded,
-    /// The token's scope is too low for the tool; nothing ran.
+    /// The token scope or the owner's current role denied the call.
     Denied,
     /// The tool ran, or tried to, and failed.
     Failed(FailureKind),

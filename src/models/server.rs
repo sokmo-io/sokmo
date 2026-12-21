@@ -67,6 +67,8 @@ pub struct Server {
     pub switching_agent: bool,
     #[default]
     pub console_access: bool,
+    #[serde(skip)]
+    pub root_key_started_at: Option<Timestamp>,
     /// Owner key fingerprints verified over SSH after connecting.
     #[default]
     #[serde(skip)]
@@ -104,6 +106,11 @@ pub struct Server {
 }
 
 impl Server {
+    pub fn adding_root_key(&self) -> bool {
+        self.root_key_started_at
+            .is_some_and(|at| at.plus(5.minutes()).is_future())
+    }
+
     pub async fn required_agent(&self) -> laravel::Result<(u64, u64, u64)> {
         if self.role == ServerRole::Database
             && Site::query()

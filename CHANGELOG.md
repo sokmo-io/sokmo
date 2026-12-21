@@ -11,6 +11,9 @@ Work towards v0.1. Everything below has been tested end to end on DigitalOcean d
 
 ### Servers
 
+- Slow SSH calls during root key checks, database changes and site removal no longer hold database
+  rows locked. The panel also limits how long a query can run or wait for a lock.
+
 - Connect a server with one install command, on Ubuntu 24.04 or 26.04 LTS. The provider is detected
   (DigitalOcean, Hetzner, AWS, Alibaba Cloud and others), a key you already gave the server can be claimed,
   and Sokmo checks you can still log in before it turns passwords off.
@@ -38,12 +41,18 @@ Work towards v0.1. Everything below has been tested end to end on DigitalOcean d
 
 ### Deploys
 
+- Health checks no longer hide interrupted site setups. Deployments stuck in the queue for over
+  45 minutes are marked failed so you can deploy again.
+
 - Build in GitHub Actions and deploy through a GitHub App; a push deploys when its build succeeds.
 - Artifacts are downloaded in parallel ranges and their digest is verified.
 - Each release is checked on `/up`; a failing release is rolled back by itself, and Sokmo says so when the
   old release is failing too. Interrupted deploys and setups are recovered.
 
 ### Agents (MCP)
+
+- Deploys, rollbacks and restarts now check the token owner's current team role. The Diary records
+  attempts denied after a role change or removal from the team.
 
 - A built-in MCP server with read, deploy and admin tools: servers, sites, logs, deploys, rollbacks,
   restarts, environment keys, queues, repositories, DNS checks and creating sites.

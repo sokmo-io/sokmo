@@ -151,3 +151,95 @@ async fn a_lost_site_setup_and_a_lost_provisioning_run_are_failed(app: Applicati
 
     Ok(())
 }
+
+#[laravel::test]
+async fn health_checks_cannot_keep_a_lost_setup_alive(app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let mut remote = support::FakeRemote::new();
+    let pause = remote.pause("site.user");
+    remote.install(&app);
+    // Drop the worker after it claims the site, before it can finish setup.
+    tokio::select! {
+        _ = async { app.job(app::jobs::SetUpSite { site: site.clone() }).await } => panic!("setup did not pause"),
+        () = pause.started.notified() => {}
+    }
+    let site = Site::find_or_fail(site.id).await?;
+    assert_eq!(site.setup_status, SetupStatus::Running);
+    assert!(site.setup_started_at.is_some());
+    let healthy = sokmo_engine::FakeHealthChecker::always(200);
+    let started = site.updated_at;
+    for _ in 0..recovery::SETUP_LOST_AFTER_MINUTES - 1 {
+        app.travel(1.minutes());
+        actions::health::check_all(&healthy).await?;
+    }
+    assert_eq!(Site::find_or_fail(site.id).await?.updated_at, started);
+    app.travel(1.minutes());
+    actions::health::check_all(&sokmo_engine::FakeHealthChecker::always(503)).await?;
+    assert_eq!(Site::find_or_fail(site.id).await?.status, SiteStatus::Down);
+    app.travel(1.minutes());
+    actions::health::check_all(&healthy).await?;
+    assert_eq!(recovery::recover_lost_runs().await?.setups, 1);
+    let site = Site::find_or_fail(site.id).await?;
+    assert_eq!(site.setup_status, SetupStatus::Failed);
+    assert!(site.setup_started_at.is_none());
+    assert_eq!(site.status, SiteStatus::Up);
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_stale_queued_deploys_are_failed_and_the_site_can_deploy_again(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 1).await?;
+    let lost = actions::deployments::deploy(&site, &releases[0], Trigger::Push, Actor::GitHub).await?;
+    app.travel((recovery::DEPLOY_LOST_AFTER_MINUTES - 1).minutes());
+    assert_eq!(recovery::recover_lost_runs().await?, Recovered::default());
+    assert_eq!(
+        Deployment::find_or_fail(lost.id).await?.status,
+        DeploymentStatus::Queued
+    );
+    app.travel(2.minutes());
+    assert_eq!(recovery::recover_lost_runs().await?.deployments, 1);
+    let lost = Deployment::find_or_fail(lost.id).await?;
+    assert_eq!(lost.status, DeploymentStatus::Failed);
+    assert!(lost.finished_at.is_some());
+    assert!(
+        lost.steps()
+            .get()
+            .await?
+            .iter()
+            .all(|step| step.status == StepStatus::Skipped)
+    );
+    app.assert_database_has(
+        "audit_logs",
+        json!({"team_id":team.id, "action":"deploy", "target":site.domain, "result":"failed"}),
+    )
+    .await;
+    let next = actions::deployments::deploy(&site, &releases[0], Trigger::Push, Actor::GitHub).await?;
+    assert_eq!(recovery::recover_lost_runs().await?, Recovered::default());
+    assert_eq!(
+        Deployment::find_or_fail(next.id).await?.status,
+        DeploymentStatus::Queued
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_interrupted_revoke_releases_the_tunnel_for_reconciliation(app: Application) -> laravel::Result<()> {
+    let mut site = Site::factory().create().await?;
+    update!(site {
+        database_revoking_at: laravel::now(),
+        ssh_keys_version: 2,
+        ssh_keys_synced_version: 1,
+    })
+    .await?;
+    recovery::recover_lost_runs().await?;
+    assert!(Site::find_or_fail(site.id).await?.database_revoking_at.is_some());
+    app.travel(26.minutes());
+    recovery::recover_lost_runs().await?;
+    let site = Site::find_or_fail(site.id).await?;
+    assert!(site.database_revoking_at.is_none());
+    assert_eq!(site.ssh_keys_version, 3);
+    Ok(())
+}

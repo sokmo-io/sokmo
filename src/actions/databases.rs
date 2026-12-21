@@ -3,6 +3,8 @@ use std::time::Duration;
 
 use laravel::db;
 use laravel::model::{create, update};
+use laravel::time::Timestamp;
+use laravel::validation::invalid;
 use sokmo_engine::{
     RemoteCommand,
     agent::{self, RemoteDatabase},
@@ -16,6 +18,9 @@ use crate::services::{
 
 /// Only a managed placement can enable forwarding. User-supplied URLs never select a destination.
 pub fn tunnel_address(site: &Site) -> Option<IpAddr> {
+    if site.database_revoking_at.is_some() {
+        return None;
+    }
     match site.database.as_str() {
         "local" => Some(std::net::Ipv4Addr::LOCALHOST.into()),
         "server" if site.database_server_id.is_some() && site.database_network.is_some() => {
@@ -172,19 +177,70 @@ pub async fn revoke(connection: &Connection, site: &Site, drop_database: bool) -
     Ok(())
 }
 
-pub async fn undo_setup(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
+pub(super) async fn lock_placement(site: &Site) -> laravel::Result<Site> {
+    Site::query()
+        .filter(Site::id.eq(site.id) & Site::team_id.eq(site.team_id))
+        .lock_for_update()
+        .first_or_fail()
+        .await
+}
+
+pub(super) async fn begin_revoke(site: &mut Site) -> laravel::Result<Server> {
+    if site.removing() || site.revoking_database() || site.database_network.is_none() {
+        invalid!(key => "Finish database setup before changing DATABASE_URL.");
+    }
     let server = host(site).await?;
-    let connection = remote.connect(&server).await?;
-    db::transaction(async |_| {
-        site.databases().delete().await?;
-        update!(site {
-            database_network: None::<String>
+    update!(site {
+        database_revoking_at: laravel::now()
+    })
+    .await?;
+    super::site_keys::placement_changed(site).await?;
+    Ok(server)
+}
+
+pub(super) async fn finish_revoke(site: &Site, succeeded: bool) -> laravel::Result<Site> {
+    let mut latest = Site::query()
+        .filter(Site::id.eq(site.id) & Site::team_id.eq(site.team_id))
+        .filter(Site::database_revoking_at.eq(site.database_revoking_at.ok_or_else(|| laravel::abort(409))?))
+        .lock_for_update()
+        .first_or_fail()
+        .await?;
+    if succeeded {
+        latest.databases().delete().await?;
+        update!(latest {
+            database_network: None::<String>,
+            database_revoking_at: None::<Timestamp>
         })
         .await?;
-        super::site_keys::placement_changed(site).await?;
-        revoke(&connection, site, false).await
+    } else {
+        cancel_revoke(&mut latest).await?;
+    }
+    Ok(latest)
+}
+
+pub(super) async fn cancel_revoke(site: &mut Site) -> laravel::Result<()> {
+    update!(site {
+        database_revoking_at: None::<Timestamp>
     })
-    .await
+    .await?;
+    // A sync may already have disabled the tunnel. Restore it with a newer version.
+    super::site_keys::placement_changed(site).await
+}
+
+pub async fn undo_setup(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
+    let (claimed, server) = db::transaction(async |_| {
+        let mut latest = lock_placement(site).await?;
+        let server = begin_revoke(&mut latest).await?;
+        Ok((latest, server))
+    })
+    .await?;
+    let result = async {
+        let connection = remote.connect(&server).await?;
+        revoke(&connection, &claimed, false).await
+    }
+    .await;
+    *site = db::transaction(async |_| finish_revoke(&claimed, result.is_ok()).await).await?;
+    result
 }
 
 /// Fetch all sizes in a single SSH round trip without reading table names.

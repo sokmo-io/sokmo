@@ -23,6 +23,7 @@ async fn setting_up_a_site_creates_its_database_units_caddy_block_and_env(app: A
     app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
 
     let site = Site::find_or_fail(site.id).await?;
+    assert!(site.setup_started_at.is_none());
     assert_eq!(site.setup_status, SetupStatus::Ok, "{:?}", site.setup_error);
     assert_eq!(
         runner.keys(),
@@ -111,6 +112,7 @@ async fn a_rejected_caddy_block_fails_the_setup_with_the_reason(app: Application
     app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
 
     let site = Site::find_or_fail(site.id).await?;
+    assert!(site.setup_started_at.is_none());
     assert_eq!(site.setup_status, SetupStatus::Failed);
     app.get(format!("/sites/{}", site.public_id))
         .acting_as(&owner)
@@ -412,5 +414,161 @@ async fn replacing_a_managed_url_requires_successful_revoke_and_keeps_the_data(
     assert!(saved.environment.as_deref().unwrap().contains("DATABASE_URL=new"));
     assert_eq!(runner.keys(), ["database.revoke"]);
     assert!(stdin(&runner.history()[0]).contains("\"drop_database\":false"));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_slow_database_revoke_allows_health_writes_and_preserves_other_edits(
+    app: Application,
+) -> laravel::Result<()> {
+    use app::actions::{environments::UpdateEnvironment, health};
+    use app::models::SiteStatus;
+    let _queue = laravel::queue::fake();
+    let mut remote = support::FakeRemote::new();
+    let pause = remote.pause("database.revoke");
+    let runner = remote.install(&app);
+    let (_, team) = support::owner().await?;
+    let (mut site, _) = support::site_with_releases(&team, 1).await?;
+    let db = Server::factory()
+        .recycle(&team)
+        .create()
+        .role(app::models::ServerRole::Database)
+        .await?;
+    update!(site {
+        database: "server",
+        database_server_id: Some(db.id),
+        database_network: Some("private"),
+        setup_status: SetupStatus::Ok,
+        environment: "DATABASE_URL=old"
+    })
+    .await?;
+    let change = UpdateEnvironment {
+        key: "DATABASE_URL".into(),
+        value: Some("new".into()),
+        kind: None,
+        remove: false,
+    };
+    let mut concurrent = site.clone();
+    let save = change.save(&mut site);
+    tokio::pin!(save);
+    tokio::select! {
+        result = &mut save => panic!("revoke did not pause: {result:?}"),
+        () = pause.started.notified() => {}
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        health::check_all(&sokmo_engine::FakeHealthChecker::always(503)).await?;
+        let current = Site::find_or_fail(concurrent.id).await?;
+        assert_eq!(current.status, SiteStatus::Down);
+        assert!(current.database_revoking_at.is_some());
+        assert_eq!(current.environment.as_deref().unwrap(), "DATABASE_URL=old");
+        assert!(change.save(&mut concurrent).await.is_err());
+        UpdateEnvironment {
+            key: "REGION".into(),
+            value: Some("west".into()),
+            kind: None,
+            remove: false,
+        }
+        .save(&mut concurrent)
+        .await
+    })
+    .await
+    .expect("site writes blocked by SSH")?;
+    pause.resume.notify_one();
+    save.await?;
+    let saved = Site::find_or_fail(concurrent.id).await?;
+    assert!(saved.database_revoking_at.is_none());
+    assert_eq!(saved.status, SiteStatus::Down);
+    assert_eq!(saved.environment.as_deref().unwrap(), "DATABASE_URL=new\nREGION=west\n");
+    assert_eq!(runner.keys(), ["database.revoke"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn undo_setup_keeps_the_grant_until_revoke_succeeds(_app: Application) -> laravel::Result<()> {
+    use app::actions::databases;
+    let (_, team) = support::owner().await?;
+    let mut site = Site::factory().recycle(&team).create().await?;
+    let host = Server::factory()
+        .recycle(&team)
+        .create()
+        .role(app::models::ServerRole::Database)
+        .await?;
+    update!(site {
+        database: "server",
+        database_server_id: Some(host.id),
+        database_network: Some("private"),
+        setup_status: SetupStatus::Running,
+    })
+    .await?;
+    let name = site.database_name();
+    laravel::model::create!(SiteDatabase {
+        site: &site,
+        name: &name,
+        username: &name
+    })
+    .await?;
+    let mut remote = support::FakeRemote::new();
+    let pause = remote.pause("database.revoke");
+    remote.runner.on_key("database.revoke", FakeResponse::exit(1));
+    let mut concurrent = site.clone();
+    {
+        let undo = databases::undo_setup(&remote, &mut site);
+        tokio::pin!(undo);
+        tokio::select! {
+            result = &mut undo => panic!("revoke did not pause: {result:?}"),
+            () = pause.started.notified() => {}
+        }
+        assert!(concurrent.databases().exists().await?);
+        assert!(
+            databases::undo_setup(&support::FakeRemote::new(), &mut concurrent)
+                .await
+                .is_err()
+        );
+        pause.resume.notify_one();
+        assert!(undo.await.is_err());
+    }
+    let mut saved = Site::find_or_fail(site.id).await?;
+    assert!(saved.database_revoking_at.is_none());
+    assert!(saved.databases().exists().await?);
+    assert_eq!(saved.database_network.as_deref(), Some("private"));
+    databases::undo_setup(&support::FakeRemote::new(), &mut saved).await?;
+    assert!(!saved.databases().exists().await?);
+    assert!(saved.database_network.is_none());
+    Ok(())
+}
+
+#[laravel::test]
+async fn failed_site_removal_releases_its_claim_and_allows_a_deploy(app: Application) -> laravel::Result<()> {
+    use app::actions::{
+        deployments::{self, Actor, SiteBusy},
+        sites,
+    };
+    use app::models::Trigger;
+    let _queue = laravel::queue::fake();
+    let mut remote = support::FakeRemote::new();
+    let pause = remote.pause("site.remove");
+    let runner = remote.install(&app);
+    runner.on_key("site.remove", FakeResponse::exit(1));
+    let (_, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 1).await?;
+    let mut web = Server::find_or_fail(site.server_id).await?;
+    let keys = app::services::ssh_keys::generate("sokmo@test")?;
+    update!(web {
+        ssh_user: "sokmo",
+        agent_private_key: &keys.private_key
+    })
+    .await?;
+    let remove = sites::remove(&site, &site.name, false);
+    tokio::pin!(remove);
+    tokio::select! {
+        result = &mut remove => panic!("removal did not pause: {result:?}"),
+        () = pause.started.notified() => {}
+    }
+    let deploy = || deployments::deploy(&site, &releases[0], Trigger::Push, Actor::GitHub);
+    assert!(deploy().await.is_err_and(|error| error.is::<SiteBusy>()));
+    pause.resume.notify_one();
+    assert!(remove.await.is_err());
+    assert!(Site::find_or_fail(site.id).await?.removing_at.is_none());
+    deploy().await?;
     Ok(())
 }

@@ -29,6 +29,10 @@ pub struct Site {
     pub database: String,
     pub database_server_id: Option<u64>,
     pub database_network: Option<String>,
+    #[serde(skip)]
+    pub database_revoking_at: Option<Timestamp>,
+    #[serde(skip)]
+    pub removing_at: Option<Timestamp>,
     pub database_role: Option<String>,
     pub shared_with: Option<Uuid>,
     pub repository: String,
@@ -50,6 +54,7 @@ pub struct Site {
     /// Whether the units, Caddy block, timer and database are on the server yet...
     #[default]
     pub setup_status: SetupStatus,
+    pub setup_started_at: Option<Timestamp>,
     pub setup_error: Option<String>,
     /// Other domains Caddy serves the app on. The health check stays on `domain`...
     #[default]
@@ -123,6 +128,18 @@ pub enum SiteStatus {
 }
 
 impl Site {
+    // A tunnel sync can include a ten-minute agent upgrade.
+    pub(crate) const REVOKE_TIMEOUT_MINUTES: i64 = 25;
+
+    pub fn revoking_database(&self) -> bool {
+        self.database_revoking_at
+            .is_some_and(|at| at.plus(Self::REVOKE_TIMEOUT_MINUTES.minutes()).is_future())
+    }
+
+    pub fn removing(&self) -> bool {
+        self.removing_at.is_some_and(|at| at.plus(10.minutes()).is_future())
+    }
+
     pub fn base_dir(&self) -> String {
         format!("/home/{}/{}", self.unix_user(), self.slug)
     }
