@@ -1,4 +1,5 @@
 import { FormLayout, Context } from '@/layouts/FormLayout';
+import { Checkbox } from '@/components/Checkbox';
 import { ActionBar } from '@/components/ActionBar';
 import { router, useForm } from '@inertiajs/react';
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
@@ -652,12 +653,11 @@ function EventPicker({ eventTypes, value, onChange, error, legend }: EventPicker
                         key={event.value}
                         className="flex min-h-10 cursor-pointer items-start gap-2.5 rounded-md border border-transparent px-2 py-2 transition-colors duration-[120ms] hover:bg-hover has-checked:border-line has-checked:bg-subtle has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-(--color-ring)"
                     >
-                        <input
-                            type="checkbox"
+                        <Checkbox
                             checked={value.includes(event.value)}
-                            onChange={(e) => toggle(event.value, e.target.checked)}
+                            onCheckedChange={(checked) => toggle(event.value, checked)}
                             aria-invalid={Boolean(error) || undefined}
-                            className="mt-0.5 size-4 shrink-0 accent-accent focus-visible:outline-none"
+                            className="mt-0.5"
                         />
                         <span className="flex min-w-0 flex-col gap-0.5">
                             <span className="text-[12.5px] font-medium">{event.label}</span>

@@ -1,4 +1,5 @@
 import { markDeploys, passed as ok, type ChartCheck } from '@/lib/health';
+import { CheckboxCard } from '@/components/Checkbox';
 import { FormLayout, Context } from '@/layouts/FormLayout';
 import { ActionBar } from '@/components/ActionBar';
 import { Link, router, useForm, usePage } from '@inertiajs/react';
@@ -1537,22 +1538,17 @@ function RemoveSite({
                         </li>
                     </ul>
                     {(database === 'local' || database === 'server') && (
-                        <div className="grid gap-1 rounded-md bg-sunken p-3">
-                            <label className="flex items-center gap-2 font-medium">
-                                <input
-                                    type="checkbox"
-                                    checked={form.data.drop_database}
-                                    disabled={form.processing}
-                                    onChange={(event) => form.setData('drop_database', event.target.checked)}
-                                />
-                                Also delete the database
-                            </label>
-                            {/* No safe dump download until the agent supports database exports (#5). */}
-                            <p className="text-fg-muted">
-                                {form.data.drop_database ? 'Permanently delete' : 'Revoke access and keep'} the{' '}
-                                {database === 'local' ? 'local' : 'remote'} PostgreSQL database and role.
-                            </p>
-                        </div>
+                        // No safe dump download until the agent supports database exports (#5).
+                        <CheckboxCard
+                            tone="danger"
+                            checked={form.data.drop_database}
+                            disabled={form.processing}
+                            onCheckedChange={(checked) => form.setData('drop_database', checked)}
+                            label="Also delete the database"
+                            description={`${form.data.drop_database ? 'Permanently delete' : 'Revoke access and keep'} the ${
+                                database === 'local' ? 'local' : 'remote'
+                            } PostgreSQL database and role.`}
+                        />
                     )}
                     <Field label={`Type ${site.name} to confirm`}>
                         {({ id }) => (

@@ -1,4 +1,5 @@
 import { StatusChip } from '@/components/SettingsNav';
+import { Checkbox } from '@/components/Checkbox';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { FormLayout, Context } from '@/layouts/FormLayout';
 import { ActionBar } from '@/components/ActionBar';
@@ -131,12 +132,11 @@ export default function ServersShow({
                         to Settings and root’s authorized_keys. Test it in a new terminal, or confirm console access.
                     </p>
                 )}
-                <label className="flex items-start gap-2">
-                    <input
-                        type="checkbox"
-                        className="mt-1"
+                <label className="flex cursor-pointer items-start gap-2.5">
+                    <Checkbox
+                        className="mt-0.5"
                         checked={consoleAccess}
-                        onChange={(e) => setConfirmedAddress(e.target.checked ? address : null)}
+                        onCheckedChange={(checked) => setConfirmedAddress(checked ? address : null)}
                     />
                     I have console access to this server from my provider
                 </label>
