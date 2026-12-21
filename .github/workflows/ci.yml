@@ -122,6 +122,9 @@ jobs:
               with:
                   persist-credentials: false
 
+            - name: Agent version has a changelog entry
+              run: bash scripts/check-agent-changelog.sh
+
             - name: bash -n
               run: |
                   for script in ops/install.sh ops/provision/*.sh ops/provision/health/*.sh; do
@@ -132,7 +135,7 @@ jobs:
               run: |
                   command -v shellcheck >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q shellcheck; }
                   shellcheck --version
-                  shellcheck ops/install.sh ops/provision/*.sh ops/provision/health/*.sh
+                  shellcheck ops/install.sh ops/provision/*.sh ops/provision/health/*.sh scripts/*.sh
 
             # Render the templates as the deploy engine does (crates/sokmo-engine/src/site.rs), with
             # every placeholder in ops/templates/README.md set, then let systemd check the units.

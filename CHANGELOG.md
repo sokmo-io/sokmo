@@ -1,8 +1,9 @@
 # Changelog
 
 All notable changes to Sokmo. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-The panel has no tagged release yet; the server agent (`sokmo-agent`, from apt.sokmo.io) is versioned on its own
-and its versions are noted where they changed.
+The panel has no tagged release yet. The server agent (`sokmo-agent`, installed as root from apt.sokmo.io) is
+versioned on its own: every version has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI
+refuses an agent version without one.
 
 ## [Unreleased]
 
@@ -17,16 +18,7 @@ Work towards v0.1. Everything below has been tested end to end on DigitalOcean d
   18 or 19 with automatic minor updates (local only, SCRAM), ufw and fail2ban, Caddy with automatic HTTPS
   (admin API on a private socket), and the agent.
 - `sokmo-agent`: the only root power the panel has, installed from the signed repository at apt.sokmo.io and
-  kept current on every server.
-  - 0.5.0 server tuning; 0.5.1 root SSH stays key-only.
-  - 0.6.0 tells server problems from app problems before a rollback.
-  - 0.7.0 friendly site user names and sites that share a user.
-  - 0.7.1 site accounts cannot reach the cloud metadata service.
-  - 0.7.2 Ubuntu 26.04 (OpenSSH 10, sudo-rs).
-  - 0.7.3 SSH tunnels to a site's PostgreSQL only.
-  - 0.7.4 log reading by cursor, for live logs.
-  - 0.7.5 server roles survive upgrades; split-role servers skip absent services.
-  - 0.8.0 databases for sites on other servers: grants, pg_hba, ufw and revoke.
+  kept current on every server. See [sokmo-agent](#sokmo-agent) for each version.
 - Server roles: App + database, App only, or Database only. A database server opens SSH only and listens on
   its private address.
 - Add your SSH key to root from the server page, and remove a server from the panel.
@@ -61,3 +53,65 @@ Work towards v0.1. Everything below has been tested end to end on DigitalOcean d
 - Teams, passkeys (including passwordless sign-in), two-factor authentication required for owners and
   admins, and a Diary (audit log) written in plain sentences.
 - Light, dark, dim and black themes; a phone layout with bottom tabs and sheets.
+
+## sokmo-agent
+
+The root program on every managed server. Servers update it from apt.sokmo.io; the panel updates a server that
+is older than the version it needs and records each update in the Diary.
+
+### 0.8.0 — 2026-12-21
+
+- Added `db remote` (grant, revoke, status, sizes) so a site's database can live on a database server. Requests
+  arrive as JSON on stdin; passwords never appear in argv or the PostgreSQL log.
+- A grant allows exactly one app server address: a `ufw` rule for port 5432 and one line in a Sokmo block of
+  `pg_hba.conf` (`scram-sha-256`; `hostssl` when the route is public). The rule goes when the last grant for that
+  address is revoked. Pre-existing roles are never adopted.
+- App-only servers can host sites; the 0.7.5 refusal is gone.
+
+### 0.7.5 — 2026-12-21
+
+- Servers have a role (App + database, App only, Database only), stored in `/var/lib/sokmo/role.json` and kept
+  across upgrades. Tuning skips services a role does not have.
+- Site operations are refused on servers without a local database.
+
+### 0.7.4 — 2026-12-21
+
+- `journal` reads by cursor and prints JSON, for live logs. Cursors are validated (letters, digits, `=` and `;`,
+  at most 512 characters).
+
+### 0.7.3 — 2026-12-21
+
+- Developer SSH for sites allows local forwarding to the site's PostgreSQL (`127.0.0.1:5432`) only: no remote
+  forwarding, no listeners, no socket forwarding.
+
+### 0.7.2 — 2026-12-21
+
+- Ubuntu 26.04 LTS: OpenSSH 10 (`prohibit-password`) and sudo-rs.
+
+### 0.7.1 — 2026-12-21
+
+- Site accounts and developer SSH shells cannot reach the cloud metadata service (nftables).
+
+### 0.7.0 — 2026-12-21
+
+- Friendly site user names, and sites that share a user on the same server.
+
+### 0.6.0 — 2026-12-20
+
+- `site diagnose` tells server problems (out of memory, a full disk, PostgreSQL out of connections, crashes) from
+  app problems, so a deploy rolls back only when the app is the cause.
+
+### 0.5.1 — 2026-12-20
+
+- Root SSH login stays key-only.
+
+### 0.5.0 — 2026-12-20
+
+- Server tuning on install and every upgrade: PostgreSQL memory, connections and WAL, `pg_stat_statements`, swap,
+  Caddy timeouts, SSH limits, journal size, a systemd timer for each site's scheduler, and opt-in unattended
+  reboots. Failures are reported per step and retried.
+
+### 0.4.0 — 2026-12-20
+
+- First release as `sokmo-agent`: the panel logs in as `sokmo`, and root work goes through this program
+  (`version`, `configure`, `update`, `site apply`/`remove`/`keys`, `unit`, `journal`, `db create`).
