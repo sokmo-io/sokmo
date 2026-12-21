@@ -122,7 +122,13 @@ impl GitHub {
             tokio::time::timeout(Duration::from_secs(8), self.workflow(&token, &repo, branch))
         );
         let mut detected = detected.unwrap_or_default();
-        detected.workflow = workflow.ok().and_then(Result::ok);
+        let workflow = workflow.ok().and_then(Result::ok);
+        detected.workflow = workflow.as_ref().map(|(found, _)| *found);
+        // The build workflow names the file it uploads, so its BINARY_NAME wins over a guess
+        // from go.mod or Cargo.toml: a mismatch would fail the first deploy.
+        if let Some((true, Some(name))) = workflow {
+            detected.binary = Some(name);
+        }
         Ok(detected)
     }
 
@@ -150,7 +156,13 @@ impl GitHub {
         go_project(&module, &directories)
     }
 
-    async fn workflow(&self, token: &Secret, repo: &RepoName, branch: &str) -> Result<bool, sokmo_github::Error> {
+    /// Whether a workflow uploads a Sokmo release, and the binary name it builds.
+    async fn workflow(
+        &self,
+        token: &Secret,
+        repo: &RepoName,
+        branch: &str,
+    ) -> Result<(bool, Option<String>), sokmo_github::Error> {
         let mut entries = self
             .client
             .directory(token, repo, branch, &[".github", "workflows"])
@@ -164,11 +176,11 @@ impl GitHub {
                 .client
                 .text_file(token, repo, branch, &[".github", "workflows", &entry.name])
                 .await?;
-            if yaml.as_deref().is_some_and(uploads_release) {
-                return Ok(true);
+            if let Some(yaml) = yaml.as_deref().filter(|yaml| uploads_release(yaml)) {
+                return Ok((true, workflow_binary(yaml)));
             }
         }
-        Ok(false)
+        Ok((false, None))
     }
 }
 
@@ -180,6 +192,17 @@ fn binary(name: &str) -> Option<String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
     .then(|| name.to_owned())
+}
+
+/// `BINARY_NAME: name` as Sokmo's build workflows set it (env of the build job).
+fn workflow_binary(yaml: &str) -> Option<String> {
+    yaml.lines().find_map(|line| {
+        let line = line.trim();
+        let value = line.strip_prefix("BINARY_NAME:")?;
+        let value = value.split(" #").next()?.trim().trim_matches(|c| c == '"' || c == '\'');
+        // The template's own placeholder says nothing about this app.
+        binary(value).filter(|name| name != "example-app")
+    })
 }
 
 fn rust_binary(contents: &str) -> Option<String> {
@@ -253,6 +276,19 @@ fn uploads_release(yaml: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_workflow_names_the_binary() {
+        let yaml = "env:\n    # comment\n    BINARY_NAME: sokmo-hello-go\n    NPM_BUILD_SCRIPT: build\n";
+        assert_eq!(workflow_binary(yaml).as_deref(), Some("sokmo-hello-go"));
+        assert_eq!(
+            workflow_binary("BINARY_NAME: \"shop\" # the site's binary").as_deref(),
+            Some("shop")
+        );
+        assert_eq!(workflow_binary("BINARY_NAME: ${{ vars.NAME }}"), None);
+        assert_eq!(workflow_binary("name: build"), None);
+        assert_eq!(workflow_binary("BINARY_NAME: example-app"), None);
+    }
     #[test]
     fn rust_bin_takes_priority_over_package() {
         let cargo = "[package]\nname = 'shop'\n";
