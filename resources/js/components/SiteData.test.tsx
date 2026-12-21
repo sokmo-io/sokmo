@@ -39,7 +39,17 @@ const props: SiteShowPageProps = {
     uptime_days: [],
     can_manage: false,
     can_deploy: false,
-    daemons: [{ kind: 'worker', unit_name: 'shop-worker@.service', status: 'failed' }],
+    daemons: [
+        {
+            kind: 'worker',
+            unit_name: 'shop-worker@.service',
+            status: 'failed',
+            last_run_at: null,
+            last_run_failed: null,
+            checked_at: null,
+            stopped_at: null,
+        },
+    ],
     worker_states: ['active', 'failed'],
     database: {
         name: 'shop_2',
@@ -375,4 +385,27 @@ it.each([390, 1440])('confirms a failed setup restart on the database host at %i
         { operation: 'restart_postgres', retry_site: 'shop' },
         expect.anything(),
     );
+});
+
+it('shows a stopped scheduler with its last run and opens its log', () => {
+    history.replaceState(null, '', '/sites/shop');
+    mock.request.mockReturnValue(new Promise(() => {}));
+    const scheduler = {
+        kind: 'scheduler',
+        unit_name: 'shop-scheduler.timer',
+        status: 'active',
+        last_run_at: new Date(Date.now() - 180_000).toISOString(),
+        last_run_failed: false,
+        checked_at: new Date().toISOString(),
+        stopped_at: null,
+    } as const;
+    act(() => root.render(<Show {...props} daemons={[scheduler]} />));
+    expect(document.body.textContent).toContain('Last seen running 3 minutes ago');
+    expect(document.body.textContent).not.toContain('Open the log');
+
+    act(() => root.render(<Show {...props} daemons={[{ ...scheduler, stopped_at: scheduler.checked_at }]} />));
+    expect(document.body.textContent).toContain('Not running');
+    expect(document.body.textContent).toContain('Scheduled tasks are not running. Last run 3 minutes ago');
+    click('Open the log');
+    expect(location.search).toBe('?source=scheduler&tab=logs');
 });

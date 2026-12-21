@@ -230,6 +230,25 @@ pub fn unit_states(site: &SiteTarget, agent: bool) -> RemoteCommand {
     }
 }
 
+pub fn schedulers(sites: &[SiteTarget]) -> RemoteCommand {
+    let units = sites
+        .iter()
+        .flat_map(|site| [site.scheduler_unit(), site.scheduler_timer()])
+        .map(|unit| quote(&unit))
+        .collect::<Vec<_>>()
+        .join(" ");
+    RemoteCommand {
+        key: "site.schedulers".into(),
+        script: format!(
+            "date +%s && systemctl show --timestamp=unix --all \
+             --property=Id,LoadState,ActiveState,ActiveEnterTimestamp,Result,ExecMainStartTimestamp,ExecMainStatus -- {units}\n"
+        ),
+        display: "Check site schedulers".into(),
+        stdin: None,
+        timeout: Duration::from_secs(30),
+    }
+}
+
 /// The last `lines` journal lines of one unit; the scheduler logs under its own tag.
 pub fn journal(site: &SiteTarget, kind: DaemonKind, lines: u32, agent: bool) -> RemoteCommand {
     let tag = kind.journal_tag(site.slug());

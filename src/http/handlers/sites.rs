@@ -134,6 +134,10 @@ struct DaemonRow {
     kind: DaemonKind,
     unit_name: String,
     status: crate::models::DaemonStatus,
+    last_run_at: Option<Timestamp>,
+    last_run_failed: Option<bool>,
+    checked_at: Option<Timestamp>,
+    stopped_at: Option<Timestamp>,
 }
 
 fn watch_removal(session: &Session, site: &Site) {
@@ -432,6 +436,10 @@ async fn daemons(site_id: u64) -> laravel::Result<Vec<DaemonRow>> {
             kind: daemon.kind,
             unit_name: daemon.unit_name,
             status: daemon.status,
+            last_run_at: daemon.last_run_at,
+            last_run_failed: daemon.last_run_failed,
+            checked_at: daemon.checked_at,
+            stopped_at: daemon.stopped_at,
         })
         .collect();
     Ok(daemons)

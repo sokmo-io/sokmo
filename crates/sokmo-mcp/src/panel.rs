@@ -592,6 +592,12 @@ pub struct Daemon {
     pub unit_name: String,
     /// The unit's state as systemd reports it, such as `active` or `failed`.
     pub status: String,
+    /// When the scheduler last started a run, in RFC 3339 format.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_run_at: Option<String>,
+    /// When the panel detected that the scheduler had stopped, in RFC 3339 format. Absent after recovery.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped_at: Option<String>,
 }
 
 /// One site in detail.

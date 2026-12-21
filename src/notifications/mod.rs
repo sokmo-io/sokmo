@@ -21,8 +21,8 @@ pub use channel::{Channel, ChannelKind, ChannelPolicy, ChannelSecrets, ChannelSe
 pub use config::NotificationSettings;
 pub use delivery::{DeliverNotification, Delivery, DeliveryStatus, MAX_ATTEMPTS, backoff};
 pub use events::{
-    deploy_finished, environment_failed, provision_finished, server_disk_low, site_down, site_recovered,
-    site_removal_failed, test_message,
+    deploy_finished, environment_failed, provision_finished, scheduler_status, server_disk_low, site_down,
+    site_recovered, site_removal_failed, test_message,
 };
 pub use monitor::{SiteMonitor, observe};
 pub(crate) use transport::is_local_name;
@@ -34,6 +34,7 @@ pub use transport::{AlertEmail, is_public_ip, signature};
 pub enum EventType {
     SiteDown,
     SiteRecovered,
+    SchedulerStopped,
     EnvironmentFailed,
     SiteRemovalFailed,
     DeploySucceeded,
@@ -50,9 +51,10 @@ pub enum EventType {
 
 impl EventType {
     /// The events a channel may subscribe to, in the order the settings page lists them.
-    pub const SUBSCRIBABLE: [EventType; 11] = [
+    pub const SUBSCRIBABLE: [EventType; 12] = [
         Self::SiteDown,
         Self::SiteRecovered,
+        Self::SchedulerStopped,
         Self::EnvironmentFailed,
         Self::SiteRemovalFailed,
         Self::DeploySucceeded,
@@ -70,6 +72,7 @@ impl EventType {
             Self::EnvironmentFailed => "Environment update failed",
             Self::SiteRemovalFailed => "Site deletion failed",
             Self::SiteRecovered => "Site recovered",
+            Self::SchedulerStopped => "Scheduler stopped",
             Self::DeploySucceeded => "Deploy succeeded",
             Self::DeployFailed => "Deploy failed",
             Self::DeployRolledBack => "Deploy rolled back",
@@ -87,6 +90,7 @@ impl EventType {
             Self::SiteRemovalFailed => "Site deletion stopped and needs attention.",
             Self::SiteDown => "A site failed its /up check several minutes in a row. One alert per incident.",
             Self::SiteRecovered => "A site that was down answers /up with 200 again.",
+            Self::SchedulerStopped => "Scheduled tasks stop running or start running again.",
             Self::DeploySucceeded => "A deploy or rollback finished and passed its health check.",
             Self::DeployFailed => "A deploy or rollback stopped with an error.",
             Self::DeployRolledBack => "Sokmo restored a previous release and checked its health.",

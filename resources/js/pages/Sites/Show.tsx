@@ -38,7 +38,7 @@ import { DatabasePanel } from '@/pages/Sites/Database';
 import { LogsPanel } from '@/pages/Sites/Logs';
 import { QueuePanel, WorkerDetail } from '@/pages/Sites/Queue';
 import { EnvironmentPanel } from '@/pages/Sites/Environment';
-import { deploymentLook, lookFor, processStatus, siteStatus, type IconName } from '@/lib/status';
+import { deploymentLook, lookFor, processStatus, siteStatus, type IconName, type StatusLook } from '@/lib/status';
 import { releaseState } from '@/components/Release';
 import { SshAccessCard } from '@/components/SshAccessCard';
 import { cn } from '@/lib/cn';
@@ -58,7 +58,9 @@ const triggerLook: Record<DeploymentTrigger, { icon: IconName; label: string }> 
     mcp: { icon: 'agent', label: 'over MCP' },
 };
 
-function daemonLook(daemon: Daemon) {
+function daemonLook(daemon: Daemon): StatusLook {
+    // The timer can be active while the runs it should start never happen.
+    if (daemon.stopped_at) return { label: 'Not running', tone: 'bad', icon: 'badge-failed' };
     return lookFor(processStatus, daemon.status.toLowerCase());
 }
 
@@ -67,6 +69,40 @@ const daemonLabel: Record<Daemon['kind'], string> = {
     worker: 'Queue worker',
     scheduler: 'Scheduler (timer)',
 };
+
+/** When `schedule:run` last ran, as the last server check saw it. */
+function SchedulerDetail({ daemon, onOpenLog }: { daemon: Daemon; onOpenLog: () => void }) {
+    const lastRun = daemon.last_run_at;
+    return (
+        <p className="pl-[18px] text-xs leading-normal text-fg-muted">
+            {daemon.stopped_at ? (
+                <>
+                    Scheduled tasks are not running.{' '}
+                    {lastRun ? <Time at={lastRun} prefix="Last run " focusable /> : 'No run seen yet'}.
+                </>
+            ) : lastRun ? (
+                <>
+                    <Time at={lastRun} prefix="Last seen running " focusable />. Checked every 5 minutes.
+                </>
+            ) : (
+                'Waiting for the first run. Checked every 5 minutes.'
+            )}
+            {daemon.last_run_failed && ' That run failed.'}
+            {(daemon.stopped_at || daemon.last_run_failed) && (
+                <>
+                    {' '}
+                    <button
+                        type="button"
+                        onClick={onOpenLog}
+                        className="tap-compact rounded-sm text-accent-fg hover:underline"
+                    >
+                        Open the log
+                    </button>
+                </>
+            )}
+        </p>
+    );
+}
 
 /** Errors the deploy and rollback actions can come back with. */
 const actionErrorKeys = ['deploy', 'sha', 'release_id'] as const;
@@ -709,6 +745,18 @@ export default function SitesShow({
                                                         <WorkerDetail daemon={daemon} site={site} />
                                                     </div>
                                                 )}
+                                                {daemon.kind === 'scheduler' &&
+                                                    (daemon.checked_at || daemon.stopped_at) && (
+                                                        <div className="col-span-2">
+                                                            <SchedulerDetail
+                                                                daemon={daemon}
+                                                                onOpenLog={() => {
+                                                                    setLogSource('scheduler');
+                                                                    setTab('logs');
+                                                                }}
+                                                            />
+                                                        </div>
+                                                    )}
                                                 {canDeploy && restartable(daemon.kind) && (
                                                     <ConfirmButton
                                                         question={`Restart the ${(daemonLabel[daemon.kind] ?? daemon.kind).toLowerCase()}?`}

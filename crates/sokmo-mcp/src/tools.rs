@@ -144,7 +144,8 @@ impl ToolName {
             }
             Self::SiteStatus => {
                 "Show one site in detail: the live release, the latest deployment and its \
-                 status, the state of each systemd unit (web, worker, scheduler), the latest \
+                 status, the state of each systemd unit (web, worker, scheduler), scheduler last_run_at \
+                 and stopped_at when known, the latest \
                  /up check, and the releases kept on disk that rollback_site can switch to. \
                  Read-only."
             }

@@ -13,6 +13,13 @@ pub struct Daemon {
     pub unit_name: String,
     #[default]
     pub status: DaemonStatus,
+    // Only scheduler rows track runs and consecutive silent checks.
+    pub last_run_at: Option<Timestamp>,
+    pub last_run_failed: Option<bool>,
+    pub checked_at: Option<Timestamp>,
+    pub stopped_at: Option<Timestamp>,
+    #[default]
+    pub silent_checks: i32,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

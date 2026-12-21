@@ -5,6 +5,7 @@ pub mod health_report;
 pub mod oauth_clients;
 pub mod passkeys;
 pub mod remote;
+pub(crate) mod scheduler_report;
 pub mod site_data;
 pub mod ssh_keys;
 pub mod step_log;

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use laravel::cache;
 use laravel::prelude::*;
+use laravel::time::Timestamp;
 use sokmo_engine::ProvisionOutcome;
 
 use crate::actions::deployments::{DEPLOY_STEPS, ROLLBACK_STEPS};
@@ -244,6 +245,43 @@ pub fn site_recovered(site: &Site, down_for: Option<Duration>) -> Notice {
             facts: vec![Fact::new("Site", site.domain.as_str())],
         },
     }
+}
+
+pub async fn scheduler_status(site: &Site, stopped: bool, last_run_at: Option<Timestamp>) {
+    let (title, text, severity) = if stopped {
+        let last = match last_run_at {
+            Some(at) => format!("The scheduler last ran at {}.", at.strftime("%H:%M UTC on %Y-%m-%d")),
+            None => "Sokmo has never seen the scheduler run.".to_owned(),
+        };
+        (
+            format!("Scheduler stopped on {}", site.name),
+            format!("Scheduled tasks are not running. {last} Check the scheduler log."),
+            Severity::Warning,
+        )
+    } else {
+        (
+            format!("Scheduler running again on {}", site.name),
+            "Scheduled tasks are running again.".to_owned(),
+            Severity::Success,
+        )
+    };
+
+    notify_quietly(Notice {
+        team_id: site.team_id,
+        event: EventType::SchedulerStopped,
+        also: None,
+        message: Message {
+            title,
+            text,
+            severity,
+            url: Some(panel_url(&format!(
+                "/sites/{}?tab=logs&source=scheduler",
+                site.public_id
+            ))),
+            facts: vec![Fact::new("Site", site.domain.as_str())],
+        },
+    })
+    .await;
 }
 
 /// Tells the team a server is running out of disk. One alert per server every 6 hours at most,

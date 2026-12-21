@@ -292,6 +292,10 @@ export interface Daemon {
     kind: DaemonKind;
     unit_name: string;
     status: string;
+    last_run_at: Timestamp | null;
+    last_run_failed: boolean | null;
+    checked_at: Timestamp | null;
+    stopped_at: Timestamp | null;
 }
 
 export interface HealthCheck {

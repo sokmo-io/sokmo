@@ -297,7 +297,10 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
         .has_count("daemons", 3)
         .equals(
             "daemons.0",
-            json!({ "kind": "web", "unit_name": "shop-web.service", "status": "active" }),
+            json!({
+                "kind": "web", "unit_name": "shop-web.service", "status": "active",
+                "last_run_at": null, "last_run_failed": null, "checked_at": null, "stopped_at": null
+            }),
         )
         .has_count("pulse", 60)
         .scope("pulse.0", |check| {

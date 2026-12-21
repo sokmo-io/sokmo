@@ -88,6 +88,9 @@ pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> la
             tracing::warn!(site_id = site.id, %error, "could not read unit states");
         }
     }
+    if let Err(error) = Box::pin(actions::schedulers::check(&connection, &sites)).await {
+        tracing::warn!(server_id = server.id, %error, "could not check site schedulers");
+    }
     drop(connection);
 
     let mut errors = Vec::new();

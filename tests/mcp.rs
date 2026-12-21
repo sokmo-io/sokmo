@@ -1,8 +1,8 @@
 mod support;
 
 use app::models::{
-    AccessToken, AuditLog, Deployment, DeploymentStep, Membership, Provider, Server, ServerRole, Site, StepStatus,
-    TeamRole, TokenScope, Trigger,
+    AccessToken, AuditLog, DaemonKind, Deployment, DeploymentStep, Membership, Provider, Server, ServerRole, Site,
+    StepStatus, TeamRole, TokenScope, Trigger,
 };
 use laravel::model::{create, joined, update};
 use laravel::queue;
@@ -69,6 +69,43 @@ async fn a_read_token_lists_only_its_teams_sites(app: Application) -> laravel::R
     )
     .await;
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn site_status_reports_scheduler_times_only_when_known(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let token = AccessToken::issue(&user, "status", TokenScope::Read).await?;
+    let last_run_at: laravel::time::Timestamp = "2026-12-22T11:45:00Z".parse()?;
+    let stopped_at: laravel::time::Timestamp = "2026-12-22T11:55:00Z".parse()?;
+    create!(site.daemons() {
+        kind: DaemonKind::Web,
+        unit_name: DaemonKind::Web.unit_name(&site.slug),
+    })
+    .await?;
+    create!(site.daemons() {
+        kind: DaemonKind::Scheduler,
+        unit_name: DaemonKind::Scheduler.unit_name(&site.slug),
+        last_run_at,
+        stopped_at,
+    })
+    .await?;
+
+    let response = mcp(
+        &app,
+        Some(&token.plain_text),
+        call("site_status", json!({"site_id": site.id})),
+    )
+    .await;
+    response.assert_ok();
+    let daemons = &response.json()["result"]["structuredContent"]["daemons"];
+    assert_eq!(daemons[0]["kind"], "web");
+    assert!(daemons[0].get("last_run_at").is_none());
+    assert!(daemons[0].get("stopped_at").is_none());
+    assert_eq!(daemons[1]["kind"], "scheduler");
+    assert_eq!(daemons[1]["last_run_at"], "2026-12-22T11:45:00Z");
+    assert_eq!(daemons[1]["stopped_at"], "2026-12-22T11:55:00Z");
     Ok(())
 }
 

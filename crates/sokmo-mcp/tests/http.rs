@@ -69,12 +69,23 @@ fn site_status(site: Site) -> SiteStatus {
             Daemon {
                 kind: DaemonKind::Web,
                 unit_name: "shop-web.service".to_owned(),
+                last_run_at: None,
+                stopped_at: None,
                 status: "active".to_owned(),
             },
             Daemon {
                 kind: DaemonKind::Worker,
                 unit_name: "shop-worker.service".to_owned(),
+                last_run_at: None,
+                stopped_at: None,
                 status: "failed".to_owned(),
+            },
+            Daemon {
+                kind: DaemonKind::Scheduler,
+                unit_name: "shop-scheduler.timer".to_owned(),
+                status: "inactive".to_owned(),
+                last_run_at: Some("2026-12-22T11:45:00Z".to_owned()),
+                stopped_at: Some("2026-12-22T11:55:00Z".to_owned()),
             },
         ],
         releases_kept: vec![release(2, "b2c3d4e"), release(1, "a1b2c3d")],
@@ -303,6 +314,11 @@ async fn site_status_returns_the_display_name_and_domain() {
     let site = &body["result"]["structuredContent"]["site"];
     assert_eq!(site["name"], "Shop");
     assert_eq!(site["domain"], "shop.example.com");
+    let daemons = &body["result"]["structuredContent"]["daemons"];
+    assert!(daemons[0].get("last_run_at").is_none());
+    assert!(daemons[0].get("stopped_at").is_none());
+    assert_eq!(daemons[2]["last_run_at"], "2026-12-22T11:45:00Z");
+    assert_eq!(daemons[2]["stopped_at"], "2026-12-22T11:55:00Z");
 }
 
 #[tokio::test]
