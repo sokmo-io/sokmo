@@ -571,6 +571,83 @@ async fn the_diary_reads_every_kind_of_entry_as_a_sentence(app: Application) -> 
 }
 
 #[laravel::test]
+async fn no_diary_entry_shows_its_internal_action_name(app: Application) -> laravel::Result<()> {
+    use app::http::resources::DiaryEntry;
+    use app::models::{ActorType, AuditLog};
+    use laravel::model::create;
+
+    let owner = demo_owner(&app).await?;
+    let team_id = owner.current_team_id;
+    let panel = [
+        "agent.configure",
+        "agent.update",
+        "daemon.restart",
+        "notification_channel.create",
+        "notification_channel.delete",
+        "notification_channel.test",
+        "notification_channel.update",
+        "server.delete",
+        "server.host_key.pin",
+        "server.host_key.reset",
+        "server.postgres_restart",
+        "server.reboot_window",
+        "server.root_key.add",
+        "server.update",
+        "site.queue.flush",
+        "site.queue.forget",
+        "site.queue.retry",
+        "site.update",
+        "ssh_access.grant",
+        "ssh_access.revoke",
+        "ssh_key.claim",
+        "ssh_key.create",
+        "ssh_key.delete",
+    ];
+    let tools = sokmo_mcp::ToolName::ALL.map(|tool| tool.to_string());
+    let mut entries = Vec::new();
+    for (actor_type, action) in panel
+        .iter()
+        .map(|action| (ActorType::User, (*action).to_owned()))
+        .chain(tools.map(|tool| (ActorType::Agent, tool)))
+    {
+        for result in ["succeeded", "failed", "denied"] {
+            entries.push(
+                create!(AuditLog {
+                    team_id,
+                    actor_type,
+                    actor_name: "Alex",
+                    action: &action,
+                    target: "shop.example.com",
+                    result,
+                    meta: json!({}),
+                })
+                .await?,
+            );
+        }
+    }
+    let actions: Vec<String> = entries.iter().map(|entry| entry.action.clone()).collect();
+    let diary = DiaryEntry::for_team(team_id, entries).await?;
+    for (entry, action) in diary.iter().zip(&actions) {
+        assert!(!entry.text.contains(action.as_str()), "{action}: {}", entry.text);
+    }
+
+    let unknown = create!(AuditLog {
+        team_id,
+        actor_type: ActorType::Agent,
+        actor_name: "Alex",
+        action: "site_status",
+        target: "site:4",
+        result: "failed",
+        meta: json!({}),
+    })
+    .await?;
+    let diary = DiaryEntry::for_team(team_id, vec![unknown]).await?;
+    assert_eq!(diary[0].text, "tried to check an unknown site (#4) over MCP.");
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn deployment_and_site_show_the_saved_diagnosis(app: Application) -> laravel::Result<()> {
     let owner = demo_owner(&app).await?;
     let shop = site("shop.example.com").await?;

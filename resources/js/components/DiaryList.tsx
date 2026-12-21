@@ -1,5 +1,5 @@
 import { Link } from '@inertiajs/react';
-import { Fragment, type ReactNode } from 'react';
+import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 import { useNewIds } from '@/hooks/useChanges';
 import { cn } from '@/lib/cn';
@@ -9,6 +9,8 @@ import type { DiaryEntry, DiaryMeta } from '@/types/models';
 import { Icon } from './Icon';
 import { Time } from './Time';
 
+const CODE = /^[a-z]+(_[a-z]+)+$/;
+
 function metaText(meta: DiaryMeta | null | undefined): string {
     if (!meta) {
         return '';
@@ -16,13 +18,17 @@ function metaText(meta: DiaryMeta | null | undefined): string {
     if (typeof meta === 'string') {
         return meta;
     }
-    // Ids (deployment_id, server_id ...) mean nothing to a reader.
-    return Object.entries(meta)
-        .filter(([key]) => key !== 'id' && !key.endsWith('_id'))
-        .map(([, value]) => value)
-        .filter((value): value is string | number => typeof value === 'string' || typeof value === 'number')
-        .map((value) => (typeof value === 'string' && /^[0-9a-f]{40}$/.test(value) ? value.slice(0, 7) : value))
-        .join(' · ');
+    // Ids (deployment_id ...) and raw timestamps (expires_at ...) mean nothing to a reader. The sentence
+    // already says that a call came over MCP and what it was about.
+    return (
+        Object.entries(meta)
+            .filter(([key]) => !['id', 'via', 'target'].includes(key) && !/_(id|at)$/.test(key))
+            // Codes such as `not_found` and `health_check` read as words.
+            .map(([, value]) => (typeof value === 'string' && CODE.test(value) ? value.replaceAll('_', ' ') : value))
+            .filter((value): value is string | number => typeof value === 'string' || typeof value === 'number')
+            .map((value) => (typeof value === 'string' && /^[0-9a-f]{40}$/.test(value) ? value.slice(0, 7) : value))
+            .join(' · ')
+    );
 }
 
 // A host, a server name or a SHA: anything with a dot or a dash between word characters.
@@ -92,11 +98,20 @@ export function DiaryChip({ entry, className }: { entry: { actor_type: string; t
  * sentence, a mono line of ids, and the time on the right. New rows from a
  * poll fade in, settle 6px down, and carry a brief green wash.
  */
-export function DiaryList({ entries, className }: { entries: DiaryEntry[]; className?: string }) {
+export function DiaryList({
+    entries,
+    shown = entries.length,
+    className,
+}: {
+    entries: DiaryEntry[];
+    /** Entries past this count keep their place but are hidden from sight, focus and screen readers. */
+    shown?: number;
+    className?: string;
+}) {
     const fresh = useNewIds(entries.map((entry) => entry.id));
     return (
         <ol className={cn('flex flex-col', className)}>
-            {entries.map((entry) => {
+            {entries.map((entry, index) => {
                 const extra = metaText(entry.meta);
                 return (
                     <li
@@ -104,6 +119,7 @@ export function DiaryList({ entries, className }: { entries: DiaryEntry[]; class
                         className={cn(
                             'relative grid grid-cols-[28px_minmax(0,1fr)_auto] items-start gap-x-[11px] rounded-md px-2 py-[9px] transition-colors duration-[120ms] hover:bg-hover',
                             fresh.has(entry.id) && 'ui-new-row',
+                            index >= shown && 'invisible',
                         )}
                     >
                         <DiaryChip entry={entry} />
@@ -133,5 +149,43 @@ export function DiaryList({ entries, className }: { entries: DiaryEntry[]; class
                 );
             })}
         </ol>
+    );
+}
+
+/**
+ * The feed beside a taller card: on wide screens it takes the height that card gives the row and shows
+ * the entries that fit whole. Stacked on smaller screens it shows `stacked` entries.
+ */
+export function FittedDiaryList({ entries, stacked }: { entries: DiaryEntry[]; stacked: number }) {
+    const box = useRef<HTMLDivElement>(null);
+    const [shown, setShown] = useState(stacked);
+
+    useLayoutEffect(() => {
+        const element = box.current;
+        const wide = window.matchMedia?.('(min-width: 80rem)');
+        if (!element || !wide || typeof ResizeObserver === 'undefined') {
+            return;
+        }
+        const measure = () => {
+            const bottom = element.getBoundingClientRect().bottom;
+            const rows = [...element.querySelectorAll('li')];
+            setShown(
+                wide.matches ? rows.filter((row) => row.getBoundingClientRect().bottom <= bottom).length : stacked,
+            );
+        };
+        measure();
+        const observer = new ResizeObserver(measure);
+        observer.observe(element);
+        return () => observer.disconnect();
+    }, [entries, stacked]);
+
+    return (
+        <div ref={box} className="relative min-h-0 xl:min-h-[190px] xl:flex-1">
+            <DiaryList
+                entries={entries}
+                shown={shown}
+                className="px-2 pb-2 max-xl:[&>.invisible]:hidden xl:absolute xl:inset-0 xl:overflow-hidden"
+            />
+        </div>
     );
 }

@@ -12,7 +12,7 @@ import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Bars, RangeControl, CellGrid, LineChart, SegBar, type CellState } from '@/components/charts';
 import { openPalette } from '@/components/CommandPalette';
-import { DiaryList } from '@/components/DiaryList';
+import { FittedDiaryList } from '@/components/DiaryList';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { Check, Plus } from '@/components/icons';
 import { Kpi } from '@/components/Kpi';
@@ -174,6 +174,8 @@ interface Attention {
     /** Where it lives, e.g. the server. */
     place?: string;
     progress?: { done: number; failed: boolean };
+    /** The evidence is a few characters: it fits beside the name. */
+    brief?: boolean;
     /** The evidence is machine text (a sha, an HTTP answer): set it in mono. */
     mono?: boolean;
 }
@@ -189,6 +191,11 @@ function siteEvidence(site: SiteUnit): string {
     return [sha, site.response_ms !== null && site.response_ms !== undefined ? `${site.response_ms} ms` : '']
         .filter(Boolean)
         .join(' · ');
+}
+
+/** Why SSH failed, without the address that the server's name already stands for. */
+function sshReason(error: string | null | undefined): string {
+    return error?.replace(/^ssh: connect to host \S+ port \d+: /, 'SSH: ') ?? 'SSH connection failed';
 }
 
 /** Everything that wants a look. */
@@ -218,7 +225,7 @@ function attentionItems(sites: Located[], servers: ServerSummary[]): Attention[]
                 tone: 'bad',
                 href: `/servers/${server.id}`,
                 name: server.name,
-                evidence: server.metrics_error ?? 'SSH connection failed',
+                evidence: sshReason(server.metrics_error),
                 place: server.ip_address,
             });
             continue;
@@ -558,9 +565,9 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                                 Every deploy, rollback and agent visit is noted here.
                             </EmptyState>
                         ) : (
-                            <DiaryList
-                                entries={diary.slice(0, cells.length <= 5 ? Math.max(3, cells.length) : 7)}
-                                className="px-2 pb-2"
+                            <FittedDiaryList
+                                entries={diary}
+                                stacked={cells.length <= 5 ? Math.max(3, cells.length) : 7}
                             />
                         )}
                     </Card>
@@ -663,9 +670,7 @@ function Kpis({
                 tone="ok"
                 value={up}
                 unit={`/${total}`}
-                foot={
-                    slow > 0 ? `${slow} slow · ≥ ${SLOW_MS} ms` : up === total ? 'all healthy' : 'passing health checks'
-                }
+                foot={slow > 0 ? `${slow} slow · ≥ ${SLOW_MS} ms` : up === total ? 'all healthy' : 'passing checks'}
             />
             <Kpi
                 label="Down"
@@ -731,7 +736,7 @@ function Kpis({
                     value={okShare}
                     decimals={okShare === 100 ? 0 : 2}
                     unit="%"
-                    foot={`${okChecks} of ${checks.length} · last checks`}
+                    foot={`${okChecks} of ${checks.length} checks`}
                 />
             ) : (
                 <Kpi label="Checks ok" icon="health" tone="neutral" value="n/a" foot="no checks yet" />
@@ -858,6 +863,7 @@ function NeedsALook({
             name: site.name,
             domain: site.domain,
             evidence: `${site.response_ms} ms`,
+            brief: true,
             place: server.name,
             siteId: site.id,
         })),
@@ -906,37 +912,45 @@ function NeedsALook({
                                     {...rowProps(row++)}
                                     onPointerEnter={() => item.siteId !== undefined && onHover(item.siteId)}
                                     onPointerLeave={() => onHover(null)}
-                                    className="kbd-row relative -mx-2 flex items-center gap-[9px] rounded-md px-2 py-1.5 transition-colors duration-[120ms] hover:bg-hover"
+                                    className="kbd-row relative -mx-2 flex items-start gap-[9px] rounded-md px-2 py-1.5 transition-colors duration-[120ms] hover:bg-hover"
                                 >
                                     <i
                                         aria-hidden="true"
-                                        className={cn('size-2 shrink-0 rounded-[2px]', group.swatch)}
+                                        className={cn('mt-[5px] size-2 shrink-0 rounded-[2px]', group.swatch)}
                                     />
-                                    <Link
-                                        href={item.href}
-                                        title={item.name}
-                                        onFocus={() => item.siteId !== undefined && onHover(item.siteId)}
-                                        onBlur={() => onHover(null)}
-                                        className="stretch-link min-w-0 truncate text-[12.5px] text-fg"
-                                    >
-                                        <span className="block truncate">{item.name}</span>
-                                        {item.domain && (
-                                            <span
-                                                className="block truncate text-[11px] text-fg-muted"
-                                                title={item.domain}
+                                    <div className="min-w-0 flex-1">
+                                        <div className="flex items-baseline justify-between gap-2">
+                                            <Link
+                                                href={item.href}
+                                                title={item.name}
+                                                onFocus={() => item.siteId !== undefined && onHover(item.siteId)}
+                                                onBlur={() => onHover(null)}
+                                                className="stretch-link min-w-0 truncate text-[12.5px] text-fg"
                                             >
+                                                {item.name}
+                                            </Link>
+                                            {(item.progress || item.brief) && (
+                                                <span className="shrink-0 font-mono text-[11px] text-fg-muted">
+                                                    {item.progress
+                                                        ? `step ${item.progress.done + (item.progress.failed ? 1 : 0)}/${provisionLabels.length}`
+                                                        : item.evidence}
+                                                </span>
+                                            )}
+                                        </div>
+                                        {item.domain && (
+                                            <p className="truncate text-[11px] text-fg-muted" title={item.domain}>
                                                 {item.domain}
-                                            </span>
+                                            </p>
                                         )}
-                                    </Link>
-                                    <span
-                                        className="ml-auto min-w-0 max-w-[55%] shrink truncate text-right font-mono text-[11px] text-fg-muted"
-                                        title={item.evidence}
-                                    >
-                                        {item.progress
-                                            ? `step ${item.progress.done + (item.progress.failed ? 1 : 0)}/${provisionLabels.length}`
-                                            : item.evidence}
-                                    </span>
+                                        {!item.progress && !item.brief && (
+                                            <p
+                                                className="mt-0.5 line-clamp-2 font-mono text-[11px] leading-[1.45] text-fg-muted [overflow-wrap:anywhere]"
+                                                title={item.evidence}
+                                            >
+                                                {item.evidence}
+                                            </p>
+                                        )}
+                                    </div>
                                 </li>
                             ))}
                         </ul>

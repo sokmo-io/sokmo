@@ -7,6 +7,9 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+The Overview shows why a site or server needs a look without cutting the text off, and the Diary beside it fills the
+space it has. Every Diary entry reads as a sentence; some showed an internal name such as `server.update`.
+
 Today's deploy and rollback counts and the daily charts on Overview, Diary and Agents use your browser's time
 zone. Uptime days stay in UTC.
 
