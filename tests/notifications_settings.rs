@@ -75,7 +75,10 @@ async fn the_page_lists_channels_event_types_and_recent_deliveries(app: Applicat
                         .has("created_at")
                 })
         })
-        .has_count("event_types", 11)
+        .has_count("event_types", 12)
+        .equals("event_types.2.value", "scheduler_stopped")
+        .equals("event_types.2.label", "Scheduler stopped")
+        .equals("event_types.2.default", true)
         .first("event_types", |event| {
             event
                 .equals("value", "site_down")

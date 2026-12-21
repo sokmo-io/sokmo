@@ -7,6 +7,7 @@ pub mod health;
 pub mod metrics;
 pub mod oauth;
 pub mod recovery;
+pub mod schedulers;
 pub mod server_agents;
 pub mod site_data;
 pub mod site_keys;

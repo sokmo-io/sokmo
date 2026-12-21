@@ -7,6 +7,10 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Each site shows when its scheduler last ran and whether that run failed. Sokmo alerts your team when the
+scheduler stops and again when it runs. To get the alert on a channel you already have, select
+“Scheduler stopped” on the Notifications page.
+
 Save a site’s environment on its own or restart the web service, workers and scheduler in the same
 queued job. The Environment tab reports the health check and offers a retry if the job fails.
 MCP `set_env` accepts `restart` and defaults to saving only.

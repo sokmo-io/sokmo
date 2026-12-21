@@ -1,11 +1,11 @@
 mod support;
 
 use app::jobs::CollectServerMetrics;
-use app::models::{Server, ServerMetric, ServerStatus, Team};
-use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, EventType};
+use app::models::{Daemon, DaemonKind, Release, Server, ServerMetric, ServerStatus, SetupStatus, Site, Team};
+use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, EventType, Severity};
 use app::services::health_report::{Disk, Memory, Reboot, ReportError};
 use laravel::http::client::{self, HttpFake};
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::queue;
 use laravel::testing::prelude::*;
 use laravel::time::{Dates, Timestamp};
@@ -619,5 +619,258 @@ async fn failed_ssh_polls_back_off_until_a_successful_connection(app: Applicatio
         saved.next_metrics_at,
         Some(laravel::now().plus(5.minutes()).timestamp())
     );
+    Ok(())
+}
+
+async fn deployed(server: &Server, port: i32) -> laravel::Result<(Site, Daemon)> {
+    let mut site = Site::factory()
+        .for_(Site::server, server)
+        .create()
+        .team_id(server.team_id)
+        .port(port)
+        .setup_status(SetupStatus::Ok)
+        .await?;
+    let release = Release::factory().for_(Release::site, &site).create().await?;
+    update!(site {
+        current_release: &release
+    })
+    .await?;
+    let daemon = create!(site.daemons() {
+        kind: DaemonKind::Scheduler,
+        unit_name: DaemonKind::Scheduler.unit_name(&site.slug),
+    })
+    .await?;
+    Ok((site, daemon))
+}
+
+async fn scheduler_channel(server: &Server) -> laravel::Result<Channel> {
+    let address = "alerts@example.com";
+    let secrets = ChannelSecrets::Email {
+        address: address.into(),
+    };
+    create!(Channel {
+        team_id: server.team_id,
+        kind: ChannelKind::Email,
+        name: "Schedulers",
+        target: address,
+        secrets,
+        events: vec![EventType::SchedulerStopped],
+    })
+    .await
+}
+
+fn scheduler(site: &Site, start: &str, entered: &str) -> String {
+    let slug = &site.slug;
+    format!(
+        "Id={slug}-scheduler.service\nLoadState=loaded\nActiveState=inactive\nActiveEnterTimestamp=\n\
+         Result=success\nExecMainStartTimestamp={start}\nExecMainStatus=0\n\n\
+         Id={slug}-scheduler.timer\nLoadState=loaded\nActiveState=active\nActiveEnterTimestamp={entered}"
+    )
+}
+
+async fn poll_schedulers(app: &Application, server: &Server, units: &str) -> FakeRunner {
+    app.travel(5.minutes());
+    let runner = support::FakeRemote::new().install(app);
+    healthy(&runner, &disk(42, 29 * GB, None));
+    answer(&runner, "site.status", "active\nactive\nactive");
+    answer(&runner, "site.schedulers", &format!("10000\n{units}"));
+    app.job(CollectServerMetrics { server: server.clone() })
+        .await
+        .assert_succeeded();
+    runner
+}
+
+#[laravel::test]
+async fn one_command_checks_only_deployed_sites_and_uses_the_servers_clock(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let server = Server::factory().create().await?;
+    let (first, first_timer) = deployed(&server, 8101).await?;
+    let (second, second_timer) = deployed(&server, 8102).await?;
+    let (mut removing, _) = deployed(&server, 8103).await?;
+    update!(removing {
+        removing_at: laravel::now()
+    })
+    .await?;
+    let (mut pending, _) = deployed(&server, 8104).await?;
+    update!(pending {
+        setup_status: SetupStatus::Pending
+    })
+    .await?;
+    let waiting = Site::factory()
+        .for_(Site::server, &server)
+        .create()
+        .team_id(server.team_id)
+        .port(8105)
+        .setup_status(SetupStatus::Ok)
+        .await?;
+
+    let units = format!(
+        "{}\n\n{}",
+        scheduler(&second, "@9990", "@100"),
+        scheduler(&first, "@9950", "@100")
+    );
+    let runner = poll_schedulers(&app, &server, &units).await;
+    let history = runner.history();
+    let commands: Vec<_> = history.iter().filter(|c| c.key == "site.schedulers").collect();
+    assert_eq!(commands.len(), 1);
+    let command = commands[0];
+    assert_eq!(command.timeout, Duration::from_secs(30));
+    assert!(command.script.starts_with("date +%s"));
+    assert!(command.script.contains("systemctl show --timestamp=unix"));
+    for site in [&first, &second] {
+        assert!(command.script.contains(&format!("'{}-scheduler.service'", site.slug)));
+        assert!(command.script.contains(&format!("'{}-scheduler.timer'", site.slug)));
+    }
+    for site in [&waiting, &removing, &pending] {
+        assert!(!command.script.contains(&format!("'{}-scheduler.", site.slug)));
+    }
+
+    let now = laravel::now();
+    for (timer, age) in [(first_timer, 50), (second_timer, 10)] {
+        let saved = Daemon::find_or_fail(timer.id).await?;
+        assert_eq!(saved.last_run_at, Some(now.minus(age.seconds()).timestamp()));
+        assert_eq!(saved.last_run_failed, Some(false));
+        assert_eq!(saved.checked_at, Some(now.timestamp()));
+        assert_eq!(saved.silent_checks, 0);
+        assert_eq!(saved.stopped_at, None);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn failed_runs_long_runs_and_reboots_keep_the_scheduler_healthy(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let _queue = queue::fake();
+    let server = Server::factory().create().await?;
+    let channel = scheduler_channel(&server).await?;
+    let (site, timer) = deployed(&server, 8101).await?;
+    let failed = scheduler(&site, "@9990", "@100")
+        .replace("Result=success", "Result=exit-code")
+        .replace("Status=0", "Status=1");
+    poll_schedulers(&app, &server, &failed).await;
+    let saved = Daemon::find_or_fail(timer.id).await?;
+    assert_eq!(saved.last_run_failed, Some(true));
+    assert_eq!(saved.silent_checks, 0);
+    let reboot = scheduler(&site, "", "@9995");
+    poll_schedulers(&app, &server, &reboot).await;
+    let after_reboot = Daemon::find_or_fail(timer.id).await?;
+    assert_eq!(after_reboot.last_run_at, saved.last_run_at);
+    assert_eq!(after_reboot.last_run_failed, Some(true));
+    assert_eq!(after_reboot.checked_at, Some(laravel::now().timestamp()));
+    assert_eq!(after_reboot.silent_checks, 0);
+
+    let running = scheduler(&site, "@9520", "@100").replace("inactive", "activating");
+    poll_schedulers(&app, &server, &running).await;
+    let saved = Daemon::find_or_fail(timer.id).await?;
+    assert_eq!(saved.last_run_at, Some(laravel::now().minus(8.minutes()).timestamp()));
+    assert_eq!(saved.last_run_failed, Some(true));
+    assert_eq!(saved.silent_checks, 0);
+    assert!(deliveries(&channel).await?.is_empty());
+    Ok(())
+}
+
+#[laravel::test]
+async fn two_silent_checks_open_one_incident_and_recovery_closes_it_once(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    let channel = scheduler_channel(&server).await?;
+    let (site, timer) = deployed(&server, 8101).await?;
+    let silent = scheduler(&site, "@9400", "@100");
+    poll_schedulers(&app, &server, &silent).await;
+    let first = Daemon::find_or_fail(timer.id).await?;
+    assert_eq!(first.silent_checks, 1);
+    assert_eq!(first.stopped_at, None);
+    assert!(deliveries(&channel).await?.is_empty());
+
+    poll_schedulers(&app, &server, &scheduler(&site, "@9100", "@100")).await;
+    let stopped = Daemon::find_or_fail(timer.id).await?;
+    assert_eq!(stopped.silent_checks, 2);
+    assert_eq!(stopped.stopped_at, Some(laravel::now().timestamp()));
+    let notices = deliveries(&channel).await?;
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].event, EventType::SchedulerStopped);
+    let alert = &notices[0].message;
+    assert_eq!(alert.severity, Severity::Warning);
+    assert!(alert.text.contains("Scheduled tasks are not running"));
+    assert!(alert.text.contains("last ran"));
+    assert!(alert.text.contains("Check the scheduler log"));
+    assert!(
+        alert
+            .url
+            .as_deref()
+            .unwrap()
+            .ends_with(&format!("/sites/{}?tab=logs&source=scheduler", site.public_id))
+    );
+
+    poll_schedulers(&app, &server, &scheduler(&site, "", "")).await;
+    let still = Daemon::find_or_fail(timer.id).await?;
+    assert_eq!(still.silent_checks, 3);
+    assert_eq!(still.stopped_at, stopped.stopped_at);
+    assert_eq!(deliveries(&channel).await?.len(), 1);
+
+    // A restarted timer that has not run yet does not end the incident.
+    poll_schedulers(&app, &server, &scheduler(&site, "", "@9995")).await;
+    let still = Daemon::find_or_fail(timer.id).await?;
+    assert_eq!(still.stopped_at, stopped.stopped_at);
+    assert_eq!(deliveries(&channel).await?.len(), 1);
+
+    app.get(format!("/sites/{}", site.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Sites/Show")
+        .equals("daemons.0.kind", "scheduler")
+        .equals("daemons.0.last_run_at", first.last_run_at.unwrap().to_string())
+        .equals("daemons.0.last_run_failed", false)
+        .equals("daemons.0.checked_at", still.checked_at.unwrap().to_string())
+        .equals("daemons.0.stopped_at", stopped.stopped_at.unwrap().to_string());
+
+    for _ in 0..2 {
+        poll_schedulers(&app, &server, &scheduler(&site, "@9995", "@100")).await;
+        let saved = Daemon::find_or_fail(timer.id).await?;
+        assert_eq!(saved.silent_checks, 0);
+        assert_eq!(saved.stopped_at, None);
+        let notices = deliveries(&channel).await?;
+        assert_eq!(notices.len(), 2);
+        assert_eq!(notices[1].event, EventType::SchedulerStopped);
+        assert_eq!(notices[1].message.severity, Severity::Success);
+        assert!(notices[1].message.text.contains("running again"));
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_bad_report_or_unreachable_server_changes_no_heartbeat(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let server = Server::factory().create().await?;
+    let channel = scheduler_channel(&server).await?;
+    let (first, timer) = deployed(&server, 8101).await?;
+    let (second, other) = deployed(&server, 8102).await?;
+    let silent = scheduler(&first, "", "");
+    let reports = format!("{silent}\n\n{}", scheduler(&second, "@9990", "@100"));
+    poll_schedulers(&app, &server, &reports).await;
+    let before = Daemon::find_or_fail(timer.id).await?;
+    assert_eq!(before.silent_checks, 1);
+    let other_before = Daemon::find_or_fail(other.id).await?;
+    poll_schedulers(&app, &server, &reports.replace("@9990", "@bad")).await;
+    assert_eq!(metrics(&server).await?.len(), 2);
+    app.travel(5.minutes());
+    support::FakeRemote::new().refusing("connection refused").install(&app);
+    app.job(CollectServerMetrics { server: server.clone() })
+        .await
+        .assert_succeeded();
+
+    for previous in [before, other_before] {
+        let saved = Daemon::find_or_fail(previous.id).await?;
+        assert_eq!(saved.checked_at, previous.checked_at);
+        assert_eq!(saved.last_run_at, previous.last_run_at);
+        assert_eq!(saved.last_run_failed, previous.last_run_failed);
+        assert_eq!(saved.silent_checks, previous.silent_checks);
+        assert_eq!(saved.stopped_at, None);
+    }
+    assert!(deliveries(&channel).await?.is_empty());
     Ok(())
 }

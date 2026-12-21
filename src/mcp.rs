@@ -742,6 +742,8 @@ impl PanelApi for Panel {
                                 Kind::Scheduler => DaemonKind::Scheduler,
                             },
                             unit_name: daemon.unit_name,
+                            last_run_at: daemon.last_run_at.map(time),
+                            stopped_at: daemon.stopped_at.map(time),
                             status: serde_json::to_value(daemon.status)
                                 .ok()
                                 .and_then(|value| value.as_str().map(str::to_owned))
