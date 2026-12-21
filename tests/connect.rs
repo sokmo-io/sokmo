@@ -2,7 +2,7 @@ mod support;
 
 use app::jobs::ProvisionServer;
 use app::models::{
-    AccessToken, AuditLog, ConnectToken, Membership, Provider, Server, ServerStatus, SshKey, TeamRole, User,
+    AccessToken, AuditLog, ConnectToken, Membership, Provider, Server, ServerRole, ServerStatus, SshKey, TeamRole, User,
 };
 use app::services::ssh_keys;
 use laravel::model::{create, joined, update};
@@ -59,6 +59,37 @@ fn report() -> Value {
         "host_key":key.trim(),"root_keys":[],"ram_mb":2048,"cpus":2,"disk_mb":20480,"free_mb":4096,
         "ubuntu":true,"x86_64":true,"systemd":true,"container":false,"panel":true,"mirrors":true,
         "root_login":true,"installed":true})
+}
+
+#[laravel::test(app=panel)]
+async fn a_draft_role_is_editable_without_revoking_the_install_command(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    let (server, _) = command(&app, &user).await?;
+    assert_eq!(server.role, ServerRole::AppDatabase);
+    let draft = app
+        .post("/servers/connect")
+        .acting_as(&user)
+        .json(json!({"role":"database"}))
+        .await;
+    draft.assert_ok();
+    assert_eq!(Server::find_or_fail(server.id).await?.role, ServerRole::Database);
+    let url = format!("/servers/{}", server.public_id);
+    app.put(&url)
+        .acting_as(&user)
+        .json(json!({
+            "name":server.name,"ip_address":server.ip_address,"ssh_port":22,"role":"app"
+        }))
+        .await
+        .assert_redirect_to(&url);
+    assert_eq!(Server::find_or_fail(server.id).await?.role, ServerRole::App);
+    let token = ConnectToken::for_server(server.id).await?.unwrap();
+    assert!(token.detect_provider && token.used_at.is_none());
+    app.post("/servers/connect")
+        .acting_as(&user)
+        .json(json!({"role":"invalid"}))
+        .await
+        .assert_invalid(&["role"]);
+    Ok(())
 }
 
 #[laravel::test(app=panel)]
@@ -278,6 +309,7 @@ async fn validated_report_pins_once_and_starts_for_matching_owner(app: Applicati
     .await?;
     body["root_keys"] = json!([fingerprint]);
     body["provider"] = json!("google");
+    body["private_ipv4"] = json!("10.8.0.3");
     let result = app
         .post(&endpoint)
         .header("x-forwarded-proto", "https")
@@ -290,6 +322,7 @@ async fn validated_report_pins_once_and_starts_for_matching_owner(app: Applicati
     assert!(saved.host_key_trusted_at.is_some());
     assert_eq!(saved.name, "node1");
     assert_eq!(saved.provider, Provider::Google);
+    assert_eq!(saved.private_ip_address, Some("10.8.0.3".parse().unwrap()));
     assert_eq!(saved.ip_address.to_string(), "203.0.113.4");
     assert_eq!(saved.ssh_port, 2222);
     assert_eq!(saved.status, ServerStatus::Provisioning);

@@ -115,6 +115,7 @@ fn fixture() -> Fixture {
         id: 1,
         name: "sg-prod-1".to_owned(),
         ip_address: "203.0.113.10".to_owned(),
+        role: "app_database".to_owned(),
         provider: Provider::Digitalocean,
         size_label: Some("2 vCPU / 4 GB".to_owned()),
         status: ServerStatus::Ready,
@@ -549,6 +550,7 @@ async fn a_2026_client_calls_tools_without_initialize() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let servers = &body["result"]["structuredContent"]["servers"];
     assert_eq!(servers[0]["name"], "sg-prod-1");
+    assert_eq!(servers[0]["role"], "app_database");
     assert_eq!(fixture.audit.entries()[0].actor_name, "claude-read");
 }
 

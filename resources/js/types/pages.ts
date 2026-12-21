@@ -78,6 +78,8 @@ export interface SitesIndexPageProps {
 }
 
 export interface SiteCreatePageProps {
+    has_database_servers?: boolean;
+    has_app_only_servers?: boolean;
     site_names: string[];
     reserved_slugs: string[];
     reserved_names: string[];

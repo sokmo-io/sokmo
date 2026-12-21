@@ -15,7 +15,7 @@ use crate::config::sokmo::Sokmo;
 use crate::http::resources::{ServerCard, ServerMetrics, SiteCard};
 use crate::models::{
     AuditLog, ConnectToken, POSTGRES_DEFAULT, POSTGRES_VERSIONS, PROVISION_STEPS, Provider, Server, ServerPolicy,
-    ServerStatus, Site, SshKey, StepStatus, Team, User,
+    ServerRole, ServerStatus, Site, SshKey, StepStatus, Team, User,
 };
 use crate::services::ssh_keys;
 
@@ -29,6 +29,8 @@ pub struct NewServer {
     #[validate(between(1, 65535))]
     pub ssh_port: i32,
     pub provider: Provider,
+    #[serde(default)]
+    pub role: ServerRole,
     #[fill(skip)]
     #[validate(max_length(64))]
     pub size_label: Option<String>,
@@ -72,6 +74,7 @@ struct ServerDetail {
     ip_address: IpAddr,
     ssh_port: i32,
     provider: Provider,
+    role: ServerRole,
     size_label: String,
     status: ServerStatus,
     provision_step: i16,
@@ -168,6 +171,7 @@ pub async fn store(
 #[validate(authorize(ServerPolicy::provision, route))]
 pub struct EditServer {
     provider: Option<Provider>,
+    role: Option<ServerRole>,
     #[validate(required, max_length(64), regex(r"\A[a-z0-9][a-z0-9-]*\z").message("Use lowercase letters, digits and dashes."))]
     name: String,
     ip_address: IpAddr,
@@ -186,16 +190,22 @@ pub async fn update(
             .lock_for_update()
             .first_or_fail()
             .await?;
+        let role = input.role.unwrap_or(current.role);
+        if role != current.role && current.status != ServerStatus::Waiting {
+            invalid!(role => "You can only change the role before setup starts.");
+        }
         let connection_changed =
             input.name != current.name || input.ip_address != current.ip_address || input.ssh_port != current.ssh_port;
         let provider_only = !connection_changed && input.provider.is_some();
+        let role_only = !connection_changed && input.provider.is_none() && input.role.is_some();
         if current.status != ServerStatus::Waiting && !(current.status == ServerStatus::Ready && provider_only) {
             invalid!(server => "Setup has started. You can no longer edit this server.");
         }
-        if input.ip_address.is_unspecified() {
+        if input.ip_address.is_unspecified() && !role_only {
             invalid!(ip_address => "Enter the server’s IP address.");
         }
         if current.status == ServerStatus::Waiting
+            && !role_only
             && let Some(mut token) = ConnectToken::for_server(current.id).await?
         {
             if provider_only {
@@ -213,6 +223,10 @@ pub async fn update(
         }
         update!(current {
             name: &input.name,
+            role,
+            private_ip_address: current
+                .private_ip_address
+                .filter(|_| current.ip_address == input.ip_address),
             provider: input.provider.unwrap_or(current.provider),
             ip_address: input.ip_address,
             ssh_port: input.ssh_port
@@ -349,15 +363,19 @@ fn provision_steps(server: &Server) -> Vec<ProvisionStepRow> {
     } else {
         PROVISION_STEPS.len()
     };
-    PROVISION_STEPS[..count]
+    let role = server.role.provisioning();
+    let steps = role.steps();
+    let next = i16::from(role.progress(server.provision_step.clamp(0, 8) as u8)) + 1;
+    steps[..count]
         .iter()
         .zip(1..)
-        .map(|((_, label), position)| {
+        .map(|((key, label), position)| {
             let status = match server.status {
+                _ if !role.needs(key) => StepStatus::Skipped,
                 ServerStatus::Ready => StepStatus::Ok,
                 _ if position <= server.provision_step => StepStatus::Ok,
-                ServerStatus::Failed if position == server.provision_step + 1 => StepStatus::Failed,
-                ServerStatus::Provisioning if position == server.provision_step + 1 => StepStatus::Running,
+                ServerStatus::Failed if position == next => StepStatus::Failed,
+                ServerStatus::Provisioning if position == next => StepStatus::Running,
                 _ => StepStatus::Pending,
             };
 
@@ -395,7 +413,7 @@ impl ServerDetail {
             reboot_window: server.reboot_window,
             postgres_restart_pending: server.postgres_restart_pending,
             agent_required: {
-                let (major, minor, patch) = sokmo_engine::agent::REQUIRED_AGENT;
+                let (major, minor, patch) = server.role.required_agent();
                 format!("{major}.{minor}.{patch}")
             },
             host_key_fingerprint: server.host_key_fingerprint,
@@ -405,6 +423,7 @@ impl ServerDetail {
             ip_address: server.ip_address,
             ssh_port: server.ssh_port,
             provider: server.provider,
+            role: server.role,
             size_label: server.size_label,
             status: server.status,
             provision_step: server.provision_step,

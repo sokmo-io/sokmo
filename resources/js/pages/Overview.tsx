@@ -321,6 +321,7 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
         ['summary', 'servers', 'diary', 'fleet', 'counts', 'deploys_per_day'],
     );
 
+    const siteServers = servers.filter((server) => server.role === 'app_database');
     const sites: Located[] = servers
         .flatMap((server) => (server.sites ?? []).map((site) => ({ site, server })))
         .sort((a, b) => siteRank(a.site) - siteRank(b.site));
@@ -394,7 +395,7 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                             </Button>
                         )}
                         {manage &&
-                            (summary.servers_total > 0 ? (
+                            (siteServers.length > 0 ? (
                                 <Button href="/sites/create" icon={Plus}>
                                     New site
                                 </Button>
@@ -441,9 +442,9 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
 
             {manage && summary.sites_total === 0 && (
                 <SetupChecklist
-                    servers={summary.servers_total}
-                    waiting={servers.find((s) => s.status === 'waiting')?.id}
-                    readyServers={servers.filter((server) => server.status === 'ready').length}
+                    servers={siteServers.length}
+                    waiting={siteServers.find((s) => s.status === 'waiting')?.id}
+                    readyServers={siteServers.filter((server) => server.status === 'ready').length}
                     githubConnected={summary.github_connected}
                 />
             )}
@@ -1158,7 +1159,7 @@ function SetupChecklist({
         },
         {
             key: 'server',
-            label: 'Add a server',
+            label: 'Add an App + database server',
             done: readyServers > 0,
             detail:
                 servers > 0
@@ -1194,7 +1195,7 @@ function SetupChecklist({
                 title={<span id="setup-title">Get to a first deploy</span>}
                 action={current && <EmptyStateAction href={current.href}>{current.action}</EmptyStateAction>}
             >
-                {servers > 0 ? 'No sites yet' : 'No servers yet'} · {doneCount} of {steps.length} setup steps complete.
+                No sites yet · {doneCount} of {steps.length} setup steps complete.
             </EmptyState>
             <ol className="flex flex-col px-4 pb-2">
                 {steps.map((step, index) => {

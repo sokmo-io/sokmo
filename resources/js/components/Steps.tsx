@@ -194,7 +194,12 @@ export function StepChecklist({
                                     </span>
                                 </span>
                                 {item.detail && (
-                                    <span className="truncate font-mono text-[10.5px] text-fg-subtle">
+                                    <span
+                                        className={cn(
+                                            'font-mono text-[10.5px] text-fg-subtle',
+                                            item.state !== 'skipped' && 'truncate',
+                                        )}
+                                    >
                                         {item.detail}
                                     </span>
                                 )}
@@ -216,7 +221,7 @@ export function StepChecklist({
                             {waterfall && item.check && <span className="max-md:hidden" />}
                             {item.state === 'skipped' ? (
                                 <span aria-hidden="true" className="text-right text-xs text-fg-subtle">
-                                    skipped
+                                    {!item.detail && 'skipped'}
                                 </span>
                             ) : hasTime ? (
                                 <span

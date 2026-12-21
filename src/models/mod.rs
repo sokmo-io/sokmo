@@ -32,7 +32,7 @@ pub use passkey::Passkey;
 pub use release::{RELEASES_KEPT, Release, ReleaseFactory, artifact_digest, short_sha};
 pub use server::{
     AgentPhase, POSTGRES_DEFAULT, POSTGRES_VERSIONS, PROVISION_STEPS, Provider, ProvisionStep, Server, ServerFactory,
-    ServerPolicy, ServerStatus,
+    ServerPolicy, ServerRole, ServerStatus,
 };
 pub use server_metric::{METRICS_KEPT_DAYS, ServerMetric};
 pub use site::{Runtime, SetupStatus, Site, SiteFactory, SitePolicy, SiteStatus, environment_key};

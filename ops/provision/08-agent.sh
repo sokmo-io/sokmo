@@ -57,6 +57,17 @@ if [[ -e $state ]]; then
     [[ $(stat -c '%u:%a' "$state") == 0:700 ]] || fail "Unexpected registry owner or mode."
 fi
 install -d -o root -g root -m 0700 "$state"
+role=${SOKMO_SERVER_ROLE:-app_database}
+case "$role" in
+    app_database|app|database) ;;
+    *) fail "Unknown server role." ;;
+esac
+# The package invokes configure in postinst, including on unattended upgrades.
+if [[ -e $state/role.json && $(<"$state/role.json") != "\"$role\"" ]]; then
+    fail "This server was provisioned for a different role."
+fi
+printf '"%s"\n' "$role" >"$state/.role"
+mv -fT "$state/.role" "$state/role.json"
 printf '%s\n' "${SOKMO_IMPORTS:-}" >"$state/.imports"
 chmod 0600 "$state/.imports"
 mv -fT "$state/.imports" "$state/imports"
@@ -126,6 +137,10 @@ export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
 apt-get update -q -o Dir::Etc::sourcelist=sources.list.d/sokmo.list -o Dir::Etc::sourceparts=- \
     -o APT::Get::List-Cleanup=0 >/dev/null || fail "Cannot read https://apt.sokmo.io."
 apt-get install -y -q nftables sokmo-agent >/dev/null || fail "Cannot install nftables and sokmo-agent."
+if [[ $role != app_database ]]; then
+    version=$(dpkg-query -W -f='${Version}' sokmo-agent)
+    dpkg --compare-versions "$version" ge 0.7.5 || fail "This role needs sokmo-agent 0.7.5 or later."
+fi
 helper=/usr/sbin/sokmo-agent
 [[ -x $helper && $(stat -c '%u:%a' "$helper") == 0:755 ]] || fail "Unexpected $helper."
 

@@ -143,13 +143,22 @@ info "Host $(hostname), $cpus CPU, ${mem_mb} MB memory, ${disk_free_mb} MB free 
 ((disk_free_mb >= 2048)) || fail 2 "Only ${disk_free_mb} MB is free on /. Provisioning needs at least 2048 MB."
 ((mem_mb >= 900)) || fail 2 "Needs at least 1 GB of RAM (found $mem_mb MB)"
 
-# Every later step downloads from these hosts.
-for host in www.postgresql.org apt.postgresql.org dl.cloudsmith.io; do
+hosts=()
+urls=()
+if [[ ${SOKMO_SERVER_ROLE:-app_database} != app ]]; then
+    hosts+=(www.postgresql.org apt.postgresql.org)
+    urls+=(https://apt.postgresql.org/pub/repos/apt/)
+fi
+if [[ ${SOKMO_SERVER_ROLE:-app_database} != database ]]; then
+    hosts+=(dl.cloudsmith.io)
+    urls+=(https://dl.cloudsmith.io/public/caddy/stable/gpg.key)
+fi
+for host in "${hosts[@]}"; do
     getent hosts "$host" >/dev/null || fail 75 "Cannot resolve $host. Check the server's DNS and network."
 done
 check_apt_mirrors || exit 75
 if command -v curl >/dev/null; then
-    for url in https://apt.postgresql.org/pub/repos/apt/ https://dl.cloudsmith.io/public/caddy/stable/gpg.key; do
+    for url in "${urls[@]}"; do
         curl -fsS --max-time 15 -o /dev/null "$url" || fail 75 "Cannot reach $url over HTTPS."
     done
 fi

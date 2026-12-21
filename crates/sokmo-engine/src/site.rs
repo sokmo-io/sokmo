@@ -446,7 +446,7 @@ where
     R: Runner + ?Sized,
     O: Observer + ?Sized,
 {
-    match step::run_sequence(runner, observer, &plan.steps, &plan.commands, 0).await {
+    match step::run_sequence(runner, observer, &plan.steps, &plan.commands, |_| None).await {
         None => SiteSetupOutcome::Succeeded,
         Some((position, step, reason)) => SiteSetupOutcome::Failed { position, step, reason },
     }

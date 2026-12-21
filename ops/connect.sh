@@ -72,6 +72,24 @@ addresses() {
     fi
 }
 
+# Ignore addresses on the default route, including private addresses behind NAT.
+private_address() {
+    {
+        ip -o -4 route show default 2>/dev/null
+        ip -o -4 address show up scope global 2>/dev/null
+    } | awk '
+        $1 == "default" {
+            for (i=1; i<NF; i++) if ($i=="dev") {primary[$(i+1)]=1; found=1}
+            next
+        }
+        $3=="inet" && !ip {
+            split($2,dev,"@")
+            split($4,a,"/")
+            if (!(dev[1] in primary) && a[1] ~ /^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)/) ip=a[1]
+        }
+        END {if (ip && found) print "\"" ip "\""; else print "null"}'
+}
+
 plain_root_keys() {
     awk -v blob="$blob" '
         $1 ~ /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp[0-9]+)$/ && $2 != blob {print}
@@ -160,6 +178,7 @@ main() {
     host=$(hostname | tr -cd 'a-zA-Z0-9._-')
     provider=$(detect_provider)
     ips=$(addresses)
+    private_ipv4=$(private_address)
     ipv4=$(printf '%s\n' "$ips" | awk -F. -v src="$source_ip" '
         NF==4 && /^[0-9.]+$/ && $1>0 && $1<224 && $1!=10 && $1!=127 &&
         !($1==192 && $2==168) && !($1==172 && $2>=16 && $2<32) &&
@@ -204,7 +223,7 @@ main() {
     fi
 
     if ! reply=$(send_report <<REPORT
-{"hostname":"$host","provider":"$provider","ipv4":$ipv4,"ipv6":$ipv6,"ports":[$ports],"host_key":"$host_key","root_keys":[$fingerprints],
+{"hostname":"$host","provider":"$provider","ipv4":$ipv4,"private_ipv4":$private_ipv4,"ipv6":$ipv6,"ports":[$ports],"host_key":"$host_key","root_keys":[$fingerprints],
 "root_public_keys":[$public_keys],
 "ram_mb":$ram,"cpus":$cpus,"disk_mb":$disk,"free_mb":$free,"ubuntu":$ubuntu,"os_name":"$os_name","x86_64":$arch,"systemd":$systemd,
 "container":$container,"panel":$panel,"mirrors":$mirrors,"failed_mirrors":[${failed_mirrors:-}],"root_login":$root_login,"installed":$installed}

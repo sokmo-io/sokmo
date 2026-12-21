@@ -91,6 +91,7 @@ it('keeps a saved server out of the running setup progress bar', () => {
         name: 'draft',
         ip_address: '192.0.2.1',
         provider: 'custom' as const,
+        role: 'app_database' as const,
         size_label: null,
         provision_step: 0,
         sites: [],

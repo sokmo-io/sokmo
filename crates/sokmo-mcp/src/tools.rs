@@ -128,13 +128,13 @@ impl ToolName {
             Self::ListRepositories => "Search repositories on the team’s GitHub installation by owner or name",
             Self::ListBranches => "List branches of an accessible repository by owner/name",
             Self::DnsStatus => "Compare a domain’s A and AAAA records with a team server and show the record to set",
-            Self::CreateSite => "Create a site on a ready server and queue setup. Admin only",
+            Self::CreateSite => "Create a site on a ready app_database server and queue setup. Admin only",
             Self::CreateConnectCommand => {
                 "Create a new server using its hostname and PostgreSQL 18. Return curl and wget commands sharing one secret token and a one-hour expiry. Admin only. Run either command. Never log or share either one."
             }
             Self::ListServers => {
-                "List the team's servers with their id, IP address, size and provisioning \
-                 status (provisioning, ready or failed). Use a server id with list_sites. \
+                "List the team's servers with their id, role, IP address, size and provisioning \
+                 status (waiting, provisioning, ready or failed). Use a server id with list_sites. \
                  Read-only."
             }
             Self::ListSites => {

@@ -1,8 +1,8 @@
 mod support;
 
 use app::models::{
-    AccessToken, AuditLog, Deployment, DeploymentStep, Provider, Server, Site, StepStatus, TeamRole, TokenScope,
-    Trigger,
+    AccessToken, AuditLog, Deployment, DeploymentStep, Provider, Server, ServerRole, Site, StepStatus, TeamRole,
+    TokenScope, Trigger,
 };
 use laravel::model::{create, update};
 use laravel::queue;
@@ -86,6 +86,11 @@ async fn list_servers_names_each_servers_provider(app: Application) -> laravel::
             .create()
             .name(name)
             .provider(provider)
+            .role(if name == "c-aws" {
+                ServerRole::Database
+            } else {
+                ServerRole::AppDatabase
+            })
             .await?;
     }
     let token = AccessToken::issue(&user, "claude-read", TokenScope::Read).await?;
@@ -100,6 +105,14 @@ async fn list_servers_names_each_servers_provider(app: Application) -> laravel::
         .unwrap_or_default()
         .iter()
         .map(|server| {
+            assert_eq!(
+                server["role"],
+                if server["name"] == "c-aws" {
+                    "database"
+                } else {
+                    "app_database"
+                }
+            );
             (
                 server["name"].as_str().unwrap_or_default().to_owned(),
                 server["provider"].as_str().unwrap_or_default().to_owned(),
@@ -340,6 +353,11 @@ async fn an_admin_creates_a_site_with_form_defaults_and_the_same_validation(app:
     let (user, team) = support::owner().await?;
     let mine = Server::factory().recycle(&team).create().await?;
     let foreign = Server::factory().create().await?;
+    let database = Server::factory()
+        .recycle(&team)
+        .create()
+        .role(ServerRole::Database)
+        .await?;
     let token = AccessToken::issue(&user, "site-admin", TokenScope::Admin).await?;
     let request = |server_id, binary: &str, name: &str, domain: &str| {
         call(
@@ -352,6 +370,7 @@ async fn an_admin_creates_a_site_with_form_defaults_and_the_same_validation(app:
     };
     for bad in [
         request(foreign.id, "app", "store", "shop.test"),
+        request(database.id, "app", "store", "shop.test"),
         request(mine.id, "../app", "store", "shop.test"),
         request(mine.id, "app", "Shop", "shop.test"),
         request(mine.id, "app", "panel-new", "shop.test"),

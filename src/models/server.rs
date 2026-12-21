@@ -32,6 +32,9 @@ pub struct Server {
     pub team_id: u64,
     pub name: String,
     pub ip_address: IpAddr,
+    pub private_ip_address: Option<IpAddr>,
+    #[default]
+    pub role: ServerRole,
     #[default]
     pub ssh_port: i32,
     pub provider: Provider,
@@ -142,6 +145,38 @@ impl Server {
     pub fn can_switch_agent(&self) -> bool {
         self.status == ServerStatus::Ready
             && (self.ssh_user == "root" || self.agent_phase == Some(AgentPhase::Verified))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerRole {
+    #[default]
+    AppDatabase,
+    App,
+    Database,
+}
+
+impl ServerRole {
+    pub fn provisioning(self) -> sokmo_engine::provision::ProvisionRole {
+        use sokmo_engine::provision::ProvisionRole;
+        match self {
+            Self::AppDatabase => ProvisionRole::AppDatabase,
+            Self::App => ProvisionRole::App,
+            Self::Database => ProvisionRole::Database,
+        }
+    }
+
+    pub fn required_agent(self) -> (u64, u64, u64) {
+        match self {
+            Self::AppDatabase => sokmo_engine::agent::REQUIRED_AGENT,
+            Self::App | Self::Database => sokmo_engine::agent::REQUIRED_AGENT.max((0, 7, 5)),
+        }
+    }
+
+    // Site setup currently requires a local database.
+    pub fn can_create_site(self) -> bool {
+        self == Self::AppDatabase
     }
 }
 

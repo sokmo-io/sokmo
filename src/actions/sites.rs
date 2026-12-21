@@ -256,6 +256,9 @@ pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Serv
             .first_or_fail()
             .await?;
 
+        if !server.role.can_create_site() {
+            invalid!(server_id => "Choose an App + database server. Sites need a local database for now.");
+        }
         if server.status == ServerStatus::Waiting {
             invalid!(server_id => "Connect this server first.");
         }

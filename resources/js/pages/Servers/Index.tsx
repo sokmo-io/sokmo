@@ -60,7 +60,7 @@ export default function ServersIndex({ servers }: ServersIndexPageProps) {
                     action={manage && <EmptyStateAction href="/servers/create">Add your first server</EmptyStateAction>}
                 >
                     {manage
-                        ? 'Connect a fresh Ubuntu 24.04 or 26.04 LTS server to set up SSH, PostgreSQL and Caddy.'
+                        ? 'Connect a fresh Ubuntu 24.04 or 26.04 LTS server for sites, PostgreSQL or both.'
                         : 'Ask an owner or admin to connect a server.'}
                 </EmptyState>
             ) : (

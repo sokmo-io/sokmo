@@ -1,6 +1,6 @@
 use crate::models::{
-    AccessToken, ActorType, AuditLog, ConnectToken, POSTGRES_DEFAULT, Provider, Server, ServerStatus, SshKey, Team,
-    TeamRole, User, parse_public_key,
+    AccessToken, ActorType, AuditLog, ConnectToken, POSTGRES_DEFAULT, Provider, Server, ServerRole, ServerStatus,
+    SshKey, Team, TeamRole, User, parse_public_key,
 };
 use crate::notifications::is_public_ip;
 use crate::services::ssh_keys;
@@ -53,6 +53,7 @@ pub async fn draft(
     name: Option<&str>,
     postgres_version: Option<i16>,
     provider: Option<Provider>,
+    role: ServerRole,
 ) -> laravel::Result<Command> {
     laravel::db::transaction(async |_| {
         lock_user(user).await?;
@@ -69,6 +70,7 @@ pub async fn draft(
             let name = name.unwrap_or(&server.name).to_owned();
             update!(server {
                 name,
+                role,
                 provider: provider.unwrap_or(server.provider),
                 postgres_version: postgres_version.unwrap_or(server.postgres_version),
             })
@@ -79,6 +81,7 @@ pub async fn draft(
         let keys = ssh_keys::generate("sokmo@bootstrap")?;
         let server = create!(Server {
             team_id: user.current_team_id,
+            role,
             name: name.unwrap_or("new-server"),
             provider: provider.unwrap_or_default(),
             ip_address: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
@@ -244,6 +247,7 @@ pub(crate) struct Report {
     #[serde(default, deserialize_with = "reported_provider")]
     provider: Provider,
     ipv4: Option<Ipv4Addr>,
+    private_ipv4: Option<Ipv4Addr>,
     ipv6: Option<Ipv6Addr>,
     ports: Vec<u16>,
     host_key: String,
@@ -485,6 +489,7 @@ impl Report {
             || self.free_mb > self.disk_mb
             || self.ports.len() > 64
             || self.ports.contains(&0)
+            || self.private_ipv4.is_some_and(|ip| !ip.is_private())
             || self.ipv4.is_some_and(|ip| !is_public_ip(ip.into()))
             || self.ipv6.is_some_and(|ip| !is_public_ip(ip.into()))
             || self.root_keys.len() > 256
@@ -558,6 +563,7 @@ pub(crate) async fn record(
         name: &name,
         provider: report.provider_for(server.provider, token.detect_provider),
         ip_address: ip,
+        private_ip_address: report.private_ipv4.map(IpAddr::V4),
         ssh_port: port,
         verified_root_keys: Vec::<String>::new(),
         size_label: format!(
@@ -683,6 +689,11 @@ mod tests {
         assert!(checks.contains(&("Memory", crate::models::StepStatus::Failed)));
         assert!(checks.contains(&("Panel SSH key", crate::models::StepStatus::Skipped)));
         assert!(checks.contains(&("Ubuntu mirrors", crate::models::StepStatus::Ok)));
+        report.private_ipv4 = Some(Ipv4Addr::new(10, 42, 0, 1));
+        report.validate().unwrap();
+        report.private_ipv4 = report.ipv4;
+        assert!(report.validate().is_err());
+        report.private_ipv4 = None;
         report.ipv4 = Some(Ipv4Addr::LOCALHOST);
         assert!(report.validate().is_err());
         report.ipv4 = None;

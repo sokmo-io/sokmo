@@ -162,6 +162,8 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
     user.authorize(SitePolicy::create, ()).await?;
 
     let mut servers = Vec::new();
+    let mut has_database_servers = false;
+    let mut has_app_only_servers = false;
     let mut site_names = Vec::new();
     for server in Server::query()
         .filter(Server::team_id.eq(user.current_team_id))
@@ -170,6 +172,11 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         .get()
         .await?
     {
+        if !server.role.can_create_site() {
+            has_database_servers |= server.role == crate::models::ServerRole::Database;
+            has_app_only_servers |= server.role == crate::models::ServerRole::App;
+            continue;
+        }
         let sites = &server.sites;
         site_names.extend(sites.iter().map(|site| site.name.clone()));
         let site_users = sites
@@ -201,7 +208,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
     Ok(inertia::render(
         "Sites/Create",
         props! {
-            servers, github_connected, site_names,
+            servers, has_database_servers, has_app_only_servers, github_connected, site_names,
             reserved_slugs => crate::support::site_name::RESERVED,
             reserved_names => sokmo_engine::target::RESERVED_NAMES
         },

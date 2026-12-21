@@ -3,7 +3,7 @@
 //! unattended-upgrades installs new agent packages within a day. When the panel needs a newer
 //! one sooner (it starts using a new operation), it reads each agent server's version every five
 //! minutes with the metrics, and updates the server itself when it is older than
-//! [`agent::REQUIRED_AGENT`]. A failed update is retried at most once an hour.
+//! the minimum for its role. A failed update is retried at most once an hour.
 
 use laravel::model::{create, update};
 use laravel::prelude::*;
@@ -74,13 +74,14 @@ pub async fn keep_current(connection: &Connection, server: &mut Server) -> larav
         .await?;
         return Ok(None);
     };
+    let required = server.role.required_agent();
     let due = server
         .agent_update_tried_at
         .is_none_or(|at| at.plus(RETRY_AFTER_MINUTES.minutes()).is_past());
     let mut failure: Option<String> = None;
     let mut updated_now = false;
 
-    if helper.version < agent::REQUIRED_AGENT && due {
+    if helper.version < required && due {
         update!(server {
             agent_update_tried_at: Some(laravel::now())
         })
@@ -90,7 +91,7 @@ pub async fn keep_current(connection: &Connection, server: &mut Server) -> larav
         if let Some(after) = read(connection).await? {
             helper = after;
         }
-        let current = helper.version >= agent::REQUIRED_AGENT;
+        let current = helper.version >= required;
         updated_now = current;
         if !current {
             failure = Some(last_words(&ran.lines));
@@ -106,7 +107,7 @@ pub async fn keep_current(connection: &Connection, server: &mut Server) -> larav
     // Postinst just tried tuning on an update. Only security failures need an immediate retry.
     let retry_security = !helper.configured && (due || updated_now);
     let retry_tuning = helper.tuning_errors.is_some_and(|count| count > 0) && due && !updated_now;
-    if helper.version >= agent::REQUIRED_AGENT && (retry_security || retry_tuning) {
+    if helper.version >= required && (retry_security || retry_tuning) {
         update!(server {
             agent_update_tried_at: Some(laravel::now())
         })
@@ -127,11 +128,11 @@ pub async fn keep_current(connection: &Connection, server: &mut Server) -> larav
         .await?;
     }
 
-    let error = if helper.version < agent::REQUIRED_AGENT {
+    let error = if helper.version < required {
         Some(format!(
             "sokmo-agent {} is older than the {} this panel needs. {}",
             label(helper.version),
-            label(agent::REQUIRED_AGENT),
+            label(required),
             match &failure {
                 Some(reason) => format!("Updating it failed: {reason}"),
                 None => "Sokmo updates it automatically and retries every hour.".to_owned(),

@@ -17,7 +17,7 @@ use crate::http::handlers::{
 };
 use crate::models::{
     ActorType, AuditLog, ConnectToken, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_STRIP_LENGTH,
-    Provider, Runtime, Server, ServerMetric, ServerStatus, SetupStatus, Site, SiteStatus, short_sha,
+    Provider, Runtime, Server, ServerMetric, ServerRole, ServerStatus, SetupStatus, Site, SiteStatus, short_sha,
 };
 
 #[derive(Serialize)]
@@ -27,6 +27,9 @@ pub struct ServerCard {
     pub ip_address: String,
     pub size_label: String,
     pub provider: Provider,
+    pub role: ServerRole,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub database_count: Option<u64>,
     pub status: ServerStatus,
     pub provision_step: i16,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -393,6 +396,9 @@ impl ServerCard {
             },
             size_label: server.size_label,
             provider: server.provider,
+            role: server.role,
+            // Managed databases are still local to their sites until remote placement is available.
+            database_count: (server.role == ServerRole::Database).then_some(0),
             status: server.status,
             provision_step: server.provision_step,
             command_expires_at,

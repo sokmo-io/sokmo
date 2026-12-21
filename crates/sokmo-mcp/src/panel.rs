@@ -472,6 +472,8 @@ pub struct Server {
     pub name: String,
     /// The public IP address.
     pub ip_address: String,
+    /// app_database, app or database. Only app_database accepts new sites for now.
+    pub role: String,
     /// Where it runs.
     pub provider: Provider,
     /// The size, such as `2 vCPU / 4 GB`, when known.
@@ -705,7 +707,7 @@ pub struct DnsStatus {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NewSite {
-    /// Ready server from list_servers.
+    /// Ready app_database server from list_servers.
     pub server_id: i64,
     /// Unique workspace name and permanent folder and unit stem on this server.
     /// Use 2–40 lowercase ASCII letters, digits or single hyphens. Start with a letter

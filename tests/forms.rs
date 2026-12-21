@@ -1,7 +1,30 @@
 mod support;
 
-use app::models::{Daemon, DaemonKind, Server, ServerStatus, Site, Team, TeamRole};
+use app::models::{Daemon, DaemonKind, Server, ServerRole, ServerStatus, Site, Team, TeamRole};
 use laravel::testing::prelude::*;
+
+#[path = "../database/migrations/2026_12_21_040002_add_role_to_servers_table.rs"]
+mod server_roles;
+
+#[laravel::test]
+async fn the_role_migration_backfills_existing_servers(_app: Application) -> laravel::Result<()> {
+    let server = Server::factory().create().await?;
+    laravel::db::transaction(async |tx| {
+        // Set aside the columns installed by refresh_database for this transaction.
+        tx.query("ALTER TABLE servers RENAME COLUMN role TO original_role")
+            .statement()
+            .await?;
+        tx.query("ALTER TABLE servers RENAME COLUMN private_ip_address TO original_private_ip_address")
+            .statement()
+            .await?;
+        server_roles::migrate(tx).await?;
+        let existing = Server::find_or_fail(server.id).await?;
+        assert_eq!(existing.role, ServerRole::AppDatabase);
+        assert!(existing.private_ip_address.is_none());
+        Ok(())
+    })
+    .await
+}
 
 #[laravel::test]
 async fn owners_can_add_a_server(app: Application) -> laravel::Result<()> {
@@ -24,6 +47,7 @@ async fn owners_can_add_a_server(app: Application) -> laravel::Result<()> {
     assert_eq!(server.team_id, team.id);
     assert_eq!(server.ssh_port, 2222);
     assert_eq!(server.status, ServerStatus::Waiting);
+    assert_eq!(server.role, ServerRole::AppDatabase);
     assert_eq!(server.provision_step, 0);
     assert_eq!(server.size_label, "");
     assert_eq!(server.postgres_version, 18, "PostgreSQL 18 unless another is chosen");
@@ -446,10 +470,25 @@ async fn a_saved_server_waits_and_can_only_be_edited_before_start(app: Applicati
         .assert_inertia()
         .equals("server.status", "waiting")
         .equals("steps.0.status", "pending");
-    let edit = [("name", "corrected"), ("ip_address", "192.0.2.5"), ("ssh_port", "2200")];
+    assert_eq!(server.role, ServerRole::AppDatabase);
+    assert!(server.private_ip_address.is_none());
+    let edit = [
+        ("name", "corrected"),
+        ("ip_address", "192.0.2.5"),
+        ("ssh_port", "2200"),
+        ("role", "database"),
+    ];
     app.put(&url).acting_as(&user).form(edit).await.assert_redirect_to(&url);
     let saved = Server::find_or_fail(server.id).await?;
     assert_eq!(saved.ssh_port, 2200);
+    assert_eq!(saved.role, ServerRole::Database);
+    app.get(&url)
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("server.role", "database")
+        .equals("steps.5.label", "Allow SSH only")
+        .equals("steps.6.status", "skipped");
     assert_eq!(saved.name, "corrected");
     assert_eq!(saved.ip_address.to_string(), "192.0.2.5");
     let queue = laravel::queue::fake();
@@ -467,6 +506,12 @@ async fn a_saved_server_waits_and_can_only_be_edited_before_start(app: Applicati
         .assert_redirect_to(&url);
     queue.assert_pushed_where::<app::jobs::ProvisionServer>(|job| job.server.console_access);
     assert!(Server::find_or_fail(server.id).await?.console_access);
+    app.put(&url)
+        .acting_as(&user)
+        .json(json!({"name":"corrected", "ip_address":"192.0.2.5", "ssh_port":2200, "role":"app", "provider":"custom"}))
+        .await
+        .assert_invalid(&["role"]);
+    assert_eq!(Server::find_or_fail(server.id).await?.role, ServerRole::Database);
     app.put(&url)
         .acting_as(&user)
         .from(&url)

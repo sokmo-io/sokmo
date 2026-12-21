@@ -73,6 +73,7 @@ async fn the_overview_shows_the_fleet_and_the_diary(app: Application) -> laravel
                 .equals("ip_address", "203.0.113.10")
                 .equals("size_label", "2 GB · 1 vCPU · SGP1")
                 .equals("provider", "digitalocean")
+                .equals("role", "app_database")
                 // The demo servers still connect as root: no agent version yet.
                 .missing("agent_version")
                 .equals("agent_needs_attention", false)
@@ -151,6 +152,7 @@ async fn a_provisioning_server_shows_its_steps(app: Application) -> laravel::Res
                 .has("id")
                 .equals("name", "sg-prod-2")
                 .equals("ip_address", "203.0.113.24")
+                .equals("role", "app_database")
                 .equals("ssh_port", 22)
                 .equals("ssh_user", "root")
                 .equals("switching_agent", false)

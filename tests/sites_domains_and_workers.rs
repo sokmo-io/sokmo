@@ -1,7 +1,7 @@
 mod support;
 
 use app::jobs::SetUpSite;
-use app::models::{AuditLog, Server, ServerStatus, SetupStatus, Site, TeamRole};
+use app::models::{AuditLog, Server, ServerRole, ServerStatus, SetupStatus, Site, TeamRole};
 use laravel::model::update;
 use laravel::testing::prelude::*;
 
@@ -276,6 +276,40 @@ async fn only_managers_can_change_the_settings(app: Application) -> laravel::Res
         .assert_forbidden();
     assert_eq!(Site::find_or_fail(site.id).await?.workers, 1);
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn site_creation_and_the_picker_require_an_app_with_a_local_database(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let queue = laravel::queue::fake();
+    for role in [ServerRole::Database, ServerRole::App] {
+        let server = Server::factory().recycle(&team).create().role(role).await?;
+        app.get("/sites/create")
+            .acting_as(&user)
+            .await
+            .assert_inertia()
+            .has_count("servers", 0)
+            .equals("has_database_servers", true)
+            .equals("has_app_only_servers", role == ServerRole::App);
+        app.post("/sites")
+            .acting_as(&user)
+            .json(json!({
+                "server_id": server.public_id, "name": "shop", "domain": "shop.example.com", "repository": "acme/shop",
+                "branch": "main", "runtime": "rust", "binary_name": "shop"
+            }))
+            .await
+            .assert_invalid_messages(&[("server_id", "App + database")]);
+    }
+    let combined = Server::factory().recycle(&team).create().await?;
+    app.get("/sites/create")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .has_count("servers", 1)
+        .equals("servers.0.id", combined.public_id);
+    queue.assert_nothing_pushed();
+    assert_eq!(Site::query().count().await?, 0);
     Ok(())
 }
 

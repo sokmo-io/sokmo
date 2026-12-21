@@ -6,6 +6,7 @@ import { usePermissions } from '@/hooks/usePermissions';
 import { cn } from '@/lib/cn';
 import { plural, shortSha } from '@/lib/format';
 import { handoff, type InstallCommand } from '@/lib/installCommand';
+import { RoleChip } from '@/components/ServerRole';
 import { lookFor, provisionLabels, runtimeLabel, siteStatus, tidyNote, type Tone } from '@/lib/status';
 import type { RecentCheck, ServerSummary, SiteUnit } from '@/types/models';
 
@@ -306,10 +307,17 @@ export function ServerCard({
                     {server.name}
                     <span className="sr-only">, {stateText}</span>
                 </Link>
-                <span className="num ml-auto shrink-0 text-[11px] text-fg-subtle">{plural(own.length, 'site')}</span>
+                <span className="num ml-auto shrink-0 text-[11px] text-fg-subtle">
+                    {server.role === 'database' ? (
+                        <>Databases · {server.database_count ?? 0}</>
+                    ) : (
+                        plural(own.length, 'site')
+                    )}
+                </span>
             </div>
             <p className="mt-[3px] flex min-w-0 flex-wrap items-center gap-1.5 font-mono text-[11px] text-fg-subtle">
                 <span className="truncate">{[server.size_label, server.ip_address].filter(Boolean).join(' · ')}</span>
+                <RoleChip role={server.role} />
                 {server.agent_version && (
                     <span
                         className={cn('shrink-0', server.agent_needs_attention && 'text-attention-fg')}
@@ -357,18 +365,22 @@ export function ServerCard({
             {/* A draft has nothing to measure or host yet: its status line is the whole card. */}
             {!waiting && (
                 <>
-                    <div className="relative z-10 my-3 min-h-8">
-                        {cells.length > 0 && cells.length <= 5 ? (
-                            <SiteHealthRows cells={cells} />
-                        ) : cells.length > 0 ? (
-                            <CellGrid cells={cells} size="small" label={`Sites on ${server.name}`} />
-                        ) : (
-                            <p className="text-[11.5px] text-fg-subtle">
-                                {server.status === 'ready' ? 'No sites yet.' : 'Sites can move in once it is set up.'}
-                            </p>
-                        )}
-                    </div>
-                    <div className="flex flex-col gap-[7px]">
+                    {server.role !== 'database' && (
+                        <div className="relative z-10 my-3 min-h-8">
+                            {cells.length > 0 && cells.length <= 5 ? (
+                                <SiteHealthRows cells={cells} />
+                            ) : cells.length > 0 ? (
+                                <CellGrid cells={cells} size="small" label={`Sites on ${server.name}`} />
+                            ) : (
+                                <p className="text-[11.5px] text-fg-subtle">
+                                    {server.status === 'ready'
+                                        ? 'No sites yet.'
+                                        : 'Sites can move in once it is set up.'}
+                                </p>
+                            )}
+                        </div>
+                    )}
+                    <div className={cn('flex flex-col gap-[7px]', server.role === 'database' && 'mt-3')}>
                         <MiniMeter label="CPU" icon="cpu" percent={server.cpu_percent} />
                         <MiniMeter label="MEM" icon="memory" percent={server.mem_used_percent} />
                         <MiniMeter label="DISK" icon="disk" percent={server.disk_used_percent} />

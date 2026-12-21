@@ -594,7 +594,7 @@ impl PanelApi for Panel {
                 if !user.can(ServerPolicy::create, ()).await.map_err(internal)? {
                     return Err(admin_required());
                 }
-                let command = actions::connect::draft(&user, None, None, None)
+                let command = actions::connect::draft(&user, None, None, None, Default::default())
                     .await
                     .map_err(internal)?;
                 Ok(sokmo_mcp::ConnectCommand {
@@ -628,6 +628,7 @@ impl PanelApi for Panel {
                         } else {
                             server.ip_address.to_string()
                         },
+                        role: server.role.provisioning().as_str().to_owned(),
                         provider: match server.provider {
                             crate::models::Provider::Digitalocean => sokmo_mcp::Provider::Digitalocean,
                             crate::models::Provider::Hetzner => sokmo_mcp::Provider::Hetzner,

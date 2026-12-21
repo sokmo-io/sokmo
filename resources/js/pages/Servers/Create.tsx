@@ -1,5 +1,7 @@
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { BrandMark, ProviderMark, providerChoices, providerName } from '@/components/icons/Chips';
+import { RoleChoices } from '@/components/ServerRole';
+import type { ServerRole } from '@/types/models';
 import { Icon } from '@/components/Icon';
 import type { ReactNode } from 'react';
 import { FormLayout, Context } from '@/layouts/FormLayout';
@@ -18,7 +20,11 @@ interface ServersCreateProps {
 }
 
 export default function ServersCreate({ postgres_versions, postgres_default }: ServersCreateProps) {
-    const form = useHttp<{ name: string; provider?: string; postgres_version: number }, InstallCommand>({
+    const form = useHttp<
+        { role: ServerRole; name: string; provider?: string; postgres_version: number },
+        InstallCommand
+    >({
+        role: 'app_database',
         name: '',
         // Left out until one is picked: the install command then reads it from the machine.
         provider: undefined,
@@ -54,18 +60,30 @@ export default function ServersCreate({ postgres_versions, postgres_default }: S
                             rows={[
                                 { mark: <BrandMark name="ubuntu" />, text: 'Ubuntu 24.04 or 26.04 LTS, x86-64' },
                                 { mark: <Icon name="memory" size={16} />, text: '1 GB RAM and 2 GB free disk or more' },
-                                { mark: <Icon name="firewall" size={16} />, text: 'Ports 22, 80 and 443 open' },
+                                {
+                                    mark: <Icon name="firewall" size={16} />,
+                                    text:
+                                        form.data.role === 'database'
+                                            ? 'SSH port open (usually 22)'
+                                            : 'Ports 22, 80 and 443 open',
+                                },
                             ]}
                         />
                         <SpecList
                             className="mt-2"
                             label="Sokmo sets up"
                             rows={[
-                                {
-                                    mark: <BrandMark name="postgresql" />,
-                                    text: `PostgreSQL ${form.data.postgres_version}`,
-                                },
-                                { mark: <BrandMark name="caddy" />, text: 'Caddy with automatic HTTPS' },
+                                ...(form.data.role !== 'app'
+                                    ? [
+                                          {
+                                              mark: <BrandMark name="postgresql" />,
+                                              text: `PostgreSQL ${form.data.postgres_version}`,
+                                          },
+                                      ]
+                                    : []),
+                                ...(form.data.role !== 'database'
+                                    ? [{ mark: <BrandMark name="caddy" />, text: 'Caddy with automatic HTTPS' }]
+                                    : []),
                                 { mark: <Icon name="agent" size={16} />, text: 'The Sokmo agent' },
                             ]}
                         />
@@ -86,6 +104,11 @@ export default function ServersCreate({ postgres_versions, postgres_default }: S
                             void submit();
                         }}
                     >
+                        <RoleChoices
+                            value={form.data.role}
+                            onChange={(role) => form.setData('role', role)}
+                            error={form.errors.role}
+                        />
                         <fieldset>
                             <legend className="mb-2 flex w-full flex-wrap items-baseline justify-between gap-x-2 text-[12.5px] font-medium text-fg">
                                 Where is it hosted?
@@ -133,24 +156,26 @@ export default function ServersCreate({ postgres_versions, postgres_default }: S
                                 />
                             )}
                         </Field>
-                        <details open={form.errors.postgres_version ? true : undefined}>
-                            <summary className="cursor-pointer text-ui text-fg-2">Advanced</summary>
-                            <Field className="mt-3" label="PostgreSQL version" error={form.errors.postgres_version}>
-                                {({ id, invalid, describedBy }) => (
-                                    <Select
-                                        aria-invalid={invalid}
-                                        aria-describedby={describedBy}
-                                        id={id}
-                                        value={form.data.postgres_version}
-                                        onChange={(e) => form.setData('postgres_version', Number(e.target.value))}
-                                    >
-                                        {postgres_versions.map((version) => (
-                                            <option key={version}>{version}</option>
-                                        ))}
-                                    </Select>
-                                )}
-                            </Field>
-                        </details>
+                        {form.data.role !== 'app' && (
+                            <details open={form.errors.postgres_version ? true : undefined}>
+                                <summary className="cursor-pointer text-ui text-fg-2">Advanced</summary>
+                                <Field className="mt-3" label="PostgreSQL version" error={form.errors.postgres_version}>
+                                    {({ id, invalid, describedBy }) => (
+                                        <Select
+                                            aria-invalid={invalid}
+                                            aria-describedby={describedBy}
+                                            id={id}
+                                            value={form.data.postgres_version}
+                                            onChange={(e) => form.setData('postgres_version', Number(e.target.value))}
+                                        >
+                                            {postgres_versions.map((version) => (
+                                                <option key={version}>{version}</option>
+                                            ))}
+                                        </Select>
+                                    )}
+                                </Field>
+                            </details>
+                        )}
                         {error && !form.hasErrors && (
                             <p role="alert" className="text-ui text-danger-fg">
                                 {error}

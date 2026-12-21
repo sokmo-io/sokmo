@@ -13,6 +13,7 @@ use anyhow::{Context, Result, bail, ensure};
 use crate::host::{Host, System, metadata, read, remove, replace};
 use crate::{SYSTEMCTL, account, enable_site, postgres, registry};
 use sokmo_engine::database::ownership_sql;
+use sokmo_engine::provision::ProvisionRole;
 
 mod guard;
 mod postgres_config;
@@ -135,24 +136,36 @@ pub fn configure_lock() -> Result<fs::File> {
     Ok(file)
 }
 
+pub fn role(host: &impl Host) -> Result<ProvisionRole> {
+    match host.config("/var/lib/sokmo/role.json")? {
+        Some(json) => Ok(serde_json::from_str(&json)?),
+        None => Ok(ProvisionRole::AppDatabase),
+    }
+}
+
 /// Reconcile server settings and every registered site after installation or upgrade.
 pub fn configure() -> Result<()> {
     let _lock = configure_lock()?;
     crate::host::private_dir("/var/lib/sokmo")?;
-    let records = match security() {
+    let role = role(&System)?;
+    let records = match security(role) {
         Ok(records) => records,
         Err(error) => {
             remove(CONFIGURED_STAMP)?;
             return Err(error);
         }
     };
-    let sites = registry::check_parents().and_then(|()| Ok((records, registry::panel_port()?)));
-    configure_server(&System, sites);
+    let sites = if role == ProvisionRole::Database {
+        Ok((records, None))
+    } else {
+        registry::check_parents().and_then(|()| Ok((records, registry::panel_port()?)))
+    };
+    configure_server(&System, role, sites);
     println!("sokmo-agent {} is configured", env!("CARGO_PKG_VERSION"));
     Ok(())
 }
 
-fn security() -> Result<Vec<registry::Record>> {
+fn security(role: ProvisionRole) -> Result<Vec<registry::Record>> {
     root_dir("/etc/ssh/sokmo")?;
     root_dir("/etc/ssh/sokmo/authorized_keys")?;
 
@@ -194,7 +207,13 @@ fn security() -> Result<Vec<registry::Record>> {
 
     crate::host::private_dir(registry::DIR)?;
     let records = registry::load()?;
-    peer(&System, &records)?;
+    ensure!(
+        records.is_empty() || role == ProvisionRole::AppDatabase,
+        "Existing sites need a local database"
+    );
+    if role.needs("postgresql") {
+        peer(&System, &records)?;
+    }
     guard(&System, &records)?;
     if !stamped(&System) {
         System.save(CONFIGURED_STAMP, format!("{}\n", env!("CARGO_PKG_VERSION")).as_bytes())?;
@@ -439,7 +458,7 @@ pub fn tuning_errors(host: &impl Host) -> Vec<String> {
     }
 }
 
-fn configure_server(host: &impl Host, sites: Result<(Vec<registry::Record>, Option<u16>)>) {
+fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<registry::Record>, Option<u16>)>) {
     let mut report = TuningReport {
         version: env!("CARGO_PKG_VERSION").into(),
         failures: Vec::new(),
@@ -450,7 +469,9 @@ fn configure_server(host: &impl Host, sites: Result<(Vec<registry::Record>, Opti
         Tuning::memory(host).and_then(|ram| Tuning::new(ram, 0).swap(host)),
     );
     let empty = sites.as_ref().is_ok_and(|(records, _)| records.is_empty());
-    report.step("PostgreSQL", tune_postgres(host, empty));
+    if role.needs("postgresql") {
+        report.step("PostgreSQL", tune_postgres(host, empty));
+    }
     let path = "/etc/needrestart/conf.d/50-sokmo.conf";
     report.step(
         "needrestart",
@@ -470,18 +491,20 @@ fn configure_server(host: &impl Host, sites: Result<(Vec<registry::Record>, Opti
             },
         ),
     );
-    report.step("Caddy", tune_caddy(host));
-    report.step(
-        "slice",
-        Tuning::memory(host).and_then(|ram| {
-            host.check_directory("/etc/systemd/system")?;
-            let slice = Tuning::new(ram, 0).slice();
-            change(host, [(SLICE, Some(slice.as_str()))], || {
-                host.exec(SYSTEMCTL, &["daemon-reload"])?;
-                Ok(())
-            })
-        }),
-    );
+    if role.needs("caddy") {
+        report.step("Caddy", tune_caddy(host));
+        report.step(
+            "slice",
+            Tuning::memory(host).and_then(|ram| {
+                host.check_directory("/etc/systemd/system")?;
+                let slice = Tuning::new(ram, 0).slice();
+                change(host, [(SLICE, Some(slice.as_str()))], || {
+                    host.exec(SYSTEMCTL, &["daemon-reload"])?;
+                    Ok(())
+                })
+            }),
+        );
+    }
     match sites {
         Ok((records, port)) => {
             for record in &records {

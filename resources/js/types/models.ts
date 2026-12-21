@@ -12,6 +12,7 @@ export type PublicId = string;
 /** An ISO 8601 timestamp, as the backend serializes it. */
 export type Timestamp = string;
 
+export type ServerRole = 'app_database' | 'app' | 'database';
 export type ServerStatus = 'waiting' | 'provisioning' | 'ready' | 'failed';
 export type ServerProvider = (typeof import('@/components/icons/Chips').providerChoices)[number];
 export type SiteStatus = 'up' | 'down' | 'deploying' | 'waiting';
@@ -58,6 +59,8 @@ export interface SiteUnit {
 }
 
 export interface ServerSummary {
+    role: ServerRole;
+    database_count?: number;
     id: PublicId;
     name: string;
     ip_address: string;

@@ -120,6 +120,8 @@ function checkSiteName(name: string, taken: Map<string, string>) {
 
 export default function SitesCreate({
     servers,
+    has_database_servers,
+    has_app_only_servers,
     github_connected,
     reserved_names,
     site_names,
@@ -266,10 +268,19 @@ export default function SitesCreate({
                 {header}
                 <EmptyState
                     art="servers"
-                    title="Add a server first"
+                    title={
+                        has_database_servers || has_app_only_servers
+                            ? 'Add an App + database server'
+                            : 'Add a server first'
+                    }
                     action={<EmptyStateAction href="/servers/create">Add a server</EmptyStateAction>}
                 >
-                    Your site needs a server to run on.
+                    {has_database_servers && 'Database only servers run PostgreSQL and can’t host sites. '}
+                    {has_app_only_servers &&
+                        'App only servers will be available when you can connect a database server. '}
+                    {has_database_servers || has_app_only_servers
+                        ? 'For now, sites need a local database.'
+                        : 'Your site needs a server to run on.'}
                 </EmptyState>
             </>
         );

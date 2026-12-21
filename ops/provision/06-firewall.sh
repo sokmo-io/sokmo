@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Sokmo provision step 6/8: firewall.
-# Turns on ufw: incoming traffic is denied except SSH, HTTP and HTTPS. Then
+# Turns on ufw: incoming traffic is denied except SSH and, on app servers, HTTP and HTTPS. Then
 # turns on fail2ban's sshd jail, which bans an address after repeated failed
 # SSH logins (never the panel's own address). Safe to rerun.
 #
@@ -95,11 +95,18 @@ grep -q '^IPV6=yes' /etc/default/ufw || warn "IPv6 is off in /etc/default/ufw, s
 # `allow`, not `limit`: Sokmo opens a new SSH connection for each deploy step,
 # and ufw's limit blocks an address after 6 connections in 30 seconds.
 for port in "${ssh_ports[@]}"; do
+    [[ $port != 5432 ]] || fail 3 "Move SSH off PostgreSQL port 5432 before enabling the firewall."
     ufw allow "$port/tcp" comment 'SSH (Sokmo)' >/dev/null
 done
-ufw allow 80/tcp comment 'HTTP (Sokmo)' >/dev/null
-ufw allow 443/tcp comment 'HTTPS (Sokmo)' >/dev/null
-ufw allow 443/udp comment 'HTTP/3 (Sokmo)' >/dev/null
+wanted_ports=$(printf '%s/tcp|' "${ssh_ports[@]}")
+open="SSH (${ssh_ports[*]})"
+if [[ ${SOKMO_SERVER_ROLE:-app_database} != database ]]; then
+    ufw allow 80/tcp comment 'HTTP (Sokmo)' >/dev/null
+    ufw allow 443/tcp comment 'HTTPS (Sokmo)' >/dev/null
+    ufw allow 443/udp comment 'HTTP/3 (Sokmo)' >/dev/null
+    wanted_ports+='80/tcp|443/tcp|443/udp|'
+    open+=', 80, 443'
+fi
 ufw default deny incoming >/dev/null
 ufw default allow outgoing >/dev/null
 ufw --force enable >/dev/null
@@ -107,8 +114,7 @@ ufw --force enable >/dev/null
 [[ $(ufw status) == *'Status: active'* ]] || fail 3 "ufw did not turn on."
 
 # Rules someone added by hand stay; list them so the operator knows.
-wanted_ports=$(printf '%s/tcp|' "${ssh_ports[@]}")
-extra=$(ufw show added | grep '^ufw ' | grep -Ev "allow (${wanted_ports}80/tcp|443/tcp|443/udp)( |$)" || true)
+extra=$(ufw show added | grep '^ufw ' | grep -Ev "allow (${wanted_ports%|})( |$)" || true)
 if [[ -n $extra ]]; then
     warn "Other firewall rules are present and were kept:"
     while IFS= read -r rule; do warn "  $rule"; done <<<"$extra"
@@ -117,7 +123,7 @@ if [[ -n $extra ]]; then
     fi
 fi
 
-ok "Firewall on: SSH (${ssh_ports[*]}), 80, 443 open; everything else incoming denied"
+ok "Firewall on: $open open. Incoming traffic denied by default."
 
 # fail2ban: ban an address for 1 hour after 5 failed SSH logins within 10
 # minutes, longer each time it comes back (up to a week). It reads sshd's log

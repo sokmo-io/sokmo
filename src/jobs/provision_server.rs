@@ -44,11 +44,14 @@ impl ProvisionServer {
         .await?;
 
         let mut sink = ProvisionSteps::prepare(&server).await?;
-        let completed = u8::try_from(server.provision_step.clamp(0, 7)).unwrap_or_default();
+        let completed = server
+            .role
+            .provisioning()
+            .progress(server.provision_step.clamp(0, 7) as u8);
 
         let failed = |reason: String| ProvisionOutcome::Failed {
             position: completed + 1,
-            step: PROVISION_STEPS[usize::from(completed.min(7))].0,
+            step: PROVISION_STEPS[usize::from(completed)].0,
             reason,
         };
         let outcome = if completed == 7 || server.ssh_user == sokmo_engine::agent::USER {
@@ -148,6 +151,12 @@ fn plan(server: &Server, target: &ServerTarget, config: &Sokmo) -> Result<Provis
     let scripts = ProvisionScripts::from_dir(&laravel::config().app.base_path.join("ops/provision"))
         .map_err(|error| format!("Sokmo could not read its provision scripts: {error}"))?;
     let mut env = vec![("SOKMO_POSTGRES_VERSION".to_owned(), server.postgres_version.to_string())];
+    if server.role == crate::models::ServerRole::Database
+        && let Some(IpAddr::V4(ip)) = server.private_ip_address
+        && ip.is_private()
+    {
+        env.push(("SOKMO_PRIVATE_IPV4".to_owned(), ip.to_string()));
+    }
     if let Some(email) = &config.acme_email {
         env.push(("SOKMO_ACME_EMAIL".to_owned(), email.clone()));
     }
@@ -160,7 +169,7 @@ fn plan(server: &Server, target: &ServerTarget, config: &Sokmo) -> Result<Provis
         env.push(("SOKMO_PANEL_IP".to_owned(), panel_ip.to_owned()));
     }
 
-    ProvisionPlan::new(target, scripts, &env).map_err(|error| error.to_string())
+    ProvisionPlan::for_role(target, scripts, &env, server.role.provisioning()).map_err(|error| error.to_string())
 }
 
 /// Whether `list` is IPv4 or IPv6 addresses or networks, separated by commas or spaces: what step
@@ -182,6 +191,7 @@ fn is_address_list(list: &str) -> bool {
 /// The server's 8 step rows, kept up to date while provisioning runs.
 pub struct ProvisionSteps {
     server_id: u64,
+    role: sokmo_engine::provision::ProvisionRole,
     steps: Vec<ProvisionStep>,
     completed: i16,
 }
@@ -189,7 +199,15 @@ pub struct ProvisionSteps {
 impl ProvisionSteps {
     /// Makes sure the 8 rows exist, and resets the steps that have not finished yet.
     async fn prepare(server: &Server) -> laravel::Result<Self> {
-        for (position, (key, label)) in (1i16..).zip(PROVISION_STEPS) {
+        let role = server.role.provisioning();
+        for (position, (key, label)) in (1i16..).zip(role.steps()) {
+            let status = if !role.needs(key) {
+                StepStatus::Skipped
+            } else if position <= server.provision_step {
+                StepStatus::Ok
+            } else {
+                StepStatus::Pending
+            };
             let existing = ProvisionStep::query()
                 .filter(ProvisionStep::server_id.eq(server.id) & ProvisionStep::position.eq(position))
                 .first()
@@ -198,7 +216,7 @@ impl ProvisionSteps {
             match existing {
                 Some(mut step) if position > server.provision_step => {
                     update!(step {
-                        status: StepStatus::Pending,
+                        status,
                         output: "",
                         duration_ms: None::<i32>,
                     })
@@ -220,11 +238,7 @@ impl ProvisionSteps {
                         key,
                         label,
                         command: format!("bash ops/provision/{position:02}-…"),
-                        status: if position <= server.provision_step {
-                            StepStatus::Ok
-                        } else {
-                            StepStatus::Pending
-                        },
+                        status,
                     })
                     .await?;
                 }
@@ -239,6 +253,7 @@ impl ProvisionSteps {
 
         Ok(Self {
             server_id: server.id,
+            role,
             steps,
             completed: server.provision_step,
         })
@@ -295,7 +310,7 @@ impl StepSink for ProvisionSteps {
         output: &str,
         duration_ms: i32,
     ) -> laravel::Result<()> {
-        // A skipped step finished in an earlier run: keep that run's output.
+        // Preserve both completed runs and the role skips recorded in prepare.
         if status == StepStatus::Skipped {
             return Ok(());
         }
@@ -312,7 +327,7 @@ impl StepSink for ProvisionSteps {
         if status == StepStatus::Ok && position > self.completed {
             // Each finished step counts at once, so a crash later resumes after it.
             update!(Server::query().filter(Server::id.eq(self.server_id)) {
-                provision_step: position,
+                provision_step: i16::from(self.role.progress(position as u8)),
             })
             .await?;
         }

@@ -124,10 +124,14 @@ pub async fn provision_finished(server: &Server, outcome: &ProvisionOutcome) {
         ProvisionOutcome::Succeeded => (
             EventType::ProvisionSucceeded,
             format!("{name} is ready"),
-            format!(
-                "Finished provisioning {name} ({}). Sites waiting for it are being set up now.",
-                server.ip_address
-            ),
+            if server.role.can_create_site() {
+                format!(
+                    "Finished provisioning {name} ({}). Sites waiting for it are being set up now.",
+                    server.ip_address
+                )
+            } else {
+                format!("Finished provisioning {name} ({}).", server.ip_address)
+            },
             Severity::Success,
         ),
         ProvisionOutcome::Failed { position, step, reason } => (
@@ -135,7 +139,13 @@ pub async fn provision_finished(server: &Server, outcome: &ProvisionOutcome) {
             format!("Provisioning {name} failed"),
             format!(
                 "Step {position} ({}) stopped: {}. Fix it and press Provision again; it picks up at that step.",
-                step_label(step),
+                server
+                    .role
+                    .provisioning()
+                    .steps()
+                    .into_iter()
+                    .find(|(key, _)| key == step)
+                    .map_or(*step, |(_, label)| label),
                 truncate(reason.trim(), 300),
             ),
             Severity::Danger,

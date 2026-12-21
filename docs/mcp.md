@@ -1,14 +1,30 @@
 # MCP
 
-> Draft, 2026-12-19.
+Sokmo has its own MCP server, built with the `rmcp` crate (the official Rust SDK from the modelcontextprotocol organization) inside the panel binary. It is served over HTTP at `https://<your panel>/mcp`. Every call is written to the Diary (audit log).
 
-Sokmo has its own MCP server, built with the `rmcp` crate (the official Rust SDK from the modelcontextprotocol organization) inside the panel binary. It is served over HTTP and authenticated with a personal access token. Every call is written to the audit log.
+## Connecting a client
+
+Most clients need only the URL. They open the browser, you sign in to Sokmo (with two-factor or a passkey), pick the workspace and the access level (Read, Deploy or Admin), and the client gets short-lived tokens:
+
+```shell
+# Claude Code: then run /mcp and choose Authenticate
+claude mcp add --transport http sokmo https://<your panel>/mcp
+
+# Codex
+codex mcp add sokmo --url https://<your panel>/mcp && codex mcp login sokmo
+```
+
+For Claude or ChatGPT, add a custom connector with the same URL.
+
+This is OAuth 2.1 as the MCP authorization spec describes it: protected resource and authorization server metadata, client ID metadata documents and dynamic registration for public clients, PKCE S256, single-use codes, one-hour access tokens and refresh tokens that rotate on every use (reusing an old one disconnects the app). Connected apps are listed on the Agents page, where you can disconnect them.
+
+For CI and scripts that cannot open a browser, make an access token on the Agents page and send it as `Authorization: Bearer <token>`.
 
 ## Tools
 
 | Tool | Version | Access | What it does |
 |---|---|---|---|
-| `list_servers` | v0.1 | read | Servers with their status |
+| `list_servers` | v0.1 | read | Servers with status and role (`app_database`, `app` or `database`) |
 | `list_sites` | v0.1 | read | Sites with domain, server, current release and `/up` status |
 | `site_status` | v0.1 | read | Current release, last deploy, unit states, `/up` result |
 | `deploy_log` | v0.1 | read | Steps and output of a deployment (latest by default) |
@@ -19,7 +35,7 @@ Sokmo has its own MCP server, built with the `rmcp` crate (the official Rust SDK
 | `list_repositories` | v0.1 | read | Search repositories on the team’s GitHub installation by owner or name |
 | `list_branches` | v0.1 | read | List branches of an accessible repository by owner/name |
 | `dns_status` | v0.1 | read | Compare a domain’s A and AAAA records with a team server and show the record to set |
-| `create_site` | v0.1 | admin | Create a site on a ready server and queue setup. Admin only |
+| `create_site` | v0.1 | admin | Create a site on a ready `app_database` server and queue setup. Admin only |
 | `server_metrics` | v0.2 | read | CPU, memory, disk |
 | `run_command` | v0.2 | deploy | Run one allowlisted app command (`migrate --force`, `cache:clear`, …) |
 | `create_connect_command` | v0.1 | admin | Create a draft with PostgreSQL 18 and return `command` (curl), `wget_command` and `expires_at`. Both commands use the same one-time token. |
@@ -30,10 +46,10 @@ Sokmo has its own MCP server, built with the `rmcp` crate (the official Rust SDK
 | `retry_failed_job` | v0.1 | deploy | Retry one failure using `site_id` and the `job_id` string from `queue_status`. Shares the panel limit of 15 queue actions per minute per site. |
 | `create_database` | v0.2 | admin | Create a PostgreSQL database and user |
 
-## Tokens
+## Access levels and tokens
 
-- Each token has one scope, `read`, `deploy` or `admin`, and each level includes the ones before it.
+- Each connection or token has one scope, `read`, `deploy` or `admin`, and each level includes the ones before it.
 - Both environment admin tools check that the token owner is still an owner or admin of the active team.
-- Tokens are stored hashed and shown once.
+- Tokens are stored hashed and shown once. OAuth grants stop working when the person who allowed them leaves the workspace or loses the owner or admin role.
 - They can be revoked from the panel.
 - Treat the install command as a secret. It expires in one hour or on the first report. Keep it out of logs and chat transcripts.

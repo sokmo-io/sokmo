@@ -234,14 +234,14 @@ pub(crate) fn say<O: Observer + ?Sized>(observer: &mut O, step: &PlannedStep, te
     });
 }
 
-/// Runs command steps in order, skipping the first `completed` positions, and stops at the first
+/// Runs command steps in order, reporting skipped positions, and stops at the first
 /// failure. Returns the failed step's position, key and reason.
 pub(crate) async fn run_sequence<R, O>(
     runner: &R,
     observer: &mut O,
     steps: &[PlannedStep],
     commands: &[RemoteCommand],
-    completed: u8,
+    skip_reason: impl Fn(&PlannedStep) -> Option<&'static str>,
 ) -> Option<(u8, &'static str, String)>
 where
     R: Runner + ?Sized,
@@ -249,8 +249,8 @@ where
 {
     let mut failed = None;
     for (planned, command) in steps.iter().zip(commands) {
-        if planned.position <= completed {
-            skip(observer, planned, "Done in an earlier run.");
+        if let Some(reason) = skip_reason(planned) {
+            skip(observer, planned, reason);
         } else if failed.is_some() {
             skip(observer, planned, "An earlier step failed.");
         } else if let Err(reason) = run_command_step(runner, observer, planned, command).await.result {

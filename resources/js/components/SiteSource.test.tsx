@@ -42,6 +42,21 @@ beforeEach(() => {
     state.repository = 'acme/shop';
     state.detection = { runtime: 'go', binary: 'api', go_command: 'api', workflow: false };
 });
+it('explains why database servers and app-only servers are missing from the picker', () => {
+    state.url += '?server=db';
+    const html = render(<Create {...naming} servers={[]} github_connected has_database_servers />);
+    expect(html).toContain('Database only servers run PostgreSQL');
+    expect(html).toContain('Add an App + database server');
+    expect(html).not.toContain('Search repositories');
+    expect(render(<Create {...naming} servers={[]} github_connected has_app_only_servers />)).toContain(
+        'connect a database server',
+    );
+    state.selected = true;
+    const mixed = render(<Create {...naming} servers={[server]} github_connected has_database_servers />);
+    expect(mixed).toContain('value="one" selected=""');
+    expect(mixed).not.toContain('value="db"');
+});
+
 it('keeps the server and domain through Connect GitHub', () => {
     state.url += '?server=two&domain=shop.test';
     const html = render(<Create {...naming} servers={[server, second]} github_connected={false} />);

@@ -1,7 +1,7 @@
 mod support;
 
 use app::jobs::ProvisionServer;
-use app::models::{ProvisionStep, Server, ServerStatus, StepStatus};
+use app::models::{ProvisionStep, Server, ServerRole, ServerStatus, StepStatus};
 use laravel::model::update;
 use laravel::testing::prelude::*;
 use sokmo_engine::FakeResponse;
@@ -97,6 +97,48 @@ async fn provisioning_bootstraps_root_and_verifies_the_agent(app: Application) -
     )
     .await;
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn split_roles_keep_eight_rows_and_enroll_the_agent(app: Application) -> laravel::Result<()> {
+    for (role, skip) in [(ServerRole::App, 5), (ServerRole::Database, 7)] {
+        let runner = support::FakeRemote::new().install(&app);
+        runner.on_key(
+            "agent.version",
+            FakeResponse::ok().stdout("sokmo-agent 0.7.5 protocol 1 configured"),
+        );
+        let mut server = new_server().await?;
+        update!(server {
+            role,
+            private_ip_address: Some(std::net::IpAddr::from([10, 0, 0, 3]))
+        })
+        .await?;
+        app.job(ProvisionServer { server: server.clone() })
+            .await
+            .assert_succeeded();
+        let mut expected = [StepStatus::Ok; 8];
+        expected[skip - 1] = StepStatus::Skipped;
+        assert_eq!(statuses(&server).await?, expected);
+        let commands = runner.history();
+        let agent = commands.iter().find(|c| c.key == "provision.agent").unwrap();
+        assert!(
+            agent
+                .script
+                .contains(&format!("SOKMO_SERVER_ROLE='{}'", role.provisioning().as_str()))
+        );
+        assert_eq!(
+            commands.iter().any(|c| c.key == "provision.caddy"),
+            role == ServerRole::App
+        );
+        let pg = commands.iter().find(|c| c.key == "provision.postgresql");
+        if role == ServerRole::Database {
+            assert!(pg.unwrap().script.contains("SOKMO_PRIVATE_IPV4='10.0.0.3'"));
+        } else {
+            assert!(pg.is_none());
+        }
+        assert_eq!(Server::find_or_fail(server.id).await?.provision_step, 8);
+    }
     Ok(())
 }
 

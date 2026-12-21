@@ -341,7 +341,7 @@ fn upgrades_registered_sites_without_restarting_apps_and_changes_nothing_twice()
     let site = record.site.target()?;
     let files = registry::render(&site)?;
     registry::check_files(&host, &site, &files, registry::Access::Import)?;
-    configure_server(&host, Ok((vec![record.clone()], None)));
+    configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![record.clone()], None)));
     assert!(tuning_errors(&host).is_empty());
     registry::check_files(&host, &site, &files, registry::Access::Registered(&record))?;
     assert!(!host.exists("/etc/cron.d/sokmo-app-1")?);
@@ -368,7 +368,7 @@ fn upgrades_registered_sites_without_restarting_apps_and_changes_nothing_twice()
     let saved: registry::Record = serde_json::from_str(&host.config(&registry::path(1))?.unwrap())?;
     assert_eq!(saved.installed.len(), 5);
     host.calls.borrow_mut().clear();
-    configure_server(&host, Ok((vec![saved], None)));
+    configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![saved], None)));
     assert!(host.calls.borrow().iter().all(|line| !line.starts_with("write ")
         && !line.contains(" reload")
         && !line.contains("daemon-reload")
@@ -379,10 +379,32 @@ fn upgrades_registered_sites_without_restarting_apps_and_changes_nothing_twice()
 }
 
 #[test]
+fn role_survives_upgrades_and_only_installed_services_are_tuned() -> Result<()> {
+    for expected in [ProvisionRole::App, ProvisionRole::Database] {
+        let host = Machine::default();
+        assert_eq!(role(&host)?, ProvisionRole::AppDatabase);
+        host.install("/var/lib/sokmo/role.json", Some(&format!("\"{}\"", expected.as_str())))?;
+        if expected == ProvisionRole::App {
+            host.install(CADDY, Some(OLD_CADDY))?;
+        }
+        for _ in 0..2 {
+            let current = role(&host)?;
+            assert_eq!(current, expected);
+            configure_server(&host, current, Ok((vec![], None)));
+            assert!(tuning_errors(&host).is_empty());
+        }
+        let calls = host.calls.borrow().join("\n");
+        assert_eq!(calls.contains("pg_lsclusters"), expected == ProvisionRole::Database);
+        assert_eq!(calls.contains("caddy validate"), expected == ProvisionRole::App);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_server_without_sites_restarts_postgres_with_the_new_settings() -> Result<()> {
     let host = Machine::default();
     host.install(CADDY, Some(OLD_CADDY))?;
-    configure_server(&host, Ok((Vec::new(), None)));
+    configure_server(&host, ProvisionRole::AppDatabase, Ok((Vec::new(), None)));
     let history = host.calls.borrow().join("\n");
     assert!(history.find("18 main reload").unwrap() < history.find("18 main restart").unwrap());
     assert!(!host.pending.get());
@@ -535,7 +557,7 @@ fn old_cron_job_survives_a_failed_timer_start() -> Result<()> {
 fn a_failed_registry_write_restores_cron_and_reports_one_line() -> Result<()> {
     let (host, record) = upgrade();
     host.reject.set("/var/lib/sokmo/sites/1.json");
-    configure_server(&host, Ok((vec![record.clone()], None)));
+    configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![record.clone()], None)));
     assert_eq!(
         tuning_errors(&host),
         ["site 1: Could not save /var/lib/sokmo/sites/1.json"]
@@ -576,7 +598,11 @@ fn failures_are_isolated_and_cleared_on_retry() -> Result<()> {
         host.install(&f.path, Some(&f.contents))?;
     }
     host.reject.set("sysctl");
-    configure_server(&host, Ok((vec![first.clone(), second], None)));
+    configure_server(
+        &host,
+        ProvisionRole::AppDatabase,
+        Ok((vec![first.clone(), second], None)),
+    );
     let report: TuningReport = serde_json::from_str(&host.config(TUNING_STATUS)?.unwrap())?;
     assert_eq!(report.version, env!("CARGO_PKG_VERSION"));
     let errors = tuning_errors(&host);
@@ -594,7 +620,7 @@ fn failures_are_isolated_and_cleared_on_retry() -> Result<()> {
     host.reject.set("");
     host.install(&files.web.path, Some(&files.web.contents))?;
     let saved = serde_json::from_str(&host.config(&registry::path(2))?.unwrap())?;
-    configure_server(&host, Ok((vec![first, saved], None)));
+    configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![first, saved], None)));
     assert!(tuning_errors(&host).is_empty());
     assert!(host.exists(&files.timer.path)?);
     Ok(())
@@ -607,7 +633,7 @@ fn a_cron_site_can_be_removed_after_a_failed_upgrade() -> Result<()> {
     let site = record.site.target()?;
     let files = registry::render(&site)?;
     host.reject.set("enable --now");
-    configure_server(&host, Ok((vec![record.clone()], None)));
+    configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![record.clone()], None)));
     assert_eq!(tuning_errors(&host).len(), 1);
     host.reject.set("scheduler");
     registry::check_files(&host, &site, &files, registry::Access::Registered(&record))?;
@@ -651,7 +677,7 @@ fn preserves_postgres_extensions_and_reports_later_overrides() -> Result<()> {
     let host = Machine::default();
     host.install(CADDY, Some(OLD_CADDY))?;
     host.preload.set("'timescaledb'");
-    configure_server(&host, Ok((vec![], None)));
+    configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![], None)));
     assert!(tuning_errors(&host).is_empty());
     assert!(
         host.config(PG)?
@@ -659,11 +685,11 @@ fn preserves_postgres_extensions_and_reports_later_overrides() -> Result<()> {
             .contains("shared_preload_libraries = 'timescaledb,pg_stat_statements'")
     );
     host.calls.borrow_mut().clear();
-    configure_server(&host, Ok((vec![], None)));
+    configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![], None)));
     assert!(!host.calls.borrow().iter().any(|line| line.starts_with("write ")));
     host.preload.set(" 'timescaledb' , \"auto_explain\", timescaledb ");
     host.override_preload.set(true);
-    configure_server(&host, Ok((vec![], None)));
+    configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![], None)));
     assert!(
         host.config(PG)?
             .unwrap()
@@ -698,14 +724,14 @@ fn caddy_preserves_other_global_options_and_custom_servers() -> Result<()> {
         .replace(SERVERS, custom)
         .replace("grace_period 10s", "grace_period 2m");
     host.install(CADDY, Some(&changed))?;
-    configure_server(&host, Ok((vec![], None)));
+    configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![], None)));
     assert_eq!(host.config(CADDY)?.unwrap(), updated.replace(SERVERS, custom));
     assert_eq!(
         tuning_errors(&host),
         ["Caddy: Caddy servers block managed by someone else; timeouts not applied"]
     );
     host.install(CADDY, Some("{\n\tadmin off\n}\n"))?;
-    configure_server(&host, Ok((vec![], None)));
+    configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![], None)));
     assert_eq!(tuning_errors(&host), ["Caddy: Expected Sokmo's Caddy admin socket"]);
     assert_eq!(host.config(CADDY)?.unwrap(), "{\n\tadmin off\n}\n");
     Ok(())

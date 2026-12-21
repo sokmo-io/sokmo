@@ -69,7 +69,7 @@ pub async fn enroll(remote: &dyn Remote, server: &mut Server) -> laravel::Result
             .await?;
         }
         let key = ssh_keys::public_key(crate::services::remote::private_key(&candidate(server))?)?;
-        let bootstrap = agent::bootstrap(&key, &imports.join("\n"));
+        let bootstrap = agent::bootstrap(&key, &imports.join("\n"), server.role.provisioning());
         require(&root, &bootstrap).await?;
         update!(server {
             agent_phase: Some(AgentPhase::Bootstrapped)
@@ -121,7 +121,8 @@ async fn verify(remote: &dyn Remote, server: &Server) -> laravel::Result<Connect
         return Err(laravel::Error::msg("The installed agent protocol is incompatible."));
     }
     // A new server must end up with the agent this panel needs, with its settings applied.
-    if agent::parse_version(&text).is_none_or(|version| version < agent::REQUIRED_AGENT) || !agent::is_configured(&text)
+    if agent::parse_version(&text).is_none_or(|version| version < server.role.required_agent())
+        || !agent::is_configured(&text)
     {
         return Err(laravel::Error::msg(format!(
             "The Sokmo agent on the server is not ready: {}",

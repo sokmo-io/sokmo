@@ -57,7 +57,9 @@ fn main() -> Result<()> {
             } else {
                 "unconfigured"
             };
-            if let Ok(pending) = system::pending(&System) {
+            if system::role(&System)?.needs("postgresql")
+                && let Ok(pending) = system::pending(&System)
+            {
                 println!("postgres_restart_pending={pending}");
             }
             if let Ok(enabled) = system::reboot_enabled(&System) {
@@ -116,6 +118,10 @@ fn main() -> Result<()> {
         println!("{}", retirement(retiring.as_deref(), &keys));
         return Ok(());
     }
+    ensure!(
+        system::role(&System)? == sokmo_engine::provision::ProvisionRole::AppDatabase,
+        "Site operations need an App + database server"
+    );
     private_dir(registry::DIR)?;
     registry::check_parents()?;
     let records = registry::load()?;

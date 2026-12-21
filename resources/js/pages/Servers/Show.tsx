@@ -24,6 +24,7 @@ import { Kpi, type KpiTone } from '@/components/Kpi';
 import { Menu, type MenuItem } from '@/components/Menu';
 import { formatBytes, formatUptime, meterTone } from '@/components/Meters';
 import { PageHeader } from '@/components/PageHeader';
+import { RoleChip, RoleChoices } from '@/components/ServerRole';
 import { RackUnit, SetupBar, siteCell, siteRank } from '@/components/ServerRack';
 import { StatusMark } from '@/components/StatusLed';
 import { Time } from '@/components/Time';
@@ -48,6 +49,7 @@ function checklist(steps: ProvisionStep[], waiting: boolean): ChecklistItem[] {
         .map((step) => ({
             key: step.position,
             label: step.label,
+            detail: step.status === 'skipped' ? 'Skipped · not needed for this role' : undefined,
             // Before the first run nothing is running yet, whatever the placeholder rows say.
             state: waiting && step.status === 'running' ? 'pending' : step.status,
             duration_ms: step.duration_ms,
@@ -147,7 +149,8 @@ export default function ServersShow({
         const timer = window.setTimeout(() => setAwaitingReport(false), 600);
         return () => window.clearTimeout(timer);
     }, [connection?.reported, waiting, awaitingReport]);
-    const done = items.filter((item) => item.state === 'ok' || item.state === 'skipped').length;
+    const unfinished = items.findIndex((item) => item.state !== 'ok' && item.state !== 'skipped');
+    const done = unfinished === -1 ? items.length : unfinished;
 
     useLivePoll(Boolean(waiting && connection?.active) || provisioning || server.switching_agent, 3000, [
         'server',
@@ -188,6 +191,7 @@ export default function ServersShow({
                     icon="server"
                     crumbs={[{ label: 'Servers', href: '/servers' }, { label: server.name }]}
                     title="Connect your server"
+                    badge={<RoleChip role={server.role} />}
                 />
                 {canManage ? (
                     <Waiting key={server.id} server={server} reveal={awaitingReport} />
@@ -205,6 +209,7 @@ export default function ServersShow({
                     crumbs={[{ label: 'Servers', href: '/servers' }, { label: server.name }]}
                     title={server.name}
                     description={address}
+                    badge={<RoleChip role={server.role} />}
                     actions={waiting && canManage && <EditServer server={server} />}
                 />
                 {canManage ? (
@@ -284,7 +289,7 @@ export default function ServersShow({
     const meta = [
         server.ssh_port && server.ssh_port !== 22 ? `port ${server.ssh_port}` : null,
         server.size_label,
-        server.postgres_version ? `PostgreSQL ${server.postgres_version}` : null,
+        server.role !== 'app' && server.postgres_version ? `PostgreSQL ${server.postgres_version}` : null,
     ]
         .filter(Boolean)
         .join(' · ');
@@ -317,6 +322,7 @@ export default function ServersShow({
                             className="text-[12px] text-fg-2"
                         />
                         {meta && <span className="[overflow-wrap:anywhere]">{meta}</span>}
+                        <RoleChip role={server.role} />
                         {provider && (
                             <span className="inline-flex items-center gap-1.5 font-sans">
                                 <ProviderChip provider={server.provider} />
@@ -340,7 +346,12 @@ export default function ServersShow({
                 }
             />
 
-            {ready && sites.length === 0 && (
+            {ready && server.role === 'app' && (
+                <Banner tone="info" title="Ready for a database server">
+                    You’ll be able to add sites here once database connections between servers are available.
+                </Banner>
+            )}
+            {ready && server.role === 'app_database' && sites.length === 0 && (
                 <EmptyState
                     art="sites"
                     title="Ready for your first site"
@@ -1957,10 +1968,17 @@ function ConnectionStatus({
             <ol className="list-decimal space-y-2 border-t border-line pt-3 pl-4">
                 <li>Confirm you can get back in through SSH or the provider console.</li>
                 <li>
-                    Start setup to install PostgreSQL{server.postgres_version ? ' ' + server.postgres_version : ''},
-                    configure the firewall and install Caddy.
+                    Start setup to configure the firewall and install{' '}
+                    {[
+                        server.role !== 'app' && ['PostgreSQL', server.postgres_version].filter(Boolean).join(' '),
+                        server.role !== 'database' && 'Caddy',
+                        'the Sokmo agent',
+                    ]
+                        .filter(Boolean)
+                        .join(', ')}
+                    .
                 </li>
-                <li>Once the agent is connected, add your first site.</li>
+                {server.role === 'app_database' && <li>Once the agent is connected, add your first site.</li>}
             </ol>
         </Context>
     );
@@ -2062,7 +2080,7 @@ function Waiting({ server, reveal }: { server: ServerDetail; reveal: boolean }) 
                 <details className="group border-t border-line">
                     <Summary>Server options</Summary>
                     <div className="flex justify-end gap-2 px-4 pb-4">
-                        {state.reported && <EditServer server={server} />}
+                        <EditServer server={server} />
                         <RemoveServerButton server={server} disabled={false} />
                     </div>
                 </details>
@@ -2073,10 +2091,12 @@ function Waiting({ server, reveal }: { server: ServerDetail; reveal: boolean }) 
 function EditServer({ server, manual = false }: { server: ServerDetail; manual?: boolean }) {
     const [open, setOpen] = useState(false);
     const waiting = server.status === 'waiting';
+    const roleOnly = waiting && !manual && server.ip_address === '0.0.0.0';
     const form = useForm({
+        role: server.role,
         name: server.name,
         provider: server.provider,
-        ip_address: server.ip_address === '0.0.0.0' ? '' : server.ip_address,
+        ip_address: manual && server.ip_address === '0.0.0.0' ? '' : server.ip_address,
         ssh_port: String(server.ssh_port),
     });
     const formRef = useRef<HTMLFormElement>(null);
@@ -2089,7 +2109,7 @@ function EditServer({ server, manual = false }: { server: ServerDetail; manual?:
     return (
         <>
             <Button size="sm" variant="default" onClick={() => setOpen(true)}>
-                {manual ? 'Enter server details' : waiting ? 'Edit' : 'Edit provider'}
+                {manual ? 'Enter server details' : roleOnly ? 'Edit role' : waiting ? 'Edit' : 'Edit provider'}
             </Button>
             <Dialog open={open} title="Edit server" onClose={close} locked={form.processing}>
                 <form
@@ -2098,6 +2118,7 @@ function EditServer({ server, manual = false }: { server: ServerDetail; manual?:
                     className="grid gap-4"
                     onSubmit={(event) => {
                         event.preventDefault();
+                        form.transform((data) => (roleOnly ? { ...data, provider: undefined } : data));
                         form.put(`/servers/${server.id}`, {
                             onError: focusError,
                             onSuccess: () => {
@@ -2107,35 +2128,45 @@ function EditServer({ server, manual = false }: { server: ServerDetail; manual?:
                         });
                     }}
                 >
-                    <Field label="Provider" error={form.errors.provider}>
-                        {({ id, describedBy, invalid }) => (
-                            <div className="relative w-fit">
-                                <ProviderMark
-                                    provider={form.data.provider}
-                                    size={16}
-                                    className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2"
-                                />
-                                <Select
-                                    id={id}
-                                    name="provider"
-                                    aria-describedby={describedBy}
-                                    aria-invalid={invalid}
-                                    className="pl-9"
-                                    value={form.data.provider}
-                                    onChange={(e) =>
-                                        form.setData('provider', e.target.value as ServerDetail['provider'])
-                                    }
-                                >
-                                    {providerChoices.map((choice) => (
-                                        <option key={choice} value={choice}>
-                                            {providerName(choice)}
-                                        </option>
-                                    ))}
-                                </Select>
-                            </div>
-                        )}
-                    </Field>
+                    {waiting && (
+                        <RoleChoices
+                            value={form.data.role}
+                            onChange={(role) => form.setData('role', role)}
+                            error={form.errors.role}
+                        />
+                    )}
+                    {!roleOnly && (
+                        <Field label="Provider" error={form.errors.provider}>
+                            {({ id, describedBy, invalid }) => (
+                                <div className="relative w-fit">
+                                    <ProviderMark
+                                        provider={form.data.provider}
+                                        size={16}
+                                        className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2"
+                                    />
+                                    <Select
+                                        id={id}
+                                        name="provider"
+                                        aria-describedby={describedBy}
+                                        aria-invalid={invalid}
+                                        className="pl-9"
+                                        value={form.data.provider}
+                                        onChange={(e) =>
+                                            form.setData('provider', e.target.value as ServerDetail['provider'])
+                                        }
+                                    >
+                                        {providerChoices.map((choice) => (
+                                            <option key={choice} value={choice}>
+                                                {providerName(choice)}
+                                            </option>
+                                        ))}
+                                    </Select>
+                                </div>
+                            )}
+                        </Field>
+                    )}
                     {waiting &&
+                        !roleOnly &&
                         (
                             [
                                 ['name', 'Name'],

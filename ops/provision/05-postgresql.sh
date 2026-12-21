@@ -2,7 +2,7 @@
 # Sokmo provision step 5/8: PostgreSQL.
 # Adds the PostgreSQL project's apt repository (PGDG), installs the major version
 # in SOKMO_POSTGRES_VERSION (17, 18 or 19; 18 when unset) and makes sure its
-# cluster runs on port 5432, listening on localhost only. Lets unattended-upgrades
+# cluster runs on port 5432, listening on localhost and optionally a private address. Lets unattended-upgrades
 # install PGDG's minor releases, which carry security fixes; a major upgrade is
 # never automatic. Safe to rerun.
 #
@@ -171,8 +171,18 @@ server_version=$(runuser -u postgres -- psql -p 5432 -XAtc 'SHOW server_version'
 [[ $server_version == "$pg_version".* ]] ||
     fail 3 "PostgreSQL on port 5432 is not answering as version $pg_version (got '${server_version:-no answer}')."
 listen=$(runuser -u postgres -- psql -p 5432 -XAtc 'SHOW listen_addresses')
-info "PostgreSQL $server_version listening on $listen:5432"
+role=${SOKMO_SERVER_ROLE:-app_database}
+desired=localhost
+private_ip=${SOKMO_PRIVATE_IPV4:-}
+if [[ $role == database && -n $private_ip ]]; then
+    [[ $private_ip =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[0-9.]+$ ]] ||
+        fail 3 "Expected a private IPv4 address."
+    ip -o -4 address show up scope global | awk '{split($4,a,"/");print a[1]}' | grep -Fx "$private_ip" >/dev/null ||
+        fail 3 "The reported private IPv4 address is not assigned to this server."
+    desired+=",$private_ip"
+fi
 case $listen in
+    "$desired") ;;
     localhost | 127.0.0.1 | ::1 | "localhost,127.0.0.1" | "127.0.0.1,::1" | "localhost,::1") ;;
     *) fail 3 "PostgreSQL listens on '$listen'. Sites reach it on 127.0.0.1, so set listen_addresses = 'localhost' in /etc/postgresql/$pg_version/main/postgresql.conf and run this step again." ;;
 esac
@@ -245,4 +255,17 @@ trap 'rm -rf "$tmp"' EXIT
 PEER
 info "PostgreSQL accepts mapped local peer login and loopback SCRAM passwords only"
 
+# Keep authentication local. Only change the bind addresses after checking pg_hba.
+if [[ $role == database && $listen != "$desired" ]]; then
+    runuser -u postgres -- psql -p 5432 -X -v ON_ERROR_STOP=1 -v addresses="$desired" <<'SQL'
+ALTER SYSTEM SET listen_addresses = :'addresses';
+SQL
+    pg_ctlcluster "$pg_version" main restart
+    listen=$(runuser -u postgres -- psql -p 5432 -XAtc 'SHOW listen_addresses')
+    [[ $listen == "$desired" ]] || fail 3 "PostgreSQL did not apply the requested listen addresses."
+fi
+if [[ $role == database && -n $private_ip ]]; then
+    pg_isready -q -h "$private_ip" -p 5432 || fail 3 "PostgreSQL did not bind to $private_ip."
+fi
+info "PostgreSQL $server_version listening on $listen:5432"
 ok "PostgreSQL $pg_version ready"

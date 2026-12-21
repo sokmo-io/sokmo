@@ -144,6 +144,7 @@ it.each([1, 5, 6])('keeps named rows through five sites on the shared server car
                 id: 'one',
                 name: 'web',
                 provider: 'hetzner',
+                role: 'app_database',
                 ip_address: '192.0.2.1',
                 status: 'ready',
                 provision_step: 8,

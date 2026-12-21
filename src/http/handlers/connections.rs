@@ -1,5 +1,5 @@
 use crate::actions::connect::{self, Report};
-use crate::models::{AccessToken, ConnectToken, Provider, Server, ServerPolicy, ServerStatus, User};
+use crate::models::{AccessToken, ConnectToken, Provider, Server, ServerPolicy, ServerRole, ServerStatus, User};
 use crate::services::ssh_keys;
 use laravel::prelude::*;
 use laravel::validation::invalid;
@@ -11,6 +11,8 @@ pub struct Draft {
     #[validate(max_length(64), regex(r"\A[a-z0-9][a-z0-9-]*\z").message("Use lowercase letters, digits and dashes."))]
     name: Option<String>,
     provider: Option<Provider>,
+    #[serde(default)]
+    role: ServerRole,
     #[validate(between(17, 19))]
     postgres_version: Option<i16>,
 }
@@ -19,7 +21,14 @@ pub async fn store(Authenticated(user): Authenticated<User>, Valid(input): Valid
     if connect::origin().is_err() {
         invalid!(name => "Set APP_URL to the panel’s HTTPS domain first.");
     }
-    let command = connect::draft(&user, input.name.as_deref(), input.postgres_version, input.provider).await?;
+    let command = connect::draft(
+        &user,
+        input.name.as_deref(),
+        input.postgres_version,
+        input.provider,
+        input.role,
+    )
+    .await?;
     Ok(Json(command).with_header("cache-control", "no-store"))
 }
 
@@ -248,7 +257,12 @@ nproc() { echo 2; }
 df() { printf 'filesystem\n/ 10000 1000 9000 10%% /\n'; }
 systemctl() { return 1; }
 hostname() { echo server; }
-ip() { printf '1: eth0 inet 203.0.113.8/24\n1: eth0 inet 203.0.113.9/24\n1: eth0 inet6 2001:db8::1/64\n'; }
+ip() {
+    case "$*" in
+        *"route show default") echo 'default via 10.1.0.1 dev eth0' ;;
+        *) printf '1: eth0 inet 10.1.0.2/24\n1: eth0 inet 203.0.113.8/24\n1: eth0 inet 203.0.113.9/24\n1: eth0 inet6 2001:db8::1/64\n2: eth1 inet 172.32.1.1/24\n2: eth1 inet 172.31.1.2/24\n' ;;
+    esac
+}
 fake_sshd() { printf 'port 2222\nport 22\npermitrootlogin %s\npubkeyauthentication yes\n' "$LOGIN"; }
 curl() {
     case "$*" in
@@ -418,6 +432,7 @@ deb [arch=amd64 signed-by=/etc/apt/key] http://legacy.test/ubuntu/ {codename}-se
             assert_eq!(report["root_public_keys"], serde_json::json!([owner]));
             assert_eq!(report["ports"], serde_json::json!([2222, 22]));
             assert_eq!(report["ipv4"], "203.0.113.9");
+            assert_eq!(report["private_ipv4"], "172.31.1.2");
             assert!(report["ipv6"].is_string());
             assert!(
                 fs::read_to_string(root.join("url"))

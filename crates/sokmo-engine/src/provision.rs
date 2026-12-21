@@ -39,6 +39,56 @@ pub const PROVISION_STEPS: [(&str, &str); 8] = [
     ("agent", "Switch to the Sokmo agent"),
 ];
 
+/// Services installed on a server, also saved for future agent upgrades.
+#[derive(Debug, Default, Clone, Copy, Eq, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProvisionRole {
+    /// Sites with local PostgreSQL.
+    #[default]
+    AppDatabase,
+    /// Sites without local PostgreSQL.
+    App,
+    /// PostgreSQL without web services.
+    Database,
+}
+
+impl ProvisionRole {
+    /// Stable value used by the shell scripts and the agent.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AppDatabase => "app_database",
+            Self::App => "app",
+            Self::Database => "database",
+        }
+    }
+
+    /// Whether a step runs for this role.
+    pub fn needs(self, key: &str) -> bool {
+        !matches!((self, key), (Self::App, "postgresql") | (Self::Database, "caddy"))
+    }
+
+    /// Count any role skips immediately following the last finished step.
+    pub fn progress(self, completed: u8) -> u8 {
+        let mut count = completed;
+        while let Some((key, _)) = PROVISION_STEPS.get(usize::from(count)) {
+            if self.needs(key) {
+                break;
+            }
+            count += 1;
+        }
+        count
+    }
+
+    /// Keep the original positions even for steps that do not apply.
+    pub fn steps(self) -> [(&'static str, &'static str); 8] {
+        let mut steps = PROVISION_STEPS;
+        if self == Self::Database {
+            steps[5].1 = "Allow SSH only";
+        }
+        steps
+    }
+}
+
 /// One provision script.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProvisionScript {
@@ -151,6 +201,7 @@ pub enum ProvisionOutcome {
 /// The 7 steps that prepare a fresh server.
 #[derive(Debug, Clone)]
 pub struct ProvisionPlan {
+    role: ProvisionRole,
     steps: Vec<PlannedStep>,
     commands: Vec<RemoteCommand>,
     owner_keys: Option<Vec<String>>,
@@ -163,6 +214,16 @@ impl ProvisionPlan {
     /// Builds the plan. `env` holds the variables every script gets, such as
     /// `SOKMO_PUBLIC_KEY`; names must look like `SOKMO_PUBLIC_KEY`.
     pub fn new(server: &ServerTarget, scripts: ProvisionScripts, env: &[(String, String)]) -> Result<Self, PlanError> {
+        Self::for_role(server, scripts, env, ProvisionRole::default())
+    }
+
+    /// Build a plan with the services and firewall for the selected role.
+    pub fn for_role(
+        server: &ServerTarget,
+        scripts: ProvisionScripts,
+        env: &[(String, String)],
+        role: ProvisionRole,
+    ) -> Result<Self, PlanError> {
         server.validate()?;
         if server.user == crate::agent::USER {
             return Err(ValidationError::AgentProvision.into());
@@ -172,10 +233,13 @@ impl ProvisionPlan {
             validate_env(name, value)?;
             assignments.push_str(&format!(" {name}={}", quote(value)));
         }
+        if role != ProvisionRole::AppDatabase {
+            assignments.push_str(&format!(" SOKMO_SERVER_ROLE={}", quote(role.as_str())));
+        }
         let sudo = if server.needs_sudo() { "sudo -n " } else { "" };
         let mut steps = Vec::with_capacity(PROVISION_STEPS.len());
         let mut commands = Vec::with_capacity(PROVISION_STEPS.len());
-        for ((position, (key, label)), script) in (1u8..).zip(PROVISION_STEPS).zip(&scripts.scripts).take(7) {
+        for ((position, (key, label)), script) in (1u8..).zip(role.steps()).zip(&scripts.scripts).take(7) {
             let display = format!("bash ops/provision/{}", script.name);
             let line = format!(
                 "set -eu\n{sudo}env{assignments} bash -c {} {}\n",
@@ -197,6 +261,7 @@ impl ProvisionPlan {
             });
         }
         Ok(Self {
+            role,
             steps,
             commands,
             owner_keys: None,
@@ -287,7 +352,15 @@ where
         observer,
         &plan.steps[offset..],
         &plan.commands[offset..],
-        completed_steps,
+        |step| {
+            if !plan.role.needs(step.key) {
+                Some("Not needed for this role.")
+            } else if step.position <= completed_steps {
+                Some("Done in an earlier run.")
+            } else {
+                None
+            }
+        },
     )
     .await
     {
@@ -402,6 +475,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn roles_skip_only_the_unneeded_service_and_keep_step_positions() {
+        for (role, skipped) in [(ProvisionRole::App, 5), (ProvisionRole::Database, 7)] {
+            assert_eq!(role.progress(skipped as u8 - 1), skipped as u8);
+            assert_eq!(role.progress(0), 0);
+            let plan = ProvisionPlan::for_role(&server("root"), scripts(), &[], role).unwrap();
+            let runner = FakeRunner::new();
+            let mut events = Vec::new();
+            let outcome = run_provision(&plan, &runner, &mut |e| events.push(e), 0).await;
+            assert_eq!(outcome, ProvisionOutcome::Succeeded);
+            let mut expected = [StepStatus::Ok; 7];
+            expected[skipped - 1] = StepStatus::Skipped;
+            assert_eq!(statuses(&events), expected);
+            assert_eq!(
+                runner.keys(),
+                PROVISION_STEPS[..7]
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| index + 1 != skipped)
+                    .map(|(_, (key, _))| format!("provision.{key}"))
+                    .collect::<Vec<_>>()
+            );
+            assert!(
+                plan.commands()[5]
+                    .script
+                    .contains(&format!("SOKMO_SERVER_ROLE='{}'", role.as_str()))
+            );
+            let retry = FakeRunner::new();
+            run_provision(&plan, &retry, &mut |_| {}, 5).await;
+            assert_eq!(retry.keys()[0], "provision.firewall");
+            assert_eq!(retry.keys().len(), if role == ProvisionRole::App { 2 } else { 1 });
+        }
+    }
+
+    #[tokio::test]
     async fn stops_at_a_failure_and_resumes_from_it() {
         let plan = ProvisionPlan::new(&server("root"), scripts(), &[]).unwrap();
         let runner = FakeRunner::new();
@@ -474,6 +581,67 @@ mod tests {
         let outcome = run_provision(&plan, &LocalRunner::new(), observer, 0).await;
         assert_eq!(outcome, ProvisionOutcome::Succeeded);
         assert_eq!(output, ["key=ssh-ed25519 AAAA x'y $(id)", "it's $HOME 01-connect.sh"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn postgres_only_adds_an_assigned_private_address_on_database_hosts() {
+        let script = include_str!("../../../ops/provision/05-postgresql.sh");
+        let check =
+            &script[script.find("role=${SOKMO_SERVER_ROLE").unwrap()..script.find("# Passwords are stored").unwrap()];
+        for (role, private, expected) in [
+            ("app_database", "10.1.2.3", "localhost"),
+            ("database", "", "localhost"),
+            ("database", "10.1.2.3", "localhost,10.1.2.3"),
+            ("database", "192.168.1.1", ""),
+            ("database", "203.0.113.1", ""),
+        ] {
+            let output = std::process::Command::new("bash")
+                .env("SOKMO_SERVER_ROLE", role)
+                .env("SOKMO_PRIVATE_IPV4", private)
+                .args([
+                    "-c",
+                    &format!(
+                        r#"set -eu
+fail() {{ exit "$1"; }}
+ip() {{ echo '2: eth1 inet 10.1.2.3/24'; echo '1: eth0 inet 203.0.113.1/24'; }}
+listen=localhost
+{check}
+listen=$desired
+{check}
+echo "$desired""#
+                    ),
+                ])
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(if expected.is_empty() { 3 } else { 0 }));
+            assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), expected);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn firewall_only_adds_web_ports_for_app_hosts() {
+        let script = include_str!("../../../ops/provision/06-firewall.sh");
+        let rules = script.split_once("# Rules first").unwrap().1;
+        let rules = &rules[rules.find("for port in").unwrap()..rules.find("ufw --force enable").unwrap()];
+        for role in [ProvisionRole::AppDatabase, ProvisionRole::App, ProvisionRole::Database] {
+            let output = std::process::Command::new("bash")
+                .env("SOKMO_SERVER_ROLE", role.as_str())
+                .args([
+                    "-c",
+                    &format!("set -eu\nssh_ports=(22)\nufw() {{ echo \"$*\" >&2; }}\n{rules}"),
+                ])
+                .output()
+                .unwrap();
+            let log = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{log}");
+            assert!(log.contains("allow 22/tcp") && log.contains("default deny incoming"));
+            assert!(!log.contains("5432"));
+            for port in ["80/tcp", "443/tcp", "443/udp"] {
+                assert_eq!(log.contains(port), role != ProvisionRole::Database);
+            }
+        }
     }
 
     #[cfg(unix)]

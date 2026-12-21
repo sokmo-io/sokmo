@@ -155,15 +155,16 @@ pub const APT_KEY: &str = include_str!("../../../ops/provision/sokmo-archive-key
 
 /// Root-only enrollment: installs sokmo-agent from apt.sokmo.io. Only the public keys and import
 /// approvals appear in argv.
-pub fn bootstrap(key: &str, imports: &str) -> RemoteCommand {
+pub fn bootstrap(key: &str, imports: &str, role: crate::provision::ProvisionRole) -> RemoteCommand {
     use crate::shell::quote;
     RemoteCommand {
         key: "provision.agent".into(),
         script: format!(
-            "env SOKMO_APT_KEY={} SOKMO_AGENT_KEY={} SOKMO_IMPORTS={} bash -c {} 08-agent.sh",
+            "env SOKMO_APT_KEY={} SOKMO_AGENT_KEY={} SOKMO_IMPORTS={} SOKMO_SERVER_ROLE={} bash -c {} 08-agent.sh",
             quote(APT_KEY),
             quote(key),
             quote(imports),
+            quote(role.as_str()),
             quote(include_str!("../../../ops/provision/08-agent.sh"))
         ),
         display: "bash ops/provision/08-agent.sh".into(),

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { router } from '@inertiajs/react';
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it, vi } from 'vite-plus/test';
@@ -17,11 +17,15 @@ vi.mock('@inertiajs/react', async (original) => ({
     Link: 'a',
     usePage: () => ({ props: { team: member, teams: [member] } }),
     usePoll: () => ({ start: vi.fn(), stop: vi.fn() }),
-    useHttp: (data: unknown) => ({ data, errors: {}, post }),
+    useHttp: (initial: Record<string, unknown>) => {
+        const [data, set] = useState(initial);
+        return { data, errors: {}, post, setData: (key: string, value: unknown) => set({ ...data, [key]: value }) };
+    },
 }));
 const expires_at = '2099-01-01T01:00:00Z';
 const server: ServerDetail = {
     id: 'one',
+    role: 'app_database',
     name: 'web',
     ip_address: '203.0.113.8',
     ssh_port: 22,
@@ -76,15 +80,42 @@ it('opens with the detected provider and submits the selected correction', () =>
 });
 it('offers optional provider logos, an optional name, and PostgreSQL 18 in Advanced', () => {
     const html = renderToStaticMarkup(<Create postgres_default={18} postgres_versions={[19, 18, 17]} />);
-    // 12 provider choices (none picked: Sokmo detects it) and the name field.
-    expect(html.match(/<input/g)).toHaveLength(13);
-    expect(html).not.toContain('checked=""');
+    expect(html.match(/name="provider"/g)).toHaveLength(12);
+    expect(html.match(/name="role"/g)).toHaveLength(3);
+    expect(html.match(/checked=""/g)).toHaveLength(1);
+    expect(html).toMatch(/checked="" value="app_database"/);
+    expect(html).toMatch(/App \+ database.*?App only.*?Database only.*?Where is it hosted/s);
     expect(html).toContain('Sokmo detects it if you skip');
     expect(html).toMatch(/DigitalOcean.*?Hetzner.*?Own server/s);
     expect(html).toMatch(/>Cancel<.*?>Get the install command<.*?<aside.*?Before you start/s);
     expect(html).toContain('Ubuntu 24.04 or 26.04 LTS, x86-64');
     expect(html).toContain('<details>');
     expect(html).toContain('selected="">18');
+});
+it('changes the installation summary and PostgreSQL control with the selected role', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    try {
+        act(() => root.render(<Create postgres_default={18} postgres_versions={[19, 18, 17]} />));
+        const choose = (role: string) => {
+            const input = container.querySelector<HTMLInputElement>(`input[name="role"][value="${role}"]`)!;
+            act(() => input.click());
+            expect(container.querySelectorAll('input[name="role"]:checked')).toHaveLength(1);
+            expect(input.checked).toBe(true);
+            return container.querySelector('aside')!.textContent;
+        };
+        expect(choose('app')).toContain('Caddy');
+        expect(container.textContent).not.toContain('PostgreSQL version');
+        expect(choose('database')).toContain('SSH port open');
+        expect(container.querySelector('aside')!.textContent).not.toContain('Caddy');
+        expect(container.textContent).toContain('PostgreSQL version');
+        expect(choose('app_database')).toContain('PostgreSQL 18');
+    } finally {
+        act(() => root.unmount());
+        container.remove();
+        vi.unstubAllGlobals();
+    }
 });
 it('only renders a fresh command for the right draft, then shows the failed checks or access guard inline', () => {
     const connection = { expires_at, reported: false, active: true, failures: [] };
@@ -126,6 +157,36 @@ it.each(['22.04', '25.10'])('shows the refused Ubuntu %s release without offerin
     const html = view({ connection: { expires_at, reported: true, active: true, failures: [reason] } });
     expect(html).toContain(reason);
     expect(html).not.toContain('Continue setup');
+});
+
+it.each([
+    ['database', 'Database only'],
+    ['app', 'App only'],
+    ['app_database', 'App + database'],
+] as const)('shows the %s role on cards and server headers', (role, label) => {
+    const ready = { ...server, status: 'ready' as const, provision_step: 8, role, postgres_version: 18 };
+    const card = renderToStaticMarkup(<ServerCard server={{ ...ready, sites: [], database_count: 3 }} />);
+    const html = view(ready);
+    expect(card).toContain(label);
+    expect(html).toContain(label);
+    if (role === 'database') {
+        expect(card).toContain('Databases · 3');
+        expect(card).not.toContain('No sites yet');
+    }
+    if (role !== 'app_database') expect(html).not.toContain('/sites/create');
+    if (role === 'app') expect(html).not.toContain('PostgreSQL 18');
+});
+
+it('explains skipped provisioning steps', () => {
+    const html = renderToStaticMarkup(
+        <Show
+            server={{ ...server, status: 'provisioning', role: 'app' }}
+            sites={[]}
+            steps={[{ position: 5, label: 'Install PostgreSQL', status: 'skipped' }]}
+            can_manage
+        />,
+    );
+    expect(html).toContain('Skipped · not needed for this role');
 });
 
 it('offers SSH recovery and the first site on the same server page', () => {
