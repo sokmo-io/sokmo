@@ -1,3 +1,4 @@
+use laravel::cookie::EncryptCookies;
 use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia, model};
 
@@ -25,6 +26,7 @@ pub fn configure() -> ApplicationBuilder {
             // as cloudflared in development). Trusting loopback lets it see the client's real IP
             // and the https:// scheme, so redirects and URLs it builds stay on https.
             middleware.trust_proxies(["127.0.0.1", "::1"]);
+            middleware.replace(EncryptCookies::except([crate::http::daily::ZONE_COOKIE]));
             middleware.web(|web| {
                 web.prepend(crate::http::middleware::favicon_request)
                     .append(inertia::middleware(HandleInertiaRequests))

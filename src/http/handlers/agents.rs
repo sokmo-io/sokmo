@@ -126,10 +126,10 @@ const TOOLS: [Tool; sokmo_mcp::ToolName::ALL.len()] = [
     },
 ];
 
-pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
+pub async fn index(Authenticated(user): Authenticated<User>, request: Request) -> laravel::Result<Page> {
     let team = Team::current(&user).await?;
 
-    let calls = daily::calls_per_day(team.id).await?;
+    let calls = daily::calls_per_day(team.id, &daily::local_now(&request)).await?;
     let mut names = HashSet::new();
     let tokens: Vec<TokenRow> = AccessToken::query()
         .filter(AccessToken::team_id.eq(team.id))

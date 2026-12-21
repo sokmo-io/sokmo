@@ -295,6 +295,7 @@ pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Serv
             "local" | "none" => invalid!(database_server_id => "Only specify a host for a remote database."),
             _ => invalid!(database => "Choose local, server or none."),
         };
+        lock_team(team_id).await?;
         let existing = server.sites().get().await?;
         check_name(team_id, None, &input.name, &existing).await?;
         check_hostnames(
@@ -381,6 +382,16 @@ pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Serv
     .await
 }
 
+/// Take this after the server and any existing site, before checking names or hostnames.
+pub(crate) async fn lock_team(team_id: u64) -> laravel::Result<()> {
+    Team::query()
+        .filter(Team::id.eq(team_id))
+        .lock_for_update()
+        .first_or_fail()
+        .await?;
+    Ok(())
+}
+
 /// Only creation claims a server slug. Renames only claim a workspace name.
 pub(crate) async fn check_name(
     team_id: u64,
@@ -392,12 +403,6 @@ pub(crate) async fn check_name(
         invalid!(name => "Use 2–40 lowercase letters, digits or single hyphens. Start with a letter and end with a letter or digit.");
     }
 
-    // Serialize competing creates and renames across different servers in this workspace.
-    Team::query()
-        .filter(Team::id.eq(team_id))
-        .lock_for_update()
-        .first_or_fail()
-        .await?;
     let mut others = Site::query().filter(Site::team_id.eq(team_id));
     if let Some(id) = site_id {
         others = others.filter(Site::id.ne(id));

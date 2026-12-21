@@ -1,13 +1,13 @@
 //! Per-day series for the charts. Each series is one query over its window, then one entry
-//! for every day of the window, so a quiet day is a zero (or `null`) rather than a gap. Days are UTC
-//! dates, like the rest of the panel's clock.
+//! for every day of the window. Only uptime is stored by UTC day.
 
 use std::collections::HashMap;
 
 use laravel::db;
 use laravel::prelude::*;
 use laravel::time::civil::Date;
-use laravel::time::{Dates, Timestamp};
+use laravel::time::tz::{TimeZone, TimeZoneDatabase};
+use laravel::time::{Dates, Timestamp, ZonedDateTime};
 use serde::Serialize;
 
 pub use crate::models::UPTIME_DAYS;
@@ -15,41 +15,95 @@ pub use crate::models::UPTIME_DAYS;
 /// How many days the overview's deploy chart and the agents page's call counts cover.
 pub const RECENT_DAYS: i64 = 14;
 
-/// The last `days` days, oldest first and ending today, and the instant the first one starts.
-pub fn window(days: i64) -> laravel::Result<(Vec<Date>, Timestamp)> {
-    let today = laravel::now().start_of_day()?;
-    let first = today.minus((days - 1).days());
-    let dates = (0..days).map(|offset| first.plus(offset.days()).date()).collect();
+pub const ZONE_COOKIE: &str = "sokmo_timezone";
 
-    Ok((dates, first.timestamp()))
+/// Now, in the time zone the browser reported.
+///
+/// Zones come from the data built into the panel. Browsers still report names such as
+/// `Asia/Calcutta` that Ubuntu no longer installs, so neither the system nor PostgreSQL is asked.
+pub fn local_now(request: &Request) -> ZonedDateTime {
+    let zone = request
+        .cookie(ZONE_COOKIE)
+        .filter(|name| name.len() <= 64)
+        .and_then(|name| TimeZoneDatabase::bundled().get(&name).ok())
+        .unwrap_or(TimeZone::UTC);
+
+    laravel::now().with_time_zone(zone)
 }
 
-#[derive(Serialize, db::FromRow)]
+/// The last `days` calendar dates, oldest first, and the instant each one starts.
+struct Window {
+    dates: Vec<Date>,
+    starts: Vec<Timestamp>,
+}
+
+impl Window {
+    fn new(now: &ZonedDateTime, days: i64) -> laravel::Result<Self> {
+        let first = now.date().minus((days - 1).days());
+        let dates: Vec<Date> = (0..days).map(|offset| first.plus(offset.days())).collect();
+        let starts = dates
+            .iter()
+            .map(|date| Ok(date.to_zoned_datetime(now.time_zone().clone())?.timestamp()))
+            .collect::<laravel::Result<_>>()?;
+
+        Ok(Self { dates, starts })
+    }
+
+    fn since(&self) -> Timestamp {
+        self.starts[0]
+    }
+
+    /// The starts as a PostgreSQL array. `width_bucket` over it numbers a row's day from 1.
+    fn bounds(&self) -> String {
+        let starts: Vec<String> = self.starts.iter().map(ToString::to_string).collect();
+        format!("{{{}}}", starts.join(","))
+    }
+
+    /// The dates with the row counted for each.
+    fn each<T>(self, rows: impl IntoIterator<Item = (i32, T)>) -> impl Iterator<Item = (Date, Option<T>)> {
+        let mut rows: HashMap<i32, T> = rows.into_iter().collect();
+        self.dates
+            .into_iter()
+            .zip(1..)
+            .map(move |(date, day)| (date, rows.remove(&day)))
+    }
+}
+
+#[derive(Serialize)]
 pub struct AuditDay {
     date: Date,
     total: i64,
     bad: i64,
 }
 
-pub async fn audit_activity(team_id: u64) -> laravel::Result<Vec<AuditDay>> {
-    let (dates, since) = window(RECENT_DAYS)?;
+#[derive(db::FromRow)]
+struct AuditCount {
+    day: i32,
+    total: i64,
+    bad: i64,
+}
+
+pub async fn audit_activity(team_id: u64, now: &ZonedDateTime) -> laravel::Result<Vec<AuditDay>> {
+    let window = Window::new(now, RECENT_DAYS)?;
+    let (since, bounds) = (window.since(), window.bounds());
     let team_id = signed(team_id);
-    let mut counts: HashMap<_, _> = db::query!(
-        "SELECT created_at::date AS date, COUNT(*) AS total,
+    let counts = db::query!(
+        "SELECT width_bucket(created_at, {bounds}::timestamp[]) AS day, COUNT(*) AS total,
             COUNT(*) FILTER (WHERE result IN ('failed', 'error', 'denied', 'rejected', 'forbidden', 'unauthorized')) AS bad
          FROM audit_logs
          WHERE team_id = {team_id} AND created_at >= {since}
-         GROUP BY created_at::date"
+         GROUP BY 1"
     )
-    .select_as::<AuditDay>()
-    .await?
-    .into_iter()
-    .map(|day| (day.date, day))
-    .collect();
+    .select_as::<AuditCount>()
+    .await?;
 
-    Ok(dates
-        .into_iter()
-        .map(|date| counts.remove(&date).unwrap_or(AuditDay { date, total: 0, bad: 0 }))
+    Ok(window
+        .each(counts.into_iter().map(|count| (count.day, count)))
+        .map(|(date, count)| AuditDay {
+            date,
+            total: count.as_ref().map_or(0, |count| count.total),
+            bad: count.map_or(0, |count| count.bad),
+        })
         .collect())
 }
 
@@ -64,39 +118,34 @@ pub struct DeployDay {
 
 #[derive(db::FromRow)]
 struct DeployCount {
-    day: Date,
+    day: i32,
     succeeded: i64,
     failed: i64,
 }
 
 /// The team's deploys per day over the last [`RECENT_DAYS`], by the day they were started.
-pub async fn deploys_per_day(team_id: u64) -> laravel::Result<Vec<DeployDay>> {
-    let (dates, since) = window(RECENT_DAYS)?;
+pub async fn deploys_per_day(team_id: u64, now: &ZonedDateTime) -> laravel::Result<Vec<DeployDay>> {
+    let window = Window::new(now, RECENT_DAYS)?;
+    let (since, bounds) = (window.since(), window.bounds());
     let team_id = signed(team_id);
 
-    let counts: HashMap<Date, DeployCount> = db::query!(
-        "SELECT created_at::date AS day,
+    let counts = db::query!(
+        "SELECT width_bucket(created_at, {bounds}::timestamp[]) AS day,
             COUNT(*) FILTER (WHERE status = 'succeeded') AS succeeded,
             COUNT(*) FILTER (WHERE status IN ('failed', 'rolled_back')) AS failed
         FROM deployments
         WHERE team_id = {team_id} AND created_at >= {since}
-        GROUP BY day"
+        GROUP BY 1"
     )
     .select_as::<DeployCount>()
-    .await?
-    .into_iter()
-    .map(|count| (count.day, count))
-    .collect();
+    .await?;
 
-    Ok(dates
-        .into_iter()
-        .map(|date| {
-            let count = counts.get(&date);
-            DeployDay {
-                date,
-                succeeded: count.map_or(0, |count| count.succeeded),
-                failed: count.map_or(0, |count| count.failed),
-            }
+    Ok(window
+        .each(counts.into_iter().map(|count| (count.day, count)))
+        .map(|(date, count)| DeployDay {
+            date,
+            succeeded: count.as_ref().map_or(0, |count| count.succeeded),
+            failed: count.map_or(0, |count| count.failed),
         })
         .collect())
 }
@@ -119,7 +168,7 @@ struct CheckCount {
 /// The site's uptime per day over the last [`UPTIME_DAYS`]. A check passes as the health check
 /// itself decides: a 200 answer.
 pub async fn uptime_days(site_id: u64) -> laravel::Result<Vec<UptimeDay>> {
-    let (dates, _) = window(UPTIME_DAYS)?;
+    let dates = Window::new(&laravel::now(), UPTIME_DAYS)?.dates;
     let first = dates[0];
     let site_id = signed(site_id);
 
@@ -159,7 +208,7 @@ pub struct CallDay {
 struct CallCount {
     token_id: Option<String>,
     actor_name: String,
-    day: Date,
+    day: i32,
     calls: i64,
 }
 
@@ -173,12 +222,14 @@ enum Caller {
 
 /// The team's MCP calls per caller and day over the last [`RECENT_DAYS`], from the audit log.
 /// Calls refused for a bad token never reach a team, so they are not here.
-pub async fn calls_per_day(team_id: u64) -> laravel::Result<CallsPerDay> {
-    let (dates, since) = window(RECENT_DAYS)?;
+pub async fn calls_per_day(team_id: u64, now: &ZonedDateTime) -> laravel::Result<CallsPerDay> {
+    let window = Window::new(now, RECENT_DAYS)?;
+    let (since, bounds) = (window.since(), window.bounds());
     let team_id = signed(team_id);
 
     let rows: Vec<CallCount> = db::query!(
-        "SELECT meta->'call'->>'token_id' AS token_id, actor_name, created_at::date AS day, COUNT(*) AS calls
+        "SELECT meta->'call'->>'token_id' AS token_id, actor_name,
+            width_bucket(created_at, {bounds}::timestamp[]) AS day, COUNT(*) AS calls
         FROM audit_logs
         WHERE team_id = {team_id} AND actor_type = 'agent' AND created_at >= {since}
             AND meta->'call'->>'grant_id' IS NULL
@@ -187,7 +238,7 @@ pub async fn calls_per_day(team_id: u64) -> laravel::Result<CallsPerDay> {
     .select_as()
     .await?;
 
-    let mut counts: HashMap<(Caller, Date), i64> = HashMap::new();
+    let mut counts: HashMap<(Caller, i32), i64> = HashMap::new();
     for row in rows {
         let caller = match row.token_id {
             Some(id) => match id.parse() {
@@ -199,13 +250,17 @@ pub async fn calls_per_day(team_id: u64) -> laravel::Result<CallsPerDay> {
         *counts.entry((caller, row.day)).or_default() += row.calls;
     }
 
-    Ok(CallsPerDay { dates, counts })
+    Ok(CallsPerDay {
+        dates: window.dates,
+        counts,
+    })
 }
 
 /// The calls [`calls_per_day`] counted, read per token with [`CallsPerDay::for_token`].
 pub struct CallsPerDay {
     dates: Vec<Date>,
-    counts: HashMap<(Caller, Date), i64>,
+    /// By caller and the day's number in `dates`, from 1.
+    counts: HashMap<(Caller, i32), i64>,
 }
 
 impl CallsPerDay {
@@ -214,19 +269,17 @@ impl CallsPerDay {
     pub fn for_token(&self, id: u64, name: &str, by_name: bool) -> Vec<CallDay> {
         self.dates
             .iter()
-            .map(|&date| {
-                let by_id = self.counts.get(&(Caller::Id(id), date)).copied().unwrap_or(0);
+            .zip(1..)
+            .map(|(&date, day)| {
+                let calls = |caller| self.counts.get(&(caller, day)).copied().unwrap_or(0);
                 let named = if by_name {
-                    self.counts
-                        .get(&(Caller::Name(name.to_owned()), date))
-                        .copied()
-                        .unwrap_or(0)
+                    calls(Caller::Name(name.to_owned()))
                 } else {
                     0
                 };
                 CallDay {
                     date,
-                    count: by_id + named,
+                    count: calls(Caller::Id(id)) + named,
                 }
             })
             .collect()
@@ -240,7 +293,29 @@ fn signed(id: u64) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::percent;
+    use super::{Timestamp, Window, percent};
+
+    #[test]
+    fn windows_start_at_local_midnight_across_daylight_saving() -> laravel::Result<()> {
+        for (clock, start, dates) in [
+            (
+                "2026-03-09T04:00:00Z",
+                "2026-03-08T05:00:00Z",
+                ["2026-03-08", "2026-03-09"],
+            ),
+            (
+                "2026-11-02T05:00:00Z",
+                "2026-11-01T04:00:00Z",
+                ["2026-11-01", "2026-11-02"],
+            ),
+        ] {
+            let now = clock.parse::<Timestamp>()?.in_tz("America/New_York")?;
+            let window = Window::new(&now, 2)?;
+            assert_eq!(window.since(), start.parse::<Timestamp>()?);
+            assert_eq!(window.dates.iter().map(ToString::to_string).collect::<Vec<_>>(), dates);
+        }
+        Ok(())
+    }
 
     #[test]
     fn percentages_round_to_two_decimals() {

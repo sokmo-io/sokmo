@@ -1,8 +1,10 @@
 mod support;
 
 use app::jobs::SetUpSite;
-use app::models::{AuditLog, Server, ServerRole, ServerStatus, SetupStatus, Site, TeamRole};
+use app::models::{AuditLog, Server, ServerRole, ServerStatus, SetupStatus, Site, Team, TeamRole, User};
+use laravel::db;
 use laravel::model::update;
+use laravel::testing::TestRequest;
 use laravel::testing::prelude::*;
 
 #[laravel::test]
@@ -577,5 +579,94 @@ async fn primary_domains_are_unique_within_a_team_and_on_a_server(app: Applicati
         .await
         .assert_status(422)
         .assert_invalid_messages(&[("domain", "This domain is already taken.")]);
+    Ok(())
+}
+
+// A second connection can see the team only if it was seeded before the test transaction.
+#[db::seeder]
+async fn hostname_owner() -> laravel::Result<()> {
+    support::owner().await?;
+    Ok(())
+}
+
+fn with_hostname_owner() -> Application {
+    app::testing::configure().seed_once(hostname_owner).create()
+}
+
+#[laravel::test(app = with_hostname_owner)]
+async fn two_updates_on_different_servers_cannot_claim_the_same_alias(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let owner = User::query().first_or_fail().await?;
+    let team = Team::current(&owner).await?;
+    let first = Site::factory().recycle(&team).create().await?;
+    let second = Site::factory().recycle(&team).create().await?;
+    assert_ne!(first.server_id, second.server_id);
+
+    let claim = |site: &Site| {
+        app.put(format!("/sites/{}", site.public_id))
+            .acting_as(&owner)
+            .json(json!({"aliases": ["shared.example.net"]}))
+    };
+    race_for_alias(claim(&first), claim(&second)).await
+}
+
+#[laravel::test(app = with_hostname_owner)]
+async fn a_create_and_an_update_cannot_claim_the_same_alias(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let owner = User::query().first_or_fail().await?;
+    let team = Team::current(&owner).await?;
+    let site = Site::factory().recycle(&team).create().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+
+    let create = app.post("/sites").acting_as(&owner).json(json!({
+        "server_id": server.public_id,
+        "name": "shop",
+        "domain": "shop.example.com",
+        "repository": "acme/shop",
+        "branch": "main",
+        "runtime": "rust",
+        "binary_name": "shop",
+        "aliases": ["shared.example.net"],
+    }));
+    let update = app
+        .put(format!("/sites/{}", site.public_id))
+        .acting_as(&owner)
+        .json(json!({"aliases": ["shared.example.net"]}));
+    race_for_alias(create, update).await
+}
+
+async fn race_for_alias(first: TestRequest, second: TestRequest) -> laravel::Result<()> {
+    let observer = db::default_connection()?.outside_transaction();
+    assert_eq!(
+        observer.query("SELECT count(*) FROM teams").scalar::<i64>().await?,
+        Some(1)
+    );
+
+    let (first, second) = tokio::join!(first.into_future(), second.into_future());
+    let (winner, loser) = if first.status().is_redirection() {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    winner.assert_redirect();
+    loser
+        .assert_status(422)
+        .assert_invalid_messages(&[("aliases.0", "This domain is already taken.")]);
+    // Both requests share the test writer. Check that a separate writer cannot claim the team.
+    let unlocked = observer
+        .query("SELECT id FROM teams FOR NO KEY UPDATE SKIP LOCKED")
+        .scalar::<i64>()
+        .await?;
+    assert_eq!(unlocked, None);
+
+    let sites = Site::query().get().await?;
+    assert_eq!(
+        sites
+            .iter()
+            .flat_map(Site::hostnames)
+            .filter(|host| host == "shared.example.net")
+            .count(),
+        1
+    );
     Ok(())
 }

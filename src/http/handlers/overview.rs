@@ -2,7 +2,7 @@ use laravel::head::{self, Head};
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::task;
-use laravel::time::{Dates, Timestamp};
+use laravel::time::{Dates, Timestamp, ZonedDateTime};
 use serde::Serialize;
 
 use crate::http::daily;
@@ -27,9 +27,10 @@ struct Summary {
 }
 
 #[laravel::auth::page(home)]
-pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
+pub async fn show(Authenticated(user): Authenticated<User>, request: Request) -> laravel::Result<Page> {
     let team = Team::current(&user).await?;
 
+    let now = daily::local_now(&request);
     let (servers, counts, entries, deploys_per_day) = task::try_join!(
         ServerCard::for_team(team.id),
         FleetCounts::for_team(team.id),
@@ -39,9 +40,9 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
             .order_by(AuditLog::id.desc())
             .limit(DIARY_LENGTH)
             .get(),
-        daily::deploys_per_day(team.id),
+        daily::deploys_per_day(team.id, &now),
     )?;
-    let (summary, diary) = task::try_join!(summary(team.id, &counts), DiaryEntry::for_team(team.id, entries))?;
+    let (summary, diary) = task::try_join!(summary(team.id, &counts, &now), DiaryEntry::for_team(team.id, entries))?;
 
     head::merge(Head::new().title("Overview"));
 
@@ -53,11 +54,18 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
 
 /// `sites_up` and `servers_provisioning` come from the same counts as the `fleet` shared prop, so
 /// the headline and the sidebar agree.
-async fn summary(team_id: u64, counts: &FleetCounts) -> laravel::Result<Summary> {
+async fn summary(team_id: u64, counts: &FleetCounts, now: &ZonedDateTime) -> laravel::Result<Summary> {
     let sites = Site::query().filter(Site::team_id.eq(team_id));
     let servers = Server::query().filter(Server::team_id.eq(team_id));
-    let today = laravel::now().start_of_day()?.timestamp();
-    let deployed_today = Deployment::query().filter(Deployment::team_id.eq(team_id) & Deployment::created_at.ge(today));
+    let today = now.start_of_day()?.timestamp();
+    let tomorrow = now
+        .date()
+        .tomorrow()?
+        .to_zoned_datetime(now.time_zone().clone())?
+        .timestamp();
+    let deployed_today = Deployment::query().filter(
+        Deployment::team_id.eq(team_id) & Deployment::created_at.ge(today) & Deployment::created_at.lt(tomorrow),
+    );
 
     let (last_check, sites_total, servers_total, deploys_today, rollbacks_today) = task::try_join!(
         HealthCheck::query()

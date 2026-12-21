@@ -435,7 +435,7 @@ export default function AuditIndex({ entries, next_page, activity: counts }: Aud
                                 id="activity-title"
                                 title="Activity"
                                 icon="diary"
-                                description={`per day, last ${DAYS} days (UTC)`}
+                                description={`per day, last ${DAYS} days`}
                                 actions={
                                     <span className="num text-[11.5px] text-fg-muted">
                                         <b className="font-medium text-fg">{activity.total}</b> entries

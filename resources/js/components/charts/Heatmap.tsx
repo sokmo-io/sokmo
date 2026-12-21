@@ -28,8 +28,8 @@ export function Heatmap({ days, label, className }: { days: DayUptime[]; label: 
         label,
         (i) => `${days[i].date} · ${days[i].percent === null ? 'no checks' : days[i].percent.toFixed(2) + ' %'}`,
     );
-    const first = days[0] ? new Date(`${days[0].date}T00:00:00`) : new Date();
-    const offset = (first.getDay() + 6) % 7; // Monday first
+    const first = days[0] ? new Date(`${days[0].date}T00:00:00Z`) : new Date();
+    const offset = (first.getUTCDay() + 6) % 7; // Monday first
     const slots: Array<DayUptime | null> = [...Array.from({ length: offset }, () => null), ...days];
     const hd = hover !== null ? days[hover] : null;
     return (
@@ -52,9 +52,11 @@ export function Heatmap({ days, label, className }: { days: DayUptime[]; label: 
                 )}
             </div>
             <div className="mt-1.5 flex justify-between gap-3 font-mono text-[10.5px] text-fg-muted" aria-hidden="true">
-                <span>{days.length}d ago</span>
+                <span>{days[0]?.date}</span>
                 <span>
-                    {hd ? `${hd.date} · ${hd.percent === null ? 'no checks' : `${hd.percent.toFixed(2)} %`}` : 'today'}
+                    {hd
+                        ? `${hd.date} · ${hd.percent === null ? 'no checks' : `${hd.percent.toFixed(2)} %`}`
+                        : 'today (UTC)'}
                 </span>
             </div>
         </div>
