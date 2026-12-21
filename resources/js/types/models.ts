@@ -147,8 +147,8 @@ export interface OverviewSummary {
     servers_provisioning: number;
     deploys_today: number;
     rollbacks_today: number;
-    last_check_seconds: number | null;
-    /** Whether the team's GitHub App is registered and installed; missing when the backend doesn't say. */
+    last_check_seconds?: number;
+    /** Only sent for the setup checklist before the first site. */
     github_connected?: boolean | null;
 }
 
@@ -170,15 +170,13 @@ export interface SiteRow {
     domain: string;
     runtime: Runtime;
     server_name: string;
-    /** Links the server cell when sent. */
-    server_id?: PublicId | null;
+    server_id: PublicId;
     status: SiteStatus;
     release_sha?: string | null;
-    /** The serving release's commit message and deployment, when sent. */
+    /** The serving release’s commit message. */
     release_message?: string | null;
-    release_deployment_id?: PublicId | null;
     /** `owner/name`, for the SHA's GitHub link. */
-    repository?: string | null;
+    repository: string;
     last_deploy_at?: Timestamp | null;
     response_ms?: number | null;
     /** The last 24 health checks, oldest first; the row's strip is hidden without it. */
@@ -278,8 +276,6 @@ export interface LogLine {
 export interface DeploymentCause {
     summary: string;
     detail?: string | null;
-    /** An environment key the release needs and the site lacks. */
-    env_key?: string | null;
 }
 
 export interface Daemon {
@@ -305,10 +301,6 @@ export interface AccessToken {
     scope: TokenScope;
     expires_at?: Timestamp | null;
     last_used_at?: Timestamp | null;
-    /** The MCP tool of the last call, e.g. `deploy_site`. */
-    last_tool?: string | null;
-    /** The address the last call came from. */
-    last_ip?: string | null;
     created_at: Timestamp;
     /** Calls per day for the last 14 days, oldest first (always 14 entries). */
     calls_per_day: Array<{ date: string; count: number }>;

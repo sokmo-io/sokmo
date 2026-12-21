@@ -107,3 +107,32 @@ it('purges legacy recents, expires history and invalidates other tabs on logout 
     expect(document.body.hidden).toBe(true);
     expect(replace).toHaveBeenCalledWith('/');
 });
+
+it('lets Inertia render application errors and stops pending retries', () => {
+    fire('networkError', {});
+    const response = {
+        status: 500,
+        headers: { 'x-inertia': 'true' },
+        data: { component: 'Error', props: { request_id: 'abc' } },
+    };
+    expect(fire('httpException', { response })).toBe(false);
+    vi.advanceTimersByTime(5000);
+    expect(reload).not.toHaveBeenCalled();
+    expect(remove).toHaveBeenCalledOnce();
+    for (const status of [502, 503, 504]) {
+        expect(fire('httpException', { response: { ...response, status } })).toBe(true);
+    }
+});
+
+it.each([419, 403])('offers a reload on a %i token mismatch without retrying the submission', (status) => {
+    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    Object.assign(window, { confirm, location: { reload } });
+    const response = { headers: { 'x-csrf-error': 'token-mismatch' }, status };
+    expect(fire('httpException', { response })).toBe(true);
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(reload).not.toHaveBeenCalled();
+    fire('httpException', { response });
+    vi.advanceTimersByTime(5000);
+    expect(reload).toHaveBeenCalledOnce();
+    expect(append).not.toHaveBeenCalled();
+});

@@ -24,6 +24,35 @@ pub fn window(days: i64) -> laravel::Result<(Vec<Date>, Timestamp)> {
     Ok((dates, first.timestamp()))
 }
 
+#[derive(Serialize, db::FromRow)]
+pub struct AuditDay {
+    date: Date,
+    total: i64,
+    bad: i64,
+}
+
+pub async fn audit_activity(team_id: u64) -> laravel::Result<Vec<AuditDay>> {
+    let (dates, since) = window(RECENT_DAYS)?;
+    let team_id = signed(team_id);
+    let mut counts: HashMap<_, _> = db::query!(
+        "SELECT created_at::date AS date, COUNT(*) AS total,
+            COUNT(*) FILTER (WHERE result IN ('failed', 'error', 'denied', 'rejected', 'forbidden', 'unauthorized')) AS bad
+         FROM audit_logs
+         WHERE team_id = {team_id} AND created_at >= {since}
+         GROUP BY created_at::date"
+    )
+    .select_as::<AuditDay>()
+    .await?
+    .into_iter()
+    .map(|day| (day.date, day))
+    .collect();
+
+    Ok(dates
+        .into_iter()
+        .map(|date| counts.remove(&date).unwrap_or(AuditDay { date, total: 0, bad: 0 }))
+        .collect())
+}
+
 /// One day of the overview's deploy chart. Failed and rolled-back deploys count as failed; queued
 /// and running ones are not counted yet.
 #[derive(Debug, Serialize)]

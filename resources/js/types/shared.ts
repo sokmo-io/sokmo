@@ -72,8 +72,6 @@ export interface SharedProps {
     teams?: TeamOption[];
     /** `overall` is derived from `counts` on the backend. */
     fleet: { overall: FleetOverall; counts?: FleetCountsProp | null };
-    flash?: FlashMessages | null;
-    name?: string;
-    status?: string | null;
+    request_id?: string | null;
     palette?: PaletteIndex | null;
 }

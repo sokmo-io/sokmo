@@ -3,6 +3,7 @@ use laravel::prelude::*;
 use laravel::str::Uuid;
 use serde::Serialize;
 
+use crate::http::resources::release_sha;
 use crate::models::{Server, ServerStatus, Site, SiteStatus, Team, TeamRole, User};
 use crate::support::status::{FleetCounts, Overall};
 
@@ -14,6 +15,7 @@ impl inertia::Middleware for HandleInertiaRequests {
 
         let Some(user) = user else {
             return Ok(props! {
+                request_id => request.id(),
                 auth => Auth { user: None },
                 team => None::<TeamSummary>,
                 teams => Vec::<TeamOption>::new(),
@@ -31,6 +33,7 @@ impl inertia::Middleware for HandleInertiaRequests {
         };
 
         Ok(props! {
+            request_id => request.id(),
             panel_version => env!("CARGO_PKG_VERSION"),
             auth,
             team => inertia::lazy(async move || {
@@ -115,6 +118,7 @@ struct PaletteSite {
     domain: String,
     status: SiteStatus,
     server_name: String,
+    release_sha: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -122,19 +126,22 @@ struct PaletteServer {
     id: Uuid,
     name: String,
     status: ServerStatus,
+    ip_address: String,
+    ssh_port: i32,
 }
 
 impl Palette {
     async fn for_team(team_id: u64) -> laravel::Result<Self> {
         let sites = Site::query()
             .filter(Site::team_id.eq(team_id))
-            .with(Site::server)
+            .with((Site::server, Site::current_release))
             .order_by(Site::domain)
             .get()
             .await?
             .into_iter()
             .map(|site| PaletteSite {
                 id: site.public_id,
+                release_sha: release_sha(&site),
                 server_name: site.server.name.clone(),
                 name: site.name,
                 domain: site.domain,
@@ -151,6 +158,12 @@ impl Palette {
                 id: server.public_id,
                 name: server.name,
                 status: server.status,
+                ip_address: if server.ip_address.is_unspecified() {
+                    String::new()
+                } else {
+                    server.ip_address.to_string()
+                },
+                ssh_port: server.ssh_port,
             })
             .collect();
 

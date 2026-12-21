@@ -2,6 +2,7 @@ import { Link, useForm, usePage } from '@inertiajs/react';
 import { ActionBar } from '@/components/ActionBar';
 import { AuthFrame } from '@/components/AuthFrame';
 import { Button } from '@/components/Button';
+import { FormAlert } from '@/components/FormAlert';
 import { Select } from '@/components/Field';
 import { ScopePicker } from '@/components/ScopePicker';
 import type { TokenScope } from '@/types/models';
@@ -86,11 +87,11 @@ export default function Authorize({ nonce, client_name, redirect_host, loopback,
                         max={max_scope}
                         value={form.data.scope}
                         onChange={(scope) => form.setData('scope', scope)}
-                        error={form.errors.scope}
                     />
                 ) : (
                     <p className="text-[13px] text-attention-fg">Only workspace owners and admins can connect apps.</p>
                 )}
+                <FormAlert messages={Object.values(form.errors)} />
                 <ActionBar cancel={() => decide('deny')} busy={form.processing}>
                     <Button variant="primary" disabled={!canGrant || form.processing} onClick={() => decide('allow')}>
                         Allow

@@ -5,7 +5,7 @@ import { Link, router, useForm, usePage } from '@inertiajs/react';
 import { ExternalLink, Globe } from '@/components/icons';
 import { useLayoutEffect, useEffect, useRef, useState, type FormEvent } from 'react';
 
-import { ConfirmButton } from '@/components/Actions';
+import { ConfirmButton, RestartPostgresButton } from '@/components/Actions';
 import { StatusPill } from '@/components/Badge';
 import { Banner as AlertBanner } from '@/components/Banner';
 import { Bars, Heatmap, LineChart } from '@/components/charts';
@@ -128,10 +128,10 @@ export default function SitesShow({
         'fleet',
     ]);
 
-    function runSetup() {
+    function runSetup(restartHost?: string) {
         router.post(
-            `/sites/${site.id}/setup`,
-            {},
+            restartHost ? `/servers/${restartHost}/maintenance` : `/sites/${site.id}/setup`,
+            restartHost ? { operation: 'restart_postgres', retry_site: site.id } : {},
             {
                 preserveScroll: true,
                 onStart: () => {
@@ -446,8 +446,9 @@ export default function SitesShow({
                     serverName={site.server_name}
                     serverId={site.server_id}
                     busy={settingUp}
-                    actionError={setupError ?? pageErrors?.setup}
+                    actionError={setupError ?? pageErrors?.setup ?? pageErrors?.operation}
                     onRetry={runSetup}
+                    databaseHost={database_host}
                     canManage={canManage}
                 />
             )}
@@ -725,7 +726,7 @@ export default function SitesShow({
                                             variant="default"
                                             size="sm"
                                             icon="settings"
-                                            onClick={runSetup}
+                                            onClick={() => runSetup()}
                                             loading={settingUp}
                                             loadingText="Starting…"
                                             className="self-end"
@@ -1054,7 +1055,8 @@ interface SetupBannerProps {
     serverId?: string;
     busy: boolean;
     actionError?: string | null;
-    onRetry: () => void;
+    onRetry: (restartHost?: string) => void;
+    databaseHost: SiteShowPageProps['database_host'];
     canManage: boolean;
 }
 
@@ -1069,6 +1071,7 @@ function SetupBanner({
     busy,
     actionError,
     onRetry,
+    databaseHost,
     canManage,
 }: SetupBannerProps) {
     const failed = status === 'failed';
@@ -1127,11 +1130,18 @@ function SetupBanner({
                     <div className="flex flex-col items-start gap-3 pt-1">
                         <FormAlert title="Couldn’t retry" messages={[actionError]} className="bg-panel" />
                         <div className="flex w-full flex-wrap justify-end gap-2">
-                            {canManage ? (
+                            {canManage && databaseHost?.restart_required ? (
+                                <RestartPostgresButton
+                                    serverName={databaseHost.name}
+                                    retry
+                                    busy={busy}
+                                    onConfirm={() => onRetry(databaseHost.id)}
+                                />
+                            ) : canManage ? (
                                 <Button
                                     icon="restart"
                                     variant={hostKey ? 'default' : 'primary'}
-                                    onClick={onRetry}
+                                    onClick={() => onRetry()}
                                     loading={busy}
                                     loadingText="Retrying…"
                                 >

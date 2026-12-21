@@ -432,3 +432,126 @@ async fn sites_sharing_a_login_receive_distinct_database_credentials(app: Applic
     assert_ne!(passwords[0], passwords[1]);
     Ok(())
 }
+
+#[laravel::test]
+async fn restarting_the_database_for_a_failed_site_retries_only_after_success(app: Application) -> laravel::Result<()> {
+    let queue = laravel::queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    let (admin, team) = support::member(TeamRole::Admin).await?;
+    let (other, _) = support::owner().await?;
+    let mut site = Site::factory().recycle(&team).create().await?;
+    let mut db = Server::factory()
+        .recycle(&team)
+        .create()
+        .role(app::models::ServerRole::Database)
+        .await?;
+    let keys = ssh_keys::generate("agent")?;
+    update!(db {
+        ssh_user: "sokmo",
+        agent_private_key: &keys.private_key,
+        ssh_private_key: None::<String>,
+        ssh_public_key: None::<String>,
+        postgres_restart_pending: true
+    })
+    .await?;
+    let url = format!("/servers/{}/maintenance", db.public_id);
+    let path = format!("/sites/{}", site.public_id);
+    let input = json!({"operation":"restart_postgres","retry_site":site.public_id});
+    app.post(&url).await.assert_redirect_to("/login");
+    for role in [TeamRole::Viewer, TeamRole::Deployer] {
+        let member = app::models::User::factory()
+            .recycle(&team)
+            .with_role(role)
+            .create()
+            .await?;
+        app.post(&url)
+            .acting_as(&member)
+            .json(input.clone())
+            .await
+            .assert_forbidden();
+    }
+    app.post(&url)
+        .acting_as(&other)
+        .json(input.clone())
+        .await
+        .assert_not_found();
+    app.post(&url)
+        .acting_as(&admin)
+        .json(input.clone())
+        .await
+        .assert_not_found();
+
+    update!(site {
+        database: "server",
+        database_server_id: Some(db.id),
+        setup_status: SetupStatus::Failed,
+        setup_error: "Unrelated failure"
+    })
+    .await?;
+    app.post(&url)
+        .acting_as(&admin)
+        .json(input.clone())
+        .await
+        .assert_status(422)
+        .assert_invalid(&["operation"]);
+    assert!(runner.keys().is_empty());
+    let error = format!(
+        "Restart PostgreSQL on {} to bind its public address, then retry setup.",
+        db.name
+    );
+    update!(site { setup_error: &error }).await?;
+    app.get(&path)
+        .acting_as(&admin)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Sites/Show")
+        .equals("database_host.id", db.public_id)
+        .equals("database_host.restart_required", true);
+
+    let first = std::sync::atomic::AtomicBool::new(true);
+    runner.on(
+        move |cmd| cmd.key == "agent.postgres_restart" && first.swap(false, std::sync::atomic::Ordering::Relaxed),
+        FakeResponse::exit(1),
+    );
+    app.post(&url)
+        .acting_as(&admin)
+        .json(input.clone())
+        .await
+        .assert_status(422)
+        .assert_invalid(&["operation"]);
+    queue.assert_nothing_pushed();
+    assert!(Server::find_or_fail(db.id).await?.postgres_restart_pending);
+    app.assert_database_has(
+        "audit_logs",
+        json!({"action":"server.postgres_restart","result":"failed","target":db.name}),
+    )
+    .await;
+
+    app.post(&url)
+        .acting_as(&admin)
+        .json(input.clone())
+        .await
+        .assert_redirect_to(path);
+    queue.assert_pushed_times::<SetUpSite>(1);
+    queue.assert_pushed_where::<SetUpSite>(|job| job.site.id == site.id);
+    assert!(!Server::find_or_fail(db.id).await?.postgres_restart_pending);
+    app.assert_database_has(
+        "audit_logs",
+        json!({"action":"server.postgres_restart","result":"succeeded","target":db.name}),
+    )
+    .await;
+    app.assert_database_has(
+        "audit_logs",
+        json!({"action":"site.setup","target":site.domain,"result":"queued"}),
+    )
+    .await;
+    app.post(&url)
+        .acting_as(&admin)
+        .json(input)
+        .await
+        .assert_status(422)
+        .assert_invalid(&["operation"]);
+    assert_eq!(runner.keys(), ["agent.postgres_restart", "agent.postgres_restart"]);
+    Ok(())
+}

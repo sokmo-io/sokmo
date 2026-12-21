@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { router } from '@inertiajs/react';
+import { http, router } from '@inertiajs/react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
@@ -124,10 +124,11 @@ function supportPasskeys() {
     );
     const get = vi.fn(async () => null);
     vi.stubGlobal('navigator', { credentials: { get, create: vi.fn() } });
-    vi.stubGlobal(
-        'fetch',
-        vi.fn(async () => Response.json({ publicKey: { challenge: '-_8', allowCredentials: [] } })),
-    );
+    vi.spyOn(http.getClient(), 'request').mockResolvedValue({
+        status: 200,
+        headers: {},
+        data: JSON.stringify({ publicKey: { challenge: '-_8', allowCredentials: [] } }),
+    });
     return get;
 }
 
@@ -180,14 +181,22 @@ it('uses native creation options and submits the named credential from the brows
     const create = vi.fn(async () => new BrowserPasskey());
     vi.stubGlobal('PublicKeyCredential', BrowserPasskey);
     vi.stubGlobal('navigator', { credentials: { get: vi.fn(), create } });
-    vi.stubGlobal(
-        'fetch',
-        vi.fn(async () => Response.json({ publicKey: { challenge: 'Bw' } })),
-    );
+    const request = vi.spyOn(http.getClient(), 'request').mockResolvedValue({
+        status: 200,
+        headers: {},
+        data: JSON.stringify({ publicKey: { challenge: 'Bw' } }),
+    });
     act(() => root.render(<Passkeys keepLast={false} keys={[]} />));
     act(() => button('Add a passkey')!.click());
     type(document.querySelector('dialog input')!, 'Laptop');
     await act(async () => document.querySelector<HTMLButtonElement>('dialog button[type=submit]')!.click());
+    expect(request).toHaveBeenCalledWith(
+        expect.objectContaining({
+            method: 'post',
+            url: '/settings/security/passkeys/options',
+            data: { second_factor: false },
+        }),
+    );
     expect(parse).toHaveBeenCalledWith({ challenge: 'Bw' });
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ publicKey: { challenge: Uint8Array.of(7) } }));
     expect(post).toHaveBeenCalledWith(

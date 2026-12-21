@@ -7,7 +7,7 @@ import { router, useHttp, usePage, useForm, Link } from '@inertiajs/react';
 import { commandFor, handoff, type InstallCommand } from '@/lib/installCommand';
 import { useRef, useEffect, useState, type ReactNode } from 'react';
 
-import { ConfirmButton, CopyButton } from '@/components/Actions';
+import { ConfirmButton, CopyButton, RestartPostgresButton } from '@/components/Actions';
 import { Badge, StateLabel } from '@/components/Badge';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
@@ -1742,16 +1742,11 @@ function Maintenance({ server, canManage, sites }: { server: ServerDetail; canMa
                             <p className="mt-1 text-xs text-attention-fg">Restart needed to apply database settings.</p>
                         </div>
                         {enrolled && canManage && (
-                            <ConfirmButton
-                                question={`Restart PostgreSQL on ${server.name}?`}
-                                description="This closes all active database connections and interrupts transactions."
-                                confirmLabel="Restart PostgreSQL"
-                                busyLabel="Restarting…"
+                            <RestartPostgresButton
+                                serverName={server.name}
                                 busy={busy}
                                 onConfirm={() => apply('restart_postgres')}
-                            >
-                                Restart PostgreSQL
-                            </ConfirmButton>
+                            />
                         )}
                     </div>
                 )}

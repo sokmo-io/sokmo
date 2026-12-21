@@ -145,6 +145,33 @@ export function ConfirmButton({
     );
 }
 
+export function RestartPostgresButton({
+    serverName,
+    retry,
+    busy,
+    onConfirm,
+}: {
+    serverName: string;
+    retry?: boolean;
+    busy: boolean;
+    onConfirm: () => void;
+}) {
+    const label = retry ? 'Restart PostgreSQL and retry' : 'Restart PostgreSQL';
+    return (
+        <ConfirmButton
+            question={`Restart PostgreSQL on ${serverName}?`}
+            description={`All sites using this database server will lose their connections for a few seconds. This interrupts active transactions.${retry ? ' Sokmo will retry setup after the restart.' : ''}`}
+            confirmLabel={label}
+            busyLabel="Restarting…"
+            busy={busy}
+            variant={retry ? 'primary' : 'default'}
+            onConfirm={onConfirm}
+        >
+            {label}
+        </ConfirmButton>
+    );
+}
+
 interface CopyButtonProps {
     value: string;
     label?: string;

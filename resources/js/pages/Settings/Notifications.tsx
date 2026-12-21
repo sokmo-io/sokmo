@@ -146,7 +146,11 @@ export default function SettingsNotifications({
     channel_types,
     can_manage,
 }: SettingsNotificationsPageProps) {
-    const { secret } = useFlash();
+    const { secret: flashedSecret } = useFlash();
+    const [secret, setSecret] = useState(flashedSecret);
+    useEffect(() => {
+        if (flashedSecret) setSecret(flashedSecret);
+    }, [flashedSecret]);
     const secretRef = useRef<HTMLHeadingElement>(null);
     const [watchUntil, setWatchUntil] = useState(0);
     const [now, setNow] = useState(() => Date.now());
@@ -262,6 +266,9 @@ export default function SettingsNotifications({
                                 {secret}
                             </code>
                             <CopyButton value={secret} label="Copy secret" />
+                            <Button size="sm" onClick={() => setSecret(null)}>
+                                I have copied it
+                            </Button>
                         </div>
                     </Card>
                 )}

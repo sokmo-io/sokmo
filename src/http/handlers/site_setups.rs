@@ -10,13 +10,17 @@ use crate::models::{AuditLog, SetupStatus, Site, SitePolicy, User};
 pub async fn store(Authenticated(user): Authenticated<User>, site: Site) -> laravel::Result<Redirect> {
     user.authorize(SitePolicy::update, &site).await?;
 
+    retry(&user, site).await
+}
+
+pub(super) async fn retry(user: &User, site: Site) -> laravel::Result<Redirect> {
     if site.setup_status == SetupStatus::Running {
         invalid!(setup => "The setup is already running.");
     }
 
     let (id, domain) = (site.public_id, site.domain.clone());
     SetUpSite { site }.dispatch().await?;
-    AuditLog::user(&user, "site.setup", &domain, "queued", None).await?;
+    AuditLog::user(user, "site.setup", &domain, "queued", None).await?;
 
     inertia::flash("success", format!("Setting up {domain} again."))?;
 

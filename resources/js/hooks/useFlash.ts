@@ -22,20 +22,13 @@ export interface Flash {
     secret: string | null;
 }
 
-/**
- * Flash messages for this visit. `inertia::flash(..)` puts them in the page's
- * `flash` field; a shared `flash` prop is read too, so either backend style works.
- */
 export function useFlash(): Flash {
-    const page = usePage();
-    const fromPage: FlashMessages = page.flash ?? {};
-    const fromProps: FlashMessages = page.props.flash ?? {};
-
+    const flash: FlashMessages = usePage().flash ?? {};
     return {
-        success: pick(fromPage.success) ?? pick(fromProps.success),
-        error: pick(fromPage.error) ?? pick(fromProps.error),
-        token: pick(fromPage.token) ?? pick(fromProps.token),
-        recovery_codes: pickList(fromPage.recovery_codes) ?? pickList(fromProps.recovery_codes),
-        secret: pick(fromPage.secret) ?? pick(fromProps.secret),
+        success: pick(flash.success),
+        error: pick(flash.error),
+        token: pick(flash.token),
+        recovery_codes: pickList(flash.recovery_codes),
+        secret: pick(flash.secret),
     };
 }

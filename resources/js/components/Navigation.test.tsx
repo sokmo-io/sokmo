@@ -55,7 +55,7 @@ it.each([
     [
         '/settings/security',
         'Security',
-        <Security two_factor={{ enabled: false, pending: false, recovery_codes_left: 0 }} />,
+        <Security passkeys={[]} two_factor={{ enabled: false, pending: false, recovery_codes_left: 0 }} />,
     ],
     ['/settings/ssh-keys', 'SSH keys', <SshKeys keys={[]} />],
     ['/settings/team', 'Team', <Team members={[]} />],
@@ -75,6 +75,10 @@ it.each([
     current.role = 'owner';
     page.url = url;
     const html = renderToStaticMarkup(component);
+    if (label === 'Security') {
+        expect(html).not.toContain('sessions-title');
+        expect(html).toContain('View profile and session activity');
+    }
     const href = url.split(/[?#]/)[0];
     const menu = html.match(/<nav aria-label="Settings".*?<\/nav>/s)?.[0] ?? '';
     expect(menu.match(/aria-current="page"/g)).toHaveLength(1);
