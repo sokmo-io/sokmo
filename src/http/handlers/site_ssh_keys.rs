@@ -137,6 +137,7 @@ pub async fn destroy(
 #[derive(serde::Serialize)]
 pub struct SshAccess {
     pub can_connect: bool,
+    pub database_tunnel: Option<String>,
     pub shared_sites: Vec<String>,
     pub user: String,
     pub host: String,
@@ -212,16 +213,36 @@ impl SshAccess {
                 .find(|member| member.id == key.user_id)
                 .map_or_else(String::new, |member| member.name.clone()),
         };
-        let can_connect = server.ssh_user == sokmo_engine::agent::USER
-            && team_keys.iter().any(|key| {
-                key.user_id == user.id
-                    && grants.iter().any(|grant| {
-                        grant.ssh_key_id == key.id
-                            && peers.iter().any(|peer| {
-                                peer.id == grant.site_id && peer.ssh_keys_synced_version == peer.ssh_keys_version
-                            })
-                    })
-            });
+        let has_key = |peer: &Site| {
+            server.ssh_user == sokmo_engine::agent::USER
+                && peer.ssh_keys_synced_version == peer.ssh_keys_version
+                && team_keys.iter().any(|key| {
+                    key.user_id == user.id
+                        && grants
+                            .iter()
+                            .any(|grant| grant.site_id == peer.id && grant.ssh_key_id == key.id)
+                })
+        };
+        let can_connect = peers.iter().any(has_key);
+        let database_tunnel = if has_key(site) {
+            crate::actions::databases::tunnel_address(site).map(|address| {
+                let destination = std::net::SocketAddr::new(address, 5432);
+                // Quote IPv6 brackets so shells such as zsh don't expand them as a glob.
+                let forward = if address.is_ipv6() {
+                    format!("'5433:{destination}'")
+                } else {
+                    format!("5433:{destination}")
+                };
+                let port = if server.ssh_port == 22 {
+                    String::new()
+                } else {
+                    format!(" -p {}", server.ssh_port)
+                };
+                format!("ssh -N -L {forward}{port} {}@{}", site.unix_user(), server.ip_address)
+            })
+        } else {
+            None
+        };
         let keys = team_keys
             .iter()
             .filter(|key| grants.iter().any(|grant| grant.ssh_key_id == key.id))
@@ -242,6 +263,7 @@ impl SshAccess {
         };
         Ok(Self {
             can_connect,
+            database_tunnel,
             user: site.unix_user(),
             shared_sites: peers
                 .iter()

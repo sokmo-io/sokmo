@@ -8,7 +8,7 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::models::{ConnectToken, ServerMetric, Site, StepStatus, Team, TeamRole, User, team_access};
+use crate::models::{ConnectToken, ServerMetric, Site, SiteSshKey, StepStatus, Team, TeamRole, User, team_access};
 
 /// The provisioning steps as `(key, label)`, in order: the engine's own list. `provision_step` counts
 /// how many of them have finished...
@@ -112,6 +112,15 @@ impl Server {
                 .await?
         {
             return Ok(sokmo_engine::agent::REMOTE_DATABASE_AGENT);
+        }
+        if self.role.can_create_site() {
+            // Database-less accounts need 0.8.1 to disable forwarding while keeping shell access.
+            let keys = SiteSshKey::query().select_column(SiteSshKey::site_id);
+            let has_access = Site::id.is_in(keys) | Site::ssh_keys_synced_version.lt(Site::ssh_keys_version);
+            let needs_tunnel_rules = Site::database_server_id.is_not_null() | (Site::database.eq("none") & has_access);
+            if self.sites().filter(needs_tunnel_rules).exists().await? {
+                return Ok(sokmo_engine::agent::DATABASE_TUNNEL_AGENT);
+            }
         }
         Ok(self.role.required_agent())
     }

@@ -14,6 +14,27 @@ use crate::services::{
     remote::{Connection, Remote},
 };
 
+/// Only a managed placement can enable forwarding. User-supplied URLs never select a destination.
+pub fn tunnel_address(site: &Site) -> Option<IpAddr> {
+    match site.database.as_str() {
+        "local" => Some(std::net::Ipv4Addr::LOCALHOST.into()),
+        "server" if site.database_server_id.is_some() && site.database_network.is_some() => {
+            remote_address(site.environment.as_deref()?)
+        }
+        _ => None,
+    }
+}
+
+fn remote_address(environment: &str) -> Option<IpAddr> {
+    let raw = environment
+        .lines()
+        .find_map(|line| line.strip_prefix("DATABASE_URL="))?;
+    let url = super::environments::unquote(raw);
+    let (_, authority) = url.strip_prefix("postgres://")?.split_once('@')?;
+    let endpoint = authority.split_once('/')?.0.parse::<SocketAddr>().ok()?;
+    (endpoint.port() == 5432 && !endpoint.ip().is_loopback()).then_some(endpoint.ip())
+}
+
 pub async fn host(site: &Site) -> laravel::Result<Server> {
     Server::query()
         .filter(
@@ -124,7 +145,8 @@ pub async fn create(
             database_network: Some(network)
         })
         .await?;
-        super::environments::set_database_url(site, &url).await
+        super::environments::set_database_url(site, &url).await?;
+        super::site_keys::placement_changed(site).await
     })
     .await;
     if saved.is_err() {
@@ -164,6 +186,7 @@ pub async fn undo_setup(remote: &dyn Remote, site: &mut Site) -> laravel::Result
             database_network: None::<String>
         })
         .await?;
+        super::site_keys::placement_changed(site).await?;
         revoke(&connection, site, false).await
     })
     .await
@@ -182,4 +205,29 @@ pub async fn sizes(server: &Server) -> laravel::Result<std::collections::HashMap
             Some((name.to_owned(), bytes.parse().ok()?))
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_managed_url_selects_only_the_postgres_ip() {
+        for (host, ip) in [
+            ("10.2.4.5", "10.2.4.5"),
+            ("203.0.113.9", "203.0.113.9"),
+            ("[2001:db8::9]", "2001:db8::9"),
+        ] {
+            let env = format!(
+                "OTHER_URL=postgres://other@10.0.0.1:5432/db\nDATABASE_URL=postgres://shop:secret@{host}:5432/shop?sslmode=require\n"
+            );
+            assert_eq!(remote_address(&env), Some(ip.parse().unwrap()));
+        }
+        for host in ["example.org:5432", "10.2.4.5:22", "127.0.0.1:5432", "10.2.4.5"] {
+            assert_eq!(
+                remote_address(&format!("DATABASE_URL=postgres://shop:secret@{host}/shop")),
+                None
+            );
+        }
+    }
 }

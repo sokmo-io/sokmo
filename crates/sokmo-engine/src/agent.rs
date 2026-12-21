@@ -1,5 +1,7 @@
 //! The panel and helper share this protocol. Paths and unit names are always derived locally.
 
+use std::net::{IpAddr, Ipv4Addr};
+
 use serde::{Deserialize, Serialize};
 
 use crate::{RemoteCommand, Runtime, SiteTarget, UNIT_RESTART_TIMEOUT, ValidationError, Workers};
@@ -390,11 +392,30 @@ pub struct SiteKeys {
     pub version: u64,
     /// One `type base64 [comment]` line per key.
     pub keys: Vec<String>,
+    /// Missing in legacy local grants. Explicit null means no managed database.
+    #[serde(default = "local_database", skip_serializing_if = "is_local_database")]
+    pub database_address: Option<IpAddr>,
+}
+
+fn local_database() -> Option<IpAddr> {
+    Some(Ipv4Addr::LOCALHOST.into())
+}
+
+fn is_local_database(address: &Option<IpAddr>) -> bool {
+    *address == local_database()
 }
 
 impl SiteKeys {
     /// Checks the count and every line.
     pub fn validate(&self) -> Result<(), ValidationError> {
+        if let Some(ip) = self.database_address
+            && (ip.is_unspecified()
+                || ip.is_multicast()
+                || ip.to_canonical() != ip
+                || (ip.is_loopback() && !is_local_database(&self.database_address)))
+        {
+            return Err(ValidationError::Host(ip.to_string()));
+        }
         if self.keys.len() > MAX_SITE_KEYS {
             return Err(ValidationError::TooManySshKeys(MAX_SITE_KEYS));
         }
@@ -408,8 +429,7 @@ impl SiteKeys {
 
 /// Replaces the developer keys of site `id` with `keys` (empty takes SSH access away), as of the
 /// panel's grants `version`.
-pub fn site_keys(id: u64, version: u64, keys: Vec<String>) -> Result<RemoteCommand, ValidationError> {
-    let request = SiteKeys { version, keys };
+pub fn site_keys(id: u64, request: SiteKeys) -> Result<RemoteCommand, ValidationError> {
     request.validate()?;
     Ok(RemoteCommand {
         key: "site.keys".into(),
@@ -440,12 +460,16 @@ mod key_tests {
             assert!(!is_ssh_key_line(&bad), "{bad}");
         }
         let many = SiteKeys {
+            database_address: local_database(),
             version: 1,
             keys: vec![format!("ssh-ed25519 {blob}"); MAX_SITE_KEYS + 1],
         };
         assert_eq!(many.validate(), Err(ValidationError::TooManySshKeys(MAX_SITE_KEYS)));
     }
 }
+
+/// Minimum on the app server for per-site PostgreSQL forwarding destinations.
+pub const DATABASE_TUNNEL_AGENT: (u64, u64, u64) = (0, 8, 1);
 
 /// Minimum for hosting databases for other servers.
 pub const REMOTE_DATABASE_AGENT: (u64, u64, u64) = (0, 8, 0);

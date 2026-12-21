@@ -10,8 +10,10 @@ use sokmo_engine::{
     agent::{PROTOCOL, SiteKeys, SiteSpec},
     database::{account_sql, database_sql, unused_role_sql},
 };
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::OpenOptions;
 use std::io::{self, Read};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::os::unix::fs::OpenOptionsExt;
 
 use host::{Host, System, account, private_dir};
@@ -402,47 +404,71 @@ fn grants(host: &impl Host, id: u64) -> Result<Option<SiteKeys>> {
 const LEGACY_OPTIONS: &str = "restrict,pty ";
 const SITE_OPTIONS: &str = "restrict,pty,port-forwarding,permitopen=\"127.0.0.1:5432\" ";
 
-fn key_options(host: &impl Host, user: &str) -> Result<&'static str> {
+fn check_forwarding(host: &impl Host, user: &str, destinations: &str) -> Result<()> {
     let effective = host.exec(
         "/usr/sbin/sshd",
         &["-T", "-C", &format!("user={user},host=localhost,addr=127.0.0.1")],
     )?;
-    let has = |key: &str, value: &str| {
-        effective.lines().any(|line| {
-            line.split_once(' ')
-                .is_some_and(|(name, setting)| name.eq_ignore_ascii_case(key) && setting == value)
-        })
-    };
+    let has = |key: &str, value: &str| system::ssh_setting(&effective, key) == Some(value);
     ensure!(
         has("authorizedkeysfile", "/etc/ssh/sokmo/authorized_keys/%u"),
         "sshd does not read {user}'s keys from {KEYS_DIR}. Run `sokmo-agent configure` first."
     );
-    // An earlier Match block must never give site keys remote or Unix socket forwarding.
-    Ok(
-        if has("allowtcpforwarding", "local") && has("allowstreamlocalforwarding", "no") && has("permitlisten", "none")
-        {
-            SITE_OPTIONS
-        } else {
-            LEGACY_OPTIONS
-        },
-    )
+    ensure!(
+        has("allowtcpforwarding", "local")
+            && has("allowstreamlocalforwarding", "no")
+            && has("permitlisten", "none")
+            && has("permitopen", destinations),
+        "Another SSH rule overrides database forwarding for {user}"
+    );
+    Ok(())
 }
 
-fn upgrade_site_keys(host: &impl Host, user: &str) -> Result<()> {
-    let path = format!("{KEYS_DIR}/{user}");
-    let Some(before) = host.config(&path)? else {
-        return Ok(());
+// sshd uses the first matching PermitOpen. Override the 90-sokmo.conf loopback
+// default only for this account, and only while there are keys to use it.
+fn configure_forwarding(host: &impl Host, user: &str, keys: &[DeveloperKey]) -> Result<()> {
+    let path = format!("/etc/ssh/sshd_config.d/89-sokmo-{user}.conf");
+    let endpoints: BTreeSet<_> = keys.iter().flat_map(|key| &key.endpoints).collect();
+    let destinations = if endpoints.is_empty() {
+        "none".to_owned()
+    } else {
+        endpoints.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ")
     };
-    let options = key_options(host, user)?;
-    let mut after = String::new();
-    for line in before.lines() {
-        let key = site_key(line).context("Unexpected authorized_keys entry")?;
-        after.push_str(&format!("{options}{key}\n"));
+    let rule = (!keys.is_empty() && destinations != "127.0.0.1:5432")
+        .then(|| format!("Match User {user}\n    PermitOpen {destinations}\nMatch all\n"));
+    let check = || {
+        if !keys.is_empty() {
+            check_forwarding(host, user, &destinations)?;
+        }
+        Ok(())
+    };
+    if host.config(&path)? == rule {
+        return check();
     }
-    if before != after {
-        host.install(&path, Some(&after))?;
+    system::change(host, [(path.as_str(), rule.as_deref())], || {
+        host.exec("/usr/sbin/sshd", &["-t"])?;
+        check()?;
+        host.exec(SYSTEMCTL, &["reload", "ssh.service"])?;
+        Ok(())
+    })
+}
+
+fn upgrade_site_keys(host: &impl Host, record: &Record, records: &[Record]) -> Result<()> {
+    let site = record.site.target()?;
+    if let Some(list) = grants(host, site.id)? {
+        return site_keys(host, records, &site, record.uid, list);
     }
-    Ok(())
+    // Only an unshared account can still have a pre-0.7 key file.
+    if records
+        .iter()
+        .any(|other| other.user == site.user && other.site.id != site.id)
+        || host.config(&format!("{KEYS_DIR}/{}", site.user))?.is_none()
+    {
+        return Ok(());
+    }
+    preserve_grants(host, record)?;
+    let list = grants(host, site.id)?.context("Missing legacy grants")?;
+    site_keys(host, records, &site, record.uid, list)
 }
 
 fn site_key(line: &str) -> Option<&str> {
@@ -466,6 +492,7 @@ fn preserve_grants(host: &impl Host, source: &Record) -> Result<()> {
         })
         .collect::<Result<_>>()?;
     let list = SiteKeys {
+        database_address: Some(Ipv4Addr::LOCALHOST.into()),
         version: legacy_version(host, id)?,
         keys,
     };
@@ -491,7 +518,7 @@ fn site_keys(host: &impl Host, records: &[Record], site: &SiteTarget, uid: u32, 
     if request.version < applied {
         return Ok(());
     }
-    let keys = union(host, records, site, request.keys.clone())?;
+    let keys = union(host, records, site, Some(&request))?;
     install_keys(host, site, uid, &keys, Some(&request))
 }
 
@@ -499,17 +526,82 @@ fn blob(line: &str) -> Option<&str> {
     line.split_ascii_whitespace().nth(1)
 }
 
-fn union(host: &impl Host, records: &[Record], site: &SiteTarget, mut keys: Vec<String>) -> Result<Vec<String>> {
+struct DeveloperKey {
+    line: String,
+    endpoints: BTreeSet<SocketAddr>,
+}
+
+impl DeveloperKey {
+    fn authorized_line(&self) -> String {
+        let mut options = String::from("restrict,pty");
+        if !self.endpoints.is_empty() {
+            options.push_str(",port-forwarding");
+            for endpoint in &self.endpoints {
+                options.push_str(&format!(r#",permitopen="{endpoint}""#));
+            }
+        }
+        format!("{options} {}\n", self.line)
+    }
+}
+
+// sshd uses the first line for a key. Merge destinations only for the very
+// same public key, never across unrelated grants on a shared Unix account.
+fn union(
+    host: &impl Host,
+    records: &[Record],
+    site: &SiteTarget,
+    request: Option<&SiteKeys>,
+) -> Result<Vec<DeveloperKey>> {
+    let mut sites = BTreeMap::new();
+    if let Some(list) = request {
+        sites.insert(site.id, list.clone());
+    }
     for other in records.iter().filter(|r| r.site.id != site.id && r.user == site.user) {
         if !host.exists(&registry::removing(other.site.id))?
             && let Some(list) = grants(host, other.site.id)?
         {
-            keys.extend(list.keys);
+            sites.insert(other.site.id, list);
         }
     }
-    let mut seen = std::collections::HashSet::new();
-    keys.retain(|key| seen.insert(blob(key).map(str::to_owned)));
+    let mut keys = Vec::new();
+    let mut indices = HashMap::new();
+    for list in sites.values() {
+        for line in &list.keys {
+            let identity = blob(line).context("Missing public key")?;
+            let index = *indices.entry(identity).or_insert_with(|| {
+                keys.push(DeveloperKey {
+                    line: line.clone(),
+                    endpoints: BTreeSet::new(),
+                });
+                keys.len() - 1
+            });
+            if let Some(ip) = list.database_address {
+                keys[index].endpoints.insert(SocketAddr::new(ip, 5432));
+            }
+        }
+    }
     Ok(keys)
+}
+
+fn access_revoked(before: &str, after: &str) -> bool {
+    let allowed: HashMap<_, _> = after
+        .lines()
+        .filter_map(|line| {
+            let (options, key) = line.split_once(' ')?;
+            Some((blob(key)?, options))
+        })
+        .collect();
+    before.lines().any(|line| {
+        let Some((options, key)) = line.split_once(' ') else {
+            return true;
+        };
+        let Some(kept) = blob(key).and_then(|id| allowed.get(id)) else {
+            return true;
+        };
+        options
+            .split(',')
+            .any(|option| !kept.split(',').any(|part| part == option))
+    })
 }
 
 /// Root-owned, so the site cannot add keys for itself: sshd reads site users' keys only from here
@@ -520,19 +612,15 @@ fn install_keys(
     host: &impl Host,
     site: &SiteTarget,
     uid: u32,
-    keys: &[String],
+    keys: &[DeveloperKey],
     request: Option<&SiteKeys>,
 ) -> Result<()> {
     let path = format!("{KEYS_DIR}/{}", site.user);
-    let before = host.config(&path)?.unwrap_or_default();
-    let revoked = before
-        .lines()
-        .filter_map(|line| line.split_once(' ').map(|(_, key)| key))
-        .any(|key| !keys.iter().any(|kept| blob(kept) == blob(key)));
-
-    let mut options = LEGACY_OPTIONS;
+    let before = host.config(&path)?;
+    let lines: String = keys.iter().map(DeveloperKey::authorized_line).collect();
+    let revoked = access_revoked(before.as_deref().unwrap_or_default(), &lines);
+    configure_forwarding(host, &site.user, keys)?;
     if !keys.is_empty() {
-        options = key_options(host, &site.user)?;
         deny_cron(host, &site.user)?;
     }
     // Persist the intent before changing sshd's file. A sibling sync must never
@@ -542,18 +630,22 @@ fn install_keys(
         host.save(&pending, b"1")?;
     }
     if let Some(list) = request {
-        host.save(&grants_path(site.id), &serde_json::to_vec(list)?)?;
+        if grants(host, site.id)?.as_ref() != Some(list) {
+            host.save(&grants_path(site.id), &serde_json::to_vec(list)?)?;
+        }
     } else {
         host.install(&grants_path(site.id), None)?;
     }
-    if keys.is_empty() {
-        host.install(&path, None)?;
-        host.exec("/usr/sbin/usermod", &["--shell", "/usr/sbin/nologin", &site.user])?;
-    } else {
-        let lines: String = keys.iter().map(|key| format!("{options}{key}\n")).collect();
-        host.install(&path, Some(&lines))?;
-        host.exec("/usr/sbin/usermod", &["--shell", "/bin/bash", &site.user])?;
+    let next = (!keys.is_empty()).then_some(lines.as_str());
+    if before.as_deref() != next {
+        host.install(&path, next)?;
     }
+    let shell = if keys.is_empty() {
+        "/usr/sbin/nologin"
+    } else {
+        "/bin/bash"
+    };
+    host.exec("/usr/sbin/usermod", &["--shell", shell, &site.user])?;
 
     if host.config(&pending)?.is_some() {
         // Exit 1: the user had no crontab.
@@ -570,6 +662,13 @@ fn install_keys(
 /// the kernel kills the user's whole login slice, so a failing logind cannot keep a revoked shell
 /// open.
 fn end_sessions(host: &impl Host, user: &str, uid: u32) -> Result<()> {
+    // A forwarding-only connection (ssh -N) can live outside logind's session slice.
+    host.run(
+        "/usr/bin/pkill",
+        &["-KILL", "-x", "-u", &uid.to_string(), "sshd|sshd-session"],
+        &[],
+        &[0, 1],
+    )?;
     // Exit 1: not logged in, or logind is unavailable; the slice check below decides.
     host.run("/usr/bin/loginctl", &["terminate-user", user], &[], &[0, 1])?;
     for _ in 0..20 {
@@ -647,7 +746,7 @@ fn unregister(host: &impl Host, records: &[Record], id: u64) -> Result<()> {
         disable_role(host, record)?;
     }
     system::peer(host, records)?;
-    let remaining = union(host, records, &site, Vec::new())?;
+    let remaining = union(host, records, &site, None)?;
     install_keys(host, &site, record.uid, &remaining, None)?;
     if legacy {
         host.install(&sokmo_engine::site::legacy_cron(&site)?.path, None)?;

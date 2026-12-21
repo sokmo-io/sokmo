@@ -42,6 +42,19 @@ pub async fn changed(site: &mut Site) -> laravel::Result<()> {
     Ok(())
 }
 
+/// Advance the same version as grants so a delayed sync cannot restore the old endpoint.
+pub async fn placement_changed(site: &mut Site) -> laravel::Result<()> {
+    if site.ssh_keys_synced_version < site.ssh_keys_version
+        || SiteSshKey::query()
+            .filter(SiteSshKey::site_id.eq(site.id))
+            .exists()
+            .await?
+    {
+        changed(site).await?;
+    }
+    Ok(())
+}
+
 /// Brings one site's server in step with its grants over `connection`.
 pub async fn sync_over(connection: &Connection, server: &mut Server, site: &Site) -> laravel::Result<usize> {
     if server.ssh_user != agent::USER {
@@ -64,7 +77,12 @@ pub async fn sync_over(connection: &Connection, server: &mut Server, site: &Site
     let lines = granted_lines(&site).await?;
     let count = lines.len();
     let version_sent = u64::try_from(version).unwrap_or_default();
-    require(connection, &agent::site_keys(site.id, version_sent, lines)?).await?;
+    let request = agent::SiteKeys {
+        version: version_sent,
+        keys: lines,
+        database_address: super::databases::tunnel_address(&site),
+    };
+    require(connection, &agent::site_keys(site.id, request)?).await?;
     Site::query()
         .filter(Site::id.eq(site.id) & Site::ssh_keys_synced_version.lt(version))
         .update()

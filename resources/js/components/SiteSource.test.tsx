@@ -259,14 +259,36 @@ it('defaults to a database host on app servers and previews the network', () => 
     expect(view()).toContain('value="none"');
 });
 
-it('links the database server and tunnels to its own loopback port', () => {
-    const host = { id: 'db', name: 'db-1', network: 'private' as const, port: 2200, address: '203.0.113.9' };
-    const html = render(<DatabasePanel siteId="shop" host={host} />);
-    expect(html).toContain('href="/servers/db"');
-    expect(html).toContain('db-1');
-    expect(html).toContain('private network');
-    expect(html).toContain('5433:127.0.0.1:5432 -p 2200 USER@203.0.113.9');
-    expect(render(<DatabasePanel siteId="shop" host={{ ...host, network: 'public' }} />)).toContain(
-        'over the internet, encrypted',
-    );
+it('shows the remote tunnel only for a developer with a site grant', () => {
+    const host = { id: 'db', name: 'db-1', network: 'private' as const, database: 'shop_2' };
+    const access = {
+        agent: true,
+        can_connect: true,
+        host: '203.0.113.8',
+        port: 2200,
+        user: 'shop',
+        keys: [],
+        available: [],
+        shared_sites: ['other.test'],
+    };
+    const hint = render(<DatabasePanel siteId="shop" host={host} access={access} />);
+    expect(hint).toContain('href="/servers/db"');
+    expect(hint).toContain('db-1');
+    expect(hint).toContain('SSH access in Settings');
+    expect(hint).not.toContain('ssh -N');
+    expect(hint).not.toContain('postgres://');
+    for (const network of ['private', 'public'] as const) {
+        const address = network === 'private' ? '10.2.4.5' : '203.0.113.9';
+        const tunnel = `ssh -N -L 5433:${address}:5432 -p 2200 shop@203.0.113.8`;
+        const html = render(
+            <DatabasePanel siteId="shop" host={{ ...host, network }} access={{ ...access, database_tunnel: tunnel }} />,
+        );
+        expect(html).toContain(tunnel);
+        expect(html).toContain('postgres://shop_2@127.0.0.1:5433/shop_2');
+        expect(html).toContain('through the app server to the database server');
+        expect(html).toContain(
+            network === 'private' ? 'over the private network' : 'over an encrypted internet connection',
+        );
+        expect(html).toContain('DATABASE_URL');
+    }
 });

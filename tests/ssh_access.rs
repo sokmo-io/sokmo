@@ -136,6 +136,125 @@ async fn granting_and_revoking_write_the_sites_keys_through_the_helper(app: Appl
 }
 
 #[laravel::test]
+async fn remote_database_tunnel_uses_the_site_grant_and_app_server(app: Application) -> laravel::Result<()> {
+    use app::models::{ServerRole, SetupStatus};
+    use sokmo_engine::FakeResponse;
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout("sokmo-agent 0.8.1 protocol 1 configured"),
+    );
+    let (owner, team) = support::owner().await?;
+    let _queue = laravel::queue::fake();
+    let key = laravel::model::create!(SshKey {
+        user_id: owner.id,
+        name: "MacBook",
+        public_key: KEY,
+        fingerprint: "SHA256:test",
+    })
+    .await?;
+    let db = Server::factory()
+        .recycle(&team)
+        .create()
+        .role(ServerRole::Database)
+        .ip_address(std::net::IpAddr::from([203, 0, 113, 9]))
+        .private_ip_address(Some(std::net::IpAddr::from([10, 2, 4, 5])))
+        .await?;
+
+    for (role, network, address, port, option) in [
+        (ServerRole::App, "private", "10.2.4.5", 2200, " -p 2200"),
+        (ServerRole::AppDatabase, "public", "203.0.113.9", 22, ""),
+    ] {
+        let mut site = agent_site(&team).await?;
+        let mut web = Server::find_or_fail(site.server_id).await?;
+        update!(web {
+            role,
+            ip_address: std::net::IpAddr::from([192, 0, 2, 1]),
+            ssh_port: port,
+        })
+        .await?;
+        assert_eq!(web.required_agent().await?, role.required_agent());
+        let name = site.database_name();
+        let url = format!("DATABASE_URL=postgres://{name}:secret@{address}:5432/{name}");
+        update!(site {
+            database: "server",
+            database_server_id: Some(db.id),
+            database_network: Some(network),
+            setup_status: SetupStatus::Ok,
+            environment: url.as_str(),
+        })
+        .await?;
+        assert_eq!(web.required_agent().await?, (0, 8, 1));
+        assert_eq!(db.required_agent().await?, (0, 8, 0));
+        let path = format!("/sites/{}", site.public_id);
+        app.get(&path)
+            .acting_as(&owner)
+            .await
+            .assert_inertia()
+            .equals("ssh_access.database_tunnel", serde_json::Value::Null);
+        app.post(format!("{path}/ssh-keys"))
+            .acting_as(&owner)
+            .json(serde_json::json!({"ssh_key":key.public_id}))
+            .await
+            .assert_redirect();
+        let request = || {
+            let command = runner
+                .history()
+                .into_iter()
+                .rev()
+                .find(|cmd| cmd.key == "site.keys")
+                .unwrap();
+            let body = command.stdin.unwrap();
+            assert!(!String::from_utf8_lossy(&body).contains("secret"));
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+        };
+        assert_eq!(request()["database_address"], address);
+        app.get(&path)
+            .acting_as(&owner)
+            .await
+            .assert_inertia()
+            .equals("database_host.database", &name)
+            .equals("database_host.network", network)
+            .equals(
+                "ssh_access.database_tunnel",
+                format!("ssh -N -L 5433:{address}:5432{option} {}@192.0.2.1", site.unix_user()),
+            );
+
+        let version = sent_version(&runner);
+        if network == "private" {
+            // Fail only the first attempt, so the retry below can go through.
+            let failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            runner.on(
+                move |cmd| {
+                    cmd.key == "site.keys"
+                        && cmd.stdin.as_deref().is_some_and(|body| {
+                            serde_json::from_slice::<serde_json::Value>(body).unwrap()["version"] == version + 1
+                        })
+                        && !failed.swap(true, std::sync::atomic::Ordering::SeqCst)
+                },
+                FakeResponse::exit(1),
+            );
+            app.post(format!("{path}/environment"))
+                .acting_as(&owner)
+                .json(serde_json::json!({"key":"DATABASE_URL","remove":true}))
+                .await
+                .assert_invalid(&["key"]);
+            assert_eq!(Site::find_or_fail(site.id).await?.database_server_id, Some(db.id));
+            assert!(!runner.keys().iter().any(|key| key == "database.revoke"));
+        }
+        app.post(format!("{path}/environment"))
+            .acting_as(&owner)
+            .json(serde_json::json!({"key":"DATABASE_URL","value":"postgres://other@10.9.9.9:5432/other"}))
+            .await
+            .assert_redirect();
+        assert!(sent_version(&runner) > version);
+        assert_eq!(request().get("database_address"), Some(&serde_json::Value::Null));
+        assert_eq!(sent_keys(&runner), [KEY]);
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn deleting_a_key_takes_it_off_every_site(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);
     current_helper(&runner);
@@ -361,6 +480,7 @@ async fn shared_ssh_access_reports_where_a_key_is_still_granted(app: Application
         .assert_ok()
         .assert_inertia()
         .equals("ssh_access.can_connect", true)
+        .equals("ssh_access.database_tunnel", serde_json::Value::Null)
         .equals("ssh_access.shared_sites.0", &second.domain)
         .equals("ssh_access.keys.0.direct", false)
         .equals("ssh_access.keys.0.via.0", &second.domain);

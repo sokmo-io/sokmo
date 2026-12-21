@@ -101,6 +101,7 @@ it('opens Database, gates the tunnel by personal access and refreshes statistics
                     available: [],
                     agent: true,
                     can_connect: true,
+                    database_tunnel: 'ssh -N -L 5433:127.0.0.1:5432 shop@192.0.2.1',
                 }}
             />,
         ),

@@ -153,7 +153,8 @@ impl UpdateEnvironment {
 
     async fn change_database_url(&self, site: &mut Site) -> laravel::Result<()> {
         let remote = laravel::resolve::<dyn crate::services::remote::Remote>().await?;
-        db::transaction(async |_| {
+        let mut syncing = false;
+        let result = db::transaction(async |_| {
             let mut latest = Site::query()
                 .filter(Site::id.eq(site.id) & Site::team_id.eq(site.team_id))
                 .lock_for_update()
@@ -167,9 +168,6 @@ impl UpdateEnvironment {
             if environment != contents(&latest) {
                 let host = super::databases::host(&latest).await?;
                 let connection = remote.connect(&host).await?;
-                if super::databases::revoke(&connection, &latest, false).await.is_err() {
-                    invalid!(key => "Could not revoke database access. Check the database server and retry.");
-                }
                 latest.databases().delete().await?;
                 config.retain(|key| key != "DATABASE_URL");
                 update!(latest {
@@ -180,11 +178,26 @@ impl UpdateEnvironment {
                     environment_config_keys: config
                 })
                 .await?;
+                super::site_keys::placement_changed(&mut latest).await?;
+                if latest.ssh_keys_version > latest.ssh_keys_synced_version {
+                    syncing = true;
+                    if super::site_keys::sync(&*remote, &latest).await.is_err() {
+                        invalid!(key => "Could not revoke the SSH tunnel. Check the app server and retry.");
+                    }
+                }
+                if super::databases::revoke(&connection, &latest, false).await.is_err() {
+                    invalid!(key => "Could not revoke database access. Check the database server and retry.");
+                }
             }
             *site = latest;
             Ok(())
         })
-        .await
+        .await;
+        // The app may have accepted the new version before the transaction rolled back.
+        if syncing && result.is_err() {
+            super::site_keys::changed(site).await?;
+        }
+        result
     }
 
     fn replacement(&self) -> Option<&str> {

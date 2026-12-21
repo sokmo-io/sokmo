@@ -29,6 +29,8 @@ export function DatabasePanel({
     }
     useEffect(() => load(false), [siteId, host?.network]);
     const facts = database?.facts;
+    const name = host?.database ?? database?.name;
+    const role = host?.database ?? database?.role;
     return (
         <div className="grid min-w-0 gap-3.5 text-ui tabular-nums lg:grid-cols-2">
             <Card as="section">
@@ -98,27 +100,7 @@ export function DatabasePanel({
             <Card as="section" className="lg:col-span-2">
                 <CardHeader title="Connect from your computer" icon="ssh-key" />
                 <div className="flex flex-col gap-2 px-4 pb-4 text-fg-muted">
-                    {host ? (
-                        <>
-                            <p>
-                                Use an SSH account on {host.name} with permission to forward ports. Replace USER with
-                                that account.
-                            </p>
-                            <ConnectionLine
-                                label="SSH tunnel"
-                                value={`ssh -N -L 5433:127.0.0.1:5432${host.port === 22 ? '' : ' -p ' + host.port} USER@${host.address}`}
-                            />
-                            {database && (
-                                <ConnectionLine
-                                    label="Connection URL"
-                                    value={`postgres://${database.role}@127.0.0.1:5433/${database.name}`}
-                                />
-                            )}
-                            <p>
-                                Use the password from <code>DATABASE_URL</code> in the site’s environment.
-                            </p>
-                        </>
-                    ) : !access?.can_connect ? (
+                    {!access?.database_tunnel ? (
                         <p>
                             You need a site key.{' '}
                             <Link
@@ -131,19 +113,25 @@ export function DatabasePanel({
                                 SSH access in Settings
                             </Link>
                         </p>
-                    ) : database ? (
+                    ) : name && role ? (
                         <>
-                            <p>
-                                Keep this SSH tunnel open while you use your database client. Tunnels require
-                                sokmo-agent 0.7.3 or later.
-                            </p>
-                            <ConnectionLine
-                                label="SSH tunnel"
-                                value={`ssh -N -L 5433:127.0.0.1:5432${access.port === 22 ? '' : ` -p ${access.port}`} ${access.user}@${access.host}`}
-                            />
+                            {host ? (
+                                <p>
+                                    The tunnel goes through the app server to the database server{' '}
+                                    {host.network === 'private'
+                                        ? 'over the private network.'
+                                        : 'over an encrypted internet connection.'}
+                                </p>
+                            ) : (
+                                <p>
+                                    Keep this SSH tunnel open while you use your database client. Tunnels require
+                                    sokmo-agent 0.7.3 or later.
+                                </p>
+                            )}
+                            <ConnectionLine label="SSH tunnel" value={access.database_tunnel} />
                             <ConnectionLine
                                 label="Connection URL"
-                                value={`postgres://${database.role}@127.0.0.1:5433/${database.name}`}
+                                value={`postgres://${role}@127.0.0.1:5433/${name}`}
                             />
                             <p>
                                 Use the password from <code>DATABASE_URL</code> (Secret). Sokmo cannot show it here.

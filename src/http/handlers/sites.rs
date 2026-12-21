@@ -310,7 +310,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut site: Site, requ
     let database_host = if site.database_server_id.is_some() {
         let host = crate::actions::databases::host(&site).await?;
         Some(
-            json!({"name":host.name,"id":host.public_id,"network":site.database_network,"address":host.ip_address,"port":host.ssh_port}),
+            json!({"name":host.name,"id":host.public_id,"network":site.database_network,"database":site.database_name()}),
         )
     } else {
         None

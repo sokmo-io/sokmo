@@ -297,12 +297,24 @@ impl Host for Machine {
                 if self.deny_root_keys.get() {
                     "pubkeyauthentication no\npermitrootlogin without-password"
                 } else if self.modern_root_login.get() {
-                    "pubkeyauthentication yes\npermitrootlogin prohibit-password"
+                    "PubkeyAuthentication yes\nPermitRootLogin prohibit-password"
                 } else {
                     "pubkeyauthentication yes\npermitrootlogin without-password"
                 }
             }
-            ("/usr/sbin/sshd", "-T") => "authorizedkeysfile /etc/ssh/sokmo/authorized_keys/%u",
+            ("/usr/sbin/sshd", "-T") => {
+                let user = args[2].split(',').next().unwrap().trim_start_matches("user=");
+                let rule = self
+                    .config(&format!("/etc/ssh/sshd_config.d/89-sokmo-{user}.conf"))?
+                    .unwrap_or_default();
+                let permit = rule
+                    .lines()
+                    .find_map(|line| line.trim().strip_prefix("PermitOpen "))
+                    .unwrap_or("127.0.0.1:5432");
+                return Ok(format!(
+                    "authorizedkeysfile /etc/ssh/sokmo/authorized_keys/%u\nAllowTcpForwarding local\nPermitListen none\nAllowStreamLocalForwarding no\nPermitOpen {permit}"
+                ));
+            }
             ("/usr/bin/apt-config", _) => {
                 if reboot_enabled(self)? {
                     REBOOT
@@ -789,6 +801,178 @@ fn diagnosis_requires_a_registered_site_and_only_reads_it() -> Result<()> {
 }
 
 #[test]
+fn database_tunnels_are_per_key_even_on_a_shared_account() -> Result<()> {
+    use crate::{SiteKeys, site_keys};
+    let (host, first) = upgrade();
+    let mut second = crate::tests::spec(2);
+    second.user = Some(first.user.clone());
+    second.share_with = Some(first.site.owner.clone());
+    second.database = Some("shop_2".into());
+    let second = registry::Record {
+        site: second,
+        ..first.clone()
+    };
+    let both = [first, second];
+    let local = both[0].site.target()?;
+    let remote = both[1].site.target()?;
+    let a = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHGyPZOZ7RwcsKpAgGTF20qbMR/+iyB0Ro2LjbvrAfBv";
+    let b = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKgJOUNrHbxyABo7DqCDM1/zAFBkOxENaJvCSzg3Vve1";
+    let path = "/etc/ssh/sokmo/authorized_keys/site_1";
+    let rule = "/etc/ssh/sshd_config.d/89-sokmo-site_1.conf";
+    let legacy: SiteKeys = serde_json::from_value(serde_json::json!({"version":1,"keys":[a]}))?;
+    assert!(serde_json::to_value(&legacy)?.get("database_address").is_none());
+    site_keys(&host, &both, &local, 1234, legacy)?;
+    assert_eq!(host.config(path)?.unwrap(), format!("{}{a}\n", crate::SITE_OPTIONS));
+    assert!(!host.exists(rule)?);
+    let sync = |version, keys: Vec<&str>| {
+        site_keys(
+            &host,
+            &both,
+            &remote,
+            1234,
+            SiteKeys {
+                version,
+                database_address: Some("10.9.2.5".parse().unwrap()),
+                keys: keys.into_iter().map(str::to_owned).collect(),
+            },
+        )
+    };
+    sync(1, vec![b])?;
+    assert_eq!(
+        host.config(rule)?.unwrap(),
+        "Match User site_1\n    PermitOpen 10.9.2.5:5432 127.0.0.1:5432\nMatch all\n"
+    );
+    let lines = host.config(path)?.unwrap();
+    assert!(lines.contains(&format!("{}{a}\n", crate::SITE_OPTIONS)));
+    assert!(lines.contains(&format!(
+        "restrict,pty,port-forwarding,permitopen=\"10.9.2.5:5432\" {b}\n"
+    )));
+    sync(2, vec![a, b])?;
+    let lines = host.config(path)?.unwrap();
+    assert_eq!(lines.lines().count(), 2);
+    assert!(lines.contains(&format!(
+        "permitopen=\"10.9.2.5:5432\",permitopen=\"127.0.0.1:5432\" {a}\n"
+    )));
+    sync(3, vec![b])?;
+    assert!(host.calls.borrow().iter().any(|call| call.contains("terminate-user")));
+    sync(4, vec![])?;
+    assert!(!host.exists(rule)?);
+    assert_eq!(host.config(path)?.unwrap(), format!("{}{a}\n", crate::SITE_OPTIONS));
+    Ok(())
+}
+
+#[test]
+fn moving_a_database_checks_sshd_rolls_back_and_retires_the_old_tunnel() -> Result<()> {
+    use crate::{SiteKeys, site_keys};
+    let (host, record) = upgrade();
+    let site = record.site.target()?;
+    let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHGyPZOZ7RwcsKpAgGTF20qbMR/+iyB0Ro2LjbvrAfBv";
+    let path = "/etc/ssh/sokmo/authorized_keys/site_1";
+    let rule = "/etc/ssh/sshd_config.d/89-sokmo-site_1.conf";
+    let sync = |version, address: Option<&str>| {
+        site_keys(
+            &host,
+            std::slice::from_ref(&record),
+            &site,
+            record.uid,
+            SiteKeys {
+                version,
+                keys: vec![key.into()],
+                database_address: address.map(|ip| ip.parse().unwrap()),
+            },
+        )
+    };
+    sync(1, Some("10.9.2.5"))?;
+    let initial = host.files.borrow().clone();
+    assert_eq!(
+        initial[rule],
+        "Match User site_1\n    PermitOpen 10.9.2.5:5432\nMatch all\n"
+    );
+    assert_eq!(
+        initial[path],
+        format!("restrict,pty,port-forwarding,permitopen=\"10.9.2.5:5432\" {key}\n")
+    );
+    let history = host.calls.borrow().join("\n");
+    assert!(history.find("sshd -t").unwrap() < history.find("reload ssh.service").unwrap());
+    for failure in ["sshd -t", "sshd -T", "reload ssh.service"] {
+        host.calls.borrow_mut().clear();
+        host.reject.set(failure);
+        assert!(sync(2, Some("203.0.113.4")).is_err());
+        assert_eq!(*host.files.borrow(), initial);
+        assert_eq!(
+            host.calls.borrow().iter().any(|call| call.contains("reload ssh")),
+            failure == "reload ssh.service"
+        );
+    }
+    host.reject.set("");
+    host.calls.borrow_mut().clear();
+    crate::upgrade_site_keys(&host, &record, std::slice::from_ref(&record))?;
+    sync(1, Some("10.9.2.5"))?;
+    assert_eq!(*host.files.borrow(), initial);
+    assert!(
+        !host
+            .calls
+            .borrow()
+            .iter()
+            .any(|call| call.contains("reload ssh") || call.contains("terminate-user"))
+    );
+    sync(2, Some("203.0.113.4"))?;
+    sync(1, Some("10.9.2.5"))?;
+    assert!(
+        host.calls
+            .borrow()
+            .iter()
+            .any(|call| call.contains("sshd|sshd-session"))
+    );
+    for file in [rule, path] {
+        let content = host.config(file)?.unwrap();
+        assert!(content.contains("203.0.113.4:5432") && !content.contains("10.9.2.5"));
+    }
+    sync(3, None)?;
+    assert_eq!(host.config(path)?.unwrap(), format!("restrict,pty {key}\n"));
+    assert!(host.config(rule)?.unwrap().contains("PermitOpen none"));
+    sync(4, Some("2001:db8::4"))?;
+    assert!(
+        host.config(path)?
+            .unwrap()
+            .contains("permitopen=\"[2001:db8::4]:5432\"")
+    );
+    crate::unregister(&host, &[record], site.id)?;
+    assert!(!host.exists(rule)? && !host.exists(path)? && !host.exists(&crate::grants_path(site.id))?);
+    Ok(())
+}
+
+#[test]
+fn site_tunnels_reject_non_literal_addresses_and_ports_before_writing() -> Result<()> {
+    let (host, record) = upgrade();
+    let site = record.site.target()?;
+    let initial = host.files.borrow().clone();
+    for address in [
+        "",
+        "*",
+        "db.example.org",
+        "10.0.0.1:22",
+        "10.0.0.1:5432",
+        "10.0.0.1\nMatch all",
+        "0.0.0.0",
+        "::",
+        "127.0.0.2",
+        "::ffff:127.0.0.1",
+        "224.0.0.1",
+    ] {
+        let data = serde_json::json!({"keys":[], "version":1, "database_address":address});
+        if let Ok(request) = serde_json::from_value(data) {
+            assert!(
+                crate::site_keys(&host, &[], &site, record.uid, request).is_err(),
+                "{address}"
+            );
+        }
+    }
+    assert_eq!(*host.files.borrow(), initial);
+    Ok(())
+}
+
+#[test]
 fn friendly_sites_share_only_a_verified_account_and_keep_independent_grants() -> Result<()> {
     use crate::{SiteKeys, apply, registered, site_keys, unregister};
     let host = Machine::default();
@@ -858,6 +1042,7 @@ fn friendly_sites_share_only_a_verified_account_and_keep_independent_grants() ->
             site,
             1236,
             SiteKeys {
+                database_address: Some(std::net::Ipv4Addr::LOCALHOST.into()),
                 version,
                 keys: keys.into_iter().map(str::to_owned).collect(),
             },
@@ -913,11 +1098,11 @@ fn friendly_sites_share_only_a_verified_account_and_keep_independent_grants() ->
             .any(|call| call.ends_with("/usr/bin/rm -rf -- /home/shop/app-1/releases"))
     );
     assert!(!host.exists(&files1.web.path)?);
-    assert_eq!(host.config(path)?.unwrap(), format!("restrict,pty {B}\n"));
+    assert_eq!(host.config(path)?.unwrap(), format!("{}{B}\n", crate::SITE_OPTIONS));
     let remaining = [read(2)?];
     apply(&host, second, &remaining)?;
     host.save("/var/lib/sokmo/account.shop", b"owner-1:1236")?;
-    host.reject.set("/usr/bin/pkill");
+    host.reject.set("/usr/bin/pkill -KILL -u 1236");
     assert!(unregister(&host, &remaining, 2).is_err());
     assert!(!host.joined.get() && host.exists(&registry::removing(2))?);
     assert!(host.live_rules.borrow().contains("elements = { 1236 }"));

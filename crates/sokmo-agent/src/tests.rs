@@ -376,7 +376,7 @@ fn site_keys_close_open_sessions_only_when_a_key_is_taken_away() {
         fn run(&self, program: &str, args: &[&str], _: &[u8], _: &[i32]) -> Result<String> {
             self.calls.borrow_mut().push(format!("{program} {}", args.join(" ")));
             if program == "/usr/sbin/sshd" && self.sshd_reads_root_file {
-                return Ok("authorizedkeysfile /etc/ssh/sokmo/authorized_keys/%u\nallowtcpforwarding local\npermitlisten none\nallowstreamlocalforwarding no\n".into());
+                return Ok("authorizedkeysfile /etc/ssh/sokmo/authorized_keys/%u\nallowtcpforwarding local\npermitopen 127.0.0.1:5432\npermitlisten none\nallowstreamlocalforwarding no\n".into());
             }
             Ok(String::new())
         }
@@ -401,6 +401,7 @@ fn site_keys_close_open_sessions_only_when_a_key_is_taken_away() {
     let keys = |list: &[&str]| {
         version.set(version.get() + 1);
         SiteKeys {
+            database_address: Some(std::net::Ipv4Addr::LOCALHOST.into()),
             version: version.get(),
             keys: list.iter().map(|key| (*key).to_owned()).collect(),
         }
@@ -409,7 +410,17 @@ fn site_keys_close_open_sessions_only_when_a_key_is_taken_away() {
     let called = |needle: &str| host.calls.borrow().iter().any(|call| call.contains(needle));
 
     host.install(key_file, Some(&format!("restrict,pty {A}\n"))).unwrap();
-    upgrade_site_keys(&host, &site.user).unwrap();
+    upgrade_site_keys(
+        &host,
+        &Record {
+            site: spec(1),
+            user: site.user.clone(),
+            uid: 1001,
+            installed: Default::default(),
+        },
+        &[],
+    )
+    .unwrap();
     assert_eq!(host.config(key_file).unwrap().unwrap(), format!("{SITE_OPTIONS}{A}\n"));
     site_keys(&host, &[], &site, 1001, keys(&[A, B])).unwrap();
     let file = host.files.borrow().get(key_file).cloned().unwrap();
@@ -443,6 +454,7 @@ fn site_keys_close_open_sessions_only_when_a_key_is_taken_away() {
 
     // A slow request with an older list is ignored: it must not put A back.
     let stale = SiteKeys {
+        database_address: Some(std::net::Ipv4Addr::LOCALHOST.into()),
         version: 1,
         keys: vec![A.to_owned(), B.to_owned()],
     };
@@ -489,6 +501,7 @@ fn site_keys_refuse_a_shell_while_sshd_reads_keys_from_home() {
     let host = OldSshd(RefCell::new(Vec::new()));
     let site = spec(1).target().unwrap();
     let request = SiteKeys {
+        database_address: Some(std::net::Ipv4Addr::LOCALHOST.into()),
         version: 1,
         keys: vec!["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHGyPZOZ7RwcsKpAgGTF20qbMR/+iyB0Ro2LjbvrAfBv".into()],
     };

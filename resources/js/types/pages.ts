@@ -119,8 +119,7 @@ export interface SiteShowPageProps {
     database_host?: {
         id: string;
         name: string;
-        address: string;
-        port: number;
+        database: string;
         network: 'private' | 'public' | null;
     } | null;
     queue_status?: QueueStatus | null;
@@ -161,6 +160,7 @@ export interface SshKeyOption {
 /** Who may log in to a site's Unix user over SSH. */
 export interface SshAccess {
     can_connect?: boolean;
+    database_tunnel?: string | null;
     shared_sites: string[];
     user: string;
     host: string;

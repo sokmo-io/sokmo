@@ -59,6 +59,12 @@ Work towards v0.1. Everything below has been tested end to end on DigitalOcean d
 The root program on every managed server. Servers update it from apt.sokmo.io; the panel updates a server that
 is older than the version it needs and records each update in the Diary.
 
+### 0.8.1 — 2026-12-21
+
+- Developers can tunnel through the app server to a site's database server. Each SSH key permits only the
+  PostgreSQL destinations granted to it on port 5432, including when sites share a Unix account.
+- The agent checks each user's forwarding rules before reloading SSH and closes sessions when access narrows.
+
 ### 0.8.0 — 2026-12-21
 
 - Added `db remote` (grant, revoke, status, sizes) so a site's database can live on a database server. Requests

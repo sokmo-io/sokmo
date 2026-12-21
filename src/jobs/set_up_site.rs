@@ -54,6 +54,9 @@ impl SetUpSite {
             )));
         }
 
+        if initial_remote && site.ssh_keys_version > site.ssh_keys_synced_version {
+            let _ = crate::actions::site_keys::sync(&*remote, &site).await;
+        }
         let (result, meta) = match result {
             Ok(()) => {
                 update!(site {

@@ -373,6 +373,14 @@ fn install_files<'a>(
     Ok(())
 }
 
+// sshd -T prints mixed-case option names on newer OpenSSH releases.
+pub fn ssh_setting<'a>(config: &'a str, key: &str) -> Option<&'a str> {
+    config.lines().find_map(|line| {
+        let (name, value) = line.split_once(' ')?;
+        name.eq_ignore_ascii_case(key).then_some(value)
+    })
+}
+
 fn ssh(host: &impl Host) -> Result<()> {
     let policy = ssh_policy(host)?;
     change(
@@ -389,14 +397,14 @@ fn ssh(host: &impl Host) -> Result<()> {
                 &["-T", "-C", "user=root,host=localhost,addr=127.0.0.1"],
             )?;
             ensure!(
-                root.lines().any(|line| line == "pubkeyauthentication yes"),
+                ssh_setting(&root, "pubkeyauthentication") == Some("yes"),
                 "Public key authentication is disabled for root"
             );
             ensure!(
-                root.lines().any(|line| matches!(
-                    line,
-                    "permitrootlogin without-password" | "permitrootlogin prohibit-password" | "permitrootlogin no"
-                )),
+                matches!(
+                    ssh_setting(&root, "permitrootlogin"),
+                    Some("without-password" | "prohibit-password" | "no")
+                ),
                 "A Match block lets root log in with a password"
             );
             let effective = host.exec(
@@ -404,9 +412,7 @@ fn ssh(host: &impl Host) -> Result<()> {
                 &["-T", "-C", "user=sokmo,host=localhost,addr=127.0.0.1"],
             )?;
             ensure!(
-                effective
-                    .lines()
-                    .any(|line| line == "authorizedkeysfile /etc/ssh/sokmo/authorized_keys/%u"),
+                ssh_setting(&effective, "authorizedkeysfile") == Some("/etc/ssh/sokmo/authorized_keys/%u"),
                 "another SSH rule overrides the agent's key file"
             );
             if host
@@ -621,7 +627,7 @@ fn reconcile(
     }
     let site = registry::validate(&record.site, records, port)?;
     account(host, &site.user, Some(record.uid), None, false)?;
-    crate::upgrade_site_keys(host, &site.user)?;
+    crate::upgrade_site_keys(host, record, records)?;
     let files = registry::render(&site)?;
     let legacy = registry::check_files(host, &site, &files, registry::Access::Update(record, &files))?;
     if role(host)?.needs("postgresql") {
