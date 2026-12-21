@@ -172,6 +172,13 @@ impl Host for Machine {
             ("/usr/bin/cat", _) => "MemTotal: 4194304 kB",
             ("/usr/bin/df", _) => "Size\n60000000000",
             ("/usr/sbin/swapon", "--show=NAME") => self.swap.get().unwrap_or("/dev/sda2"),
+            ("/usr/bin/dash", "-c") if args.get(2) == Some(&"pg-tls") => {
+                for file in ["pg-server.key", "pg-server.pem", "pg-ca.pem"] {
+                    self.save(&format!("/var/lib/sokmo/{file}"), file.as_bytes())?;
+                }
+                ""
+            }
+            ("/usr/bin/dash", "-c") if args.get(2) == Some(&"pg-check") => "",
             ("/usr/bin/dash", "-c") => {
                 assert!(args[1].contains(
                     "set -- 'site_1' 'site_1' '1234' '123' 'app-1-web.service' 'app-1-worker@1.service' 'app-1-worker@2.service'"
@@ -211,7 +218,7 @@ impl Host for Machine {
                 self.calls.borrow_mut().push(sql.into());
                 match sql {
                     "SHOW listen_addresses;" => self.listen.get(),
-                    "SHOW ssl;" => "on",
+                    "SHOW ssl; SHOW ssl_cert_file; SHOW ssl_key_file;" => "on",
                     _ if sql.starts_with("SELECT datname,pg_database_size") => "shop|123",
                     _ if sql.contains("pg_hba_file_rules") => "t",
                     _ if sql.contains("SET SESSION AUTHORIZATION") => "{}",
@@ -226,6 +233,7 @@ impl Host for Machine {
                     "conf.d/50-sokmo.conf" => PG,
                     "pg_ident.conf" => IDENT,
                     "pg_hba.conf" => HBA,
+                    "pg-server.key" | "pg-server.pem" => args[9],
                     other => panic!("unexpected file {other}"),
                 };
                 return match args[8] {
@@ -1338,6 +1346,14 @@ fn remote_grants_share_a_firewall_rule_and_revoke_only_the_owned_database() -> R
     for op in [&first, &first, &second] {
         remote(&host, op.clone())?;
     }
+    crate::remote_db::configure(&host)?;
+    assert!(
+        !host
+            .calls
+            .borrow()
+            .iter()
+            .any(|s| s.contains("pg-tls") || s.contains("pg-check"))
+    );
     let hba = host.config(HBA)?.unwrap();
     assert_eq!(
         hba.matches("host \"shop\" \"shop\" 10.8.1.4/32 scram-sha-256").count(),
@@ -1428,6 +1444,25 @@ fn public_access_waits_for_a_listener_and_requires_tls() -> Result<()> {
     body["address"] = "2001:db8::9".into();
     body["source"] = "2001:db8::3".into();
     body["public"] = true.into();
+    for bad in [
+        "0.0.0.0",
+        "255.255.255.255",
+        "224.0.0.1",
+        "::1",
+        "::",
+        "::ffff:10.1.1.1",
+        "ff02::1",
+        "fe80::1",
+        "2001:db8::9,DNS:other",
+    ] {
+        let mut invalid = body.clone();
+        invalid["address"] = bad.into();
+        if !bad.contains(':') {
+            invalid["source"] = "192.0.2.5".into();
+        }
+        assert!(remote(&host, invalid).is_err());
+    }
+    assert!(host.calls.borrow().is_empty());
     host.listen.set("localhost,10.8.2.8");
     assert!(
         remote(&host, body.clone())
@@ -1437,7 +1472,26 @@ fn public_access_waits_for_a_listener_and_requires_tls() -> Result<()> {
     );
     assert!(!host.calls.borrow().iter().any(|s| s.contains("ufw allow")));
     host.listen.set("localhost,10.8.2.8,2001:db8::9");
+    host.reject.set("pg-check");
+    assert!(remote(&host, body.clone()).is_err());
+    assert!(!host.calls.borrow().iter().any(|s| s.contains("ufw allow")));
+    host.reject.set("");
     remote(&host, body.clone())?;
+    assert!(
+        host.calls
+            .borrow()
+            .iter()
+            .any(|s| s.ends_with("pg-tls /var/lib/sokmo 2001:db8::9 10.8.2.8"))
+    );
+    assert!(host.calls.borrow().iter().any(
+        |s| s.contains("ssl_cert_file = '/etc/postgresql/18/main/pg-server.pem'")
+            && s.contains("ssl_key_file = '/etc/postgresql/18/main/pg-server.key'")
+    ));
+    let check = serde_json::json!({"operation":"certificate","site":body["site"]});
+    remote(&host, check.clone())?;
+    let before = host.calls.borrow().len();
+    crate::remote_db::configure(&host)?;
+    assert!(host.calls.borrow()[before..].iter().any(|s| s.contains("pg-tls")));
     assert!(
         host.config(HBA)?
             .unwrap()
@@ -1447,6 +1501,7 @@ fn public_access_waits_for_a_listener_and_requires_tls() -> Result<()> {
         &host,
         serde_json::json!({"operation":"revoke","site":body["site"],"drop_database":false}),
     )?;
+    assert!(remote(&host, check).is_err());
     assert!(
         host.calls
             .borrow()

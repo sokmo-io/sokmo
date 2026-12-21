@@ -36,13 +36,21 @@ struct Grant {
     access: Access,
 }
 
+fn valid_endpoint(ip: IpAddr) -> bool {
+    !ip.is_loopback()
+        && !ip.is_unspecified()
+        && !ip.is_multicast()
+        && ip.to_canonical() == ip
+        && match ip {
+            IpAddr::V4(v) => !v.is_broadcast() && !v.is_link_local() && v.octets()[0] != 0,
+            IpAddr::V6(v) => !v.is_unicast_link_local(),
+        }
+}
+
 impl Grant {
     fn validate(&self) -> Result<()> {
         for ip in [self.address, self.source] {
-            ensure!(
-                !ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast() && ip.to_canonical() == ip,
-                "Invalid database endpoint"
-            );
+            ensure!(valid_endpoint(ip), "Invalid database endpoint");
         }
         ensure!(
             self.source != self.address && self.source.is_ipv4() == self.address.is_ipv4(),
@@ -68,15 +76,16 @@ impl Grant {
 pub fn execute(host: &impl Host, data: &[u8]) -> Result<()> {
     let operation: RemoteDatabase =
         serde_json::from_slice(data).map_err(|_| anyhow::anyhow!("Invalid database request"))?;
-    let grants: Vec<Grant> = serde_json::from_str(host.config(STATE)?.as_deref().unwrap_or("[]"))?;
-    for grant in &grants {
-        ensure!(
-            is_identifier(&grant.site.name) && valid_owner(&grant.site.owner),
-            "Invalid database registry"
-        );
-        grant.validate()?;
-    }
+    let grants = registry(host)?;
     match operation {
+        RemoteDatabase::Certificate { site } => {
+            let grant = lookup(&grants, &site)?
+                .map(|i| &grants[i])
+                .filter(|g| g.public && g.access == Access::Active)
+                .context("No active public grant")?;
+            print!("{}", public_listener(host, grant.address)?);
+            Ok(())
+        }
         RemoteDatabase::Sizes {} => sizes(host, &grants),
         RemoteDatabase::Grant {
             site,
@@ -106,6 +115,26 @@ pub fn execute(host: &impl Host, data: &[u8]) -> Result<()> {
             Ok(())
         }
     }
+}
+
+fn registry(host: &impl Host) -> Result<Vec<Grant>> {
+    let grants: Vec<Grant> = serde_json::from_str(host.config(STATE)?.as_deref().unwrap_or("[]"))?;
+    for grant in &grants {
+        ensure!(
+            is_identifier(&grant.site.name) && valid_owner(&grant.site.owner),
+            "Invalid database registry"
+        );
+        grant.validate()?;
+    }
+    Ok(grants)
+}
+
+pub fn configure(host: &impl Host) -> Result<()> {
+    let grants = registry(host)?;
+    if let Some(grant) = grants.iter().find(|g| g.public && g.access == Access::Active) {
+        public_listener(host, grant.address)?;
+    }
+    Ok(())
 }
 
 fn lookup(grants: &[Grant], site: &DatabaseIdentity) -> Result<Option<usize>> {
@@ -174,9 +203,7 @@ fn grant(host: &impl Host, mut grants: Vec<Grant>, grant: Grant, password: &str)
         grants.len() - 1
     };
     host.save(STATE, &serde_json::to_vec(&grants)?)?;
-    if public {
-        public_listener(host, address)?;
-    }
+    let ca = public.then(|| public_listener(host, address)).transpose()?;
     // Keep even slow or failed password statements out of the server log.
     postgres(
         host,
@@ -200,7 +227,11 @@ SET password_encryption = 'scram-sha-256';\n{sql}"
         grants[index].access = Access::Pending;
         host.save(STATE, &serde_json::to_vec(&grants)?)?;
     }
-    result
+    result?;
+    if let Some(pem) = ca {
+        print!("{pem}");
+    }
+    Ok(())
 }
 
 fn revoke(host: &impl Host, mut grants: Vec<Grant>, site: &DatabaseIdentity, drop_database: bool) -> Result<()> {
@@ -265,27 +296,25 @@ fn query(host: &impl Host, db: &str, sql: &str) -> Result<String> {
     )
 }
 
-fn public_listener(host: &impl Host, address: IpAddr) -> Result<()> {
+const ISSUE: &str = include_str!("postgres-tls.sh");
+
+fn public_listener(host: &impl Host, address: IpAddr) -> Result<String> {
     let listen = query(host, "postgres", "SHOW listen_addresses;")?;
     let mut addresses = Vec::new();
+    let mut names = vec![address.to_string()];
     for part in listen.trim().split(',').map(str::trim) {
-        ensure!(
-            part == "localhost" || part.parse::<IpAddr>().is_ok(),
-            "Unexpected PostgreSQL listener"
-        );
+        if part != "localhost" {
+            let ip = part.parse::<IpAddr>().context("Unexpected PostgreSQL listener")?;
+            ensure!(ip.is_loopback() || valid_endpoint(ip), "Invalid PostgreSQL listener");
+            if !ip.is_loopback() && ip != address {
+                names.push(ip.to_string());
+            }
+        }
         addresses.push(part.to_owned());
     }
     let bound = addresses.contains(&address.to_string());
-    let ssl = query(host, "postgres", "SHOW ssl;")?.trim() == "on";
-    if !ssl {
-        if !host.exists("/etc/ssl/certs/ssl-cert-snakeoil.pem")? {
-            host.exec("/usr/sbin/make-ssl-cert", &["generate-default-snakeoil"])?;
-        }
-        postgres(
-            host,
-            "ALTER SYSTEM SET ssl_cert_file = '/etc/ssl/certs/ssl-cert-snakeoil.pem';\nALTER SYSTEM SET ssl_key_file = '/etc/ssl/private/ssl-cert-snakeoil.key';\nALTER SYSTEM SET ssl = on;",
-        )?;
-    }
+    let v = version(host)?;
+    let (ca, changed) = install_tls(host, &v, &names)?;
     // A new grant may arrive before a pending unbind takes effect.
     let retiring = host.config(LISTENER)?.as_deref() == Some(&format!("retiring {address}"));
     if !bound || retiring {
@@ -298,18 +327,60 @@ fn public_listener(host: &impl Host, address: IpAddr) -> Result<()> {
             &format!("ALTER SYSTEM SET listen_addresses = '{}';", addresses.join(",")),
         )?;
     }
-    if !bound || !ssl || retiring {
-        host.exec("/usr/bin/pg_ctlcluster", &[&version(host)?, "main", "reload"])?;
+    if !bound || changed || retiring {
+        host.exec("/usr/bin/pg_ctlcluster", &[&v, "main", "reload"])?;
         ensure!(
             bound,
             "Restart PostgreSQL on the database server to bind its public address, then retry site setup."
         );
-        ensure!(
-            query(host, "postgres", "SHOW ssl;")?.trim() == "on",
-            "PostgreSQL TLS is unavailable"
-        );
     }
-    Ok(())
+    // A reload can succeed while PostgreSQL keeps serving its previous certificate.
+    let check = r#"for attempt in 1 2 3; do
+        if chain=$(timeout 4 openssl s_client -starttls postgres -connect localhost:5432 -noservername \
+            -verify_ip "$1" -verify_return_error -CAfile /var/lib/sokmo/pg-ca.pem -showcerts </dev/null 2>/dev/null) &&
+            printf '%s\n' "$chain" | openssl x509 -outform PEM | cmp -s - /var/lib/sokmo/pg-server.pem; then
+            exit 0
+        fi
+        # Repair a previous run interrupted between the atomic rename and reload.
+        if test "$attempt" = 1; then pg_ctlcluster "$2" main reload || exit 1; fi
+        sleep 1
+    done
+    exit 1"#;
+    host.exec("/usr/bin/dash", &["-c", check, "pg-check", &address.to_string(), &v])
+        .context("PostgreSQL TLS verification failed")?;
+    Ok(ca)
+}
+
+fn install_tls(host: &impl Host, v: &str, names: &[String]) -> Result<(String, bool)> {
+    let mut args = vec!["-c", ISSUE, "pg-tls", "/var/lib/sokmo"];
+    args.extend(names.iter().map(String::as_str));
+    host.exec("/usr/bin/dash", &args)?;
+    let ca = host
+        .config("/var/lib/sokmo/pg-ca.pem")?
+        .context("Missing PostgreSQL CA")?;
+    // Only postgres resolves paths in its cluster directory. The signing key stays with root.
+    let mut changed = false;
+    for name in ["pg-server.key", "pg-server.pem"] {
+        let data = host
+            .config(&format!("/var/lib/sokmo/{name}"))?
+            .context("Missing PostgreSQL TLS file")?;
+        if file(host, v, name, "read", "")?.strip_prefix('+') != Some(data.as_str()) {
+            file(host, v, name, "write", &data)?;
+            changed = true;
+        }
+    }
+    let dir = format!("/etc/postgresql/{v}/main");
+    let current = query(host, "postgres", "SHOW ssl; SHOW ssl_cert_file; SHOW ssl_key_file;")?;
+    if current.trim() != format!("on\n{dir}/pg-server.pem\n{dir}/pg-server.key") {
+        postgres(
+            host,
+            &format!(
+                "ALTER SYSTEM SET ssl_cert_file = '{dir}/pg-server.pem';\nALTER SYSTEM SET ssl_key_file = '{dir}/pg-server.key';\nALTER SYSTEM SET ssl = on;"
+            ),
+        )?;
+        changed = true;
+    }
+    Ok((ca, changed))
 }
 
 fn remove_listener(host: &impl Host, address: IpAddr) -> Result<()> {
@@ -418,4 +489,120 @@ fn hba(host: &impl Host, grants: &[Grant]) -> Result<()> {
         file(host, &v, "pg_hba.conf", "write", old)?;
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+
+    /// The certificate script targets OpenSSL 3 on Ubuntu (servers and CI). Other builds, such as
+    /// LibreSSL on macOS, cannot run it, so these tests are skipped there with a note.
+    fn openssl_3() -> bool {
+        let found = Command::new("openssl")
+            .arg("version")
+            .output()
+            .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).starts_with("OpenSSL 3"));
+        if !found {
+            eprintln!("skipped: needs OpenSSL 3 on PATH, as on Ubuntu");
+        }
+        found
+    }
+
+    #[test]
+    fn site_trust_file_is_public_and_rejects_a_leaf_or_extra_data() -> Result<()> {
+        if !openssl_3() {
+            return Ok(());
+        }
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        let status = Command::new("/bin/sh")
+            .args(["-c", ISSUE, "pg-tls"])
+            .arg(path)
+            .arg("203.0.113.9")
+            .status()?;
+        ensure!(status.success());
+        let ca = fs::read_to_string(path.join("pg-ca.pem"))?;
+        for bad in [
+            format!("{ca}{ca}"),
+            format!("{ca}extra"),
+            fs::read_to_string(path.join("pg-ca.key"))?,
+        ] {
+            assert!(!sokmo_engine::agent::valid_postgres_ca(&bad));
+        }
+        for (input, success) in [("pg-ca.pem", true), ("pg-server.pem", false)] {
+            let result = Command::new("/bin/sh")
+                .args(["-c", sokmo_engine::agent::INSTALL_POSTGRES_CA, "pg-ca"])
+                .arg(path)
+                .stdin(fs::File::open(path.join(input))?)
+                .status()?;
+            assert_eq!(result.success(), success);
+            let installed = path.join("shared/pg-ca.pem");
+            assert_eq!(fs::read_to_string(&installed)?, ca);
+            assert_eq!(fs::metadata(installed)?.permissions().mode() & 0o777, 0o644);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn certificates_cover_both_ips_and_only_the_leaf_renews() -> Result<()> {
+        if !openssl_3() {
+            return Ok(());
+        }
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        let issue = |script: &str| -> Result<()> {
+            let status = Command::new("/bin/sh")
+                .args(["-c", script, "pg-tls"])
+                .arg(path)
+                .args(["2001:db8::9", "10.8.2.8"])
+                .status()?;
+            ensure!(status.success());
+            Ok(())
+        };
+        let read = |name: &str| fs::read_to_string(path.join(name));
+        // Use real short-lived leaves on either side of the 90-day threshold.
+        issue(&ISSUE.replace("-days 730", "-days 91"))?;
+        let ca = read("pg-ca.pem")?;
+        let leaf = read("pg-server.pem")?;
+        assert!(sokmo_engine::agent::valid_postgres_ca(&ca));
+        for name in ["pg-ca.key", "pg-server.key", "pg-ca.pem", "pg-server.pem"] {
+            assert_eq!(fs::metadata(path.join(name))?.permissions().mode() & 0o777, 0o600);
+        }
+        issue(ISSUE)?;
+        assert_eq!(leaf, read("pg-server.pem")?);
+        for (ip, expected) in [("2001:db8::9", true), ("10.8.2.8", true), ("10.8.2.9", false)] {
+            let output = Command::new("openssl")
+                .current_dir(path)
+                .args(["verify", "-CAfile", "pg-ca.pem", "-verify_ip", ip, "pg-server.pem"])
+                .output()?;
+            assert_eq!(output.status.success(), expected);
+        }
+        fs::remove_file(path.join("pg-server.pem"))?;
+        issue(&ISSUE.replace("-days 730", "-days 89"))?;
+        let expiring = read("pg-server.pem")?;
+        issue(ISSUE)?;
+        let renewed = read("pg-server.pem")?;
+        assert_ne!(expiring, renewed);
+        issue(ISSUE)?;
+        assert_eq!(renewed, read("pg-server.pem")?);
+        assert_eq!(ca, read("pg-ca.pem")?);
+        for (cert, days) in [("pg-server.pem", 730), ("pg-ca.pem", 3650)] {
+            for (offset, ok) in [(-1, true), (1, false)] {
+                let output = Command::new("openssl")
+                    .current_dir(path)
+                    .args([
+                        "x509",
+                        "-in",
+                        cert,
+                        "-noout",
+                        "-checkend",
+                        &((days + offset) * 86400).to_string(),
+                    ])
+                    .output()?;
+                assert_eq!(output.status.success(), ok);
+            }
+        }
+        Ok(())
+    }
 }

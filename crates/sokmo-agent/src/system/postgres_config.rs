@@ -98,6 +98,9 @@ pub(crate) fn file(host: &impl Host, v: &str, name: &str, operation: &str, input
     let script = r#"cd "$1"
 file=$3
 test ! -L "$file"
+if test "$2" = read && test "$file" = pg-server.key && test -e "$file"; then
+    test "$(stat -c %a "$file")" = 600 || exit 0
+fi
 case "$2" in
     read) if test -e "$file"; then printf +; cat "$file"; fi ;;
     write) tmp=$(mktemp "$file.XXXXXXXX")

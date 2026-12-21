@@ -142,7 +142,7 @@ async fn remote_database_tunnel_uses_the_site_grant_and_app_server(app: Applicat
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-agent 0.8.1 protocol 1 configured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.8.2 protocol 1 configured"),
     );
     let (owner, team) = support::owner().await?;
     let _queue = laravel::queue::fake();
@@ -184,8 +184,9 @@ async fn remote_database_tunnel_uses_the_site_grant_and_app_server(app: Applicat
             environment: url.as_str(),
         })
         .await?;
-        assert_eq!(web.required_agent().await?, (0, 8, 1));
-        assert_eq!(db.required_agent().await?, (0, 8, 0));
+        let public = network == "public";
+        assert_eq!(web.required_agent().await?, if public { (0, 8, 2) } else { (0, 8, 1) });
+        assert_eq!(db.required_agent().await?, if public { (0, 8, 2) } else { (0, 8, 0) });
         let path = format!("/sites/{}", site.public_id);
         app.get(&path)
             .acting_as(&owner)

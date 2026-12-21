@@ -66,19 +66,36 @@ pub async fn keep_current_now(
     connection: &Connection,
     server: &mut Server,
 ) -> laravel::Result<Option<(u64, u64, u64)>> {
+    ensure_version(connection, server, agent::REQUIRED_AGENT).await
+}
+
+/// A public fallback needs TLS before the chosen placement is saved.
+pub async fn ensure_version(
+    connection: &Connection,
+    server: &mut Server,
+    minimum: (u64, u64, u64),
+) -> laravel::Result<Option<(u64, u64, u64)>> {
     if server.agent_update_tried_at.is_some() {
         update!(server {
             agent_update_tried_at: None
         })
         .await?;
     }
-    keep_current(connection, server).await
+    reconcile(connection, server, minimum).await
 }
 
 /// Reads the server's agent version and updates the agent when it is older than the panel
 /// needs, or retries `configure` after a security failure or tuning warning.
 /// Returns the version the server runs afterwards. Servers still on root are left alone.
 pub async fn keep_current(connection: &Connection, server: &mut Server) -> laravel::Result<Option<(u64, u64, u64)>> {
+    reconcile(connection, server, agent::REQUIRED_AGENT).await
+}
+
+async fn reconcile(
+    connection: &Connection,
+    server: &mut Server,
+    minimum: (u64, u64, u64),
+) -> laravel::Result<Option<(u64, u64, u64)>> {
     if server.ssh_user != agent::USER {
         return Ok(None);
     }
@@ -89,7 +106,7 @@ pub async fn keep_current(connection: &Connection, server: &mut Server) -> larav
         .await?;
         return Ok(None);
     };
-    let required = server.required_agent().await?;
+    let required = server.required_agent().await?.max(minimum);
     let due = server
         .agent_update_tried_at
         .is_none_or(|at| at.plus(RETRY_AFTER_MINUTES.minutes()).is_past());

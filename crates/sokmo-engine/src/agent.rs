@@ -471,6 +471,9 @@ mod key_tests {
 /// Minimum on the app server for per-site PostgreSQL forwarding destinations.
 pub const DATABASE_TUNNEL_AGENT: (u64, u64, u64) = (0, 8, 1);
 
+/// Minimum on both servers for a public PostgreSQL placement.
+pub const DATABASE_TLS_AGENT: (u64, u64, u64) = (0, 8, 2);
+
 /// Minimum for hosting databases for other servers.
 pub const REMOTE_DATABASE_AGENT: (u64, u64, u64) = (0, 8, 0);
 
@@ -503,6 +506,11 @@ pub enum RemoteDatabase {
         /// Require encrypted traffic.
         public: bool,
     },
+    /// Reconcile TLS for an existing active public grant without changing its credentials.
+    Certificate {
+        /// Matching site.
+        site: DatabaseIdentity,
+    },
     /// Close access and optionally delete the owned data.
     Revoke {
         /// Matching site.
@@ -525,6 +533,7 @@ impl RemoteDatabase {
         let key = match self {
             Self::Sizes {} => "database.sizes",
             Self::Grant { .. } => "database.grant",
+            Self::Certificate { .. } => "database.certificate",
             Self::Revoke { .. } => "database.revoke",
             Self::Status { queue: false, .. } => "site.database.status",
             Self::Status { queue: true, .. } => "site.queue.status",
@@ -543,4 +552,60 @@ impl RemoteDatabase {
 pub fn private_pair(source: std::net::IpAddr, address: std::net::IpAddr) -> bool {
     matches!((source,address), (std::net::IpAddr::V4(a), std::net::IpAddr::V4(b))
         if a != b && a.is_private() && b.is_private() && a.octets()[..2]==b.octets()[..2])
+}
+
+/// Accept a single bounded PEM block. The site writer verifies the certificate with OpenSSL.
+pub fn valid_postgres_ca(pem: &str) -> bool {
+    pem.len() <= 8192
+        && pem
+            .strip_prefix("-----BEGIN CERTIFICATE-----\n")
+            .and_then(|s| s.strip_suffix("\n-----END CERTIFICATE-----\n"))
+            .is_some_and(|body| {
+                !body.is_empty()
+                    && body.lines().all(|line| {
+                        !line.is_empty()
+                            && line
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'+' | b'='))
+                    })
+            })
+}
+
+/// Run only as the site's account, with its validated base directory as $1.
+pub const INSTALL_POSTGRES_CA: &str = r#"set -eu
+umask 027
+mkdir -p "$1/shared"
+cd "$1/shared"
+tmp=$(mktemp .pg-ca.XXXXXXXX)
+trap 'rm -f "$tmp"' EXIT
+cat > "$tmp"
+openssl x509 -in "$tmp" -noout -ext basicConstraints | grep -q 'CA:TRUE'
+openssl verify -check_ss_sig -CAfile "$tmp" "$tmp" >/dev/null
+chmod 0644 "$tmp"
+test ! -d pg-ca.pem
+mv -f "$tmp" pg-ca.pem
+"#;
+
+/// Install trust material after registration. Legacy root connections drop privileges first.
+pub fn postgres_ca(site: &SiteTarget, agent: bool, pem: &str) -> Result<RemoteCommand, ValidationError> {
+    site.validate()?;
+    if !valid_postgres_ca(pem) {
+        return Err(ValidationError::Registration);
+    }
+    Ok(RemoteCommand {
+        key: "site.pg-ca".into(),
+        display: "Install PostgreSQL CA".into(),
+        script: if agent {
+            format!("{HELPER} site pg-ca {}", site.id)
+        } else {
+            format!(
+                "exec runuser -u {} -- /usr/bin/dash -c {} pg-ca {}",
+                site.user,
+                crate::shell::quote(INSTALL_POSTGRES_CA),
+                crate::shell::quote(&site.base_dir)
+            )
+        },
+        stdin: Some(pem.as_bytes().to_vec()),
+        timeout: std::time::Duration::from_secs(30),
+    })
 }

@@ -7,6 +7,9 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Site setup now verifies public PostgreSQL connections against the database server's CA and IP address.
+Retry setup to upgrade an existing public connection. Private connections are unchanged.
+
 The uptime calendar keeps daily totals for 90 UTC days, even after checks leave the live pulse.
 
 Panel refreshes skip unrequested site and navigation queries. Deployments send log output once,
@@ -73,6 +76,12 @@ Work towards v0.1. Everything below has been tested end to end on DigitalOcean d
 
 The root program on every managed server. Servers update it from apt.sokmo.io; the panel updates a server that
 is older than the version it needs and records each update in the Diary.
+
+### 0.8.2 — 2026-12-21
+
+- Public grants issue a PostgreSQL server certificate from a per-server CA. Configure renews it
+  with fewer than 90 days remaining and reloads PostgreSQL.
+- App servers install the CA as the site user in `shared/pg-ca.pem` for `sslmode=verify-full`.
 
 ### 0.8.1 — 2026-12-21
 

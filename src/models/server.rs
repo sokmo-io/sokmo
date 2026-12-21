@@ -33,6 +33,8 @@ pub struct Server {
     pub name: String,
     pub ip_address: IpAddr,
     pub private_ip_address: Option<IpAddr>,
+    #[serde(skip)]
+    pub postgres_ca_pem: Option<String>,
     #[default]
     pub role: ServerRole,
     #[default]
@@ -112,6 +114,18 @@ impl Server {
     }
 
     pub async fn required_agent(&self) -> laravel::Result<(u64, u64, u64)> {
+        let placement = if self.role == ServerRole::Database {
+            Site::database_server_id.eq(self.id)
+        } else {
+            Site::server_id.eq(self.id)
+        };
+        if Site::query()
+            .filter(placement & Site::database_network.eq("public"))
+            .exists()
+            .await?
+        {
+            return Ok(sokmo_engine::agent::DATABASE_TLS_AGENT);
+        }
         if self.role == ServerRole::Database
             && Site::query()
                 .filter(Site::database_server_id.eq(self.id))
