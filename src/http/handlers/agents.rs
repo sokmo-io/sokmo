@@ -17,6 +17,7 @@ struct TokenRow {
     scope: TokenScope,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_used_at: Option<Timestamp>,
+    expires_at: Option<Timestamp>,
     created_at: Timestamp,
     /// MCP calls per day over the last 14 days, oldest first.
     calls_per_day: Vec<CallDay>,
@@ -145,6 +146,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
                 name: token.name,
                 scope: token.scope,
                 last_used_at: token.last_used_at,
+                expires_at: token.expires_at,
                 created_at: token.created_at,
             }
         })

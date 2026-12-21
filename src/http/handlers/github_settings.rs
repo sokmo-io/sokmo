@@ -17,6 +17,8 @@ use crate::models::{AuditLog, GitHubApp, GitHubAppPolicy, User};
 use crate::services::github::GitHub;
 
 const SITE_RETURN: &str = "github.new_site";
+const INVALID_INSTALL: &str = "This installation link expired or did not start here. Install the app again.";
+const INSTALL_STATE: &str = "github.install_state";
 const STATE_KEY: &str = "github.manifest_state";
 
 /// How long a manifest `state` stays valid. GitHub's own `code` lasts one hour too.
@@ -68,6 +70,8 @@ pub struct Callback {
 #[laravel::query]
 pub struct Installed {
     pub installation_id: u64,
+    #[validate(max_length(100))]
+    pub state: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -77,6 +81,13 @@ struct AppSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     install_url: Option<String>,
     installed: bool,
+}
+
+fn install_url(app: &GitHubApp, session: &Session) -> Option<String> {
+    let url = app.install_url()?;
+    let state = laravel::str::random(40);
+    session.put(INSTALL_STATE, (app.id, now_seconds() + STATE_LIFETIME_SECONDS, &state));
+    Some(format!("{url}?state={state}"))
 }
 
 pub async fn show(
@@ -107,7 +118,7 @@ pub async fn show(
     let app = GitHubApp::first_where(GitHubApp::team_id.eq(user.current_team_id))
         .await?
         .map(|app| AppSummary {
-            install_url: app.install_url(),
+            install_url: install_url(&app, &session),
             installed: app.installation_id.is_some(),
             name: app.name,
             html_url: app.html_url,
@@ -193,7 +204,7 @@ pub async fn callback(
         format!("{} is registered. Install it on your repositories.", app.name),
     )?;
 
-    Ok(match app.install_url() {
+    Ok(match install_url(&app, &session) {
         Some(install_url) => Redirect::to(install_url),
         None => redirect!(show),
     })
@@ -209,6 +220,24 @@ pub async fn installed(
     let Some(mut app) = GitHubApp::first_where(GitHubApp::team_id.eq(user.current_team_id)).await? else {
         return fail("Register the GitHub App first.");
     };
+    let expected = session.pull::<(u64, u64, String)>(INSTALL_STATE);
+    let Some(((id, expires, value), state)) = expected.zip(query.state) else {
+        return fail(INVALID_INSTALL);
+    };
+    // Concurrent callbacks can both read the session before either response saves it.
+    if id != app.id
+        || expires <= now_seconds()
+        || Secret::new(value.as_str()) != Secret::new(state)
+        || !laravel::cache::add(&format!("github-install:{value}"), true, 1.hours()).await?
+    {
+        return fail(INVALID_INSTALL);
+    }
+    if !GitHub::owns_installation(&app, query.installation_id)
+        .await
+        .unwrap_or(false)
+    {
+        return fail("GitHub could not verify this installation for the team’s app. Install it again.");
+    }
     update!(app {
         installation_id: Some(query.installation_id)
     })

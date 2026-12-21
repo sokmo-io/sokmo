@@ -18,6 +18,8 @@ async fn a_new_token_is_stored_hashed_and_shown_once(app: Application) -> larave
         .await?
         .or_abort(404)?;
     assert_eq!(token.name, "Claude Code");
+    assert!(token.expires_at.unwrap() > laravel::now().plus(89.days()).timestamp());
+    assert!(token.expires_at.unwrap() <= laravel::now().plus(90.days()).timestamp());
     assert_eq!(token.scope, TokenScope::Deploy);
     assert_eq!(token.user_id, user.id);
     assert_eq!(token.token_hash.len(), 64);
@@ -46,6 +48,7 @@ async fn a_new_token_is_stored_hashed_and_shown_once(app: Application) -> larave
                 .equals("name", "Claude Code")
                 .equals("scope", "deploy")
                 .has("created_at")
+                .has("expires_at")
                 .has_count("calls_per_day", 14)
         });
 
@@ -105,5 +108,24 @@ async fn admins_can_revoke_a_token(app: Application) -> laravel::Result<()> {
     )
     .await;
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn token_lifetimes_are_limited_to_the_offered_choices(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    let post = |days: &str| {
+        app.post("/agents/tokens")
+            .acting_as(&user)
+            .json(json!({"name":days,"scope":"read","expires_in":days}))
+    };
+    post("365").await.assert_status(422).assert_invalid(&["expires_in"]);
+    post("30").await.assert_redirect_to("/agents");
+    post("never").await.assert_redirect_to("/agents");
+    let short = AccessToken::first_where(AccessToken::name.eq("30")).await?.unwrap();
+    let permanent = AccessToken::first_where(AccessToken::name.eq("never")).await?.unwrap();
+    assert!(permanent.expires_at.is_none());
+    assert!(short.expires_at.unwrap() > laravel::now().plus(29.days()).timestamp());
+    assert!(short.expires_at.unwrap() <= laravel::now().plus(30.days()).timestamp());
     Ok(())
 }

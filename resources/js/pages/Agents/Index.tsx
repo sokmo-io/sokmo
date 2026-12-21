@@ -9,7 +9,7 @@ import { Card, CardHeader } from '@/components/Card';
 import { LineChart } from '@/components/charts';
 import { Dialog } from '@/components/Dialog';
 import { SCOPES, rank, ScopePicker } from '@/components/ScopePicker';
-import { Field, TextInput } from '@/components/Field';
+import { Field, Select, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Ident } from '@/components/Ident';
 import { Time } from '@/components/Time';
@@ -42,12 +42,13 @@ function allows(held: TokenScope, needs: TokenScope): boolean {
 interface TokenForm {
     name: string;
     scope: TokenScope;
+    expires_in: string;
 }
 
 export default function AgentsIndex({ grants, tokens, mcp_url, tools, can_manage }: AgentsIndexPageProps) {
     const canManage = can_manage === true;
     const { token: newToken } = useFlash();
-    const form = useForm<TokenForm>({ name: '', scope: 'deploy' });
+    const form = useForm<TokenForm>({ name: '', scope: 'deploy', expires_in: '90' });
     const formRef = useRef<HTMLFormElement>(null);
     const newTokenRef = useRef<HTMLHeadingElement>(null);
     const focusError = useFocusFirstError(formRef, form.errors);
@@ -119,6 +120,21 @@ export default function AgentsIndex({ grants, tokens, mcp_url, tools, can_manage
                         mono
                         required
                     />
+                )}
+            </Field>
+            <Field label="Expires" error={form.errors.expires_in}>
+                {({ id, describedBy, invalid }) => (
+                    <Select
+                        id={id}
+                        aria-describedby={describedBy}
+                        aria-invalid={invalid}
+                        value={form.data.expires_in}
+                        onChange={(event) => form.setData('expires_in', event.target.value)}
+                    >
+                        <option value="90">In 90 days</option>
+                        <option value="30">In 30 days</option>
+                        <option value="never">Never</option>
+                    </Select>
                 )}
             </Field>
             <ScopePicker
@@ -392,6 +408,15 @@ function TokenRow({ token, revoke }: { token: AccessToken; revoke: ReactNode }) 
                     )}
                 </span>
                 <Time at={token.created_at} mode="date" prefix="made " className="text-fg-subtle" />
+                {token.expires_at ? (
+                    <Time
+                        at={token.expires_at}
+                        mode="date"
+                        prefix={Date.parse(token.expires_at) <= Date.now() ? 'expired ' : 'expires '}
+                    />
+                ) : (
+                    'never expires'
+                )}
             </span>
             <div className="ml-auto">{revoke}</div>
         </li>

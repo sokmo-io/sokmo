@@ -128,7 +128,7 @@ async fn aliases_and_queues_are_checked(app: Application) -> laravel::Result<()>
         .assert_invalid(&["aliases"]);
     post(json!({ "aliases": ["taken.example.net"] }))
         .await
-        .assert_invalid_messages(&[("aliases.0", "Another site already answers")]);
+        .assert_invalid_messages(&[("aliases.0", "This domain is already taken")]);
     post(json!({ "aliases": ["www.shop.example.com"], "www_redirect": true }))
         .await
         .assert_invalid(&["www_redirect"]);
@@ -535,5 +535,47 @@ async fn site_users_are_scoped_reserved_and_shared_only_by_explicit_choice(app: 
         .or_abort(404)?;
     assert_eq!(third.unix_user(), "shop2");
     assert_eq!(third.database_name(), "shop_3");
+    Ok(())
+}
+
+#[laravel::test]
+async fn primary_domains_are_unique_within_a_team_and_on_a_server(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (_, other) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    let second = Server::factory().recycle(&team).create().await?;
+    let db = laravel::db::default_connection()?;
+    assert!(db.schema().has_unique("sites", ["server_id", "domain"]).await?);
+    assert!(db.schema().has_unique("sites", ["team_id", "domain"]).await?);
+    assert!(!db.schema().has_unique("sites", ["domain"]).await?);
+    let foreign = Site::factory()
+        .recycle(&other)
+        .create()
+        .domain("shared.example.com")
+        .await?;
+    let post = |host: &Server, name: &str, domain: &str| {
+        app.post("/sites").acting_as(&owner).json(
+            json!({"server_id":host.public_id,"name":name,"domain":domain,"repository":"acme/shop",
+            "branch":"main","runtime":"rust","binary_name":"shop"}),
+        )
+    };
+    post(&server, "shop", &foreign.domain).await.assert_redirect();
+    app.assert_database_has("sites", json!({"team_id":team.id,"domain":foreign.domain}))
+        .await;
+    post(&second, "copy", &foreign.domain)
+        .await
+        .assert_status(422)
+        .assert_invalid_messages(&[("domain", "This domain is already taken.")]);
+    let neighbour = Site::factory()
+        .recycle(&other)
+        .for_(Site::server, &second)
+        .create()
+        .domain("busy.example.com")
+        .await?;
+    post(&second, "copy", &neighbour.domain)
+        .await
+        .assert_status(422)
+        .assert_invalid_messages(&[("domain", "This domain is already taken.")]);
     Ok(())
 }

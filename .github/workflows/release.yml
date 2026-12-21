@@ -90,7 +90,7 @@ jobs:
                   cp -a ops "$stage/ops"
                   # Reproducible: fixed order, owner and times (the tagged commit's time).
                   mtime=$(git log -1 --format=%ct)
-                  tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$mtime" \
+                  tar --exclude='ops/sokmo-helper' --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$mtime" \
                       -C "$stage" -cf - sokmo public resources ops | gzip -n -9 > "dist/$ASSET"
                   (cd dist && sha256sum "$ASSET" > SHA256SUMS)
                   cat dist/SHA256SUMS

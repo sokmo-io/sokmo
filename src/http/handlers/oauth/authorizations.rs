@@ -46,7 +46,7 @@ impl Authorization {
         }
         match &self.scope {
             Some(scope) => oauth::scope(scope).ok_or("invalid_scope"),
-            None => Ok(TokenScope::Admin),
+            None => Ok(TokenScope::Read),
         }
     }
 

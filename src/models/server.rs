@@ -269,6 +269,10 @@ impl ServerPolicy {
         team_access(user, server.team_id, TeamRole::can_manage).await
     }
 
+    pub async fn confirm_report(user: &User, server: &Server) -> laravel::Result<Access> {
+        team_access(user, server.team_id, |role| role == TeamRole::Owner).await
+    }
+
     pub async fn add_root_key(user: &User, server: &Server) -> laravel::Result<Access> {
         team_access(user, server.team_id, |role| role == TeamRole::Owner).await
     }

@@ -142,14 +142,6 @@ pub mod claims {
                 }
             };
             mark_verified(&mut current, &key).await?;
-            AuditLog::user(
-                &user,
-                "ssh_key.claim",
-                &current.name,
-                "succeeded",
-                Some(json!({ "key": key.name, "fingerprint": key.fingerprint })),
-            )
-            .await?;
             Ok(())
         })
         .await?;
@@ -166,6 +158,12 @@ async fn lock_server(user: &User, server: &Server) -> laravel::Result<Server> {
         .await?;
     if current.status != ServerStatus::Waiting || current.provision_step >= 4 {
         invalid!(ssh_key_id => "You can only add a root key before setup starts.");
+    }
+    if crate::models::ConnectToken::for_server(current.id)
+        .await?
+        .is_some_and(|token| token.confirmation().is_some())
+    {
+        invalid!(server => "Confirm the report address first.");
     }
     if current.ssh_user != "root" || current.ip_address.is_unspecified() {
         invalid!(ssh_key_id => "Connect the server as root first.");
@@ -188,7 +186,7 @@ async fn mark_verified(server: &mut Server, key: &SshKey) -> laravel::Result<()>
 async fn selected_key(user: &User, selection: ValidRequest<RootKey>) -> laravel::Result<SshKey> {
     let (input, request) = selection.into_parts();
     let Some(id) = input.ssh_key_id else {
-        return ssh_keys::save(user, request.validate().await?).await;
+        return ssh_keys::insert(user, request.validate().await?).await;
     };
     if input.name.is_some() || input.public_key.is_some() {
         invalid!(ssh_key_id => "Choose a saved key or paste a new one.");

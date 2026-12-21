@@ -211,6 +211,56 @@ export default function ServersShow({
             </>
         );
     }
+    if (waiting && connection?.confirmation) {
+        const { source, address: reported, nonce } = connection.confirmation;
+        return (
+            <>
+                <PageHeader
+                    icon="server"
+                    crumbs={[{ label: 'Servers', href: '/servers' }, { label: server.name }]}
+                    title="Confirm server address"
+                />
+                {nonce ? (
+                    <Banner tone="warning" title="The addresses don’t match">
+                        <p className="mb-3 break-words">
+                            The report came from {source} but the server says it is {reported}. Continue?
+                        </p>
+                        {startMessages.map(
+                            (message) =>
+                                message && (
+                                    <p role="alert" key={message}>
+                                        {message}
+                                    </p>
+                                ),
+                        )}
+                        <ActionBar cancel="/servers" busy={starting}>
+                            <Button
+                                variant="primary"
+                                loading={starting}
+                                onClick={() =>
+                                    router.post(
+                                        `/servers/${server.id}/connect/confirm`,
+                                        { nonce },
+                                        {
+                                            onStart: () => setStarting(true),
+                                            onFinish: () => setStarting(false),
+                                            onError: (errors) =>
+                                                setStartError(Object.values(errors)[0] ?? 'Reload and try again.'),
+                                        },
+                                    )
+                                }
+                            >
+                                Continue
+                            </Button>
+                        </ActionBar>
+                    </Banner>
+                ) : (
+                    <ReadOnlyNote>An owner needs to confirm the server address.</ReadOnlyNote>
+                )}
+                {canManage && <RemoveServerButton server={server} disabled={starting} />}
+            </>
+        );
+    }
     if ((waiting && connection) || accessBlocked) {
         return (
             <>

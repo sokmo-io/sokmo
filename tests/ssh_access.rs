@@ -1,9 +1,9 @@
 mod support;
 
-use app::models::{Server, Site, SiteSshKey, SshKey, TeamRole};
+use app::models::{AuditLog, Membership, Server, Site, SiteSshKey, SshKey, TeamRole};
 use app::services::remote::Remote;
 use app::services::ssh_keys;
-use laravel::model::update;
+use laravel::model::{joined, update};
 use laravel::testing::prelude::*;
 use sokmo_engine::FakeRunner;
 
@@ -279,6 +279,11 @@ async fn deleting_a_key_takes_it_off_every_site(app: Application) -> laravel::Re
         .acting_as(&owner)
         .await
         .assert_redirect_to("/settings/ssh-keys");
+    app.assert_database_has(
+        "audit_logs",
+        json!({"team_id":team.id,"action":"ssh_key.delete","target":site.domain,"result":"succeeded"}),
+    )
+    .await;
     assert!(SshKey::find(key.id).await?.is_none());
     assert_eq!(sent_keys(&runner), Vec::<String>::new());
 
@@ -485,5 +490,65 @@ async fn shared_ssh_access_reports_where_a_key_is_still_granted(app: Application
         .equals("ssh_access.shared_sites.0", &second.domain)
         .equals("ssh_access.keys.0.direct", false)
         .equals("ssh_access.keys.0.via.0", &second.domain);
+    Ok(())
+}
+
+#[laravel::test]
+async fn deleting_a_personal_key_keeps_other_teams_sites_and_errors_out_of_the_selected_diary(
+    app: Application,
+) -> laravel::Result<()> {
+    let _runner = support::FakeRemote::new()
+        .refusing("other team SSH failure")
+        .install(&app);
+    let (owner, selected) = support::owner().await?;
+    let (_, other) = support::owner().await?;
+    owner
+        .teams()
+        .attach((other.id, joined!(Membership { role: TeamRole::Admin })))
+        .await?;
+    app.post("/settings/ssh-keys")
+        .acting_as(&owner)
+        .form([("name", "Laptop"), ("public_key", KEY)])
+        .await
+        .assert_redirect();
+    let key = SshKey::first_where(SshKey::user_id.eq(owner.id)).await?.or_abort(404)?;
+    let site = Site::factory().recycle(&other).create().await?;
+    laravel::model::create!(SiteSshKey {
+        site_id: site.id,
+        ssh_key_id: key.id,
+        granted_by_id: Some(owner.id)
+    })
+    .await?;
+    app.delete(format!("/settings/ssh-keys/{}", key.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_redirect_to("/settings/ssh-keys");
+    assert_eq!(
+        AuditLog::query()
+            .filter(AuditLog::team_id.eq(selected.id))
+            .count()
+            .await?,
+        0
+    );
+    let entry = AuditLog::first_where(AuditLog::team_id.eq(other.id) & AuditLog::action.eq("ssh_key.delete"))
+        .await?
+        .or_abort(404)?;
+    assert_eq!(entry.target, site.domain);
+    assert_eq!(entry.result, "failed");
+    assert!(
+        entry.meta.unwrap()["reason"]
+            .as_str()
+            .unwrap()
+            .contains("other team SSH failure")
+    );
+    app.get("/audit")
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_dont_see(&site.domain)
+        .assert_dont_see("other team SSH failure")
+        .assert_inertia()
+        .has_count("entries", 0)
+        .etc();
     Ok(())
 }

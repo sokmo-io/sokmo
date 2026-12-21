@@ -206,11 +206,20 @@ async fn connecting_github_returns_to_the_original_server_and_domain(app: Applic
         .acting_as(&user)
         .await;
     first.assert_ok().assert_session_present("github.new_site");
-    app.get("/settings/github/installed?installation_id=77")
+    let api = laravel::http::client::fake()
+        .with("api.github.com/app/installations/77", json!({"id":77,"app_id":4242}))
+        .with("*", 404);
+    let link = first.assert_inertia().page().props["app"]["install_url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let state = link.split_once("?state=").unwrap().1;
+    app.get(format!("/settings/github/installed?installation_id=77&state={state}"))
         .acting_as(&user)
         .with_cookies_from(&first)
         .await
         .assert_redirect_to(format!("/sites/create?{params}"))
         .assert_session_missing("github.new_site");
+    api.assert_sent_count(1);
     Ok(())
 }

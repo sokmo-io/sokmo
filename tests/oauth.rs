@@ -70,7 +70,15 @@ async fn decide(app: &Application, user: &User, team: &Team, url: &str, scope: &
 }
 
 async fn code(app: &Application, user: &User, team: &Team, id: &str, scope: &str) -> String {
-    let response = decide(app, user, team, &authorize(id), scope, "allow").await;
+    let response = decide(
+        app,
+        user,
+        team,
+        &format!("{}&scope={scope}", authorize(id)),
+        scope,
+        "allow",
+    )
+    .await;
     response
         .assert_redirect_contains(CALLBACK)
         .assert_redirect_contains("state=a%26b");
@@ -324,8 +332,20 @@ async fn consent_enforces_workspace_role_requested_scope_and_denial(app: Applica
     let (owner, team) = support::owner().await?;
     let (member, other) = support::member(TeamRole::Deployer).await?;
     let url = authorize(&register(&app).await);
+    app.get(&url)
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("max_scope", "read")
+        .etc();
+    decide(&app, &owner, &team, &url, "admin", "allow")
+        .await
+        .assert_redirect_contains("error=invalid_scope");
+    decide(&app, &member, &other, &format!("{url}&scope=admin"), "admin", "allow")
+        .await
+        .assert_redirect_contains("error=access_denied");
     for (user, workspace, scope, decision) in [
-        (&member, &other, "admin", "allow"),
         (&member, &other, "read", "allow"),
         (&owner, &other, "read", "allow"),
         (&owner, &team, "read", "deny"),

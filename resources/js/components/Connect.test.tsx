@@ -456,3 +456,12 @@ it.each([390, 1440])('shows hosted sites before loading their sizes at %i px', (
         vi.unstubAllGlobals();
     }
 });
+
+it('shows the owner both addresses before continuing setup', () => {
+    const connection = { expires_at, reported: true, active: false, failures: [] };
+    const confirmation = { source: '198.51.100.7', address: '203.0.113.8', nonce: 'one-time' };
+    const html = view({ connection: { ...connection, confirmation } });
+    expect(html).toContain('The report came from 198.51.100.7 but the server says it is 203.0.113.8. Continue?');
+    expect(html).not.toContain('Continue setup');
+    expect(view({ connection: { ...connection, confirmation: {} } })).toContain('An owner needs to confirm');
+});

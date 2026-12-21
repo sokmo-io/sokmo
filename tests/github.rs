@@ -242,11 +242,19 @@ async fn registering_the_app_checks_the_state_and_stores_secrets_encrypted(app: 
     assert_eq!(GitHubApp::query().count().await?, 0);
     assert!(http.requests().is_empty());
 
-    app.get("/settings/github/callback?code=abc123&state=the-right-state")
+    let api = laravel::http::client::fake()
+        .with(
+            "https://api.github.com/app/installations/9191",
+            json!({"id":9191,"app_id":4242}),
+        )
+        .with("*", 404);
+    let callback = app
+        .get("/settings/github/callback?code=abc123&state=the-right-state")
         .acting_as(&user)
         .with_session(state)
-        .await
-        .assert_redirect_to("https://github.com/apps/sokmo-panel/installations/new")
+        .await;
+    callback
+        .assert_redirect_contains("https://github.com/apps/sokmo-panel/installations/new?state=")
         .assert_session_missing("github.manifest_state");
 
     let stored = GitHubApp::first_where(GitHubApp::team_id.eq(team.id))
@@ -260,10 +268,24 @@ async fn registering_the_app_checks_the_state_and_stores_secrets_encrypted(app: 
         .await?;
     assert!(!raw.unwrap_or_default().contains("PRIVATE KEY"));
 
-    app.get("/settings/github/installed?installation_id=9191&setup_action=install")
+    let state = callback.header("location").unwrap().split_once("?state=").unwrap().1;
+    let url = format!("/settings/github/installed?installation_id=9191&setup_action=install&state={state}");
+    let done = app.get(&url).acting_as(&user).with_cookies_from(&callback).await;
+    done.assert_redirect_to("/settings/github")
+        .assert_session_missing("github.install_state");
+    app.get(&url)
         .acting_as(&user)
+        .with_cookies_from(&done)
         .await
         .assert_redirect_to("/settings/github");
+    api.assert_sent_count(1);
+    api.assert_sent(|request| {
+        request.method() == "GET"
+            && request.url() == "https://api.github.com/app/installations/9191"
+            && request
+                .header("authorization")
+                .is_some_and(|value| value.starts_with("Bearer ") && value.split('.').count() == 3)
+    });
     let mut stored = GitHubApp::find_or_fail(stored.id).await?;
     assert_eq!(stored.installation_id, Some(9191));
     update!(stored {
@@ -390,5 +412,36 @@ async fn a_release_from_a_commit_finds_its_build_anywhere_in_the_repository(_app
             .contains("/actions/artifacts?per_page=100&name=sokmo-")
     );
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn installs_require_local_state_and_a_verified_app(app: Application) -> laravel::Result<()> {
+    let api = laravel::http::client::fake()
+        .with("api.github.com/app/installations/99", json!({"id":99,"app_id":111}))
+        .with("*", 404);
+    let (user, team) = support::owner().await?;
+    let github = support::github_app(&team).await?;
+    for (id, supplied) in [(99, None), (99, Some("wrong")), (99, Some("")), (100, Some(""))] {
+        let page = app.get("/settings/github").acting_as(&user).await;
+        let link = page.assert_ok().assert_inertia().page().props["app"]["install_url"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let state = link.split_once("?state=").unwrap().1;
+        let query = match supplied {
+            None => String::new(),
+            Some("") => format!("&state={state}"),
+            Some(s) => format!("&state={s}"),
+        };
+        app.get(format!("/settings/github/installed?installation_id={id}{query}"))
+            .acting_as(&user)
+            .with_cookies_from(&page)
+            .await
+            .assert_redirect_to("/settings/github")
+            .assert_session_missing("github.install_state");
+        assert_eq!(GitHubApp::find_or_fail(github.id).await?.installation_id, Some(77));
+    }
+    api.assert_sent_count(2);
     Ok(())
 }

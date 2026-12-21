@@ -141,6 +141,7 @@ const verbs: Record<string, Verb> = {
     'environment.reveal': verb('revealed a Config value on', 'reveal a Config value on'),
     'server.connect.create': verb('made an install command for', 'make an install command for'),
     create_connect_command: verb('made an install command for', 'make an install command for'),
+    'server.connect.confirm': verb('confirmed the address of', 'confirm the address of'),
     'server.connect.use': verb('connected the server', 'connect the server'),
     'server.agent': verb('installed the agent on', 'install the agent on'),
     'agent.update': verb('updated the agent on', 'update the agent on'),
@@ -184,6 +185,13 @@ function sentence(entry: AuditEntry): string {
     const target = untargeted.has(entry.action) ? '' : readableTarget(entry.target);
     const over = entry.actor_type === 'agent' ? ' over MCP' : '';
     const kind = resultKind(entry.result);
+    if (entry.action === 'server.connect.use' && entry.result === 'pending') {
+        return `reported a different source address for ${target}.`;
+    }
+    if (entry.action === 'ssh_key.delete' && entry.meta?.key) {
+        const verb = kind === 'failed' ? 'couldn’t remove' : 'removed';
+        return `${verb} the SSH key ${entry.meta.key} from ${target}.`;
+    }
     if (entry.action === 'ssh_key.claim') {
         return `saved the SSH key ${entry.meta?.key ?? ''} found on ${target}.`;
     }
