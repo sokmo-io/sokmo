@@ -12,7 +12,7 @@ vi.mock('@inertiajs/react', () => ({
     Link: 'a',
     router: mock,
     http: { getClient: () => mock },
-    usePage: () => ({ url: '/sites/shop?tab=database', props: {} }),
+    usePage: () => ({ url: location.pathname + location.search + location.hash, props: {} }),
     usePoll: () => mock,
     useForm: (data: object) => ({ data, errors: {} }),
 }));
@@ -65,11 +65,14 @@ let root: Root;
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.clearAllMocks();
+    mock.request.mockReset();
+    history.replaceState(null, '', '/sites/shop?tab=database');
     root = createRoot(document.body.appendChild(document.createElement('div')));
 });
 afterEach(() => {
     act(() => root.unmount());
     document.body.replaceChildren();
+    localStorage.clear();
     vi.unstubAllGlobals();
 });
 function click(label: string, selector = 'button') {
@@ -154,6 +157,41 @@ function journal(messages: string[], cursor: string | null, missing = false) {
         }),
     };
 }
+
+it('reopens a linked journal line and only remembers wrap and times across remounts', async () => {
+    mock.request.mockResolvedValue(journal(['ready', 'started'], 's=1'));
+    act(() => root.render(<Show {...props} />));
+    await act(async () => click('Logs'));
+    await act(async () => click('Worker'));
+    expect(location.search).toBe('?tab=logs&source=worker');
+    const tool = (label: string) => document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+    act(() => tool('Wrap long lines').click());
+    act(() => tool('Show times').click());
+    click('Live');
+    act(() => document.querySelector<HTMLAnchorElement>('a[aria-label="Line 2"]')!.click());
+    expect(location.hash).toBe('#L2');
+    expect(localStorage.getItem('sokmo:log-wrap')).toBe('off');
+    expect(localStorage.getItem('sokmo:log-times')).toBe('off');
+    expect(localStorage.length).toBe(2);
+
+    await act(async () => root.render(<Show key="reload" {...props} />));
+    expect(mock.request.mock.lastCall?.[0].url).toBe('/sites/shop/logs?source=worker&lines=200');
+    expect(document.querySelector('#L2')?.classList.contains('bg-info-muted')).toBe(true);
+    expect(tool('Wrap long lines').getAttribute('aria-pressed')).toBe('false');
+    expect(tool('Show times').getAttribute('aria-pressed')).toBe('false');
+    const live = Array.from(document.querySelectorAll('button')).find((button) => button.textContent === 'Live');
+    expect(live?.getAttribute('aria-pressed')).toBe('false');
+    await act(async () => click('Web'));
+    expect(location.search).toBe('?tab=logs');
+    expect(location.hash).toBe('');
+});
+
+it('falls back to the web journal for an unknown source', async () => {
+    history.replaceState(null, '', '/sites/shop?tab=logs&source=unknown');
+    mock.request.mockResolvedValueOnce(journal(['ready'], 's=1'));
+    await act(async () => root.render(<Show {...props} />));
+    expect(mock.request.mock.calls[0][0].url).toBe('/sites/shop/logs?source=web&lines=200');
+});
 
 it('reads the selected journal and filters framework levels, panics and stack frames', async () => {
     const request = mock.request

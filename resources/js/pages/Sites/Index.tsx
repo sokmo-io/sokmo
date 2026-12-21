@@ -20,6 +20,7 @@ import { previewDeploy } from '@/components/deploy/DeployDialog';
 import { useChangedKeys } from '@/hooks/useChanges';
 import { useHotkey, useListNav } from '@/hooks/useHotkeys';
 import { useLivePoll } from '@/hooks/useLivePoll';
+import { usePersistentChoice } from '@/hooks/usePersistentChoice';
 import { useUrlState } from '@/hooks/useUrlState';
 import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
@@ -29,7 +30,8 @@ import type { SiteRow, SiteStatus } from '@/types/models';
 import type { SitesIndexPageProps } from '@/types/pages';
 
 type StatusFilter = 'all' | SiteStatus;
-type SortKey = 'problems' | 'name' | 'status' | 'response' | 'deploy';
+const sortKeys = ['problems', 'name', 'status', 'response', 'deploy'] as const;
+type SortKey = (typeof sortKeys)[number];
 
 const filters: Array<{ value: StatusFilter; label: string }> = [
     { value: 'all', label: 'All' },
@@ -68,7 +70,8 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
     const [query, setQuery] = useUrlState('q', '');
     const [status, setStatusRaw] = useUrlState('status', 'all');
     const [server, setServer] = useUrlState('server', '');
-    const [sort, setSort] = useUrlState('sort', 'problems');
+    const [urlSort, setUrlSort] = useUrlState('sort', '');
+    const [savedSort, saveSort] = usePersistentChoice('sokmo:sites-sort', sortKeys, 'problems');
     const deferredQuery = useDeferredValue(query);
     const searchRef = useRef<HTMLInputElement>(null);
     const sentinel = useRef<HTMLDivElement>(null);
@@ -115,9 +118,12 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
     }, [sites, server]);
 
     const statusFilter = (filters.some((f) => f.value === status) ? status : 'all') as StatusFilter;
-    const sortKey = (
-        ['problems', 'name', 'status', 'response', 'deploy'].includes(sort) ? sort : 'problems'
-    ) as SortKey;
+    const sortKey = urlSort ? (sortKeys.find((key) => key === urlSort) ?? 'problems') : savedSort;
+
+    function setSort(next: SortKey) {
+        setUrlSort(next);
+        saveSort(next);
+    }
 
     const shown = useMemo(() => {
         const words = deferredQuery.toLowerCase().split(/\s+/).filter(Boolean);

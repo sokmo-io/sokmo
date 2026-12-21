@@ -13,6 +13,7 @@ import {
     type ReactNode,
 } from 'react';
 
+import { usePersistentChoice } from '@/hooks/usePersistentChoice';
 import { cn } from '@/lib/cn';
 import { formatClock } from '@/lib/format';
 import type { LogKind, LogLine } from '@/types/models';
@@ -402,6 +403,7 @@ function isTyping(target: EventTarget | null): boolean {
 }
 
 type Level = 'all' | 'warn' | 'err';
+const toggleChoices = ['on', 'off'] as const;
 
 const toolButton =
     'inline-flex size-7 shrink-0 items-center justify-center rounded-md text-code-muted transition-colors duration-100 hover:bg-code-line hover:text-code-fg disabled:pointer-events-none disabled:opacity-40 aria-pressed:bg-code-line aria-pressed:text-code-fg pointer-coarse:size-9';
@@ -432,8 +434,9 @@ export function LogViewer({
     );
     const [query, setQuery] = useState('');
     const [level, setLevel] = useState<Level>('all');
-    const [wrap, setWrap] = useState(true);
-    const [showTime, setShowTime] = useState(true);
+    const [wrap, setWrap] = usePersistentChoice('sokmo:log-wrap', toggleChoices, 'on');
+    const [times, setTimes] = usePersistentChoice('sokmo:log-times', toggleChoices, 'on');
+    const showTime = times === 'on';
     const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
     const [selection, setSelection] = useState<LineRange | null>(null);
     const [anchor, setAnchor] = useState<number | null>(null);
@@ -503,7 +506,7 @@ export function LogViewer({
 
     const rows = useMemo(() => buildRows(lines, indices, expanded, reveal), [lines, indices, expanded, reveal]);
     const virtual = rows.length > VIRTUAL_AFTER;
-    const wrapped = wrap && !virtual;
+    const wrapped = wrap === 'on' && !virtual;
     const digits = String(Math.max(lineNumber(lines, lines.length - 1), 1)).length;
     const firstError = useMemo(() => lines.findIndex((line) => line.kind === 'err'), [lines]);
 
@@ -958,7 +961,7 @@ export function LogViewer({
                         type="button"
                         aria-pressed={wrapped}
                         disabled={virtual}
-                        onClick={() => setWrap((value) => !value)}
+                        onClick={() => setWrap(wrapped ? 'off' : 'on')}
                         aria-label="Wrap long lines"
                         title={virtual ? 'Wrapping is off for logs this long' : 'Wrap long lines'}
                         className={toolButton}
@@ -968,7 +971,7 @@ export function LogViewer({
                     <button
                         type="button"
                         aria-pressed={showTime}
-                        onClick={() => setShowTime((value) => !value)}
+                        onClick={() => setTimes(showTime ? 'off' : 'on')}
                         aria-label="Show times"
                         title="Show times"
                         className={cn(toolButton, 'max-sm:hidden')}

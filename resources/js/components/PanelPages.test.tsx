@@ -6,7 +6,9 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import SiteShow from '@/pages/Sites/Show';
+import Overview from '@/pages/Overview';
 import SitesIndex from '@/pages/Sites/Index';
+import AgentsIndex from '@/pages/Agents/Index';
 import Audit from '@/pages/Audit/Index';
 import ErrorPage from '@/pages/Error';
 import Authorize from '@/pages/OAuth/Authorize';
@@ -17,7 +19,7 @@ import { RepositoryPicker } from './SiteSource';
 const startPoll = vi.hoisted(() => vi.fn());
 const page = vi.hoisted(() => ({
     url: '/settings/notifications',
-    flash: {} as { secret?: string },
+    flash: {} as { secret?: string; token?: string },
     props: {
         auth: { user: { name: 'Ada' } },
         team: { id: 'active' },
@@ -45,6 +47,8 @@ afterEach(() => {
     vi.useRealTimers();
     page.flash = {};
     page.url = '/settings/notifications';
+    localStorage.clear();
+    history.replaceState(null, '', '/');
 });
 
 function click(label: string) {
@@ -70,6 +74,23 @@ it('keeps a webhook secret in the card across polls until dismissed and accepts 
     expect(document.body.textContent).toContain('rotated-secret');
     click('I have copied it');
     expect(document.querySelector('#secret-title')).toBeNull();
+    expect(localStorage.length).toBe(0);
+});
+
+it('remembers only the MCP client tab when a new token is shown', () => {
+    page.url = '/agents';
+    page.flash = { token: 'one-time-token' };
+    const agents = <AgentsIndex grants={[]} tokens={[]} tools={[]} mcp_url="https://panel.test/mcp" can_manage />;
+    act(() => root.render(agents));
+    expect(document.body.textContent).toContain('one-time-token');
+    click('Codex');
+    expect(localStorage.getItem('sokmo:mcp-client')).toBe('codex');
+    expect(localStorage.length).toBe(1);
+    act(() => root.render(null));
+    page.flash = {};
+    act(() => root.render(agents));
+    expect(document.querySelector('[role=tab][aria-selected=true]')?.textContent).toBe('Codex');
+    expect(document.body.textContent).not.toContain('one-time-token');
 });
 
 it('keeps the Diary chart independent of results and resets pagination when filters change', async () => {
@@ -241,6 +262,69 @@ const listedSite = {
     server_name: 'web',
     repository: 'team/shop',
 } as const;
+
+it('restores the selected deploy history on Overview', () => {
+    page.url = '/';
+    const overview = (
+        <Overview
+            servers={[
+                {
+                    id: 'web',
+                    name: 'web',
+                    role: 'app_database',
+                    status: 'ready',
+                    provider: 'custom',
+                    ip_address: '192.0.2.1',
+                    size_label: null,
+                    provision_step: 8,
+                    sites: [listedSite],
+                },
+            ]}
+            diary={[]}
+            summary={{
+                sites_up: 1,
+                sites_total: 1,
+                servers_total: 1,
+                servers_provisioning: 0,
+                deploys_today: 1,
+                rollbacks_today: 0,
+            }}
+            deploys_per_day={Array.from({ length: 14 }, (_, i) => ({
+                date: `2026-12-${10 + i}`,
+                succeeded: 1,
+                failed: 0,
+            }))}
+        />
+    );
+    act(() => root.render(overview));
+    click('7d');
+    expect(localStorage.getItem('sokmo:overview-range')).toBe('7d');
+    act(() => root.render(null));
+    act(() => root.render(overview));
+    expect(document.body.textContent).toContain('7 in 7 days');
+});
+
+it('uses the saved Sites sort only without a URL sort and remembers explicit choices', () => {
+    function open(url: string) {
+        page.url = url;
+        history.replaceState(null, '', url);
+        act(() => root.render(<SitesIndex key={url} sites={[listedSite]} />));
+        return document.querySelector<HTMLButtonElement>('button[aria-label="Response time"]')!;
+    }
+    localStorage.setItem('sokmo:sites-sort', 'response');
+    expect(open('/sites').getAttribute('aria-pressed')).toBe('true');
+    expect(open('/sites?sort=problems').getAttribute('aria-pressed')).toBe('false');
+    const response = open('/sites?sort=name&status=up');
+    expect(response.getAttribute('aria-pressed')).toBe('false');
+    expect(localStorage.getItem('sokmo:sites-sort')).toBe('response');
+    click('Deployed');
+    expect(location.search).toBe('?sort=deploy&status=up');
+    expect(localStorage.getItem('sokmo:sites-sort')).toBe('deploy');
+    click('Deployed');
+    expect(location.search).toBe('?sort=problems&status=up');
+    expect(localStorage.length).toBe(0);
+});
+
 it('explains the response sort and how to return to problems first', () => {
     page.url = '/sites';
     act(() => root.render(<SitesIndex sites={[listedSite]} />));

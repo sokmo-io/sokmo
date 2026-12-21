@@ -16,6 +16,7 @@ import { Time } from '@/components/Time';
 import { SettingsLayout } from '@/layouts/SettingsLayout';
 import { useFlash } from '@/hooks/useFlash';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
+import { usePersistentChoice } from '@/hooks/usePersistentChoice';
 import { cn } from '@/lib/cn';
 import type { AccessToken, McpTool, TokenScope } from '@/types/models';
 import type { AgentsIndexPageProps, ConnectedApp } from '@/types/pages';
@@ -509,6 +510,8 @@ const CLIENTS: Array<{ key: ClientKey; label: string; where: string }> = [
     },
 ];
 
+const clientKeys = CLIENTS.map((client) => client.key);
+
 /** The config for each client, with the URL filled in and a placeholder where the token goes. */
 function snippet(client: ClientKey, url: string): string {
     switch (client) {
@@ -539,7 +542,7 @@ function snippet(client: ClientKey, url: string): string {
 }
 
 function ConnectClient({ url }: { url: string }) {
-    const [active, setActive] = useState<ClientKey>('claude');
+    const [active, setActive] = usePersistentChoice('sokmo:mcp-client', clientKeys, 'claude');
     const id = useId();
     const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
     const client = CLIENTS.find((item) => item.key === active) ?? CLIENTS[0];
