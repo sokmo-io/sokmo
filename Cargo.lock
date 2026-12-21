@@ -4963,7 +4963,7 @@ dependencies = [
 
 [[package]]
 name = "sokmo-agent"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "anyhow",
  "libc",

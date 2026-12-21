@@ -203,11 +203,7 @@ pub fn journal(site: &SiteTarget, kind: DaemonKind, lines: u32, agent: bool) -> 
     RemoteCommand {
         key: "site.journal".to_owned(),
         script: if agent {
-            let source = match kind {
-                DaemonKind::Web => "web",
-                DaemonKind::Worker => "worker",
-                DaemonKind::Scheduler => "scheduler",
-            };
+            let source = journal_source(kind);
             format!("{HELPER} journal {} {source} {}", site.id, lines.clamp(1, 500))
         } else {
             format!(
@@ -217,6 +213,53 @@ pub fn journal(site: &SiteTarget, kind: DaemonKind, lines: u32, agent: bool) -> 
             )
         },
         display: format!("journalctl -t {tag} -n {lines}"),
+        stdin: None,
+        timeout: Duration::from_secs(30),
+    }
+}
+
+fn journal_source(kind: DaemonKind) -> &'static str {
+    match kind {
+        DaemonKind::Web => "web",
+        DaemonKind::Worker => "worker",
+        DaemonKind::Scheduler => "scheduler",
+    }
+}
+
+pub fn journal_entries(
+    site: &SiteTarget,
+    kind: DaemonKind,
+    lines: u32,
+    since: Option<&str>,
+    agent: bool,
+) -> RemoteCommand {
+    let source = journal_source(kind);
+    let script = if agent {
+        let cursor = since.map(|s| format!(" {}", quote(s))).unwrap_or_default();
+        format!("{HELPER} journal {} {source} {lines} json{cursor}", site.id)
+    } else {
+        let unit = match kind {
+            DaemonKind::Web => site.web_unit(),
+            DaemonKind::Worker => site.worker_units()[0].clone(),
+            DaemonKind::Scheduler => site.scheduler_unit(),
+        };
+        let cursor = since
+            .map(|s| format!(" --after-cursor {}", quote(s)))
+            .unwrap_or_default();
+        format!(
+            r#"uid=$(id -u {}) || exit 1
+if [ "$(systemctl show --property=LoadState --value {})" = not-found ]; then echo not-found; fi
+exec journalctl --no-pager -o json -n {lines} --quiet --output-fields=MESSAGE,_SYSTEMD_UNIT{cursor} "_UID=$uid" -t {}
+"#,
+            quote(&site.user),
+            quote(&unit),
+            quote(&kind.journal_tag(site.slug()))
+        )
+    };
+    RemoteCommand {
+        key: "site.journal".to_owned(),
+        script,
+        display: format!("journalctl {source} -n {lines}"),
         stdin: None,
         timeout: Duration::from_secs(30),
     }
@@ -352,6 +395,10 @@ mod agent_tests {
         assert_eq!(
             journal(&site, DaemonKind::Worker, 10, true).script,
             format!("{HELPER} journal 42 worker 10")
+        );
+        assert_eq!(
+            journal_entries(&site, DaemonKind::Worker, 2000, Some("s=abc;i=1"), true).script,
+            format!("{HELPER} journal 42 worker 2000 json 's=abc;i=1'")
         );
         assert!(unit_states(&site, false).script.contains("'app-scheduler.timer'"));
         let restart = restart_unit(&site, DaemonKind::Worker, true).unwrap();

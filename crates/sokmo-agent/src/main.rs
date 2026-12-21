@@ -125,6 +125,8 @@ fn main() -> Result<()> {
     let id: u64 = match args.as_slice() {
         ["unit", id, _, _]
         | ["journal", id, _, _]
+        | ["journal", id, _, _, "json"]
+        | ["journal", id, _, _, "json", _]
         | ["site", "remove", id]
         | ["site", "keys", id]
         | ["db", "create", id] => id.parse()?,
@@ -144,7 +146,7 @@ fn main() -> Result<()> {
     ensure!(data.is_empty(), "Unexpected input");
     match args.as_slice() {
         ["unit", _, verb, kind] => unit(&System, &site, verb, kind),
-        ["journal", _, kind, lines] => journal(&System, &site, record.uid, kind, lines.parse()?),
+        ["journal", _, kind, lines, options @ ..] => journal(&System, &site, record.uid, kind, lines.parse()?, options),
         _ => bail!("Unknown operation"),
     }
 }
@@ -764,18 +766,46 @@ fn unit(host: &impl Host, site: &SiteTarget, verb: &str, kind: &str) -> Result<(
     }
 }
 
-fn journal(host: &impl Host, site: &SiteTarget, uid: u32, kind: &str, lines: u32) -> Result<()> {
+fn journal(host: &impl Host, site: &SiteTarget, uid: u32, kind: &str, lines: u32, options: &[&str]) -> Result<()> {
     let mut filters = vec![format!("_UID={uid}")];
-    match kind {
-        "web" => filters.push(format!("_SYSTEMD_UNIT={}", site.web_unit())),
-        "worker" => filters.extend(site.worker_units().iter().map(|u| format!("_SYSTEMD_UNIT={u}"))),
-        "scheduler" => filters.push(format!("SYSLOG_IDENTIFIER={}-scheduler", site.slug())),
+    let unit = match kind {
+        "web" => {
+            filters.push(format!("_SYSTEMD_UNIT={}", site.web_unit()));
+            site.web_unit()
+        }
+        "worker" => {
+            let units = site.worker_units();
+            filters.extend(units.iter().map(|u| format!("_SYSTEMD_UNIT={u}")));
+            units.first().context("No workers")?.clone()
+        }
+        "scheduler" => {
+            filters.push(format!("SYSLOG_IDENTIFIER={}-scheduler", site.slug()));
+            site.scheduler_unit()
+        }
         _ => bail!("Unknown journal"),
-    }
+    };
     let limit = lines.clamp(1, 2000).to_string();
-    let mut args = vec!["--no-pager", "-o", "short-iso", "-n", &limit];
+    let format = if options.is_empty() { "short-iso" } else { "json" };
+    let mut args = vec!["--no-pager", "-o", format, "-n", &limit];
+    if !options.is_empty() {
+        args.extend(["--quiet", "--output-fields=MESSAGE,_SYSTEMD_UNIT"]);
+        if let Some(cursor) = options.get(1) {
+            ensure!(sokmo_engine::agent::valid_journal_cursor(cursor), "Invalid cursor");
+            args.extend(["--after-cursor", cursor]);
+        }
+    }
     args.extend(filters.iter().map(String::as_str));
-    print!("{}", host.exec("/usr/bin/journalctl", &args)?);
+    let output = host.exec("/usr/bin/journalctl", &args)?;
+    if options == ["json"]
+        && output.trim().is_empty()
+        && host
+            .exec(SYSTEMCTL, &["show", "--property=LoadState", "--value", &unit])?
+            .trim()
+            == "not-found"
+    {
+        println!("not-found");
+    }
+    print!("{output}");
     Ok(())
 }
 

@@ -80,7 +80,7 @@ function click(label: string, selector = 'button') {
 it('opens Database, gates the tunnel by personal access and refreshes statistics', () => {
     act(() => root.render(<Show {...props} />));
     expect(document.querySelector('nav[aria-label="Site sections"]')?.textContent).toBe(
-        'OverviewDeploymentsEnvironmentDatabaseQueueSettings',
+        'OverviewDeploymentsLogsEnvironmentDatabaseQueueSettings',
     );
     expect(document.body.textContent).toContain('PostgreSQL 18');
     expect(document.body.textContent).toContain('public.jobs');
@@ -139,4 +139,124 @@ it('escapes job text and asks before retrying all jobs', () => {
     expect(document.querySelector('dialog[open]')?.textContent).toContain('Retry all failed jobs?');
     click('Retry all', 'dialog[open] button');
     expect(mock.post).toHaveBeenCalledWith('/sites/shop/queue', { action: 'retry_all' }, expect.anything());
+});
+
+function journal(messages: string[], cursor: string | null, missing = false) {
+    return {
+        ok: true,
+        json: async () => ({
+            lines: messages.map((msg) => ({ t: '2026-12-21T00:00:00Z', msg })),
+            cursor,
+            missing,
+        }),
+    };
+}
+
+it('reads the selected journal and filters framework levels, panics and stack frames', async () => {
+    const fetch = vi
+        .fn()
+        .mockResolvedValueOnce(journal(['web ready'], 's=1'))
+        .mockResolvedValueOnce(
+            journal(
+                [
+                    '@1 2026-12-21T00:00:00.000000Z  WARN app: slow',
+                    '@2 time=2026-12-21T00:00:00Z level=ERROR msg="failed"',
+                    '@2 time=2026-12-21T00:00:00Z level=WARN msg="error recovered"',
+                    '@2 panic: broken',
+                    '@2 stack backtrace:',
+                    '@2     0: app::run',
+                    '@1 {"level":"warning","message":"retry"}',
+                ],
+                's=2',
+            ),
+        )
+        .mockResolvedValueOnce(journal([], null, true));
+    vi.stubGlobal('fetch', fetch);
+    act(() => root.render(<Show {...props} />));
+    await act(async () => click('Logs'));
+    expect(location.search).toBe('?tab=logs');
+    expect(fetch.mock.calls[0][0]).toBe('/sites/shop/logs?source=web&lines=200');
+    expect(document.body.textContent).toContain('web ready');
+    await act(async () => click('Worker'));
+    expect(fetch.mock.calls[1][0]).toContain('source=worker');
+    expect(document.body.textContent).not.toContain('web ready');
+    expect(document.querySelector('[aria-label^="Download store-worker-"]')).toBeTruthy();
+    const filters = document.querySelectorAll<HTMLButtonElement>('[aria-label="Show lines"] button');
+    act(() => filters[1].click());
+    const log = document.querySelector('[role="log"]')!;
+    expect(log.textContent).toContain('slow');
+    expect(log.textContent).toContain('retry');
+    expect(log.textContent).toContain('error recovered');
+    expect(log.textContent).not.toContain('failed');
+    act(() => filters[2].click());
+    expect(log.textContent).toContain('failed');
+    expect(log.textContent).toContain('panic');
+    expect(log.textContent).toContain('app::run');
+    expect(log.textContent).not.toContain('slow');
+    await act(async () => click('Scheduler'));
+    expect(document.body.textContent).toContain('No scheduler unit');
+});
+
+it('polls only a visible live tab and keeps the cursor across idle polls', async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    try {
+        const fetch = vi
+            .fn()
+            .mockResolvedValueOnce(journal(['first'], 's=a;i=1'))
+            .mockResolvedValueOnce(journal([], null))
+            .mockResolvedValueOnce(journal(['second'], 's=a;i=2'))
+            .mockResolvedValueOnce(journal([], null));
+        vi.stubGlobal('fetch', fetch);
+        act(() => root.render(<Show {...props} />));
+        await act(async () => click('Logs'));
+        const tick = () =>
+            act(async () => {
+                await vi.advanceTimersByTimeAsync(3000);
+            });
+        await tick();
+        expect(fetch).toHaveBeenCalledTimes(1);
+        click('Live');
+        hidden.mockReturnValue(true);
+        await tick();
+        expect(fetch).toHaveBeenCalledTimes(1);
+        hidden.mockReturnValue(false);
+        await tick();
+        await tick();
+        expect(fetch.mock.calls[1][0]).toContain('since=s%3Da%3Bi%3D1');
+        expect(fetch.mock.calls[2][0]).toBe(fetch.mock.calls[1][0]);
+        expect(document.querySelector('[role="log"]')?.textContent).toMatch(/first.*second/);
+        click('Live');
+        await tick();
+        expect(fetch).toHaveBeenCalledTimes(3);
+        click('Live');
+        await act(async () => click('Worker'));
+        expect(fetch.mock.calls[3][0]).toBe('/sites/shop/logs?source=worker&lines=200');
+        expect(document.body.textContent).toContain('No log lines yet');
+        click('Database');
+        await tick();
+        expect(fetch).toHaveBeenCalledTimes(4);
+    } finally {
+        hidden.mockRestore();
+        vi.useRealTimers();
+    }
+});
+
+it('loads a larger tail without duplicating lines or folding different workers together', async () => {
+    const messages = Array.from({ length: 200 }, (_, i) => `@${1 + (i % 2)} job ${i}`);
+    const fetch = vi
+        .fn()
+        .mockResolvedValueOnce(journal([], null))
+        .mockResolvedValueOnce(journal(messages, 's=c'))
+        .mockResolvedValueOnce(journal(['@1 older', ...messages], 's=c'));
+    vi.stubGlobal('fetch', fetch);
+    act(() => root.render(<Show {...props} />));
+    await act(async () => click('Logs'));
+    await act(async () => click('Worker'));
+    expect(document.querySelectorAll('[data-line]')).toHaveLength(200);
+    await act(async () => click('Load more'));
+    expect(fetch.mock.calls[2][0]).toBe('/sites/shop/logs?source=worker&lines=400');
+    expect(document.querySelectorAll('[data-line]')).toHaveLength(201);
+    expect(document.querySelector('[data-line="1"]')?.textContent).toContain('@1 older');
+    expect(document.body.textContent).not.toContain('Load more');
 });

@@ -34,6 +34,7 @@ import { formatDuration, plural, shortSha } from '@/lib/format';
 import { ariaKeys, withShortcut } from '@/lib/hotkeys';
 import { isHostKeyMismatch } from '@/lib/hostKey';
 import { DatabasePanel } from '@/pages/Sites/Database';
+import { LogsPanel } from '@/pages/Sites/Logs';
 import { QueuePanel, WorkerDetail } from '@/pages/Sites/Queue';
 import { EnvironmentPanel } from '@/pages/Sites/Environment';
 import { deploymentLook, lookFor, processStatus, siteStatus, type IconName } from '@/lib/status';
@@ -459,6 +460,8 @@ export default function SitesShow({
                         <ReleaseLineage deployments={deployments} liveSha={site.release_sha} repo={site.repository} />
                     )}
                 </section>
+            ) : tab === 'logs' ? (
+                <LogsPanel key={site.id} siteId={site.id} name={site.name} />
             ) : tab === 'environment' ? (
                 <EnvironmentPanel site={site} keys={env_keys} can_manage={can_manage} />
             ) : tab === 'database' ? (
@@ -757,13 +760,14 @@ function liveDeploymentHref(deployments: DeploymentRow[], sha: string): string |
     return live ? `/deployments/${live.id}` : undefined;
 }
 
-type SiteTab = 'overview' | 'deployments' | 'environment' | 'database' | 'queue' | 'settings';
+type SiteTab = 'overview' | 'deployments' | 'logs' | 'environment' | 'database' | 'queue' | 'settings';
 
 /** The active tab is kept in the URL (?tab=). */
 function SiteTabs({ tab, onTab, releases }: { tab: string; onTab: (tab: SiteTab) => void; releases: number }) {
     const tabs: Array<{ value: SiteTab; label: string; count?: number; keys?: string }> = [
         { value: 'overview', label: 'Overview' },
         { value: 'deployments', label: 'Deployments', count: releases },
+        { value: 'logs', label: 'Logs' },
         { value: 'environment', label: 'Environment', keys: 'e' },
         { value: 'database', label: 'Database' },
         { value: 'queue', label: 'Queue' },
@@ -772,9 +776,24 @@ function SiteTabs({ tab, onTab, releases }: { tab: string; onTab: (tab: SiteTab)
     const current = tabs.some((t) => t.value === tab) ? tab : 'overview';
     const base =
         'tap-compact relative -mb-px flex h-10 shrink-0 items-center justify-center gap-1.5 border-b-2 px-1 text-[12.5px] whitespace-nowrap transition-colors duration-[120ms]';
+    const row = useRef<HTMLElement>(null);
+    // On a phone the row scrolls sideways: keep the open tab in view, also when the page opens on it.
+    useEffect(() => {
+        const active = row.current?.querySelector<HTMLElement>('[aria-current="page"]');
+        if (!active || !row.current) return;
+        const { left, right } = active.getBoundingClientRect();
+        const box = row.current.getBoundingClientRect();
+        if (left < box.left || right > box.right) {
+            row.current.scrollTo({
+                left: row.current.scrollLeft + (left - box.left) - (box.width - (right - left)) / 2,
+                behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+            });
+        }
+    }, [current]);
     return (
         // On narrow screens the tabs scroll sideways.
         <nav
+            ref={row}
             aria-label="Site sections"
             className="-mx-4 flex gap-5 overflow-x-auto border-b border-line px-4 [scrollbar-width:none] sm:mx-0 sm:px-0"
         >

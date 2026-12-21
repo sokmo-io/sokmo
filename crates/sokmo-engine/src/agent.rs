@@ -11,6 +11,15 @@ pub const HELPER: &str = "sudo -n /usr/sbin/sokmo-agent";
 /// Reject incompatible helpers before switching login.
 pub const PROTOCOL: u32 = 1;
 
+/// Journal cursors are opaque, bounded tokens, never command options.
+pub fn valid_journal_cursor(cursor: &str) -> bool {
+    !cursor.is_empty()
+        && cursor.len() <= 512
+        && cursor
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'=' | b';'))
+}
+
 /// The site settings the agent needs to render its own templates.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

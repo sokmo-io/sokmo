@@ -86,7 +86,7 @@ const FOLLOW_SLACK = 40;
 
 /** Lines that differ only by their numbers ("try 3 of 15") share a key, so a run of them folds. */
 function foldKey(line: LogLine): string {
-    return `${line.kind}\u0000${line.msg.replace(/\d+/g, '#')}`;
+    return `${line.kind}\u0000${line.msg.replace(/^@\d+ |\d+/g, (part) => (part.startsWith('@') ? part : '#'))}`;
 }
 
 type Row =
@@ -399,15 +399,23 @@ const toolButton =
 
 export interface LogViewerProps {
     lines: LogLine[];
-    /** The deploy is running: follow new lines, and announce them politely. */
+    /** Follow new lines and announce them politely. */
     live?: boolean;
+    startAtEnd?: boolean;
     /** The name a download is saved under, e.g. "shop.example.com-e19c3f4.log". */
     fileName: string;
     label?: string;
     className?: string;
 }
 
-export function LogViewer({ lines, live = false, fileName, label = 'Deploy log', className }: LogViewerProps) {
+export function LogViewer({
+    lines,
+    live = false,
+    startAtEnd = live,
+    fileName,
+    label = 'Deploy log',
+    className,
+}: LogViewerProps) {
     const rowHeight = useSyncExternalStore(
         watchRowHeight,
         () => (window.matchMedia('(width < 1024px)').matches ? 44 : 22),
@@ -432,7 +440,8 @@ export function LogViewer({ lines, live = false, fileName, label = 'Deploy log',
     const scroller = useRef<HTMLDivElement>(null);
     const search = useRef<HTMLInputElement>(null);
     const pendingScroll = useRef<{ line: number; page: boolean } | null>(null);
-    const seen = useRef(lines.length);
+    const lastNumber = lines.at(-1)?.n ?? lines.length;
+    const seen = useRef(lastNumber);
 
     const q = query.trim().toLowerCase();
     const counts = useMemo(() => {
@@ -606,8 +615,8 @@ export function LogViewer({ lines, live = false, fileName, label = 'Deploy log',
 
     // Follow mode: new lines scroll into view while at the bottom; otherwise they are counted.
     useLayoutEffect(() => {
-        const added = lines.length - seen.current;
-        seen.current = lines.length;
+        const added = lastNumber - seen.current;
+        seen.current = lastNumber;
         const box = scroller.current;
         if (!live || added <= 0 || !box) {
             return;
@@ -617,12 +626,12 @@ export function LogViewer({ lines, live = false, fileName, label = 'Deploy log',
         } else {
             setNewLines((count) => count + added);
         }
-    }, [lines.length, live, following]);
+    }, [lastNumber, live, following]);
 
-    // A live log opens at its newest line, unless the address points at one.
+    // A tail opens at its newest line, unless the address points at one.
     useLayoutEffect(() => {
         const box = scroller.current;
-        if (live && box && !parseLineHash(window.location.hash)) {
+        if (startAtEnd && box && !parseLineHash(window.location.hash)) {
             box.scrollTop = box.scrollHeight;
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -897,7 +906,7 @@ export function LogViewer({ lines, live = false, fileName, label = 'Deploy log',
 
                 <span aria-hidden="true" className="mx-1 h-4 w-px bg-code-line max-sm:hidden" />
 
-                <div role="group" aria-label="Show lines" className="flex items-center gap-0.5">
+                <div role="group" aria-label="Show lines" className="flex flex-wrap items-center gap-0.5">
                     {levels.map((item) => (
                         <button
                             key={item.key}
@@ -921,7 +930,7 @@ export function LogViewer({ lines, live = false, fileName, label = 'Deploy log',
                     ))}
                 </div>
 
-                <div className="ml-auto flex items-center gap-0.5">
+                <div className="ml-auto flex flex-wrap items-center justify-end gap-0.5">
                     {firstError >= 0 && (
                         <button
                             type="button"
