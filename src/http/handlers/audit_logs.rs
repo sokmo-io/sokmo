@@ -4,10 +4,16 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::Serialize;
 
+use crate::http::daily;
 use crate::http::resources::{AuditDetail, AuditTarget};
 use crate::models::{ActorType, AuditLog, Team, User};
 
-const ENTRIES_SHOWN: u64 = 200;
+#[laravel::query]
+pub struct Filters {
+    actor: Option<ActorType>,
+    result: Option<String>,
+    q: Option<String>,
+}
 
 #[derive(Serialize)]
 struct Entry {
@@ -24,16 +30,37 @@ struct Entry {
     meta: Option<AuditDetail>,
 }
 
-pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
+pub async fn index(Authenticated(user): Authenticated<User>, Query(filters): Query<Filters>) -> laravel::Result<Page> {
     let team = Team::current(&user).await?;
+    let team_id = team.id;
+    let mut logs = AuditLog::query().filter(AuditLog::team_id.eq(team_id));
+    if let Some(actor) = filters.actor {
+        logs = logs.filter(AuditLog::actor_type.eq(actor));
+    }
+    logs = match filters.result.as_deref() {
+        Some("failed") => logs.filter(AuditLog::result.is_in(["failed", "error"])),
+        Some("denied") => logs.filter(AuditLog::result.is_in(["denied", "rejected", "forbidden", "unauthorized"])),
+        _ => logs,
+    };
+    for word in filters.q.as_deref().unwrap_or_default().split_whitespace() {
+        logs = logs.filter(
+            AuditLog::actor_name.contains(word)
+                | AuditLog::action.contains(word)
+                | AuditLog::target.contains(word)
+                | AuditLog::result.contains(word)
+                | laravel::db::col("meta->call->token_name").contains(word)
+                | laravel::db::col("meta->key").contains(word),
+        );
+    }
 
-    let logs = AuditLog::query()
-        .filter(AuditLog::team_id.eq(team.id))
+    let page = logs
         .order_by(AuditLog::created_at.desc())
         .order_by(AuditLog::id.desc())
-        .limit(ENTRIES_SHOWN)
-        .get()
-        .await?;
+        .cursor_paginate(50)
+        .await?
+        .with_query_string();
+    let next_page = page.next_page_url();
+    let logs = page.into_items();
     let links = AuditTarget::resolve(team.id, &logs).await?;
     let entries: Vec<Entry> = logs
         .into_iter()
@@ -53,5 +80,12 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
 
     head::merge(Head::new().title("Audit log"));
 
-    Ok(inertia::render("Audit/Index", props! { entries }))
+    Ok(inertia::render(
+        "Audit/Index",
+        props! {
+            entries => inertia::merge(entries),
+            next_page,
+            activity => inertia::lazy(async move || daily::audit_activity(team_id).await),
+        },
+    ))
 }

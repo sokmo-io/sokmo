@@ -11,29 +11,18 @@ import { Field, TextInput } from '@/components/Field';
 import { Card, CardHeader } from '@/components/Card';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { SettingsLayout } from '@/layouts/SettingsLayout';
-import { Check, Monitor, Shield } from '@/components/icons';
+import { Check, Shield } from '@/components/icons';
 import { StatusChip } from '@/components/SettingsNav';
-import { Time } from '@/components/Time';
 import { notify } from '@/components/Toast';
 import { useFlash } from '@/hooks/useFlash';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
-import { cn } from '@/lib/cn';
 import { formatDay } from '@/lib/format';
 import type { SettingsSecurityPageProps, TwoFactorState } from '@/types/pages';
 
 /** Few enough recovery codes left that it is time to make new ones. */
 const LOW_CODES = 3;
 
-type Session = NonNullable<SettingsSecurityPageProps['sessions']>[number];
-type SignIn = NonNullable<SettingsSecurityPageProps['recent_sign_ins']>[number];
-
-export default function SettingsSecurity({
-    two_factor,
-    passkeys = [],
-    sessions,
-    recent_sign_ins,
-    password_changed_at,
-}: SettingsSecurityPageProps) {
+export default function SettingsSecurity({ two_factor, passkeys }: SettingsSecurityPageProps) {
     const totp = two_factor.totp ?? two_factor.enabled;
     const { recovery_codes } = useFlash();
 
@@ -44,7 +33,7 @@ export default function SettingsSecurity({
                 aside={
                     <>
                         <RecoveryCodesLeft state={two_factor} />
-                        {!two_factor.required && <Password changedAt={password_changed_at} />}
+                        {!two_factor.required && <Password />}
                     </>
                 }
             >
@@ -65,9 +54,6 @@ export default function SettingsSecurity({
                 ) : (
                     <Off />
                 )}
-
-                {sessions && <Sessions sessions={sessions} />}
-                <RecentSignIns signIns={recent_sign_ins} />
             </FormLayout>
         </SettingsLayout>
     );
@@ -122,150 +108,10 @@ function RecoveryCodesLeft({ state }: { state: TwoFactorState }) {
     );
 }
 
-function Sessions({ sessions }: { sessions: Session[] }) {
-    const others = sessions?.filter((session) => !session.current).length ?? 0;
-
-    return (
-        <Card as="section" aria-labelledby="sessions-title">
-            <CardHeader
-                id="sessions-title"
-                title="Sessions"
-                icon="user"
-                description="where you are signed in"
-                actions={
-                    sessions && sessions.length > 0 ? (
-                        <span className="num text-[11.5px] text-fg-muted">
-                            <b className="font-medium text-fg">{sessions.length}</b> signed in
-                        </span>
-                    ) : undefined
-                }
-            />
-            {sessions.length === 0 ? (
-                <NotReported>No sessions.</NotReported>
-            ) : (
-                <>
-                    <ul className="flex flex-col px-2 pb-2" aria-label="Where you are signed in">
-                        {sessions.map((session) => (
-                            <li
-                                key={session.id}
-                                className="ui-lift flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-2 py-2.5 hover:bg-hover"
-                            >
-                                <span
-                                    aria-hidden="true"
-                                    className={cn(
-                                        'grid size-7 shrink-0 place-items-center rounded-md border',
-                                        session.current
-                                            ? 'border-transparent bg-success-muted text-success-fg'
-                                            : 'border-line bg-raised text-fg-2',
-                                    )}
-                                >
-                                    <Monitor size={14} />
-                                </span>
-                                <div className="flex min-w-0 flex-[1_1_200px] flex-col gap-[3px]">
-                                    <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] font-medium text-fg">
-                                        {session.device || session.browser || 'Unknown device'}
-                                        {session.current && <StatusChip tone="ok">this device</StatusChip>}
-                                    </span>
-                                    <span className="font-mono text-[11px] text-fg-subtle">
-                                        {session.device ? session.browser : null}
-                                        {session.device && session.browser && session.ip ? ' · ' : ''}
-                                        {session.ip}
-                                    </span>
-                                </div>
-                                <span className="font-mono text-[11px] text-fg-muted max-sm:pl-10">
-                                    {session.current ? (
-                                        'Active now'
-                                    ) : (
-                                        <Time at={session.last_active_at} prefix="Active " />
-                                    )}
-                                </span>
-                            </li>
-                        ))}
-                    </ul>
-                    {others > 0 && (
-                        <p className="border-t border-line px-4 py-3 text-[11.5px] text-fg-muted">
-                            Signing out other sessions from here isn’t available yet.
-                        </p>
-                    )}
-                </>
-            )}
-        </Card>
-    );
-}
-
-function RecentSignIns({ signIns }: { signIns?: SignIn[] }) {
-    const shown = signIns?.slice(0, 10);
-    const failed = shown?.filter((signIn) => !signIn.ok).length ?? 0;
-    // Until the panel keeps a sign-in history there is nothing to show: no empty card.
-    if (!shown) {
-        return null;
-    }
-
-    return (
-        <Card as="section" aria-labelledby="sign-ins-title">
-            <CardHeader
-                id="sign-ins-title"
-                title="Recent sign-ins"
-                icon="history"
-                description="the last 10"
-                actions={
-                    failed > 0 ? (
-                        <span className="num text-[11.5px] text-danger-fg">
-                            {failed === 1 ? '1 failed attempt' : `${failed} failed attempts`}
-                        </span>
-                    ) : undefined
-                }
-            />
-            {!shown ? (
-                <NotReported>Sokmo doesn’t keep a sign-in history yet.</NotReported>
-            ) : shown.length === 0 ? (
-                <NotReported>No sign-ins recorded yet.</NotReported>
-            ) : (
-                <ol className="flex flex-col px-2 pb-2" aria-label="The last 10 sign-ins, newest first">
-                    {shown.map((signIn, index) => (
-                        <li
-                            key={`${signIn.at}-${index}`}
-                            className="ui-lift grid grid-cols-[8px_minmax(0,1fr)_auto] items-baseline gap-x-3 gap-y-0.5 rounded-md px-2 py-2 hover:bg-hover sm:grid-cols-[8px_10rem_minmax(0,1fr)_auto]"
-                        >
-                            <i
-                                aria-hidden="true"
-                                className={cn(
-                                    'size-[7px] translate-y-[-1px] self-center rounded-full',
-                                    signIn.ok ? 'bg-success-fg' : 'bg-danger-fg',
-                                )}
-                            />
-                            <span className={cn('text-[12.5px] font-medium', signIn.ok ? 'text-fg' : 'text-danger-fg')}>
-                                {signIn.ok
-                                    ? 'Signed in'
-                                    : `Failed${signIn.reason ? `: ${signIn.reason.toLowerCase()}` : ''}`}
-                            </span>
-                            <span className="min-w-0 font-mono text-[11px] text-fg-subtle max-sm:col-span-2 max-sm:col-start-2 max-sm:row-start-2 [overflow-wrap:anywhere]">
-                                {signIn.browser}
-                                {signIn.browser && signIn.ip ? ' · ' : ''}
-                                {signIn.ip}
-                            </span>
-                            <Time at={signIn.at} mode="date" className="font-mono text-[11px] text-fg-muted" />
-                        </li>
-                    ))}
-                </ol>
-            )}
-        </Card>
-    );
-}
-
-function Password({ changedAt }: { changedAt?: string | null }) {
+function Password() {
     return (
         <Card as="section" aria-labelledby="password-title">
-            <CardHeader
-                id="password-title"
-                title="Password"
-                icon="https"
-                actions={
-                    changedAt ? (
-                        <Time at={changedAt} prefix="changed " className="font-mono text-[11px] text-fg-muted" />
-                    ) : undefined
-                }
-            />
+            <CardHeader id="password-title" title="Password" icon="https" />
             <div className="grid gap-2 px-4 pb-4 text-ui text-accent-fg">
                 <Link className="hover:underline" href="/settings/profile#password">
                     Change password

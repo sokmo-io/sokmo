@@ -10,7 +10,7 @@ use sokmo_engine::{
     agent::{self, RemoteDatabase},
 };
 
-use crate::models::{Server, ServerRole, ServerStatus, Site, SiteDatabase};
+use crate::models::{Server, ServerRole, ServerStatus, SetupStatus, Site, SiteDatabase};
 use crate::services::{
     commands,
     remote::{Connection, Remote},
@@ -49,6 +49,21 @@ pub async fn host(site: &Site) -> laravel::Result<Server> {
         )
         .first_or_fail()
         .await
+}
+
+fn restart_message(server: &Server) -> String {
+    format!(
+        "Restart PostgreSQL on {} to bind its public address, then retry setup.",
+        server.name
+    )
+}
+
+pub fn needs_restart(site: &Site, server: &Server) -> bool {
+    server.postgres_restart_pending
+        && server.role == ServerRole::Database
+        && site.database_server_id == Some(server.id)
+        && site.setup_status == SetupStatus::Failed
+        && site.setup_error.as_deref() == Some(restart_message(server).as_str())
 }
 
 async fn tls_agent(connection: &Connection, server: &mut Server) -> laravel::Result<()> {
@@ -208,10 +223,7 @@ pub async fn create(
                         postgres_restart_pending: true
                     })
                     .await?;
-                    return Err(laravel::Error::msg(format!(
-                        "Restart PostgreSQL on {} to bind its public address, then retry setup.",
-                        server.name
-                    )));
+                    return Err(laravel::Error::msg(restart_message(&server)));
                 }
                 revoke(&db, site, false).await?;
                 return Err(laravel::Error::msg(

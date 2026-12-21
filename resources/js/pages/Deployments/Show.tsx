@@ -316,22 +316,12 @@ function releasesFor(deployment: DeploymentDetail, site: SiteDetail): RailReleas
     }
 }
 
-function normaliseCause(cause: DeploymentShowPageProps['cause']): DeploymentCause | null {
-    if (!cause) {
-        return null;
-    }
-    return typeof cause === 'string' ? { summary: cause } : cause;
-}
-
 /**
  * The environment key a cause is about, when the text names exactly one and
  * says it is missing ("ORDER_EXPORT_BUCKET isn't set"). Anything less certain
  * returns null and the page links to the environment as a whole.
  */
 function missingEnvKey(cause: DeploymentCause): string | null {
-    if (cause.env_key) {
-        return cause.env_key;
-    }
     const text = `${cause.summary} ${cause.detail ?? ''}`;
     if (!/\b(isn[’']t set|is not set|not set|missing|undefined|empty|required)\b/i.test(text)) {
         return null;
@@ -353,7 +343,7 @@ export default function DeploymentsShow({ deployment, site, steps, log, cause, c
     const rolledBack = deployment.status === 'rolled_back';
     const look = deploymentLook(deployment);
     const ordered = [...steps].sort((a, b) => a.position - b.position);
-    const why = broken ? normaliseCause(cause) : null;
+    const why = broken ? cause : null;
     const outcome =
         deployment.restored_healthy === false
             ? 'Rolled back. The previous release is also failing.'

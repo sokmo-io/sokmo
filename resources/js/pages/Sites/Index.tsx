@@ -60,9 +60,8 @@ function compare(sort: SortKey, a: SiteRow, b: SiteRow): number {
     }
 }
 
-export default function SitesIndex({ sites, can_deploy }: SitesIndexPageProps) {
-    const { manage, deploy: allowed } = usePermissions();
-    const canDeploy = allowed && can_deploy !== false;
+export default function SitesIndex({ sites }: SitesIndexPageProps) {
+    const { manage, deploy: canDeploy } = usePermissions();
     const up = sites.filter((site) => site.status === 'up').length;
     const busy = sites.some((site) => site.status === 'deploying');
     const [query, setQuery] = useUrlState('q', '');
@@ -526,17 +525,7 @@ function SiteLine({ site, columns, hasPulse, canDeploy, changed, onDeploy, ...ke
                 <span className="flex min-w-0 items-baseline gap-2 font-mono text-[12px] text-fg-2 max-lg:hidden">
                     {site.release_sha ? (
                         <>
-                            <Ident
-                                kind="sha"
-                                value={site.release_sha}
-                                href={
-                                    site.release_deployment_id
-                                        ? `/deployments/${site.release_deployment_id}`
-                                        : undefined
-                                }
-                                repo={site.repository}
-                                className="shrink-0"
-                            />
+                            <Ident kind="sha" value={site.release_sha} repo={site.repository} className="shrink-0" />
                             {site.release_message && (
                                 <span
                                     className="truncate font-sans text-[12px] text-fg-subtle"
@@ -551,16 +540,12 @@ function SiteLine({ site, columns, hasPulse, canDeploy, changed, onDeploy, ...ke
                     )}
                 </span>
                 <span className="min-w-0 truncate font-mono text-[11.5px] text-fg-muted max-lg:hidden">
-                    {site.server_id ? (
-                        <Link
-                            href={`/servers/${site.server_id}`}
-                            className="relative z-[1] rounded-sm hover:text-fg hover:underline"
-                        >
-                            {site.server_name}
-                        </Link>
-                    ) : (
-                        site.server_name
-                    )}
+                    <Link
+                        href={`/servers/${site.server_id}`}
+                        className="relative z-[1] rounded-sm hover:text-fg hover:underline"
+                    >
+                        {site.server_name}
+                    </Link>
                 </span>
                 <span className="text-right font-mono text-[11.5px] text-fg-muted max-lg:hidden">
                     <Time at={site.last_deploy_at} mode="short" fallback="never" />

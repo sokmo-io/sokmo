@@ -73,6 +73,10 @@ struct SiteRow {
     domain: String,
     runtime: Runtime,
     server_name: String,
+    server_id: Uuid,
+    repository: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    release_message: Option<String>,
     status: SiteStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     release_sha: Option<String>,
@@ -149,6 +153,9 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
             id: site.public_id,
             pulse: pulse_strip(&site),
             release_sha: release_sha(&site),
+            release_message: site.current_release.as_ref().map(|release| release.message.clone()),
+            server_id: site.server.public_id,
+            repository: site.repository,
             last_deploy_at: site.latest_deployment.as_ref().map(|deployment| deployment.created_at),
             response_ms: site.latest_check.as_ref().and_then(|check| check.response_ms),
             name: site.name,
@@ -214,9 +221,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
 
     head::merge(Head::new().title("New site"));
 
-    let github_connected = GitHubApp::first_where(GitHubApp::team_id.eq(user.current_team_id))
-        .await?
-        .is_some_and(|app| app.installation_id.is_some());
+    let github_connected = GitHubApp::connected(user.current_team_id).await?;
     Ok(inertia::render(
         "Sites/Create",
         props! {
@@ -407,9 +412,13 @@ async fn pulse(site_id: u64) -> laravel::Result<Vec<PulseCheck>> {
 async fn database_host(site: &Site) -> laravel::Result<Option<serde_json::Value>> {
     let database_host = if site.database_server_id.is_some() {
         let host = crate::actions::databases::host(site).await?;
-        Some(
-            json!({"name":host.name,"id":host.public_id,"network":site.database_network,"database":site.database_name()}),
-        )
+        Some(json!({
+            "name": host.name,
+            "id": host.public_id,
+            "network": site.database_network,
+            "database": site.database_name(),
+            "restart_required": crate::actions::databases::needs_restart(site, &host),
+        }))
     } else {
         None
     };

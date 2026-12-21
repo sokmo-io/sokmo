@@ -7,6 +7,18 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+The Diary searches and filters the full team history. Load older fetches the next 50 entries,
+and the activity chart counts all entries from the last 14 UTC days.
+When a database needs a restart to accept public connections, owners and admins can restart
+PostgreSQL and retry setup from the failed site.
+
+Webhook signing secrets stay visible until dismissed on the Notifications page. App errors
+show the request ID, and expired forms offer a reload. OAuth consent shows all form errors.
+The command palette can copy release SHAs, IPs and SSH commands before a visit.
+The first-site checklist checks GitHub installation status. Sites link to their servers and
+show the live release message. Used access tokens no longer say “no calls yet”.
+Loading more application logs preserves the numbers of lines already on screen.
+
 Deployment failures now hide site secrets in new Diary entries. If a worker stops after switching
 releases, recovery marks the site Down until health checks confirm it is serving traffic.
 The panel rejects SSH keys with carriage returns or tabs and environment values containing NUL

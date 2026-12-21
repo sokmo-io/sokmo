@@ -538,3 +538,84 @@ async fn deploy_steps_have_times_and_a_typical_duration(app: Application) -> lar
 
     Ok(())
 }
+
+#[laravel::test]
+async fn the_palette_has_copy_values_before_visiting_a_site_or_server(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 1).await?;
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    update!(server { ssh_port: 2222 }).await?;
+
+    app.get("/audit")
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Audit/Index")
+        .equals("palette.sites.0.release_sha", releases[0].short_sha())
+        .equals("palette.servers.0.ip_address", server.ip_address.to_string())
+        .equals("palette.servers.0.ssh_port", 2222)
+        .has("request_id")
+        .missing("flash")
+        .missing("name")
+        .missing("status");
+    Ok(())
+}
+
+#[laravel::test]
+async fn diary_pages_search_and_activity_include_entries_beyond_the_latest_two_hundred(
+    app: Application,
+) -> laravel::Result<()> {
+    app.travel_to("2026-12-21T12:00:00Z".parse::<Timestamp>()?);
+    let (owner, team) = support::owner().await?;
+    let (other, _) = support::owner().await?;
+    AuditLog::user(&other, "site.deploy", "old.example", "denied", None).await?;
+    let old = AuditLog::user(&owner, "site.deploy", "old.example", "denied", None).await?;
+    let team_id = i64::try_from(team.id)?;
+    let now = laravel::now().timestamp();
+    db::query!(
+        "INSERT INTO audit_logs (team_id, actor_type, actor_name, action, target, result, created_at, updated_at)
+         SELECT {team_id}, 'agent', 'Builder', 'site.deploy', 'shop.example', 'failed', {now}, {now}
+         FROM generate_series(1, 201)"
+    )
+    .statement()
+    .await?;
+
+    let response = app
+        .get("/audit?actor=agent&result=failed&q=SHOP")
+        .acting_as(&owner)
+        .await;
+    let page = response.assert_ok().assert_inertia();
+    page.component("Audit/Index")
+        .has_count("entries", 50)
+        .has_count("activity", 14)
+        .equals("activity.13.total", 202)
+        .equals("activity.13.bad", 202)
+        .equals("activity.12.total", 0);
+    page.reload_only(&["entries", "next_page"])
+        .await
+        .has_count("entries", 50)
+        .missing("activity");
+    let next = prop(&response, "next_page");
+    let url = next.as_str().unwrap();
+    assert!(url.contains("actor=agent") && url.contains("result=failed") && url.contains("q=SHOP"));
+    let second = app.get(url).acting_as(&owner).await;
+    second
+        .assert_ok()
+        .assert_inertia()
+        .component("Audit/Index")
+        .has_count("entries", 50);
+    assert!(prop(&second, "entries.0.id").as_u64().unwrap() < prop(&response, "entries.49.id").as_u64().unwrap());
+
+    app.get("/audit?actor=user&result=denied&q=OLD%20deploy")
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Audit/Index")
+        .has_count("entries", 1)
+        .equals("entries.0.id", old.id)
+        .equals("next_page", Value::Null)
+        .equals("activity.13.total", 202);
+    Ok(())
+}

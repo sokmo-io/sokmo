@@ -7,10 +7,11 @@ import Deployment from '@/pages/Deployments/Show';
 import { QueuePanel } from '@/pages/Sites/Queue';
 import type { QueueStatus, SiteShowPageProps } from '@/types/pages';
 
-const mock = vi.hoisted(() => ({ reload: vi.fn(), post: vi.fn(), start: vi.fn(), stop: vi.fn() }));
+const mock = vi.hoisted(() => ({ request: vi.fn(), reload: vi.fn(), post: vi.fn(), start: vi.fn(), stop: vi.fn() }));
 vi.mock('@inertiajs/react', () => ({
     Link: 'a',
     router: mock,
+    http: { getClient: () => mock },
     usePage: () => ({ url: '/sites/shop?tab=database', props: {} }),
     usePoll: () => mock,
     useForm: (data: object) => ({ data, errors: {} }),
@@ -145,8 +146,8 @@ it('escapes job text and asks before retrying all jobs', () => {
 
 function journal(messages: string[], cursor: string | null, missing = false) {
     return {
-        ok: true,
-        json: async () => ({
+        status: 200,
+        data: JSON.stringify({
             lines: messages.map((msg) => ({ t: '2026-12-21T00:00:00Z', msg })),
             cursor,
             missing,
@@ -155,8 +156,7 @@ function journal(messages: string[], cursor: string | null, missing = false) {
 }
 
 it('reads the selected journal and filters framework levels, panics and stack frames', async () => {
-    const fetch = vi
-        .fn()
+    const request = mock.request
         .mockResolvedValueOnce(journal(['web ready'], 's=1'))
         .mockResolvedValueOnce(
             journal(
@@ -173,14 +173,13 @@ it('reads the selected journal and filters framework levels, panics and stack fr
             ),
         )
         .mockResolvedValueOnce(journal([], null, true));
-    vi.stubGlobal('fetch', fetch);
     act(() => root.render(<Show {...props} />));
     await act(async () => click('Logs'));
     expect(location.search).toBe('?tab=logs');
-    expect(fetch.mock.calls[0][0]).toBe('/sites/shop/logs?source=web&lines=200');
+    expect(request.mock.calls[0][0].url).toBe('/sites/shop/logs?source=web&lines=200');
     expect(document.body.textContent).toContain('web ready');
     await act(async () => click('Worker'));
-    expect(fetch.mock.calls[1][0]).toContain('source=worker');
+    expect(request.mock.calls[1][0].url).toContain('source=worker');
     expect(document.body.textContent).not.toContain('web ready');
     expect(document.querySelector('[aria-label^="Download store-worker-"]')).toBeTruthy();
     const filters = document.querySelectorAll<HTMLButtonElement>('[aria-label="Show lines"] button');
@@ -203,13 +202,11 @@ it('polls only a visible live tab and keeps the cursor across idle polls', async
     vi.useFakeTimers();
     const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
     try {
-        const fetch = vi
-            .fn()
+        const request = mock.request
             .mockResolvedValueOnce(journal(['first'], 's=a;i=1'))
             .mockResolvedValueOnce(journal([], null))
             .mockResolvedValueOnce(journal(['second'], 's=a;i=2'))
             .mockResolvedValueOnce(journal([], null));
-        vi.stubGlobal('fetch', fetch);
         act(() => root.render(<Show {...props} />));
         await act(async () => click('Logs'));
         const tick = () =>
@@ -217,27 +214,27 @@ it('polls only a visible live tab and keeps the cursor across idle polls', async
                 await vi.advanceTimersByTimeAsync(3000);
             });
         await tick();
-        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(request).toHaveBeenCalledTimes(1);
         click('Live');
         hidden.mockReturnValue(true);
         await tick();
-        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(request).toHaveBeenCalledTimes(1);
         hidden.mockReturnValue(false);
         await tick();
         await tick();
-        expect(fetch.mock.calls[1][0]).toContain('since=s%3Da%3Bi%3D1');
-        expect(fetch.mock.calls[2][0]).toBe(fetch.mock.calls[1][0]);
+        expect(request.mock.calls[1][0].url).toContain('since=s%3Da%3Bi%3D1');
+        expect(request.mock.calls[2][0].url).toBe(request.mock.calls[1][0].url);
         expect(document.querySelector('[role="log"]')?.textContent).toMatch(/first.*second/);
         click('Live');
         await tick();
-        expect(fetch).toHaveBeenCalledTimes(3);
+        expect(request).toHaveBeenCalledTimes(3);
         click('Live');
         await act(async () => click('Worker'));
-        expect(fetch.mock.calls[3][0]).toBe('/sites/shop/logs?source=worker&lines=200');
+        expect(request.mock.calls[3][0].url).toBe('/sites/shop/logs?source=worker&lines=200');
         expect(document.body.textContent).toContain('No log lines yet');
         click('Database');
         await tick();
-        expect(fetch).toHaveBeenCalledTimes(4);
+        expect(request).toHaveBeenCalledTimes(4);
     } finally {
         hidden.mockRestore();
         vi.useRealTimers();
@@ -246,20 +243,21 @@ it('polls only a visible live tab and keeps the cursor across idle polls', async
 
 it('loads a larger tail without duplicating lines or folding different workers together', async () => {
     const messages = Array.from({ length: 200 }, (_, i) => `@${1 + (i % 2)} job ${i}`);
-    const fetch = vi
-        .fn()
+    const request = mock.request
         .mockResolvedValueOnce(journal([], null))
         .mockResolvedValueOnce(journal(messages, 's=c'))
-        .mockResolvedValueOnce(journal(['@1 older', ...messages], 's=c'));
-    vi.stubGlobal('fetch', fetch);
+        .mockResolvedValueOnce(journal(['@1 older', ...messages, '@2 newer'], 's=d'));
     act(() => root.render(<Show {...props} />));
     await act(async () => click('Logs'));
     await act(async () => click('Worker'));
     expect(document.querySelectorAll('[data-line]')).toHaveLength(200);
+    const first = document.querySelector('[data-line]')!.getAttribute('data-line');
     await act(async () => click('Load more'));
-    expect(fetch.mock.calls[2][0]).toBe('/sites/shop/logs?source=worker&lines=400');
-    expect(document.querySelectorAll('[data-line]')).toHaveLength(201);
-    expect(document.querySelector('[data-line="1"]')?.textContent).toContain('@1 older');
+    expect(request.mock.calls[2][0].url).toBe('/sites/shop/logs?source=worker&lines=400');
+    expect(document.querySelectorAll('[data-line]')).toHaveLength(202);
+    expect(document.querySelector(`[data-line="${first}"]`)?.textContent).toContain('@1 job 0');
+    expect(document.querySelector(`[data-line="${Number(first) - 1}"]`)?.textContent).toContain('@1 older');
+    expect(document.querySelector(`[data-line="${Number(first) + 200}"]`)?.textContent).toContain('@2 newer');
     expect(document.body.textContent).not.toContain('Load more');
 });
 
@@ -306,3 +304,37 @@ it.each([390, 1440])(
         }
     },
 );
+
+it.each([390, 1440])('confirms a failed setup restart on the database host at %i px', (width) => {
+    vi.stubGlobal('innerWidth', width);
+    const database = { id: 'db', name: 'db-east', database: 'store', network: null, restart_required: true };
+    const failed = {
+        ...props.site,
+        setup_status: 'failed' as const,
+        setup_error: 'Restart PostgreSQL on db-east to bind its public address, then retry setup.',
+    };
+    const label = 'Restart PostgreSQL and retry';
+    act(() => root.render(<Show {...props} site={failed} database_host={database} />));
+    expect(document.body.textContent).not.toContain(label);
+    act(() =>
+        root.render(
+            <Show {...props} site={failed} can_manage database_host={{ ...database, restart_required: false }} />,
+        ),
+    );
+    expect(document.body.textContent).toContain('Retry setup');
+    expect(document.body.textContent).not.toContain(label);
+    act(() => root.render(<Show {...props} site={failed} can_manage database_host={database} />));
+    click(label);
+    expect(mock.post).not.toHaveBeenCalled();
+    const dialog = document.querySelector('dialog[open]')!;
+    expect(dialog.textContent).toContain('Restart PostgreSQL on db-east?');
+    expect(dialog.textContent).toContain(
+        'All sites using this database server will lose their connections for a few seconds',
+    );
+    click(label, 'dialog[open] button');
+    expect(mock.post).toHaveBeenCalledExactlyOnceWith(
+        '/servers/db/maintenance',
+        { operation: 'restart_postgres', retry_site: 'shop' },
+        expect.anything(),
+    );
+});

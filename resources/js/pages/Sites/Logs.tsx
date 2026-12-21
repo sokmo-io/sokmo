@@ -1,3 +1,4 @@
+import { panelJson } from '@/lib/panelHttp';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Button } from '@/components/Button';
@@ -112,21 +113,31 @@ function JournalView({ siteId, name, source, live }: LogsProps & { source: Sourc
             const params = new URLSearchParams({ source, lines: String(limit) });
             if (append && cursor.current) params.set('since', cursor.current);
             try {
-                const response = await fetch(`/sites/${siteId}/logs?${params}`, {
+                const data = await panelJson<Journal>({
+                    method: 'get',
+                    url: `/sites/${siteId}/logs?${params}`,
                     signal: controller.signal,
-                    headers: { Accept: 'application/json' },
                 });
-                if (!response.ok) throw new Error();
-                const data: Journal = await response.json();
                 if (controller.signal.aborted) return;
                 setError('');
                 setMissing(data.missing);
                 if (!append) setMore(data.lines.length >= limit);
+                const sameTail = cursor.current !== null && cursor.current === data.cursor;
                 cursor.current = data.cursor ?? (append ? cursor.current : null);
                 if (append && !data.lines.length) return;
                 const batch = data.lines.map((line) => ({ ...line, kind: logKind(line.msg) }));
                 setLines((previous) => {
-                    const start = append ? (previous.at(-1)?.n ?? 0) : 0;
+                    const last = previous.at(-1);
+                    // Reserve numbers for older lines and anchor a larger tail even if new messages arrived.
+                    let start = batch.length >= limit ? maxLines - batch.length : 0;
+                    if (append) {
+                        start = last?.n ?? 0;
+                    } else if (last?.n) {
+                        const anchor = sameTail
+                            ? batch.length - 1
+                            : batch.findLastIndex((line) => line.t === last.t && line.msg === last.msg);
+                        start = anchor < 0 ? last.n : last.n - anchor - 1;
+                    }
                     const numbered = batch.map((line, i) => ({ ...line, n: start + i + 1 }));
                     return append ? previous.concat(numbered).slice(-maxLines) : numbered;
                 });

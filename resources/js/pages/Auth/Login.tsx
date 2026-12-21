@@ -1,5 +1,5 @@
 import { ActionBar } from '@/components/ActionBar';
-import { router, useForm, usePage } from '@inertiajs/react';
+import { router, useForm } from '@inertiajs/react';
 import { useEffect, useRef, type FormEvent } from 'react';
 
 import { Button } from '@/components/Button';
@@ -24,7 +24,6 @@ export default function Login({ errors }: LoginPageProps) {
         router.post('/setup/link', { token }, { replace: true });
     }, []);
     const { success } = useFlash();
-    const notice = usePage().props.status ?? success;
 
     const form = useForm<LoginForm>({ email: '', password: '' });
     const formRef = useRef<HTMLFormElement>(null);
@@ -62,9 +61,9 @@ export default function Login({ errors }: LoginPageProps) {
                     <p className="text-[12.5px] text-fg-muted">Use the email and password of your account.</p>
                 </div>
 
-                {notice && (
-                    <Banner tone={success ? 'info' : 'warning'} role="status">
-                        {notice}
+                {success && (
+                    <Banner tone="info" role="status">
+                        {success}
                     </Banner>
                 )}
 

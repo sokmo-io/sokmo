@@ -1,6 +1,6 @@
-import { Link, usePage } from '@inertiajs/react';
+import { Link, router, usePage } from '@inertiajs/react';
 import { ChevronRight, Filter, Search } from '@/components/icons';
-import { Fragment, useDeferredValue, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
@@ -13,7 +13,7 @@ import { PageHeader } from '@/components/PageHeader';
 import { Time } from '@/components/Time';
 import { useNewIds } from '@/hooks/useChanges';
 import { useHotkey, useListNav } from '@/hooks/useHotkeys';
-import { useUrlState } from '@/hooks/useUrlState';
+import { useQueryParam } from '@/hooks/useQueryParam';
 import { cn } from '@/lib/cn';
 import { dayHeading, dayKey } from '@/lib/format';
 import { type Tone } from '@/lib/status';
@@ -22,8 +22,7 @@ import type { AuditIndexPageProps } from '@/types/pages';
 
 /*
  * The diary in the Overview's voice: "Codex tried to restart shop-worker.
- * Denied." An activity-per-day strip on top (counted from the entries on the
- * page), then E's feed: a glyph tile, the sentence, a mono line of ids, the
+ * Denied." An activity-per-day strip on top, then a glyph tile, the sentence, a mono line of ids, the
  * time on the right. Grouped by day under sticky mono labels, filtered by
  * who acted and how it ended (kept in the URL), each row linked to what it
  * touched. A denied or failed row opens to show what the call held and needed.
@@ -45,8 +44,6 @@ const resultFilters: Array<{ value: ResultFilter; label: string }> = [
     { value: 'failed', label: 'Failed' },
     { value: 'denied', label: 'Denied' },
 ];
-
-const PAGE = 50;
 
 function resultKind(result: string): 'ok' | 'failed' | 'denied' | 'other' {
     const value = result.toLowerCase();
@@ -263,63 +260,86 @@ function metaLine(entry: AuditEntry): string {
 const DAYS = 14;
 
 /** Entries per day for the last 14 days, ending today: ok in the cell green, failed or denied in red. */
-function activityDays(entries: AuditEntry[], today: Date): { data: BarDatum[]; total: number; bad: number } {
-    const buckets = new Map<string, { ok: number; bad: number }>();
-    const keys: string[] = [];
-    for (let i = DAYS - 1; i >= 0; i--) {
-        const day = new Date(today.getFullYear(), today.getMonth(), today.getDate() - i);
-        const key = dayKey(day.toISOString());
-        keys.push(key);
-        buckets.set(key, { ok: 0, bad: 0 });
-    }
-    let total = 0;
-    let bad = 0;
-    for (const entry of entries) {
-        const bucket = buckets.get(dayKey(entry.created_at));
-        if (!bucket) {
-            continue;
-        }
-        const kind = resultKind(entry.result);
-        if (kind === 'failed' || kind === 'denied') {
-            bucket.bad++;
-            bad++;
-        } else {
-            bucket.ok++;
-        }
-        total++;
-    }
-    const data = keys.map((key) => {
-        const bucket = buckets.get(key) ?? { ok: 0, bad: 0 };
-        return {
-            label: key.slice(5),
-            detail: dayHeading(`${key}T12:00:00`),
-            parts: [
-                { value: bucket.ok, tone: 'ok' as const, name: 'done' },
-                {
-                    value: bucket.bad,
-                    tone: 'bad' as const,
-                    name: 'failed or denied',
-                },
-            ],
-        };
-    });
-    return { data, total, bad };
+function activityDays(days: AuditIndexPageProps['activity']) {
+    const data: BarDatum[] = days.map(({ date, total, bad }) => ({
+        label: date.slice(5),
+        detail: dayHeading(`${date}T12:00:00`),
+        parts: [
+            { value: total - bad, tone: 'ok', name: 'done' },
+            { value: bad, tone: 'bad', name: 'failed or denied' },
+        ],
+    }));
+    return {
+        data,
+        total: days.reduce((sum, day) => sum + day.total, 0),
+        bad: days.reduce((sum, day) => sum + day.bad, 0),
+    };
 }
 
-export default function AuditIndex({ entries }: AuditIndexPageProps) {
+export default function AuditIndex({ entries, next_page, activity: counts }: AuditIndexPageProps) {
     const palette = usePage().props.palette;
-    const [actor, setActor] = useUrlState('actor', 'all');
-    const [result, setResult] = useUrlState('result', 'all');
-    const [query, setQuery] = useUrlState('q', '');
-    const deferredQuery = useDeferredValue(query);
-    const [limit, setLimit] = useState(PAGE);
+    const [actor, setActor] = useState(useQueryParam('actor') ?? 'all');
+    const [result, setResult] = useState(useQueryParam('result') ?? 'all');
+    const [query, setQuery] = useState(useQueryParam('q') ?? '');
+    const [loading, setLoading] = useState(false);
+    const timer = useRef<number | undefined>(undefined);
+    const request = useRef(0);
+    useEffect(() => () => window.clearTimeout(timer.current), []);
+
+    function filter(who: string, outcome: string, text: string, delay = 0) {
+        setActor(who);
+        setResult(outcome);
+        setQuery(text);
+        const visit = ++request.current;
+        setLoading(true);
+        window.clearTimeout(timer.current);
+        timer.current = window.setTimeout(() => {
+            router.get(
+                '/audit',
+                {
+                    ...(who !== 'all' && { actor: who }),
+                    ...(outcome !== 'all' && { result: outcome }),
+                    ...(text && { q: text }),
+                },
+                {
+                    only: ['entries', 'next_page'],
+                    reset: ['entries'],
+                    preserveState: true,
+                    preserveScroll: true,
+                    replace: true,
+                    onFinish: () => {
+                        if (visit === request.current) setLoading(false);
+                    },
+                },
+            );
+        }, delay);
+    }
+
+    function loadOlder() {
+        if (!next_page || loading) return;
+        const visit = ++request.current;
+        router.get(
+            next_page,
+            {},
+            {
+                only: ['entries', 'next_page'],
+                preserveScroll: true,
+                preserveState: true,
+                preserveUrl: true,
+                onStart: () => setLoading(true),
+                onFinish: () => {
+                    if (visit === request.current) setLoading(false);
+                },
+            },
+        );
+    }
+
     const [open, setOpen] = useState<Set<number>>(new Set());
     const searchRef = useRef<HTMLInputElement>(null);
 
     useHotkey('/', () => searchRef.current?.focus(), {
         description: 'Search the diary',
         group: 'This page',
-        enabled: entries.length > 0,
     });
 
     const domains = useMemo(
@@ -327,30 +347,9 @@ export default function AuditIndex({ entries }: AuditIndexPageProps) {
         [palette],
     );
 
-    const activity = useMemo(() => activityDays(entries, new Date()), [entries]);
-
-    const filtered = useMemo(() => {
-        const words = deferredQuery.toLowerCase().split(/\s+/).filter(Boolean);
-        return entries.filter((entry) => {
-            if (actor !== 'all' && entry.actor_type !== actor) {
-                return false;
-            }
-            const kind = resultKind(entry.result);
-            if (result === 'failed' && kind !== 'failed') {
-                return false;
-            }
-            if (result === 'denied' && kind !== 'denied') {
-                return false;
-            }
-            const haystack =
-                `${entry.actor_name} ${entry.action} ${entry.target} ${entry.result} ${sentence(entry)}`.toLowerCase();
-            return words.every((word) => haystack.includes(word));
-        });
-    }, [entries, actor, result, deferredQuery]);
-
-    const shown = filtered.slice(0, limit);
+    const activity = useMemo(() => activityDays(counts), [counts]);
     const freshIds = useNewIds(entries.map((entry) => entry.id));
-    const links = shown.map((entry) => linkFor(entry, domains));
+    const links = entries.map((entry) => linkFor(entry, domains));
     const nav = useListNav(links);
 
     const days: Array<{
@@ -358,7 +357,7 @@ export default function AuditIndex({ entries }: AuditIndexPageProps) {
         label: string;
         rows: Array<{ entry: AuditEntry; index: number }>;
     }> = [];
-    shown.forEach((entry, index) => {
+    entries.forEach((entry, index) => {
         const key = dayKey(entry.created_at);
         const last = days[days.length - 1];
         if (last && last.key === key) {
@@ -393,7 +392,7 @@ export default function AuditIndex({ entries }: AuditIndexPageProps) {
                 description="Everything that happened here: people, agents over MCP, GitHub pushes and Sokmo itself. Newest first."
             />
 
-            {entries.length === 0 ? (
+            {entries.length === 0 && !filtering && !loading ? (
                 <EmptyState
                     art="diary"
                     title="A quiet diary"
@@ -409,7 +408,7 @@ export default function AuditIndex({ entries }: AuditIndexPageProps) {
                                 id="activity-title"
                                 title="Activity"
                                 icon="diary"
-                                description={`per day, last ${DAYS} days`}
+                                description={`per day, last ${DAYS} days (UTC)`}
                                 actions={
                                     <span className="num text-[11.5px] text-fg-muted">
                                         <b className="font-medium text-fg">{activity.total}</b> entries
@@ -446,10 +445,7 @@ export default function AuditIndex({ entries }: AuditIndexPageProps) {
                                     ref={searchRef}
                                     type="search"
                                     value={query}
-                                    onChange={(event) => {
-                                        setQuery(event.target.value);
-                                        setLimit(PAGE);
-                                    }}
+                                    onChange={(event) => filter(actor, result, event.target.value, 250)}
                                     placeholder="Search by site, server, token or action"
                                     aria-keyshortcuts="/"
                                     autoComplete="off"
@@ -461,37 +457,25 @@ export default function AuditIndex({ entries }: AuditIndexPageProps) {
                                 label="Who"
                                 options={actorFilters}
                                 value={actor}
-                                onChange={(value) => {
-                                    setActor(value);
-                                    setLimit(PAGE);
-                                }}
+                                onChange={(value) => filter(value, result, query)}
                             />
                             <Segmented
                                 label="Result"
                                 options={resultFilters}
                                 value={result}
-                                onChange={(value) => {
-                                    setResult(value);
-                                    setLimit(PAGE);
-                                }}
+                                onChange={(value) => filter(actor, value, query)}
                             />
                         </div>
                         <p role="status" className="sr-only">
-                            {filtering ? `${filtered.length} of ${entries.length} entries match.` : ''}
+                            {loading ? 'Loading entries…' : `${entries.length} entries shown.`}
                         </p>
 
-                        {filtered.length === 0 ? (
+                        {entries.length === 0 ? (
                             <EmptyState
                                 art="search"
                                 title="Nothing matches"
                                 action={
-                                    <EmptyStateAction
-                                        onClick={() => {
-                                            setActor('all');
-                                            setResult('all');
-                                            setQuery('');
-                                        }}
-                                    >
+                                    <EmptyStateAction onClick={() => filter('all', 'all', '')}>
                                         Clear the filters
                                     </EmptyStateAction>
                                 }
@@ -529,14 +513,12 @@ export default function AuditIndex({ entries }: AuditIndexPageProps) {
                                         </ol>
                                     </section>
                                 ))}
-                                {filtered.length > shown.length && (
+                                {next_page && (
                                     <div className="mt-1 flex items-center gap-3 border-t border-line px-2 pt-3 pb-1">
-                                        <Button variant="default" size="sm" onClick={() => setLimit((n) => n + PAGE)}>
+                                        <Button variant="default" size="sm" onClick={loadOlder} disabled={loading}>
                                             Load older
                                         </Button>
-                                        <span className="num text-[11px] text-fg-subtle">
-                                            {shown.length} of {filtered.length}
-                                        </span>
+                                        <span className="num text-[11px] text-fg-subtle">{entries.length} shown</span>
                                     </div>
                                 )}
                             </Card>

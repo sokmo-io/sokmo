@@ -81,8 +81,6 @@ export interface ServerShowPageProps {
 
 export interface SitesIndexPageProps {
     sites: SiteRow[];
-    /** The team role controls access when there is no additional row restriction. */
-    can_deploy?: boolean;
 }
 
 export interface SiteCreatePageProps {
@@ -112,7 +110,7 @@ export interface SiteShowPageProps {
     /** The latest deploy's steps, for the step timeline on the site page; empty before the first deploy. */
     latest_steps: DeploymentStep[];
     setup_stage?: string | null;
-    /** Developer SSH access to the site's Unix user. Missing = the backend doesn't send it yet. */
+    /** Developer SSH access to the site’s Unix user. */
     ssh_access?: SshAccess;
     database?: SiteDatabase | null;
     database_choice?: 'local' | 'server' | 'none';
@@ -121,6 +119,7 @@ export interface SiteShowPageProps {
         name: string;
         database: string;
         network: 'private' | 'public' | null;
+        restart_required: boolean;
     } | null;
     queue_status?: QueueStatus | null;
     worker_states?: string[] | null;
@@ -204,7 +203,7 @@ export interface DeploymentShowPageProps {
     site: SiteDetail;
     steps: DeploymentStep[];
     log: LogLine[];
-    cause?: DeploymentCause | string | null;
+    cause?: DeploymentCause;
     /** Deploy, roll back and restart are allowed; when false they are hidden. */
     can_deploy: boolean;
 }
@@ -229,6 +228,8 @@ export interface AgentsIndexPageProps {
 
 export interface AuditIndexPageProps {
     entries: AuditEntry[];
+    next_page: string | null;
+    activity: Array<{ date: string; total: number; bad: number }>;
 }
 
 export interface TwoFactorChallengePageProps {
@@ -283,42 +284,16 @@ export interface SavedPasskey {
 }
 
 export interface SettingsSecurityPageProps {
-    passkeys?: SavedPasskey[];
+    passkeys: SavedPasskey[];
     two_factor: TwoFactorState;
     errors?: Partial<Record<'code' | 'password', string>>;
-    /** Where this account is signed in. Missing = Sokmo doesn't report sessions yet. */
-    sessions?: Array<{
-        id: string;
-        /** "MacBook Pro", "iPhone". */
-        device?: string | null;
-        /** "Safari 18 on macOS". */
-        browser?: string | null;
-        ip?: string | null;
-        last_active_at: string;
-        /** The session this page was loaded with. */
-        current: boolean;
-    }>;
-    /** The last sign-ins and failed attempts, newest first. Missing = not reported yet. */
-    recent_sign_ins?: Array<{
-        at: string;
-        ip?: string | null;
-        browser?: string | null;
-        /** False for a failed attempt (wrong password or code). */
-        ok: boolean;
-        /** Why it failed, e.g. "Wrong code". */
-        reason?: string | null;
-    }>;
-    /** When the password was last changed. */
-    password_changed_at?: string | null;
 }
 
 export interface ErrorPageProps {
-    /** The contract's prop. */
-    status?: number;
     /** What Laravel for Rust's error_page sends: `{ status, message }`. */
-    error?: { status: number; message?: string };
+    error: { status: number; message: string };
     /** The failed request's id, for a 5xx, so a report can point at the log line. */
-    request_id?: string;
+    request_id?: string | null;
 }
 
 export interface SettingsNotificationsPageProps {

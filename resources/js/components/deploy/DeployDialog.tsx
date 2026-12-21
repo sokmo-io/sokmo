@@ -1,3 +1,4 @@
+import { panelJson, responseStatus } from '@/lib/panelHttp';
 import { ActionBar } from '@/components/ActionBar';
 import { router } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
@@ -45,25 +46,24 @@ export function DeployDialog() {
         const controller = new AbortController();
         async function load({ id, sha }: NonNullable<typeof target>) {
             try {
-                const response = await fetch(`/sites/${id}/deploy${sha ? `?sha=${encodeURIComponent(sha)}` : ''}`, {
+                const data = await panelJson<Plan | { error: string }>({
+                    method: 'get',
+                    url: `/sites/${id}/deploy${sha ? `?sha=${encodeURIComponent(sha)}` : ''}`,
                     signal: controller.signal,
-                    cache: 'no-store',
-                    headers: { Accept: 'application/json' },
                 });
-                if (response.status === 403 || response.status === 404) {
-                    setError('This release is unavailable or you no longer have deploy access.');
-                    return;
-                }
-                if (!response.ok || !response.headers.get('content-type')?.includes('application/json'))
-                    throw new Error();
-                const data: Plan | { error: string } = await response.json();
                 if (controller.signal.aborted) return;
                 panelConnected();
                 if ('error' in data) setError(data.error);
                 else if (/^[0-9a-f]{40}$/.test(data.sha)) setPlan(data);
                 else setError('This build has no full commit SHA.');
-            } catch {
-                if (!controller.signal.aborted) {
+            } catch (error) {
+                if (controller.signal.aborted) return;
+                const status = responseStatus(error);
+                if (status === 403 || status === 404) {
+                    setError('This release is unavailable or you no longer have deploy access.');
+                } else if (status && (status < 502 || status > 504)) {
+                    setError('Couldn’t load the deployment preview. Refresh the page and try again.');
+                } else {
                     setTarget(null);
                     panelUnavailable(() => previewDeploy(id, sha));
                 }

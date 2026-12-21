@@ -1,3 +1,4 @@
+import { panelJson, responseStatus } from '@/lib/panelHttp';
 import { ActionBar } from '@/components/ActionBar';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CopyButton } from '@/components/Actions';
@@ -44,20 +45,14 @@ export function useLookup<T>(path: string | null, delay = 0) {
         const controller = new AbortController();
         const timer = window.setTimeout(async () => {
             try {
-                const response = await fetch('/sites/create/' + path, {
-                    headers: { Accept: 'application/json' },
+                const data = await panelJson<T>({
+                    method: 'get',
+                    url: '/sites/create/' + path,
                     signal: controller.signal,
-                    cache: 'no-store',
                 });
-                if (controller.signal.aborted) return;
-                if (!response.ok) {
-                    setAnswer({ path, attempt, error: response.status });
-                    return;
-                }
-                const data = (await response.json()) as T;
                 if (!controller.signal.aborted) setAnswer({ path, attempt, data });
-            } catch {
-                if (!controller.signal.aborted) setAnswer({ path, attempt, error: 503 });
+            } catch (error) {
+                if (!controller.signal.aborted) setAnswer({ path, attempt, error: responseStatus(error) ?? 503 });
             }
         }, delay);
         return () => {

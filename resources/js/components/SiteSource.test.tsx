@@ -260,7 +260,7 @@ it('defaults to a database host on app servers and previews the network', () => 
 });
 
 it('shows the remote tunnel only for a developer with a site grant', () => {
-    const host = { id: 'db', name: 'db-1', network: 'private' as const, database: 'shop_2' };
+    const host = { restart_required: false, id: 'db', name: 'db-1', network: 'private' as const, database: 'shop_2' };
     const access = {
         agent: true,
         can_connect: true,

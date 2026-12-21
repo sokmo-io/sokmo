@@ -1,3 +1,4 @@
+import { expiredPage, promptReload } from './panelHttp';
 import { router } from '@inertiajs/react';
 
 let banner: HTMLDivElement | undefined;
@@ -70,8 +71,17 @@ export function watchPanelConnection() {
         failed();
     });
     router.on('httpException', (event) => {
-        const { headers, data, status } = event.detail.response;
-        if (headers['x-inertia'] && status < 500 && typeof data === 'object' && data && 'component' in data) return;
+        const { headers, status } = event.detail.response;
+        if (expiredPage(status, headers)) {
+            event.preventDefault();
+            panelConnected();
+            promptReload();
+            return;
+        }
+        if (headers['x-inertia'] && (status < 502 || status > 504)) {
+            panelConnected();
+            return;
+        }
         event.preventDefault();
         failed();
     });

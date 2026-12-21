@@ -1,3 +1,4 @@
+import { panelJson, responseStatus } from './panelHttp';
 import { useEffect, useState } from 'react';
 
 export function usePasskeySupport() {
@@ -71,21 +72,20 @@ function serialize(credential: Credential | null) {
 }
 
 async function options<T>(url: string, signal: AbortSignal, secondFactor = false): Promise<T> {
-    const token = document.cookie.split('; ').find((cookie) => cookie.startsWith('XSRF-TOKEN='));
-    const result = await fetch(url, {
-        method: 'POST',
-        signal,
-        headers: {
-            Accept: 'application/json',
-            'Content-Type': 'application/json',
-            'X-XSRF-TOKEN': decodeURIComponent(token?.slice('XSRF-TOKEN='.length) ?? ''),
-        },
-        body: JSON.stringify({ second_factor: secondFactor }),
-    });
-    if (result.status === 429) throw new Error('Too many attempts. Please try again later.');
-    if (!result.ok || result.redirected)
+    try {
+        const { publicKey } = await panelJson<{ publicKey: T }>({
+            method: 'post',
+            url,
+            signal,
+            data: { second_factor: secondFactor },
+        });
+        if (!publicKey) throw new Error();
+        return publicKey;
+    } catch (error) {
+        if (signal.aborted) throw error;
+        if (responseStatus(error) === 429) throw new Error('Too many attempts. Please try again later.');
         throw new Error('Couldn’t start verification. Refresh the page and try again.');
-    return (await result.json()).publicKey;
+    }
 }
 
 export async function addPasskey(signal: AbortSignal) {

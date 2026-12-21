@@ -30,6 +30,13 @@ pub struct GitHubApp {
 }
 
 impl GitHubApp {
+    pub async fn connected(team_id: u64) -> laravel::Result<bool> {
+        Self::query()
+            .filter(Self::team_id.eq(team_id) & Self::installation_id.is_not_null())
+            .exists()
+            .await
+    }
+
     /// The issuer for app JWTs: the client ID when GitHub gave one, otherwise the app ID...
     pub fn jwt_issuer(&self) -> String {
         self.client_id.clone().unwrap_or_else(|| self.app_id.to_string())

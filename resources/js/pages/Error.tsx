@@ -44,8 +44,8 @@ function copyFor(status: number): ErrorCopy {
     }
 }
 
-export default function Error({ status, error, request_id }: ErrorPageProps) {
-    const code = status ?? error?.status ?? 500;
+export default function Error({ error, request_id }: ErrorPageProps) {
+    const code = error.status;
     const copy = copyFor(code);
 
     return (

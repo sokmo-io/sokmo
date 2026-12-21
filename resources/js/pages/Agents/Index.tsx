@@ -11,7 +11,6 @@ import { Dialog } from '@/components/Dialog';
 import { SCOPES, rank, ScopePicker } from '@/components/ScopePicker';
 import { Field, Select, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
-import { Ident } from '@/components/Ident';
 import { Time } from '@/components/Time';
 import { SettingsLayout } from '@/layouts/SettingsLayout';
 import { useFlash } from '@/hooks/useFlash';
@@ -375,7 +374,6 @@ function TokenRow({ token, revoke }: { token: AccessToken; revoke: ReactNode }) 
                     </span>
                     <Scope scope={token.scope} />
                 </span>
-                <TokenMeta token={token} />
             </span>
             {calls && (
                 <span className="w-24 shrink-0 max-lg:hidden">
@@ -420,20 +418,6 @@ function TokenRow({ token, revoke }: { token: AccessToken; revoke: ReactNode }) 
             </span>
             <div className="ml-auto">{revoke}</div>
         </li>
-    );
-}
-
-/** "deploy_site · 203.0.113.7": the last MCP tool the token called, and from where. */
-function TokenMeta({ token }: { token: AccessToken }) {
-    if (!token.last_used_at || (!token.last_tool && !token.last_ip)) {
-        return <span className="font-mono text-[11px] text-fg-subtle">no calls yet</span>;
-    }
-    return (
-        <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 font-mono text-[11px] text-fg-subtle">
-            {token.last_tool && <code className="text-fg-2">{token.last_tool}</code>}
-            {token.last_tool && token.last_ip && <span aria-hidden="true">·</span>}
-            {token.last_ip && <Ident kind="ip" value={token.last_ip} />}
-        </span>
     );
 }
 
