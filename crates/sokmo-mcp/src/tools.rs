@@ -123,7 +123,7 @@ impl ToolName {
             Self::ListEnv => "List environment key names and types only.",
             Self::GetEnv => "Reveal one Config value. Admin only, recorded in the Diary. Secrets cannot be read.",
             Self::SetEnv => {
-                "Set one environment key and queue a push. Admin only. Making a Secret readable requires a replacement value. Returns metadata only."
+                "Set one environment key and queue a push. Set restart=true to restart the units and check health (default false). Admin only. Making a Secret readable requires a replacement value. Returns metadata only."
             }
             Self::ListRepositories => "Search repositories on the team’s GitHub installation by owner or name",
             Self::ListBranches => "List branches of an accessible repository by owner/name",

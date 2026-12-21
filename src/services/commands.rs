@@ -189,6 +189,26 @@ pub fn restart_unit(site: &SiteTarget, kind: DaemonKind, agent: bool) -> laravel
     })
 }
 
+pub fn restart_environment(site: &SiteTarget, agent: bool) -> RemoteCommand {
+    let script = if agent {
+        format!("{HELPER} unit {} restart environment", site.id)
+    } else {
+        let mut units = site.app_units();
+        units.push(site.scheduler_timer());
+        format!(
+            "systemctl restart {}",
+            units.iter().map(|unit| quote(unit)).collect::<Vec<_>>().join(" ")
+        )
+    };
+    RemoteCommand {
+        key: "site.restart".into(),
+        script,
+        display: "Restart web, workers and scheduler timer".into(),
+        stdin: None,
+        timeout: sokmo_engine::UNIT_RESTART_TIMEOUT,
+    }
+}
+
 /// The state of the web unit and every worker instance, one `systemctl is-active` line each, then
 /// the state of the scheduler timer.
 pub fn unit_states(site: &SiteTarget, agent: bool) -> RemoteCommand {

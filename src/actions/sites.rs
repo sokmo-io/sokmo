@@ -20,6 +20,9 @@ use crate::support::site_name;
 /// Restarts one of the site's systemd units and returns its state afterwards, as `systemctl
 /// is-active` prints it. The unit's daemon row keeps that state.
 pub async fn restart(remote: &dyn Remote, site: &Site, kind: DaemonKind) -> laravel::Result<String> {
+    if site.environment_pending_at.is_some() {
+        return Err(laravel::Error::msg("Wait for the environment update to finish."));
+    }
     let target = site.target()?;
     let server = Server::find_or_fail(site.server_id).await?;
     let connection = remote.connect(&server).await?;
@@ -509,6 +512,7 @@ pub async fn remove(user: &User, site: &Site, confirmation: &str, drop_database:
             invalid!(confirmation => "This site is already being removed.");
         }
         if app.switching_agent
+            || site.environment_pending_at.is_some()
             || site.revoking_database()
             || site.setup_status == SetupStatus::Running
             || site

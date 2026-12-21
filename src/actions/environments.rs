@@ -3,16 +3,20 @@
 
 use laravel::db;
 use laravel::model::update;
+use laravel::prelude::*;
 use laravel::rate_limit::{self, Limit};
 use laravel::validation::invalid;
+use serde_json::json;
 use sokmo_engine::env_write_command;
 use sokmo_mcp::{EnvKey, EnvType};
 
 use super::databases;
 use crate::jobs::PushEnvironment;
-use crate::models::{Site, SitePolicy, User, environment_key};
+use crate::models::{
+    AuditLog, Deployment, DeploymentStatus, SetupStatus, Site, SitePolicy, SiteStatus, User, environment_key,
+};
 use crate::services::commands;
-use crate::services::remote::Connection;
+use crate::services::remote::{Connection, Remote};
 
 #[laravel::input]
 #[validate(authorize(SitePolicy::update, route))]
@@ -26,6 +30,8 @@ pub struct UpdateEnvironment {
     pub kind: Option<String>,
     #[serde(default)]
     pub remove: bool,
+    #[serde(default)]
+    pub restart: bool,
 }
 
 pub fn default_type(key: &str, value: &str) -> EnvType {
@@ -139,71 +145,133 @@ async fn modify(
     Ok(())
 }
 
-impl UpdateEnvironment {
-    pub async fn save(&self, site: &mut Site) -> laravel::Result<()> {
-        if self.key == "DATABASE_URL" && site.database_server_id.is_some() {
-            self.change_database_url(site).await?;
-        } else {
-            modify(site, |current, config| self.apply(current, config)).await?;
-        }
-        if self.remove || self.replacement().is_some() {
-            PushEnvironment { site: site.clone() }.dispatch().await?;
-        }
-        Ok(())
-    }
+pub(crate) async fn busy(site: &Site) -> laravel::Result<bool> {
+    Ok(site.removing()
+        || site.setup_status == SetupStatus::Running
+        || site.status == SiteStatus::Deploying
+        || site
+            .deployments()
+            .filter(Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running]))
+            .exists()
+            .await?)
+}
 
-    async fn change_database_url(&self, site: &mut Site) -> laravel::Result<()> {
-        let remote = laravel::resolve::<dyn crate::services::remote::Remote>().await?;
-        let (claimed, host) = db::transaction(async |_| {
-            let mut latest = databases::lock_placement(site).await?;
-            if latest.setup_status == crate::models::SetupStatus::Running || latest.database_network.is_none() {
+/// A retry uses the last saved input, including its restart choice. A standalone restart
+/// reapplies the saved file without asking for any of its values.
+pub async fn save(user: &User, site: &Site, change: Option<&UpdateEnvironment>) -> laravel::Result<Site> {
+    let environment_id = laravel::str::uuid();
+    let job = || PushEnvironment {
+        site_id: site.id,
+        environment_id,
+    };
+    let result = db::transaction(async |_| {
+        let mut latest = databases::lock_placement(site).await?;
+        if latest.environment_claimed || latest.revoking_database() {
+            invalid!(key => "Wait for the current environment update to finish.");
+        }
+        if busy(&latest).await? {
+            invalid!(key => "Wait for deployment, setup or removal to finish.");
+        }
+        let ready = latest.setup_status == SetupStatus::Ok;
+        let restart = change.map_or_else(
+            || latest.environment_error.is_none() || latest.environment_restart,
+            |input| input.restart,
+        );
+        if restart && (!ready || latest.current_release_id.is_none()) {
+            invalid!(key => "Deploy the site before restarting it.");
+        }
+        let mut keys = latest.environment_changes.0.clone();
+        if let Some(input) = change {
+            if latest.pending_database_url.is_some()
+                && latest.environment_error.is_some()
+                && input.key != "DATABASE_URL"
+            {
+                invalid!(key => "Retry the failed DATABASE_URL change or replace it before editing another key.");
+            }
+            let changed = input.store(&mut latest).await?;
+            if changed && !keys.contains(&input.key) {
+                keys.push(input.key.clone());
+            }
+            let queue = ready && (input.remove || input.replacement().is_some());
+            AuditLog::for_team(
+                user,
+                latest.team_id,
+                "env.update",
+                &latest.domain,
+                if queue { "queued" } else { "succeeded" },
+                Some(json!({"key":input.key, "removed":input.remove, "restart":queue && restart, "restarted":false})),
+            )
+            .await?;
+            if !queue {
+                return Ok(latest);
+            }
+        } else {
+            if latest.environment_error.is_some() {
+                user.authorize(SitePolicy::update, &latest).await?;
+            }
+            if !ready || latest.environment_pending_at.is_some() {
+                invalid!(key => "Wait for setup or the current environment update to finish.");
+            }
+            AuditLog::for_team(
+                user,
+                latest.team_id,
+                "env.update",
+                &latest.domain,
+                "queued",
+                Some(json!({"keys":keys, "key": keys.join(", "), "restart":restart, "restarted":false})),
+            )
+            .await?;
+        }
+        update!(latest {
+            environment_id,
+            environment_pending_at: laravel::now(),
+            environment_claimed: false,
+            environment_restart: restart,
+            environment_error: None::<String>,
+            environment_changes: keys,
+        })
+        .await?;
+        job().dispatch().await?;
+        Ok(latest)
+    })
+    .await;
+    if let Err(error) = &result
+        && error.is::<db::AfterCommitError>()
+    {
+        Box::pin(job().dispatch_failed()).await?;
+        invalid!(key => "Could not queue the update. Check the queue and retry.");
+    }
+    result
+}
+
+impl UpdateEnvironment {
+    async fn store(&self, site: &mut Site) -> laravel::Result<bool> {
+        let mut config = site.environment_config_keys.0.clone();
+        let environment = self.apply(contents(site), &mut config)?;
+        let changed = environment != contents(site);
+        if self.key == "DATABASE_URL" && site.database_server_id.is_some() {
+            if site.setup_status != SetupStatus::Ok || site.database_network.is_none() {
                 invalid!(key => "Finish database setup before changing DATABASE_URL.");
             }
-            let mut config = latest.environment_config_keys.0.clone();
-            if self.apply(contents(&latest), &mut config)? == contents(&latest) {
-                return Ok((latest, None));
-            }
-            let host = databases::begin_revoke(&mut latest).await?;
-            Ok((latest, Some(host)))
-        })
-        .await?;
-        let Some(host) = host else {
-            *site = claimed;
-            return Ok(());
-        };
-
-        let result = async {
-            let connection = remote.connect(&host).await?;
-            if claimed.ssh_keys_version > claimed.ssh_keys_synced_version
-                && super::site_keys::sync(&*remote, &claimed).await.is_err()
-            {
-                invalid!(key => "Could not revoke the SSH tunnel. Check the app server and retry.");
-            }
-            if databases::revoke(&connection, &claimed, false).await.is_err() {
-                invalid!(key => "Could not revoke database access. Check the database server and retry.");
-            }
-            Ok(())
+            let replacement = changed.then(|| {
+                if self.remove {
+                    ""
+                } else {
+                    self.replacement().unwrap_or_default()
+                }
+            });
+            update!(site {
+                pending_database_url: replacement
+            })
+            .await?;
+        } else {
+            update!(site {
+                environment: environment.as_str(),
+                environment_config_keys: config,
+            })
+            .await?;
         }
-        .await;
-
-        *site = db::transaction(async |_| {
-            let mut latest = databases::finish_revoke(&claimed, result.is_ok()).await?;
-            if result.is_ok() {
-                let mut config = latest.environment_config_keys.0.clone();
-                let environment = self.apply(contents(&latest), &mut config)?;
-                config.retain(|key| key != "DATABASE_URL");
-                update!(latest {
-                    database: "none",
-                    database_server_id: None::<u64>,
-                    environment: environment.as_str(),
-                    environment_config_keys: config
-                })
-                .await?;
-            }
-            Ok(latest)
-        })
-        .await?;
-        result
+        Ok(changed)
     }
 
     fn replacement(&self) -> Option<&str> {
@@ -238,6 +306,57 @@ impl UpdateEnvironment {
         }
         Ok(with_key(current, key, value))
     }
+}
+
+pub(crate) async fn cancel_revoke(site: &mut Site) -> laravel::Result<()> {
+    if site.pending_database_url.is_some() && site.database_revoking_at.is_some() {
+        databases::cancel_revoke(site).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn replace_database_url(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
+    let (claimed, host) = db::transaction(async |_| {
+        let mut latest = databases::lock_placement(site).await?;
+        let host = databases::begin_revoke(&mut latest).await?;
+        Ok((latest, host))
+    })
+    .await?;
+    let result = async {
+        let connection = remote.connect(&host).await?;
+        if claimed.ssh_keys_version > claimed.ssh_keys_synced_version {
+            super::site_keys::sync(remote, &claimed).await?;
+        }
+        databases::revoke(&connection, &claimed, false).await
+    }
+    .await;
+    *site = db::transaction(async |_| {
+        let mut latest = databases::finish_revoke(&claimed, result.is_ok()).await?;
+        if result.is_ok() {
+            let value = claimed
+                .pending_database_url
+                .as_deref()
+                .ok_or_else(|| laravel::abort(409))?;
+            let environment = if value.is_empty() {
+                without_key(contents(&latest), "DATABASE_URL")
+            } else {
+                with_key(contents(&latest), "DATABASE_URL", value)
+            };
+            let mut config = latest.environment_config_keys.0.clone();
+            config.retain(|key| key != "DATABASE_URL");
+            update!(latest {
+                database: "none",
+                database_server_id: None::<u64>,
+                environment: environment.as_str(),
+                environment_config_keys: config,
+                pending_database_url: None::<String>,
+            })
+            .await?;
+        }
+        Ok(latest)
+    })
+    .await?;
+    result
 }
 
 pub async fn add_baseline(site: &mut Site) -> laravel::Result<String> {
@@ -304,6 +423,12 @@ pub fn with_missing(environment: &str, values: &[(&str, String)]) -> String {
 /// before writing, a copy without `APP_KEY` first takes the server's: writing without it would make
 /// the next deploy generate a new key, and the app could no longer read what it encrypted.
 pub async fn push(connection: &Connection, site: &mut Site) -> laravel::Result<()> {
+    // Boxed: every caller (setup, deploy, the environment job) awaits this large future inside
+    // its own, and debug builds overflow the worker thread's stack without it.
+    Box::pin(push_inner(connection, site)).await
+}
+
+async fn push_inner(connection: &Connection, site: &mut Site) -> laravel::Result<()> {
     let target = site.target()?;
     if !has_value(contents(site), "APP_KEY") {
         let read = commands::capture(
@@ -459,6 +584,7 @@ mod tests {
             value: None,
             kind: Some("config".into()),
             remove: false,
+            restart: false,
         };
         let legacy = "COLOR=private\n";
         assert!(change.apply(legacy, &mut config).is_err());

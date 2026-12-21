@@ -7,6 +7,10 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Save a site’s environment on its own or restart the web service, workers and scheduler in the same
+queued job. The Environment tab reports the health check and offers a retry if the job fails.
+MCP `set_env` accepts `restart` and defaults to saving only.
+
 The panel remembers log wrapping and timestamps, Overview and server chart ranges, the MCP client tab and the Sites sort order. Site log links now open the selected source.
 
 Dashboard metrics, permissions and icon buttons now show help on hover and keyboard focus, with visible explanations on touchscreens.
@@ -119,6 +123,11 @@ Work towards v0.1. Everything below has been tested end to end on DigitalOcean d
 
 The root program on every managed server. Servers update it from apt.sokmo.io; the panel updates a server that
 is older than the version it needs and records each update in the Diary.
+
+### 0.10.0 — 2026-12-22
+
+- `unit <id> restart environment` restarts the registered web service, worker instances and scheduler
+  timer together. The scheduler runs on its next tick to avoid running scheduled tasks twice.
 
 ### 0.9.0 — 2026-12-21
 

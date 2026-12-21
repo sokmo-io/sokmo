@@ -56,6 +56,10 @@ async fn a_passing_deploy_switches_the_site_to_the_release(app: Application) -> 
     let runner = support::FakeRemote::new().install(&app);
     let (mut site, releases, deployment, http) = queued_deploy(&app).await?;
     support::seed_secrets(&mut site).await?;
+    laravel::model::update!(site {
+        environment_id: laravel::str::uuid()
+    })
+    .await?;
     switch_from(&runner, &releases[0].sha);
     runner.on_key(
         "deploy.migrate",
@@ -73,6 +77,7 @@ async fn a_passing_deploy_switches_the_site_to_the_release(app: Application) -> 
     let deployment = Deployment::find_or_fail(deployment.id).await?;
     let steps = steps(&deployment).await?;
     assert_eq!(deployment.status, DeploymentStatus::Succeeded);
+    assert_eq!(Site::find_or_fail(site.id).await?.environment_status(), Some("applied"));
 
     let statuses: Vec<StepStatus> = steps.iter().map(|step| step.status).collect();
     let mut expected = vec![StepStatus::Ok; 7];

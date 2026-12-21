@@ -77,7 +77,7 @@ async fn tls_agent(connection: &Connection, server: &mut Server) -> laravel::Res
         return Ok(());
     }
     let version = if connection.agent() {
-        Box::pin(super::agent_updates::ensure_version(
+        Box::pin(super::agent_updates::keep_current_now(
             connection,
             server,
             agent::DATABASE_TLS_AGENT,
@@ -177,7 +177,7 @@ pub async fn create(
         .and_then(|v| agent::parse_version(&format!("sokmo-agent {v}")))
         .is_none_or(|v| v < agent::REMOTE_DATABASE_AGENT)
     {
-        let version = super::agent_updates::keep_current_now(&db, &mut server).await?;
+        let version = super::agent_updates::keep_current_now(&db, &mut server, agent::REMOTE_DATABASE_AGENT).await?;
         if version.is_some_and(|v| v < agent::REMOTE_DATABASE_AGENT) {
             return Err(laravel::Error::msg(format!(
                 "{} needs sokmo-agent 0.8.0 or later to host a site's database. Sokmo could not update it; see the server page.",

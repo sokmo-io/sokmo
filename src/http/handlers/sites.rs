@@ -506,6 +506,15 @@ pub async fn update(
                 .lock_for_update()
                 .first_or_fail()
                 .await?;
+            if Site::query()
+                .lock_for_update()
+                .find_or_fail(site.id)
+                .await?
+                .environment_pending_at
+                .is_some()
+            {
+                invalid!(domain => "Wait for the environment update to finish before reconfiguring this site.");
+            }
             if server.switching_agent {
                 invalid!(domain => "Wait for the server to finish switching to the agent.");
             }

@@ -65,14 +65,6 @@ fn last_words(lines: &[String]) -> String {
 pub async fn keep_current_now(
     connection: &Connection,
     server: &mut Server,
-) -> laravel::Result<Option<(u64, u64, u64)>> {
-    ensure_version(connection, server, agent::REQUIRED_AGENT).await
-}
-
-/// A public fallback needs TLS before the chosen placement is saved.
-pub async fn ensure_version(
-    connection: &Connection,
-    server: &mut Server,
     minimum: (u64, u64, u64),
 ) -> laravel::Result<Option<(u64, u64, u64)>> {
     if server.agent_update_tried_at.is_some() {

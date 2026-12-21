@@ -287,6 +287,12 @@ pub struct SiteDetail {
     pub setup_status: SetupStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setup_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment_status: Option<&'static str>,
+    pub environment_claimed: bool,
+    pub environment_restart: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment_error: Option<String>,
     pub removing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub removal_error: Option<String>,
@@ -334,6 +340,10 @@ impl From<&Site> for SiteDetail {
             server_ip: site.server.ip_address,
             setup_status: site.setup_status,
             setup_error: site.setup_error.clone(),
+            environment_status: site.environment_status(),
+            environment_claimed: site.environment_claimed,
+            environment_restart: site.environment_restart,
+            environment_error: site.environment_error.clone(),
             removing: site.removing(),
             removal_error: site.removal_error.clone(),
             release_sha: release_sha(site),
@@ -758,7 +768,7 @@ fn target_of(entry: &AuditLog) -> Option<(TargetKind, TargetKey)> {
             }
             TargetKind::Site
         }
-        "environment.update" | "environment.push" | "environment.reveal" => TargetKind::Environment,
+        "env.update" | "environment.update" | "environment.push" | "environment.reveal" => TargetKind::Environment,
         "daemon.restart" | "site_status" | "deploy_log" | "app_log" | "deploy_site" | "rollback_site"
         | "restart_daemon" | "queue_status" | "retry_failed_job" => TargetKind::Site,
         "token.create" | "token.revoke" => TargetKind::Token,
@@ -809,6 +819,10 @@ fn path_of(url: &str) -> String {
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub struct AuditDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub restart: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restarted: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub database: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
@@ -844,7 +858,10 @@ impl AuditDetail {
         let from_call = |key: &str| text(call.and_then(|call| call.get(key)));
         let over_mcp = entry.actor_type == ActorType::Agent;
 
+        let environment = meta.filter(|_| entry.action == "env.update");
         let detail = Self {
+            restart: environment.and_then(|m| m["restart"].as_bool()),
+            restarted: environment.and_then(|m| m["restarted"].as_bool()),
             database: meta
                 .filter(|_| entry.action == "site.delete")
                 .and_then(|meta| text(meta.get("database"))),
@@ -933,6 +950,12 @@ fn describe(entry: &AuditLog) -> String {
         }
         ("set_env", "succeeded") => format!("changed the environment of {target}{over_mcp}."),
         ("list_env", "succeeded") => format!("listed the environment keys on {target}{over_mcp}."),
+        ("env.update", "queued") => format!("queued an environment update for {target}."),
+        ("env.update", "failed") => format!("couldn’t apply the environment for {target}."),
+        ("env.update", _) if entry.meta.as_ref().is_some_and(|m| m["restarted"] == true) => {
+            format!("restarted {target} and verified its health.")
+        }
+        ("env.update", _) => format!("saved the environment of {target} without restarting."),
         ("environment.update", _) => format!("changed the environment of {target}."),
         ("oauth.grant", _) => format!("connected {target}."),
         ("oauth.revoke", _) => format!("disconnected {target}."),

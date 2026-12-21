@@ -77,6 +77,9 @@ pub struct EnvValue {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SetEnv {
+    /// Restart a deployed site's units and check health after writing. Defaults to false.
+    #[serde(default)]
+    pub restart: bool,
     /// Site from list_sites.
     pub site_id: i64,
     /// Uppercase variable name.

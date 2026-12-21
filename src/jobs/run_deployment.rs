@@ -131,6 +131,14 @@ impl RunDeployment {
             }
         };
 
+        if restarted && ending.status == DeploymentStatus::Succeeded && site.environment_status() == Some("saved") {
+            update!(site {
+                environment_restart: true,
+                environment_changes: Vec::<String>::new(),
+            })
+            .await?;
+        }
+
         let cause = match ending.cause {
             Cause::Server(_) => Some("server".to_owned()),
             Cause::App(_) => Some("app".to_owned()),

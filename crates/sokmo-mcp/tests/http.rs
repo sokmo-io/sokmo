@@ -255,6 +255,9 @@ async fn tools_list_returns_the_v0_1_tools_with_schemas() {
         ]
     );
 
+    let set_env = tools.iter().find(|tool| tool["name"] == "set_env").unwrap();
+    assert_eq!(set_env["inputSchema"]["properties"]["restart"]["type"], "boolean");
+    assert_eq!(set_env["inputSchema"]["properties"]["restart"]["default"], false);
     let deploy = tools
         .iter()
         .find(|tool| tool["name"] == "deploy_site")

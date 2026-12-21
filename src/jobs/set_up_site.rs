@@ -36,7 +36,7 @@ impl SetUpSite {
             return Ok(());
         }
 
-        let Some(mut site) = claim(self.site.server_id, self.site.id).await? else {
+        let Some(mut site) = Box::pin(claim(self.site.server_id, self.site.id)).await? else {
             return Ok(());
         };
 
@@ -56,7 +56,7 @@ impl SetUpSite {
         }
 
         if initial_remote && site.ssh_keys_version > site.ssh_keys_synced_version {
-            let _ = crate::actions::site_keys::sync(&*remote, &site).await;
+            let _ = Box::pin(crate::actions::site_keys::sync(&*remote, &site)).await;
         }
         let (result, meta) = match result {
             Ok(()) => {
@@ -117,7 +117,12 @@ async fn claim(server_id: u64, site_id: u64) -> laravel::Result<Option<Site>> {
             .filter(Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running]))
             .exists()
             .await?;
-        if deploying || site.removing() || site.revoking_database() || site.setup_status == SetupStatus::Running {
+        if deploying
+            || site.environment_pending_at.is_some()
+            || site.removing()
+            || site.revoking_database()
+            || site.setup_status == SetupStatus::Running
+        {
             return Ok(None);
         }
 
@@ -222,7 +227,7 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
             ))
             .await?;
         } else {
-            create_database(&connection, site).await?;
+            Box::pin(create_database(&connection, site)).await?;
         }
     }
     progress(site, "files").await;
@@ -256,7 +261,7 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     progress(site, "environment").await;
     // The plan writes `.env` only when the server has none; writing it again keeps the server in
     // step with the panel when the setup runs a second time.
-    environments::push(&connection, site).await
+    Box::pin(environments::push(&connection, site)).await
 }
 
 async fn agent_files(connection: &Connection, site: &mut Site) -> laravel::Result<()> {

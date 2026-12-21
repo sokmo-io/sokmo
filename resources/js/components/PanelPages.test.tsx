@@ -196,9 +196,9 @@ it('retains GitHub rate-limit feedback through the panel client', async () => {
     expect(document.body.textContent).toContain('GitHub limited access');
 });
 
-function renderDeletion(
+function renderSite(
     database: 'local' | 'server' | 'none',
-    state: { removing?: boolean; removal_error?: string } = {},
+    state: { removing?: boolean; removal_error?: string; environment_status?: 'pending' | 'applied' } = {},
 ) {
     act(() =>
         root.render(
@@ -238,13 +238,22 @@ function renderDeletion(
     );
 }
 
+it('polls while the environment badge is visible and clears it on completion', () => {
+    page.url = '/sites/shop';
+    renderSite('local', { environment_status: 'pending' });
+    expect(document.body.textContent).toContain('Environment pending');
+    expect(startPoll).toHaveBeenCalled();
+    renderSite('local', { environment_status: 'applied' });
+    expect(document.body.textContent).not.toContain('Environment pending');
+});
+
 it('polls during removal and requires fresh confirmation after a failed deletion', () => {
     page.url = '/sites/shop';
-    renderDeletion('server', { removing: true });
+    renderSite('server', { removing: true });
     expect(document.body.textContent).toContain('Removing…');
     expect(document.body.textContent).not.toContain('Delete site');
     expect(startPoll).toHaveBeenCalled();
-    renderDeletion('server', { removal_error: 'Could not revoke database access.' });
+    renderSite('server', { removal_error: 'Could not revoke database access.' });
     expect(document.body.textContent).toContain('Could not revoke database access.');
     click('Retry deletion');
     const dialog = document.querySelector('dialog[open]')!;
@@ -356,7 +365,7 @@ it('polls the list for removing sites and shows the outcome', () => {
 it.each(['local', 'server', 'none'] as const)('confirms and retries site deletion with a %s database', (database) => {
     page.url = '/sites/shop?tab=settings';
     const remove = vi.spyOn(router, 'delete').mockImplementation(() => {});
-    renderDeletion(database);
+    renderSite(database);
     click('Delete site');
     const dialog = document.querySelector('dialog[open]')!;
     expect(dialog.textContent).toContain('cannot be undone');
@@ -405,6 +414,33 @@ it.each(['local', 'server', 'none'] as const)('confirms and retries site deletio
     expect(submit.textContent).toContain('Retry deletion');
     act(() => submit.click());
     expect(remove).toHaveBeenCalledTimes(2);
+});
+
+it('names the changed keys and restart outcome in the Diary', () => {
+    page.url = '/audit';
+    const entry = {
+        actor_type: 'sokmo' as const,
+        actor_name: 'Sokmo',
+        action: 'env.update',
+        target: 'shop.test',
+        created_at: '2026-12-22T10:00:00Z',
+    };
+    act(() =>
+        root.render(
+            <Audit
+                entries={[
+                    { ...entry, id: 2, result: 'failed', meta: { key: 'APP_ENV, REGION', restarted: true } },
+                    { ...entry, id: 1, result: 'succeeded', meta: { key: 'APP_ENV', restarted: false } },
+                ]}
+                activity={[]}
+                next_page={null}
+            />,
+        ),
+    );
+    expect(document.body.textContent).toContain(
+        'restarted shop.test with APP_ENV, REGION, but the health check failed',
+    );
+    expect(document.body.textContent).toContain('saved APP_ENV on shop.test without restarting');
 });
 
 it('shows the domain and database outcome in the Diary after site removal', () => {

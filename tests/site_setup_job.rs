@@ -22,7 +22,9 @@ async fn setting_up_a_site_creates_its_database_units_caddy_block_and_env(app: A
     })
     .await?;
 
-    app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        .await
+        .assert_succeeded();
 
     let site = Site::find_or_fail(site.id).await?;
     assert!(site.setup_started_at.is_none());
@@ -111,7 +113,9 @@ async fn a_rejected_caddy_block_fails_the_setup_with_the_reason(app: Application
     let (owner, team) = support::owner().await?;
     let site = Site::factory().recycle(&team).create().await?;
 
-    app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        .await
+        .assert_succeeded();
 
     let site = Site::find_or_fail(site.id).await?;
     assert!(site.setup_started_at.is_none());
@@ -149,7 +153,9 @@ async fn a_site_on_a_provisioning_server_waits(app: Application) -> laravel::Res
     })
     .await?;
 
-    app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        .await
+        .assert_succeeded();
 
     assert!(runner.keys().is_empty());
     assert_eq!(Site::find_or_fail(site.id).await?.setup_status, SetupStatus::Pending);
@@ -208,9 +214,16 @@ async fn saving_the_environment_keeps_the_servers_app_key(app: Application) -> l
 #[laravel::test]
 async fn a_site_that_is_not_set_up_gets_its_env_from_the_setup(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);
-    let site = Site::factory().create().await?;
-
-    app.job(PushEnvironment { site }).await.assert_succeeded();
+    let queue = laravel::queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = Site::factory().recycle(&team).create().await?;
+    app.post(format!("/sites/{}/environment", site.public_id))
+        .acting_as(&owner)
+        .form([("key", "REGION"), ("value", "west")])
+        .await
+        .assert_redirect();
+    queue.assert_not_pushed::<PushEnvironment>();
+    assert_eq!(Site::find_or_fail(site.id).await?.environment_keys(), ["REGION"]);
 
     assert!(runner.keys().is_empty());
 
@@ -221,14 +234,18 @@ async fn a_site_that_is_not_set_up_gets_its_env_from_the_setup(app: Application)
 async fn root_rechecks_ownership_even_after_database_creation(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);
     let site = Site::factory().create().await?;
-    app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        .await
+        .assert_succeeded();
     assert!(site.databases().exists().await?);
     let retry = support::FakeRemote::new().install(&app);
     retry.on_key(
         "site.user",
         FakeResponse::exit(3).stderr("Sokmo did not make it for this site."),
     );
-    app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        .await
+        .assert_succeeded();
     assert_eq!(retry.keys(), ["site.user"]);
     assert_eq!(stdin(&runner.history()[0]), stdin(&retry.history()[0]));
     assert_eq!(Site::find_or_fail(site.id).await?.setup_status, SetupStatus::Failed);
@@ -248,7 +265,9 @@ async fn app_only_setup_without_a_database_has_no_database_url(app: Application)
     })
     .await?;
     update!(site { database: "none" }).await?;
-    app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        .await
+        .assert_succeeded();
     let site = Site::find_or_fail(site.id).await?;
     assert_eq!(site.setup_status, SetupStatus::Ok);
     assert!(!site.databases().exists().await?);
@@ -299,7 +318,9 @@ async fn remote_setup_probes_falls_back_reads_and_revokes_on_confirmed_delete(ap
         })
         .await?;
         assert_eq!(db.required_agent().await?, (0, 8, 0));
-        app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+        Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+            .await
+            .assert_succeeded();
         let site = Site::find_or_fail(site.id).await?;
         assert_eq!(site.setup_status, SetupStatus::Ok, "{:?}", site.setup_error);
         assert_eq!(
@@ -415,7 +436,9 @@ async fn remote_setup_probes_falls_back_reads_and_revokes_on_confirmed_delete(ap
             .json(json!({"confirmation":site.name,"drop_database":fallback}))
             .await
             .assert_redirect();
-        app.job(removal(&site).await?).await.assert_succeeded();
+        Box::pin(app.job(removal(&site).await?).into_future())
+            .await
+            .assert_succeeded();
         assert!(Site::find(site.id).await?.is_none());
         let history = runner.history();
         let remove = history.last().unwrap();
@@ -458,30 +481,38 @@ async fn replacing_a_managed_url_requires_successful_revoke_and_keeps_the_data(
         .acting_as(&owner)
         .json(change.clone())
         .await
-        .assert_invalid(&["key"]);
+        .assert_redirect();
+    assert!(runner.keys().is_empty());
+    Box::pin(app.job(support::environment_job(&site).await?).into_future())
+        .await
+        .assert_succeeded();
+    assert_eq!(Site::find_or_fail(site.id).await?.environment_status(), Some("failed"));
     assert_eq!(Site::find_or_fail(site.id).await?.database_server_id, Some(host.id));
     let runner = support::FakeRemote::new().install(&app);
     app.post(&path).acting_as(&owner).json(change).await.assert_redirect();
+    Box::pin(app.job(support::environment_job(&site).await?).into_future())
+        .await
+        .assert_succeeded();
     let saved = Site::find_or_fail(site.id).await?;
     assert_eq!(saved.database, "none");
     assert!(saved.database_server_id.is_none());
     assert!(saved.environment.as_deref().unwrap().contains("DATABASE_URL=new"));
-    assert_eq!(runner.keys(), ["database.revoke"]);
+    assert_eq!(runner.keys(), ["database.revoke", "site.app_key", "site.env"]);
     assert!(stdin(&runner.history()[0]).contains("\"drop_database\":false"));
     Ok(())
 }
 
 #[laravel::test]
-async fn a_slow_database_revoke_allows_health_writes_and_preserves_other_edits(
+async fn a_slow_database_revoke_allows_health_writes_but_blocks_competing_saves(
     app: Application,
 ) -> laravel::Result<()> {
-    use app::actions::{environments::UpdateEnvironment, health};
+    use app::actions::health;
     use app::models::SiteStatus;
     let _queue = laravel::queue::fake();
     let mut remote = support::FakeRemote::new();
     let pause = remote.pause("database.revoke");
     let runner = remote.install(&app);
-    let (_, team) = support::owner().await?;
+    let (owner, team) = support::owner().await?;
     let (mut site, _) = support::site_with_releases(&team, 1).await?;
     let db = Server::factory()
         .recycle(&team)
@@ -496,44 +527,41 @@ async fn a_slow_database_revoke_allows_health_writes_and_preserves_other_edits(
         environment: "DATABASE_URL=old"
     })
     .await?;
-    let change = UpdateEnvironment {
-        key: "DATABASE_URL".into(),
-        value: Some("new".into()),
-        kind: None,
-        remove: false,
-    };
-    let mut concurrent = site.clone();
-    let save = change.save(&mut site);
+    let path = format!("/sites/{}/environment", site.public_id);
+    app.post(&path)
+        .acting_as(&owner)
+        .json(json!({"key":"DATABASE_URL", "value":"new"}))
+        .await
+        .assert_redirect();
+    let job = support::environment_job(&site).await?;
+    let save = async { Box::pin(app.job(job).into_future()).await };
     tokio::pin!(save);
     tokio::select! {
-        result = &mut save => panic!("revoke did not pause: {result:?}"),
+        _ = &mut save => panic!("revoke did not pause"),
         () = pause.started.notified() => {}
     }
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         health::check_all(&sokmo_engine::FakeHealthChecker::always(503)).await?;
-        let current = Site::find_or_fail(concurrent.id).await?;
+        let current = Site::find_or_fail(site.id).await?;
         assert_eq!(current.status, SiteStatus::Down);
         assert!(current.database_revoking_at.is_some());
         assert_eq!(current.environment.as_deref().unwrap(), "DATABASE_URL=old");
-        assert!(change.save(&mut concurrent).await.is_err());
-        UpdateEnvironment {
-            key: "REGION".into(),
-            value: Some("west".into()),
-            kind: None,
-            remove: false,
-        }
-        .save(&mut concurrent)
-        .await
+        app.post(&path)
+            .acting_as(&owner)
+            .json(json!({"key":"REGION", "value":"west"}))
+            .await
+            .assert_invalid(&["key"]);
+        Ok::<_, laravel::Error>(())
     })
     .await
     .expect("site writes blocked by SSH")?;
     pause.resume.notify_one();
-    save.await?;
-    let saved = Site::find_or_fail(concurrent.id).await?;
+    save.await.assert_succeeded();
+    let saved = Site::find_or_fail(site.id).await?;
     assert!(saved.database_revoking_at.is_none());
     assert_eq!(saved.status, SiteStatus::Down);
-    assert_eq!(saved.environment.as_deref().unwrap(), "DATABASE_URL=new\nREGION=west\n");
-    assert_eq!(runner.keys(), ["database.revoke"]);
+    assert_eq!(saved.environment.as_deref().unwrap(), "DATABASE_URL=new\n");
+    assert_eq!(runner.keys(), ["database.revoke", "site.app_key", "site.env"]);
     Ok(())
 }
 
@@ -615,7 +643,7 @@ async fn failed_site_removal_releases_its_claim_and_allows_a_deploy(app: Applica
     .await?;
     sites::remove(&owner, &site, &site.name, false).await?;
     let job = removal(&site).await?;
-    let remove = async { app.job(job).await };
+    let remove = async { Box::pin(app.job(job).into_future()).await };
     tokio::pin!(remove);
     tokio::select! {
         _ = &mut remove => panic!("removal did not pause"),
@@ -623,7 +651,9 @@ async fn failed_site_removal_releases_its_claim_and_allows_a_deploy(app: Applica
     }
     let deploy = || deployments::deploy(&site, &releases[0], Trigger::Push, Actor::GitHub);
     assert!(deploy().await.is_err_and(|error| error.is::<SiteBusy>()));
-    app.job(removal(&site).await?).await.assert_succeeded();
+    Box::pin(app.job(removal(&site).await?).into_future())
+        .await
+        .assert_succeeded();
     assert_eq!(runner.keys().iter().filter(|key| *key == "agent.version").count(), 1);
     pause.resume.notify_one();
     remove.await.assert_succeeded();
@@ -674,7 +704,9 @@ async fn retry_upgrades_public_tls_before_restarting_and_preserves_the_grant(app
     .await?;
     for _ in 0..2 {
         let before = runner.history().len();
-        app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+        Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+            .await
+            .assert_succeeded();
         site = Site::find_or_fail(site.id).await?;
         assert_eq!(site.setup_status, SetupStatus::Ok, "{:?}", site.setup_error);
         let expected = format!(
@@ -710,7 +742,9 @@ async fn retry_upgrades_public_tls_before_restarting_and_preserves_the_grant(app
         "database.certificate",
         FakeResponse::ok().stdout(CA.replace("U29rbW8=", "VGVzdA==")),
     );
-    app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        .await
+        .assert_succeeded();
     let failed = Site::find_or_fail(site.id).await?;
     assert_eq!(failed.setup_status, SetupStatus::Failed);
     assert_eq!(failed.environment.as_deref(), site.environment.as_deref());
@@ -784,7 +818,9 @@ async fn only_managers_of_the_site_can_retry_setup_or_delete_it(app: Application
         .assert_redirect_to(&path);
     queue.assert_pushed_times::<RemoveSite>(1);
     assert!(runner.keys().is_empty());
-    app.job(removal(&site).await?).await.assert_succeeded();
+    Box::pin(app.job(removal(&site).await?).into_future())
+        .await
+        .assert_succeeded();
     app.assert_model_missing(&site).await;
     assert_eq!(runner.keys(), ["agent.version", "site.remove"]);
     Ok(())
@@ -815,7 +851,11 @@ async fn removing_the_remote_database_url_revokes_access_and_clears_placement(ap
         .await
         .assert_redirect_to(&path);
 
-    assert_eq!(runner.keys(), ["database.revoke"]);
+    assert!(runner.keys().is_empty());
+    Box::pin(app.job(support::environment_job(&site).await?).into_future())
+        .await
+        .assert_succeeded();
+    assert_eq!(runner.keys(), ["database.revoke", "site.app_key", "site.env"]);
     let request: serde_json::Value = serde_json::from_str(&stdin(&runner.history()[0]))?;
     assert_eq!(request["site"], json!(site.database_identity()));
     assert_eq!(request["drop_database"], false);
@@ -922,7 +962,9 @@ async fn local_removal_requires_confirmation_and_records_only_the_database_decis
             .assert_ok()
             .assert_inertia()
             .equals("site.removing", true);
-        app.job(removal(&site).await?).await.assert_succeeded();
+        Box::pin(app.job(removal(&site).await?).into_future())
+            .await
+            .assert_succeeded();
         app.assert_model_missing(&site).await;
         app.assert_model_missing(&releases[0]).await;
         assert_eq!(&runner.keys()[before..], ["agent.version", "site.remove"]);
@@ -1034,7 +1076,9 @@ async fn an_old_agent_blocks_removal_before_even_a_remote_database_is_revoked(ap
         .await
         .assert_redirect();
     let old = removal(&site).await?;
-    app.job(removal(&site).await?).await.assert_succeeded();
+    Box::pin(app.job(removal(&site).await?).into_future())
+        .await
+        .assert_succeeded();
     assert_eq!(runner.keys(), ["agent.version", "agent.update", "agent.version"]);
     let failed = Site::find_or_fail(site.id).await?;
     assert!(!failed.removing());
@@ -1054,9 +1098,11 @@ async fn an_old_agent_blocks_removal_before_even_a_remote_database_is_revoked(ap
     assert!(retry.removing());
     assert!(retry.removal_error.is_none());
     assert!(!retry.drop_database);
-    app.job(old).await.assert_succeeded();
+    Box::pin(app.job(old).into_future()).await.assert_succeeded();
     assert_eq!(runner.keys().len(), 3);
-    app.job(removal(&site).await?).await.assert_succeeded();
+    Box::pin(app.job(removal(&site).await?).into_future())
+        .await
+        .assert_succeeded();
     assert_eq!(
         &runner.keys()[3..],
         [

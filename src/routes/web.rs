@@ -82,6 +82,10 @@ pub fn routes(route: &mut Router) {
         route.delete("/sites/{site}/ssh-keys/{ssh_key}", site_ssh_keys::destroy);
         route.get("/sites/{site}/environment", site_environments::edit);
         route.post("/sites/{site}/environment", site_environments::update);
+        route.post(
+            "/sites/{site}/environment/apply",
+            site_environments::applications::store,
+        );
         route.post("/sites/{site}/environment/reveal", site_environments::reveals::store);
 
         route.get("/deployments/{deployment}", deployments::show);

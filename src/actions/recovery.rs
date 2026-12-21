@@ -22,6 +22,8 @@ pub const DEPLOY_LOST_AFTER_MINUTES: i64 = crate::jobs::RunDeployment::TIMEOUT_M
 /// A site setup job stops after 20 minutes (`SetUpSite`).
 pub const SETUP_LOST_AFTER_MINUTES: i64 = 25;
 
+pub const ENVIRONMENT_LOST_AFTER_MINUTES: i64 = crate::jobs::PushEnvironment::TIMEOUT_MINUTES + 5;
+
 pub const REMOVAL_LOST_AFTER_MINUTES: i64 = crate::jobs::RemoveSite::TIMEOUT_MINUTES + 5;
 
 /// A provisioning job stops after 3 hours (`ProvisionServer`).
@@ -34,6 +36,7 @@ const LOST: &str = "The panel stopped while this was running (a queue worker or 
 pub struct Recovered {
     pub deployments: usize,
     pub setups: usize,
+    pub environments: usize,
     pub removals: usize,
     pub provisions: usize,
 }
@@ -45,6 +48,7 @@ pub async fn recover_lost_runs() -> laravel::Result<Recovered> {
     Ok(Recovered {
         deployments: Box::pin(lost_deployments()).await?,
         setups: Box::pin(lost_setups()).await?,
+        environments: Box::pin(lost_environments()).await?,
         removals: Box::pin(lost_removals()).await?,
         provisions: Box::pin(lost_provisions()).await?,
     })
@@ -192,6 +196,27 @@ async fn lost_setups() -> laravel::Result<usize> {
         Ok(count)
     })
     .await
+}
+
+async fn lost_environments() -> laravel::Result<usize> {
+    let cutoff = laravel::now().minus(ENVIRONMENT_LOST_AFTER_MINUTES.minutes());
+    let lost = db::transaction(async |_| {
+        let mut lost = Site::query()
+            .filter(Site::environment_pending_at.lt(cutoff))
+            .lock_for_update()
+            .skip_locked()
+            .get()
+            .await?;
+        for site in &mut lost {
+            crate::jobs::PushEnvironment::record_failure(site, LOST).await?;
+        }
+        Ok(lost)
+    })
+    .await?;
+    for site in &lost {
+        crate::notifications::environment_failed(site, LOST).await;
+    }
+    Ok(lost.len())
 }
 
 async fn lost_removals() -> laravel::Result<usize> {

@@ -239,7 +239,9 @@ async fn remote_database_tunnel_uses_the_site_grant_and_app_server(app: Applicat
                 .acting_as(&owner)
                 .json(serde_json::json!({"key":"DATABASE_URL","remove":true}))
                 .await
-                .assert_invalid(&["key"]);
+                .assert_redirect();
+            app.job(support::environment_job(&site).await?).await.assert_succeeded();
+            assert_eq!(Site::find_or_fail(site.id).await?.environment_status(), Some("failed"));
             assert_eq!(Site::find_or_fail(site.id).await?.database_server_id, Some(db.id));
             assert!(!runner.keys().iter().any(|key| key == "database.revoke"));
         }
@@ -248,6 +250,7 @@ async fn remote_database_tunnel_uses_the_site_grant_and_app_server(app: Applicat
             .json(serde_json::json!({"key":"DATABASE_URL","value":"postgres://other@10.9.9.9:5432/other"}))
             .await
             .assert_redirect();
+        app.job(support::environment_job(&site).await?).await.assert_succeeded();
         assert!(sent_version(&runner) > version);
         assert_eq!(request().get("database_address"), Some(&serde_json::Value::Null));
         assert_eq!(sent_keys(&runner), [KEY]);

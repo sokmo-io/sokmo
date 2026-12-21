@@ -10,6 +10,7 @@ import { notify } from '@/components/Toast';
 import { cn } from '@/lib/cn';
 import type { EnvKey } from '@/types/models';
 import { ConfirmButton, CopyButton } from '@/components/Actions';
+import { CheckboxCard } from '@/components/Checkbox';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
@@ -214,12 +215,19 @@ export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase }: Sit
     const [removeError, setRemoveError] = useState<string | null>(null);
     const [restarting, setRestarting] = useState(false);
     const [restartError, setRestartError] = useState<string | null>(null);
-    const canRestart = (site.setup_status ?? 'ok') === 'ok';
+    const live = (site.setup_status ?? 'ok') === 'ok' && Boolean(site.release_sha);
+    const [restartOnSave, setRestartOnSave] = useState(live);
+    const metadataOnly = canKeep && !form.data.value.trim();
+    const pending = site.environment_status === 'pending';
+    const locked =
+        site.environment_claimed || site.removing || site.status === 'deploying' || site.setup_status === 'running';
+    const failed = site.environment_status === 'failed';
+    const saved = site.environment_status === 'saved';
+    const healthPath = site.health_path ?? '/up';
 
-    /** Restarts the web server and the worker, so they read the new .env. */
     function restart() {
         router.post(
-            `/sites/${site.id}/restart`,
+            `/sites/${site.id}/environment/apply`,
             {},
             {
                 preserveScroll: true,
@@ -228,7 +236,7 @@ export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase }: Sit
                     setRestartError(null);
                 },
                 onError: (errors) =>
-                    setRestartError(errors.daemon ?? Object.values(errors)[0] ?? 'Couldn’t restart the app.'),
+                    setRestartError(errors.key ?? Object.values(errors)[0] ?? 'Couldn’t restart the app.'),
                 onFinish: () => setRestarting(false),
             },
         );
@@ -243,7 +251,7 @@ export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase }: Sit
             focusError();
             return;
         }
-        form.transform((data) => ({ ...data, type }));
+        form.transform((data) => ({ ...data, type, restart: live && restartOnSave && !metadataOnly }));
         form.post(`/sites/${site.id}/environment`, {
             preserveScroll: true,
             onSuccess: () => {
@@ -257,6 +265,8 @@ export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase }: Sit
     /** Opens the editor: a bottom sheet on phones, a dialog on wider screens. */
     function edit(key: string) {
         form.clearErrors();
+        setRemoveError(null);
+        setRestartOnSave(live);
         form.setData({ key, value: '', type: null });
         setEditing(key ? 'edit' : 'add');
         window.requestAnimationFrame(() => (key ? valueRef : keyRef).current?.focus());
@@ -272,7 +282,7 @@ export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase }: Sit
     function remove(key: string) {
         router.post(
             `/sites/${site.id}/environment`,
-            { key, remove: 1 },
+            { key, remove: 1, restart: live && restartOnSave },
             {
                 preserveScroll: true,
                 onStart: () => {
@@ -370,23 +380,83 @@ export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase }: Sit
                         </span>
                     )}
                 </p>
-                {deploy && (
+                {(canManage || deploy) && live && !pending && !failed && !saved && (
                     <ConfirmButton
                         icon="settings"
                         question={`Restart ${site.name}?`}
-                        description={`Sokmo restarts the web server and queue worker for ${site.domain} so they read the .env again. Requests that arrive in the second it takes may fail, and a running job goes back on the queue.`}
+                        description={`Sokmo writes the saved .env, restarts the web service, workers and scheduler for ${site.domain}, then checks ${healthPath}. Requests may briefly fail.`}
                         confirmLabel="Restart the app"
                         busyLabel="Restarting…"
                         onConfirm={restart}
                         busy={restarting}
-                        disabled={!canRestart}
+                        disabled={locked}
                     >
                         Restart the app
                     </ConfirmButton>
                 )}
             </div>
 
-            <FormAlert title="Restart failed" messages={[restartError]} />
+            <FormAlert title="Couldn’t queue the update" messages={[restartError]} />
+            {pending && (
+                <Banner
+                    role="status"
+                    title={site.environment_claimed ? 'Updating environment…' : 'Environment update queued'}
+                >
+                    {site.environment_restart
+                        ? `Writing .env, restarting the web service, workers and scheduler, then checking ${healthPath}.`
+                        : 'Writing .env without restarting the site.'}
+                </Banner>
+            )}
+            {site.environment_status === 'applied' && (
+                <Banner role="status" tone="success" title="Environment applied">
+                    Restarted the site. {healthPath} returned HTTP 200.
+                </Banner>
+            )}
+            {saved && (
+                <Banner
+                    role="status"
+                    tone="warning"
+                    title="Environment saved"
+                    actions={
+                        live &&
+                        (canManage || deploy) && (
+                            <Tip text={`Restart the web service, workers and scheduler, then check ${healthPath}`}>
+                                <Button size="sm" onClick={restart} disabled={locked} loading={restarting}>
+                                    Restart to apply
+                                </Button>
+                            </Tip>
+                        )
+                    }
+                >
+                    {live
+                        ? 'The running site still uses its previous settings.'
+                        : 'The first deploy will use these settings.'}
+                </Banner>
+            )}
+            {failed && (
+                <Banner
+                    role="alert"
+                    tone="danger"
+                    title="Environment update failed"
+                    actions={
+                        canManage && (
+                            <Tip
+                                text={
+                                    site.environment_restart
+                                        ? 'Write .env and restart again'
+                                        : 'Write .env again without restarting'
+                                }
+                            >
+                                <Button size="sm" onClick={restart} disabled={locked} loading={restarting}>
+                                    Retry
+                                </Button>
+                            </Tip>
+                        )
+                    }
+                >
+                    {site.environment_error}
+                </Banner>
+            )}
 
             {!canManage && (
                 <Banner tone="info" title="Read only">
@@ -445,7 +515,7 @@ export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase }: Sit
                             {managedUrl && (
                                 <p className="text-ui text-attention-fg">
                                     Replacing or removing this URL disconnects the managed database and revokes access
-                                    immediately. The database and role are retained.
+                                    when the update runs. The database and role are retained.
                                 </p>
                             )}
                             <fieldset className="flex flex-col gap-1.5">
@@ -499,6 +569,16 @@ export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase }: Sit
                                     />
                                 )}
                             </Field>
+                            {live && (
+                                <CheckboxCard
+                                    label="Restart after saving"
+                                    description={`Restart the web service, workers and scheduler, then check ${healthPath} once. Requests may briefly fail.`}
+                                    checked={restartOnSave}
+                                    onCheckedChange={setRestartOnSave}
+                                    disabled={form.processing || locked}
+                                />
+                            )}
+                            <FormAlert messages={[editing === 'edit' ? form.errors.key : null, removeError]} />
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
                             {editing === 'edit' && (
@@ -506,12 +586,15 @@ export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase }: Sit
                                     question={`Remove ${form.data.key}?`}
                                     description={
                                         <>
-                                            Sokmo deletes it from {site.domain}&apos;s shared .env. The running app
-                                            keeps the old value until it restarts or deploys, and an app that needs the
-                                            key will fail its health check then.
+                                            Sokmo deletes it from {site.domain}&apos;s shared .env.{' '}
+                                            {live && restartOnSave
+                                                ? 'The site will restart immediately.'
+                                                : 'The change takes effect on the next restart or deploy.'}{' '}
+                                            If the app needs this key, its health check may fail.
                                         </>
                                     }
-                                    confirmLabel="Remove key"
+                                    confirmLabel={live && restartOnSave ? 'Remove and restart' : 'Remove key'}
+                                    disabled={locked || form.processing}
                                     busyLabel="Removing…"
                                     dialogIcon="env"
                                     variant="invisible"
@@ -524,12 +607,14 @@ export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase }: Sit
                                 </ConfirmButton>
                             )}
                             <ActionBar cancel={closeEditor} busy={form.processing}>
-                                <Button type="submit" variant="primary" loading={form.processing} loadingText="Saving…">
-                                    {canKeep && !form.data.value.trim()
-                                        ? 'Make secret'
-                                        : exists
-                                          ? 'Replace value'
-                                          : 'Save key'}
+                                <Button
+                                    type="submit"
+                                    variant="primary"
+                                    disabled={locked || removing !== null}
+                                    loading={form.processing}
+                                    loadingText="Saving…"
+                                >
+                                    {metadataOnly ? 'Make secret' : live && restartOnSave ? 'Save and restart' : 'Save'}
                                 </Button>
                             </ActionBar>
                         </div>

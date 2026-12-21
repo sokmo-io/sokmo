@@ -31,44 +31,56 @@ pub async fn check_all(health: &dyn HealthChecker) -> laravel::Result<()> {
     .await?;
 
     for (site, answer) in answers {
-        let (status_code, response_ms) = match &answer {
-            Ok(response) => (
-                i32::from(response.status),
-                Some(i32::try_from(response.elapsed.as_millis()).unwrap_or(i32::MAX)),
-            ),
-            // No answer at all is stored as status 0.
-            Err(_) => (0, None),
-        };
+        record_answer(&site, answer).await?;
+    }
+    Ok(())
+}
 
-        record(site.id, status_code, response_ms).await?;
+pub(crate) async fn check_once(site: &Site, health: &dyn HealthChecker) -> laravel::Result<i32> {
+    let answer = health.check(&site.target()?.health_url()).await;
+    record_answer(site, answer).await
+}
 
-        let status = if status_code == 200 {
-            SiteStatus::Up
-        } else {
-            SiteStatus::Down
-        };
-        // A deploy may have started since the list was read; its status wins.
-        let changed = update!(Site::query()
-            .filter(Site::id.eq(site.id))
-            .filter(Site::status.is_in([SiteStatus::Up, SiteStatus::Down]))
-            .filter(Site::status.ne(status)) {
-            status,
-        })
-        .await?;
-        // Repeated failures still count towards an incident.
-        if changed > 0
-            || Site::query()
-                .filter(Site::id.eq(site.id) & Site::status.eq(status))
-                .exists()
-                .await?
-        {
-            notifications::observe(&site, status_code).await;
-        }
+async fn record_answer(
+    site: &Site,
+    answer: Result<sokmo_engine::HealthResponse, sokmo_engine::HealthError>,
+) -> laravel::Result<i32> {
+    let (status_code, response_ms) = match &answer {
+        Ok(response) => (
+            i32::from(response.status),
+            Some(i32::try_from(response.elapsed.as_millis()).unwrap_or(i32::MAX)),
+        ),
+        // No answer at all is stored as status 0.
+        Err(_) => (0, None),
+    };
 
-        prune(site.id).await?;
+    record(site.id, status_code, response_ms).await?;
+
+    let status = if status_code == 200 {
+        SiteStatus::Up
+    } else {
+        SiteStatus::Down
+    };
+    // A deploy may have started since the list was read; its status wins.
+    let changed = update!(Site::query()
+        .filter(Site::id.eq(site.id))
+        .filter(Site::status.is_in([SiteStatus::Up, SiteStatus::Down]))
+        .filter(Site::status.ne(status)) {
+        status,
+    })
+    .await?;
+    // Repeated failures still count towards an incident.
+    if changed > 0
+        || Site::query()
+            .filter(Site::id.eq(site.id) & Site::status.eq(status))
+            .exists()
+            .await?
+    {
+        notifications::observe(site, status_code).await;
     }
 
-    Ok(())
+    prune(site.id).await?;
+    Ok(status_code)
 }
 
 /// Keep the pulse and the calendar in sync in a single round trip.

@@ -199,6 +199,10 @@ export interface ServerOption {
 }
 
 export interface SiteDetail {
+    environment_status?: 'pending' | 'saved' | 'applied' | 'failed';
+    environment_restart?: boolean;
+    environment_claimed?: boolean;
+    environment_error?: string | null;
     removing?: boolean;
     removal_error?: string | null;
     id: PublicId;
@@ -318,6 +322,8 @@ export interface McpTool {
 
 /** What a denied or failed agent call recorded. */
 export interface AuditMeta {
+    restart?: boolean;
+    restarted?: boolean;
     database?: 'dropped' | 'kept' | 'none';
     method?: string;
     redirect_host?: string;

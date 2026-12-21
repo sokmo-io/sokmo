@@ -831,3 +831,32 @@ async fn no_mcp_scope_can_delete_a_site_or_replace_panel_authentication(app: App
     assert!(runner.keys().is_empty());
     Ok(())
 }
+
+#[laravel::test]
+async fn set_env_defaults_to_save_and_can_request_a_restart(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    let (owner, team) = support::owner().await?;
+    let (mut site, _) = support::site_with_releases(&team, 1).await?;
+    update!(site {
+        setup_status: app::models::SetupStatus::Ok
+    })
+    .await?;
+    let admin = AccessToken::issue(&owner, "admin", TokenScope::Admin).await?;
+    let mut args = json!({"site_id": site.id, "key":"API_TOKEN", "value":support::SECRET});
+    for restart in [false, true] {
+        if restart {
+            args["restart"] = json!(true);
+        }
+        let result = mcp(&app, Some(&admin.plain_text), call("set_env", args.clone())).await;
+        result.assert_ok();
+        assert_eq!(result.json()["result"]["structuredContent"]["key"], "API_TOKEN");
+        support::assert_no_secrets(&result.json());
+        let saved = Site::find_or_fail(site.id).await?;
+        assert_eq!(saved.environment_restart, restart);
+        assert_eq!(saved.environment_status(), Some("pending"));
+    }
+    queue.assert_pushed_times::<app::jobs::PushEnvironment>(2);
+    assert!(runner.keys().is_empty());
+    Ok(())
+}

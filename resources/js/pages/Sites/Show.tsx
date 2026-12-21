@@ -110,12 +110,15 @@ export default function SitesShow({
     const [restartError, setRestartError] = useState<string | null>(null);
     const deploying =
         site.status === 'deploying' || deployments.some((d) => d.status === 'running' || d.status === 'queued');
+    const environmentPending = site.environment_status === 'pending';
     const setupStatus = site.setup_status ?? 'ok';
     const setupBusy = setupStatus === 'running' || setupStatus === 'pending';
 
     // Everything a deploy changes: the step list and the kept releases too, and the top bar's
     // fleet summary, so nothing on the page is left showing the deploy as running.
-    useLivePoll(Boolean(site.removing) || deploying || setupBusy, 3000, [
+    useLivePoll(Boolean(site.removing) || deploying || setupBusy || environmentPending, 3000, [
+        'env_keys',
+        'ssh_access',
         'site',
         'deployments',
         'daemons',
@@ -236,12 +239,12 @@ export default function SitesShow({
     useHotkey('d', () => previewDeploy(site.id), {
         description: 'Deploy now',
         group: 'This site',
-        enabled: canDeploy && !deploying && !busy && !dirty,
+        enabled: canDeploy && !environmentPending && !deploying && !busy && !dirty,
     });
     useHotkey('r', () => setRollback(rollback_target), {
         description: 'Roll back',
         group: 'This site',
-        enabled: canDeploy && !deploying && !busy && !dirty && Boolean(rollback_target),
+        enabled: canDeploy && !environmentPending && !deploying && !busy && !dirty && Boolean(rollback_target),
     });
     useHotkey('e', () => setTab('environment'), {
         description: 'Environment',
@@ -306,10 +309,13 @@ export default function SitesShow({
                     </span>
                 }
                 badge={
-                    <StatusPill tone={siteLook.tone}>
-                        {siteLook.label}
-                        {lastCheck && site.status === 'up' ? ` · ${lastCheck.status_code}` : ''}
-                    </StatusPill>
+                    <>
+                        {environmentPending && <StatusPill tone="info">Environment pending</StatusPill>}
+                        <StatusPill tone={siteLook.tone}>
+                            {siteLook.label}
+                            {lastCheck && site.status === 'up' ? ` · ${lastCheck.status_code}` : ''}
+                        </StatusPill>
+                    </>
                 }
                 description={
                     <div className="flex min-w-0 flex-col gap-1 sm:pl-14">
@@ -378,7 +384,7 @@ export default function SitesShow({
                                     <Button
                                         variant="default"
                                         icon="rollback"
-                                        disabled={!rollback_target || deploying || busy}
+                                        disabled={!rollback_target || deploying || environmentPending || busy}
                                         aria-keyshortcuts="r"
                                         title={
                                             rollback_target
@@ -397,7 +403,7 @@ export default function SitesShow({
                                     onClick={() => previewDeploy(site.id)}
                                     loading={deploying}
                                     loadingText="Deploying…"
-                                    disabled={busy}
+                                    disabled={busy || environmentPending}
                                     className="max-sm:order-last"
                                 >
                                     Deploy now
@@ -722,6 +728,7 @@ export default function SitesShow({
                                                         onConfirm={() => restart(daemon.kind as RestartableDaemon)}
                                                         busy={restarting === daemon.kind}
                                                         disabled={
+                                                            environmentPending ||
                                                             setupStatus !== 'ok' ||
                                                             (restarting !== null && restarting !== daemon.kind)
                                                         }
