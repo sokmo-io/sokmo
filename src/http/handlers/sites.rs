@@ -78,6 +78,9 @@ struct SiteRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     release_message: Option<String>,
     status: SiteStatus,
+    removing: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    removal_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     release_sha: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -133,7 +136,16 @@ struct DaemonRow {
     status: crate::models::DaemonStatus,
 }
 
-pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
+fn watch_removal(session: &Session, site: &Site) {
+    let key = format!("removing_sites_{}", site.team_id);
+    let mut pending = session.get::<Vec<Uuid>>(&key).unwrap_or_default();
+    if !pending.contains(&site.public_id) {
+        pending.push(site.public_id);
+        session.put(&key, pending);
+    }
+}
+
+pub async fn index(Authenticated(user): Authenticated<User>, session: Session) -> laravel::Result<Page> {
     let team = Team::current(&user).await?;
 
     let sites: Vec<SiteRow> = Site::query()
@@ -151,6 +163,8 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         .into_iter()
         .map(|site| SiteRow {
             id: site.public_id,
+            removing: site.removing(),
+            removal_error: site.removal_error.clone(),
             pulse: pulse_strip(&site),
             release_sha: release_sha(&site),
             release_message: site.current_release.as_ref().map(|release| release.message.clone()),
@@ -168,7 +182,19 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
 
     head::merge(Head::new().title("Sites"));
 
-    Ok(inertia::render("Sites/Index", props! { sites }))
+    let key = format!("removing_sites_{}", team.id);
+    let pending = session.pull::<Vec<Uuid>>(&key).unwrap_or_default();
+    let removed = pending.iter().any(|id| !sites.iter().any(|site| site.id == *id));
+    let removing: Vec<_> = sites.iter().filter(|site| site.removing).map(|site| site.id).collect();
+    if !removing.is_empty() {
+        session.put(&key, removing);
+    }
+    let page = inertia::render("Sites/Index", props! { sites });
+    Ok(if removed {
+        page.flash("success", "Site removed.")
+    } else {
+        page
+    })
 }
 
 pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
@@ -263,8 +289,25 @@ pub async fn store(
     Ok(redirect!(show, &site))
 }
 
-pub async fn show(Authenticated(user): Authenticated<User>, site: Site, request: Request) -> laravel::Result<Page> {
+pub async fn show(
+    Authenticated(user): Authenticated<User>,
+    Params(id): Params<String>,
+    session: Session,
+    request: Request,
+) -> laravel::Result<Response> {
+    // A poll can arrive after the worker has deleted the route model.
+    let id = id.parse::<Uuid>().map_err(|_| laravel::abort(404))?;
+    let Some(site) = Site::query().filter(Site::public_id.eq(id)).first().await? else {
+        let key = format!("removing_sites_{}", user.current_team_id);
+        if session.get::<Vec<Uuid>>(&key).is_some_and(|ids| ids.contains(&id)) {
+            return Ok(redirect!(index).into_response());
+        }
+        return Err(laravel::abort(404));
+    };
     user.authorize(SitePolicy::view, &site).await?;
+    if site.removing() {
+        watch_removal(&session, &site);
+    }
 
     head::merge(Head::new().title(&site.name));
 
@@ -327,7 +370,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, site: Site, request:
                 Ok::<_, laravel::Error>(site_data::queue(page.with_server().await?).await.ok())
             })),
         },
-    ))
+    ).into_response())
 }
 
 /// Inertia resolves requested callbacks concurrently. Share their common queries within this request.
@@ -558,9 +601,11 @@ pub struct DeleteSite {
 pub async fn destroy(
     site: Site,
     Authenticated(user): Authenticated<User>,
+    session: Session,
     Valid(input): Valid<DeleteSite>,
 ) -> laravel::Result<Redirect> {
     crate::actions::sites::remove(&user, &site, &input.confirmation, input.drop_database).await?;
-    inertia::flash("success", "Site removed.")?;
-    Ok(redirect!(index))
+    watch_removal(&session, &site);
+    inertia::flash("success", format!("Removing {}…", site.name))?;
+    Ok(redirect!(show, &site))
 }

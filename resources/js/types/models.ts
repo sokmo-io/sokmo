@@ -165,6 +165,8 @@ export interface DiaryEntry extends TargetRef {
 }
 
 export interface SiteRow {
+    removing?: boolean;
+    removal_error?: string | null;
     id: PublicId;
     name: string;
     domain: string;
@@ -197,6 +199,8 @@ export interface ServerOption {
 }
 
 export interface SiteDetail {
+    removing?: boolean;
+    removal_error?: string | null;
     id: PublicId;
     name: string;
     slug: string;

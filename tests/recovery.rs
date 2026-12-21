@@ -287,3 +287,90 @@ async fn recovery_does_not_report_the_old_release_up_after_a_completed_switch(ap
     assert_eq!(recovery::recover_lost_runs().await?.deployments, 0);
     Ok(())
 }
+
+#[laravel::test]
+async fn lost_removals_allow_retry_without_reviving_old_jobs(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    let (owner, team) = support::owner().await?;
+    let mut server = Server::factory().recycle(&team).create().await?;
+    update!(server { ssh_user: "sokmo" }).await?;
+    let site = Site::factory()
+        .recycle(&team)
+        .for_(Site::server, &server)
+        .create()
+        .await?;
+    let mut legacy = Site::factory().recycle(&team).create().await?;
+    update!(legacy {
+        removing_at: laravel::now()
+    })
+    .await?;
+    actions::sites::remove(&owner, &site, &site.name, true).await?;
+    let queued = Site::find_or_fail(site.id).await?;
+    app.travel((recovery::REMOVAL_LOST_AFTER_MINUTES - 1).minutes());
+    assert_eq!(recovery::recover_lost_runs().await?.removals, 0);
+    app.travel(2.minutes());
+    assert_eq!(recovery::recover_lost_runs().await?.removals, 2);
+    assert_eq!(recovery::recover_lost_runs().await?.removals, 0);
+    for id in [site.id, legacy.id] {
+        let failed = Site::find_or_fail(id).await?;
+        assert!(!failed.removing());
+        assert!(failed.removal_error.is_some());
+        app.assert_database_has(
+            "audit_logs",
+            json!({"action":"site.delete","result":"failed","target":failed.domain}),
+        )
+        .await;
+    }
+    actions::sites::remove(&owner, &site, &site.name, false).await?;
+    queue.assert_pushed_times::<app::jobs::RemoveSite>(2);
+    app.job(app::jobs::RemoveSite {
+        site_id: site.id,
+        removal_id: queued.removal_id.unwrap(),
+    })
+    .await
+    .assert_succeeded();
+    assert!(runner.keys().is_empty());
+    let retry = Site::find_or_fail(site.id).await?;
+    assert!(retry.removing());
+    assert!(!retry.removal_claimed);
+    assert!(!retry.drop_database);
+    assert!(retry.removal_error.is_none());
+    Ok(())
+}
+
+#[laravel::test]
+async fn removal_timeout_runs_from_worker_claim_even_after_a_long_queue_wait(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let mut remote = support::FakeRemote::new();
+    let pause = remote.pause("agent.version");
+    remote.install(&app);
+    let (owner, team) = support::owner().await?;
+    let site = Site::factory().recycle(&team).create().await?;
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    let keys = app::services::ssh_keys::generate("sokmo@test")?;
+    update!(server {
+        ssh_user: "sokmo",
+        agent_private_key: &keys.private_key
+    })
+    .await?;
+    actions::sites::remove(&owner, &site, &site.name, false).await?;
+    let job = app::jobs::RemoveSite {
+        site_id: site.id,
+        removal_id: Site::find_or_fail(site.id).await?.removal_id.unwrap(),
+    };
+    app.travel((recovery::REMOVAL_LOST_AFTER_MINUTES - 1).minutes());
+    tokio::select! {
+        _ = async { app.job(job).await } => panic!("removal did not pause"),
+        () = pause.started.notified() => {}
+    }
+    assert!(Site::find_or_fail(site.id).await?.removal_claimed);
+    app.travel(2.minutes());
+    assert_eq!(recovery::recover_lost_runs().await?.removals, 0);
+    app.travel(recovery::REMOVAL_LOST_AFTER_MINUTES.minutes());
+    assert_eq!(recovery::recover_lost_runs().await?.removals, 1);
+    let failed = Site::find_or_fail(site.id).await?;
+    assert!(!failed.removing());
+    assert!(failed.removal_error.is_some());
+    Ok(())
+}

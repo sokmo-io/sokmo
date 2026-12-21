@@ -287,6 +287,9 @@ pub struct SiteDetail {
     pub setup_status: SetupStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setup_error: Option<String>,
+    pub removing: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removal_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub release_sha: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -331,6 +334,8 @@ impl From<&Site> for SiteDetail {
             server_ip: site.server.ip_address,
             setup_status: site.setup_status,
             setup_error: site.setup_error.clone(),
+            removing: site.removing(),
+            removal_error: site.removal_error.clone(),
             release_sha: release_sha(site),
             response_ms: site.latest_check.as_ref().and_then(|check| check.response_ms),
             aliases: site.aliases.0.clone(),
@@ -912,6 +917,9 @@ fn describe(entry: &AuditLog) -> String {
         ("server.provision", "succeeded") => format!("finished setting up {target}."),
         ("server.provision", "failed") => format!("couldn't finish setting up {target}."),
         ("server.provision", _) => format!("is setting up {target}."),
+        ("site.delete", "started") => format!("started removing the site {target}."),
+        ("site.delete", "failed") => format!("couldn't remove the site {target}."),
+        ("site.delete", "succeeded") => format!("removed the site {target}."),
         ("site.rename", _) => format!("renamed the site {target}."),
         ("site.create", _) => format!("created the site {target}."),
         ("environment.reveal" | "get_env", "succeeded") => {

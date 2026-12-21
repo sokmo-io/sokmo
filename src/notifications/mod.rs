@@ -20,7 +20,9 @@ use serde::{Deserialize, Serialize};
 pub use channel::{Channel, ChannelKind, ChannelPolicy, ChannelSecrets, ChannelSettings};
 pub use config::NotificationSettings;
 pub use delivery::{DeliverNotification, Delivery, DeliveryStatus, MAX_ATTEMPTS, backoff};
-pub use events::{deploy_finished, provision_finished, server_disk_low, site_down, site_recovered, test_message};
+pub use events::{
+    deploy_finished, provision_finished, server_disk_low, site_down, site_recovered, site_removal_failed, test_message,
+};
 pub use monitor::{SiteMonitor, observe};
 pub(crate) use transport::is_local_name;
 pub use transport::{AlertEmail, is_public_ip, signature};
@@ -31,6 +33,7 @@ pub use transport::{AlertEmail, is_public_ip, signature};
 pub enum EventType {
     SiteDown,
     SiteRecovered,
+    SiteRemovalFailed,
     DeploySucceeded,
     DeployFailed,
     DeployRolledBack,
@@ -45,9 +48,10 @@ pub enum EventType {
 
 impl EventType {
     /// The events a channel may subscribe to, in the order the settings page lists them.
-    pub const SUBSCRIBABLE: [EventType; 9] = [
+    pub const SUBSCRIBABLE: [EventType; 10] = [
         Self::SiteDown,
         Self::SiteRecovered,
+        Self::SiteRemovalFailed,
         Self::DeploySucceeded,
         Self::DeployFailed,
         Self::DeployRolledBack,
@@ -60,6 +64,7 @@ impl EventType {
     pub fn label(self) -> &'static str {
         match self {
             Self::SiteDown => "Site down",
+            Self::SiteRemovalFailed => "Site deletion failed",
             Self::SiteRecovered => "Site recovered",
             Self::DeploySucceeded => "Deploy succeeded",
             Self::DeployFailed => "Deploy failed",
@@ -74,6 +79,7 @@ impl EventType {
 
     pub fn description(self) -> &'static str {
         match self {
+            Self::SiteRemovalFailed => "Site deletion stopped and needs attention.",
             Self::SiteDown => "A site failed its /up check several minutes in a row. One alert per incident.",
             Self::SiteRecovered => "A site that was down answers /up with 200 again.",
             Self::DeploySucceeded => "A deploy or rollback finished and passed its health check.",

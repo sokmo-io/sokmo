@@ -1,6 +1,6 @@
 mod support;
 
-use app::jobs::{PushEnvironment, SetUpSite};
+use app::jobs::{PushEnvironment, RemoveSite, SetUpSite};
 use app::models::{AuditLog, Server, ServerStatus, SetupStatus, Site, SiteDatabase};
 use laravel::model::update;
 use laravel::testing::prelude::*;
@@ -260,6 +260,7 @@ async fn app_only_setup_without_a_database_has_no_database_url(app: Application)
 #[laravel::test]
 async fn remote_setup_probes_falls_back_reads_and_revokes_on_confirmed_delete(app: Application) -> laravel::Result<()> {
     use app::models::ServerRole;
+    let _queue = laravel::queue::fake();
     let (owner, team) = support::owner().await?;
     for fallback in [false, true] {
         let runner = support::FakeRemote::new().install(&app);
@@ -414,6 +415,7 @@ async fn remote_setup_probes_falls_back_reads_and_revokes_on_confirmed_delete(ap
             .json(json!({"confirmation":site.name,"drop_database":fallback}))
             .await
             .assert_redirect();
+        app.job(removal(&site).await?).await.assert_succeeded();
         assert!(Site::find(site.id).await?.is_none());
         let history = runner.history();
         let remove = history.last().unwrap();
@@ -611,16 +613,20 @@ async fn failed_site_removal_releases_its_claim_and_allows_a_deploy(app: Applica
         agent_private_key: &keys.private_key
     })
     .await?;
-    let remove = sites::remove(&owner, &site, &site.name, false);
+    sites::remove(&owner, &site, &site.name, false).await?;
+    let job = removal(&site).await?;
+    let remove = async { app.job(job).await };
     tokio::pin!(remove);
     tokio::select! {
-        result = &mut remove => panic!("removal did not pause: {result:?}"),
+        _ = &mut remove => panic!("removal did not pause"),
         () = pause.started.notified() => {}
     }
     let deploy = || deployments::deploy(&site, &releases[0], Trigger::Push, Actor::GitHub);
     assert!(deploy().await.is_err_and(|error| error.is::<SiteBusy>()));
+    app.job(removal(&site).await?).await.assert_succeeded();
+    assert_eq!(runner.keys().iter().filter(|key| *key == "agent.version").count(), 1);
     pause.resume.notify_one();
-    assert!(remove.await.is_err());
+    remove.await.assert_succeeded();
     assert!(Site::find_or_fail(site.id).await?.removing_at.is_none());
     deploy().await?;
     Ok(())
@@ -775,7 +781,10 @@ async fn only_managers_of_the_site_can_retry_setup_or_delete_it(app: Application
         .acting_as(&owner)
         .form(confirm)
         .await
-        .assert_redirect_to("/sites");
+        .assert_redirect_to(&path);
+    queue.assert_pushed_times::<RemoveSite>(1);
+    assert!(runner.keys().is_empty());
+    app.job(removal(&site).await?).await.assert_succeeded();
     app.assert_model_missing(&site).await;
     assert_eq!(runner.keys(), ["agent.version", "site.remove"]);
     Ok(())
@@ -824,6 +833,13 @@ async fn removing_the_remote_database_url_revokes_access_and_clears_placement(ap
     Ok(())
 }
 
+async fn removal(site: &Site) -> laravel::Result<RemoveSite> {
+    Ok(RemoveSite {
+        site_id: site.id,
+        removal_id: Site::find_or_fail(site.id).await?.removal_id.expect("queued removal"),
+    })
+}
+
 async fn enable_site_agent(site: &Site) -> laravel::Result<()> {
     let mut server = Server::find_or_fail(site.server_id).await?;
     let keys = app::services::ssh_keys::generate("sokmo@test")?;
@@ -846,7 +862,10 @@ fn removal_agent(runner: &sokmo_engine::FakeRunner) {
 async fn local_removal_requires_confirmation_and_records_only_the_database_decision(
     app: Application,
 ) -> laravel::Result<()> {
-    let runner = support::FakeRemote::new().install(&app);
+    let queue = laravel::queue::fake();
+    let remote = support::FakeRemote::new();
+    let connections = remote.connections.clone();
+    let runner = remote.install(&app);
     removal_agent(&runner);
     let (owner, team) = support::owner().await?;
     for drop_database in [false, true] {
@@ -854,6 +873,7 @@ async fn local_removal_requires_confirmation_and_records_only_the_database_decis
         enable_site_agent(&site).await?;
         let path = format!("/sites/{}", site.public_id);
         let before = runner.keys().len();
+        let connects = connections.load(std::sync::atomic::Ordering::Relaxed);
         for body in [
             json!({}),
             json!({"confirmation":format!("{}!", site.name), "drop_database":true}),
@@ -875,7 +895,34 @@ async fn local_removal_requires_confirmation_and_records_only_the_database_decis
             .acting_as(&owner)
             .json(body)
             .await
-            .assert_redirect_to("/sites");
+            .assert_redirect_to(&path)
+            .assert_session_has(&format!("removing_sites_{}", team.id), json!([site.public_id]));
+        let queued = Site::find_or_fail(site.id).await?;
+        assert!(queued.removing());
+        assert_eq!(queued.drop_database, drop_database);
+        queue.assert_pushed_where::<RemoveSite>(|job| {
+            job.site_id == site.id && Some(job.removal_id) == queued.removal_id
+        });
+        app.assert_database_has(
+            "audit_logs",
+            json!({"action":"site.delete","actor_name":owner.name,"result":"started","target":site.domain}),
+        )
+        .await;
+        app.delete(&path)
+            .acting_as(&owner)
+            .json(json!({"confirmation":site.name,"drop_database":!drop_database}))
+            .await
+            .assert_status(422)
+            .assert_invalid(&["confirmation"]);
+        queue.assert_pushed_times::<RemoveSite>(if drop_database { 2 } else { 1 });
+        assert_eq!(connections.load(std::sync::atomic::Ordering::Relaxed), connects);
+        app.get(&path)
+            .acting_as(&owner)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals("site.removing", true);
+        app.job(removal(&site).await?).await.assert_succeeded();
         app.assert_model_missing(&site).await;
         app.assert_model_missing(&releases[0]).await;
         assert_eq!(&runner.keys()[before..], ["agent.version", "site.remove"]);
@@ -886,10 +933,26 @@ async fn local_removal_requires_confirmation_and_records_only_the_database_decis
         );
         let log = AuditLog::query()
             .filter(AuditLog::action.eq("site.delete") & AuditLog::target.eq(&site.domain))
+            .filter(AuditLog::result.eq("succeeded"))
             .first_or_fail()
             .await?;
         assert_eq!(log.team_id, team.id);
-        assert_eq!(log.actor_name, owner.name);
+        assert_eq!(log.actor_name, "Sokmo");
+        let pending = json!({format!("removing_sites_{}", team.id): [site.public_id]});
+        app.get(&path)
+            .acting_as(&owner)
+            .with_session(pending.clone())
+            .await
+            .assert_redirect_to("/sites");
+        app.get("/sites")
+            .acting_as(&owner)
+            .with_session(pending)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .has_count("sites", 0)
+            .flash("success", "Site removed.");
+        app.get(&path).acting_as(&owner).await.assert_not_found();
         assert_eq!(log.result, "succeeded");
         let outcome = if drop_database { "dropped" } else { "kept" };
         assert_eq!(
@@ -943,11 +1006,15 @@ async fn removal_waits_for_queued_and_running_deployments_and_refuses_a_missing_
 
 #[laravel::test]
 async fn an_old_agent_blocks_removal_before_even_a_remote_database_is_revoked(app: Application) -> laravel::Result<()> {
+    let queue = laravel::queue::fake();
     let runner = support::FakeRemote::new().install(&app);
-    runner.on_key(
-        "agent.version",
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let checks = AtomicUsize::new(0);
+    runner.on(
+        move |cmd| cmd.key == "agent.version" && checks.fetch_add(1, Ordering::Relaxed) < 3,
         FakeResponse::ok().stdout("sokmo-agent 0.8.3 protocol 1 configured"),
     );
+    removal_agent(&runner);
     let (owner, team) = support::owner().await?;
     let mut site = Site::factory().recycle(&team).create().await?;
     enable_site_agent(&site).await?;
@@ -965,15 +1032,41 @@ async fn an_old_agent_blocks_removal_before_even_a_remote_database_is_revoked(ap
         .acting_as(&owner)
         .json(json!({"confirmation":site.name,"drop_database":true}))
         .await
-        .assert_status(422)
-        .assert_invalid(&["confirmation"]);
+        .assert_redirect();
+    let old = removal(&site).await?;
+    app.job(removal(&site).await?).await.assert_succeeded();
     assert_eq!(runner.keys(), ["agent.version", "agent.update", "agent.version"]);
-    assert!(Site::find_or_fail(site.id).await?.removing_at.is_none());
-    assert!(
-        !AuditLog::query()
-            .filter(AuditLog::action.eq("site.delete"))
-            .exists()
-            .await?
+    let failed = Site::find_or_fail(site.id).await?;
+    assert!(!failed.removing());
+    assert!(failed.removal_error.as_deref().unwrap().contains("0.9.0"));
+    app.assert_database_has(
+        "audit_logs",
+        json!({"action":"site.delete","result":"failed","target":site.domain}),
+    )
+    .await;
+    app.delete(format!("/sites/{}", site.public_id))
+        .acting_as(&owner)
+        .json(json!({"confirmation":site.name}))
+        .await
+        .assert_redirect();
+    queue.assert_pushed_times::<RemoveSite>(2);
+    let retry = Site::find_or_fail(site.id).await?;
+    assert!(retry.removing());
+    assert!(retry.removal_error.is_none());
+    assert!(!retry.drop_database);
+    app.job(old).await.assert_succeeded();
+    assert_eq!(runner.keys().len(), 3);
+    app.job(removal(&site).await?).await.assert_succeeded();
+    assert_eq!(
+        &runner.keys()[3..],
+        [
+            "agent.version",
+            "agent.update",
+            "agent.version",
+            "database.revoke",
+            "site.remove"
+        ]
     );
+    app.assert_model_missing(&site).await;
     Ok(())
 }

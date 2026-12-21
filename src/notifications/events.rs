@@ -12,6 +12,22 @@ use crate::models::{Deployment, DeploymentStatus, PROVISION_STEPS, Release, Serv
 use crate::notifications::{EventType, Fact, Message, Notice, Severity, notify, notify_quietly, panel_url, truncate};
 use crate::support::redact::Redactor;
 
+pub async fn site_removal_failed(site: &Site, reason: &str) {
+    notify_quietly(Notice {
+        team_id: site.team_id,
+        event: EventType::SiteRemovalFailed,
+        also: None,
+        message: Message {
+            title: format!("Could not delete {}", site.name),
+            text: reason.to_owned(),
+            severity: Severity::Danger,
+            url: Some(panel_url(&format!("/sites/{}", site.public_id))),
+            facts: vec![Fact::new("Site", &site.domain)],
+        },
+    })
+    .await;
+}
+
 /// Tells the team how a deploy or rollback ended. `site` is the site as the run left it.
 pub async fn deploy_finished(
     deployment: &Deployment,

@@ -1,0 +1,163 @@
+use laravel::container::Inject;
+use laravel::db;
+use laravel::model::{create, update};
+use laravel::queue::{Queueable, job};
+use laravel::str::Uuid;
+use serde_json::json;
+use sokmo_engine::{RemoteCommand, agent};
+
+use crate::actions::{agent_updates, databases};
+use crate::models::{ActorType, AuditLog, Server, Site};
+use crate::notifications;
+use crate::services::{commands, remote::Remote};
+
+#[derive(Queueable)]
+pub struct RemoveSite {
+    pub site_id: u64,
+    pub removal_id: Uuid,
+}
+
+impl RemoveSite {
+    pub const TIMEOUT_MINUTES: i64 = 20;
+}
+
+#[job(name = "sites.remove", tries = 1, timeout = RemoveSite::TIMEOUT_MINUTES.minutes())]
+impl RemoveSite {
+    async fn handle(self, remote: Inject<dyn Remote>) -> laravel::Result<()> {
+        // Start the timeout clock again on claim. A delayed delivery cannot claim a retry.
+        let claimed = update!(Site::query()
+            .filter(Site::id.eq(self.site_id) & Site::removal_id.eq(self.removal_id))
+            .filter(Site::removal_claimed.eq(false) & Site::removing_at.is_not_null()) {
+            removal_claimed: true,
+            removing_at: laravel::now(),
+        })
+        .await?;
+        if claimed == 0 {
+            return Ok(());
+        }
+        let site = Site::find_or_fail(self.site_id).await?;
+        let result = Box::pin(remove(&*remote, &site)).await;
+        Box::pin(self.finish(result, true)).await
+    }
+
+    async fn failed(self, _error: &laravel::Error) -> laravel::Result<()> {
+        let reason = "The removal job stopped before it finished. Check the site and retry.";
+        Box::pin(self.finish(Err(reason), true)).await
+    }
+}
+
+impl RemoveSite {
+    pub(crate) async fn dispatch_failed(&self, reason: &'static str) -> laravel::Result<()> {
+        // The queue may have accepted the job even if the acknowledgement was lost.
+        self.finish(Err(reason), false).await
+    }
+
+    async fn finish(&self, result: Result<(), &'static str>, claimed: bool) -> laravel::Result<()> {
+        let failed = db::transaction(async |_| {
+            let Some(mut site) = Site::query()
+                .filter(Site::id.eq(self.site_id) & Site::removal_id.eq(self.removal_id))
+                .filter(Site::removal_claimed.eq(claimed))
+                .lock_for_update()
+                .first()
+                .await?
+            else {
+                return Ok(None);
+            };
+            if let Err(reason) = result {
+                Self::record_failure(&mut site, reason).await?;
+                return Ok(Some((site, reason)));
+            }
+
+            let database = match site.database.as_str() {
+                "none" => "none",
+                _ if site.drop_database => "dropped",
+                _ => "kept",
+            };
+            create!(AuditLog {
+                team_id: site.team_id,
+                actor_type: ActorType::Sokmo,
+                actor_name: "Sokmo",
+                action: "site.delete",
+                target: &site.domain,
+                result: "succeeded",
+                meta: json!({"database":database, "drop_database":site.drop_database}),
+            })
+            .await?;
+            site.delete().await?;
+            Ok(None)
+        })
+        .await?;
+        if let Some((site, reason)) = failed {
+            notifications::site_removal_failed(&site, reason).await;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn record_failure(site: &mut Site, reason: &str) -> laravel::Result<()> {
+        update!(site {
+            removing_at: None::<laravel::time::Timestamp>,
+            removal_id: None::<Uuid>,
+            removal_claimed: false,
+            removal_error: Some(reason),
+        })
+        .await?;
+        create!(AuditLog {
+            team_id: site.team_id,
+            actor_type: ActorType::Sokmo,
+            actor_name: "Sokmo",
+            action: "site.delete",
+            target: &site.domain,
+            result: "failed",
+            meta: json!({"reason":reason, "drop_database":site.drop_database}),
+        })
+        .await?;
+        Ok(())
+    }
+}
+
+async fn remove(remote: &dyn Remote, site: &Site) -> Result<(), &'static str> {
+    let mut app = Server::query()
+        .filter(Server::id.eq(site.server_id) & Server::team_id.eq(site.team_id))
+        .first_or_fail()
+        .await
+        .map_err(|_| "Could not load the app server. Check the server and retry.")?;
+    if app.switching_agent || app.ssh_user != agent::USER {
+        return Err("Switch the server to the Sokmo agent before removing this site.");
+    }
+    let connection = remote
+        .connect(&app)
+        .await
+        .map_err(|_| "Could not connect to the app server. Check SSH and retry.")?;
+    let version = agent_updates::ensure_version(&connection, &mut app, agent::REMOVE_SITE_AGENT).await;
+    if !matches!(version, Ok(Some(v)) if v >= agent::REMOVE_SITE_AGENT) || app.agent_update_error.is_some() {
+        return Err("Removal requires a configured sokmo-agent 0.9.0 or later. Check the server page and retry.");
+    }
+    if site.database_server_id.is_some() {
+        let host = databases::host(site)
+            .await
+            .map_err(|_| "Could not load the database server. Check the server and retry.")?;
+        let db = remote
+            .connect(&host)
+            .await
+            .map_err(|_| "Could not connect to the database server. Check SSH and retry.")?;
+        databases::revoke(&db, site, site.drop_database)
+            .await
+            .map_err(|_| "Could not revoke database access. Check the database server and retry.")?;
+    }
+    let flag = if site.drop_database && site.database == "local" {
+        " --drop-database"
+    } else {
+        ""
+    };
+    let command = RemoteCommand {
+        key: "site.remove".into(),
+        display: "Remove site".into(),
+        script: format!("{} site remove {}{flag}", agent::HELPER, site.id),
+        stdin: None,
+        timeout: std::time::Duration::from_secs(180),
+    };
+    commands::require(&connection, &command)
+        .await
+        .map_err(|_| "Could not remove the site on its server. Check the agent and retry.")?;
+    Ok(())
+}

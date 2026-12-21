@@ -553,3 +553,29 @@ async fn a_failed_deploy_and_failed_restore_send_one_failure(app: Application) -
     http.assert_sent_count(1);
     Ok(())
 }
+
+#[laravel::test]
+async fn removal_failure_notifies_subscribed_channels_without_ssh_details(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    support::FakeRemote::new().refusing("private SSH detail").install(&app);
+    let (user, team) = support::owner().await?;
+    let channel = slack_channel(&team, "ops", vec![EventType::SiteRemovalFailed]).await?;
+    let site = Site::factory().recycle(&team).create().await?;
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    update!(server { ssh_user: "sokmo" }).await?;
+    actions::sites::remove(&user, &site, &site.name, false).await?;
+    let queued = Site::find_or_fail(site.id).await?;
+    app.job(app::jobs::RemoveSite {
+        site_id: site.id,
+        removal_id: queued.removal_id.unwrap(),
+    })
+    .await
+    .assert_succeeded();
+    queue.assert_pushed_times::<app::notifications::DeliverNotification>(1);
+    let sent = deliveries(&channel).await?;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].event, EventType::SiteRemovalFailed);
+    assert!(sent[0].message.text.contains("Could not connect"));
+    assert!(!sent[0].message.text.contains("private SSH detail"));
+    Ok(())
+}
