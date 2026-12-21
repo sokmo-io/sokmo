@@ -26,6 +26,7 @@ fn caller(team_id: i64, token_name: &str, scope: Scope) -> Caller {
         team_id,
         token_name: token_name.to_owned(),
         scope,
+        sites: None,
     }
 }
 

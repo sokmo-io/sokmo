@@ -69,7 +69,11 @@ it.each([
         'GitHub',
         <GitHub manifest="{}" register_url="https://example.test/new" webhook_url="/hook" can_manage />,
     ],
-    ['/agents#make-title', 'Agents', <Agents grants={[]} tokens={[]} mcp_url="/mcp" tools={[]} can_manage />],
+    [
+        '/agents#make-title',
+        'Agents',
+        <Agents grants={[]} tokens={[]} sites={[]} mcp_url="/mcp" tools={[]} can_manage />,
+    ],
     ['/settings/about', 'About', <About />],
 ] as const)('matches the current section, breadcrumb and page heading at %s', (url, label, component) => {
     current.role = 'owner';

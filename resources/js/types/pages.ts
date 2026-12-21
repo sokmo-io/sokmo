@@ -22,6 +22,7 @@ import type {
     NotificationDelivery,
     OverviewSummary,
     ProvisionStep,
+    PublicId,
     ServerDetail,
     ServerMetrics,
     ServerOption,
@@ -217,9 +218,16 @@ export interface ConnectedApp {
     last_used_at: Timestamp | null;
 }
 
+export interface SiteChoice {
+    id: PublicId;
+    domain: string;
+}
+
 export interface AgentsIndexPageProps {
     grants: ConnectedApp[];
     tokens: AccessToken[];
+    /** The team’s sites, to limit a new token to some of them. */
+    sites: SiteChoice[];
     mcp_url: string;
     tools: McpTool[];
     /** Owners and admins change settings; when false, owner/admin-only actions are hidden. */

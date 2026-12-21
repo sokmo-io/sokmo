@@ -7,6 +7,9 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+An access token can be limited to chosen sites on the Agents page. Each token and connected app may make
+120 MCP requests a minute; beyond that the endpoint answers `429` with `Retry-After`.
+
 Each site shows when its scheduler last ran and whether that run failed. Sokmo alerts your team when the
 scheduler stops and again when it runs. To get the alert on a channel you already have, select
 “Scheduler stopped” on the Notifications page.

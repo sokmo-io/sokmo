@@ -52,4 +52,6 @@ For CI and scripts that cannot open a browser, make an access token on the Agent
 - Both environment admin tools check that the token owner is still an owner or admin of the active team.
 - Tokens are stored hashed and shown once. OAuth grants stop working when the person who allowed them leaves the workspace or loses the owner or admin role.
 - They can be revoked from the panel.
+- An access token can be limited to chosen sites. It then lists only those sites and their servers, answers "not found" for other sites, and may not call `create_site`, `create_connect_command`, `list_repositories`, `list_branches` or `dns_status`. If all its sites are deleted, it reaches none.
+- Each token and each connected app may make 120 requests a minute. Beyond that the endpoint answers `429` with `Retry-After`.
 - Treat the install command as a secret. It expires in one hour or on the first report. Keep it out of logs and chat transcripts.

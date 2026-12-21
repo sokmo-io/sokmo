@@ -47,6 +47,7 @@ async fn a_new_token_is_stored_hashed_and_shown_once(app: Application) -> larave
             row.equals("id", token.public_id)
                 .equals("name", "Claude Code")
                 .equals("scope", "deploy")
+                .equals("sites", json!(null))
                 .has("created_at")
                 .has("expires_at")
                 .has_count("calls_per_day", 14)
@@ -127,5 +128,45 @@ async fn token_lifetimes_are_limited_to_the_offered_choices(app: Application) ->
     assert!(permanent.expires_at.is_none());
     assert!(short.expires_at.unwrap() > laravel::now().plus(29.days()).timestamp());
     assert!(short.expires_at.unwrap() <= laravel::now().plus(30.days()).timestamp());
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_token_can_be_limited_to_sites_of_its_own_team(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let (mine, _) = support::site_with_releases(&team, 1).await?;
+    let other = app::models::Site::factory().create().await?;
+    let post = |sites: serde_json::Value| {
+        app.post("/agents/tokens")
+            .acting_as(&user)
+            .json(json!({ "name": "ci", "scope": "read", "sites": sites }))
+    };
+
+    post(json!([])).await.assert_status(422).assert_invalid(&["sites"]);
+    post(json!([mine.public_id, other.public_id]))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["sites"]);
+    app.assert_database_empty("access_tokens").await;
+
+    post(json!([mine.public_id])).await.assert_redirect_to("/agents");
+    let token = AccessToken::query().first().await?.unwrap();
+    assert_eq!(token.allowed_sites().await?, Some(vec![mine.id]));
+
+    app.get("/agents")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .has_count("sites", 1)
+        .first("tokens", |row| row.equals("sites", json!([mine.domain])).etc());
+
+    mine.delete().await?;
+    assert_eq!(
+        token.allowed_sites().await?,
+        Some(vec![]),
+        "a limited token never widens to every site"
+    );
+
     Ok(())
 }
