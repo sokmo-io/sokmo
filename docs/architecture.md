@@ -46,7 +46,7 @@ New sites default to a managed Unix account named after the first domain label. 
 
 Agent 0.7.0 records the immutable account and database name. Missing names default to `site_<id>`. Each site’s versioned SSH grants live in a root-only `<id>.grants` file. Under the agent lock, sshd’s file for the account receives the union of those grants. PostgreSQL’s `sokmo` peer map permits only `postgres` as itself and each registered Unix account as its own site roles.
 
-Removal writes `<id>.removing` before making changes. The agent disables the site role, ends its database sessions and drops the mapping. It keeps the database. For a shared account it removes only the departing site’s releases and rebuilds the surviving SSH grants. The last removal retires the account, keeping its home and recording `<user>.retired`. Retry `site remove <id>` to finish an interrupted removal.
+Removal writes `<id>.removing` before making changes. The agent disables the site role, ends its database sessions and drops the peer mapping. The panel revokes remote access separately. Both paths keep the database unless the user explicitly chooses to drop it and its role. The agent deletes the entire site directory as the shared user when siblings remain and rebuilds their SSH grants. For the last site it closes sessions and removes the account, private group and home. Retry `site remove <id>` with the same options to finish an interrupted removal. The panel records the domain and database decision in the Diary when it deletes the site row.
 
 ```
 /home/<user>/<site>/

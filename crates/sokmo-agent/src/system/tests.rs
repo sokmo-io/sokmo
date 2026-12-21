@@ -56,6 +56,8 @@ struct Machine {
     reject: Cell<&'static str>,
     timer: Cell<bool>,
     shop: Cell<bool>,
+    deleted: Cell<bool>,
+    private_group: Cell<bool>,
     group: Cell<&'static str>,
     joined: Cell<bool>,
     swap: Cell<Option<&'static str>>,
@@ -126,6 +128,30 @@ impl Host for Machine {
             }
             (SYSTEMCTL, "enable" | "disable") if args[1] == "sokmo-guard.service" => {
                 self.guard_enabled.set(args[0] == "enable");
+                ""
+            }
+            ("/usr/sbin/userdel", _) => {
+                self.shop.set(false);
+                self.deleted.set(true);
+                ""
+            }
+            ("/usr/sbin/groupdel", _) => {
+                assert_eq!(args, ["shop"]);
+                self.private_group.set(false);
+                ""
+            }
+            ("/usr/bin/getent", "passwd") if self.deleted.get() && args.len() == 2 => "",
+            ("/usr/bin/getent", "group") if self.deleted.get() && args[1] == "shop" && self.private_group.get() => {
+                "shop:x:1236:"
+            }
+            ("/usr/bin/getent", "group") if self.deleted.get() => "",
+            ("/usr/bin/rm", _) | ("/usr/sbin/runuser", _)
+                if args.contains(&"/usr/bin/rm") || program == "/usr/bin/rm" =>
+            {
+                let root = args.last().unwrap();
+                self.files
+                    .borrow_mut()
+                    .retain(|path, _| !std::path::Path::new(path).starts_with(root));
                 ""
             }
             ("/usr/sbin/useradd", _) => {
@@ -682,7 +708,7 @@ fn a_cron_site_can_be_removed_after_a_failed_upgrade() -> Result<()> {
     host.reject.set("scheduler");
     registry::check_files(&host, &site, &files, registry::Access::Registered(&record))?;
     host.save("/var/lib/sokmo/site_1", b"owner-1:1234")?;
-    crate::unregister(&host, std::slice::from_ref(&record), 1)?;
+    crate::unregister(&host, std::slice::from_ref(&record), 1, false)?;
     assert!(!host.exists("/var/lib/sokmo/site_1")?);
     assert!(!host.exists(&registry::path(1))?);
     assert!(!host.exists("/etc/cron.d/sokmo-app-1")?);
@@ -945,7 +971,7 @@ fn moving_a_database_checks_sshd_rolls_back_and_retires_the_old_tunnel() -> Resu
             .unwrap()
             .contains("permitopen=\"[2001:db8::4]:5432\"")
     );
-    crate::unregister(&host, &[record], site.id)?;
+    crate::unregister(&host, &[record], site.id, false)?;
     assert!(!host.exists(rule)? && !host.exists(path)? && !host.exists(&crate::grants_path(site.id))?);
     Ok(())
 }
@@ -1081,16 +1107,20 @@ fn friendly_sites_share_only_a_verified_account_and_keep_independent_grants() ->
         host.config(IDENT)?.unwrap(),
         "sokmo postgres postgres\nsokmo shop shop\nsokmo shop shop_2\n"
     );
+    host.install("/home/shop/app-1/shared/pg-ca.pem", Some("ca"))?;
+    host.install("/home/shop/app-2/shared/.env", Some("keep"))?;
     host.reject.set("daemon-reload");
-    assert!(unregister(&host, &both, 1).is_err());
+    assert!(unregister(&host, &both, 1, false).is_err());
     assert!(host.exists(&registry::removing(1))? && !host.exists(&files1.web.path)?);
     assert!(registered(&host, &both, 1).is_err());
-    assert!(unregister(&host, &both, 2).is_err());
+    assert!(unregister(&host, &both, 2, false).is_err());
     assert!(apply(&host, first, &both).is_err());
     host.reject.set("");
     reconcile(&host, &both[0], &both, None)?;
     assert!(!host.exists(&files1.web.path)?);
-    unregister(&host, &both, 1)?;
+    unregister(&host, &both, 1, false)?;
+    assert!(!host.exists("/home/shop/app-1/shared/pg-ca.pem")?);
+    assert!(host.exists("/home/shop/app-2/shared/.env")?);
     assert!(
         host.live_rules
             .borrow()
@@ -1106,14 +1136,14 @@ fn friendly_sites_share_only_a_verified_account_and_keep_independent_grants() ->
         host.calls
             .borrow()
             .iter()
-            .any(|s| s.contains(r#"ALTER ROLE "shop" NOLOGIN"#))
+            .any(|s| s.contains("ALTER ROLE %I NOLOGIN','shop'"))
     );
     assert!(host.shop.get());
     assert!(
         host.calls
             .borrow()
             .iter()
-            .any(|call| call.ends_with("/usr/bin/rm -rf -- /home/shop/app-1/releases"))
+            .any(|call| call.ends_with("/usr/bin/rm -rf --one-file-system -- /home/shop/app-1"))
     );
     assert!(!host.exists(&files1.web.path)?);
     assert_eq!(host.config(path)?.unwrap(), format!("{}{B}\n", crate::SITE_OPTIONS));
@@ -1121,17 +1151,17 @@ fn friendly_sites_share_only_a_verified_account_and_keep_independent_grants() ->
     apply(&host, second, &remaining)?;
     host.save("/var/lib/sokmo/account.shop", b"owner-1:1236")?;
     host.reject.set("/usr/bin/pkill -KILL -u 1236");
-    assert!(unregister(&host, &remaining, 2).is_err());
+    assert!(unregister(&host, &remaining, 2, false).is_err());
     assert!(!host.joined.get() && host.exists(&registry::removing(2))?);
     assert!(host.live_rules.borrow().contains("elements = { 1236 }"));
     host.reject.set("");
-    unregister(&host, &remaining, 2)?;
+    unregister(&host, &remaining, 2, false)?;
     assert!(!host.live_rules.borrow().contains("elements"));
     assert!(!host.live_rules.borrow().contains("tcp dport"));
     assert_eq!(*host.live_rules.borrow(), host.config(guard::RULES)?.unwrap());
-    assert!(host.shop.get() && !host.exists(path)? && !host.exists(&registry::path(2))?);
+    assert!(!host.shop.get() && !host.exists(path)? && !host.exists(&registry::path(2))?);
     assert!(!host.exists("/var/lib/sokmo/account.shop")?);
-    assert!(host.exists("/var/lib/sokmo/sites/shop.retired")?);
+    assert!(!host.exists("/var/lib/sokmo/sites/shop.retired")?);
     assert!(!host.exists(&registry::removing(2))?);
     assert_eq!(host.config(IDENT)?.unwrap(), "sokmo postgres postgres\n");
     let history = host.calls.borrow().join("\n");
@@ -1214,12 +1244,12 @@ fn peer_maps_only_registered_pairs_and_reloads_only_on_change() -> Result<()> {
 fn removal_checks_first_and_can_finish_after_the_registry_entry_is_gone() -> Result<()> {
     let (host, first) = upgrade();
     host.install("/etc/cron.d/sokmo-app-1", Some("unmanaged"))?;
-    assert!(crate::unregister(&host, &[first], 1).is_err());
+    assert!(crate::unregister(&host, &[first], 1, false).is_err());
     let path = registry::removing(1);
     assert!(!host.exists(&path)?);
-    assert!(crate::unregister(&host, &[], 1).is_err());
+    crate::unregister(&host, &[], 1, false)?;
     host.save(&path, b"cron")?;
-    crate::unregister(&host, &[], 1)?;
+    crate::unregister(&host, &[], 1, false)?;
     assert!(!host.exists(&path)?);
     Ok(())
 }
@@ -1368,7 +1398,7 @@ fn app_only_registration_upgrade_and_removal_skip_postgres() -> Result<()> {
     let record = registry::Record::decode(&host.config(&registry::path(1))?.unwrap())?;
     let records = [record];
     reconcile(&host, &records[0], &records, None)?;
-    crate::unregister(&host, &records, 1)?;
+    crate::unregister(&host, &records, 1, false)?;
     assert!(
         !host
             .calls
@@ -1631,5 +1661,111 @@ fn remote_operations_reject_untrusted_input_and_failed_grants_are_closed() -> Re
     assert!(host.calls.borrow().iter().any(|s| s.contains("delete allow")));
     host.reject.set("");
     remote(&host, grant("shop"))?;
+    Ok(())
+}
+
+#[test]
+fn removal_drops_only_owned_data_and_resumes_after_userdel_without_the_account() -> Result<()> {
+    let host = Machine::default();
+    let mut spec = crate::tests::spec(1);
+    spec.user = Some("shop".into());
+    spec.database = Some("shop".into());
+    let files = registry::render(&spec.target()?)?;
+    crate::apply(&host, spec, &[])?;
+    let records = [registry::Record::decode(&host.config(&registry::path(1))?.unwrap())?];
+    for path in [
+        "/home/shop",
+        "/home/shop/.ssh/known_hosts",
+        "/home/shop/.ssh/id_ed25519",
+        "/home/shop/app-1/current",
+        "/home/shop/app-1/releases/old/app",
+        "/home/shop/app-1/shared/storage/photo",
+        "/home/shop/app-1/shared/.env",
+        "/home/shop/app-1/shared/pg-ca.pem",
+        "/var/lib/sokmo/account.shop",
+        "/var/lib/sokmo/sites/shop.retired",
+        "/var/lib/sokmo/sites/shop.pending",
+        "/var/lib/sokmo/sites/1.keys-version",
+        "/var/lib/sokmo/sites/1.grants",
+        "/etc/ssh/sokmo/authorized_keys/shop",
+        "/etc/ssh/sshd_config.d/89-sokmo-shop.conf",
+    ] {
+        host.install(path, Some("managed"))?;
+    }
+    host.install("/etc/cron.deny", Some("other\nshop\n"))?;
+    host.install("/var/lib/sokmo/imports", Some("1:owner-1\n2:owner-2\n"))?;
+    host.install(SUDOERS_PATH, Some(SUDOERS))?;
+    host.install("/home/other/app", Some("unrelated"))?;
+    host.private_group.set(true);
+    host.calls.borrow_mut().clear();
+    host.foreign_role.set(true);
+    assert!(crate::unregister(&host, &records, 1, true).is_err());
+    assert!(host.shop.get() && host.exists(&files.web.path)?);
+    host.foreign_role.set(false);
+    host.reject.set("groupdel");
+    assert!(crate::unregister(&host, &records, 1, true).is_err());
+    assert!(!host.shop.get() && host.private_group.get());
+    assert!(host.exists(&registry::path(1))? && host.exists(&registry::removing(1))?);
+    host.reject.set("");
+    crate::unregister(&host, &records, 1, true)?;
+    assert!(!host.private_group.get());
+    for file in registry::all(&files) {
+        assert!(!host.exists(&file.path)?, "{}", file.path);
+    }
+    for path in host.files.borrow().keys() {
+        assert!(!path.contains("shop") && !path.starts_with(registry::DIR), "{path}");
+    }
+    assert_eq!(host.config(SUDOERS_PATH)?.as_deref(), Some(SUDOERS));
+    assert!(host.exists("/home/other/app")?);
+    assert_eq!(host.config("/etc/cron.deny")?.as_deref(), Some("other\n"));
+    assert_eq!(host.config("/var/lib/sokmo/imports")?.as_deref(), Some("2:owner-2\n"));
+    assert_eq!(host.config(IDENT)?.as_deref(), Some("sokmo postgres postgres\n"));
+    assert!(!host.live_rules.borrow().contains("1236") && !host.live_rules.borrow().contains("8101"));
+    assert_eq!(*host.live_rules.borrow(), host.config(guard::RULES)?.unwrap());
+    let history = host.calls.borrow().join("\n");
+    for action in [
+        "disable --now app-1-web.service",
+        "disable --now app-1-worker@1.service app-1-worker@2.service",
+        "disable --now app-1-scheduler.timer",
+        "stop app-1-scheduler.service",
+        "daemon-reload",
+        "caddy validate",
+        "reload caddy",
+        "reload ssh.service",
+        "crontab -r -u shop",
+        "terminate-user shop",
+        "pkill -KILL -u 1236",
+        "sokmo:owner-1",
+        "r.rolname <> 'shop'",
+        "pg_terminate_backend",
+        "DROP DATABASE IF EXISTS \"shop\" WITH (FORCE)",
+        "DROP ROLE IF EXISTS \"shop\"",
+    ] {
+        assert!(history.contains(action), "{action}");
+    }
+    assert_eq!(history.matches("userdel shop").count(), 1);
+    host.calls.borrow_mut().clear();
+    crate::unregister(&host, &[], 1, true)?;
+    assert!(host.calls.borrow().is_empty());
+    Ok(())
+}
+
+#[test]
+fn removal_recovers_an_account_created_before_the_first_registry_save() -> Result<()> {
+    let host = Machine::default();
+    let mut site = crate::tests::spec(1);
+    site.user = Some("shop".into());
+    site.database = Some("shop".into());
+    host.reject.set("nft -f");
+    assert!(crate::apply(&host, site, &[]).is_err());
+    assert!(host.shop.get() && !host.exists(&registry::path(1))?);
+    host.reject.set("");
+    host.save("/var/lib/sokmo/sites/shop.pending", b"different-owner")?;
+    assert!(crate::unregister(&host, &[], 1, false).is_err());
+    assert!(host.shop.get());
+    host.save("/var/lib/sokmo/sites/shop.pending", b"owner-1")?;
+    crate::unregister(&host, &[], 1, false)?;
+    assert!(!host.shop.get());
+    assert!(!host.files.borrow().keys().any(|path| path.starts_with(registry::DIR)));
     Ok(())
 }

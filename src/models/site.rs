@@ -137,7 +137,8 @@ impl Site {
     }
 
     pub fn removing(&self) -> bool {
-        self.removing_at.is_some_and(|at| at.plus(10.minutes()).is_future())
+        // Leave time for an agent update before the removal command.
+        self.removing_at.is_some_and(|at| at.plus(25.minutes()).is_future())
     }
 
     pub fn base_dir(&self) -> String {

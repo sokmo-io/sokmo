@@ -809,3 +809,25 @@ async fn revoking_a_working_bearer_token_returns_the_invalid_token_challenge(app
     );
     Ok(())
 }
+
+#[laravel::test]
+async fn no_mcp_scope_can_delete_a_site_or_replace_panel_authentication(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (owner, team) = support::owner().await?;
+    let site = Site::factory().recycle(&team).create().await?;
+    for scope in [TokenScope::Read, TokenScope::Deploy, TokenScope::Admin] {
+        let token = AccessToken::issue(&owner, "removal", scope).await?;
+        let body = json!({"site_id":site.id, "confirmation":site.name, "drop_database":true});
+        let response = mcp(&app, Some(&token.plain_text), call("delete_site", body.clone())).await;
+        response.assert_ok();
+        assert_eq!(response.json()["error"]["code"], -32602);
+        app.delete(format!("/sites/{}", site.public_id))
+            .token(&token.plain_text)
+            .json(body)
+            .await
+            .assert_status(401);
+        app.assert_model_exists(&site).await;
+    }
+    assert!(runner.keys().is_empty());
+    Ok(())
+}

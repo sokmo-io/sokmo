@@ -512,7 +512,9 @@ export default function SitesShow({
                         workerUnit={daemons.find((daemon) => daemon.kind === 'worker')?.unit_name}
                     />
                     {ssh_access && <SshAccessCard siteId={site.id} access={ssh_access} canManage={canManage} />}
-                    {canManage && ssh_access?.agent && <RemoveSite site={site} database={database_choice} />}
+                    {canManage && ssh_access?.agent && (
+                        <RemoveSite site={site} database={database_choice} access={ssh_access} />
+                    )}
                 </FormLayout>
             ) : (
                 <>
@@ -1442,59 +1444,119 @@ function ResponseCard({ pulse, path }: { pulse: ChartCheck[]; path: string }) {
     );
 }
 
-function RemoveSite({ site, database }: { site: SiteDetail; database: SiteShowPageProps['database_choice'] }) {
+function RemoveSite({
+    site,
+    database,
+    access,
+}: {
+    site: SiteDetail;
+    database: SiteShowPageProps['database_choice'];
+    access: NonNullable<SiteShowPageProps['ssh_access']>;
+}) {
+    const [open, setOpen] = useState(false);
     const form = useForm({ confirmation: '', drop_database: false });
+    const confirmed = form.data.confirmation === site.name;
+    const error = form.errors.confirmation ?? form.errors.drop_database;
+    const domains = [site.domain, ...(site.aliases ?? []), site.www_redirect_from].filter(Boolean);
+    function close() {
+        setOpen(false);
+        form.reset();
+        form.clearErrors();
+    }
+    function submit(event: FormEvent) {
+        event.preventDefault();
+        if (!confirmed || form.processing) return;
+        form.clearErrors();
+        form.delete('/sites/' + site.id, {
+            preserveScroll: true,
+            onNetworkError: () => {
+                form.setError('confirmation', 'Connection lost. Check the site before retrying.');
+                return false;
+            },
+            onHttpException: () => {
+                form.setError('confirmation', 'Could not confirm removal. Reload the site to check its status.');
+                return false;
+            },
+        });
+    }
     return (
         <Card as="section" className="p-4 text-ui">
-            <details>
-                <summary className="cursor-pointer font-medium text-danger-fg">Delete site</summary>
-                <form
-                    className="mt-3 grid gap-3"
-                    onSubmit={(event) => {
-                        event.preventDefault();
-                        form.delete('/sites/' + site.id);
-                    }}
-                >
-                    <p className="text-fg-muted">
-                        This stops the site and removes its services and deployment history.{' '}
-                        {database !== 'none' && 'Database access is revoked and data is kept by default.'}
-                    </p>
-                    {database === 'server' && (
-                        <label className="flex items-start gap-2">
-                            <input
-                                className="mt-1"
-                                type="checkbox"
-                                checked={form.data.drop_database}
-                                onChange={(event) => form.setData('drop_database', event.target.checked)}
-                            />
-                            Permanently delete the remote database and role. No backup will be created.
-                        </label>
+            <Button variant="danger" onClick={() => setOpen(true)}>
+                Delete site
+            </Button>
+            <Dialog
+                open={open}
+                locked={form.processing}
+                onClose={close}
+                title={`Delete ${site.name}?`}
+                description="This cannot be undone. Sokmo will not make a backup."
+            >
+                <form className="grid gap-3 [overflow-wrap:anywhere]" onSubmit={submit} aria-busy={form.processing}>
+                    <ul className="list-disc space-y-1 pl-4">
+                        <li>Stop and remove the web service, workers, scheduler and timer.</li>
+                        <li>Remove Caddy routes for {domains.join(', ')}. DNS records stay unchanged.</li>
+                        <li>
+                            Delete <code className={code}>{site.base_dir}</code>, including releases, shared storage,
+                            .env and any database CA file.
+                        </li>
+                        <li>
+                            Remove this site’s SSH grants, firewall rules, port reservation
+                            {site.port && ` (${site.port})`}, saved configuration, deployment and uptime history.
+                        </li>
+                        <li>
+                            {access.shared_sites.length
+                                ? `Keep the Unix account ${access.user}, home and SSH access shared with ${access.shared_sites.join(', ')}.`
+                                : `Delete the Unix user ${access.user}, its group and everything in /home/${access.user}.`}
+                        </li>
+                    </ul>
+                    {(database === 'local' || database === 'server') && (
+                        <div className="grid gap-1 rounded-md bg-sunken p-3">
+                            <label className="flex items-center gap-2 font-medium">
+                                <input
+                                    type="checkbox"
+                                    checked={form.data.drop_database}
+                                    disabled={form.processing}
+                                    onChange={(event) => form.setData('drop_database', event.target.checked)}
+                                />
+                                Also delete the database
+                            </label>
+                            {/* No safe dump download until the agent supports database exports (#5). */}
+                            <p className="text-fg-muted">
+                                {form.data.drop_database ? 'Permanently delete' : 'Revoke access and keep'} the{' '}
+                                {database === 'local' ? 'local' : 'remote'} PostgreSQL database and role.
+                            </p>
+                        </div>
                     )}
-                    <Field
-                        label={'Type ' + site.name + ' to confirm'}
-                        error={form.errors.confirmation ?? form.errors.drop_database}
-                    >
+                    <Field label={`Type ${site.name} to confirm`}>
                         {({ id }) => (
                             <TextInput
                                 id={id}
+                                data-autofocus
                                 value={form.data.confirmation}
                                 autoComplete="off"
+                                disabled={form.processing}
                                 onChange={(event) => form.setData('confirmation', event.target.value)}
                             />
                         )}
                     </Field>
-                    <div className="flex justify-end">
+                    {form.processing ? (
+                        <p role="status">Removing site… This may take several minutes.</p>
+                    ) : (
+                        <FormAlert messages={[error]} />
+                    )}
+                    <ActionBar cancel={close} busy={form.processing}>
                         <Button
                             type="submit"
                             variant="destructive"
-                            disabled={form.data.confirmation !== site.name}
+                            disabled={!confirmed || form.processing}
                             loading={form.processing}
+                            loadingText="Removing…"
                         >
-                            Delete site
+                            {error ? 'Retry deletion' : 'Delete site'}
                         </Button>
-                    </div>
+                    </ActionBar>
                 </form>
-            </details>
+            </Dialog>
         </Card>
     );
 }

@@ -7,6 +7,9 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Deleting a site now requires its name, removes its files and services, and records the result in
+the Diary. You can also delete its local or remote PostgreSQL database and role. No backup is made.
+
 The Diary searches and filters the full team history. Load older fetches the next 50 entries,
 and the activity chart counts all entries from the last 14 UTC days.
 When a database needs a restart to accept public connections, owners and admins can restart
@@ -107,6 +110,13 @@ Work towards v0.1. Everything below has been tested end to end on DigitalOcean d
 
 The root program on every managed server. Servers update it from apt.sokmo.io; the panel updates a server that
 is older than the version it needs and records each update in the Diary.
+
+### 0.9.0 — 2026-12-21
+
+- `site remove <id>` deletes the full site directory. The last site using a Unix account also
+  removes the user, private group and home. Other sites sharing that account keep their files and access.
+- Removal can resume after an interruption. Use `--drop-database` to delete the owned local
+  PostgreSQL database and role. By default the database stays and the role cannot log in.
 
 ### 0.8.3 — 2026-12-21
 

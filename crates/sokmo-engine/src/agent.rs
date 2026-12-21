@@ -471,6 +471,9 @@ mod key_tests {
 /// Minimum on the app server for per-site PostgreSQL forwarding destinations.
 pub const DATABASE_TUNNEL_AGENT: (u64, u64, u64) = (0, 8, 1);
 
+/// Full site cleanup and optional removal of the local database.
+pub const REMOVE_SITE_AGENT: (u64, u64, u64) = (0, 9, 0);
+
 /// Minimum on both servers for a public PostgreSQL placement.
 pub const DATABASE_TLS_AGENT: (u64, u64, u64) = (0, 8, 2);
 
