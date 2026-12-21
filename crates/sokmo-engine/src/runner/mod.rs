@@ -18,7 +18,7 @@ use tokio::sync::{mpsc, oneshot};
 
 pub use fake::{FakeResponse, FakeRunner};
 pub use local::LocalRunner;
-pub use ssh::{HostKeyCheck, SshOptions, SshRunner};
+pub use ssh::{SshOptions, SshRunner};
 
 use crate::error::RunnerError;
 

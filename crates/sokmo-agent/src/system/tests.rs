@@ -1036,6 +1036,11 @@ fn friendly_sites_share_only_a_verified_account_and_keep_independent_grants() ->
     );
     host.group.set("");
     apply(&host, second.clone(), &one)?;
+    assert!(
+        host.live_rules
+            .borrow()
+            .contains("skuid 1236 tcp dport != { 53, 5432, 8101, 8102 } drop")
+    );
     let both = [read(1)?, read(2)?];
     let (_, site1, files1, _) = registered(&host, &both, 1)?;
     let (_, site2, files2, _) = registered(&host, &both, 2)?;
@@ -1086,6 +1091,11 @@ fn friendly_sites_share_only_a_verified_account_and_keep_independent_grants() ->
     reconcile(&host, &both[0], &both, None)?;
     assert!(!host.exists(&files1.web.path)?);
     unregister(&host, &both, 1)?;
+    assert!(
+        host.live_rules
+            .borrow()
+            .contains("skuid 1236 tcp dport != { 53, 5432, 8102 } drop")
+    );
     assert!(host.live_rules.borrow().contains("elements = { 1236 }"));
     assert!(!host.exists(&registry::removing(1))?);
     assert_eq!(
@@ -1117,6 +1127,7 @@ fn friendly_sites_share_only_a_verified_account_and_keep_independent_grants() ->
     host.reject.set("");
     unregister(&host, &remaining, 2)?;
     assert!(!host.live_rules.borrow().contains("elements"));
+    assert!(!host.live_rules.borrow().contains("tcp dport"));
     assert_eq!(*host.live_rules.borrow(), host.config(guard::RULES)?.unwrap());
     assert!(host.shop.get() && !host.exists(path)? && !host.exists(&registry::path(2))?);
     assert!(!host.exists("/var/lib/sokmo/account.shop")?);
@@ -1214,6 +1225,25 @@ fn removal_checks_first_and_can_finish_after_the_registry_entry_is_gone() -> Res
 }
 
 #[test]
+fn changing_a_site_port_revokes_the_old_loopback_exception() -> Result<()> {
+    let host = Machine::default();
+    let mut site = crate::tests::spec(1);
+    site.user = Some("shop".into());
+    site.database = Some("shop".into());
+    crate::apply(&host, site.clone(), &[])?;
+    let old = registry::Record::decode(&host.config(&registry::path(1))?.unwrap())?;
+    site.port = 8111;
+    crate::apply(&host, site, &[old])?;
+    assert!(
+        host.live_rules
+            .borrow()
+            .contains("skuid 1236 tcp dport != { 53, 5432, 8111 } drop")
+    );
+    assert!(!host.live_rules.borrow().contains("8101"));
+    Ok(())
+}
+
+#[test]
 fn metadata_guard_rebuilds_the_uid_set_and_repairs_lost_rules() -> Result<()> {
     let (host, first) = upgrade();
     let second = registry::Record {
@@ -1231,6 +1261,18 @@ fn metadata_guard_rebuilds_the_uid_set_and_repairs_lost_rules() -> Result<()> {
     assert!(rules.contains("type filter hook output priority -1; policy accept;"));
     assert!(rules.contains("ip daddr { 169.254.169.254, 100.100.100.200 } meta skuid @site_uids reject"));
     assert!(rules.contains("ip6 daddr fd00:ec2::254 meta skuid @site_uids reject"));
+    assert_eq!(
+        rules
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.contains("oifname"))
+            .collect::<Vec<_>>(),
+        [
+            r#"oifname "lo" ct direction reply accept"#,
+            r#"oifname "lo" meta skuid 1234 tcp dport != { 53, 5432, 8101 } drop"#,
+            r#"oifname "lo" meta skuid 1235 tcp dport != { 53, 5432, 8102 } drop"#,
+        ]
+    );
     assert!(!rules.contains("flush") && !rules.contains("skgid") && !rules.contains("ufw"));
     let unit = host.config(guard::UNIT)?.unwrap();
     assert!(unit.contains("Before=network-pre.target sysinit.target"));
@@ -1242,6 +1284,15 @@ fn metadata_guard_rebuilds_the_uid_set_and_repairs_lost_rules() -> Result<()> {
 
     host.live_rules.replace(rules.replace("1234, 1235", "1235,\n\t1234"));
     assert!(configured(&host));
+    host.live_rules
+        .replace(rules.replace("53, 5432, 8101", "8101,\n 53, 5432"));
+    assert!(configured(&host));
+    host.live_rules.replace(rules.replace("meta skuid", "skuid"));
+    assert!(configured(&host));
+    host.live_rules.replace(rules.replace("8101", "8102"));
+    assert!(!configured(&host));
+    host.live_rules.replace(rules.replace("tcp dport !=", "tcp dport"));
+    assert!(!configured(&host));
     host.live_rules.replace(rules.replace("1234, 1235", "1235"));
     assert!(!configured(&host));
     host.live_rules.borrow_mut().clear();

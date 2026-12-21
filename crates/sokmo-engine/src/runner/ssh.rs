@@ -16,17 +16,6 @@ use crate::target::ServerTarget;
 /// server sends `SIGTERM` at the timeout and `SIGKILL` 10 seconds later.
 const REMOTE_GRACE: Duration = Duration::from_secs(30);
 
-/// How `ssh` treats the server's host key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HostKeyCheck {
-    /// Trust on first use: a host missing from `known_hosts` is added on first contact
-    /// (`StrictHostKeyChecking=accept-new`). A changed key still stops the command.
-    AcceptNew,
-    /// Only a key already in `known_hosts` is accepted (`StrictHostKeyChecking=yes`). Use it once
-    /// the panel has pinned the server's key.
-    Pinned,
-}
-
 /// Settings for [`SshRunner`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SshOptions {
@@ -34,9 +23,6 @@ pub struct SshOptions {
     pub program: PathBuf,
     /// The `known_hosts` file, such as one the panel writes for this server alone.
     pub known_hosts: PathBuf,
-    /// Whether an unknown host key may be learned. A key that differs from the one in
-    /// `known_hosts` always fails with [`RunnerError::HostKeyMismatch`].
-    pub host_key_check: HostKeyCheck,
     /// How long to wait for the TCP connection and the SSH handshake.
     pub connect_timeout: Duration,
     /// How often to check that the server is still there while a command runs.
@@ -44,22 +30,13 @@ pub struct SshOptions {
 }
 
 impl SshOptions {
-    /// The default settings: learn an unknown host key into `known_hosts` on first contact.
+    /// Only accept host keys already in this server’s file.
     pub fn new(known_hosts: impl Into<PathBuf>) -> Self {
         Self {
             program: PathBuf::from("ssh"),
             known_hosts: known_hosts.into(),
-            host_key_check: HostKeyCheck::AcceptNew,
             connect_timeout: Duration::from_secs(10),
             keepalive_interval: Duration::from_secs(15),
-        }
-    }
-
-    /// Settings that accept only the host key already in `known_hosts`.
-    pub fn pinned(known_hosts: impl Into<PathBuf>) -> Self {
-        Self {
-            host_key_check: HostKeyCheck::Pinned,
-            ..Self::new(known_hosts)
         }
     }
 }
@@ -108,16 +85,8 @@ impl SshRunner {
             args.push(value.into());
         };
         option("BatchMode=yes".into());
-        option(
-            match options.host_key_check {
-                HostKeyCheck::AcceptNew => "StrictHostKeyChecking=accept-new",
-                HostKeyCheck::Pinned => "StrictHostKeyChecking=yes",
-            }
-            .into(),
-        );
-        // Plain host names in known_hosts, so the panel can read back the key it learned, and no
-        // rewriting of the file behind the panel's back.
-        option("HashKnownHosts=no".into());
+        option("StrictHostKeyChecking=yes".into());
+        option("GlobalKnownHostsFile=none".into());
         option("UpdateHostKeys=no".into());
         option("CheckHostIP=no".into());
         option("IdentitiesOnly=yes".into());
@@ -216,7 +185,8 @@ mod tests {
             .collect();
         for expected in [
             "BatchMode=yes",
-            "StrictHostKeyChecking=accept-new",
+            "StrictHostKeyChecking=yes",
+            "GlobalKnownHostsFile=none",
             "IdentitiesOnly=yes",
             "ConnectTimeout=10",
             "UserKnownHostsFile=/var/sokmo/known_hosts",
@@ -243,7 +213,7 @@ mod tests {
     #[test]
     fn a_pinned_runner_accepts_only_the_known_key() {
         let server = runner("root").server().clone();
-        let pinned = SshRunner::new(server, SshOptions::pinned("/var/sokmo/hosts/1")).unwrap();
+        let pinned = SshRunner::new(server, SshOptions::new("/var/sokmo/hosts/1")).unwrap();
         let args: Vec<String> = pinned
             .args(&command("true"))
             .into_iter()
@@ -252,7 +222,7 @@ mod tests {
         assert!(args.iter().any(|arg| arg == "StrictHostKeyChecking=yes"));
         assert!(!args.iter().any(|arg| arg == "StrictHostKeyChecking=accept-new"));
         assert!(args.iter().any(|arg| arg == "UserKnownHostsFile=/var/sokmo/hosts/1"));
-        assert!(args.iter().any(|arg| arg == "HashKnownHosts=no"));
+        assert!(args.iter().any(|arg| arg == "UpdateHostKeys=no"));
     }
 
     /// `ssh` prints this and exits with 255 when the server's key is not the pinned one.
@@ -270,7 +240,7 @@ mod tests {
         .unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&fake_ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut options = SshOptions::pinned("/kh");
+        let mut options = SshOptions::new("/kh");
         options.program = fake_ssh.clone();
         let runner = SshRunner::new(runner("root").server().clone(), options).unwrap();
         let mut running = runner.run(&command("true")).await.unwrap();

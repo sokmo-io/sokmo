@@ -91,6 +91,10 @@ impl FakeRemote {
 
 #[async_trait::async_trait]
 impl app::services::remote::Remote for FakeRemote {
+    async fn scan_host_key(&self, _: &app::models::Server) -> Option<String> {
+        None
+    }
+
     async fn connect(&self, server: &app::models::Server) -> laravel::Result<app::services::remote::Connection> {
         if self.paused.is_some() {
             assert!(!laravel::db::in_transaction()?, "SSH connection inside a transaction");

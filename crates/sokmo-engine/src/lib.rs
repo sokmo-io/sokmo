@@ -31,7 +31,7 @@
 //! let release = Release { sha: "4f2a9c1e".into(), artifact_url: "https://example.net/artifact.zip".into(), artifact_sha256: None };
 //!
 //! let plan = DeployPlan::new(&server, site, release, DeployOptions::default())?;
-//! let runner = SshRunner::new(server, SshOptions::pinned("/var/lib/sokmo/known_hosts/server-1"))?;
+//! let runner = SshRunner::new(server, SshOptions::new("/var/lib/sokmo/known_hosts/server-1"))?;
 //! let health = HttpHealthChecker::new(Duration::from_secs(5))?;
 //! let outcome = run_deploy(&plan, &runner, &health, &mut |event: StepEvent| println!("{event:?}")).await;
 //! println!("{}", outcome.status());
@@ -67,7 +67,7 @@ pub use provision::{
     PROVISION_STEPS, ProvisionOutcome, ProvisionPlan, ProvisionScript, ProvisionScripts, run_provision,
 };
 pub use runner::{
-    CommandExit, FakeResponse, FakeRunner, HostKeyCheck, LocalRunner, OutputLine, OutputStream, RemoteCommand, Runner,
+    CommandExit, FakeResponse, FakeRunner, LocalRunner, OutputLine, OutputStream, RemoteCommand, Runner,
     RunningCommand, SshOptions, SshRunner,
 };
 pub use site::{

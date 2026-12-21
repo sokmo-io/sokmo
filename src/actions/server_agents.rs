@@ -58,8 +58,6 @@ pub async fn enroll(remote: &dyn Remote, server: &mut Server) -> laravel::Result
 
     if server.agent_phase != Some(AgentPhase::Bootstrapped) {
         let root = remote.connect(server).await?;
-        // The first connection may have pinned a host key. Never perform a second TOFU for the agent.
-        *server = Server::find_or_fail(server.id).await?;
         if server.agent_private_key.is_none() {
             let keys = ssh_keys::generate(&format!("sokmo@{}", server.public_id))?;
             update!(server {

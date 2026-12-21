@@ -7,6 +7,11 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Sokmo requires a pinned host key before the first SSH login. The connect command supplies the key.
+For a server added by IP, an owner verifies the Ed25519 fingerprint from the server console.
+The panel installer verifies a signed, version-specific SHA256SUMS before unpacking any release.
+Agent 0.8.3 blocks direct loopback TCP connections to other site accounts and the panel.
+
 Five wrong two-factor codes require a fresh sign-in. Each account allows 20 wrong codes per hour.
 GitHub installation callbacks now verify the session and the app that owns the installation.
 SSH key changes appear only in the affected sites’ team Diaries. Personal key additions and claims stay private.
@@ -85,6 +90,12 @@ Work towards v0.1. Everything below has been tested end to end on DigitalOcean d
 
 The root program on every managed server. Servers update it from apt.sokmo.io; the panel updates a server that
 is older than the version it needs and records each update in the Diary.
+
+### 0.8.3 — 2026-12-21
+
+- Site accounts can initiate loopback TCP connections only to their own sites, PostgreSQL and DNS.
+  Sites sharing one Unix account share the same ports. Caddy can still proxy to every site.
+- Configure, site changes and removal refresh the persistent nftables guard.
 
 ### 0.8.2 — 2026-12-21
 

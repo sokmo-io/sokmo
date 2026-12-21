@@ -88,7 +88,7 @@ impl ProvisionServer {
             let label = PROVISION_STEPS[7].1;
             sink.started(8, label, "bash ops/provision/08-agent.sh").await?;
             let start = std::time::Instant::now();
-            let result = server_agents::enroll(&*remote, &mut server).await;
+            let result = Box::pin(server_agents::enroll(&*remote, &mut server)).await;
             let elapsed = start.elapsed().as_millis() as i32;
             match result {
                 Ok(()) => {

@@ -63,6 +63,9 @@ pub async fn store(
         {
             invalid!(server => "The server address changed. Reload before starting setup.");
         }
+        if current.host_key.is_none() {
+            invalid!(server => "An owner must verify the SSH host key before setup.");
+        }
         let console_access = current.console_access || input.console_access;
         let name = current.name.clone();
         crate::actions::connect::start(current, console_access).await?;

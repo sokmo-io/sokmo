@@ -161,7 +161,7 @@ pub async fn store(
     inertia::flash(
         "success",
         format!(
-            "{} is on the list. Add its key to root's authorized_keys, then start provisioning.",
+            "{} is on the list. Verify the host fingerprint and add Sokmo’s key to root’s authorized_keys before setup.",
             server.name
         ),
     )?;

@@ -2,7 +2,8 @@
 # Release that ops/install.sh downloads:
 #
 #   sokmo-linux-x86_64.tar.gz   sokmo (the binary), public/ (with public/build/), resources/views/, ops/
-#   SHA256SUMS                  `sha256sum` format, one line for the archive
+#   SHA256SUMS                  release tag comment and sha256sum line for the archive
+#   SHA256SUMS.sig              detached OpenPGP signature
 #
 # Push a tag that matches the version in Cargo.toml: `git tag v0.1.0 && git push origin v0.1.0`.
 # A tag with a hyphen (v0.2.0-rc.1) becomes a prerelease, which `install.sh` skips unless it is
@@ -92,7 +93,7 @@ jobs:
                   mtime=$(git log -1 --format=%ct)
                   tar --exclude='ops/sokmo-helper' --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$mtime" \
                       -C "$stage" -cf - sokmo public resources ops | gzip -n -9 > "dist/$ASSET"
-                  (cd dist && sha256sum "$ASSET" > SHA256SUMS)
+                  (cd dist && printf '# Sokmo %s\n' "$GITHUB_REF_NAME" > SHA256SUMS && sha256sum "$ASSET" >> SHA256SUMS)
                   cat dist/SHA256SUMS
                   tar -tzf "dist/$ASSET" | head -n 20
 
@@ -123,10 +124,32 @@ jobs:
                   name: release
                   path: dist
 
-            - name: Check the checksum
-              run: cd dist && sha256sum --check --strict SHA256SUMS
+            - name: Check the release tag and archive
+              working-directory: dist
+              run: |
+                  { printf '# Sokmo %s\n' "$GITHUB_REF_NAME"; sha256sum sokmo-linux-x86_64.tar.gz; } | cmp - SHA256SUMS
 
-            # Created as a draft with both files, then published, so `releases/latest` never
+            - name: Sign the release checksums
+              working-directory: dist
+              env:
+                  RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+              run: |
+                  set -euo pipefail
+                  if [[ -z "$RELEASE_SIGNING_KEY" ]]; then
+                      echo "::error::RELEASE_SIGNING_KEY is required to sign SHA256SUMS."
+                      exit 1
+                  fi
+                  export GNUPGHOME
+                  GNUPGHOME=$(mktemp -d)
+                  trap 'gpgconf --kill gpg-agent || true; rm -rf "$GNUPGHOME"' EXIT
+                  fingerprint=8597670E85292A56A2DAFC9F4B466E8DF9B596A7
+                  printf '%s\n' "$RELEASE_SIGNING_KEY" | gpg --batch --import
+                  unset RELEASE_SIGNING_KEY
+                  gpg --batch --local-user "$fingerprint!" --detach-sign --output SHA256SUMS.sig SHA256SUMS
+                  gpg --batch --export "$fingerprint" > "$GNUPGHOME/release.gpg"
+                  gpgv --keyring "$GNUPGHOME/release.gpg" SHA256SUMS.sig SHA256SUMS
+
+            # Created as a draft with all three files, then published, so `releases/latest` never
             # points at a release whose files are still uploading. Rerunning the job replaces them.
             - name: Publish
               env:
@@ -136,10 +159,10 @@ jobs:
                   flags=()
                   case "$TAG" in *-*) flags+=(--prerelease) ;; esac
                   if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-                      gh release upload "$TAG" dist/sokmo-linux-x86_64.tar.gz dist/SHA256SUMS \
+                      gh release upload "$TAG" dist/sokmo-linux-x86_64.tar.gz dist/SHA256SUMS dist/SHA256SUMS.sig \
                           --repo "$GITHUB_REPOSITORY" --clobber
                   else
-                      gh release create "$TAG" dist/sokmo-linux-x86_64.tar.gz dist/SHA256SUMS \
+                      gh release create "$TAG" dist/sokmo-linux-x86_64.tar.gz dist/SHA256SUMS dist/SHA256SUMS.sig \
                           --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Sokmo $TAG" \
                           --generate-notes "${flags[@]}"
                   fi

@@ -11,10 +11,7 @@ use laravel::model::update;
 use laravel::testing::prelude::*;
 use sokmo_engine::{FakeHealthChecker, RemoteCommand};
 
-/// A stand-in for `ssh`: it reads which `known_hosts` file and `StrictHostKeyChecking` mode it was
-/// given, presents the key in `host_key` next to it, and behaves as OpenSSH does: `accept-new`
-/// records an unknown key, `yes` fails with "Host key verification failed." unless the file holds
-/// that key.
+/// Stub key discovery and login separately so a scan cannot count as a login.
 struct FakeSsh {
     dir: tempfile::TempDir,
 }
@@ -33,10 +30,6 @@ done
 echo "$mode" >> "$dir/modes"
 key=$(cat "$dir/host_key")
 if grep -qF "$key" "$known" 2>/dev/null; then exit 0; fi
-if [ "$mode" = accept-new ] && ! [ -s "$known" ]; then
-  echo "server.example $key" >> "$known"
-  exit 0
-fi
 echo '@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@' >&2
 echo '@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @' >&2
 echo 'Host key verification failed.' >&2
@@ -44,6 +37,16 @@ exit 255
 "#;
         std::fs::write(dir.path().join("ssh"), script).unwrap();
         std::fs::set_permissions(dir.path().join("ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let scan = dir.path().join("ssh-keyscan");
+        std::fs::write(
+            &scan,
+            r#"#!/bin/sh
+[ "$1 $2 $3 $4 $5" = "-T 5 -t ed25519 -p" ] || exit 1
+echo "[$7]:$6 $(cat "$(dirname "$0")/host_key")"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(scan, std::fs::Permissions::from_mode(0o755)).unwrap();
         let fake = Self { dir };
         fake.present(host_key);
         fake
@@ -99,41 +102,98 @@ async fn server_with_key(team: &app::models::Team) -> laravel::Result<Server> {
     Ok(server)
 }
 
+async fn pinned(team: &app::models::Team, key: &str) -> laravel::Result<Server> {
+    let mut server = server_with_key(team).await?;
+    update!(server {
+        host_key: Some(key),
+        host_key_fingerprint: ssh_keys::fingerprint(key),
+        host_key_trusted_at: Some(laravel::now().timestamp())
+    })
+    .await?;
+    Ok(server)
+}
+
 #[laravel::test]
-async fn the_first_connection_pins_the_host_key_and_later_ones_require_it(_app: Application) -> laravel::Result<()> {
+async fn no_pin_refuses_even_the_first_login(_app: Application) -> laravel::Result<()> {
     let (_, team) = support::owner().await?;
     let server = server_with_key(&team).await?;
+    let ssh = FakeSsh::new(&host_key());
+    let error = ssh.remote().connect(&server).await.err().or_abort(500)?;
+    assert!(error.to_string().contains("No SSH host key pinned"), "{error}");
+    assert!(ssh.modes().is_empty());
+    assert!(Server::find_or_fail(server.id).await?.host_key.is_none());
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_owner_verifies_the_console_fingerprint_before_the_first_login(app: Application) -> laravel::Result<()> {
     let key = host_key();
     let ssh = FakeSsh::new(&key);
+    app.swap_as(Arc::new(ssh.remote()) as Arc<dyn Remote>);
+    let (user, team) = support::owner().await?;
+    let server = server_with_key(&team).await?;
+    let path = format!("/servers/{}", server.public_id);
+    let url = format!("{path}/host-key");
+    app.post(&url)
+        .acting_as(&user)
+        .json(json!({"fingerprint":ssh_keys::fingerprint(&host_key())}))
+        .await
+        .assert_status(422)
+        .assert_invalid_messages(&[("fingerprint", "does not match")]);
+    assert!(Server::find_or_fail(server.id).await?.host_key.is_none());
+    app.post(&url)
+        .acting_as(&user)
+        .form([("fingerprint", ssh_keys::fingerprint(&key).unwrap())])
+        .await
+        .assert_redirect_to(&path);
+    assert!(ssh.modes().is_empty());
+    let saved = Server::find_or_fail(server.id).await?;
+    assert_eq!(saved.host_key.as_ref(), Some(&key));
+    assert_eq!(saved.host_key_fingerprint, ssh_keys::fingerprint(&key));
+    assert!(saved.host_key_trusted_at.is_some());
+    let connection = ssh.remote().connect(&saved).await?;
+    assert!(commands::capture(&*connection.runner, &uptime()).await?.succeeded);
+    assert_eq!(ssh.modes(), ["yes"]);
+    let other = host_key();
+    ssh.present(&other);
+    app.post(&url)
+        .acting_as(&user)
+        .json(json!({"fingerprint":ssh_keys::fingerprint(&other)}))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["fingerprint"]);
+    assert_eq!(Server::find_or_fail(server.id).await?.host_key, Some(key));
+    Ok(())
+}
 
-    let connection = ssh.remote().connect(&server).await?;
-    let server = Server::find_or_fail(server.id).await?;
-    assert_eq!(server.host_key.as_deref(), Some(key.as_str()));
-    assert_eq!(server.host_key_fingerprint, ssh_keys::fingerprint(&key));
-    assert!(server.host_key_trusted_at.is_some());
-
-    let ran = commands::capture(&*connection.runner, &uptime()).await?;
-    assert!(ran.succeeded);
-    // One login to learn the key, then only strict checking.
-    assert_eq!(ssh.modes(), ["accept-new", "yes"]);
-
-    let again = ssh.remote().connect(&server).await?;
-    assert!(commands::capture(&*again.runner, &uptime()).await?.succeeded);
-    assert_eq!(ssh.modes(), ["accept-new", "yes", "yes"]);
-
+#[laravel::test]
+async fn only_an_owner_of_this_team_can_pin_the_server(app: Application) -> laravel::Result<()> {
+    let ssh = FakeSsh::new(&host_key());
+    app.swap_as(Arc::new(ssh.remote()) as Arc<dyn Remote>);
+    let (admin, team) = support::member(TeamRole::Admin).await?;
+    let (outsider, _) = support::owner().await?;
+    let server = server_with_key(&team).await?;
+    let url = format!("/servers/{}/host-key", server.public_id);
+    app.post(&url).await.assert_redirect_to("/login");
+    app.post(&url)
+        .acting_as(&admin)
+        .json(json!({}))
+        .await
+        .assert_forbidden();
+    app.post(&url)
+        .acting_as(&outsider)
+        .json(json!({}))
+        .await
+        .assert_not_found();
+    assert!(Server::find_or_fail(server.id).await?.host_key.is_none());
     Ok(())
 }
 
 #[laravel::test]
 async fn a_changed_host_key_fails_with_a_security_error(_app: Application) -> laravel::Result<()> {
     let (_, team) = support::owner().await?;
-    let server = server_with_key(&team).await?;
+    let pinned = pinned(&team, &host_key()).await?;
     let ssh = FakeSsh::new(&host_key());
-    ssh.remote().connect(&server).await?;
-    let pinned = Server::find_or_fail(server.id).await?;
-
-    // The server comes back with another key: rebuilt, or someone in the middle.
-    ssh.present(&host_key());
     let connection = ssh.remote().connect(&pinned).await?;
     let error = commands::capture(&*connection.runner, &uptime())
         .await
@@ -143,37 +203,17 @@ async fn a_changed_host_key_fails_with_a_security_error(_app: Application) -> la
     assert!(error.to_string().contains("re-trust its host key"), "{error}");
 
     // The pin stays as it was.
-    let after = Server::find_or_fail(server.id).await?;
+    let after = Server::find_or_fail(pinned.id).await?;
     assert_eq!(after.host_key, pinned.host_key);
 
     Ok(())
 }
 
 #[laravel::test]
-async fn a_failed_first_login_pins_nothing(_app: Application) -> laravel::Result<()> {
-    let (_, team) = support::owner().await?;
-    let server = server_with_key(&team).await?;
-    let ssh = FakeSsh::new(&host_key());
-    std::fs::write(
-        ssh.program(),
-        "#!/bin/sh\necho 'root@203.0.113.10: Permission denied (publickey).' >&2\nexit 255\n",
-    )?;
-
-    let error = ssh.remote().connect(&server).await.err().or_abort(500)?;
-    assert!(error.to_string().contains("Permission denied"), "{error}");
-    assert!(Server::find_or_fail(server.id).await?.host_key.is_none());
-
-    Ok(())
-}
-
-#[laravel::test]
-async fn managers_can_re_trust_a_server(app: Application) -> laravel::Result<()> {
+async fn resetting_requires_verification_again(app: Application) -> laravel::Result<()> {
     let (user, team) = support::owner().await?;
-    let server = server_with_key(&team).await?;
-    let ssh = FakeSsh::new(&host_key());
-    ssh.remote().connect(&server).await?;
-    let pinned = Server::find_or_fail(server.id).await?;
-    let old_fingerprint = pinned.host_key_fingerprint.clone().or_abort(500)?;
+    let server = pinned(&team, &host_key()).await?;
+    let old_fingerprint = server.host_key_fingerprint.clone().or_abort(500)?;
 
     let page = app.get(format!("/servers/{}", server.public_id)).acting_as(&user).await;
     let props = page.assert_ok().assert_inertia().page().props["server"].clone();
@@ -193,25 +233,16 @@ async fn managers_can_re_trust_a_server(app: Application) -> laravel::Result<()>
     assert_eq!(audit.target, server.name);
     assert_eq!(audit.meta, Some(json!({ "previous_fingerprint": old_fingerprint })));
 
-    // The next connection trusts the server's new key.
-    let new_key = host_key();
-    ssh.present(&new_key);
-    let connection = ssh.remote().connect(&reset).await?;
-    assert!(commands::capture(&*connection.runner, &uptime()).await?.succeeded);
-    assert_eq!(
-        Server::find_or_fail(server.id).await?.host_key.as_deref(),
-        Some(new_key.as_str())
-    );
-
+    let ssh = FakeSsh::new(&host_key());
+    assert!(ssh.remote().connect(&reset).await.is_err());
+    assert!(ssh.modes().is_empty());
     Ok(())
 }
 
 #[laravel::test]
 async fn deployers_cannot_re_trust_a_server(app: Application) -> laravel::Result<()> {
     let (deployer, team) = support::member(TeamRole::Deployer).await?;
-    let server = server_with_key(&team).await?;
-    let ssh = FakeSsh::new(&host_key());
-    ssh.remote().connect(&server).await?;
+    let server = pinned(&team, &host_key()).await?;
 
     app.delete(format!("/servers/{}/host-key", server.public_id))
         .acting_as(&deployer)
@@ -225,10 +256,9 @@ async fn deployers_cannot_re_trust_a_server(app: Application) -> laravel::Result
 #[laravel::test]
 async fn the_agent_uses_its_own_key_and_the_pinned_host(_app: Application) -> laravel::Result<()> {
     let (_, team) = support::owner().await?;
-    let mut server = server_with_key(&team).await?;
-    let ssh = FakeSsh::new(&host_key());
-    ssh.remote().connect(&server).await?;
-    server = Server::find_or_fail(server.id).await?;
+    let key = host_key();
+    let mut server = pinned(&team, &key).await?;
+    let ssh = FakeSsh::new(&key);
     update!(server {
         ssh_user: "sokmo",
         agent_private_key: "agent-key"
@@ -238,6 +268,6 @@ async fn the_agent_uses_its_own_key_and_the_pinned_host(_app: Application) -> la
     assert_eq!(connection.target.user, "sokmo");
     assert_eq!(std::fs::read_to_string(&connection.target.key_path)?, "agent-key\n");
     assert!(commands::capture(&*connection.runner, &uptime()).await?.succeeded);
-    assert_eq!(ssh.modes(), ["accept-new", "yes"]);
+    assert_eq!(ssh.modes(), ["yes"]);
     Ok(())
 }

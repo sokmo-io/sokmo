@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Install (or upgrade) the Sokmo panel on a fresh Ubuntu 24.04 or 26.04 LTS server.
 #
-#   curl -fsSL https://raw.githubusercontent.com/sokmo-io/sokmo/main/ops/install.sh |
-#       sudo bash -s -- --domain panel.example.com --email you@example.com
+#   tag=v0.1.0  # Replace with the reviewed release tag.
+#   curl -fsSL "https://raw.githubusercontent.com/sokmo-io/sokmo/$tag/ops/install.sh" |
+#       sudo bash -s -- --version "$tag" --domain panel.example.com --email you@example.com
 #
 # Options:
 #   --domain <host>   the panel's domain; its DNS must point at this server for HTTPS (required)
@@ -10,7 +11,7 @@
 #   --version <tag>   a release tag such as v0.1.0 (default: the latest release)
 #   --repo <o/name>   the GitHub repository to download from (default: sokmo-io/sokmo)
 #
-# What it does: downloads the release and checks its SHA-256 sum, runs the
+# What it does: checks the release signature and SHA-256 sum, runs the
 # provision steps (packages, PostgreSQL 18, firewall, Caddy) from that release,
 # creates the `sokmo-panel` user and the panel's database, writes .env with a new
 # APP_KEY, migrates, and starts the panel under systemd behind Caddy.
@@ -123,7 +124,7 @@ check_server() {
     check_ubuntu || exit 2
     [[ $(uname -m) == x86_64 ]] || fail 2 "Sokmo releases are built for x86_64; this server is $(uname -m)."
     local tool
-    for tool in curl sha256sum tar openssl; do
+    for tool in curl sha256sum tar openssl base64 gpgv; do
         command -v "$tool" >/dev/null || fail 2 "$tool is required but not installed."
     done
 }
@@ -137,12 +138,31 @@ latest_tag() {
     printf '%s' "${url##*/}"
 }
 
-# Downloads the release into $1 and checks it against the release's SHA256SUMS.
+# Binary keyring from ops/provision/sokmo-archive-keyring.asc, embedded for curl | bash.
+# Sokmo APT Signing Key, 8597670E85292A56A2DAFC9F4B466E8DF9B596A7.
+release_keyring() {
+    base64 -d <<'KEY'
+mDMEayebmhYJKwYBBAHaRw8BAQdAIuNrEOqyBaQv+DIqupKYZz/ktLDiPMjrCbRu
+AUs5U3W0JFNva21vIEFQVCBTaWduaW5nIEtleSA8YXB0QHNva21vLmlvPoi1BBMW
+CgBdFiEEhZdnDoUpKlai2vyfS0Zujfm1lqcFAmsnm5obFIAAAAAABAAObWFudTIs
+Mi41KzEuMTIsMCwzAhsDBQkJZgGABQsJCAcCAiICBhUKCQgLAgQWAgMBAh4HAheA
+AAoJEEtGbo35tZanTAMA/R53BkAdY9p8ie+7XvrymgNFS9CqRQh97jZLKl4SEcwN
+AQDzSknxlOadtK/RCcM6Gsc12MLxYlfEVuFmlzq24sCeDw==
+KEY
+}
+
+# Downloads the release into $1 and verifies it before extraction.
 download_release() {
     local dir=$1 base="https://github.com/$repo/releases/download/$version"
     info "Downloading Sokmo $version from github.com/$repo"
     curl -fsSL --retry 3 -o "$dir/$asset" "$base/$asset" || fail 3 "Download failed: $base/$asset"
     curl -fsSL --retry 3 -o "$dir/SHA256SUMS" "$base/SHA256SUMS" || fail 3 "Download failed: $base/SHA256SUMS"
+
+    curl -fsSL --retry 3 -o "$dir/SHA256SUMS.sig" "$base/SHA256SUMS.sig" || fail 3 "Missing release signature."
+    release_keyring > "$dir/release.gpg" || fail 3 "Cannot read the pinned release key."
+    gpgv --homedir "$dir" --keyring "$dir/release.gpg" "$dir/SHA256SUMS.sig" "$dir/SHA256SUMS" ||
+        fail 3 "Invalid SHA256SUMS signature. Not installing."
+    grep -Fxq "# Sokmo $version" "$dir/SHA256SUMS" || fail 3 "Signed checksums are for a different release."
 
     local expected actual
     expected=$(awk -v f="$asset" '$2 == f || $2 == "*" f { print $1; exit }' "$dir/SHA256SUMS")

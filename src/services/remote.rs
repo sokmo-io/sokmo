@@ -7,12 +7,8 @@
 //! The server's private key is decrypted only for the length of a [`Connection`]: it is written to
 //! a mode-600 temporary file that is deleted when the connection drops.
 //!
-//! Each server's SSH host key is pinned (trust on first use): the first connection logs in with
-//! `StrictHostKeyChecking=accept-new` and an empty `known_hosts` file of its own, and the key `ssh`
-//! wrote there is stored in `servers.host_key`. Every connection after that writes that key alone
-//! into a per-server `known_hosts` file and connects with `StrictHostKeyChecking=yes`, so a server
-//! that answers with another key fails with a security error until someone re-trusts it
-//! (`DELETE /servers/{server}/host-key`).
+//! Only the connect report or a fingerprint verified by the owner can establish a pin.
+//! Every login uses strict checking against a private, per-server known_hosts file.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -21,13 +17,11 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use laravel::container::singleton;
-use laravel::db;
-use laravel::model::update;
-use sokmo_engine::{HealthChecker, HttpHealthChecker, RemoteCommand, Runner, ServerTarget, SshOptions, SshRunner};
+use sokmo_engine::{HealthChecker, HttpHealthChecker, Runner, ServerTarget, SshOptions, SshRunner};
 use tempfile::NamedTempFile;
 
 use crate::models::Server;
-use crate::services::{commands, ssh_keys};
+use crate::services::ssh_keys;
 
 /// An open way to run commands on one server.
 pub struct Connection {
@@ -55,6 +49,9 @@ impl Connection {
 
 #[async_trait]
 pub trait Remote: Send + Sync {
+    /// Read an untrusted Ed25519 host key without logging in.
+    async fn scan_host_key(&self, server: &Server) -> Option<String>;
+
     /// Opens a connection to the server with its selected key.
     async fn connect(&self, server: &Server) -> laravel::Result<Connection>;
 
@@ -83,65 +80,20 @@ impl SshRemote {
             ..options
         }
     }
-
-    /// Logs in once with an empty `known_hosts` file that `ssh` may add the server's key to, then
-    /// pins that key. Returns the key now pinned, which is another one when a connection that
-    /// started at the same time pinned first.
-    async fn learn_host_key(&self, server: &Server, target: &ServerTarget) -> laravel::Result<String> {
-        let known_hosts = tempfile::Builder::new().prefix("sokmo-known-hosts-").tempfile()?;
-        let runner = SshRunner::new(target.clone(), self.options(SshOptions::new(known_hosts.path())))?;
-        let probe = RemoteCommand {
-            key: "ssh.probe".to_owned(),
-            script: "true".to_owned(),
-            display: "ssh (learn the server's host key)".to_owned(),
-            stdin: None,
-            timeout: Duration::from_secs(30),
-        };
-        let probed = commands::capture(&runner, &probe).await?;
-        if !probed.succeeded {
-            return Err(laravel::Error::msg(format!(
-                "Sokmo could not log in to {} ({}): {}",
-                server.name,
-                probed.exit,
-                probed.last_line()
-            )));
-        }
-
-        let written = std::fs::read_to_string(known_hosts.path())?;
-        let key = written
-            .lines()
-            .find_map(ssh_keys::known_host_key)
-            .ok_or_else(|| laravel::Error::msg(format!("ssh did not record the host key of {}.", server.name)))?;
-
-        pin_host_key(server.id, &key).await
-    }
 }
 
-/// Stores `key` as the server's host key unless one is pinned already, and returns the pinned key.
-pub async fn pin_host_key(server_id: u64, key: &str) -> laravel::Result<String> {
-    let fingerprint =
-        ssh_keys::fingerprint(key).ok_or_else(|| laravel::Error::msg("The server's host key could not be read."))?;
-
-    db::transaction(async |_| {
-        let mut server = Server::query()
-            .filter(Server::id.eq(server_id))
-            .lock_for_update()
-            .first_or_fail()
-            .await?;
-        if let Some(pinned) = &server.host_key {
-            return Ok(pinned.clone());
-        }
-
-        update!(server {
-            host_key: Some(key),
-            host_key_fingerprint: Some(fingerprint.as_str()),
-            host_key_trusted_at: Some(laravel::now().timestamp()),
-        })
-        .await?;
-
-        Ok(key.to_owned())
-    })
-    .await
+fn required_host_key(key: Option<&str>) -> laravel::Result<&str> {
+    let Some(key) = key.filter(|key| !key.trim().is_empty()) else {
+        return Err(laravel::Error::msg(
+            "No SSH host key pinned. An owner must verify the fingerprint on the server page before Sokmo can connect.",
+        ));
+    };
+    if key.contains(['\r', '\n']) {
+        return Err(laravel::Error::msg(
+            "Invalid SSH host key. Verify the server fingerprint again.",
+        ));
+    }
+    Ok(key)
 }
 
 /// The `known_hosts` line for `key` on `target`: `host` on port 22, `[host]:port` on any other.
@@ -172,7 +124,35 @@ pub fn private_key(server: &Server) -> laravel::Result<&str> {
 
 #[async_trait]
 impl Remote for SshRemote {
+    async fn scan_host_key(&self, server: &Server) -> Option<String> {
+        let mut scan = tokio::process::Command::new(self.program.with_file_name("ssh-keyscan"));
+        scan.args([
+            "-T",
+            "5",
+            "-t",
+            "ed25519",
+            "-p",
+            &server.ssh_port.to_string(),
+            &server.ip_address.to_string(),
+        ])
+        .kill_on_drop(true);
+        let output = tokio::time::timeout(Duration::from_secs(8), scan.output())
+            .await
+            .ok()?
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let key = std::str::from_utf8(&output.stdout)
+            .ok()?
+            .lines()
+            .find_map(ssh_keys::known_host_key)?;
+        let parsed = ssh_key::PublicKey::from_openssh(&key).ok()?;
+        (parsed.algorithm() == ssh_key::Algorithm::Ed25519 && parsed.to_openssh().ok()? == key).then_some(key)
+    }
+
     async fn connect(&self, server: &Server) -> laravel::Result<Connection> {
+        let host_key = required_host_key(server.host_key.as_deref())?;
         let private_key = private_key(server)?;
         let key = write_key_file(private_key)?;
         let target = ServerTarget {
@@ -183,14 +163,10 @@ impl Remote for SshRemote {
         };
         target.validate()?;
 
-        let host_key = match &server.host_key {
-            Some(pinned) => pinned.clone(),
-            None => self.learn_host_key(server, &target).await?,
-        };
         let mut known_hosts = tempfile::Builder::new().prefix("sokmo-known-hosts-").tempfile()?;
-        known_hosts.write_all(known_hosts_line(&target, &host_key).as_bytes())?;
+        known_hosts.write_all(known_hosts_line(&target, host_key).as_bytes())?;
         known_hosts.flush()?;
-        let runner = SshRunner::new(target.clone(), self.options(SshOptions::pinned(known_hosts.path())))?;
+        let runner = SshRunner::new(target.clone(), self.options(SshOptions::new(known_hosts.path())))?;
 
         Ok(Connection {
             target,
@@ -228,6 +204,26 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    #[test]
+    fn login_requires_one_pinned_host_key() {
+        for missing in [None, Some(""), Some("  ")] {
+            let error = required_host_key(missing).unwrap_err();
+            assert!(error.to_string().contains("No SSH host key pinned"));
+        }
+        assert!(required_host_key(Some("ssh-ed25519 AAAA\n* ssh-ed25519 AAAA")).is_err());
+        let key = ssh_keys::generate("console").unwrap().public_key;
+        let target = ServerTarget {
+            host: "2001:db8::1".into(),
+            port: 2222,
+            user: "root".into(),
+            key_path: "/tmp/key".into(),
+        };
+        assert_eq!(
+            known_hosts_line(&target, required_host_key(Some(&key)).unwrap()),
+            format!("[2001:db8::1]:2222 {key}\n")
+        );
+    }
 
     #[test]
     fn the_key_file_is_private_and_removed_on_drop() {

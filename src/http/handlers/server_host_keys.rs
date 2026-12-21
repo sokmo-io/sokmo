@@ -6,12 +6,65 @@ use serde_json::json;
 
 use crate::http::handlers::servers;
 use crate::models::{AuditLog, Server, ServerPolicy, User};
+use crate::services::{remote::Remote, ssh_keys};
 
-/// Forgets the server's pinned SSH host key, so the next connection trusts the key the server
-/// presents then. For a server that was rebuilt or got new host keys on purpose; check the new
-/// fingerprint on the server's console first...
+#[laravel::input]
+#[validate(authorize(ServerPolicy::pin_host_key, route))]
+pub struct HostKey {
+    #[validate(required, regex(r"\ASHA256:[A-Za-z0-9+/]{43}\z").message("Paste the SHA256 fingerprint from the server console."))]
+    fingerprint: String,
+}
+
+pub async fn store(
+    Authenticated(user): Authenticated<User>,
+    server: Server,
+    remote: Inject<dyn Remote>,
+    Valid(input): Valid<HostKey>,
+) -> laravel::Result<Redirect> {
+    if server.host_key.is_some() || server.ip_address.is_unspecified() {
+        invalid!(fingerprint => "Check the server address and existing host key first.");
+    }
+    let Some(key) = remote.scan_host_key(&server).await else {
+        invalid!(fingerprint => "Could not read the Ed25519 host key. Check the server address, SSH port and firewall.");
+    };
+    if ssh_keys::fingerprint(&key).as_ref() != Some(&input.fingerprint) {
+        invalid!(fingerprint => "The SSH host key does not match the console fingerprint. Sokmo refused to log in.");
+    }
+
+    laravel::db::transaction(async |_| {
+        let mut current = Server::query()
+            .filter(Server::id.eq(server.id))
+            .lock_for_update()
+            .first_or_fail()
+            .await?;
+        if current.host_key.is_some() || current.ip_address != server.ip_address || current.ssh_port != server.ssh_port
+        {
+            invalid!(fingerprint => "The server changed. Reload before verifying its key.");
+        }
+        update!(current {
+            host_key: Some(key.as_str()),
+            host_key_fingerprint: Some(input.fingerprint.as_str()),
+            host_key_trusted_at: Some(laravel::now().timestamp()),
+        })
+        .await?;
+        AuditLog::user(
+            &user,
+            "server.host_key.pin",
+            &current.name,
+            "succeeded",
+            Some(json!({"fingerprint":input.fingerprint})),
+        )
+        .await?;
+        Ok(())
+    })
+    .await?;
+
+    inertia::flash("success", "SSH host key verified.")?;
+    Ok(redirect!(servers::show, &server))
+}
+
 pub async fn destroy(Authenticated(user): Authenticated<User>, mut server: Server) -> laravel::Result<Redirect> {
-    user.authorize(ServerPolicy::provision, &server).await?;
+    user.authorize(ServerPolicy::pin_host_key, &server).await?;
 
     let Some(previous) = server.host_key_fingerprint.clone() else {
         invalid!(server => "Sokmo has not pinned a host key for this server yet.");
@@ -36,7 +89,7 @@ pub async fn destroy(Authenticated(user): Authenticated<User>, mut server: Serve
     inertia::flash(
         "success",
         format!(
-            "Sokmo forgot {}'s host key. It trusts the key the server presents at the next connection.",
+            "Sokmo forgot {}'s host key. Verify the new key before connecting.",
             server.name
         ),
     )?;

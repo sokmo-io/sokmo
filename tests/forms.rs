@@ -479,7 +479,7 @@ async fn a_saved_server_waits_and_can_only_be_edited_before_start(app: Applicati
         ("role", "database"),
     ];
     app.put(&url).acting_as(&user).form(edit).await.assert_redirect_to(&url);
-    let saved = Server::find_or_fail(server.id).await?;
+    let mut saved = Server::find_or_fail(server.id).await?;
     assert_eq!(saved.ssh_port, 2200);
     assert_eq!(saved.role, ServerRole::Database);
     app.get(&url)
@@ -492,6 +492,10 @@ async fn a_saved_server_waits_and_can_only_be_edited_before_start(app: Applicati
     assert_eq!(saved.name, "corrected");
     assert_eq!(saved.ip_address.to_string(), "192.0.2.5");
     let queue = laravel::queue::fake();
+    laravel::model::update!(saved {
+        host_key: Some("pinned")
+    })
+    .await?;
     app.post(format!("{url}/provision"))
         .acting_as(&user)
         .from(&url)
