@@ -53,11 +53,21 @@ function brand(brands: Record<string, Brand>, id: string, fallback: typeof Serve
     return Object.hasOwn(brands, key) ? brands[key] : { name: id, mark: fallback };
 }
 
-function Chip({ item, className }: { item: Brand; className?: string }) {
+/**
+ * Runtime marks in their own colours, tuned per theme to keep at least 3:1 against the canvas.
+ * Go: Go blue (#00ADD8) from the Go brand guide, deepened on light. Rust: the logo is officially
+ * black, so this uses the rust orange from rust-lang.org, lifted on dark.
+ */
+const runtimeTints: Record<string, string> = {
+    rust: 'text-[#c0401f] dark:text-[#ee7d57]',
+    go: 'text-[#007d9c] dark:text-[#00add8]',
+};
+
+function Chip({ item, className, markClassName }: { item: Brand; className?: string; markClassName?: string }) {
     const Mark = item.mark;
     return (
         <span className={cn('inline-flex items-center gap-1.5', className)}>
-            <Mark aria-hidden="true" focusable="false" size={16} className="shrink-0" />
+            <Mark aria-hidden="true" focusable="false" size={16} className={cn('shrink-0', markClassName)} />
             {item.name}
         </span>
     );
@@ -75,6 +85,7 @@ export function RuntimeChip({ runtime, className }: { runtime: string; className
     return (
         <Chip
             item={brand(software, runtime, Terminal)}
+            markClassName={runtimeTints[runtime.toLowerCase()]}
             className={cn('font-mono text-[11px] leading-none whitespace-nowrap text-fg-2', className)}
         />
     );
