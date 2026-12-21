@@ -191,11 +191,16 @@ async fn saving_the_environment_keeps_the_servers_app_key(app: Application) -> l
     assert_eq!(stdin(&written), environment);
     assert!(environment.contains("MAIL_FROM_NAME=Sokmo"));
 
-    // The key is not shown anywhere.
-    app.get(format!("/sites/{}/environment", site.public_id))
-        .acting_as(&user)
-        .await
-        .assert_dont_see("c2VydmVyLWdlbmVyYXRlZC1rZXk");
+    support::assert_page_hides(
+        &app,
+        &user,
+        &format!("/sites/{}?tab=environment", site.public_id),
+        &["c2VydmVyLWdlbmVyYXRlZC1rZXk"],
+    )
+    .await
+    .assert_inertia()
+    .component("Sites/Show")
+    .has("env_keys");
 
     Ok(())
 }
@@ -710,5 +715,109 @@ async fn retry_upgrades_public_tls_before_restarting_and_preserves_the_grant(app
             .iter()
             .any(|key| matches!(key.as_str(), "site.pg-ca" | "site.env" | "database.revoke"))
     );
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_managers_of_the_site_can_retry_setup_or_delete_it(app: Application) -> laravel::Result<()> {
+    use app::models::{TeamRole, User};
+    let queue = laravel::queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    let (owner, team) = support::owner().await?;
+    let (other, _) = support::owner().await?;
+    let deployer = User::factory()
+        .recycle(&team)
+        .with_role(TeamRole::Deployer)
+        .create()
+        .await?;
+    let viewer = User::factory()
+        .recycle(&team)
+        .with_role(TeamRole::Viewer)
+        .create()
+        .await?;
+    let site = Site::factory().recycle(&team).create().await?;
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    let keys = app::services::ssh_keys::generate("agent")?;
+    update!(server {
+        ssh_user: "sokmo",
+        agent_private_key: &keys.private_key
+    })
+    .await?;
+    let path = format!("/sites/{}", site.public_id);
+    let setup = format!("{path}/setup");
+    let confirm = [("confirmation", site.name.as_str())];
+
+    app.post(&setup).await.assert_redirect_to("/login");
+    app.delete(&path).form(confirm).await.assert_redirect_to("/login");
+    for (user, status) in [(&other, 404), (&deployer, 403), (&viewer, 403)] {
+        app.post(&setup).acting_as(user).await.assert_status(status);
+        app.delete(&path)
+            .acting_as(user)
+            .form(confirm)
+            .await
+            .assert_status(status);
+    }
+    let saved = Site::find_or_fail(site.id).await?;
+    assert_eq!(saved.setup_status, site.setup_status);
+    assert_eq!(saved.updated_at, site.updated_at);
+    assert!(saved.removing_at.is_none());
+    app.assert_model_exists(&server).await;
+    app.assert_database_empty("audit_logs").await;
+    queue.assert_nothing_pushed();
+    assert!(runner.keys().is_empty());
+
+    app.post(&setup).acting_as(&owner).await.assert_redirect_to(&path);
+    queue.assert_pushed_times::<SetUpSite>(1);
+    queue.assert_pushed_where::<SetUpSite>(|job| job.site.id == site.id);
+    app.delete(&path)
+        .acting_as(&owner)
+        .form(confirm)
+        .await
+        .assert_redirect_to("/sites");
+    app.assert_model_missing(&site).await;
+    assert_eq!(runner.keys(), ["site.remove"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn removing_the_remote_database_url_revokes_access_and_clears_placement(app: Application) -> laravel::Result<()> {
+    let queue = laravel::queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    let (owner, team) = support::owner().await?;
+    let mut site = Site::factory().recycle(&team).create().await?;
+    support::seed_secrets(&mut site).await?;
+    update!(site {
+        setup_status: SetupStatus::Ok
+    })
+    .await?;
+    let db = laravel::model::create!(SiteDatabase {
+        site_id: site.id,
+        name: site.database_name(),
+        username: site.database_name()
+    })
+    .await?;
+    let path = format!("/sites/{}/environment", site.public_id);
+    app.post(&path)
+        .acting_as(&owner)
+        .from(&path)
+        .form([("key", "DATABASE_URL"), ("remove", "1")])
+        .await
+        .assert_redirect_to(&path);
+
+    assert_eq!(runner.keys(), ["database.revoke"]);
+    let request: serde_json::Value = serde_json::from_str(&stdin(&runner.history()[0]))?;
+    assert_eq!(request["site"], json!(site.database_identity()));
+    assert_eq!(request["drop_database"], false);
+    let saved = Site::find_or_fail(site.id).await?;
+    assert_eq!(saved.database, "none");
+    assert!(saved.database_server_id.is_none());
+    assert!(saved.database_network.is_none());
+    assert!(saved.database_revoking_at.is_none());
+    assert_eq!(
+        saved.environment.as_deref().unwrap(),
+        &format!("API_KEY={}\n", support::SECRET)
+    );
+    app.assert_model_missing(&db).await;
+    queue.assert_pushed_times::<PushEnvironment>(1);
     Ok(())
 }

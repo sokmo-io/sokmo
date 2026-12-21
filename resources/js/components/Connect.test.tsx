@@ -255,10 +255,15 @@ it('continues the connection report with actual provisioning output in one check
     expect(list).not.toContain('animation-delay');
 });
 
-it('counts down unused commands and renews the expired draft at its original URL', async () => {
+it('counts down unused commands and renews the expired draft at its original URL', async ({ onTestFinished }) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => {
+        vi.useRealTimers();
+    });
+    vi.setSystemTime(new Date('2026-12-19T12:00:00Z'));
     const draft = { ...server, sites: [], ip_address: '' };
     const row = (command_expires_at: string) => <ServerCard server={{ ...draft, command_expires_at }} />;
-    const active = renderToStaticMarkup(row(new Date(Date.now() + 89_000).toISOString()));
+    const active = renderToStaticMarkup(row('2026-12-19T12:01:29Z'));
     expect(active).toContain('Waiting for the command · expires in 2 min');
     expect(active).not.toContain('Get a new command');
 

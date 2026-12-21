@@ -415,17 +415,26 @@ async fn environment_values_are_stored_encrypted_and_never_shown(app: Applicatio
         environment,
         "STRIPE_SECRET=sk_live_do_not_leak\nMAIL_FROM_NAME=\"Sokmo Mailer\"\n"
     );
-    app.assert_database_missing("sites", json!({ "id": site.id, "environment": environment }))
-        .await;
+    let raw: Option<String> = laravel::db::table("sites")
+        .filter(laravel::db::col("id").eq(site.id))
+        .value("environment")
+        .await?;
+    let ciphertext = raw.expect("environment column");
+    assert!(!ciphertext.is_empty());
+    assert!(!ciphertext.contains("sk_live_do_not_leak"));
+    assert!(!ciphertext.contains("Sokmo Mailer"));
 
-    app.get(format!("/sites/{}", site.public_id))
-        .acting_as(&user)
-        .await
-        .assert_ok()
-        .assert_dont_see("sk_live_do_not_leak")
-        .assert_inertia()
-        .has_count("env_keys", 2)
-        .equals("env_keys.0.key", "STRIPE_SECRET");
+    support::assert_page_hides(
+        &app,
+        &user,
+        &format!("/sites/{}", site.public_id),
+        &["sk_live_do_not_leak", "Sokmo Mailer"],
+    )
+    .await
+    .assert_inertia()
+    .component("Sites/Show")
+    .has_count("env_keys", 2)
+    .equals("env_keys.0.key", "STRIPE_SECRET");
 
     app.post(&path)
         .acting_as(&user)
@@ -552,14 +561,17 @@ async fn reveals_are_explicit_audited_and_never_cached(app: Application) -> lara
         .form([("key", "APP_ENV"), ("value", value)])
         .await
         .assert_redirect_to(&path);
-    app.get(format!("/sites/{}", site.public_id))
-        .acting_as(&user)
-        .await
-        .assert_dont_see("UniqueValue")
-        .assert_dont_see("old-private")
-        .assert_inertia()
-        .equals("env_keys.0.type", "secret")
-        .equals("env_keys.1.type", "config");
+    support::assert_page_hides(
+        &app,
+        &user,
+        &format!("/sites/{}", site.public_id),
+        &["UniqueValue", "old-private"],
+    )
+    .await
+    .assert_inertia()
+    .component("Sites/Show")
+    .equals("env_keys.0.type", "secret")
+    .equals("env_keys.1.type", "config");
 
     let response = app.post(&reveal).acting_as(&user).json(json!({"key":"APP_ENV"})).await;
     response.assert_ok().assert_header("cache-control", "no-store");
@@ -666,5 +678,24 @@ async fn reveal_limit_is_shared_across_sites_for_the_user(app: Application) -> l
             .await
             .assert_status(if attempt < 30 { 403 } else { 429 });
     }
+    Ok(())
+}
+
+#[laravel::test]
+async fn environment_values_reject_nul_and_line_separators(app: Application) -> laravel::Result<()> {
+    let queue = laravel::queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = Site::factory().recycle(&team).create().await?;
+    let path = format!("/sites/{}/environment", site.public_id);
+    for separator in ['\x0b', '\x0c', '\0', '\u{85}', '\u{2028}', '\u{2029}'] {
+        app.post(&path)
+            .acting_as(&owner)
+            .json(json!({"key":"REGION","value":format!("north{separator}APP_DEBUG=true")}))
+            .await
+            .assert_status(422)
+            .assert_invalid(&["value"]);
+    }
+    assert!(Site::find_or_fail(site.id).await?.environment.is_none());
+    queue.assert_nothing_pushed();
     Ok(())
 }

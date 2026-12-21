@@ -699,7 +699,7 @@ fn end_sessions(host: &impl Host, user: &str, uid: u32) -> Result<()> {
         if host.user_slice_processes(uid)? == 0 {
             return Ok(());
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::thread::sleep(host.session_poll_interval());
     }
     anyhow::bail!("Some login sessions of {user} did not end")
 }

@@ -1389,6 +1389,40 @@ fn remote(host: &Machine, body: serde_json::Value) -> Result<()> {
 }
 
 #[test]
+fn active_database_grants_cannot_be_reassigned_or_revoked_by_another_owner() -> Result<()> {
+    use serde_json::json;
+    let host = Machine::default();
+    let original = grant("shop");
+    remote(&host, original.clone())?;
+    let files = host.files.borrow().clone();
+    host.calls.borrow_mut().clear();
+
+    let mut foreign = original.clone();
+    foreign["site"]["owner"] = json!("owner-blog");
+    let mut moved = original.clone();
+    moved["address"] = json!("10.8.2.9");
+    let mut changed = original.clone();
+    changed["source"] = json!("10.8.1.5");
+    for conflict in [foreign.clone(), moved, changed] {
+        let error = remote(&host, conflict).unwrap_err();
+        assert!(error.to_string().contains("Revoke the previous database grant first"));
+    }
+    for drop_database in [false, true] {
+        remote(
+            &host,
+            json!({"operation":"revoke","site":foreign["site"],"drop_database":drop_database}),
+        )?;
+    }
+    assert_eq!(*host.files.borrow(), files);
+    assert!(host.calls.borrow().is_empty());
+    remote(
+        &host,
+        json!({"operation":"status","site":original["site"],"queue":false}),
+    )?;
+    Ok(())
+}
+
+#[test]
 fn remote_grants_share_a_firewall_rule_and_revoke_only_the_owned_database() -> Result<()> {
     use serde_json::json;
     let host = Machine::default();

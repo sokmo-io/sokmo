@@ -14,7 +14,7 @@ async fn only_managers_can_queue_the_switch(app: Application) -> laravel::Result
     let (admin, team) = support::member(TeamRole::Admin).await?;
     let server = Server::factory().recycle(&team).create().await?;
     let url = format!("/servers/{}/agent", server.public_id);
-    app.post(url.clone()).await.assert_redirect();
+    app.post(url.clone()).await.assert_redirect_to("/login");
     let (other, _) = support::owner().await?;
     app.post(url.clone()).acting_as(&other).await.assert_not_found();
     let (deployer, other_team) = support::member(TeamRole::Deployer).await?;
@@ -23,10 +23,12 @@ async fn only_managers_can_queue_the_switch(app: Application) -> laravel::Result
         .acting_as(&deployer)
         .await
         .assert_forbidden();
+    queue.assert_nothing_pushed();
     app.post(url)
         .acting_as(&admin)
         .await
         .assert_redirect_to(format!("/servers/{}", server.public_id));
+    queue.assert_pushed_times::<SwitchServerAgent>(1);
     queue.assert_pushed_where::<SwitchServerAgent>(|job| job.server.id == server.id);
     app.assert_database_has(
         "audit_logs",
@@ -283,6 +285,7 @@ async fn a_setup_that_yielded_to_the_switch_is_queued_again(app: Application) ->
 
     let queue = laravel::queue::fake();
     app.job(SwitchServerAgent { server }).await.assert_succeeded();
+    queue.assert_pushed_times::<SetUpSite>(1);
     queue.assert_pushed_where::<SetUpSite>(|job| job.site.id == site.id);
     app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
     assert_eq!(Site::find_or_fail(site.id).await?.setup_status, SetupStatus::Ok);
@@ -293,12 +296,13 @@ async fn a_setup_that_yielded_to_the_switch_is_queued_again(app: Application) ->
 
 #[laravel::test]
 async fn maintenance_requires_a_manager_and_an_agent(app: Application) -> laravel::Result<()> {
+    let queue = laravel::queue::fake();
     let runner = support::FakeRemote::new().install(&app);
     let (admin, team) = support::member(TeamRole::Admin).await?;
     let mut server = Server::factory().recycle(&team).create().await?;
     let url = format!("/servers/{}/maintenance", server.public_id);
     let on = [("operation", "enable_reboots")];
-    app.post(url.clone()).form(on).await.assert_redirect();
+    app.post(url.clone()).form(on).await.assert_redirect_to("/login");
     let (other, _) = support::owner().await?;
     app.post(url.clone())
         .acting_as(&other)
@@ -317,7 +321,9 @@ async fn maintenance_requires_a_manager_and_an_agent(app: Application) -> larave
         .form(on)
         .await
         .assert_invalid(&["operation"]);
-    assert!(!server.reboot_window);
+    queue.assert_nothing_pushed();
+    assert!(!Server::find_or_fail(server.id).await?.reboot_window);
+    assert!(!Server::find_or_fail(other_server.id).await?.reboot_window);
     let keys = ssh_keys::generate("agent")?;
     update!(server {
         ssh_user: "sokmo",

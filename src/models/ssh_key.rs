@@ -54,7 +54,7 @@ pub struct ParsedKey {
 /// kept when it is plain, and dropped otherwise.
 pub fn parse_public_key(pasted: &str) -> Result<ParsedKey, &'static str> {
     let text = pasted.trim();
-    if text.lines().count() != 1 {
+    if pasted.contains(['\r', '\t']) || text.lines().count() != 1 {
         return Err("Paste one public key, on one line.");
     }
     let key = ssh_key::PublicKey::from_openssh(text).map_err(
@@ -121,12 +121,29 @@ mod tests {
     fn options_extra_lines_and_junk_are_refused() {
         for bad in [
             format!("command=\"sh\" {ED25519}"),
+            format!("from=\"192.0.2.1\" {ED25519}"),
+            format!("restrict {ED25519}"),
+            ED25519.replace("ssh-ed25519", "ssh-ed25519-cert-v01@openssh.com"),
+            format!("{ED25519}\r\n{ED25519}"),
+            format!("{ED25519}\r\n"),
+            ED25519.replace("dev@laptop", "dev\tlaptop"),
+            ED25519.replacen(' ', "\t", 1),
             format!("{ED25519}\n{ED25519}"),
             "not a key".to_owned(),
             String::new(),
         ] {
             assert!(parse_public_key(&bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn rsa_2048_is_too_short() {
+        use base64ct::{Base64, Encoding};
+        // SSH strings for the algorithm, public exponent and a 2048-bit modulus.
+        let mut blob = b"\0\0\0\x07ssh-rsa\0\0\0\x03\x01\0\x01\0\0\x01\x01\0".to_vec();
+        blob.extend([0xff; 256]);
+        let key = format!("ssh-rsa {}", Base64::encode_string(&blob));
+        assert!(parse_public_key(&key).unwrap_err().contains("3072"));
     }
 
     #[test]

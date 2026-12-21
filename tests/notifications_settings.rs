@@ -50,12 +50,11 @@ async fn the_page_lists_channels_event_types_and_recent_deliveries(app: Applicat
     let (_, other_team) = support::owner().await?;
     slack_channel(other_team.id, vec![EventType::SiteDown]).await?;
 
-    let response = app.get("/settings/notifications").acting_as(&user).await;
-
-    let page = response.assert_ok().assert_dont_see("slack-token-xyz").assert_inertia();
-    // `.component(..)` also requires the page file, and the React page comes later.
-    assert_eq!(page.page().component, "Settings/Notifications");
-    page.equals("can_manage", true)
+    let response =
+        support::assert_page_hides(&app, &user, "/settings/notifications", &[SLACK_URL, "slack-token-xyz"]).await;
+    let page = response.assert_inertia();
+    page.component("Settings/Notifications")
+        .equals("can_manage", true)
         .has_count("channels", 1)
         .first("channels", |row| {
             row.equals("id", channel.id)
@@ -151,7 +150,8 @@ async fn viewers_see_the_page_but_cannot_change_channels(app: Application) -> la
 #[laravel::test]
 async fn another_teams_channel_is_not_found(app: Application) -> laravel::Result<()> {
     let (owner, _) = support::owner().await?;
-    let (_, other_team) = support::owner().await?;
+    let http = client::fake().with(SLACK_URL, "ok").with("*", 500);
+    let (manager, other_team) = support::owner().await?;
     let theirs = slack_channel(other_team.id, vec![EventType::SiteDown]).await?;
 
     app.patch(format!("/settings/notifications/channels/{}", theirs.id))
@@ -168,8 +168,28 @@ async fn another_teams_channel_is_not_found(app: Application) -> laravel::Result
         .await
         .assert_not_found();
 
-    app.assert_model_exists(&theirs).await;
+    let saved = Channel::find_or_fail(theirs.id).await?;
+    assert_eq!(saved.name, theirs.name);
+    assert_eq!(saved.updated_at, theirs.updated_at);
     app.assert_database_empty("notification_deliveries").await;
+    http.assert_sent_count(0);
+    let path = format!("/settings/notifications/channels/{}", theirs.id);
+    app.patch(&path)
+        .acting_as(&manager)
+        .form([("name", "Mine now")])
+        .await
+        .assert_redirect_to("/settings/notifications");
+    assert_eq!(Channel::find_or_fail(theirs.id).await?.name, "Mine now");
+    app.post(format!("{path}/test"))
+        .acting_as(&manager)
+        .await
+        .assert_redirect_to("/settings/notifications");
+    http.assert_sent_count(1);
+    app.delete(&path)
+        .acting_as(&manager)
+        .await
+        .assert_redirect_to("/settings/notifications");
+    app.assert_model_missing(&theirs).await;
 
     Ok(())
 }
@@ -600,5 +620,60 @@ async fn the_test_button_sends_a_test_message(app: Application) -> laravel::Resu
     assert_eq!(delivery.attempts, 1);
     assert_eq!(delivery.response_code, Some(200));
 
+    Ok(())
+}
+
+fn without_debug() -> Application {
+    app::testing::configure().with_env("APP_DEBUG", "false").create()
+}
+
+#[laravel::test(app = without_debug)]
+async fn unreadable_channel_secrets_give_a_generic_server_error(app: Application) -> laravel::Result<()> {
+    use laravel::db::{self, col, values};
+    let (owner, team) = support::owner().await?;
+    let channel = slack_channel(team.id, vec![EventType::SiteDown]).await?;
+    let path = "/settings/notifications";
+    let initial = app.get(path).acting_as(&owner).await;
+    let valid = initial.assert_ok().assert_inertia();
+    valid.component("Settings/Notifications");
+    // Simulate damage to the encrypted column on an otherwise readable channel.
+    let damaged = format!("API_KEY={}\nDATABASE_URL={}", support::SECRET, support::DATABASE_URL);
+    db::table("notification_channels")
+        .filter(col("id").eq(channel.id))
+        .update(values! { secrets: damaged })
+        .await?;
+    let response = app
+        .get(path)
+        .acting_as(&owner)
+        .header("accept", "application/json")
+        .await;
+    response
+        .assert_status(500)
+        .assert_exact_json(json!({"message":"Server Error"}));
+    let page = app
+        .get(path)
+        .acting_as(&owner)
+        .header("X-Inertia", "true")
+        .header("X-Inertia-Version", &valid.page().version)
+        .await;
+    page.assert_status(500)
+        .assert_inertia()
+        .component("Error")
+        .equals("error.status", 500)
+        .equals("error.message", "Server Error");
+    let body = page.json();
+    support::assert_no_secrets(&body);
+    for fragment in [
+        "postgres://",
+        "postgresql://",
+        "APP_KEY",
+        "DATABASE_URL",
+        "stack trace",
+        "backtrace",
+        ".rs:",
+        "\"trace\"",
+    ] {
+        assert!(!body.to_string().contains(fragment));
+    }
     Ok(())
 }

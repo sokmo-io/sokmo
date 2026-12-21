@@ -73,6 +73,13 @@ async fn lost_deployments() -> laravel::Result<usize> {
             let is_rollback = !steps
                 .iter()
                 .any(|step| step.key == super::deployments::DEPLOY_STEPS[0].0);
+            let switched = steps
+                .iter()
+                .any(|step| step.key == "switch" && step.status == StepStatus::Ok);
+            let restoring = steps.iter().any(|step| {
+                step.key == super::deployments::ROLLBACK_IF_FAILED
+                    && !matches!(step.status, StepStatus::Pending | StepStatus::Skipped)
+            });
             let mut failed_step = None;
             for mut step in steps {
                 match step.status {
@@ -96,12 +103,24 @@ async fn lost_deployments() -> laravel::Result<usize> {
                 }
             }
             if site.status == SiteStatus::Deploying {
-                let resting = if site.current_release_id.is_some() {
+                // A completed switch changes current before the job records the health result.
+                let resting = if switched {
+                    SiteStatus::Down
+                } else if site.current_release_id.is_some() {
                     SiteStatus::Up
                 } else {
                     SiteStatus::Waiting
                 };
-                update!(site { status: resting }).await?;
+                let current = if switched && !restoring {
+                    Some(deployment.release_id)
+                } else {
+                    site.current_release_id
+                };
+                update!(site {
+                    status: resting,
+                    current_release_id: current
+                })
+                .await?;
             }
             create!(AuditLog {
                 team_id: deployment.team_id,

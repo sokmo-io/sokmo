@@ -7,6 +7,11 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Deployment failures now hide site secrets in new Diary entries. If a worker stops after switching
+releases, recovery marks the site Down until health checks confirm it is serving traffic.
+The panel rejects SSH keys with carriage returns or tabs and environment values containing NUL
+or line separators.
+
 Sokmo requires a pinned host key before the first SSH login. The connect command supplies the key.
 For a server added by IP, an owner verifies the Ed25519 fingerprint from the server console.
 The panel installer verifies a signed, version-specific SHA256SUMS before unpacking any release.

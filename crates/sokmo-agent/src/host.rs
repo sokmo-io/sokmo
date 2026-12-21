@@ -38,6 +38,10 @@ pub trait Host {
         replace(path, data, 0o600)
     }
 
+    fn session_poll_interval(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(100)
+    }
+
     /// Kills every process in the user's login slice (`user-<uid>.slice`: SSH sessions, what
     /// they started, and the user's own systemd) at once, with cgroup v2's `cgroup.kill`. No
     /// process can dodge it by forking or by hiding its owner. A site's units run in

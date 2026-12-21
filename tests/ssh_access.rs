@@ -552,3 +552,76 @@ async fn deleting_a_personal_key_keeps_other_teams_sites_and_errors_out_of_the_s
         .etc();
     Ok(())
 }
+
+#[laravel::test]
+async fn only_the_sites_managers_can_change_ssh_grants(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    current_helper(&runner);
+    let (owner, team) = support::owner().await?;
+    let (other, _) = support::owner().await?;
+    let site = agent_site(&team).await?;
+    let key = laravel::model::create!(SshKey {
+        user_id: owner.id,
+        name: "MacBook",
+        public_key: KEY,
+        fingerprint: "SHA256:test"
+    })
+    .await?;
+    let url = format!("/sites/{}/ssh-keys", site.public_id);
+    let form = [("ssh_key", key.public_id.to_string())];
+    let revoke = format!("{url}/{}", key.public_id);
+    let deployer = app::models::User::factory()
+        .recycle(&team)
+        .with_role(TeamRole::Deployer)
+        .create()
+        .await?;
+    let viewer = app::models::User::factory()
+        .recycle(&team)
+        .with_role(TeamRole::Viewer)
+        .create()
+        .await?;
+    let denied = [(&other, 404), (&deployer, 403), (&viewer, 403)];
+
+    app.post(&url).form(&form).await.assert_redirect_to("/login");
+    for (user, status) in denied {
+        app.post(&url).acting_as(user).form(&form).await.assert_status(status);
+    }
+    app.assert_database_empty("site_ssh_keys").await;
+    assert_eq!(
+        Site::find_or_fail(site.id).await?.ssh_keys_version,
+        site.ssh_keys_version
+    );
+    assert!(runner.keys().is_empty());
+
+    app.post(&url)
+        .acting_as(&owner)
+        .form(&form)
+        .await
+        .assert_redirect_to(format!("/sites/{}", site.public_id));
+    let grant = SiteSshKey::query()
+        .filter(SiteSshKey::site_id.eq(site.id) & SiteSshKey::ssh_key_id.eq(key.id))
+        .first_or_fail()
+        .await?;
+    let granted = Site::find_or_fail(site.id).await?;
+    let commands = runner.keys();
+    assert_eq!(sent_keys(&runner), [KEY]);
+
+    app.delete(&revoke).await.assert_redirect_to("/login");
+    for (user, status) in denied {
+        app.delete(&revoke).acting_as(user).await.assert_status(status);
+    }
+    app.assert_model_exists(&grant).await;
+    assert_eq!(
+        Site::find_or_fail(site.id).await?.ssh_keys_version,
+        granted.ssh_keys_version
+    );
+    assert_eq!(runner.keys(), commands);
+
+    app.delete(&revoke)
+        .acting_as(&owner)
+        .await
+        .assert_redirect_to(format!("/sites/{}", site.public_id));
+    app.assert_model_missing(&grant).await;
+    assert!(sent_keys(&runner).is_empty());
+    Ok(())
+}

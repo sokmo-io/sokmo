@@ -55,3 +55,34 @@ async fn owners_with_two_factor_and_other_roles_are_let_through(app: Application
 
     Ok(())
 }
+
+#[laravel::test(app = requiring_two_factor)]
+async fn owners_must_enable_two_factor_before_writing(app: Application) -> laravel::Result<()> {
+    let queue = laravel::queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 2).await?;
+    let path = format!("/sites/{}", site.public_id);
+    app.post(format!("{path}/deploy"))
+        .acting_as(&owner)
+        .form([("sha", &releases[0].sha), ("live_sha", &releases[1].sha)])
+        .await
+        .assert_redirect_to("/settings/security");
+    app.post(format!("{path}/environment"))
+        .acting_as(&owner)
+        .form([("key", "APP_DEBUG"), ("value", "true")])
+        .await
+        .assert_redirect_to("/settings/security");
+    app.post("/agents/tokens")
+        .acting_as(&owner)
+        .form([("name", "reader"), ("scope", "read")])
+        .await
+        .assert_redirect_to("/settings/security");
+    app.assert_database_empty("deployments").await;
+    app.assert_database_empty("access_tokens").await;
+    let saved = app::models::Site::find_or_fail(site.id).await?;
+    assert!(saved.environment.is_none());
+    assert_eq!(saved.current_release_id, site.current_release_id);
+    assert_eq!(saved.updated_at, site.updated_at);
+    queue.assert_nothing_pushed();
+    Ok(())
+}

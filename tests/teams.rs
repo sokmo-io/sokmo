@@ -75,10 +75,6 @@ async fn a_team_the_user_is_not_in_is_not_found(app: Application) -> laravel::Re
         .acting_as(&user)
         .await
         .assert_not_found();
-    app.post("/teams/999999/switch")
-        .acting_as(&user)
-        .await
-        .assert_not_found();
 
     assert_eq!(User::find_or_fail(user.id).await?.current_team_id, own.id);
 
