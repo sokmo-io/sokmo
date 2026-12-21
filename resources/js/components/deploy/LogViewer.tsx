@@ -860,9 +860,9 @@ export function LogViewer({
             <div
                 role="group"
                 aria-label="Log tools"
-                className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5 border-b border-code-line px-2 py-1.5 font-sans text-xs text-code-muted"
+                className="flex flex-wrap items-center gap-x-1.5 gap-y-2 border-b border-code-line p-2 font-sans text-xs text-code-muted"
             >
-                <label className="relative flex h-7 min-w-0 flex-[1_1_0] items-center sm:flex-[0_1_17rem] pointer-coarse:h-9">
+                <label className="relative flex h-7 min-w-0 flex-[1_1_0] items-center sm:flex-[0_1_17rem] pointer-coarse:h-11">
                     <span className="sr-only">Search the log</span>
                     <Search
                         size={13}
