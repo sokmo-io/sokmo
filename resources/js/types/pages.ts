@@ -102,6 +102,8 @@ export interface SiteShowPageProps {
     setup_stage?: string | null;
     /** Developer SSH access to the site's Unix user. Missing = the backend doesn't send it yet. */
     ssh_access?: SshAccess;
+    /** The .env keys, for the Environment tab. */
+    env_keys?: EnvKey[];
 }
 
 /** A developer SSH key as a site lists it. */

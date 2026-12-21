@@ -299,26 +299,28 @@ async fn the_environment_page_shows_keys_but_never_values(app: Application) -> l
     let owner = demo_owner(&app).await?;
     let shop = site("shop.example.com").await?;
 
-    let response = app
-        .get(format!("/sites/{}/environment", shop.public_id))
+    // The old address leads to the Environment tab of the site page.
+    app.get(format!("/sites/{}/environment?key=APP_ENV", shop.public_id))
         .acting_as(&owner)
-        .await;
+        .await
+        .assert_redirect_to(format!("/sites/{}?tab=environment&key=APP_ENV", shop.public_id));
+    let response = app.get(format!("/sites/{}", shop.public_id)).acting_as(&owner).await;
 
     response
         .assert_ok()
         .assert_dont_see("base64:")
         .assert_dont_see("postgres://")
         .assert_inertia()
-        .component("Sites/Environment")
+        .component("Sites/Show")
         .scope("site", |site| {
             site.equals("id", shop.public_id)
                 .equals("domain", "shop.example.com")
                 .equals("port", 8001)
                 .etc()
         })
-        .has_count("keys", 8)
-        .equals("keys.0", json!({ "key": "APP_NAME", "type": "secret" }))
-        .equals("keys.5.key", "DATABASE_URL")
+        .has_count("env_keys", 8)
+        .equals("env_keys.0", json!({ "key": "APP_NAME", "type": "secret" }))
+        .equals("env_keys.5.key", "DATABASE_URL")
         .equals("can_manage", true);
 
     Ok(())
@@ -480,12 +482,6 @@ async fn the_pages_say_what_the_members_role_allows(app: Application) -> laravel
             .equals("can_manage", can_manage)
             .missing("can_deploy");
 
-        app.get(format!("/sites/{}/environment", site.public_id))
-            .acting_as(&user)
-            .await
-            .assert_ok()
-            .assert_inertia()
-            .equals("can_manage", can_manage);
         let github = app.get("/settings/github").acting_as(&user).await;
         if can_manage {
             github.assert_ok().assert_inertia().equals("can_manage", true);

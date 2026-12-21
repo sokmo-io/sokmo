@@ -65,7 +65,9 @@ async fn setting_up_a_site_creates_its_database_units_caddy_block_and_env(app: A
         .await?
         .or_abort(404)?;
     assert_eq!(database.name, name);
-    assert!(site.environment_config_keys.is_empty());
+    // Sokmo's own defaults are Config; the database URL stays Secret.
+    assert!(site.environment_config_keys.iter().any(|key| key == "APP_ENV"));
+    assert!(!site.environment_config_keys.iter().any(|key| key == "DATABASE_URL"));
     let environment = site.environment.as_deref().or_abort(500)?.clone();
     let url = environment
         .lines()

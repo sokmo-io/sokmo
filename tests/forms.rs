@@ -290,14 +290,14 @@ async fn environment_values_are_stored_encrypted_and_never_shown(app: Applicatio
     app.assert_database_missing("sites", json!({ "id": site.id, "environment": environment }))
         .await;
 
-    app.get(&path)
+    app.get(format!("/sites/{}", site.public_id))
         .acting_as(&user)
         .await
         .assert_ok()
         .assert_dont_see("sk_live_do_not_leak")
         .assert_inertia()
-        .has_count("keys", 2)
-        .equals("keys.0.key", "STRIPE_SECRET");
+        .has_count("env_keys", 2)
+        .equals("env_keys.0.key", "STRIPE_SECRET");
 
     app.post(&path)
         .acting_as(&user)
@@ -399,14 +399,14 @@ async fn reveals_are_explicit_audited_and_never_cached(app: Application) -> lara
         .form([("key", "APP_ENV"), ("value", value)])
         .await
         .assert_redirect_to(&path);
-    app.get(&path)
+    app.get(format!("/sites/{}", site.public_id))
         .acting_as(&user)
         .await
         .assert_dont_see("UniqueValue")
         .assert_dont_see("old-private")
         .assert_inertia()
-        .equals("keys.0.type", "secret")
-        .equals("keys.1.type", "config");
+        .equals("env_keys.0.type", "secret")
+        .equals("env_keys.1.type", "config");
 
     let response = app.post(&reveal).acting_as(&user).json(json!({"key":"APP_ENV"})).await;
     response.assert_ok().assert_header("cache-control", "no-store");

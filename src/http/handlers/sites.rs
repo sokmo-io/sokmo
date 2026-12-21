@@ -301,6 +301,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut site: Site) -> l
             latest_steps,
             setup_stage,
             ssh_access,
+            env_keys => crate::actions::environments::keys(&site),
         },
     ))
 }

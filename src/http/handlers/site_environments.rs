@@ -1,26 +1,25 @@
-use laravel::head::{self, Head};
-use laravel::inertia::{self, Page, props};
+use laravel::inertia;
 use laravel::prelude::*;
 use serde_json::json;
 
 use crate::actions::environments::{self, UpdateEnvironment};
-use crate::http::resources::SiteDetail;
 use crate::models::{AuditLog, SetupStatus, Site, SitePolicy, User};
 
-pub async fn edit(Authenticated(user): Authenticated<User>, mut site: Site) -> laravel::Result<Page> {
+/// The environment is a tab of the site page. Old links (and `?key=`) land on it.
+pub async fn edit(Authenticated(user): Authenticated<User>, site: Site, request: Request) -> laravel::Result<Redirect> {
     user.authorize(SitePolicy::view, &site).await?;
-
-    site.load(SiteDetail::relations()).await?;
-
-    let keys = environments::keys(&site);
-    let can_manage = user.can(SitePolicy::update, &site).await?;
-
-    head::merge(Head::new().title(format!("Environment · {}", site.domain)));
-
-    Ok(inertia::render(
-        "Sites/Environment",
-        props! { site => SiteDetail::from(&site), keys, can_manage },
-    ))
+    let key = request
+        .uri()
+        .query()
+        .and_then(|query| url::form_urlencoded::parse(query.as_bytes()).find(|(name, _)| name == "key"))
+        .map(|(_, value)| value.into_owned())
+        .filter(|key| key.len() <= 128 && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
+    let mut to = format!("/sites/{}?tab=environment", site.public_id);
+    if let Some(key) = key {
+        to.push_str("&key=");
+        to.push_str(&key);
+    }
+    Ok(Redirect::to(to))
 }
 
 /// Sets or removes one key without echoing its value.

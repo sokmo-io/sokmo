@@ -173,6 +173,14 @@ pub async fn add_baseline(site: &mut Site) -> laravel::Result<String> {
     let defaults = baseline(site, None);
     modify(site, |current, config| {
         config.retain(|key| current.lines().any(|line| environment_key(line) == Some(key)));
+        // The defaults Sokmo writes are settings, not secrets: show them as Config so the owner
+        // can read them. A key the owner had already set keeps the type they gave it.
+        let present: Vec<&str> = current.lines().filter_map(environment_key).collect();
+        for (key, _) in &defaults {
+            if !present.contains(key) && !config.iter().any(|known| known == key) {
+                config.push((*key).to_owned());
+            }
+        }
         Ok(with_missing(current, &defaults))
     })
     .await?;

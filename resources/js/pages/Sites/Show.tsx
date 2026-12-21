@@ -33,6 +33,7 @@ import { useUrlState } from '@/hooks/useUrlState';
 import { formatDuration, plural, shortSha } from '@/lib/format';
 import { ariaKeys, withShortcut } from '@/lib/hotkeys';
 import { isHostKeyMismatch } from '@/lib/hostKey';
+import { EnvironmentPanel } from '@/pages/Sites/Environment';
 import { deploymentLook, lookFor, processStatus, siteStatus, type IconName } from '@/lib/status';
 import { releaseState } from '@/components/Release';
 import { SshAccessCard } from '@/components/SshAccessCard';
@@ -89,6 +90,7 @@ export default function SitesShow({
     latest_steps,
     setup_stage,
     ssh_access,
+    env_keys = [],
 }: SiteShowPageProps) {
     const canManage = can_manage === true;
     const canDeploy = can_deploy === true;
@@ -234,7 +236,7 @@ export default function SitesShow({
         group: 'This site',
         enabled: canDeploy && !deploying && !busy && !dirty && Boolean(rollback_target),
     });
-    useHotkey('e', () => router.visit(`/sites/${site.id}/environment`), {
+    useHotkey('e', () => setTab('environment'), {
         description: 'Environment',
         group: 'This site',
     });
@@ -441,7 +443,7 @@ export default function SitesShow({
                 />
             )}
 
-            <SiteTabs tab={tab} onTab={setTab} siteId={site.id} releases={deployments.length} />
+            <SiteTabs tab={tab} onTab={setTab} releases={deployments.length} />
 
             {tab === 'deployments' ? (
                 <section aria-labelledby="deploys-title" className="flex flex-col">
@@ -454,6 +456,8 @@ export default function SitesShow({
                         <ReleaseLineage deployments={deployments} liveSha={site.release_sha} repo={site.repository} />
                     )}
                 </section>
+            ) : tab === 'environment' ? (
+                <EnvironmentPanel site={site} keys={env_keys} can_manage={can_manage} />
             ) : tab === 'settings' ? (
                 <FormLayout
                     aside={
@@ -739,21 +743,11 @@ function liveDeploymentHref(deployments: DeploymentRow[], sha: string): string |
     return live ? `/deployments/${live.id}` : undefined;
 }
 
-type SiteTab = 'overview' | 'deployments' | 'settings';
+type SiteTab = 'overview' | 'deployments' | 'environment' | 'settings';
 
-/** Overview · Deployments · Environment · Settings. Environment is its own page; the rest stay here, in the URL. */
-function SiteTabs({
-    tab,
-    onTab,
-    siteId,
-    releases,
-}: {
-    tab: string;
-    onTab: (tab: SiteTab) => void;
-    siteId: string;
-    releases: number;
-}) {
-    const tabs: Array<{ value: SiteTab | 'environment'; label: string; count?: number; keys?: string }> = [
+/** Overview · Deployments · Environment · Settings, kept in the URL (?tab=). */
+function SiteTabs({ tab, onTab, releases }: { tab: string; onTab: (tab: SiteTab) => void; releases: number }) {
+    const tabs: Array<{ value: SiteTab; label: string; count?: number; keys?: string }> = [
         { value: 'overview', label: 'Overview' },
         { value: 'deployments', label: 'Deployments', count: releases },
         { value: 'environment', label: 'Environment', keys: 'e' },
@@ -768,36 +762,25 @@ function SiteTabs({
             aria-label="Site sections"
             className="-mx-4 flex gap-5 overflow-x-auto border-b border-line px-4 [scrollbar-width:none] sm:mx-0 sm:px-0"
         >
-            {tabs.map((t) =>
-                t.value === 'environment' ? (
-                    <Link
-                        key={t.value}
-                        href={`/sites/${siteId}/environment`}
-                        title={withShortcut(t.label, 'e')}
-                        className={cn(base, 'border-transparent text-fg-muted hover:text-fg')}
-                    >
-                        {t.label}
-                    </Link>
-                ) : (
-                    <button
-                        key={t.value}
-                        type="button"
-                        aria-current={current === t.value ? 'page' : undefined}
-                        onClick={() => onTab(t.value as SiteTab)}
-                        className={cn(
-                            base,
-                            current === t.value
-                                ? 'border-accent-fg font-medium text-fg'
-                                : 'border-transparent text-fg-muted hover:text-fg',
-                        )}
-                    >
-                        {t.label}
-                        {t.count !== undefined && t.count > 0 && (
-                            <span className="num text-[11px] text-fg-subtle">{t.count}</span>
-                        )}
-                    </button>
-                ),
-            )}
+            {tabs.map((t) => (
+                <button
+                    key={t.value}
+                    type="button"
+                    aria-current={current === t.value ? 'page' : undefined}
+                    onClick={() => onTab(t.value as SiteTab)}
+                    className={cn(
+                        base,
+                        current === t.value
+                            ? 'border-accent-fg font-medium text-fg'
+                            : 'border-transparent text-fg-muted hover:text-fg',
+                    )}
+                >
+                    {t.label}
+                    {t.count !== undefined && t.count > 0 && (
+                        <span className="num text-[11px] text-fg-subtle">{t.count}</span>
+                    )}
+                </button>
+            ))}
         </nav>
     );
 }

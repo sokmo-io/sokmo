@@ -14,7 +14,6 @@ import { Card, CardHeader } from '@/components/Card';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { Field, TextArea, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
-import { PageHeader } from '@/components/PageHeader';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useQueryParam } from '@/hooks/useQueryParam';
 import { checkEnvKey, compact } from '@/lib/validate';
@@ -188,7 +187,8 @@ function check(data: EnvForm, canKeep: boolean) {
     });
 }
 
-export default function SitesEnvironment({ site, keys, can_manage }: SiteEnvironmentPageProps) {
+/** The Environment tab of a site: the keys, the editor sheet and a restart. */
+export function EnvironmentPanel({ site, keys, can_manage }: SiteEnvironmentPageProps) {
     const canManage = can_manage === true;
     const { deploy } = usePermissions();
     const asked = useQueryParam('key') ?? '';
@@ -350,32 +350,26 @@ export default function SitesEnvironment({ site, keys, can_manage }: SiteEnviron
     );
     return (
         <>
-            <PageHeader
-                icon="env"
-                crumbs={[
-                    { label: 'Sites', href: '/sites' },
-                    { label: site.domain, href: `/sites/${site.id}` },
-                    { label: 'Environment' },
-                ]}
-                title="Environment"
-                description="Config values can be shown, and each look goes in the Diary. Secret values are never shown again. The app reads changes when it restarts."
-                actions={
-                    deploy && (
-                        <ConfirmButton
-                            icon="settings"
-                            question={`Restart ${site.domain}?`}
-                            description="Sokmo restarts the web server and the queue worker, so they read the .env again. Requests that arrive in the second it takes may fail, and a running job goes back on the queue."
-                            confirmLabel="Restart the app"
-                            busyLabel="Restarting…"
-                            onConfirm={restart}
-                            busy={restarting}
-                            disabled={!canRestart}
-                        >
-                            Restart the app
-                        </ConfirmButton>
-                    )
-                }
-            />
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                <p className="max-w-[70ch] text-[12.5px] text-fg-muted">
+                    Config values can be shown, and each look goes in the Diary. Secret values are never shown again.
+                    The app reads changes when it restarts.
+                </p>
+                {deploy && (
+                    <ConfirmButton
+                        icon="settings"
+                        question={`Restart ${site.domain}?`}
+                        description="Sokmo restarts the web server and the queue worker, so they read the .env again. Requests that arrive in the second it takes may fail, and a running job goes back on the queue."
+                        confirmLabel="Restart the app"
+                        busyLabel="Restarting…"
+                        onConfirm={restart}
+                        busy={restarting}
+                        disabled={!canRestart}
+                    >
+                        Restart the app
+                    </ConfirmButton>
+                )}
+            </div>
 
             <FormAlert title="Restart failed" messages={[restartError]} />
 

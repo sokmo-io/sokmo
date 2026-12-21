@@ -184,11 +184,6 @@ async fn navigation_and_site_actions_follow_the_current_role(app: Application) -
             .await
             .assert_inertia()
             .equals("can_manage", role.can_manage());
-        app.get(format!("{url}/environment"))
-            .acting_as(&user)
-            .await
-            .assert_inertia()
-            .equals("can_manage", role.can_manage());
         for page in ["/settings/github", "/servers/create", "/sites/create"] {
             app.get(page)
                 .acting_as(&user)
