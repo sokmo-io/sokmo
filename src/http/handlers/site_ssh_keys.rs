@@ -136,6 +136,7 @@ pub async fn destroy(
 /// The site page's "SSH access" panel.
 #[derive(serde::Serialize)]
 pub struct SshAccess {
+    pub can_connect: bool,
     pub shared_sites: Vec<String>,
     pub user: String,
     pub host: String,
@@ -162,7 +163,7 @@ pub struct KeyOption {
 }
 
 impl SshAccess {
-    pub async fn load(site: &Site, can_manage: bool) -> laravel::Result<Self> {
+    pub async fn load(site: &Site, user: &User, can_manage: bool) -> laravel::Result<Self> {
         let server = crate::models::Server::find_or_fail(site.server_id).await?;
         let peers: Vec<_> = server
             .sites()
@@ -211,6 +212,16 @@ impl SshAccess {
                 .find(|member| member.id == key.user_id)
                 .map_or_else(String::new, |member| member.name.clone()),
         };
+        let can_connect = server.ssh_user == sokmo_engine::agent::USER
+            && team_keys.iter().any(|key| {
+                key.user_id == user.id
+                    && grants.iter().any(|grant| {
+                        grant.ssh_key_id == key.id
+                            && peers.iter().any(|peer| {
+                                peer.id == grant.site_id && peer.ssh_keys_synced_version == peer.ssh_keys_version
+                            })
+                    })
+            });
         let keys = team_keys
             .iter()
             .filter(|key| grants.iter().any(|grant| grant.ssh_key_id == key.id))
@@ -230,6 +241,7 @@ impl SshAccess {
             Vec::new()
         };
         Ok(Self {
+            can_connect,
             user: site.unix_user(),
             shared_sites: peers
                 .iter()

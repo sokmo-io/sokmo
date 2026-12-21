@@ -373,7 +373,7 @@ fn site_keys_close_open_sessions_only_when_a_key_is_taken_away() {
         fn run(&self, program: &str, args: &[&str], _: &[u8], _: &[i32]) -> Result<String> {
             self.calls.borrow_mut().push(format!("{program} {}", args.join(" ")));
             if program == "/usr/sbin/sshd" && self.sshd_reads_root_file {
-                return Ok("authorizedkeysfile /etc/ssh/sokmo/authorized_keys/%u\n".into());
+                return Ok("authorizedkeysfile /etc/ssh/sokmo/authorized_keys/%u\nallowtcpforwarding local\npermitlisten none\nallowstreamlocalforwarding no\n".into());
             }
             Ok(String::new())
         }
@@ -405,10 +405,14 @@ fn site_keys_close_open_sessions_only_when_a_key_is_taken_away() {
     let key_file = "/etc/ssh/sokmo/authorized_keys/site_1";
     let called = |needle: &str| host.calls.borrow().iter().any(|call| call.contains(needle));
 
+    host.install(key_file, Some(&format!("restrict,pty {A}\n"))).unwrap();
+    upgrade_site_keys(&host, &site.user).unwrap();
+    assert_eq!(host.config(key_file).unwrap().unwrap(), format!("{SITE_OPTIONS}{A}\n"));
     site_keys(&host, &[], &site, 1001, keys(&[A, B])).unwrap();
     let file = host.files.borrow().get(key_file).cloned().unwrap();
     assert!(
-        file.lines().all(|line| line.starts_with("restrict,pty ssh-ed25519 ")),
+        file.lines()
+            .all(|line| line.starts_with("restrict,pty,port-forwarding,permitopen=\"127.0.0.1:5432\" ssh-ed25519 ")),
         "{file}"
     );
     assert!(called("/usr/sbin/usermod --shell /bin/bash site_1"));

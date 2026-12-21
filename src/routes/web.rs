@@ -5,8 +5,8 @@ use laravel::prelude::*;
 use crate::http::handlers::{
     access_tokens, agents, audit_logs, connections, deployments, github_settings, oauth, overview, owner_setup,
     server_agents, server_host_keys, server_maintenance, server_provisions, server_root_keys, servers, sessions,
-    settings, site_deployments, site_environments, site_restarts, site_rollbacks, site_setups, site_sources,
-    site_ssh_keys, sites, ssh_keys, team_switches, teams, two_factor, two_factor_challenges,
+    settings, site_deployments, site_environments, site_queue, site_restarts, site_rollbacks, site_setups,
+    site_sources, site_ssh_keys, sites, ssh_keys, team_switches, teams, two_factor, two_factor_challenges,
 };
 use crate::http::handlers::{notification_channel_tests, notification_channels, notification_settings};
 
@@ -60,6 +60,7 @@ pub fn routes(route: &mut Router) {
         route.get("/sites/{site}/deploy", site_deployments::show);
         route.post("/sites/{site}/deploy", site_deployments::store);
         route.post("/sites/{site}/rollback", site_rollbacks::store);
+        route.post("/sites/{site}/queue", site_queue::store);
         route.post("/sites/{site}/restart", site_restarts::store);
         route.post("/sites/{site}/setup", site_setups::store);
         route.post("/sites/{site}/ssh-keys", site_ssh_keys::store);

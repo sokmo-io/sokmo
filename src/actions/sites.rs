@@ -50,10 +50,8 @@ pub async fn restart(remote: &dyn Remote, site: &Site, kind: DaemonKind) -> lara
     Ok(state)
 }
 
-/// Reads the state of the site's web unit, worker instances and scheduler timer over an open
-/// connection, and stores it on the site's daemon rows. Workers are `active` only when every
-/// instance is, and `failed` when any instance failed.
-pub async fn refresh_units(connection: &Connection, site: &Site) -> laravel::Result<()> {
+/// The web unit, worker instances in order, then the scheduler timer.
+pub(super) async fn unit_states(connection: &Connection, site: &Site) -> laravel::Result<Vec<DaemonStatus>> {
     let target = site.target()?;
     let workers = target.app_units().len().saturating_sub(1);
     let read = commands::capture(&*connection.runner, &commands::unit_states(&target, connection.agent())).await?;
@@ -66,6 +64,20 @@ pub async fn refresh_units(connection: &Connection, site: &Site) -> laravel::Res
         )));
     }
 
+    Ok(lines
+        .into_iter()
+        .map(|line| match line {
+            "active" => DaemonStatus::Active,
+            "failed" => DaemonStatus::Failed,
+            _ => DaemonStatus::Inactive,
+        })
+        .collect())
+}
+
+/// The worker daemon aggregates all its instances on Overview.
+pub async fn refresh_units(connection: &Connection, site: &Site) -> laravel::Result<()> {
+    let lines = unit_states(connection, site).await?;
+    let workers = lines.len() - 2;
     let (web, rest) = lines.split_at(1);
     let (worker_lines, scheduler) = rest.split_at(workers);
     let states = [
@@ -83,10 +95,10 @@ pub async fn refresh_units(connection: &Connection, site: &Site) -> laravel::Res
 
 /// `Active` when every line is `active`, `Failed` when any is `failed`, otherwise `Inactive`.
 /// No lines at all (a site without workers) is `Inactive`.
-fn status_of(lines: &[&str]) -> DaemonStatus {
-    if lines.contains(&"failed") {
+fn status_of(lines: &[DaemonStatus]) -> DaemonStatus {
+    if lines.contains(&DaemonStatus::Failed) {
         DaemonStatus::Failed
-    } else if !lines.is_empty() && lines.iter().all(|line| *line == "active") {
+    } else if !lines.is_empty() && lines.iter().all(|line| *line == DaemonStatus::Active) {
         DaemonStatus::Active
     } else {
         DaemonStatus::Inactive

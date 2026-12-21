@@ -78,6 +78,15 @@ fn contents(site: &Site) -> &str {
     site.environment.as_deref().map(String::as_str).unwrap_or_default()
 }
 
+pub fn database_queue(site: &Site) -> bool {
+    contents(site)
+        .lines()
+        .rev()
+        .find(|line| environment_key(line) == Some("QUEUE_CONNECTION"))
+        .and_then(|line| line.split_once('='))
+        .is_none_or(|(_, value)| unquote(value.trim()) == "database")
+}
+
 /// Read only the literal line we wrote. A dotenv loader could expand references to other secrets.
 pub async fn config_value(user: &User, site: &Site, key: &str) -> laravel::Result<Option<String>> {
     rate_limit::attempt(&format!("environment:reveal:{}", user.id), Limit::per_minute(30)).await??;

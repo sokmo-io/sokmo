@@ -33,6 +33,8 @@ import { useUrlState } from '@/hooks/useUrlState';
 import { formatDuration, plural, shortSha } from '@/lib/format';
 import { ariaKeys, withShortcut } from '@/lib/hotkeys';
 import { isHostKeyMismatch } from '@/lib/hostKey';
+import { DatabasePanel } from '@/pages/Sites/Database';
+import { QueuePanel, WorkerDetail } from '@/pages/Sites/Queue';
 import { EnvironmentPanel } from '@/pages/Sites/Environment';
 import { deploymentLook, lookFor, processStatus, siteStatus, type IconName } from '@/lib/status';
 import { releaseState } from '@/components/Release';
@@ -72,11 +74,6 @@ const restartable = (kind: Daemon['kind']): kind is RestartableDaemon => kind ==
 /** Inline code in running text. */
 const code = 'rounded-sm bg-hover px-1 py-px font-mono text-meta text-fg';
 
-/** `shop-example-com-worker@.service` → `…-worker@1.service` up to `@count`. */
-function workerInstances(unit: string, count: number): string[] {
-    return unit.includes('@.') ? Array.from({ length: count }, (_, i) => unit.replace('@.', `@${i + 1}.`)) : [unit];
-}
-
 export default function SitesShow({
     site,
     deployments,
@@ -90,6 +87,9 @@ export default function SitesShow({
     latest_steps,
     setup_stage,
     ssh_access,
+    database,
+    queue_status,
+    worker_states,
     env_keys = [],
 }: SiteShowPageProps) {
     const canManage = can_manage === true;
@@ -461,6 +461,16 @@ export default function SitesShow({
                 </section>
             ) : tab === 'environment' ? (
                 <EnvironmentPanel site={site} keys={env_keys} can_manage={can_manage} />
+            ) : tab === 'database' ? (
+                <DatabasePanel siteId={site.id} database={database} access={ssh_access} />
+            ) : tab === 'queue' ? (
+                <QueuePanel
+                    site={site}
+                    status={queue_status}
+                    canDeploy={canDeploy}
+                    worker={daemons.find((daemon) => daemon.kind === 'worker')}
+                    states={worker_states}
+                />
             ) : tab === 'settings' ? (
                 <FormLayout
                     aside={
@@ -747,21 +757,23 @@ function liveDeploymentHref(deployments: DeploymentRow[], sha: string): string |
     return live ? `/deployments/${live.id}` : undefined;
 }
 
-type SiteTab = 'overview' | 'deployments' | 'environment' | 'settings';
+type SiteTab = 'overview' | 'deployments' | 'environment' | 'database' | 'queue' | 'settings';
 
-/** Overview · Deployments · Environment · Settings, kept in the URL (?tab=). */
+/** The active tab is kept in the URL (?tab=). */
 function SiteTabs({ tab, onTab, releases }: { tab: string; onTab: (tab: SiteTab) => void; releases: number }) {
     const tabs: Array<{ value: SiteTab; label: string; count?: number; keys?: string }> = [
         { value: 'overview', label: 'Overview' },
         { value: 'deployments', label: 'Deployments', count: releases },
         { value: 'environment', label: 'Environment', keys: 'e' },
+        { value: 'database', label: 'Database' },
+        { value: 'queue', label: 'Queue' },
         { value: 'settings', label: 'Settings' },
     ];
     const current = tabs.some((t) => t.value === tab) ? tab : 'overview';
     const base =
         'tap-compact relative -mb-px flex h-10 shrink-0 items-center justify-center gap-1.5 border-b-2 px-1 text-[12.5px] whitespace-nowrap transition-colors duration-[120ms]';
     return (
-        // One row on every width; on a narrow phone it scrolls sideways instead of stacking 2×2.
+        // On narrow screens the tabs scroll sideways.
         <nav
             aria-label="Site sections"
             className="-mx-4 flex gap-5 overflow-x-auto border-b border-line px-4 [scrollbar-width:none] sm:mx-0 sm:px-0"
@@ -853,36 +865,6 @@ function ReleaseLineage({
                 );
             })}
         </ol>
-    );
-}
-
-/** The worker's instances and the queues they take jobs from. */
-function WorkerDetail({ daemon, site }: { daemon: Daemon; site: SiteDetail }) {
-    const instances = workerInstances(daemon.unit_name, site.workers ?? 1);
-    const queues = site.queues ?? [];
-    return (
-        <div className="flex flex-col gap-1.5 pl-[18px] text-xs text-fg-muted">
-            {instances.length > 1 && (
-                <ul aria-label="Worker instances" className="flex flex-wrap gap-1.5">
-                    {instances.map((unit) => (
-                        <li key={unit} title={unit} className="font-mono text-meta text-fg-muted">
-                            <span aria-hidden="true">@{unit.split('@')[1]?.replace('.service', '')}</span>
-                            <span className="sr-only">{unit}</span>
-                        </li>
-                    ))}
-                </ul>
-            )}
-            <p>
-                {queues.length === 0 ? (
-                    'Takes jobs from the default queue.'
-                ) : (
-                    <>
-                        Queues, first to last:{' '}
-                        <span className="font-mono text-fg [overflow-wrap:anywhere]">{queues.join(' → ')}</span>
-                    </>
-                )}
-            </p>
-        </div>
     );
 }
 

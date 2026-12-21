@@ -25,6 +25,7 @@ use crate::models::{
     StepStatus, TokenScope, Trigger, User,
 };
 use crate::services::remote::Remote;
+use crate::services::site_data::{JobId, QueueAction};
 use crate::support::redact::Redactor;
 
 type Result<T> = std::result::Result<T, PanelError>;
@@ -323,7 +324,72 @@ async fn managed_site(call: &Call, caller: &Caller, site_id: i64) -> Result<(Use
     Ok((user, site))
 }
 
+async fn queue_site(call: &Call, caller: &Caller, site_id: i64, deploy: bool) -> Result<Site> {
+    use crate::models::SitePolicy;
+    use laravel::prelude::*;
+
+    let site = find_site(caller, site_id).await?;
+    let denied = || PanelError::NotFound("Site not available.".into());
+    let user_id = match call.token().ok_or_else(denied)?.0 {
+        Credential::Personal(id) => AccessToken::query()
+            .filter(AccessToken::id.eq(id) & AccessToken::team_id.eq(site.team_id))
+            .value(AccessToken::user_id)
+            .await
+            .map_err(internal)?,
+        Credential::Grant(id) => OAuthGrant::query()
+            .filter(OAuthGrant::id.eq(id) & OAuthGrant::team_id.eq(site.team_id) & OAuthGrant::revoked_at.is_null())
+            .value(OAuthGrant::user_id)
+            .await
+            .map_err(internal)?,
+    }
+    .ok_or_else(denied)?;
+    let mut user = User::find_or_fail(user_id).await.map_err(internal)?;
+    user.current_team_id = site.team_id;
+    if deploy {
+        user.authorize(SitePolicy::deploy, &site).await.map_err(|_| denied())?;
+    } else {
+        user.authorize(SitePolicy::view, &site).await.map_err(|_| denied())?;
+    }
+    Ok(site)
+}
+
 impl PanelApi for Panel {
+    async fn queue_status(&self, caller: &Caller, site_id: i64) -> Result<sokmo_mcp::QueueStatus> {
+        self.context
+            .clone()
+            .scope(async move {
+                let site = queue_site(&self.call, caller, site_id, false).await?;
+                actions::site_data::queue(&site)
+                    .await
+                    .map_err(|_| PanelError::Conflict("Queue status is unavailable.".into()))
+            })
+            .await
+    }
+
+    async fn retry_failed_job(&self, caller: &Caller, site_id: i64, job_id: &str) -> Result<sokmo_mcp::JobRetried> {
+        self.context
+            .clone()
+            .scope(async move {
+                let site = queue_site(&self.call, caller, site_id, true).await?;
+                let id = JobId::parse(job_id)
+                    .ok_or_else(|| PanelError::InvalidInput("Provide one UUID or numeric job ID.".into()))?;
+                actions::site_data::run(&site, &QueueAction::Retry(id))
+                    .await
+                    .map_err(|error| {
+                        PanelError::Conflict(if error.status().as_u16() == 429 {
+                            "Too many queue actions. Try again in a minute.".into()
+                        } else {
+                            "Could not retry the failed job.".into()
+                        })
+                    })?;
+                Ok(sokmo_mcp::JobRetried {
+                    site_id,
+                    job_id: job_id.to_owned(),
+                })
+            })
+            .await
+    }
+
     async fn list_env(&self, caller: &Caller, site_id: i64) -> Result<sokmo_mcp::EnvList> {
         self.context
             .clone()

@@ -36,6 +36,10 @@ fn the_pin_lets_sokmo_supply_only_the_helper_and_nobody_else_supply_it() {
 
 #[test]
 fn the_sshd_rule_ends_its_match_blocks() {
+    assert!(SSHD_CONF.contains("AllowTcpForwarding local"));
+    assert!(SSHD_CONF.contains("PermitOpen 127.0.0.1:5432"));
+    assert!(SSHD_CONF.contains("PermitListen none"));
+    assert!(SSHD_CONF.contains("AllowStreamLocalForwarding no"));
     assert!(SSHD_CONF.trim_end().ends_with("Match all"));
     assert_eq!(
         SSHD_CONF

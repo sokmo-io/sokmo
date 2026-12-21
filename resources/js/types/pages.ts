@@ -102,8 +102,29 @@ export interface SiteShowPageProps {
     setup_stage?: string | null;
     /** Developer SSH access to the site's Unix user. Missing = the backend doesn't send it yet. */
     ssh_access?: SshAccess;
+    database?: SiteDatabase | null;
+    queue_status?: QueueStatus | null;
+    worker_states?: string[] | null;
     /** The .env keys, for the Environment tab. */
     env_keys?: EnvKey[];
+}
+
+export interface SiteDatabase {
+    name: string;
+    role: string;
+    facts: {
+        version: number;
+        bytes: number;
+        connections: number;
+        tables: number;
+        largest: Array<{ name: string; bytes: number }>;
+    };
+}
+
+export interface QueueStatus {
+    state: 'ready' | 'missing' | 'unsupported';
+    queues: Array<{ queue: string; pending: number; reserved: number; failed: number; oldest_seconds: number | null }>;
+    failed: Array<{ job_id: string; name: string; queue: string; failed_at: string; error: string }>;
 }
 
 /** A developer SSH key as a site lists it. */
@@ -119,6 +140,7 @@ export interface SshKeyOption {
 
 /** Who may log in to a site's Unix user over SSH. */
 export interface SshAccess {
+    can_connect?: boolean;
     shared_sites: string[];
     user: string;
     host: string;

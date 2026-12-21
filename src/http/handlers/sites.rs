@@ -9,6 +9,7 @@ use laravel::validation::{Sometimes, invalid};
 use serde::Serialize;
 use serde_json::json;
 
+use crate::actions::site_data;
 pub use crate::actions::sites::NewSite;
 use crate::actions::sites::{check_hostnames, check_port};
 use crate::http::daily;
@@ -233,7 +234,7 @@ pub async fn store(
     Ok(redirect!(show, &site))
 }
 
-pub async fn show(Authenticated(user): Authenticated<User>, mut site: Site) -> laravel::Result<Page> {
+pub async fn show(Authenticated(user): Authenticated<User>, mut site: Site, request: Request) -> laravel::Result<Page> {
     user.authorize(SitePolicy::view, &site).await?;
 
     site.load(SiteDetail::relations()).await?;
@@ -284,7 +285,10 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut site: Site) -> l
     let uptime_days = daily::uptime_days(site.id).await?;
     let can_manage = user.can(SitePolicy::update, &site).await?;
     let can_deploy = user.can(SitePolicy::deploy, &site).await?;
-    let ssh_access = crate::http::handlers::site_ssh_keys::SshAccess::load(&site, can_manage).await?;
+    let ssh_access = crate::http::handlers::site_ssh_keys::SshAccess::load(&site, &user, can_manage).await?;
+    let refresh = request.header("x-sokmo-refresh") == Some("database");
+    let database_site = site.clone();
+    let worker_site = site.clone();
 
     head::merge(Head::new().title(&site.name));
 
@@ -304,6 +308,9 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut site: Site) -> l
             setup_stage,
             ssh_access,
             env_keys => crate::actions::environments::keys(&site),
+            database => inertia::optional(async move || site_data::database(&database_site, refresh).await.ok()),
+            worker_states => inertia::optional(async move || site_data::workers(&worker_site).await.ok()),
+            queue_status => inertia::optional(async move || site_data::queue(&site).await.ok()),
         },
     ))
 }

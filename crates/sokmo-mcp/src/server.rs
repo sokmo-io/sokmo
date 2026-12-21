@@ -33,7 +33,7 @@ const MAX_UNKNOWN_TOOL_NAME: usize = 64;
 const INSTRUCTIONS: &str = "Sokmo runs this team's servers and sites. Find ids with list_servers \
 and list_sites, check a site with site_status, deploy_log and app_log, and ship with deploy_site, \
 then follow deploy_log until the deploy finishes. list_env shows names and types. get_env and set_env require admin scope; deploy_site, \
-rollback_site and restart_daemon need a token with the deploy scope. Use list_repositories, list_branches and dns_status before create_site (admin only). Only admins can create a secret one-time install command with create_connect_command. Every call is audited.";
+rollback_site, restart_daemon and retry_failed_job need a token with the deploy scope. Use list_repositories, list_branches and dns_status before create_site (admin only). Only admins can create a secret one-time install command with create_connect_command. Every call is audited.";
 
 /// Sokmo's MCP server.
 ///
@@ -134,6 +134,14 @@ impl<P: PanelApi, A: AuditSink> SokmoMcp<P, A> {
                 let arguments: ListSitesArguments = parse(arguments)?;
                 let sites = panel.list_sites(caller, arguments.server_id).await?;
                 to_json(&SiteList { sites })
+            }
+            ToolName::QueueStatus => {
+                let input: SiteArguments = parse(arguments)?;
+                to_json(&panel.queue_status(caller, input.site_id).await?)
+            }
+            ToolName::RetryFailedJob => {
+                let input: crate::tools::RetryArguments = parse(arguments)?;
+                to_json(&panel.retry_failed_job(caller, input.site_id, &input.job_id).await?)
             }
             ToolName::SiteStatus => {
                 let arguments: SiteArguments = parse(arguments)?;

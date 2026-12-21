@@ -31,6 +31,10 @@ pub const SSHD_CONF: &str = "# Managed by the sokmo-agent package; it is rewritt
 Match User sokmo
     AuthorizedKeysFile /etc/ssh/sokmo/authorized_keys/%u
 Match Group sokmo-sites
+    AllowTcpForwarding local
+    PermitOpen 127.0.0.1:5432
+    PermitListen none
+    AllowStreamLocalForwarding no
     AuthorizedKeysFile /etc/ssh/sokmo/authorized_keys/%u
 Match all
 ";
@@ -591,6 +595,7 @@ fn reconcile(
     }
     let site = registry::validate(&record.site, records, port)?;
     account(host, &site.user, Some(record.uid), None, false)?;
+    crate::upgrade_site_keys(host, &site.user)?;
     let files = registry::render(&site)?;
     let legacy = registry::check_files(host, &site, &files, registry::Access::Update(record, &files))?;
     postgres(

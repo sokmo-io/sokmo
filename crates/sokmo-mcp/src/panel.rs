@@ -88,6 +88,46 @@ pub struct SetEnv {
     pub kind: Option<EnvType>,
 }
 
+/// Snapshot of the database queue, with no raw payloads.
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct QueueStatus {
+    pub state: QueueState,
+    pub queues: Vec<QueueCounts>,
+    pub failed: Vec<FailedJob>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueState {
+    Ready,
+    Missing,
+    Unsupported,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct QueueCounts {
+    pub queue: String,
+    pub pending: u64,
+    pub reserved: u64,
+    pub failed: u64,
+    pub oldest_seconds: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct FailedJob {
+    pub job_id: String,
+    pub name: String,
+    pub queue: String,
+    pub failed_at: String,
+    pub error: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct JobRetried {
+    pub site_id: i64,
+    pub job_id: String,
+}
+
 /// Panel operations behind the MCP tools.
 ///
 /// The methods return `impl Future + Send`, so an implementation may write them as `async fn`.
@@ -144,6 +184,18 @@ pub trait PanelApi: Send + Sync + 'static {
         caller: &Caller,
         server_id: Option<i64>,
     ) -> impl Future<Output = Result<Vec<Site>, PanelError>> + Send;
+
+    fn queue_status(
+        &self,
+        caller: &Caller,
+        site_id: i64,
+    ) -> impl Future<Output = Result<QueueStatus, PanelError>> + Send;
+    fn retry_failed_job(
+        &self,
+        caller: &Caller,
+        site_id: i64,
+        job_id: &str,
+    ) -> impl Future<Output = Result<JobRetried, PanelError>> + Send;
 
     /// One site in detail.
     fn site_status(&self, caller: &Caller, site_id: i64)

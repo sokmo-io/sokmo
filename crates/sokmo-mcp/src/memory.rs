@@ -205,6 +205,25 @@ impl PanelApi for InMemoryPanel {
             .collect())
     }
 
+    async fn queue_status(&self, caller: &Caller, site_id: i64) -> Result<crate::QueueStatus, PanelError> {
+        lock(&self.state).site_mut(caller, site_id)?;
+        Ok(crate::QueueStatus {
+            state: crate::QueueState::Ready,
+            queues: vec![],
+            failed: vec![],
+        })
+    }
+
+    async fn retry_failed_job(
+        &self,
+        caller: &Caller,
+        site_id: i64,
+        _job_id: &str,
+    ) -> Result<crate::JobRetried, PanelError> {
+        lock(&self.state).site_mut(caller, site_id)?;
+        Err(PanelError::NotFound("No failed jobs".into()))
+    }
+
     async fn site_status(&self, caller: &Caller, site_id: i64) -> Result<SiteStatus, PanelError> {
         Ok(lock(&self.state).site_mut(caller, site_id)?.status.clone())
     }

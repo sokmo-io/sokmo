@@ -58,6 +58,7 @@ impl Redactor {
 
     pub fn for_environment_with_config(environment: &str, config: &[String]) -> Self {
         let mut secrets = Vec::new();
+        let mut database_passwords = Vec::new();
 
         for line in environment.lines() {
             let line = line.trim();
@@ -71,7 +72,7 @@ impl Redactor {
             let raw = value.trim();
             let value = unquote(raw);
             let readable = PLAIN_KEYS.contains(&key) || config.iter().any(|name| name == key);
-            if !readable {
+            if !readable || key == "DATABASE_URL" {
                 secrets.push(value.clone());
                 if raw != value {
                     secrets.push(raw.trim_matches('"').to_owned());
@@ -82,9 +83,14 @@ impl Redactor {
             if let Ok(url) = url::Url::parse(&value)
                 && let Some(password) = url.password()
             {
-                secrets.push(password.to_owned());
+                let values = if key == "DATABASE_URL" {
+                    &mut database_passwords
+                } else {
+                    &mut secrets
+                };
+                values.push(password.to_owned());
                 if let Ok(decoded) = urlencoding_decode(password) {
-                    secrets.push(decoded);
+                    values.push(decoded);
                 }
             }
             // `base64:...` keys appear without their prefix too.
@@ -94,6 +100,7 @@ impl Redactor {
         }
 
         secrets.retain(|secret| secret.len() >= MIN_SECRET_LEN);
+        secrets.extend(database_passwords.into_iter().filter(|password| !password.is_empty()));
         // Longer secrets first, so a secret that contains another is replaced whole.
         secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
         secrets.dedup();

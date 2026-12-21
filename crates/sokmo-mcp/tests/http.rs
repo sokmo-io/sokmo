@@ -243,7 +243,9 @@ async fn tools_list_returns_the_v0_1_tools_with_schemas() {
             "list_repositories",
             "list_servers",
             "list_sites",
+            "queue_status",
             "restart_daemon",
+            "retry_failed_job",
             "rollback_site",
             "set_env",
             "site_status",
@@ -295,6 +297,23 @@ async fn site_status_returns_the_display_name_and_domain() {
     let site = &body["result"]["structuredContent"]["site"];
     assert_eq!(site["name"], "Shop");
     assert_eq!(site["domain"], "shop.example.com");
+}
+
+#[tokio::test]
+async fn a_read_token_can_inspect_its_queue_but_cannot_retry() {
+    let fixture = fixture();
+    let status = || call(1, "queue_status", json!({"site_id":10}));
+    let (_, body) = post(&fixture.service, Some(READ_TOKEN), status()).await;
+    assert_eq!(body["result"]["structuredContent"]["state"], "ready");
+    let (_, other) = post(&fixture.service, Some(OTHER_TEAM_TOKEN), status()).await;
+    assert_eq!(other["result"]["isError"], true);
+    let (_, denied) = post(
+        &fixture.service,
+        Some(READ_TOKEN),
+        call(2, "retry_failed_job", json!({"site_id":10,"job_id":"42"})),
+    )
+    .await;
+    assert_eq!(denied["error"]["code"], -32003);
 }
 
 #[tokio::test]

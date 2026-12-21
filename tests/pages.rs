@@ -417,7 +417,11 @@ async fn the_agents_and_audit_pages_render(app: Application) -> laravel::Result<
             token.has("id").equals("name", "Claude Code").equals("scope", "deploy").has("last_used_at").has("created_at").has_count("calls_per_day", 14)
         })
         .equals("mcp_url", format!("{}/mcp", laravel::config().app.url.trim_end_matches('/')))
-        .has_count("tools", 16)
+        .has_count("tools", 18)
+        .equals("tools.16.name", "queue_status")
+        .equals("tools.16.scope", "read")
+        .equals("tools.17.name", "retry_failed_job")
+        .equals("tools.17.scope", "deploy")
         .equals("tools.5", json!({ "name": "deploy_site", "scope": "deploy", "description": "Deploy a recorded release by its full SHA" }))
         .equals("can_manage", true);
 

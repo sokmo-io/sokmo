@@ -745,7 +745,7 @@ fn target_of(entry: &AuditLog) -> Option<(TargetKind, TargetKey)> {
         }
         "environment.update" | "environment.push" | "environment.reveal" => TargetKind::Environment,
         "daemon.restart" | "site_status" | "deploy_log" | "app_log" | "deploy_site" | "rollback_site"
-        | "restart_daemon" => TargetKind::Site,
+        | "restart_daemon" | "queue_status" | "retry_failed_job" => TargetKind::Site,
         "token.create" | "token.revoke" => TargetKind::Token,
         "team.create" => return Some((TargetKind::Team, TargetKey::Unnamed)),
         // The target is the member's email address, which other members need not see linked.
@@ -930,8 +930,12 @@ fn describe(entry: &AuditLog) -> String {
         ("app_log", "succeeded") => format!("read the app log of {target}{over_mcp}."),
         ("deploy_site", "succeeded") => format!("started a deploy of {target}{over_mcp}."),
         ("rollback_site", "succeeded") => format!("asked to roll {target} back{over_mcp}."),
+        ("queue_status", "succeeded") => format!("checked the queue on {target}{over_mcp}."),
+        ("retry_failed_job" | "site.queue.retry", "succeeded") => format!("retried failed jobs on {target}{over_mcp}."),
+        ("site.queue.forget", "succeeded") => format!("deleted a failed job on {target}."),
+        ("site.queue.flush", "succeeded") => format!("deleted all failed jobs on {target}."),
         ("restart_daemon", "succeeded") => format!("restarted a process of {target}{over_mcp}."),
-        ("deploy_site" | "rollback_site" | "restart_daemon", "denied") => {
+        ("deploy_site" | "rollback_site" | "restart_daemon" | "retry_failed_job", "denied") => {
             format!("tried to change {target}{over_mcp}, but its token may only read.")
         }
         (action, result) => format!("{action} {target} ({result})."),

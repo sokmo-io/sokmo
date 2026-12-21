@@ -360,6 +360,7 @@ async fn shared_ssh_access_reports_where_a_key_is_still_granted(app: Application
         .await
         .assert_ok()
         .assert_inertia()
+        .equals("ssh_access.can_connect", true)
         .equals("ssh_access.shared_sites.0", &second.domain)
         .equals("ssh_access.keys.0.direct", false)
         .equals("ssh_access.keys.0.via.0", &second.domain);

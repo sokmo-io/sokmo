@@ -161,7 +161,7 @@ Caddy logs to stderr by default, so into the journal that step 2 caps. A site bl
 
 ### Root access before enrollment
 
-Provisioning uses the panel key in root’s `authorized_keys`. Step 04 verifies key access before tightening authentication. TCP forwarding remains available under the existing SSH policy. The restricted agent and site keys retain their own forwarding restrictions. On older servers still using root, existing cron rows keep their names until the switch reapplies the sites. New site setup via root installs the same timer and service and checks any old cron job before removing it. The shared memory budget and maintenance controls arrive with enrollment.
+Provisioning uses the panel key in root’s `authorized_keys`. Step 04 verifies key access before tightening authentication. TCP forwarding remains available under the existing SSH policy. The agent key remains restricted. From sokmo-agent 0.7.3, site keys allow local forwarding only to 127.0.0.1:5432 for the Database tab. Package configuration updates existing site grants. Remote forwarding and Unix socket forwarding stay disabled. On older servers still using root, existing cron rows keep their names until the switch reapplies the sites. New site setup via root installs the same timer and service and checks any old cron job before removing it. The shared memory budget and maintenance controls arrive with enrollment.
 
 ### Firewall and SSH rate limits
 

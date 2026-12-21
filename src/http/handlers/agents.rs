@@ -30,7 +30,7 @@ struct Tool {
 }
 
 /// The v0.1 MCP tools, as `docs/mcp.md` lists them...
-const TOOLS: [Tool; 16] = [
+const TOOLS: [Tool; sokmo_mcp::ToolName::ALL.len()] = [
     Tool {
         name: "list_servers",
         scope: TokenScope::Read,
@@ -110,6 +110,16 @@ const TOOLS: [Tool; 16] = [
         name: "set_env",
         scope: TokenScope::Admin,
         description: "Set an environment key without returning its value",
+    },
+    Tool {
+        name: "queue_status",
+        scope: TokenScope::Read,
+        description: "Database queue counts and the latest 50 failed jobs",
+    },
+    Tool {
+        name: "retry_failed_job",
+        scope: TokenScope::Deploy,
+        description: "Retry one failed job by ID",
     },
 ];
 

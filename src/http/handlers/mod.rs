@@ -22,6 +22,7 @@ pub mod sessions;
 pub mod settings;
 pub mod site_deployments;
 pub mod site_environments;
+pub mod site_queue;
 pub mod site_restarts;
 pub mod site_rollbacks;
 pub mod site_setups;

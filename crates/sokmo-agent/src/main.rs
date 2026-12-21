@@ -386,6 +386,57 @@ fn grants(host: &impl Host, id: u64) -> Result<Option<SiteKeys>> {
         .transpose()
 }
 
+const LEGACY_OPTIONS: &str = "restrict,pty ";
+const SITE_OPTIONS: &str = "restrict,pty,port-forwarding,permitopen=\"127.0.0.1:5432\" ";
+
+fn key_options(host: &impl Host, user: &str) -> Result<&'static str> {
+    let effective = host.exec(
+        "/usr/sbin/sshd",
+        &["-T", "-C", &format!("user={user},host=localhost,addr=127.0.0.1")],
+    )?;
+    let has = |key: &str, value: &str| {
+        effective.lines().any(|line| {
+            line.split_once(' ')
+                .is_some_and(|(name, setting)| name.eq_ignore_ascii_case(key) && setting == value)
+        })
+    };
+    ensure!(
+        has("authorizedkeysfile", "/etc/ssh/sokmo/authorized_keys/%u"),
+        "sshd does not read {user}'s keys from {KEYS_DIR}. Run `sokmo-agent configure` first."
+    );
+    // An earlier Match block must never give site keys remote or Unix socket forwarding.
+    Ok(
+        if has("allowtcpforwarding", "local") && has("allowstreamlocalforwarding", "no") && has("permitlisten", "none")
+        {
+            SITE_OPTIONS
+        } else {
+            LEGACY_OPTIONS
+        },
+    )
+}
+
+fn upgrade_site_keys(host: &impl Host, user: &str) -> Result<()> {
+    let path = format!("{KEYS_DIR}/{user}");
+    let Some(before) = host.config(&path)? else {
+        return Ok(());
+    };
+    let options = key_options(host, user)?;
+    let mut after = String::new();
+    for line in before.lines() {
+        let key = site_key(line).context("Unexpected authorized_keys entry")?;
+        after.push_str(&format!("{options}{key}\n"));
+    }
+    if before != after {
+        host.install(&path, Some(&after))?;
+    }
+    Ok(())
+}
+
+fn site_key(line: &str) -> Option<&str> {
+    line.strip_prefix(LEGACY_OPTIONS)
+        .or_else(|| line.strip_prefix(SITE_OPTIONS))
+}
+
 // Before the first share a pre-0.7 authorized_keys file belongs solely to the original site.
 fn preserve_grants(host: &impl Host, source: &Record) -> Result<()> {
     let id = source.site.id;
@@ -396,7 +447,7 @@ fn preserve_grants(host: &impl Host, source: &Record) -> Result<()> {
     let keys = text
         .lines()
         .map(|line| {
-            line.strip_prefix("restrict,pty ")
+            site_key(line)
                 .map(str::to_owned)
                 .context("Unexpected authorized_keys entry")
         })
@@ -466,20 +517,9 @@ fn install_keys(
         .filter_map(|line| line.split_once(' ').map(|(_, key)| key))
         .any(|key| !keys.iter().any(|kept| blob(kept) == blob(key)));
 
+    let mut options = LEGACY_OPTIONS;
     if !keys.is_empty() {
-        // A login shell only while sshd reads this user's keys from the root-owned file: with the
-        // default ~/.ssh/authorized_keys the site's own code could add a key.
-        let effective = host.exec(
-            "/usr/sbin/sshd",
-            &["-T", "-C", &format!("user={},host=localhost,addr=127.0.0.1", site.user)],
-        )?;
-        ensure!(
-            effective
-                .lines()
-                .any(|line| line == "authorizedkeysfile /etc/ssh/sokmo/authorized_keys/%u"),
-            "sshd does not read {}'s keys from {KEYS_DIR}. Run `sokmo-agent configure` first.",
-            site.user
-        );
+        options = key_options(host, &site.user)?;
         deny_cron(host, &site.user)?;
     }
     // Persist the intent before changing sshd's file. A sibling sync must never
@@ -497,9 +537,7 @@ fn install_keys(
         host.install(&path, None)?;
         host.exec("/usr/sbin/usermod", &["--shell", "/usr/sbin/nologin", &site.user])?;
     } else {
-        // `restrict` turns off every forwarding, ~/.ssh/rc and anything added to OpenSSH later;
-        // `pty` gives the developer a terminal back.
-        let lines: String = keys.iter().map(|key| format!("restrict,pty {key}\n")).collect();
+        let lines: String = keys.iter().map(|key| format!("{options}{key}\n")).collect();
         host.install(&path, Some(&lines))?;
         host.exec("/usr/sbin/usermod", &["--shell", "/bin/bash", &site.user])?;
     }

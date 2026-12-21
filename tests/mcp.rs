@@ -459,3 +459,42 @@ async fn an_admin_token_still_requires_a_current_manager(app: Application) -> la
     }
     Ok(())
 }
+
+#[laravel::test]
+async fn queue_tools_check_team_and_scope_and_retry_only_one_id(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (user, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let name = site.database_name();
+    create!(app::models::SiteDatabase {
+        site: &site,
+        name: &name,
+        username: &name
+    })
+    .await?;
+    let other = Site::factory().create().await?;
+    let read = AccessToken::issue(&user, "queue-reader", TokenScope::Read).await?;
+    let deploy = AccessToken::issue(&user, "queue-deployer", TokenScope::Deploy).await?;
+    runner.on_key("site.queue.status", sokmo_engine::FakeResponse::ok().stdout(
+        r#"{"state":"ready","queues":[{"queue":"high","pending":1,"reserved":2,"failed":0,"oldest_seconds":6}],"failed":[]}"#,
+    ));
+    let retry = |site_id, job_id: &str| call("retry_failed_job", json!({"site_id":site_id, "job_id":job_id}));
+    let denied = mcp(&app, Some(&read.plain_text), retry(site.id, "42")).await.json();
+    assert_eq!(denied["error"]["code"], -32003);
+    for input in [retry(other.id, "42"), retry(site.id, "all")] {
+        mcp(&app, Some(&deploy.plain_text), input).await.assert_ok();
+    }
+    assert!(runner.keys().is_empty());
+    let status = mcp(
+        &app,
+        Some(&read.plain_text),
+        call("queue_status", json!({"site_id":site.id})),
+    )
+    .await
+    .json();
+    assert_eq!(status["result"]["structuredContent"]["queues"][0]["pending"], 1);
+    let result = mcp(&app, Some(&deploy.plain_text), retry(site.id, "42")).await.json();
+    assert_eq!(result["result"]["structuredContent"]["job_id"], "42");
+    assert_eq!(runner.keys(), ["site.queue.status", "site.queue.retry"]);
+    Ok(())
+}

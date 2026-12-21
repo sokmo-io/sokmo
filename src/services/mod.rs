@@ -4,6 +4,7 @@ pub mod github;
 pub mod health_report;
 pub mod oauth_clients;
 pub mod remote;
+pub mod site_data;
 pub mod ssh_keys;
 pub mod step_log;
 pub mod two_factor;

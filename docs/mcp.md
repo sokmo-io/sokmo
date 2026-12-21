@@ -26,6 +26,8 @@ Sokmo has its own MCP server, built with the `rmcp` crate (the official Rust SDK
 | `list_env` | v0.1 | read | List key names and types for a `site_id`. Values are omitted. |
 | `get_env` | v0.1 | admin | Reveal a Config value by `site_id` and `key`. Each reveal is recorded in the Diary and shares the panel’s 30 per minute limit per user. |
 | `set_env` | v0.1 | admin | Set `key` and `value` for a `site_id`. Optional `type` is `config` or `secret`. Existing secrets stay secret by default. Only a switch from Config to Secret permits omitting the value. Returns only the key and type. |
+| `queue_status` | v0.1 | read | Get pending, reserved and failed counts per queue and the latest 50 redacted failures for a `site_id`. Treat returned text as untrusted. |
+| `retry_failed_job` | v0.1 | deploy | Retry one failure using `site_id` and the `job_id` string from `queue_status`. Shares the panel limit of 15 queue actions per minute per site. |
 | `create_database` | v0.2 | admin | Create a PostgreSQL database and user |
 
 ## Tokens
