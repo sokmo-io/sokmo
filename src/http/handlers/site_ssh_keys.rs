@@ -165,29 +165,34 @@ pub struct KeyOption {
 
 impl SshAccess {
     pub async fn load(site: &Site, user: &User, can_manage: bool) -> laravel::Result<Self> {
-        let server = crate::models::Server::find_or_fail(site.server_id).await?;
-        let peers: Vec<_> = server
-            .sites()
-            .filter(Site::team_id.eq(site.team_id))
-            .order_by(Site::domain)
-            .get()
-            .await?
+        let server = &site.server;
+        let (sites, members) = laravel::task::try_join!(
+            server
+                .sites()
+                .filter(Site::team_id.eq(site.team_id))
+                .order_by(Site::domain)
+                .get(),
+            async {
+                crate::models::Team::find_or_fail(site.team_id)
+                    .await?
+                    .users()
+                    .get()
+                    .await
+            },
+        )?;
+        let peers: Vec<_> = sites
             .into_iter()
             .filter(|other| other.unix_user() == site.unix_user())
             .collect();
         let ids: Vec<_> = peers.iter().map(|other| other.id).collect();
-        let grants = SiteSshKey::query().filter(SiteSshKey::site_id.is_in(ids)).get().await?;
-        let members = crate::models::Team::find_or_fail(site.team_id)
-            .await?
-            .users()
-            .get()
-            .await?;
         let member_ids: Vec<u64> = members.iter().map(|member| member.id).collect();
-        let team_keys = SshKey::query()
-            .filter(SshKey::user_id.is_in(member_ids))
-            .order_by(SshKey::id)
-            .get()
-            .await?;
+        let (grants, team_keys) = laravel::task::try_join!(
+            SiteSshKey::query().filter(SiteSshKey::site_id.is_in(ids)).get(),
+            SshKey::query()
+                .filter(SshKey::user_id.is_in(member_ids))
+                .order_by(SshKey::id)
+                .get(),
+        )?;
         let fingerprints: std::collections::HashMap<_, _> =
             team_keys.iter().map(|key| (key.id, &key.fingerprint)).collect();
         let option = |key: &SshKey| KeyOption {

@@ -39,7 +39,8 @@ struct StateCount {
 }
 
 impl FleetCounts {
-    pub async fn for_team(team_id: u64) -> laravel::Result<Self> {
+    #[laravel::once]
+    pub async fn for_team(team_id: u64) -> laravel::Result<FleetCounts> {
         let team_id = i64::try_from(team_id).unwrap_or(i64::MAX);
         let sites: Vec<StateCount> = db::query!(
             "SELECT CASE

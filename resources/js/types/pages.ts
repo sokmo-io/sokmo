@@ -60,9 +60,9 @@ export interface ServersIndexPageProps {
 }
 
 export interface ServerShowPageProps {
+    database_sizes?: Record<string, number>;
     databases?: {
         name: string;
-        bytes: number | null;
         site_id: string;
         site_name: string;
         app_server?: string | null;

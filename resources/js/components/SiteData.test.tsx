@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import Show from '@/pages/Sites/Show';
+import Deployment from '@/pages/Deployments/Show';
 import { QueuePanel } from '@/pages/Sites/Queue';
 import type { QueueStatus, SiteShowPageProps } from '@/types/pages';
 
@@ -261,3 +262,47 @@ it('loads a larger tail without duplicating lines or folding different workers t
     expect(document.querySelector('[data-line="1"]')?.textContent).toContain('@1 older');
     expect(document.body.textContent).not.toContain('Load more');
 });
+
+it.each([390, 1440])(
+    'opens a successful deployment log on demand on phones and by default on desktop at %i px',
+    (width) => {
+        const previous = window.innerWidth;
+        window.innerWidth = width;
+        const t = '2026-12-20T00:00:00Z';
+        try {
+            act(() =>
+                root.render(
+                    <Deployment
+                        site={props.site}
+                        can_deploy={false}
+                        deployment={{
+                            id: 'deploy',
+                            sha: 'abcdef0',
+                            full_sha: 'abcdef0'.padEnd(40, '1'),
+                            actor: 'Ada',
+                            trigger: 'manual',
+                            message: 'Ship it',
+                            status: 'succeeded',
+                            created_at: t,
+                            started_at: t,
+                            finished_at: t,
+                            cause: null,
+                            findings: null,
+                            restored_healthy: null,
+                        }}
+                        steps={[{ position: 1, key: 'build', label: 'Build', status: 'ok', duration_ms: 12 }]}
+                        log={[{ n: 1, t, step_key: 'build', msg: 'Compiled store', kind: 'info' }]}
+                    />,
+                ),
+            );
+            const log = document.querySelector<HTMLElement>('#deploy-log')!;
+            expect(log.hidden).toBe(width < 1024);
+            if (log.hidden) click('Show log');
+            expect(log.textContent).toContain('Compiled store');
+            click('Hide log');
+            expect(log.hidden).toBe(true);
+        } finally {
+            window.innerWidth = previous;
+        }
+    },
+);

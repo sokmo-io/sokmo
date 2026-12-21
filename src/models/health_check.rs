@@ -3,6 +3,8 @@ use laravel::time::Timestamp;
 
 use crate::models::Site;
 
+/// Days in the site's uptime calendar, including today.
+pub const UPTIME_DAYS: i64 = 90;
 /// How many checks the site page's pulse shows...
 pub const PULSE_LENGTH: u64 = 60;
 /// How many checks the strip on site rows (the sites list, the overview) shows.

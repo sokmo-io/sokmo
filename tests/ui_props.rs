@@ -490,6 +490,13 @@ async fn deploy_steps_have_times_and_a_typical_duration(app: Application) -> lar
     response.assert_ok();
     let steps = &prop(&response, "steps");
 
+    assert!(
+        steps
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|step| step.get("output").is_none())
+    );
     assert_eq!(steps[0]["key"], "build");
     assert_eq!(steps[0]["started_at"], "2026-12-19T12:00:00Z");
     assert_eq!(steps[0]["finished_at"], "2026-12-19T12:00:01.5Z");
@@ -506,13 +513,14 @@ async fn deploy_steps_have_times_and_a_typical_duration(app: Application) -> lar
     assert_eq!(steps[2]["typical_duration_ms"], Value::Null);
 
     let log = prop(&response, "log").as_array().cloned().unwrap_or_default();
+    assert!(log.iter().all(|line| line.get("level").is_none()));
     let lines: Vec<(i64, &str, &str, &str)> = log
         .iter()
         .map(|line| {
             (
                 line["n"].as_i64().unwrap_or_default(),
                 line["step_key"].as_str().unwrap_or_default(),
-                line["level"].as_str().unwrap_or_default(),
+                line["kind"].as_str().unwrap_or_default(),
                 line["msg"].as_str().unwrap_or_default(),
             )
         })

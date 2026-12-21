@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use laravel::db;
 use laravel::head::{self, Head};
 use laravel::inertia::{self, Page, props};
@@ -8,17 +10,19 @@ use laravel::time::Timestamp;
 use laravel::validation::{Sometimes, invalid};
 use serde::Serialize;
 use serde_json::json;
+use tokio::sync::OnceCell;
 
 use crate::actions::site_data;
 pub use crate::actions::sites::NewSite;
 use crate::actions::sites::{check_hostnames, check_name, check_port};
 use crate::http::daily;
 use crate::http::handlers::deployments::step_timeline;
+use crate::http::handlers::site_ssh_keys::SshAccess;
 use crate::http::resources::{PulseCheck, SiteDetail, pulse_strip, recent_checks, release_sha};
 use crate::jobs::SetUpSite;
 use crate::models::{
-    AuditLog, DaemonKind, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_LENGTH, RELEASES_KEPT, Runtime,
-    Server, ServerStatus, SetupStatus, Site, SitePolicy, SiteStatus, Team, Trigger, User,
+    AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_LENGTH, RELEASES_KEPT,
+    Runtime, Server, ServerStatus, SetupStatus, Site, SitePolicy, SiteStatus, Team, Trigger, User,
 };
 
 const DEPLOYMENTS_SHOWN: u64 = 20;
@@ -254,28 +258,125 @@ pub async fn store(
     Ok(redirect!(show, &site))
 }
 
-pub async fn show(Authenticated(user): Authenticated<User>, mut site: Site, request: Request) -> laravel::Result<Page> {
+pub async fn show(Authenticated(user): Authenticated<User>, site: Site, request: Request) -> laravel::Result<Page> {
     user.authorize(SitePolicy::view, &site).await?;
 
-    site.load(SiteDetail::relations()).await?;
+    head::merge(Head::new().title(&site.name));
 
-    let recent = site
-        .deployments()
+    let site_id = site.id;
+    let refresh = request.header("x-sokmo-refresh") == Some("database");
+    let page = Arc::new(SitePage {
+        site,
+        user,
+        with_server: OnceCell::new(),
+        can_manage: OnceCell::new(),
+    });
+
+    Ok(inertia::render(
+        "Sites/Show",
+        props! {
+            site => inertia::lazy(page.callback(async |page| {
+                let mut site = page.with_server().await?.clone();
+                site.load_missing(SiteDetail::relations()).await?;
+                Ok::<_, laravel::Error>(SiteDetail::from(&site))
+            })),
+            deployments => inertia::lazy(async move || {
+                let recent = recent_deployments(site_id).await?;
+                Ok::<_, laravel::Error>(recent.iter().map(DeploymentRow::from).collect::<Vec<_>>())
+            }),
+            latest_steps => inertia::lazy(async move || {
+                match recent_deployments(site_id).await?.first() {
+                    Some(latest) => step_timeline(latest).await,
+                    None => Ok(Vec::new()),
+                }
+            }),
+            daemons => inertia::lazy(async move || daemons(site_id).await),
+            pulse => inertia::lazy(async move || pulse(site_id).await),
+            releases_kept => inertia::lazy(page.callback(async |page| {
+                page.site.releases().count().await.map(|count| count.min(RELEASES_KEPT))
+            })),
+            rollback_target => inertia::lazy(page.callback(async |page| {
+                let target = crate::actions::deployments::rollback_target(&page.site).await?;
+                Ok::<_, laravel::Error>(target.map(|r| json!({
+                    "release_id": r.id, "sha": r.sha, "message": r.message, "live_id": page.site.current_release_id
+                })))
+            })),
+            can_manage => inertia::lazy(page.callback(async |page| page.can_manage().await)),
+            can_deploy => inertia::lazy(page.callback(async |page| page.user.can(SitePolicy::deploy, &page.site).await)),
+            uptime_days => inertia::lazy(async move || daily::uptime_days(site_id).await),
+            setup_stage => inertia::lazy(page.callback(async |page| SetUpSite::stage(&page.site).await)),
+            ssh_access => inertia::lazy(page.callback(async |page| {
+                let (site, can_manage) = laravel::task::try_join!(page.with_server(), page.can_manage())?;
+                SshAccess::load(site, &page.user, can_manage).await
+            })),
+            database_host => inertia::lazy(page.callback(async |page| database_host(&page.site).await)),
+            database_choice => &page.site.database,
+            env_keys => inertia::lazy(page.callback(async |page| crate::actions::environments::keys(&page.site))),
+            database => inertia::optional(page.callback(async move |page| {
+                Ok::<_, laravel::Error>(site_data::database(page.with_server().await?, refresh).await.ok())
+            })),
+            worker_states => inertia::optional(page.callback(async |page| {
+                Ok::<_, laravel::Error>(site_data::workers(page.with_server().await?).await.ok())
+            })),
+            queue_status => inertia::optional(page.callback(async |page| {
+                Ok::<_, laravel::Error>(site_data::queue(page.with_server().await?).await.ok())
+            })),
+        },
+    ))
+}
+
+/// Inertia resolves requested callbacks concurrently. Share their common queries within this request.
+struct SitePage {
+    site: Site,
+    user: User,
+    with_server: OnceCell<Site>,
+    can_manage: OnceCell<bool>,
+}
+
+impl SitePage {
+    fn callback<F, Fut>(self: &Arc<Self>, load: F) -> impl FnOnce() -> Fut + use<F, Fut>
+    where
+        F: FnOnce(Arc<Self>) -> Fut,
+    {
+        let page = self.clone();
+        move || load(page)
+    }
+
+    async fn with_server(&self) -> laravel::Result<&Site> {
+        self.with_server
+            .get_or_try_init(async || {
+                let mut site = self.site.clone();
+                site.load(Site::server).await?;
+                Ok(site)
+            })
+            .await
+    }
+
+    async fn can_manage(&self) -> laravel::Result<bool> {
+        self.can_manage
+            .get_or_try_init(|| self.user.can(SitePolicy::update, &self.site))
+            .await
+            .copied()
+    }
+}
+
+#[laravel::once]
+async fn recent_deployments(site_id: u64) -> laravel::Result<Arc<Vec<Deployment>>> {
+    let recent = Deployment::query()
+        .filter(Deployment::site_id.eq(site_id))
         .with(Deployment::release)
         .order_by(Deployment::created_at.desc())
         .order_by(Deployment::id.desc())
         .limit(DEPLOYMENTS_SHOWN)
         .get()
         .await?;
-    let setup_stage = SetUpSite::stage(&site).await;
-    let latest_steps = match recent.first() {
-        Some(latest) => step_timeline(latest, &site).await?,
-        None => Vec::new(),
-    };
-    let deployments: Vec<DeploymentRow> = recent.into_iter().map(DeploymentRow::from).collect();
-    let daemons: Vec<DaemonRow> = site
-        .daemons()
-        .order_by(crate::models::Daemon::id)
+    Ok(Arc::new(recent))
+}
+
+async fn daemons(site_id: u64) -> laravel::Result<Vec<DaemonRow>> {
+    let daemons: Vec<DaemonRow> = Daemon::query()
+        .filter(Daemon::site_id.eq(site_id))
+        .order_by(Daemon::id)
         .get()
         .await?
         .into_iter()
@@ -285,8 +386,12 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut site: Site, requ
             status: daemon.status,
         })
         .collect();
-    let pulse: Vec<PulseCheck> = site
-        .health_checks()
+    Ok(daemons)
+}
+
+async fn pulse(site_id: u64) -> laravel::Result<Vec<PulseCheck>> {
+    let pulse: Vec<PulseCheck> = HealthCheck::query()
+        .filter(HealthCheck::site_id.eq(site_id))
         .order_by(HealthCheck::checked_at.desc())
         .order_by(HealthCheck::id.desc())
         .limit(PULSE_LENGTH)
@@ -296,53 +401,19 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut site: Site, requ
         .rev()
         .map(PulseCheck::from)
         .collect();
-    let rollback_target = crate::actions::deployments::rollback_target(&site).await?.map(|r| {
-        serde_json::json!({
-            "release_id": r.id, "sha":r.sha, "message":r.message, "live_id":site.current_release_id
-        })
-    });
-    let releases_kept = site.releases().count().await?.min(RELEASES_KEPT);
-    let uptime_days = daily::uptime_days(site.id).await?;
-    let can_manage = user.can(SitePolicy::update, &site).await?;
-    let can_deploy = user.can(SitePolicy::deploy, &site).await?;
-    let ssh_access = crate::http::handlers::site_ssh_keys::SshAccess::load(&site, &user, can_manage).await?;
-    let refresh = request.header("x-sokmo-refresh") == Some("database");
+    Ok(pulse)
+}
+
+async fn database_host(site: &Site) -> laravel::Result<Option<serde_json::Value>> {
     let database_host = if site.database_server_id.is_some() {
-        let host = crate::actions::databases::host(&site).await?;
+        let host = crate::actions::databases::host(site).await?;
         Some(
             json!({"name":host.name,"id":host.public_id,"network":site.database_network,"database":site.database_name()}),
         )
     } else {
         None
     };
-    let database_site = site.clone();
-    let worker_site = site.clone();
-
-    head::merge(Head::new().title(&site.name));
-
-    Ok(inertia::render(
-        "Sites/Show",
-        props! {
-            site => SiteDetail::from(&site),
-            deployments,
-            daemons,
-            pulse,
-            releases_kept,
-            rollback_target,
-            can_manage,
-            can_deploy,
-            uptime_days,
-            latest_steps,
-            setup_stage,
-            ssh_access,
-            database_host,
-            database_choice => &site.database,
-            env_keys => crate::actions::environments::keys(&site),
-            database => inertia::optional(async move || site_data::database(&database_site, refresh).await.ok()),
-            worker_states => inertia::optional(async move || site_data::workers(&worker_site).await.ok()),
-            queue_status => inertia::optional(async move || site_data::queue(&site).await.ok()),
-        },
-    ))
+    Ok(database_host)
 }
 
 /// Only changes to the server configuration need another setup run.
@@ -448,18 +519,18 @@ pub async fn update(
     Ok(redirect!(show, &site))
 }
 
-impl From<Deployment> for DeploymentRow {
-    fn from(deployment: Deployment) -> Self {
+impl From<&Deployment> for DeploymentRow {
+    fn from(deployment: &Deployment) -> Self {
         Self {
             id: deployment.public_id,
             duration_ms: deployment.duration_ms(),
             sha: deployment.release.short_sha().to_owned(),
             message: deployment.release.message.clone(),
             trigger: deployment.trigger,
-            actor: deployment.actor,
+            actor: deployment.actor.clone(),
             status: deployment.status,
-            cause: deployment.cause,
-            findings: deployment.findings,
+            cause: deployment.cause.clone(),
+            findings: deployment.findings.clone(),
             restored_healthy: deployment.restored_healthy,
             created_at: deployment.created_at,
         }

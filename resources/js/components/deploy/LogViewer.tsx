@@ -15,9 +15,7 @@ import {
 
 import { cn } from '@/lib/cn';
 import { formatClock } from '@/lib/format';
-import type { LogKind } from '@/types/models';
-
-import type { DeployLogLine as LogLine } from './types';
+import type { LogKind, LogLine } from '@/types/models';
 
 /*
  * The deploy log as a tool: search, level filter, linkable line numbers,

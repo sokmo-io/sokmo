@@ -1,6 +1,7 @@
 use laravel::head::{self, Head};
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
+use laravel::task;
 use laravel::time::{Dates, Timestamp};
 use serde::Serialize;
 
@@ -27,18 +28,18 @@ struct Summary {
 pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
     let team = Team::current(&user).await?;
 
-    let servers = ServerCard::for_team(team.id).await?;
-    let counts = FleetCounts::for_team(team.id).await?;
-    let summary = summary(team.id, &counts).await?;
-    let entries = AuditLog::query()
-        .filter(AuditLog::team_id.eq(team.id))
-        .order_by(AuditLog::created_at.desc())
-        .order_by(AuditLog::id.desc())
-        .limit(DIARY_LENGTH)
-        .get()
-        .await?;
-    let diary = DiaryEntry::for_team(team.id, entries).await?;
-    let deploys_per_day = daily::deploys_per_day(team.id).await?;
+    let (servers, counts, entries, deploys_per_day) = task::try_join!(
+        ServerCard::for_team(team.id),
+        FleetCounts::for_team(team.id),
+        AuditLog::query()
+            .filter(AuditLog::team_id.eq(team.id))
+            .order_by(AuditLog::created_at.desc())
+            .order_by(AuditLog::id.desc())
+            .limit(DIARY_LENGTH)
+            .get(),
+        daily::deploys_per_day(team.id),
+    )?;
+    let (summary, diary) = task::try_join!(summary(team.id, &counts), DiaryEntry::for_team(team.id, entries))?;
 
     head::merge(Head::new().title("Overview"));
 
@@ -56,21 +57,25 @@ async fn summary(team_id: u64, counts: &FleetCounts) -> laravel::Result<Summary>
     let today = laravel::now().start_of_day()?.timestamp();
     let deployed_today = Deployment::query().filter(Deployment::team_id.eq(team_id) & Deployment::created_at.ge(today));
 
-    let last_check: Option<Timestamp> = HealthCheck::query()
-        .filter(HealthCheck::site_id.is_in(sites.clone().select_column(Site::id)))
-        .max(HealthCheck::checked_at)
-        .await?;
+    let (last_check, sites_total, servers_total, deploys_today, rollbacks_today) = task::try_join!(
+        HealthCheck::query()
+            .filter(HealthCheck::site_id.is_in(sites.clone().select_column(Site::id)))
+            .max::<Timestamp>(HealthCheck::checked_at),
+        sites.count(),
+        servers.count(),
+        deployed_today.clone().count(),
+        deployed_today
+            .filter(Deployment::status.eq(DeploymentStatus::RolledBack))
+            .count(),
+    )?;
 
     Ok(Summary {
         sites_up: counts.sites_up,
-        sites_total: sites.count().await?,
-        servers_total: servers.count().await?,
+        sites_total,
+        servers_total,
         servers_provisioning: counts.servers_provisioning,
-        deploys_today: deployed_today.clone().count().await?,
-        rollbacks_today: deployed_today
-            .filter(Deployment::status.eq(DeploymentStatus::RolledBack))
-            .count()
-            .await?,
+        deploys_today,
+        rollbacks_today,
         last_check_seconds: last_check.map(|checked_at| checked_at.diff_in_seconds(&laravel::now().timestamp())),
     })
 }

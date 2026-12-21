@@ -26,7 +26,7 @@ pub use deployment::{
     Deployment, DeploymentFactory, DeploymentPolicy, DeploymentStatus, DeploymentStep, StepStatus, Trigger,
 };
 pub use github_app::{GitHubApp, GitHubAppPolicy, GitHubDelivery};
-pub use health_check::{HealthCheck, PULSE_LENGTH, PULSE_STRIP_LENGTH};
+pub use health_check::{HealthCheck, PULSE_LENGTH, PULSE_STRIP_LENGTH, UPTIME_DAYS};
 pub use oauth::{OAuthClient, OAuthCode, OAuthGrant, OAuthToken};
 pub use passkey::Passkey;
 pub use release::{RELEASES_KEPT, Release, ReleaseFactory, artifact_digest, short_sha};

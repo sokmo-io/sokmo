@@ -49,14 +49,13 @@ const TYPICAL_RUNS: i64 = 10;
 const TYPICAL_RUNS_MIN: usize = 3;
 
 /// A step as the deployment page and the site page's timeline show it.
-#[derive(Serialize)]
+#[derive(db::FromRow, Serialize)]
 pub(crate) struct StepRow {
     position: i16,
     key: String,
     label: String,
     command: String,
     status: StepStatus,
-    output: String,
     /// `null` until the step starts, and for skipped steps.
     started_at: Option<Timestamp>,
     /// `null` until the step ends.
@@ -69,15 +68,13 @@ pub(crate) struct StepRow {
 
 #[derive(Serialize)]
 struct LogLine {
-    /// The line number, from 1. Stable while a deploy runs: lines are only ever added at the end.
+    /// The line number in this snapshot, from 1.
     n: usize,
     /// When the line was written, as an ISO 8601 timestamp...
     t: Timestamp,
     msg: String,
     /// The step the line belongs to.
     step_key: String,
-    level: LogKind,
-    /// The same as `level`; kept for the current page.
     kind: LogKind,
 }
 
@@ -110,10 +107,9 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut deployment: Depl
     let steps = redacted_steps(&deployment, &deployment.site).await?;
     let log = log(&deployment, &steps);
     let cause = cause(&deployment, &steps);
-    let can_deploy = user.can(SitePolicy::deploy, &*deployment.site).await?;
+    let deploy_site = deployment.site.clone();
     let site = SiteDetail::from(&*deployment.site);
-    let typical = typical_durations(&deployment, &steps).await?;
-    let steps = step_rows(&deployment, steps, &typical);
+    let steps = step_rows(&deployment, steps.into_iter().map(StepRow::from).collect()).await?;
 
     head::merge(Head::new().title(format!("Deploy {} · {}", deployment.release.short_sha(), site.name)));
 
@@ -124,7 +120,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut deployment: Depl
             site,
             steps,
             log,
-            can_deploy,
+            can_deploy => inertia::lazy(async move || user.can(SitePolicy::deploy, &*deploy_site).await),
             if let Some(cause) = cause {
                 cause,
             }
@@ -132,7 +128,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut deployment: Depl
     ))
 }
 
-/// The deploy log, rebuilt from the steps: each step's start, its output, and how it ended...
+/// Send a snapshot: a running step can replace output and a failure reclassifies earlier lines as errors.
 fn log(deployment: &Deployment, steps: &[DeploymentStep]) -> Vec<LogLine> {
     let Some(started_at) = deployment.started_at else {
         return Vec::new();
@@ -142,7 +138,13 @@ fn log(deployment: &Deployment, steps: &[DeploymentStep]) -> Vec<LogLine> {
     let mut elapsed_ms: i64 = 0;
 
     for step in steps.iter().filter(|step| step.status != StepStatus::Pending) {
-        let (start, end) = step_clock(started_at, elapsed_ms, step);
+        let (start, end) = step_clock(
+            started_at,
+            elapsed_ms,
+            step.started_at,
+            step.finished_at,
+            step.duration_ms,
+        );
         let duration_ms = i64::from(step.duration_ms.unwrap_or_default());
         elapsed_ms += duration_ms;
         let mut push = |t: Timestamp, msg: String, kind: LogKind| {
@@ -151,7 +153,6 @@ fn log(deployment: &Deployment, steps: &[DeploymentStep]) -> Vec<LogLine> {
                 t,
                 msg,
                 step_key: step.key.clone(),
-                level: kind,
                 kind,
             });
         };
@@ -192,18 +193,16 @@ fn log(deployment: &Deployment, steps: &[DeploymentStep]) -> Vec<LogLine> {
     lines
 }
 
-fn clock(started_at: Timestamp, elapsed_ms: i64) -> Timestamp {
-    started_at.plus(elapsed_ms.milliseconds())
-}
-
-/// When a step started and ended: as recorded, or, for steps recorded before the times were,
-/// counted on from the deploy's start by the durations of the steps before it.
-fn step_clock(deploy_started_at: Timestamp, elapsed_ms: i64, step: &DeploymentStep) -> (Timestamp, Timestamp) {
-    let start = step.started_at.unwrap_or_else(|| clock(deploy_started_at, elapsed_ms));
-    let end = step
-        .finished_at
-        .unwrap_or_else(|| start.plus(i64::from(step.duration_ms.unwrap_or_default()).milliseconds()));
-
+/// Fall back to elapsed durations for deployments recorded before steps had timestamps.
+fn step_clock(
+    deploy_started_at: Timestamp,
+    elapsed_ms: i64,
+    started_at: Option<Timestamp>,
+    finished_at: Option<Timestamp>,
+    duration_ms: Option<i32>,
+) -> (Timestamp, Timestamp) {
+    let start = started_at.unwrap_or_else(|| deploy_started_at.plus(elapsed_ms.milliseconds()));
+    let end = finished_at.unwrap_or_else(|| start.plus(i64::from(duration_ms.unwrap_or_default()).milliseconds()));
     (start, end)
 }
 
@@ -217,50 +216,57 @@ async fn redacted_steps(deployment: &Deployment, site: &Site) -> laravel::Result
     Ok(steps)
 }
 
-/// The deployment's steps with their times and typical durations: two queries.
-pub(crate) async fn step_timeline(deployment: &Deployment, site: &Site) -> laravel::Result<Vec<StepRow>> {
-    let steps = redacted_steps(deployment, site).await?;
-    let typical = typical_durations(deployment, &steps).await?;
-
-    Ok(step_rows(deployment, steps, &typical))
+/// The site timeline never needs to fetch or redact the deployment's log.
+pub(crate) async fn step_timeline(deployment: &Deployment) -> laravel::Result<Vec<StepRow>> {
+    let id = i64::try_from(deployment.id)?;
+    let steps = db::query!(
+        "SELECT position, key, label, command, status, started_at, finished_at, duration_ms,
+                NULL::bigint AS typical_duration_ms
+         FROM deployment_steps WHERE deployment_id = {id} ORDER BY position"
+    )
+    .select_as()
+    .await?;
+    step_rows(deployment, steps).await
 }
 
-/// The steps with their times, and how long each usually takes on this site.
-fn step_rows(deployment: &Deployment, steps: Vec<DeploymentStep>, typical: &HashMap<String, i64>) -> Vec<StepRow> {
-    let mut elapsed_ms: i64 = 0;
+impl From<DeploymentStep> for StepRow {
+    fn from(step: DeploymentStep) -> Self {
+        Self {
+            position: step.position,
+            key: step.key,
+            label: step.label,
+            command: step.command,
+            status: step.status,
+            started_at: step.started_at,
+            finished_at: step.finished_at,
+            duration_ms: step.duration_ms,
+            typical_duration_ms: None,
+        }
+    }
+}
 
-    steps
-        .into_iter()
-        .map(|step| {
-            let (started_at, finished_at) = match (deployment.started_at, step.status) {
-                (_, StepStatus::Pending | StepStatus::Skipped) | (None, _) => (step.started_at, step.finished_at),
-                (Some(deploy_started_at), status) => {
-                    let (start, end) = step_clock(deploy_started_at, elapsed_ms, &step);
-                    elapsed_ms += i64::from(step.duration_ms.unwrap_or_default());
-                    (Some(start), (status != StepStatus::Running).then_some(end))
-                }
-            };
+async fn step_rows(deployment: &Deployment, mut steps: Vec<StepRow>) -> laravel::Result<Vec<StepRow>> {
+    let typical = typical_durations(deployment, &steps).await?;
+    let mut elapsed_ms = 0;
+    for step in &mut steps {
+        step.typical_duration_ms = typical.get(&step.key).copied();
+        let Some(started) = deployment.started_at else { continue };
+        if matches!(step.status, StepStatus::Pending | StepStatus::Skipped) {
+            continue;
+        }
 
-            StepRow {
-                typical_duration_ms: typical.get(&step.key).copied(),
-                started_at,
-                finished_at,
-                position: step.position,
-                key: step.key,
-                label: step.label,
-                command: step.command,
-                status: step.status,
-                output: step.output,
-                duration_ms: step.duration_ms,
-            }
-        })
-        .collect()
+        let (start, end) = step_clock(started, elapsed_ms, step.started_at, step.finished_at, step.duration_ms);
+        elapsed_ms += i64::from(step.duration_ms.unwrap_or_default());
+        step.started_at = Some(start);
+        step.finished_at = (step.status != StepStatus::Running).then_some(end);
+    }
+    Ok(steps)
 }
 
 /// The median time of each step key over the site's last [`TYPICAL_RUNS`] successful runs of it
 /// in other deploys, in one query for all keys. Keys with fewer than [`TYPICAL_RUNS_MIN`] runs are
 /// left out.
-async fn typical_durations(deployment: &Deployment, steps: &[DeploymentStep]) -> laravel::Result<HashMap<String, i64>> {
+async fn typical_durations(deployment: &Deployment, steps: &[StepRow]) -> laravel::Result<HashMap<String, i64>> {
     let keys: Vec<&str> = steps.iter().map(|step| step.key.as_str()).collect();
     if keys.is_empty() {
         return Ok(HashMap::new());

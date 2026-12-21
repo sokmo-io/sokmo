@@ -382,7 +382,6 @@ async fn a_rolled_back_deployment_explains_the_cause(app: Application) -> larave
                 .equals("label", "Check the site is up")
                 .has("command")
                 .equals("status", "failed")
-                .has("output")
                 .equals("duration_ms", 1150)
                 .equals("started_at", "2026-12-19T11:46:05.18Z")
                 .equals("finished_at", "2026-12-19T11:46:06.33Z")
@@ -396,7 +395,6 @@ async fn a_rolled_back_deployment_explains_the_cause(app: Application) -> larave
                 .equals("t", "2026-12-19T11:46:00Z")
                 .has("msg")
                 .equals("step_key", "download")
-                .equals("level", "info")
                 .equals("kind", "info")
         })
         .scope("cause", |cause| {

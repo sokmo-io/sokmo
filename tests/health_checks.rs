@@ -4,6 +4,7 @@ use app::actions::health;
 use app::models::{HealthCheck, Site, SiteStatus};
 use laravel::model::update;
 use laravel::testing::prelude::*;
+use serde_json::json;
 use sokmo_engine::{FakeHealth, FakeHealthChecker};
 
 #[laravel::test]
@@ -55,12 +56,16 @@ async fn deploying_and_undeployed_sites_are_left_alone(app: Application) -> lara
 }
 
 #[laravel::test]
-async fn only_the_last_sixty_checks_are_kept(_app: Application) -> laravel::Result<()> {
+async fn the_calendar_keeps_both_days_when_the_pulse_prunes_yesterday(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
     let (_, team) = support::owner().await?;
     let (site, _) = support::site_with_releases(&team, 1).await?;
     let checker = FakeHealthChecker::always(200);
 
-    for _ in 0..62 {
+    health::check_all(&checker).await?;
+    health::check_all(&FakeHealthChecker::always(503)).await?;
+    app.travel(1.days());
+    for _ in 0..60 {
         health::check_all(&checker).await?;
     }
 
@@ -71,6 +76,30 @@ async fn only_the_last_sixty_checks_are_kept(_app: Application) -> laravel::Resu
         .await?;
     assert_eq!(ids.len(), 60);
     assert_eq!(ids[59] - ids[0], 59);
+    assert!(
+        !site
+            .health_checks()
+            .filter(HealthCheck::status_code.eq(503))
+            .exists()
+            .await?
+    );
+
+    app.assert_database_count("site_uptime_days", 2).await;
+    for (checks, passed) in [(2, 1), (60, 60)] {
+        app.assert_database_has(
+            "site_uptime_days",
+            json!({"site_id":site.id, "checks":checks, "passed":passed}),
+        )
+        .await;
+    }
+    let days = app::http::daily::uptime_days(site.id).await?;
+    assert_eq!(days[88].percent, Some(50.0));
+    assert_eq!(days[89].percent, Some(100.0));
+
+    app.travel(89.days());
+    health::prune_uptime_days().await?;
+    app.assert_database_count("site_uptime_days", 1).await;
+    assert_eq!(app::http::daily::uptime_days(site.id).await?[0].percent, Some(100.0));
 
     Ok(())
 }

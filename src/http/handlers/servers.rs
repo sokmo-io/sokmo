@@ -343,26 +343,25 @@ pub async fn show(
             .collect(),
     });
     let mut databases = Vec::new();
+    let mut hosted_names = std::collections::HashSet::new();
     if server.role == ServerRole::Database {
         let hosted = server
             .hosted_databases()
             .filter(Site::team_id.eq(server.team_id))
+            .with(Site::server)
             .order_by(Site::name)
             .get()
             .await?;
-        if !hosted.is_empty() {
-            let sizes = crate::actions::databases::sizes(&server).await.unwrap_or_default();
-            for site in hosted {
-                let name = site.database_name();
-                let app_server = Server::find(site.server_id).await?.map(|app| app.name);
-                databases.push(serde_json::json!({
-                    "name":name, "bytes":sizes.get(&name),
-                    "site_id":site.public_id, "site_name":site.name,
-                    "app_server":app_server, "network":site.database_network
-                }));
-            }
+        for site in hosted {
+            let name = site.database_name();
+            databases.push(serde_json::json!({
+                "name": name, "site_id": site.public_id, "site_name": site.name,
+                "app_server": site.server.name, "network": site.database_network
+            }));
+            hosted_names.insert(name);
         }
     }
+    let database_server = (!hosted_names.is_empty()).then(|| server.clone());
     let required = server.required_agent().await?;
     head::merge(Head::new().title(&server.name));
 
@@ -373,6 +372,13 @@ pub async fn show(
             steps,
             sites,
             databases,
+            if let Some(host) = database_server {
+                database_sizes => inertia::optional(async move || {
+                    let mut sizes = crate::actions::databases::sizes(&host).await.unwrap_or_default();
+                    sizes.retain(|name, _| hosted_names.contains(name));
+                    sizes
+                }),
+            }
             if let Some(metrics) = &metrics {
                 metrics,
             }

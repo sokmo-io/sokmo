@@ -1,7 +1,9 @@
 //! The minute-by-minute `/up` check of every live site: the pulse on the site page.
 
-use laravel::model::{create, update};
+use laravel::db;
+use laravel::model::update;
 use laravel::task;
+use laravel::time::{Dates, ToSpan};
 use sokmo_engine::HealthChecker;
 
 use crate::models::{HealthCheck, PULSE_LENGTH, Site, SiteStatus};
@@ -38,13 +40,7 @@ pub async fn check_all(health: &dyn HealthChecker) -> laravel::Result<()> {
             Err(_) => (0, None),
         };
 
-        create!(HealthCheck {
-            site_id: site.id,
-            status_code,
-            response_ms,
-            checked_at: laravel::now(),
-        })
-        .await?;
+        record(site.id, status_code, response_ms).await?;
 
         let status = if status_code == 200 {
             SiteStatus::Up
@@ -72,6 +68,35 @@ pub async fn check_all(health: &dyn HealthChecker) -> laravel::Result<()> {
         prune(site.id).await?;
     }
 
+    Ok(())
+}
+
+/// Keep the pulse and the calendar in sync in a single round trip.
+async fn record(site_id: u64, status_code: i32, response_ms: Option<i32>) -> laravel::Result<()> {
+    let site_id = i64::try_from(site_id)?;
+    let checked_at = laravel::now().timestamp();
+    db::query!(
+        "WITH recorded AS (
+            INSERT INTO health_checks (site_id, status_code, response_ms, checked_at)
+            VALUES ({site_id}, {status_code}, {response_ms}, {checked_at})
+            RETURNING site_id, checked_at, status_code
+        )
+        INSERT INTO site_uptime_days (site_id, day, checks, passed)
+        SELECT site_id, checked_at::date, 1, (status_code = 200)::int FROM recorded
+        ON CONFLICT (site_id, day) DO UPDATE SET
+            checks = site_uptime_days.checks + 1,
+            passed = site_uptime_days.passed + EXCLUDED.passed"
+    )
+    .statement()
+    .await?;
+    Ok(())
+}
+
+pub async fn prune_uptime_days() -> laravel::Result<()> {
+    let first = laravel::now().minus((crate::models::UPTIME_DAYS - 1).days()).date();
+    db::query!("DELETE FROM site_uptime_days WHERE day < {first}")
+        .statement()
+        .await?;
     Ok(())
 }
 

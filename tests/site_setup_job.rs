@@ -336,14 +336,24 @@ async fn remote_setup_probes_falls_back_reads_and_revokes_on_confirmed_delete(ap
         page.reload_only(&["database"]).await.equals("database.facts.tables", 2);
         runner.on_key(
             "database.sizes",
-            FakeResponse::ok().stdout(format!("{}|2048", site.database_name())),
+            FakeResponse::ok()
+                .stdout(format!("{}|2048", site.database_name()))
+                .stdout("unrelated|4096"),
         );
-        app.get(format!("/servers/{}", db.public_id))
-            .acting_as(&owner)
+        let before = runner.history().len();
+        let response = app.get(format!("/servers/{}", db.public_id)).acting_as(&owner).await;
+        response.assert_ok();
+        let page = response.assert_inertia();
+        page.component("Servers/Show")
+            .equals("databases.0.site_id", site.public_id)
+            .equals("databases.0.app_server", &web.name)
+            .missing("database_sizes");
+        assert_eq!(runner.history().len(), before);
+        page.reload_only(&["database_sizes"])
             .await
-            .assert_inertia()
-            .equals("databases.0.bytes", 2048)
-            .equals("databases.0.site_id", site.public_id);
+            .equals("database_sizes", serde_json::json!({(site.database_name()): 2048}))
+            .missing("databases");
+        assert_eq!(runner.history().len(), before + 1);
         assert!(
             runner
                 .history()

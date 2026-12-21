@@ -1,7 +1,7 @@
 import { previewDeploy } from '@/components/deploy/DeployDialog';
 import { Menu } from '@/components/Menu';
 import { usePermissions } from '@/hooks/usePermissions';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { StatusPill } from '@/components/Badge';
 import { Button } from '@/components/Button';
@@ -10,17 +10,14 @@ import { DeployRail, type RailEvent, type RailRelease } from '@/components/deplo
 import { Elapsed, useNow } from '@/components/deploy/Elapsed';
 import { goToLines, LOG_LINES_EVENT, lineNumber, LogViewer, parseLineHash } from '@/components/deploy/LogViewer';
 import { StepTimeline } from '@/components/deploy/StepTimeline';
-import { normaliseLog, type DeployLogLine, type DeployStep } from '@/components/deploy/types';
 import { PageHeader } from '@/components/PageHeader';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { cn } from '@/lib/cn';
 import { clock24, formatClock, formatDuration, shortSha } from '@/lib/format';
 import { isHostKeyMismatch } from '@/lib/hostKey';
 import { deploymentLook } from '@/lib/status';
-import type { DeploymentCause, DeploymentDetail, SiteDetail } from '@/types/models';
+import type { DeploymentCause, DeploymentDetail, DeploymentStep, LogLine, SiteDetail } from '@/types/models';
 
-type DeploymentStep = DeployStep;
-type LogLine = DeployLogLine;
 import type { DeploymentShowPageProps } from '@/types/pages';
 
 function parse(value: string | null | undefined): Date | null {
@@ -348,22 +345,14 @@ function mentionsGitHubApp(cause: DeploymentCause): boolean {
     return /github app/i.test(`${cause.summary} ${cause.detail ?? ''}`);
 }
 
-export default function DeploymentsShow({
-    deployment,
-    site,
-    steps,
-    log: rawLog,
-    cause,
-    can_deploy,
-}: DeploymentShowPageProps) {
+export default function DeploymentsShow({ deployment, site, steps, log, cause, can_deploy }: DeploymentShowPageProps) {
     const canDeploy = can_deploy === true;
     const { manage } = usePermissions();
     const broken = deployment.status === 'failed' || deployment.status === 'rolled_back';
     const live = deployment.status === 'queued' || deployment.status === 'running';
     const rolledBack = deployment.status === 'rolled_back';
     const look = deploymentLook(deployment);
-    const ordered = [...(steps as DeployStep[])].sort((a, b) => a.position - b.position);
-    const log = useMemo(() => normaliseLog(rawLog as DeployLogLine[]), [rawLog]);
+    const ordered = [...steps].sort((a, b) => a.position - b.position);
     const why = broken ? normaliseCause(cause) : null;
     const outcome =
         deployment.restored_healthy === false

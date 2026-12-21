@@ -258,7 +258,6 @@ export interface DeploymentStep {
     label: string;
     command?: string | null;
     status: StepStatus;
-    output?: string | null;
     duration_ms?: number | null;
     started_at?: Timestamp | null;
     finished_at?: Timestamp | null;
@@ -273,7 +272,6 @@ export interface LogLine {
     /** The line's number in the whole log, for #L links. */
     n?: number;
     step_key?: string | null;
-    level?: LogKind;
 }
 
 export interface DeploymentCause {

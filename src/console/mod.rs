@@ -12,6 +12,12 @@ fn schedule(schedule: &mut Schedule) {
     schedule.call(crate::actions::oauth::prune).name("oauth.prune").daily();
 
     schedule
+        .call(health::prune_uptime_days)
+        .name("sites.prune-uptime-days")
+        .daily()
+        .without_overlapping_for(5.minutes());
+
+    schedule
         .call(check_sites)
         .name("sites.health-checks")
         .every_minute()

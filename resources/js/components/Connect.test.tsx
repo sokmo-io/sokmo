@@ -421,19 +421,38 @@ it('pastes a new key when none are saved and includes the server port in the tes
     }
 });
 
-it('shows hosted database sizes and links each site from the database server', () => {
-    const html = renderToStaticMarkup(
-        <Show
-            server={{ ...server, status: 'ready', role: 'database' }}
-            databases={[{ name: 'shop_2', bytes: 1048576, site_id: 'web', site_name: 'Shop' }]}
-            sites={[]}
-            steps={[]}
-            can_manage
-        />,
-    );
-    expect(html).toContain('shop_2');
-    expect(html).toContain('href="/sites/web?tab=database"');
-    expect(html).toContain('Shop');
-    expect(html).not.toContain('Size unavailable');
-    expect(html).not.toContain('Add a site');
+it.each([390, 1440])('shows hosted sites before loading their sizes at %i px', (width) => {
+    const previous = window.innerWidth;
+    window.innerWidth = width;
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const reload = vi.spyOn(router, 'reload').mockImplementation(() => {});
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    const props = {
+        server: { ...server, status: 'ready', role: 'database' } as ServerDetail,
+        databases: [{ name: 'shop_2', site_id: 'web', site_name: 'Shop' }],
+        sites: [],
+        steps: [],
+        can_manage: true,
+    };
+    try {
+        act(() => root.render(<Show {...props} />));
+        expect(container.querySelector('a[href="/sites/web?tab=database"]')?.textContent).toBe('Shop');
+        expect(container.textContent).toContain('shop_2');
+        expect(container.textContent).toContain('Loading size…');
+        expect(container.textContent).not.toContain('Add a site');
+        expect(reload).toHaveBeenCalledWith({ only: ['database_sizes'] });
+
+        act(() => root.render(<Show {...props} database_sizes={{ shop_2: 1048576 }} />));
+        expect(container.textContent).toContain('1.0 MB');
+        act(() => root.render(<Show {...props} database_sizes={{}} />));
+        expect(container.textContent).toContain('Size unavailable');
+        expect(reload).toHaveBeenCalledTimes(1);
+    } finally {
+        act(() => root.unmount());
+        container.remove();
+        window.innerWidth = previous;
+        reload.mockRestore();
+        vi.unstubAllGlobals();
+    }
 });

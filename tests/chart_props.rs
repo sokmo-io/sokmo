@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use app::models::{
-    AccessToken, ActorType, AuditLog, Deployment, DeploymentStatus, HealthCheck, Provider, Release, Server, Site,
-    StepStatus, Team, TokenScope, User,
+    AccessToken, ActorType, AuditLog, Deployment, DeploymentStatus, Provider, Release, Server, Site, StepStatus, Team,
+    TokenScope, User,
 };
 use laravel::db;
 use laravel::model::create;
@@ -77,14 +77,16 @@ async fn deploy(
         .await
 }
 
-async fn check(site: &Site, status_code: i32, at: Timestamp) -> laravel::Result<HealthCheck> {
-    create!(HealthCheck {
-        site,
-        status_code,
-        response_ms: Some(120),
-        checked_at: at,
-    })
-    .await
+async fn uptime(site: &Site, ago: i64, checks: i32, passed: i32) -> laravel::Result<()> {
+    let site_id = i64::try_from(site.id)?;
+    let day = laravel::now().minus(ago.days()).date();
+    db::query!(
+        "INSERT INTO site_uptime_days (site_id, day, checks, passed)
+         VALUES ({site_id}, {day}, {checks}, {passed})"
+    )
+    .statement()
+    .await?;
+    Ok(())
 }
 
 /// An MCP call by `token` as the audit log records it. `token_id: None` is a call logged before
@@ -165,6 +167,60 @@ async fn a_team_without_deploys_gets_14_empty_days(app: Application) -> laravel:
 }
 
 #[laravel::test]
+async fn a_pulse_reload_skips_unrequested_site_and_shared_queries(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let queries = Arc::new(AtomicUsize::new(0));
+    let counted = queries.clone();
+    db::listen(move |query| {
+        if [
+            "site_uptime_days",
+            "site_ssh_keys",
+            "deployments",
+            "daemons",
+            "releases",
+        ]
+        .iter()
+        .any(|table| query.sql.contains(table))
+        {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let response = app.get(format!("/sites/{}", site.public_id)).acting_as(&user).await;
+    response.assert_ok();
+    let page = response.assert_inertia();
+    page.component("Sites/Show")
+        .has("uptime_days")
+        .has("ssh_access")
+        .has("palette");
+    assert!(queries.swap(0, Ordering::SeqCst) > 0);
+
+    page.reload_only(&["pulse"])
+        .await
+        .has("pulse")
+        .missing("site")
+        .missing("uptime_days")
+        .missing("ssh_access")
+        .missing("env_keys")
+        .missing("deployments")
+        .missing("latest_steps")
+        .missing("rollback_target")
+        .missing("releases_kept")
+        .missing("teams")
+        .missing("palette")
+        .missing("fleet");
+    assert_eq!(queries.load(Ordering::SeqCst), 0);
+
+    page.reload_only(&["uptime_days", "fleet"])
+        .await
+        .has_count("uptime_days", 90)
+        .has("fleet.counts");
+    assert!(queries.load(Ordering::SeqCst) > 0);
+    Ok(())
+}
+
+#[laravel::test]
 async fn the_site_page_has_uptime_per_day_for_the_last_90_days(app: Application) -> laravel::Result<()> {
     app.travel_to(now());
     let (user, team) = support::owner().await?;
@@ -172,17 +228,12 @@ async fn the_site_page_has_uptime_per_day_for_the_last_90_days(app: Application)
     let (neighbour, _) = support::site_with_releases(&team, 1).await?;
     let (elsewhere, _) = support::site_with_releases(&Team::factory().create().await?, 1).await?;
 
-    for status_code in [200, 200, 200, 500] {
-        check(&site, status_code, now()).await?;
-    }
-    for status_code in [200, 0, 503] {
-        check(&site, status_code, days_ago(2)).await?;
-    }
-    check(&site, 200, days_ago(89)).await?;
-    // Before the window, and other sites' checks.
-    check(&site, 500, days_ago(90)).await?;
-    check(&neighbour, 500, now()).await?;
-    check(&elsewhere, 500, now()).await?;
+    uptime(&site, 0, 4, 3).await?;
+    uptime(&site, 2, 3, 1).await?;
+    uptime(&site, 89, 1, 1).await?;
+    uptime(&site, 90, 1, 0).await?;
+    uptime(&neighbour, 0, 1, 0).await?;
+    uptime(&elsewhere, 0, 1, 0).await?;
 
     let response = app.get(format!("/sites/{}", site.public_id)).acting_as(&user).await;
     response.assert_ok();
@@ -268,7 +319,6 @@ async fn the_site_page_has_the_latest_deploys_steps_as_the_deployment_page_has_t
             "label": "build",
             "command": "run build",
             "status": "ok",
-            "output": "",
             "started_at": "2026-12-20T14:55:00Z",
             "finished_at": "2026-12-20T14:55:01.5Z",
             "duration_ms": 1500,
@@ -489,7 +539,7 @@ async fn add_days(
             duration_ms: Some(1000),
         })
         .await?;
-        check(site, 200, days_ago(ago)).await?;
+        uptime(site, ago, 1, 1).await?;
         let token = AccessToken::issue(user, &format!("token-{ago}"), TokenScope::Read)
             .await?
             .token;

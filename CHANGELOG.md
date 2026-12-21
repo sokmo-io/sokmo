@@ -7,6 +7,11 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+The uptime calendar keeps daily totals for 90 UTC days, even after checks leave the live pulse.
+
+Panel refreshes skip unrequested site and navigation queries. Deployments send log output once,
+and database servers show hosted sites while sizes load in the background.
+
 Work towards v0.1. Everything below has been tested end to end on DigitalOcean droplets.
 
 ### Servers

@@ -21,34 +21,40 @@ impl inertia::Middleware for HandleInertiaRequests {
             });
         };
 
-        let team = Team::find(user.current_team_id).await?.map(|team| TeamSummary {
-            id: team.public_id,
-            name: team.name,
-        });
-        let teams: Vec<TeamOption> = user
-            .teams()
-            .joined()
-            .query(|teams| teams.order_by(Team::name).order_by(Team::id))
-            .get()
-            .await?
-            .into_iter()
-            .map(|membership| TeamOption {
-                id: membership.model.public_id,
-                name: membership.model.name,
-                role: membership.join.role,
-            })
-            .collect();
-        let counts = FleetCounts::for_team(user.current_team_id).await?;
-        let overall = counts.overall(user.current_team_id).await?;
-        let palette = Palette::for_team(user.current_team_id).await?;
+        let team_id = user.current_team_id;
+        let auth = Auth {
+            user: Some(UserSummary {
+                id: user.id,
+                name: user.name.clone(),
+                email: user.email.clone(),
+            }),
+        };
 
         Ok(props! {
             panel_version => env!("CARGO_PKG_VERSION"),
-            auth => Auth { user: Some(UserSummary { id: user.id, name: user.name, email: user.email }) },
-            team,
-            teams,
-            fleet => Fleet { overall, counts },
-            palette,
+            auth,
+            team => inertia::lazy(async move || {
+                Team::find(team_id).await.map(|team| team.map(|team| TeamSummary {
+                    id: team.public_id,
+                    name: team.name,
+                }))
+            }),
+            teams => inertia::lazy(async move || {
+                let memberships = user.teams().joined()
+                    .query(|teams| teams.order_by(Team::name).order_by(Team::id))
+                    .get().await?;
+                Ok::<_, laravel::Error>(memberships.into_iter().map(|membership| TeamOption {
+                    id: membership.model.public_id,
+                    name: membership.model.name,
+                    role: membership.join.role,
+                }).collect::<Vec<_>>())
+            }),
+            fleet => inertia::lazy(async move || {
+                let counts = FleetCounts::for_team(team_id).await?;
+                let overall = counts.overall(team_id).await?;
+                Ok::<_, laravel::Error>(Fleet { overall, counts })
+            }),
+            palette => inertia::lazy(async move || Palette::for_team(team_id).await),
         })
     }
 

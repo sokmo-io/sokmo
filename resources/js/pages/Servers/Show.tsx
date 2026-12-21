@@ -74,6 +74,7 @@ export default function ServersShow({
     steps,
     sites,
     databases = [],
+    database_sizes,
     metrics,
     panel_ip_missing,
     can_manage,
@@ -181,6 +182,13 @@ export default function ServersShow({
     const startMessages = [startError, pageErrors?.server];
     const ssh = sshCommand(server.ip_address, server.ssh_port);
     const ready = server.status === 'ready';
+    const needsSizes = ready && server.role === 'database' && databases.length > 0 && database_sizes === undefined;
+    useEffect(() => {
+        if (needsSizes) {
+            router.reload({ only: ['database_sizes'] });
+        }
+    }, [server.id, needsSizes]);
+
     const canRetrust = canManage && Boolean(server.host_key_fingerprint);
     const orderedSites = [...sites].sort(
         (a, b) => siteRank(a) - siteRank(b) || a.name.localeCompare(b.name) || a.domain.localeCompare(b.domain),
@@ -378,7 +386,11 @@ export default function ServersShow({
                                         </p>
                                     </div>
                                     <span className="shrink-0 tabular-nums text-fg-muted">
-                                        {db.bytes === null ? 'Size unavailable' : formatBytes(db.bytes)}
+                                        {database_sizes === undefined
+                                            ? 'Loading size…'
+                                            : database_sizes[db.name] === undefined
+                                              ? 'Size unavailable'
+                                              : formatBytes(database_sizes[db.name])}
                                     </span>
                                 </li>
                             ))}

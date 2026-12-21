@@ -1,4 +1,4 @@
-//! Per-day series for the charts. Each series is one grouped query over its window, then one entry
+//! Per-day series for the charts. Each series is one query over its window, then one entry
 //! for every day of the window, so a quiet day is a zero (or `null`) rather than a gap. Days are UTC
 //! dates, like the rest of the panel's clock.
 
@@ -10,10 +10,10 @@ use laravel::time::civil::Date;
 use laravel::time::{Dates, Timestamp};
 use serde::Serialize;
 
+pub use crate::models::UPTIME_DAYS;
+
 /// How many days the overview's deploy chart and the agents page's call counts cover.
 pub const RECENT_DAYS: i64 = 14;
-/// How many days the site page's uptime calendar covers.
-pub const UPTIME_DAYS: i64 = 90;
 
 /// The last `days` days, oldest first and ending today, and the instant the first one starts.
 pub fn window(days: i64) -> laravel::Result<(Vec<Date>, Timestamp)> {
@@ -90,16 +90,13 @@ struct CheckCount {
 /// The site's uptime per day over the last [`UPTIME_DAYS`]. A check passes as the health check
 /// itself decides: a 200 answer.
 pub async fn uptime_days(site_id: u64) -> laravel::Result<Vec<UptimeDay>> {
-    let (dates, since) = window(UPTIME_DAYS)?;
+    let (dates, _) = window(UPTIME_DAYS)?;
+    let first = dates[0];
     let site_id = signed(site_id);
 
     let percents: HashMap<Date, f64> = db::query!(
-        "SELECT checked_at::date AS day,
-            COUNT(*) AS checks,
-            COUNT(*) FILTER (WHERE status_code = 200) AS passed
-        FROM health_checks
-        WHERE site_id = {site_id} AND checked_at >= {since}
-        GROUP BY day"
+        "SELECT day, checks, passed FROM site_uptime_days
+         WHERE site_id = {site_id} AND day >= {first}"
     )
     .select_as::<CheckCount>()
     .await?
