@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8">
+        <title>Sokmo — Fleet overview and site health</title>
+        <style>
+            @font-face {
+                font-family: 'Geist Variable';
+                font-weight: 100 900;
+                src: url('../../node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2') format('woff2');
+            }
+
+            /* Panel tokens from resources/css/app.css */
+            :root {
+                --s-canvas: #f3f4f6;
+                --s-fg: #12151a;
+                --s-fg-muted: #5e6573;
+                --s-line-strong: #c5c9d1;
+                --s-shadow-strong: rgb(18 21 26 / 0.14);
+            }
+
+            [data-theme="dark"] {
+                --s-canvas: #07080a;
+                --s-fg: #d7dce7;
+                --s-fg-muted: #8b93a3;
+                --s-line-strong: #353a45;
+                --s-shadow-strong: rgb(0 0 0 / 0.6);
+            }
+
+            body {
+                position: relative;
+                width: 2400px;
+                height: 1200px;
+                margin: 0;
+                background: var(--s-canvas);
+                color: var(--s-fg);
+                font-family: 'Geist Variable', system-ui, sans-serif;
+            }
+
+            header {
+                position: absolute;
+                top: 303px;
+                left: 100px;
+                width: 680px;
+            }
+
+            .logo {
+                display: block;
+                height: 84px;
+            }
+
+            h1 {
+                margin: 76px 0 0;
+                font-size: 98px;
+                font-weight: 570;
+                line-height: 104px;
+                letter-spacing: -0.045em;
+            }
+
+            p {
+                margin: 52px 0 0;
+                font-size: 36px;
+                line-height: 48px;
+                letter-spacing: -0.015em;
+                color: var(--s-fg-muted);
+            }
+
+            .desktop,
+            .phone {
+                position: absolute;
+                display: block;
+                box-shadow: 0 24px 60px -16px var(--s-shadow-strong);
+            }
+
+            .desktop {
+                top: 128px;
+                left: 844px;
+                width: 1280px;
+                border: 2px solid var(--s-line-strong);
+                border-radius: 16px;
+            }
+
+            .phone {
+                right: 100px;
+                bottom: 128px;
+                width: 340px;
+                border: 10px solid #171819;
+                outline: 2px solid var(--s-line-strong);
+                border-radius: 44px;
+            }
+        </style>
+    </head>
+    <body>
+        <header>
+            <img class="logo" alt="Sokmo">
+            <h1>Deploy Laravel<br>apps to your<br>own servers.</h1>
+            <p>
+                Rust and Go, PHP next &nbsp;·&nbsp; Health checks<br>
+                Automatic rollbacks &nbsp;·&nbsp; MCP for agents
+            </p>
+        </header>
+        <img class="desktop" alt="Fleet overview on desktop">
+        <img class="phone" alt="Site health and deployment controls on mobile">
+        <script>
+            const dark = new URLSearchParams(location.search).get('theme') === 'dark';
+            const theme = dark ? 'dark' : 'light';
+            document.documentElement.dataset.theme = theme;
+            document.querySelector('.logo').src = dark ? '../logo/sokmo-logo-white.svg' : '../logo/sokmo-logo.svg';
+            document.querySelector('.desktop').src = `shots/desktop-${theme}.png`;
+            document.querySelector('.phone').src = `shots/phone-${theme}.png`;
+        </script>
+    </body>
+</html>
