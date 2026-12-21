@@ -53,6 +53,64 @@ fn rejects_oversize_and_untrusted_fields() {
 }
 
 #[test]
+fn site_identity_fields_are_validated_before_registration() {
+    let mut site = spec(1);
+    site.user = Some("shop".into());
+    site.database = Some("shop_data".into());
+    assert!(validate(&site, &[], None).is_ok());
+    for field in ["user", "database"] {
+        for invalid in ["root", "postgres", "../shop", "shop\nother", ""] {
+            let mut body = serde_json::to_value(&site).unwrap();
+            body[field] = invalid.into();
+            let changed: SiteSpec = serde_json::from_value(body).unwrap();
+            assert!(changed.target().is_err(), "{field} = {invalid:?}");
+        }
+    }
+    for owner in ["", "../owner", "owner\nother", &"a".repeat(65)] {
+        assert!(
+            SiteSpec {
+                owner: owner.into(),
+                ..site.clone()
+            }
+            .target()
+            .is_err()
+        );
+    }
+    assert!(SiteSpec { id: 0, ..site.clone() }.target().is_err());
+    assert!(
+        validate(
+            &SiteSpec {
+                share_with: Some("missing".into()),
+                ..site
+            },
+            &[],
+            None
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn journal_cursors_are_bounded_opaque_tokens() {
+    use sokmo_engine::agent::valid_journal_cursor;
+    assert!(valid_journal_cursor("s=abc123;i=42;b=DEF"));
+    assert!(valid_journal_cursor(&"a".repeat(512)));
+    for invalid in [
+        "",
+        &"a".repeat(513),
+        "--follow",
+        "a b",
+        "a\nb",
+        "a\tb",
+        "a\0b",
+        "a/b",
+        "é",
+    ] {
+        assert!(!valid_journal_cursor(invalid), "{invalid:?}");
+    }
+}
+
+#[test]
 fn binds_identity_and_reserves_all_hostnames() {
     let records = [Record {
         site: spec(1),
@@ -63,6 +121,14 @@ fn binds_identity_and_reserves_all_hostnames() {
     assert!(validate(&spec(2), &records, None).is_ok());
     assert!(validate(&SiteSpec { workers: 3, ..spec(1) }, &records, None).is_ok());
     for invalid in [
+        SiteSpec {
+            database: Some("shop".into()),
+            ..spec(1)
+        },
+        SiteSpec {
+            share_with: Some("owner-2".into()),
+            ..spec(1)
+        },
         SiteSpec {
             owner: "other".into(),
             ..spec(1)
@@ -514,6 +580,9 @@ fn site_keys_refuse_a_shell_while_sshd_reads_keys_from_home() {
 fn ending_sessions_fails_when_a_session_will_not_die() {
     struct Stuck;
     impl Host for Stuck {
+        fn session_poll_interval(&self) -> std::time::Duration {
+            std::time::Duration::ZERO
+        }
         fn run(&self, _: &str, _: &[&str], _: &[u8], _: &[i32]) -> Result<String> {
             Ok(String::new())
         }

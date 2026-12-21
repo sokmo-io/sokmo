@@ -136,7 +136,7 @@ async fn list_servers_names_each_servers_provider(app: Application) -> laravel::
 
 #[laravel::test]
 async fn a_read_token_cannot_deploy(app: Application) -> laravel::Result<()> {
-    let _queue = queue::fake();
+    let queue = queue::fake();
     let (user, team) = support::owner().await?;
     let (site, _) = support::site_with_releases(&team, 1).await?;
     let token = AccessToken::issue(&user, "claude-read", TokenScope::Read).await?;
@@ -148,8 +148,8 @@ async fn a_read_token_cannot_deploy(app: Application) -> laravel::Result<()> {
     )
     .await;
 
-    let body = response.json();
-    assert!(body["error"].is_object(), "{body}");
+    response.assert_ok().assert_json_path("error.code", -32003);
+    queue.assert_nothing_pushed();
     assert_eq!(Deployment::query().count().await?, 0);
     app.assert_database_has(
         "audit_logs",
@@ -218,10 +218,7 @@ async fn a_deploy_token_deploys_a_build_by_its_exact_sha(app: Application) -> la
 async fn the_deploy_log_hides_the_sites_secrets(app: Application) -> laravel::Result<()> {
     let (user, team) = support::owner().await?;
     let (mut site, releases) = support::site_with_releases(&team, 1).await?;
-    update!(site {
-        environment: "APP_ENV=production\nSTRIPE_SECRET=sk_live_abcdef123\n"
-    })
-    .await?;
+    support::seed_secrets(&mut site).await?;
     let deployment = create!(Deployment {
         team_id: team.id,
         site: &site,
@@ -242,7 +239,11 @@ async fn the_deploy_log_hides_the_sites_secrets(app: Application) -> laravel::Re
         label: "Run migrations",
         command: "./app migrate --force",
         status: StepStatus::Failed,
-        output: "config: stripe=sk_live_abcdef123 env=production\n",
+        output: format!(
+            "config: key={} db={} env=production\n",
+            support::SECRET,
+            support::DATABASE_URL
+        ),
     })
     .await?;
     let token = AccessToken::issue(&user, "claude-read", TokenScope::Read).await?;
@@ -262,8 +263,23 @@ async fn the_deploy_log_hides_the_sites_secrets(app: Application) -> laravel::Re
         .as_str()
         .unwrap_or_default()
         .to_owned();
-    assert_eq!(output, "config: stripe=[redacted] env=production\n", "{body}");
-    assert!(!body.to_string().contains("sk_live_abcdef123"));
+    assert_eq!(
+        output, "config: key=[redacted] db=[redacted] env=production\n",
+        "{body}"
+    );
+    support::assert_no_secrets(&body);
+    for (tool, args) in [
+        ("list_sites", json!({})),
+        ("site_status", json!({"site_id":site.id})),
+        ("list_env", json!({"site_id":site.id})),
+    ] {
+        let response = mcp(&app, Some(&token.plain_text), call(tool, args)).await;
+        response.assert_ok().assert_json_path("result.isError", false);
+        support::assert_no_secrets(&response.json());
+    }
+    let logs = AuditLog::query().filter(AuditLog::team_id.eq(team.id)).get().await?;
+    assert!(logs.iter().any(|entry| entry.action == "deploy_log"));
+    support::assert_no_secrets(&json!(logs));
 
     Ok(())
 }
@@ -438,14 +454,15 @@ async fn environment_tools_list_only_metadata_and_require_an_admin_for_values(ap
     let reader = AccessToken::issue(&user, "read-env", TokenScope::Read).await?;
     let write = |args: Value| call("set_env", args);
     let get = |key: &str| call("get_env", json!({"site_id":site.id,"key":key}));
-    for (key, value) in [("APP_ENV", "staging-private"), ("API_KEY", "first-private")] {
+    for (key, value) in [("APP_ENV", "staging-private"), ("API_KEY", support::SECRET)] {
         let result = mcp(
             &app,
             Some(&admin.plain_text),
             write(json!({"site_id":site.id,"key":key,"value":value})),
         )
         .await;
-        result.assert_ok().assert_dont_see(value);
+        result.assert_ok();
+        assert!(!result.json().to_string().contains(value));
         assert_eq!(result.json()["result"]["structuredContent"]["key"], key);
     }
     let list = mcp(
@@ -454,9 +471,9 @@ async fn environment_tools_list_only_metadata_and_require_an_admin_for_values(ap
         call("list_env", json!({"site_id":site.id})),
     )
     .await;
-    list.assert_ok()
-        .assert_dont_see("staging-private")
-        .assert_dont_see("first-private");
+    list.assert_ok();
+    assert!(!list.json().to_string().contains("staging-private"));
+    support::assert_no_secrets(&list.json());
     assert_eq!(
         list.json()["result"]["structuredContent"],
         json!({"keys":[{"key":"APP_ENV","type":"config"},{"key":"API_KEY","type":"secret"}]})
@@ -474,7 +491,8 @@ async fn environment_tools_list_only_metadata_and_require_an_admin_for_values(ap
         write(json!({"site_id":site.id,"key":"APP_ENV","value":"x\nINJECTED=y"})),
     ] {
         let denied = mcp(&app, Some(&admin.plain_text), body).await;
-        denied.assert_dont_see("first-private");
+        denied.assert_ok();
+        support::assert_no_secrets(&denied.json());
         assert_eq!(denied.json()["result"]["isError"], true);
     }
     let saved = mcp(
@@ -498,7 +516,13 @@ async fn environment_tools_list_only_metadata_and_require_an_admin_for_values(ap
         log.meta.as_ref().and_then(|meta| meta.get("key")),
         Some(&json!("API_KEY"))
     );
-    assert!(!json!(log).to_string().contains("replacement"));
+    let logs = AuditLog::query().filter(AuditLog::team_id.eq(team.id)).get().await?;
+    assert!(
+        logs.iter()
+            .any(|log| log.action == "set_env" && log.result == "succeeded")
+    );
+    support::assert_no_secrets(&json!(logs));
+    assert!(!json!(logs).to_string().contains("replacement"));
     Ok(())
 }
 
@@ -526,7 +550,8 @@ async fn an_admin_token_still_requires_a_current_manager(app: Application) -> la
 async fn queue_tools_check_team_and_scope_and_retry_only_one_id(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);
     let (user, team) = support::owner().await?;
-    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let (mut site, _) = support::site_with_releases(&team, 1).await?;
+    support::seed_secrets(&mut site).await?;
     let name = site.database_name();
     create!(app::models::SiteDatabase {
         site: &site,
@@ -537,9 +562,15 @@ async fn queue_tools_check_team_and_scope_and_retry_only_one_id(app: Application
     let other = Site::factory().create().await?;
     let read = AccessToken::issue(&user, "queue-reader", TokenScope::Read).await?;
     let deploy = AccessToken::issue(&user, "queue-deployer", TokenScope::Deploy).await?;
-    runner.on_key("site.queue.status", sokmo_engine::FakeResponse::ok().stdout(
-        r#"{"state":"ready","queues":[{"queue":"high","pending":1,"reserved":2,"failed":0,"oldest_seconds":6}],"failed":[]}"#,
-    ));
+    runner.on_key(
+        "site.queue.status",
+        sokmo_engine::FakeResponse::ok().stdout(
+            json!({"state":"ready","queues":[{"queue":"high","pending":1,"reserved":2,"failed":1,"oldest_seconds":6}],
+            "failed":[{"job_id":"42","name":"SendMail","queue":"high","failed_at":"2026-12-01T00:00:00Z",
+                "error":format!("{} {}",support::SECRET,support::DATABASE_URL)}]})
+            .to_string(),
+        ),
+    );
     let retry = |site_id, job_id: &str| call("retry_failed_job", json!({"site_id":site_id, "job_id":job_id}));
     let denied = mcp(&app, Some(&read.plain_text), retry(site.id, "42")).await.json();
     assert_eq!(denied["error"]["code"], -32003);
@@ -555,6 +586,11 @@ async fn queue_tools_check_team_and_scope_and_retry_only_one_id(app: Application
     .await
     .json();
     assert_eq!(status["result"]["structuredContent"]["queues"][0]["pending"], 1);
+    assert_eq!(
+        status["result"]["structuredContent"]["failed"][0]["error"],
+        "[redacted] [redacted]"
+    );
+    support::assert_no_secrets(&status);
     let result = mcp(&app, Some(&deploy.plain_text), retry(site.id, "42")).await.json();
     assert_eq!(result["result"]["structuredContent"]["job_id"], "42");
     assert_eq!(runner.keys(), ["site.queue.status", "site.queue.retry"]);
@@ -671,14 +707,15 @@ async fn failed_journal_reads_redact_the_last_line(app: Application) -> laravel:
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "site.journal",
-        sokmo_engine::FakeResponse::exit(1).stderr("failure with secret-value"),
+        sokmo_engine::FakeResponse::exit(1).stderr(format!(
+            "failure with {} {}",
+            support::SECRET,
+            support::DATABASE_URL
+        )),
     );
     let (user, team) = support::owner().await?;
     let mut site = Site::factory().recycle(&team).create().await?;
-    update!(site {
-        environment: "API_KEY=secret-value"
-    })
-    .await?;
+    support::seed_secrets(&mut site).await?;
     let token = AccessToken::issue(&user, "logs", TokenScope::Read).await?;
     let response = mcp(
         &app,
@@ -686,7 +723,89 @@ async fn failed_journal_reads_redact_the_last_line(app: Application) -> laravel:
         call("app_log", json!({"site_id":site.id})),
     )
     .await;
-    response.assert_ok().assert_dont_see("secret-value");
-    assert!(response.json().to_string().contains("failure with [redacted]"));
+    response.assert_ok().assert_json_path("result.isError", true);
+    support::assert_no_secrets(&response.json());
+    assert!(
+        response
+            .json()
+            .to_string()
+            .contains("failure with [redacted] [redacted]")
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn rollback_only_accepts_a_kept_noncurrent_release_of_this_site(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (_, other) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 6).await?;
+    let (_, sibling) = support::site_with_releases(&team, 1).await?;
+    let (_, foreign) = support::site_with_releases(&other, 1).await?;
+    let token = AccessToken::issue(&owner, "rollback-bot", TokenScope::Deploy).await?;
+    let rollback = |id: u64| {
+        mcp(
+            &app,
+            Some(&token.plain_text),
+            call("rollback_site", json!({"site_id":site.id,"release_id":id})),
+        )
+    };
+    for (release, reason) in [
+        (&sibling[0], "not one of the 5 releases"),
+        (&foreign[0], "not one of the 5 releases"),
+        (&releases[0], "not one of the 5 releases"),
+        (&releases[5], "already serving"),
+    ] {
+        let response = rollback(release.id).await;
+        response.assert_ok().assert_json_path("result.isError", true);
+        assert!(
+            response.json()["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(reason)
+        );
+        assert_eq!(
+            Site::find_or_fail(site.id).await?.current_release_id,
+            site.current_release_id
+        );
+    }
+    queue.assert_nothing_pushed();
+    app.assert_database_empty("deployments").await;
+    let response = rollback(releases[4].id).await;
+    let deployment = site.deployments().first_or_fail().await?;
+    response
+        .assert_ok()
+        .assert_json_path("result.isError", false)
+        .assert_json_path("result.structuredContent.deployment_id", deployment.id);
+    assert_eq!(deployment.release_id, releases[4].id);
+    assert_eq!(deployment.status, app::models::DeploymentStatus::Queued);
+    queue.assert_pushed_times::<app::jobs::RunDeployment>(1);
+    app.assert_database_has(
+        "audit_logs",
+        json!({"team_id":team.id,"action":"rollback_site","target":site.domain,
+        "actor_type":"agent","actor_name":"rollback-bot","result":"succeeded"}),
+    )
+    .await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn revoking_a_working_bearer_token_returns_the_invalid_token_challenge(app: Application) -> laravel::Result<()> {
+    let (owner, _) = support::owner().await?;
+    let issued = AccessToken::issue(&owner, "reader", TokenScope::Read).await?;
+    let list = || mcp(&app, Some(&issued.plain_text), call("list_sites", json!({})));
+    list().await.assert_ok().assert_json_path("result.isError", false);
+    app.delete(format!("/agents/tokens/{}", issued.token.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_redirect_to("/agents");
+    app.assert_model_missing(&issued.token).await;
+    let issuer = app::actions::oauth::issuer();
+    list().await.assert_status(401).assert_header(
+        "www-authenticate",
+        &format!(
+            r#"Bearer resource_metadata="{issuer}/.well-known/oauth-protected-resource/mcp", error="invalid_token""#
+        ),
+    );
     Ok(())
 }

@@ -314,12 +314,14 @@ async fn the_environment_page_shows_keys_but_never_values(app: Application) -> l
         .acting_as(&owner)
         .await
         .assert_redirect_to(format!("/sites/{}?tab=environment&key=APP_ENV", shop.public_id));
-    let response = app.get(format!("/sites/{}", shop.public_id)).acting_as(&owner).await;
-
+    let response = support::assert_page_hides(
+        &app,
+        &owner,
+        &format!("/sites/{}", shop.public_id),
+        &["base64:", "postgres://"],
+    )
+    .await;
     response
-        .assert_ok()
-        .assert_dont_see("base64:")
-        .assert_dont_see("postgres://")
         .assert_inertia()
         .component("Sites/Show")
         .scope("site", |site| {
@@ -580,5 +582,76 @@ async fn deployment_and_site_show_the_saved_diagnosis(app: Application) -> larav
             .equals(&format!("{key}.findings.0.action"), "Free disk space.")
             .equals(&format!("{key}.restored_healthy"), false);
     }
+    Ok(())
+}
+
+#[laravel::test]
+async fn all_site_tabs_hide_secrets_and_remote_credentials(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let runner = support::FakeRemote::new().install(&app);
+    let mut site = Site::factory().recycle(&team).create().await?;
+    support::seed_secrets(&mut site).await?;
+    for tab in [
+        "overview",
+        "deployments",
+        "logs",
+        "environment",
+        "database",
+        "queue",
+        "settings",
+    ] {
+        let path = format!("/sites/{}?tab={tab}", site.public_id);
+        let response = support::assert_page_hides(
+            &app,
+            &owner,
+            &path,
+            &[support::SECRET, support::DATABASE_URL, "remote-password"],
+        )
+        .await;
+        response
+            .assert_inertia()
+            .component("Sites/Show")
+            .equals("site.id", site.public_id)
+            .equals("database_choice", "server")
+            .equals("env_keys.0.key", "API_KEY")
+            .equals("env_keys.1.key", "DATABASE_URL");
+    }
+
+    let name = site.database_name();
+    laravel::model::create!(app::models::SiteDatabase {
+        site: &site,
+        name: &name,
+        username: &name
+    })
+    .await?;
+    runner.on_key(
+        "site.database.status",
+        sokmo_engine::FakeResponse::ok().stdout(
+            json!({
+                "version":18,"bytes":2048,"connections":1,"tables":1,
+                "largest":[{"name": support::SECRET, "bytes":128}]
+            })
+            .to_string(),
+        ),
+    );
+    runner.on_key(
+        "site.queue.status",
+        sokmo_engine::FakeResponse::ok().stdout(
+            json!({
+                "state":"ready","queues":[],"failed":[{"job_id":"42","queue":"default","name":"SendMail",
+                "failed_at":"2026-12-01T00:00:00Z","error":support::DATABASE_URL}]
+            })
+            .to_string(),
+        ),
+    );
+    let page = app.get(format!("/sites/{}", site.public_id)).acting_as(&owner).await;
+    let data = page
+        .assert_ok()
+        .assert_inertia()
+        .reload_only(&["database", "queue_status"])
+        .await;
+    data.equals("database.facts.largest.0.name", "[redacted]")
+        .equals("queue_status.failed.0.error", "[redacted]");
+    support::assert_no_secrets(&json!(data.page().props));
     Ok(())
 }

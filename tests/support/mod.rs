@@ -2,6 +2,7 @@
 
 use app::models::{Release, Site, Team, TeamRole, User};
 use laravel::model::update;
+use laravel::testing::MakesHttpRequests;
 
 /// A user who belongs to their current team with the given role...
 pub async fn member(role: TeamRole) -> laravel::Result<(User, Team)> {
@@ -234,4 +235,56 @@ impl sokmo_engine::Runner for PausedCommand {
         }
         self.runner.run(command).await
     }
+}
+
+pub const SECRET: &str = "s3cr/et&x<y";
+pub const DATABASE_URL: &str = "postgres://shop:remote-password@10.0.0.8:5432/shop";
+
+pub async fn seed_secrets(site: &mut Site) -> laravel::Result<()> {
+    let host = app::models::Server::factory()
+        .recycle(&Team::find_or_fail(site.team_id).await?)
+        .create()
+        .role(app::models::ServerRole::Database)
+        .await?;
+    update!(site {
+        database: "server",
+        database_server_id: Some(host.id),
+        database_network: Some("private"),
+        environment: format!("API_KEY={SECRET}\nDATABASE_URL={DATABASE_URL}\n"),
+    })
+    .await?;
+    Ok(())
+}
+
+pub async fn assert_page_hides(
+    app: &laravel::Application,
+    user: &User,
+    path: &str,
+    secrets: &[&str],
+) -> laravel::testing::TestResponse {
+    let initial = app.get(path).acting_as(user).await;
+    let page = initial.assert_ok().assert_inertia();
+    let response = app
+        .get(path)
+        .acting_as(user)
+        .header("X-Inertia", "true")
+        .header("X-Inertia-Version", &page.page().version)
+        .await;
+    response.assert_ok().assert_header("x-inertia", "true");
+    let decoded = response.json().to_string();
+    for secret in secrets {
+        assert!(!decoded.contains(secret), "secret leaked on {path}");
+    }
+    response
+}
+
+pub fn assert_no_secrets(body: &serde_json::Value) {
+    let decoded = body.to_string();
+    for secret in [SECRET, DATABASE_URL, "remote-password"] {
+        assert!(!decoded.contains(secret), "site credentials leaked");
+    }
+}
+
+pub fn single_health_attempt() -> laravel::Application {
+    app::testing::configure().with_env("SOKMO_HEALTH_TIMEOUT", "0").create()
 }

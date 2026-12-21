@@ -95,7 +95,7 @@ impl RunDeployment {
         }
         drop(connection);
 
-        let (ending, stored) = match result {
+        let (mut ending, stored) = match result {
             Ok(done) => done,
             Err(reason) => {
                 let first = sink.steps.first().map(|step| step.key.clone()).unwrap_or_default();
@@ -151,6 +151,7 @@ impl RunDeployment {
         })
         .await?;
 
+        ending.reason = ending.reason.map(|reason| sink.redactor.redact(&reason));
         record(&deployment, &release, is_rollback, &ending).await?;
         notifications::deploy_finished(
             &deployment,

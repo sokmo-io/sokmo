@@ -54,9 +54,15 @@ async fn steps(deployment: &Deployment) -> laravel::Result<Vec<DeploymentStep>> 
 #[laravel::test]
 async fn a_passing_deploy_switches_the_site_to_the_release(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);
-    let (site, releases, deployment, http) = queued_deploy(&app).await?;
+    let (mut site, releases, deployment, http) = queued_deploy(&app).await?;
+    support::seed_secrets(&mut site).await?;
     switch_from(&runner, &releases[0].sha);
-    runner.on_key("deploy.migrate", FakeResponse::ok().stdout("Migrated 2 migrations"));
+    runner.on_key(
+        "deploy.migrate",
+        FakeResponse::ok()
+            .stdout(format!("Connecting with {} {}", support::SECRET, support::DATABASE_URL))
+            .stdout("Migrated 2 migrations"),
+    );
 
     app.job(RunDeployment {
         deployment: deployment.clone(),
@@ -73,6 +79,8 @@ async fn a_passing_deploy_switches_the_site_to_the_release(app: Application) -> 
     expected.push(StepStatus::Skipped);
     assert_eq!(statuses, expected);
     assert!(steps[2].output.contains("Migrated 2 migrations"));
+    assert!(steps[2].output.contains("Connecting with [redacted] [redacted]"));
+    support::assert_no_secrets(&json!(steps));
     assert!(steps[6].output.contains("answered 200"));
     assert!(steps.iter().all(|step| step.duration_ms.is_some()));
     // Steps that ran keep when they started and ended; the skipped one has neither.
@@ -132,7 +140,7 @@ async fn a_passing_deploy_switches_the_site_to_the_release(app: Application) -> 
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = support::single_health_attempt)]
 async fn a_failed_health_check_rolls_the_site_back(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new()
         .with_health(FakeHealthChecker::always(500))
@@ -468,5 +476,44 @@ async fn a_healthy_restore_marks_the_previous_release_up(app: Application) -> la
     let after = Site::find_or_fail(site.id).await?;
     assert_eq!(after.current_release_id, Some(releases[0].id));
     assert_eq!(after.status, SiteStatus::Up);
+    Ok(())
+}
+
+#[laravel::test(app = support::single_health_attempt)]
+async fn a_manual_rollback_that_switches_but_fails_health_keeps_the_target_down(
+    app: Application,
+) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new()
+        .with_health(FakeHealthChecker::always(500))
+        .install(&app);
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 2).await?;
+    switch_from(&runner, &releases[1].sha);
+    laravel::model::create!(Deployment {
+        team_id: team.id,
+        site: &site,
+        release: &releases[0],
+        actor: "Test",
+        trigger: Trigger::Manual,
+        status: DeploymentStatus::Succeeded
+    })
+    .await?;
+    let deployment = actions::deployments::rollback(&site, &releases[0], Actor::User(&owner)).await?;
+    app.job(RunDeployment {
+        deployment: deployment.clone(),
+    })
+    .await
+    .assert_succeeded();
+
+    let run = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(run.status, DeploymentStatus::Failed);
+    assert_eq!(run.restored_healthy, Some(false));
+    let steps = steps(&run).await?;
+    assert_eq!(steps[0].status, StepStatus::Ok);
+    assert_eq!(steps[3].status, StepStatus::Failed);
+    let saved = Site::find_or_fail(site.id).await?;
+    assert_eq!(saved.status, SiteStatus::Down);
+    assert_eq!(saved.current_release_id, Some(releases[0].id));
     Ok(())
 }

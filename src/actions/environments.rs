@@ -19,7 +19,7 @@ use crate::services::remote::Connection;
 pub struct UpdateEnvironment {
     #[validate(required, max_length(128), regex(r"\A[A-Z_][A-Z0-9_]*\z").message("Use capital letters, digits and underscores, like ORDER_EXPORT_BUCKET."))]
     pub key: String,
-    #[validate(max_length(4096), not_regex(r"[\r\n]").message("A value must fit on one line."))]
+    #[validate(max_length(4096), not_regex(r"[\x00\n\x0B\x0C\r\x{85}\x{2028}\x{2029}]").message("A value must fit on one line."))]
     pub value: Option<String>,
     #[serde(rename = "type")]
     #[validate(regex(r"\A(config|secret)\z"))]

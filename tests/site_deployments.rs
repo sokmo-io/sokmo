@@ -289,6 +289,7 @@ async fn rolling_back_switches_to_the_release_before_the_current_one(app: Applic
         .pluck(DeploymentStep::key)
         .await?;
     assert_eq!(steps, ["switch", "restart", "schedule_interrupt", "health_check"]);
+    queue.assert_pushed_times::<RunDeployment>(1);
     queue.assert_pushed_where::<RunDeployment>(|job| job.deployment.id == deployment.id);
     assert!(
         AuditLog::query()
@@ -531,5 +532,28 @@ async fn github_fallback_does_not_suggest_a_failed_sha_again(app: Application) -
         .await
         .json();
     assert_eq!(preview["sha"], OLDEST);
+    Ok(())
+}
+
+#[laravel::test]
+async fn concurrent_deploys_queue_only_one_run(app: Application) -> laravel::Result<()> {
+    use app::actions::deployments::{Actor, SiteBusy, deploy};
+    let queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 2).await?;
+    let start = || deploy(&site, &releases[0], Trigger::Push, Actor::GitHub);
+    let (first, second) = tokio::join!(start(), start());
+    let (queued, conflict) = match (first, second) {
+        (Ok(run), Err(error)) | (Err(error), Ok(run)) => (run, error),
+        results => panic!("expected one queued run and one conflict: {results:?}"),
+    };
+    assert!(conflict.is::<SiteBusy>(), "{conflict}");
+    app.assert_database_count("deployments", 1).await;
+    assert_eq!(
+        Deployment::find_or_fail(queued.id).await?.status,
+        DeploymentStatus::Queued
+    );
+    queue.assert_pushed_times::<RunDeployment>(1);
+    queue.assert_pushed_where::<RunDeployment>(|job| job.deployment.id == queued.id);
     Ok(())
 }

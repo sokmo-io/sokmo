@@ -318,3 +318,28 @@ fn plain_text(message: &Message) -> String {
 
     text
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn webhook_destinations_exclude_local_and_embedded_private_addresses() {
+        for ip in [
+            "::ffff:127.0.0.1",
+            "64:ff9b::a9fe:a9fe",
+            "2002:7f00::",
+            "100.64.0.1",
+            "0.0.0.0",
+        ] {
+            assert!(!is_public_ip(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["1.1.1.1", "2606:4700:4700::1111", "64:ff9b::808:808"] {
+            assert!(is_public_ip(ip.parse().unwrap()), "{ip}");
+        }
+        for name in ["foo.internal", "localhost.", "Foo.INTERNAL."] {
+            assert!(is_local_name(name), "{name}");
+        }
+        assert!(!is_local_name("hooks.example.com"));
+    }
+}

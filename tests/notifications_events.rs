@@ -159,7 +159,7 @@ async fn an_agent_deploy_reaches_agent_subscribers_once(app: Application) -> lar
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = support::single_health_attempt)]
 async fn a_rolled_back_deploy_says_so(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new()
         .with_health(FakeHealthChecker::always(500))
@@ -201,13 +201,14 @@ async fn a_rolled_back_deploy_says_so(app: Application) -> laravel::Result<()> {
 #[laravel::test]
 async fn a_failed_deploy_never_quotes_the_sites_secrets(app: Application) -> laravel::Result<()> {
     support::FakeRemote::new()
-        .refusing("ssh: could not connect with DATABASE_URL=postgres://app:hunter2-very-secret@db/app")
+        .refusing(&format!(
+            "ssh: could not connect with {} DATABASE_URL={}",
+            support::SECRET,
+            support::DATABASE_URL
+        ))
         .install(&app);
     let (_, team, mut site, _, deployment) = queued_deploy(&app, Trigger::Manual).await?;
-    update!(site {
-        environment: Some("APP_NAME=Shop\nDATABASE_URL=postgres://app:hunter2-very-secret@db/app\n"),
-    })
-    .await?;
+    support::seed_secrets(&mut site).await?;
     let channel = slack_channel(&team, "failures", vec![EventType::DeployFailed]).await?;
     let http = slack_fake();
 
@@ -225,12 +226,25 @@ async fn a_failed_deploy_never_quotes_the_sites_secrets(app: Application) -> lar
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].event, EventType::DeployFailed);
     assert!(sent[0].message.text.contains("[redacted]"), "{}", sent[0].message.text);
-    assert!(!sent[0].message.text.contains("hunter2"));
+    support::assert_no_secrets(&json!(sent[0].message));
+    let steps = deployment.steps().get().await?;
+    assert!(steps.iter().any(|step| step.output.contains("[redacted]")));
+    support::assert_no_secrets(&json!(steps));
+    let logs = app::models::AuditLog::query().get().await?;
+    let failure = logs
+        .iter()
+        .find(|entry| entry.action == "deploy" && entry.result == "failed")
+        .unwrap();
     assert!(
-        http.sent()
-            .iter()
-            .all(|request| !String::from_utf8_lossy(request.body()).contains("hunter2"))
+        failure.meta.as_ref().unwrap()["reason"]
+            .as_str()
+            .unwrap()
+            .contains("[redacted]")
     );
+    support::assert_no_secrets(&json!(logs));
+    for request in http.sent() {
+        support::assert_no_secrets(&serde_json::from_slice(request.body())?);
+    }
     http.assert_sent_count(1);
 
     Ok(())
@@ -490,5 +504,52 @@ async fn recovery_notifies_once_for_each_lost_queued_or_running_deploy(app: Appl
     assert_eq!(sent.len(), 2);
     assert_ne!(sent[0].message.url, sent[1].message.url);
     assert!(sent.iter().all(|delivery| delivery.event == EventType::DeployFailed));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_failed_deploy_and_failed_restore_send_one_failure(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (_, team, site, releases, deployment) = queued_deploy(&app, Trigger::Manual).await?;
+    switch_from(&runner, &releases[0].sha);
+    runner.on_key("deploy.restart", FakeResponse::exit(1));
+    runner.on_key(
+        "deploy.rollback",
+        FakeResponse::exit(1).stdout("sokmo:switched").stderr("restart failed"),
+    );
+    let channel = slack_channel(
+        &team,
+        "failures",
+        vec![
+            EventType::DeployFailed,
+            EventType::DeployRolledBack,
+            EventType::DeploySucceeded,
+        ],
+    )
+    .await?;
+    let http = slack_fake();
+
+    app.job(RunDeployment {
+        deployment: deployment.clone(),
+    })
+    .await
+    .assert_succeeded();
+
+    let saved = Site::find_or_fail(site.id).await?;
+    assert_eq!(saved.status, app::models::SiteStatus::Down);
+    assert_eq!(saved.current_release_id, site.current_release_id);
+    assert_eq!(
+        Deployment::find_or_fail(deployment.id).await?.status,
+        DeploymentStatus::Failed
+    );
+    app.assert_database_has(
+        "deployment_steps",
+        json!({"deployment_id":deployment.id,"key":"rollback","status":"failed"}),
+    )
+    .await;
+    let sent = deliveries(&channel).await?;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].event, EventType::DeployFailed);
+    http.assert_sent_count(1);
     Ok(())
 }

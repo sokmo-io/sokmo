@@ -243,3 +243,47 @@ async fn an_interrupted_revoke_releases_the_tunnel_for_reconciliation(app: Appli
     assert_eq!(site.ssh_keys_version, 3);
     Ok(())
 }
+
+#[laravel::test]
+async fn recovery_does_not_report_the_old_release_up_after_a_completed_switch(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let (mut site, releases) = support::site_with_releases(&team, 2).await?;
+    update!(site {
+        current_release: &releases[0]
+    })
+    .await?;
+    let mut run = actions::deployments::deploy(&site, &releases[1], Trigger::Push, Actor::GitHub).await?;
+    update!(site {
+        status: SiteStatus::Deploying
+    })
+    .await?;
+    update!(run {
+        status: DeploymentStatus::Running,
+        started_at: laravel::now()
+    })
+    .await?;
+    for mut step in run.steps().order_by(DeploymentStep::position).get().await? {
+        if step.key == "restart" {
+            update!(step {
+                status: StepStatus::Running
+            })
+            .await?;
+            break;
+        }
+        update!(step { status: StepStatus::Ok }).await?;
+    }
+    app.travel(50.minutes());
+    assert_eq!(recovery::recover_lost_runs().await?.deployments, 1);
+    assert_eq!(Deployment::find_or_fail(run.id).await?.status, DeploymentStatus::Failed);
+    let saved = Site::find_or_fail(site.id).await?;
+    assert_eq!(saved.current_release_id, Some(releases[1].id));
+    assert_eq!(saved.status, SiteStatus::Down);
+    app.assert_database_has(
+        "deployment_steps",
+        json!({"deployment_id":run.id,"key":"restart","status":"failed"}),
+    )
+    .await;
+    assert_eq!(recovery::recover_lost_runs().await?.deployments, 0);
+    Ok(())
+}

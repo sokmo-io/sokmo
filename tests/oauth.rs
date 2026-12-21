@@ -37,10 +37,14 @@ async fn register(app: &Application) -> String {
 }
 
 fn authorize(client: &str) -> String {
+    authorize_redirect(client, CALLBACK)
+}
+
+fn authorize_redirect(client: &str, redirect: &str) -> String {
     let query = serde_urlencoded::to_string([
         ("response_type", "code"),
         ("client_id", client),
-        ("redirect_uri", CALLBACK),
+        ("redirect_uri", redirect),
         ("code_challenge", CHALLENGE),
         ("code_challenge_method", "S256"),
         ("state", "a&b"),
@@ -248,6 +252,39 @@ async fn registration_allows_loopback_and_https(app: Application) {
         .json(json!({"redirect_uris":["http://[::1]:123/a","http://127.0.0.1/a","https://chatgpt.com/cb"]}))
         .await
         .assert_created();
+}
+
+#[laravel::test]
+async fn https_callbacks_must_match_the_registered_uri_exactly(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    let callback = "https://client.example/callback";
+    let registered = app
+        .post("/oauth/register")
+        .json(json!({"redirect_uris":[callback]}))
+        .await;
+    registered.assert_created();
+    let body = registered.json();
+    let client = body["client_id"].as_str().unwrap();
+    app.get(authorize_redirect(client, callback))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("OAuth/Authorize")
+        .equals("loopback", false);
+    for changed in [
+        "https://client.example/callback/",
+        "https://client.example/callback?extra=1",
+        "https://CLIENT.EXAMPLE/callback",
+        "https://client.example:443/callback",
+    ] {
+        app.get(authorize_redirect(client, changed))
+            .acting_as(&user)
+            .await
+            .assert_status(400)
+            .assert_header_missing("location");
+    }
+    Ok(())
 }
 
 #[laravel::test]
@@ -597,7 +634,7 @@ async fn oauth_tools_respect_scope_record_the_client_and_stop_on_disconnect(app:
     let denied = tool(&app, &pair["access_token"], "deploy_site", json!({"site_id":site.id}))
         .await
         .json();
-    assert!(denied["error"].is_object());
+    assert_eq!(denied["error"]["code"], -32003);
     assert_eq!(OAuthGrant::find_or_fail(grant.id).await?.last_used_at, used);
     app.assert_database_has(
         "audit_logs",
@@ -626,6 +663,8 @@ async fn oauth_tools_respect_scope_record_the_client_and_stop_on_disconnect(app:
     let path = format!("/agents/grants/{}", grant.public_id);
     let (other, _) = support::owner().await?;
     app.delete(&path).acting_as(&other).await.assert_status(404);
+    assert!(OAuthGrant::find_or_fail(grant.id).await?.revoked_at.is_none());
+    check(&app, &pair).await.assert_ok();
     app.delete(path).acting_as(&user).await.assert_redirect_to("/agents");
     check(&app, &pair).await.assert_status(401);
     token(&app, refresh(&client, &pair)).await.assert_status(400);

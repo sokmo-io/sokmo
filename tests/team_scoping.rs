@@ -5,8 +5,9 @@ use laravel::testing::prelude::*;
 
 #[laravel::test]
 async fn another_teams_records_are_not_found(app: Application) -> laravel::Result<()> {
+    let queue = laravel::queue::fake();
     let (user, _) = support::owner().await?;
-    let (_, other_team) = support::owner().await?;
+    let (other_owner, other_team) = support::owner().await?;
     let (site, releases) = support::site_with_releases(&other_team, 2).await?;
     let server = Server::find_or_fail(site.server_id).await?;
     let deployment = Deployment::factory()
@@ -14,11 +15,7 @@ async fn another_teams_records_are_not_found(app: Application) -> laravel::Resul
         .recycle(&site)
         .recycle(&releases[0])
         .create()
-        .await?;
-    let other_owner = User::factory()
-        .recycle(&other_team)
-        .with_role(TeamRole::Owner)
-        .create()
+        .status(app::models::DeploymentStatus::Succeeded)
         .await?;
     let token = AccessToken::issue(&other_owner, "Their agent", TokenScope::Admin)
         .await?
@@ -27,33 +24,93 @@ async fn another_teams_records_are_not_found(app: Application) -> laravel::Resul
     for path in [
         format!("/servers/{}", server.public_id),
         format!("/sites/{}", site.public_id),
-        format!("/sites/{}/environment", site.public_id),
         format!("/deployments/{}", deployment.public_id),
     ] {
         app.get(&path).acting_as(&user).await.assert_not_found();
+        app.get(&path).acting_as(&other_owner).await.assert_ok();
     }
 
-    app.post(format!("/sites/{}/deploy", site.public_id))
+    let url = format!("/sites/{}", site.public_id);
+    let env = format!("{url}/environment");
+    app.get(&env).acting_as(&user).await.assert_not_found();
+    app.get(&env)
+        .acting_as(&other_owner)
+        .await
+        .assert_redirect_to(format!("{url}?tab=environment"));
+    let rollback = [
+        ("release_id", releases[0].id.to_string()),
+        ("sha", releases[0].sha.clone()),
+        ("live_id", releases[1].id.to_string()),
+    ];
+    app.post(format!("{url}/rollback"))
         .acting_as(&user)
+        .form(&rollback)
         .await
         .assert_not_found();
-    app.post(format!("/sites/{}/rollback", site.public_id))
-        .acting_as(&user)
-        .await
-        .assert_not_found();
-    app.post(format!("/sites/{}/environment", site.public_id))
-        .acting_as(&user)
-        .form([("key", "APP_DEBUG"), ("value", "true")])
-        .await
-        .assert_not_found();
-    app.delete(format!("/agents/tokens/{}", token.public_id))
-        .acting_as(&user)
-        .await
-        .assert_not_found();
+    let change = [("key", "APP_DEBUG"), ("value", "true")];
+    app.post(&env).acting_as(&user).form(change).await.assert_not_found();
+    let revoke = format!("/agents/tokens/{}", token.public_id);
+    app.delete(&revoke).acting_as(&user).await.assert_not_found();
 
+    queue.assert_nothing_pushed();
     app.assert_database_count("deployments", 1).await;
     app.assert_model_exists(&token).await;
-    assert!(Site::find_or_fail(site.id).await?.environment.is_none());
+    let saved = Site::find_or_fail(site.id).await?;
+    assert!(saved.environment.is_none());
+    assert_eq!(saved.current_release_id, site.current_release_id);
+    assert_eq!(saved.status, site.status);
+    assert_eq!(Deployment::find_or_fail(deployment.id).await?.status, deployment.status);
+
+    app.post(&env)
+        .acting_as(&other_owner)
+        .from(&url)
+        .form(change)
+        .await
+        .assert_redirect_to(&url);
+    assert_eq!(
+        Site::find_or_fail(site.id).await?.environment.as_deref().unwrap(),
+        "APP_DEBUG=true\n"
+    );
+    app.delete(&revoke)
+        .acting_as(&other_owner)
+        .await
+        .assert_redirect_to("/agents");
+    app.assert_model_missing(&token).await;
+    app.post(format!("{url}/rollback"))
+        .acting_as(&other_owner)
+        .form(rollback)
+        .await
+        .assert_redirect();
+    queue.assert_pushed_times::<app::jobs::RunDeployment>(1);
+    app.assert_database_has(
+        "deployments",
+        json!({"site_id":site.id,"release_id":releases[0].id,"status":"queued"}),
+    )
+    .await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_the_sites_team_can_deploy_its_release(app: Application) -> laravel::Result<()> {
+    let queue = laravel::queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (other, _) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 2).await?;
+    let url = format!("/sites/{}/deploy", site.public_id);
+    let form = [("sha", &releases[0].sha), ("live_sha", &releases[1].sha)];
+    app.post(&url).acting_as(&other).form(form).await.assert_not_found();
+    queue.assert_nothing_pushed();
+    app.assert_database_empty("deployments").await;
+    let saved = Site::find_or_fail(site.id).await?;
+    assert_eq!(saved.status, site.status);
+    assert_eq!(saved.current_release_id, site.current_release_id);
+    app.post(&url).acting_as(&owner).form(form).await.assert_redirect();
+    queue.assert_pushed_times::<app::jobs::RunDeployment>(1);
+    app.assert_database_has(
+        "deployments",
+        json!({"site_id":site.id,"release_id":releases[0].id,"status":"queued"}),
+    )
+    .await;
 
     Ok(())
 }
