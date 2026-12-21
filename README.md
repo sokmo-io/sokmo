@@ -115,7 +115,7 @@ CI runs all of these, plus ShellCheck on the server scripts and `systemd-analyze
 | `crates/sokmo-mcp` | The MCP server and its tools |
 | `crates/sokmo-github` | The GitHub App client for artifacts and webhooks |
 | `ops/` | Setup scripts, health checks, and systemd and Caddy templates |
-| `site/`, `design/` | The sokmo.io website, the logo, the icon set and this banner |
+| `design/` | The logo, the icon set and this banner (the website lives in [sokmo-io/website](https://github.com/sokmo-io/website)) |
 
 ## Roadmap
 
