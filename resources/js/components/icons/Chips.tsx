@@ -97,6 +97,10 @@ export function BrandMark({ name, size = 16, className }: { name: string; size?:
     return <Mark aria-hidden="true" focusable="false" size={size} className={cn('shrink-0', className)} />;
 }
 
+export function runtimeName(runtime: string) {
+    return brand(software, runtime, Terminal).name;
+}
+
 /** A runtime's mark in its own colour, without its name. Decorative. */
 export function RuntimeMark({ runtime, size = 16 }: { runtime: string; size?: number }) {
     return <BrandMark name={runtime} size={size} className={runtimeTints[runtime.toLowerCase()]} />;
