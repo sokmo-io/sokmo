@@ -1,4 +1,5 @@
 import { ArrowDown, Check, ChevronDown, ChevronUp, Clock, Copy, Download, Search, WrapText } from '@/components/icons';
+import { stripAnsi, tokensFor } from './logTokens';
 import {
     useCallback,
     useEffect,
@@ -133,7 +134,7 @@ function countIn(text: string, query: string): number {
     if (!query) {
         return 0;
     }
-    const haystack = text.toLowerCase();
+    const haystack = stripAnsi(text).toLowerCase();
     let count = 0;
     let from = 0;
     for (;;) {
@@ -147,10 +148,19 @@ function countIn(text: string, query: string): number {
 }
 
 /** The text with every match marked; `current` is the occurrence (0-based) that is the current match. */
-function Highlight({ text, query, current }: { text: string; query: string; current: number }): ReactNode {
+function Highlight({ text: raw, query, current }: { text: string; query: string; current: number }): ReactNode {
     if (!query) {
-        return text;
+        return tokensFor(raw).map((token, i) =>
+            token.tone ? (
+                <span key={i} className={token.tone}>
+                    {token.text}
+                </span>
+            ) : (
+                token.text
+            ),
+        );
     }
+    const text = stripAnsi(raw);
     const haystack = text.toLowerCase();
     const parts: ReactNode[] = [];
     let from = 0;
@@ -253,7 +263,8 @@ function LineRow({
             data-row={rowIndex}
             style={{ ['--gutter' as string]: `max(var(--touch-gutter, 0px), ${digits + 1}ch)` }}
             className={cn(
-                'relative grid scroll-mt-12 gap-x-3 pr-4 pl-3',
+                // Off-screen rows skip layout and paint, so a long log scrolls smoothly even unvirtualised.
+                'relative grid scroll-mt-12 gap-x-3 pr-4 pl-3 [contain-intrinsic-size:auto_22px] [content-visibility:auto]',
                 gridColumns(showTime),
                 fixedHeight && 'h-[22px] max-lg:h-11 overflow-hidden',
                 kindRow[line.kind],
@@ -264,7 +275,7 @@ function LineRow({
                 href={`#L${n}`}
                 onClick={(event) => onGutter(event, n)}
                 aria-label={`Line ${n}`}
-                className="nums rounded-sm text-right text-code-muted/80 select-none hover:text-code-fg hover:underline"
+                className="tap-compact nums rounded-sm text-right text-code-muted/80 select-none hover:text-code-fg hover:underline"
             >
                 {n}
             </a>
@@ -316,7 +327,7 @@ function FoldRow({
             data-line={from}
             style={{ ['--gutter' as string]: `max(var(--touch-gutter, 0px), ${digits + 1}ch)` }}
             className={cn(
-                'relative grid gap-x-3 pr-4 pl-3',
+                'relative grid gap-x-3 pr-4 pl-3 [contain-intrinsic-size:auto_22px] [content-visibility:auto]',
                 gridColumns(showTime),
                 fixedHeight && 'h-[22px] max-lg:h-11 overflow-hidden',
                 kindRow[first.kind],
@@ -327,7 +338,7 @@ function FoldRow({
                 href={lineHash({ from, to })}
                 onClick={(event) => onGutter(event, from, to)}
                 aria-label={`Lines ${from} to ${to}`}
-                className="nums rounded-sm text-right text-code-muted/80 select-none hover:text-code-fg hover:underline"
+                className="tap-compact nums rounded-sm text-right text-code-muted/80 select-none hover:text-code-fg hover:underline"
             >
                 {from}
             </a>
@@ -382,7 +393,7 @@ function download(name: string, text: string) {
 }
 
 function asText(lines: LogLine[]): string {
-    return `${lines.map((line) => `${line.t}  ${line.msg}`).join('\n')}\n`;
+    return `${lines.map((line) => `${line.t}  ${stripAnsi(line.msg)}`).join('\n')}\n`;
 }
 
 function isTyping(target: EventTarget | null): boolean {
@@ -842,7 +853,7 @@ export function LogViewer({
         <div
             ref={root}
             className={cn(
-                'relative flex min-w-0 flex-col overflow-hidden rounded-lg bg-code max-lg:[--touch-gutter:44px]',
+                'relative flex min-w-0 flex-col overflow-hidden rounded-lg bg-code max-lg:[--touch-gutter:32px]',
                 className,
             )}
         >
@@ -851,7 +862,7 @@ export function LogViewer({
                 aria-label="Log tools"
                 className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5 border-b border-code-line px-2 py-1.5 font-sans text-xs text-code-muted"
             >
-                <label className="relative flex h-7 max-lg:h-11 min-w-0 flex-[1_1_100%] items-center sm:flex-[0_1_17rem] pointer-coarse:h-9">
+                <label className="relative flex h-7 min-w-0 flex-[1_1_0] items-center sm:flex-[0_1_17rem] pointer-coarse:h-9">
                     <span className="sr-only">Search the log</span>
                     <Search
                         size={13}
@@ -905,6 +916,8 @@ export function LogViewer({
                 </button>
 
                 <span aria-hidden="true" className="mx-1 h-4 w-px bg-code-line max-sm:hidden" />
+                {/* On a phone the line filters and the actions share the second row. */}
+                <span aria-hidden="true" className="basis-full sm:hidden" />
 
                 <div role="group" aria-label="Show lines" className="flex flex-wrap items-center gap-0.5">
                     {levels.map((item) => (

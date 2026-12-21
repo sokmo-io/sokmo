@@ -79,7 +79,7 @@ export function LogsPanel({ siteId, name }: LogsProps) {
                         aria-hidden="true"
                         className={
                             live
-                                ? 'size-1.5 rounded-full bg-success-fg animate-pulse-dot'
+                                ? 'live-dot size-1.5 rounded-full bg-success-fg text-success-fg'
                                 : 'size-1.5 rounded-full bg-fg-subtle'
                         }
                     />
