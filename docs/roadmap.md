@@ -1,14 +1,15 @@
 # Roadmap
 
-> Draft, 2026-12-19. Each version is published only after it has been used on real apps.
+> Updated 2026-12-21. Each version is published only after it has been used on real apps.
 
 ## v0.1: own use
 
-- Laravel for Rust and Go apps on one Ubuntu 24.04 server
+- Laravel for Rust and Go apps on Ubuntu 24.04 or 26.04 LTS servers
 - Provision, sites, deploy from GitHub Actions with a health-checked rollback
-- `.env` editor, systemd units, scheduler cron, PostgreSQL databases
-- MCP: read tools plus deploy, rollback and restart
-- One owner account with 2FA, and an audit log
+- Site tabs: logs (live), environment (Config and Secret), database, queue (failed jobs), settings
+- Separate database servers: servers are App + database, App only or Database only, and a site can use a database server (in progress)
+- MCP for agents, with OAuth sign-in or access tokens (read, deploy, admin)
+- Accounts with passkeys and 2FA, teams, and an audit log (the Diary)
 
 ## v0.2: first public release (PHP, backups and the installer ship together)
 
