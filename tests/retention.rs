@@ -1,0 +1,270 @@
+mod support;
+
+use app::actions::deployments::{deploy_target, rollback_target};
+use app::actions::retention::delete_old_history;
+use app::http::resources::AuditTarget;
+use app::models::{ActorType, AuditLog, Deployment, DeploymentStatus, GitHubDelivery, Release, Site, Team};
+use laravel::db;
+use laravel::model::{create, update};
+use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
+
+/// The oldest moment a year of history still covers.
+fn year_ago() -> Timestamp {
+    laravel::now().minus(1.year()).timestamp()
+}
+
+/// `count` finished deployments of the release, a minute apart; the last one was made at `newest`.
+async fn deployments(site: &Site, release: &Release, count: i64, newest: Timestamp) -> laravel::Result<Vec<u64>> {
+    let (team_id, site_id) = (i64::try_from(site.team_id)?, i64::try_from(site.id)?);
+    let release_id = i64::try_from(release.id)?;
+    let ids: Vec<(i64,)> = db::query!(
+        "INSERT INTO deployments (team_id, site_id, release_id, trigger, actor, status, created_at, updated_at)
+         SELECT {team_id}, {site_id}, {release_id}, 'manual', 'Test', 'succeeded', made_at, made_at
+         FROM (SELECT {newest}::timestamptz - n * interval '1 minute' AS made_at
+               FROM generate_series({count} - 1, 0, -1) AS n) AS times
+         RETURNING id"
+    )
+    .select_as()
+    .await?;
+    Ok(ids.into_iter().map(|(id,)| id.unsigned_abs()).collect())
+}
+
+async fn mark(id: u64, status: DeploymentStatus) -> laravel::Result<()> {
+    update!(Deployment::query().filter(Deployment::id.eq(id)) { status }).await?;
+    Ok(())
+}
+
+async fn left(site: &Site) -> laravel::Result<Vec<u64>> {
+    site.deployments().order_by(Deployment::id).pluck(Deployment::id).await
+}
+
+async fn targets(site: &Site) -> laravel::Result<(Option<u64>, Option<u64>)> {
+    let (deploy, rollback) = (deploy_target(site).await?, rollback_target(site).await?);
+    Ok((deploy.map(|release| release.id), rollback.map(|release| release.id)))
+}
+
+async fn log(team: &Team, target: &str, at: Timestamp) -> laravel::Result<AuditLog> {
+    create!(AuditLog {
+        team_id: team.id,
+        actor_type: ActorType::Sokmo,
+        actor_name: "Sokmo",
+        action: "server.update",
+        target,
+        result: "succeeded",
+        created_at: at,
+    })
+    .await
+}
+
+#[laravel::test]
+async fn diary_entries_of_every_team_are_kept_for_a_year(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let (_, first) = support::owner().await?;
+    let (_, second) = support::owner().await?;
+    for team in [&first, &second] {
+        log(team, "outside", year_ago().minus(1.second())).await?;
+        log(team, "inside", year_ago()).await?;
+        log(team, "today", laravel::now().timestamp()).await?;
+    }
+
+    for _ in 0..2 {
+        delete_old_history().await?;
+        for team in [&first, &second] {
+            let targets: Vec<String> = AuditLog::query()
+                .filter(AuditLog::team_id.eq(team.id))
+                .order_by(AuditLog::id)
+                .pluck(AuditLog::target)
+                .await?;
+            assert_eq!(targets, ["inside", "today"]);
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn github_deliveries_are_kept_for_thirty_days(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let cutoff = laravel::now().minus(30.days()).timestamp();
+    for (delivery_id, at) in [("outside", cutoff.minus(1.second())), ("inside", cutoff)] {
+        create!(GitHubDelivery {
+            delivery_id,
+            event: "push",
+            created_at: at,
+        })
+        .await?;
+    }
+
+    for _ in 0..2 {
+        delete_old_history().await?;
+        let kept: Vec<String> = GitHubDelivery::query().pluck(GitHubDelivery::delivery_id).await?;
+        assert_eq!(kept, ["inside"]);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn each_site_keeps_its_last_fifty_deployments_whatever_their_age(app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let (_, other_team) = support::owner().await?;
+    let (busy, releases) = support::site_with_releases(&team, 1).await?;
+    let (neighbor, neighbor_releases) = support::site_with_releases(&team, 1).await?;
+    let (quiet, quiet_releases) = support::site_with_releases(&other_team, 1).await?;
+    let old = laravel::now().minus(3.years()).timestamp();
+    let ids = deployments(&busy, &releases[0], 51, old).await?;
+    let neighbor_ids = deployments(&neighbor, &neighbor_releases[0], 50, old).await?;
+    let quiet_ids = deployments(&quiet, &quiet_releases[0], 49, old).await?;
+    for id in [ids[0], ids[1]] {
+        let id = i64::try_from(id)?;
+        db::query!(
+            "INSERT INTO deployment_steps (deployment_id, position, key, label, command) VALUES ({id}, 1, 'switch', '', '')"
+        )
+        .insert()
+        .await?;
+    }
+    let entry = create!(AuditLog {
+        team_id: team.id,
+        actor_type: ActorType::Sokmo,
+        actor_name: "Sokmo",
+        action: "deploy",
+        target: &busy.domain,
+        result: "succeeded",
+        meta: json!({ "deployment_id": ids[0] }),
+    })
+    .await?;
+    assert!(
+        AuditTarget::resolve(team.id, std::slice::from_ref(&entry)).await?[0]
+            .target_url
+            .is_some()
+    );
+
+    for _ in 0..2 {
+        delete_old_history().await?;
+        assert_eq!(left(&busy).await?, ids[1..]);
+        assert_eq!(left(&neighbor).await?, neighbor_ids);
+        assert_eq!(left(&quiet).await?, quiet_ids);
+        app.assert_database_count("deployment_steps", 1).await;
+        app.assert_database_count("releases", 3).await;
+    }
+    // The Diary entry stays, without a link to a page that is gone.
+    app.assert_model_exists(&entry).await;
+    let target = &AuditTarget::resolve(team.id, &[entry]).await?[0];
+    assert_eq!((target.target_type, &target.target_url), (Some("deployment"), &None));
+    Ok(())
+}
+
+#[laravel::test]
+async fn deployments_beyond_the_last_fifty_are_kept_for_a_year(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let (_, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 1).await?;
+    // Two made at the cutoff and a minute before it, then 50 newer ones.
+    let ids = deployments(&site, &releases[0], 2, year_ago()).await?;
+    deployments(&site, &releases[0], 50, laravel::now().timestamp()).await?;
+
+    delete_old_history().await?;
+
+    let kept = left(&site).await?;
+    assert_eq!(kept.len(), 51);
+    assert_eq!(kept[0], ids[1]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_unfinished_deployment_is_never_deleted(_app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 1).await?;
+    let old = laravel::now().minus(3.years()).timestamp();
+    let ids = deployments(&site, &releases[0], 54, old).await?;
+    mark(ids[0], DeploymentStatus::Running).await?;
+    mark(ids[2], DeploymentStatus::Queued).await?;
+
+    delete_old_history().await?;
+
+    let mut expected = vec![ids[0], ids[2]];
+    expected.extend(&ids[4..]);
+    assert_eq!(left(&site).await?, expected);
+
+    mark(ids[0], DeploymentStatus::Failed).await?;
+    delete_old_history().await?;
+    assert_eq!(left(&site).await?, expected[1..]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn deploy_and_rollback_targets_survive(_app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let (mut site, releases) = support::site_with_releases(&team, 3).await?;
+    let [healthy, current, failed] = &releases[..] else {
+        unreachable!()
+    };
+    update!(site {
+        current_release: current
+    })
+    .await?;
+    let old = laravel::now().minus(3.years()).timestamp();
+    let healthy_ids = deployments(&site, healthy, 2, old).await?;
+    let failed_ids = deployments(&site, failed, 2, old).await?;
+    mark(failed_ids[1], DeploymentStatus::Failed).await?;
+    let recent = deployments(&site, current, 50, laravel::now().timestamp()).await?;
+    assert_eq!(targets(&site).await?, (Some(current.id), Some(healthy.id)));
+
+    delete_old_history().await?;
+
+    assert_eq!(left(&site).await?.len(), 2 + recent.len());
+    assert_eq!(left(&site).await?[..2], [healthy_ids[1], failed_ids[1]]);
+    assert_eq!(targets(&site).await?, (Some(current.id), Some(healthy.id)));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_large_first_run_deletes_everything_in_batches(app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 1).await?;
+    let old = laravel::now().minus(3.years()).timestamp();
+    let ids = deployments(&site, &releases[0], 2_050, old).await?;
+    let team_id = i64::try_from(team.id)?;
+    db::query!(
+        "INSERT INTO audit_logs (team_id, actor_type, actor_name, action, target, result, created_at, updated_at)
+         SELECT {team_id}, 'sokmo', 'Sokmo', 'server.update', 'web', 'succeeded', {old}, {old}
+         FROM generate_series(1, 2001)"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO github_deliveries (delivery_id, event, created_at, updated_at)
+         SELECT n::text, 'push', {old}, {old} FROM generate_series(1, 2001) AS n"
+    )
+    .insert()
+    .await?;
+
+    delete_old_history().await?;
+
+    assert_eq!(left(&site).await?, ids[2_000..]);
+    app.assert_database_count("audit_logs", 0).await;
+    app.assert_database_count("github_deliveries", 0).await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_table_that_fails_does_not_stop_the_others(app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 1).await?;
+    let old = laravel::now().minus(3.years()).timestamp();
+    deployments(&site, &releases[0], 51, old).await?;
+    create!(GitHubDelivery {
+        delivery_id: "old",
+        event: "push",
+        created_at: old,
+    })
+    .await?;
+    db::query!("ALTER TABLE audit_logs RENAME TO unavailable_audit_logs")
+        .statement()
+        .await?;
+
+    delete_old_history().await?;
+
+    assert_eq!(left(&site).await?.len(), 50);
+    app.assert_database_count("github_deliveries", 0).await;
+    Ok(())
+}
