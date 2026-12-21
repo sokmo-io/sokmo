@@ -536,6 +536,15 @@ impl PanelApi for Panel {
                     return Err(PanelError::Conflict("Choose a ready server.".into()));
                 }
                 let input = NewSite {
+                    database: site.database.map(|choice| match choice {
+                        sokmo_mcp::DatabaseChoice::Local => "local".into(),
+                        sokmo_mcp::DatabaseChoice::Server => "server".into(),
+                        sokmo_mcp::DatabaseChoice::None => "none".into(),
+                    }),
+                    database_server_id: match site.database_server_id {
+                        Some(id) => Some(team_server(caller, id).await?.public_id),
+                        None => None,
+                    },
                     user_name: None,
                     share_with: None,
                     server_id: server.public_id,
@@ -707,6 +716,16 @@ impl PanelApi for Panel {
                 let kept = kept_releases(&site).await?;
 
                 Ok(sokmo_mcp::SiteStatus {
+                    database_server: match site.database_server_id {
+                        Some(host) => Some(team_server(&caller, signed(host)).await?.name),
+                        None if site.database == "local" => Some(site.server.name.clone()),
+                        None => None,
+                    },
+                    database_network: if site.database == "local" {
+                        Some("local".into())
+                    } else {
+                        site.database_network.clone()
+                    },
                     site: site_summary(&site),
                     current_release: site.current_release.as_ref().map(release),
                     last_deployment: last.as_ref().map(|last| deployment(last, Some(&last.release))),

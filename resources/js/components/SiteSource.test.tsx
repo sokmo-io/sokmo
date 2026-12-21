@@ -3,6 +3,7 @@ import { beforeEach, expect, it, vi } from 'vite-plus/test';
 import { SshAccessCard } from './SshAccessCard';
 import Create from '@/pages/Sites/Create';
 import Show from '@/pages/Sites/Show';
+import { DatabasePanel } from '@/pages/Sites/Database';
 import { DnsAnswer, RepositoryRows, temporaryAddress, workflowFile, type Detection } from './SiteSource';
 
 const state = vi.hoisted(() => ({
@@ -42,15 +43,12 @@ beforeEach(() => {
     state.repository = 'acme/shop';
     state.detection = { runtime: 'go', binary: 'api', go_command: 'api', workflow: false };
 });
-it('explains why database servers and app-only servers are missing from the picker', () => {
+it('explains why database servers are missing from the picker', () => {
     state.url += '?server=db';
     const html = render(<Create {...naming} servers={[]} github_connected has_database_servers />);
     expect(html).toContain('Database only servers run PostgreSQL');
-    expect(html).toContain('Add an App + database server');
+    expect(html).toContain('Add an app server');
     expect(html).not.toContain('Search repositories');
-    expect(render(<Create {...naming} servers={[]} github_connected has_app_only_servers />)).toContain(
-        'connect a database server',
-    );
     state.selected = true;
     const mixed = render(<Create {...naming} servers={[server]} github_connected has_database_servers />);
     expect(mixed).toContain('value="one" selected=""');
@@ -226,5 +224,49 @@ it('shows the site name as the heading with the status and a separate domain lin
     expect(html).toMatch(/Site settings.*?>Name<\/label><input[^>]*value="storefront"/s);
     expect(html).toMatch(
         /<h1[^>]*>.*?title="storefront">storefront<\/span>.*?<\/h1>.*?Up.*?href="https:\/\/shop.example.com".*?>shop.example.com<\/span>/s,
+    );
+});
+
+it('defaults to local on combined hosts and offers all three database placements', () => {
+    state.selected = true;
+    const html = render(<Create {...naming} servers={[server]} github_connected />);
+    expect(html).toMatch(/checked="" value="local"/);
+    expect(html).toContain('This server');
+    expect(html).toContain('A database server');
+    expect(html).toContain('value="none"');
+    expect(html).not.toContain('name="database_server_id"');
+});
+
+it('defaults to a database host on app servers and previews the network', () => {
+    state.selected = true;
+    const app = { ...server, role: 'app' as const, private_ip_address: '10.2.1.3' };
+    const view = (address?: string) =>
+        render(
+            <Create
+                {...naming}
+                servers={[app]}
+                database_servers={address ? [{ id: 'db', name: 'db-1', private_ip_address: address }] : []}
+                github_connected
+            />,
+        );
+    const html = view('10.2.4.5');
+    expect(html).not.toContain('This server');
+    expect(html).toMatch(/checked="" value="server"/);
+    expect(html).toContain('db-1');
+    expect(html).toContain('Private network if reachable');
+    expect(view('10.3.1.1')).toContain('Connects over the internet, encrypted');
+    expect(view()).toContain('No database servers are ready');
+    expect(view()).toContain('value="none"');
+});
+
+it('links the database server and tunnels to its own loopback port', () => {
+    const host = { id: 'db', name: 'db-1', network: 'private' as const, port: 2200, address: '203.0.113.9' };
+    const html = render(<DatabasePanel siteId="shop" host={host} />);
+    expect(html).toContain('href="/servers/db"');
+    expect(html).toContain('db-1');
+    expect(html).toContain('private network');
+    expect(html).toContain('5433:127.0.0.1:5432 -p 2200 USER@203.0.113.9');
+    expect(render(<DatabasePanel siteId="shop" host={{ ...host, network: 'public' }} />)).toContain(
+        'over the internet, encrypted',
     );
 });

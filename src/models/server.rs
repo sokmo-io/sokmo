@@ -93,6 +93,8 @@ pub struct Server {
     pub team: BelongsTo<Team>,
     #[has_many]
     pub sites: HasMany<Site>,
+    #[has_many(foreign_key = "database_server_id", filter = !Site::database_network.is_null())]
+    pub hosted_databases: HasMany<Site>,
     #[has_many]
     pub provision_steps: HasMany<ProvisionStep>,
     #[has_many]
@@ -102,6 +104,18 @@ pub struct Server {
 }
 
 impl Server {
+    pub async fn required_agent(&self) -> laravel::Result<(u64, u64, u64)> {
+        if self.role == ServerRole::Database
+            && Site::query()
+                .filter(Site::database_server_id.eq(self.id))
+                .exists()
+                .await?
+        {
+            return Ok(sokmo_engine::agent::REMOTE_DATABASE_AGENT);
+        }
+        Ok(self.role.required_agent())
+    }
+
     pub fn has_root_key(&self, token: Option<&ConnectToken>, fingerprint: &str) -> bool {
         self.verified_root_keys.iter().any(|key| key == fingerprint)
             || token
@@ -174,9 +188,8 @@ impl ServerRole {
         }
     }
 
-    // Site setup currently requires a local database.
     pub fn can_create_site(self) -> bool {
-        self == Self::AppDatabase
+        self != Self::Database
     }
 }
 

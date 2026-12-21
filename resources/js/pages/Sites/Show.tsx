@@ -89,6 +89,8 @@ export default function SitesShow({
     setup_stage,
     ssh_access,
     database,
+    database_choice,
+    database_host,
     queue_status,
     worker_states,
     env_keys = [],
@@ -119,6 +121,8 @@ export default function SitesShow({
         'pulse',
         'latest_steps',
         'setup_stage',
+        'database_host',
+        'database_choice',
         'releases_kept',
         'rollback_target',
         'fleet',
@@ -436,6 +440,7 @@ export default function SitesShow({
             {setupStatus !== 'ok' && (
                 <SetupBanner
                     stage={setup_stage}
+                    hasDatabase={database_choice !== 'none'}
                     status={setupStatus}
                     error={site.setup_error}
                     serverName={site.server_name}
@@ -463,9 +468,20 @@ export default function SitesShow({
             ) : tab === 'logs' ? (
                 <LogsPanel key={site.id} siteId={site.id} name={site.name} />
             ) : tab === 'environment' ? (
-                <EnvironmentPanel site={site} keys={env_keys} can_manage={can_manage} />
+                <EnvironmentPanel
+                    remoteDatabase={database_choice === 'server'}
+                    site={site}
+                    keys={env_keys}
+                    can_manage={can_manage}
+                />
             ) : tab === 'database' ? (
-                <DatabasePanel siteId={site.id} database={database} access={ssh_access} />
+                database_choice === 'none' ? (
+                    <Card>
+                        <CardHeader title="No database" description="This site has no managed database." />
+                    </Card>
+                ) : (
+                    <DatabasePanel siteId={site.id} database={database} access={ssh_access} host={database_host} />
+                )
             ) : tab === 'queue' ? (
                 <QueuePanel
                     site={site}
@@ -495,6 +511,7 @@ export default function SitesShow({
                         workerUnit={daemons.find((daemon) => daemon.kind === 'worker')?.unit_name}
                     />
                     {ssh_access && <SshAccessCard siteId={site.id} access={ssh_access} canManage={canManage} />}
+                    {canManage && ssh_access?.agent && <RemoveSite site={site} database={database_choice} />}
                 </FormLayout>
             ) : (
                 <>
@@ -1029,6 +1046,7 @@ function SiteSettingsCard({
 }
 
 interface SetupBannerProps {
+    hasDatabase: boolean;
     stage?: string | null;
     status: 'pending' | 'running' | 'failed';
     error?: string | null;
@@ -1042,6 +1060,7 @@ interface SetupBannerProps {
 
 /** Where the site's units, Caddy block, timer and database are, until they are all on the server. */
 function SetupBanner({
+    hasDatabase,
     stage,
     status,
     error,
@@ -1056,7 +1075,7 @@ function SetupBanner({
     const stages = [
         ['connect', 'Connect to the server'],
         ['account', 'Prepare the site account'],
-        ['database', 'Prepare the database'],
+        ...(hasDatabase ? [['database', 'Prepare the database']] : []),
         ['files', 'Configure site files and services'],
         ['environment', 'Sync environment variables'],
     ];
@@ -1409,6 +1428,63 @@ function ResponseCard({ pulse, path }: { pulse: ChartCheck[]; path: string }) {
                     axis={[formatClockSafe(pulse[0]?.checked_at), formatClockSafe(pulse.at(-1)?.checked_at)]}
                 />
             </div>
+        </Card>
+    );
+}
+
+function RemoveSite({ site, database }: { site: SiteDetail; database: SiteShowPageProps['database_choice'] }) {
+    const form = useForm({ confirmation: '', drop_database: false });
+    return (
+        <Card as="section" className="p-4 text-ui">
+            <details>
+                <summary className="cursor-pointer font-medium text-danger-fg">Delete site</summary>
+                <form
+                    className="mt-3 grid gap-3"
+                    onSubmit={(event) => {
+                        event.preventDefault();
+                        form.delete('/sites/' + site.id);
+                    }}
+                >
+                    <p className="text-fg-muted">
+                        This stops the site and removes its services and deployment history.{' '}
+                        {database !== 'none' && 'Database access is revoked and data is kept by default.'}
+                    </p>
+                    {database === 'server' && (
+                        <label className="flex items-start gap-2">
+                            <input
+                                className="mt-1"
+                                type="checkbox"
+                                checked={form.data.drop_database}
+                                onChange={(event) => form.setData('drop_database', event.target.checked)}
+                            />
+                            Permanently delete the remote database and role. No backup will be created.
+                        </label>
+                    )}
+                    <Field
+                        label={'Type ' + site.name + ' to confirm'}
+                        error={form.errors.confirmation ?? form.errors.drop_database}
+                    >
+                        {({ id }) => (
+                            <TextInput
+                                id={id}
+                                value={form.data.confirmation}
+                                autoComplete="off"
+                                onChange={(event) => form.setData('confirmation', event.target.value)}
+                            />
+                        )}
+                    </Field>
+                    <div className="flex justify-end">
+                        <Button
+                            type="submit"
+                            variant="destructive"
+                            disabled={form.data.confirmation !== site.name}
+                            loading={form.processing}
+                        >
+                            Delete site
+                        </Button>
+                    </div>
+                </form>
+            </details>
         </Card>
     );
 }

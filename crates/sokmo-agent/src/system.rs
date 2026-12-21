@@ -16,7 +16,7 @@ use sokmo_engine::database::ownership_sql;
 use sokmo_engine::provision::ProvisionRole;
 
 mod guard;
-mod postgres_config;
+pub(crate) mod postgres_config;
 mod tuning;
 pub use guard::guard;
 pub use postgres_config::{peer, pending, restart};
@@ -208,8 +208,8 @@ fn security(role: ProvisionRole) -> Result<Vec<registry::Record>> {
     crate::host::private_dir(registry::DIR)?;
     let records = registry::load()?;
     ensure!(
-        records.is_empty() || role == ProvisionRole::AppDatabase,
-        "Existing sites need a local database"
+        records.is_empty() || role != ProvisionRole::Database,
+        "Database servers cannot host sites"
     );
     if role.needs("postgresql") {
         peer(&System, &records)?;
@@ -470,7 +470,10 @@ fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<re
     );
     let empty = sites.as_ref().is_ok_and(|(records, _)| records.is_empty());
     if role.needs("postgresql") {
-        report.step("PostgreSQL", tune_postgres(host, empty));
+        report.step(
+            "PostgreSQL",
+            tune_postgres(host, empty && role != ProvisionRole::Database),
+        );
     }
     let path = "/etc/needrestart/conf.d/50-sokmo.conf";
     report.step(
@@ -621,10 +624,12 @@ fn reconcile(
     crate::upgrade_site_keys(host, &site.user)?;
     let files = registry::render(&site)?;
     let legacy = registry::check_files(host, &site, &files, registry::Access::Update(record, &files))?;
-    postgres(
-        host,
-        &ownership_sql(&site.database, &record.site.owner, false).map_err(anyhow::Error::msg)?,
-    )?;
+    if role(host)?.needs("postgresql") {
+        postgres(
+            host,
+            &ownership_sql(&site.database, &record.site.owner, false).map_err(anyhow::Error::msg)?,
+        )?;
+    }
 
     let mut updated = record.clone();
     updated.remember(&files);

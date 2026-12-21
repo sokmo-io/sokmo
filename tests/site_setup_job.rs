@@ -225,3 +225,192 @@ async fn root_rechecks_ownership_even_after_database_creation(app: Application) 
     assert_eq!(Site::find_or_fail(site.id).await?.setup_status, SetupStatus::Failed);
     Ok(())
 }
+
+#[laravel::test]
+async fn app_only_setup_without_a_database_has_no_database_url(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let mut site = Site::factory().create().await?;
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    let keys = app::services::ssh_keys::generate("sokmo@test")?;
+    update!(server {
+        role: app::models::ServerRole::App,
+        ssh_user: "sokmo",
+        agent_private_key: &keys.private_key
+    })
+    .await?;
+    update!(site { database: "none" }).await?;
+    app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+    let site = Site::find_or_fail(site.id).await?;
+    assert_eq!(site.setup_status, SetupStatus::Ok);
+    assert!(!site.databases().exists().await?);
+    assert!(!site.environment.as_deref().unwrap().contains("DATABASE_URL"));
+    assert!(!runner.keys().iter().any(|k| k.contains("database")));
+    Ok(())
+}
+
+#[laravel::test]
+async fn remote_setup_probes_falls_back_reads_and_revokes_on_confirmed_delete(app: Application) -> laravel::Result<()> {
+    use app::models::ServerRole;
+    let (owner, team) = support::owner().await?;
+    for fallback in [false, true] {
+        let runner = support::FakeRemote::new().install(&app);
+        if fallback {
+            runner.on(
+                |cmd| cmd.key == "database.probe" && cmd.script.contains("10.9.2.5"),
+                FakeResponse::exit(1),
+            );
+        }
+        let mut site = Site::factory().recycle(&team).create().await?;
+        let mut web = Server::find_or_fail(site.server_id).await?;
+        let db = Server::factory()
+            .recycle(&team)
+            .create()
+            .role(ServerRole::Database)
+            .ip_address(std::net::IpAddr::from([203, 0, 113, 4]))
+            .private_ip_address(Some(std::net::IpAddr::from([10, 9, 2, 5])))
+            .await?;
+        assert_eq!(db.required_agent().await?, (0, 7, 5));
+        let keys = app::services::ssh_keys::generate("sokmo@test")?;
+        update!(web {
+            role: ServerRole::App,
+            ssh_user: "sokmo",
+            agent_private_key: &keys.private_key,
+            private_ip_address: Some(std::net::IpAddr::from([10, 9, 1, 4]))
+        })
+        .await?;
+        update!(site {
+            database: "server",
+            database_server_id: Some(db.id)
+        })
+        .await?;
+        assert_eq!(db.required_agent().await?, (0, 8, 0));
+        app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+        let site = Site::find_or_fail(site.id).await?;
+        assert_eq!(site.setup_status, SetupStatus::Ok, "{:?}", site.setup_error);
+        assert_eq!(
+            site.database_network.as_deref(),
+            Some(if fallback { "public" } else { "private" })
+        );
+        let url = site
+            .environment
+            .as_deref()
+            .unwrap()
+            .lines()
+            .find_map(|s| s.strip_prefix("DATABASE_URL="))
+            .unwrap();
+        assert!(url.contains(if fallback {
+            "@203.0.113.4:5432/"
+        } else {
+            "@10.9.2.5:5432/"
+        }));
+        assert_eq!(url.ends_with("?sslmode=require"), fallback);
+        assert!(!site.environment_config_keys.iter().any(|k| k == "DATABASE_URL"));
+        let password = url.split(':').nth(2).unwrap().split('@').next().unwrap();
+        let history = runner.history();
+        assert!(
+            history
+                .iter()
+                .all(|cmd| !cmd.script.contains(password) && !cmd.display.contains(password))
+        );
+        assert_eq!(
+            history.iter().filter(|c| c.key == "database.revoke").count(),
+            usize::from(fallback)
+        );
+        assert_eq!(
+            history
+                .iter()
+                .filter(|c| c.key == "database.grant" && stdin(c).contains(password))
+                .count(),
+            if fallback { 2 } else { 1 }
+        );
+        assert!(!serde_json::to_string(&AuditLog::query().get().await?)?.contains(password));
+        runner.on_key(
+            "site.database.status",
+            FakeResponse::ok().stdout(r#"{"version":18,"bytes":2048,"connections":1,"tables":2,"largest":[]}"#),
+        );
+        let path = format!("/sites/{}", site.public_id);
+        let page = app.get(&path).acting_as(&owner).await.assert_inertia();
+        page.equals("database_host.name", &db.name);
+        page.reload_only(&["database"]).await.equals("database.facts.tables", 2);
+        runner.on_key(
+            "database.sizes",
+            FakeResponse::ok().stdout(format!("{}|2048", site.database_name())),
+        );
+        app.get(format!("/servers/{}", db.public_id))
+            .acting_as(&owner)
+            .await
+            .assert_inertia()
+            .equals("databases.0.bytes", 2048)
+            .equals("databases.0.site_id", site.public_id);
+        assert!(
+            runner
+                .history()
+                .iter()
+                .any(|cmd| cmd.key == "site.database.status" && cmd.script.contains("db remote"))
+        );
+        let cards = app::http::resources::ServerCard::for_team(team.id).await?;
+        assert_eq!(
+            cards.iter().find(|s| s.id == db.public_id).unwrap().database_count,
+            Some(1)
+        );
+        app.delete(&path)
+            .acting_as(&owner)
+            .json(json!({"confirmation":"wrong"}))
+            .await
+            .assert_invalid(&["confirmation"]);
+        app.delete(&path)
+            .acting_as(&owner)
+            .json(json!({"confirmation":site.name,"drop_database":fallback}))
+            .await
+            .assert_redirect();
+        assert!(Site::find(site.id).await?.is_none());
+        let history = runner.history();
+        let revoke = history.iter().rev().find(|cmd| cmd.key == "database.revoke").unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&stdin(revoke))?["drop_database"],
+            fallback
+        );
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn replacing_a_managed_url_requires_successful_revoke_and_keeps_the_data(
+    app: Application,
+) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let _queue = laravel::queue::fake();
+    let mut site = Site::factory().recycle(&team).create().await?;
+    let host = Server::factory()
+        .recycle(&team)
+        .create()
+        .role(app::models::ServerRole::Database)
+        .await?;
+    update!(site {
+        database: "server",
+        database_server_id: Some(host.id),
+        database_network: Some("private"),
+        setup_status: SetupStatus::Ok,
+        environment: "DATABASE_URL=old"
+    })
+    .await?;
+    let path = format!("/sites/{}/environment", site.public_id);
+    let change = json!({"key":"DATABASE_URL","value":"new"});
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key("database.revoke", FakeResponse::exit(1));
+    app.post(&path)
+        .acting_as(&owner)
+        .json(change.clone())
+        .await
+        .assert_invalid(&["key"]);
+    assert_eq!(Site::find_or_fail(site.id).await?.database_server_id, Some(host.id));
+    let runner = support::FakeRemote::new().install(&app);
+    app.post(&path).acting_as(&owner).json(change).await.assert_redirect();
+    let saved = Site::find_or_fail(site.id).await?;
+    assert_eq!(saved.database, "none");
+    assert!(saved.database_server_id.is_none());
+    assert!(saved.environment.as_deref().unwrap().contains("DATABASE_URL=new"));
+    assert_eq!(runner.keys(), ["database.revoke"]);
+    assert!(stdin(&runner.history()[0]).contains("\"drop_database\":false"));
+    Ok(())
+}

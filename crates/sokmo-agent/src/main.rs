@@ -1,5 +1,6 @@
 mod host;
 mod registry;
+mod remote_db;
 mod system;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -118,10 +119,11 @@ fn main() -> Result<()> {
         println!("{}", retirement(retiring.as_deref(), &keys));
         return Ok(());
     }
-    ensure!(
-        system::role(&System)? == sokmo_engine::provision::ProvisionRole::AppDatabase,
-        "Site operations need an App + database server"
-    );
+    let role = system::role(&System)?;
+    if role == sokmo_engine::provision::ProvisionRole::Database {
+        ensure!(args == ["db", "remote"], "Database server operation required");
+        return remote_db::execute(&System, &data);
+    }
     private_dir(registry::DIR)?;
     registry::check_parents()?;
     let records = registry::load()?;
@@ -144,6 +146,7 @@ fn main() -> Result<()> {
     }
     let (record, site, _, _) = registered(&System, &records, id)?;
     if args[0] == "db" {
+        ensure!(role.needs("postgresql"), "No local PostgreSQL");
         return create_database(&System, record, &data);
     }
     if args.as_slice() == ["site", "keys", args[2]] {
@@ -272,12 +275,14 @@ fn register(host: &impl Host, spec: SiteSpec, records: &[Record], import: bool) 
     let site = validate(&spec, records, None)?;
     let user = site.user.as_str();
     let old = records.iter().find(|r| r.site.id == spec.id);
-    let mut sql = String::new();
-    if old.is_none() && !import {
-        sql = unused_role_sql(&site.database).map_err(anyhow::Error::msg)?;
+    if system::role(host)?.needs("postgresql") {
+        let mut sql = String::new();
+        if old.is_none() && !import {
+            sql = unused_role_sql(&site.database).map_err(anyhow::Error::msg)?;
+        }
+        sql.push_str(&account_sql(&site, &spec.owner, spec.share_with.is_some()).map_err(anyhow::Error::msg)?);
+        postgres(host, &sql)?;
     }
-    sql.push_str(&account_sql(&site, &spec.owner, spec.share_with.is_some()).map_err(anyhow::Error::msg)?);
-    postgres(host, &sql)?;
 
     if site.database != user {
         ensure!(
@@ -638,7 +643,9 @@ fn unregister(host: &impl Host, records: &[Record], id: u64) -> Result<()> {
         (site, files, cron.is_some())
     };
 
-    disable_role(host, record)?;
+    if system::role(host)?.needs("postgresql") {
+        disable_role(host, record)?;
+    }
     system::peer(host, records)?;
     let remaining = union(host, records, &site, Vec::new())?;
     install_keys(host, &site, record.uid, &remaining, None)?;

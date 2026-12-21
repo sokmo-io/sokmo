@@ -90,6 +90,8 @@ struct ShareOption {
 
 #[derive(Serialize)]
 struct ServerOption {
+    role: crate::models::ServerRole,
+    private_ip_address: Option<std::net::IpAddr>,
     taken_names: Vec<String>,
     taken_slugs: Vec<String>,
     site_users: Vec<ShareOption>,
@@ -163,7 +165,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
 
     let mut servers = Vec::new();
     let mut has_database_servers = false;
-    let mut has_app_only_servers = false;
+    let mut database_servers = Vec::new();
     let mut site_names = Vec::new();
     for server in Server::query()
         .filter(Server::team_id.eq(user.current_team_id))
@@ -174,7 +176,11 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
     {
         if !server.role.can_create_site() {
             has_database_servers |= server.role == crate::models::ServerRole::Database;
-            has_app_only_servers |= server.role == crate::models::ServerRole::App;
+            if server.status == ServerStatus::Ready {
+                database_servers.push(
+                    json!({"id": server.public_id, "name":server.name,"private_ip_address":server.private_ip_address}),
+                );
+            }
             continue;
         }
         let sites = &server.sites;
@@ -190,6 +196,8 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
             })
             .collect();
         servers.push(ServerOption {
+            role: server.role,
+            private_ip_address: server.private_ip_address,
             site_users,
             taken_slugs: sites.iter().map(|site| site.slug.clone()).collect(),
             taken_names: crate::actions::sites::reserved_on_server(sites),
@@ -208,7 +216,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
     Ok(inertia::render(
         "Sites/Create",
         props! {
-            servers, has_database_servers, has_app_only_servers, github_connected, site_names,
+            servers, has_database_servers, database_servers, github_connected, site_names,
             reserved_slugs => crate::support::site_name::RESERVED,
             reserved_names => sokmo_engine::target::RESERVED_NAMES
         },
@@ -234,10 +242,7 @@ pub async fn store(
 
     // A site on a server that is still provisioning is set up when provisioning ends.
     let message = if server.status == ServerStatus::Ready {
-        format!(
-            "Setting up services, Caddy, the scheduler and a database for {}.",
-            site.domain
-        )
+        format!("Setting up services, Caddy and the scheduler for {}.", site.domain)
     } else {
         format!(
             "{} is saved. It will be set up once {} is ready.",
@@ -302,6 +307,14 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut site: Site, requ
     let can_deploy = user.can(SitePolicy::deploy, &site).await?;
     let ssh_access = crate::http::handlers::site_ssh_keys::SshAccess::load(&site, &user, can_manage).await?;
     let refresh = request.header("x-sokmo-refresh") == Some("database");
+    let database_host = if site.database_server_id.is_some() {
+        let host = crate::actions::databases::host(&site).await?;
+        Some(
+            json!({"name":host.name,"id":host.public_id,"network":site.database_network,"address":host.ip_address,"port":host.ssh_port}),
+        )
+    } else {
+        None
+    };
     let database_site = site.clone();
     let worker_site = site.clone();
 
@@ -322,6 +335,8 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut site: Site, requ
             latest_steps,
             setup_stage,
             ssh_access,
+            database_host,
+            database_choice => &site.database,
             env_keys => crate::actions::environments::keys(&site),
             database => inertia::optional(async move || site_data::database(&database_site, refresh).await.ok()),
             worker_states => inertia::optional(async move || site_data::workers(&worker_site).await.ok()),
@@ -449,4 +464,31 @@ impl From<Deployment> for DeploymentRow {
             created_at: deployment.created_at,
         }
     }
+}
+
+#[laravel::input]
+#[validate(authorize(SitePolicy::update, route))]
+pub struct DeleteSite {
+    #[validate(required)]
+    pub confirmation: String,
+    #[serde(default)]
+    pub drop_database: bool,
+}
+
+pub async fn destroy(
+    site: Site,
+    Authenticated(user): Authenticated<User>,
+    Valid(input): Valid<DeleteSite>,
+) -> laravel::Result<Redirect> {
+    crate::actions::sites::remove(&site, &input.confirmation, input.drop_database).await?;
+    AuditLog::user(
+        &user,
+        "site.delete",
+        &site.domain,
+        "succeeded",
+        Some(json!({"drop_database":input.drop_database})),
+    )
+    .await?;
+    inertia::flash("success", "Site removed.")?;
+    Ok(redirect!(index))
 }

@@ -74,7 +74,7 @@ pub async fn keep_current(connection: &Connection, server: &mut Server) -> larav
         .await?;
         return Ok(None);
     };
-    let required = server.role.required_agent();
+    let required = server.required_agent().await?;
     let due = server
         .agent_update_tried_at
         .is_none_or(|at| at.plus(RETRY_AFTER_MINUTES.minutes()).is_past());

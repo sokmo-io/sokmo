@@ -38,6 +38,8 @@ type SiteRuntime = 'rust' | 'go';
 
 interface SiteForm extends SiteSettingsValue {
     server_id: PublicId;
+    database: 'local' | 'server' | 'none';
+    database_server_id: string | null;
     user_name: string | null;
     share_with: string | null;
     name: string | null;
@@ -56,6 +58,10 @@ type SiteField = Exclude<keyof SiteForm, keyof SiteSettingsValue>;
 function check(data: SiteForm, server: ServerOption | undefined, reserved: string[]): Errors<SiteField> {
     return compact<SiteField>({
         server_id: data.server_id === '' ? 'Pick the server this site runs on.' : undefined,
+        database_server_id:
+            data.database === 'server' && !data.database_server_id
+                ? 'Choose a ready database server or select None.'
+                : undefined,
         domain: checkDomain(data.domain),
         user_name:
             data.share_with === null && data.user_name !== null
@@ -121,7 +127,7 @@ function checkSiteName(name: string, taken: Map<string, string>) {
 export default function SitesCreate({
     servers,
     has_database_servers,
-    has_app_only_servers,
+    database_servers = [],
     github_connected,
     reserved_names,
     site_names,
@@ -138,7 +144,15 @@ export default function SitesCreate({
     const [runtimeTouched, setRuntimeTouched] = useState(false);
     const [binaryTouched, setBinaryTouched] = useState(false);
 
+    function defaults(id: string) {
+        const remote = ready.find((s) => s.id === id)?.role === 'app';
+        return {
+            database: remote ? ('server' as const) : ('local' as const),
+            database_server_id: remote ? (database_servers[0]?.id ?? null) : null,
+        };
+    }
     const form = useForm<SiteForm>({
+        ...defaults(preselected),
         server_id: preselected,
         user_name: null,
         share_with: null,
@@ -163,6 +177,12 @@ export default function SitesCreate({
         repository && branch ? 'source?' + new URLSearchParams({ repository, branch }) : null,
     );
     const server = ready.find((server) => server.id === server_id);
+    const host = database_servers.find((db) => db.id === form.data.database_server_id);
+    const network = (ip?: string | null) => ip?.split('.').slice(0, 2).join('.');
+    const privateNetwork =
+        server?.private_ip_address &&
+        server.private_ip_address !== host?.private_ip_address &&
+        network(server.private_ip_address) === network(host?.private_ip_address);
     const ip = server?.ip_address ?? '';
     const user_name =
         form.data.share_with === null
@@ -268,19 +288,11 @@ export default function SitesCreate({
                 {header}
                 <EmptyState
                     art="servers"
-                    title={
-                        has_database_servers || has_app_only_servers
-                            ? 'Add an App + database server'
-                            : 'Add a server first'
-                    }
+                    title={has_database_servers ? 'Add an app server' : 'Add a server first'}
                     action={<EmptyStateAction href="/servers/create">Add a server</EmptyStateAction>}
                 >
                     {has_database_servers && 'Database only servers run PostgreSQL and can’t host sites. '}
-                    {has_app_only_servers &&
-                        'App only servers will be available when you can connect a database server. '}
-                    {has_database_servers || has_app_only_servers
-                        ? 'For now, sites need a local database.'
-                        : 'Your site needs a server to run on.'}
+                    Choose App or App + database to host a site.
                 </EmptyState>
             </>
         );
@@ -396,7 +408,7 @@ export default function SitesCreate({
                         </Context>
                         <Context icon="deploy" title="After creation">
                             <p>
-                                Sokmo sets up services, Caddy, the scheduler and a database on{' '}
+                                Sokmo sets up services, Caddy and the scheduler on{' '}
                                 {server?.name || 'the selected server'}. Deploy a successful build from{' '}
                                 {branch || 'the selected branch'} to serve traffic.
                             </p>
@@ -586,6 +598,8 @@ export default function SitesCreate({
                                             const address = ready.find((s) => s.id === next)?.ip_address;
                                             if (ip && address && domain === temporaryAddress(ip))
                                                 set('domain', temporaryAddress(address));
+                                            form.setData((data) => ({ ...data, ...defaults(next) }));
+                                            form.clearErrors('database', 'database_server_id');
                                             set('server_id', next);
                                             set('share_with', null);
                                             form.clearErrors('name', 'share_with', 'user_name');
@@ -634,6 +648,77 @@ export default function SitesCreate({
                                 )}
                             </Field>
 
+                            {server && (
+                                <fieldset className="grid min-w-0 gap-2">
+                                    <legend className="mb-2 text-[12.5px] font-medium text-fg">Database</legend>
+                                    <div className="flex flex-col gap-2 sm:flex-row">
+                                        {(
+                                            [
+                                                ['local', 'This server'],
+                                                ['server', 'A database server'],
+                                                ['none', 'None'],
+                                            ] as const
+                                        ).map(([value, label]) =>
+                                            value === 'local' && server.role === 'app' ? null : (
+                                                <label
+                                                    key={value}
+                                                    className="flex flex-1 cursor-pointer items-center gap-2 rounded-lg border border-line bg-subtle px-3 py-2.5 text-ui text-fg-2 hover:border-line-strong has-checked:border-accent-line has-checked:bg-accent-muted has-checked:text-fg has-focus-visible:outline-2 has-focus-visible:outline-accent-fg"
+                                                >
+                                                    <input
+                                                        type="radio"
+                                                        className="size-3.5 accent-accent-fg"
+                                                        name="database"
+                                                        value={value}
+                                                        checked={form.data.database === value}
+                                                        onChange={() => {
+                                                            form.clearErrors('database', 'database_server_id');
+                                                            form.setData((data) => ({
+                                                                ...data,
+                                                                database: value,
+                                                                database_server_id:
+                                                                    value === 'server'
+                                                                        ? (database_servers[0]?.id ?? null)
+                                                                        : null,
+                                                            }));
+                                                        }}
+                                                    />
+                                                    {label}
+                                                </label>
+                                            ),
+                                        )}
+                                    </div>
+                                    {form.data.database === 'server' && (
+                                        <>
+                                            {database_servers.length ? (
+                                                <Select
+                                                    aria-label="Database server"
+                                                    name="database_server_id"
+                                                    value={form.data.database_server_id ?? ''}
+                                                    onChange={(event) => set('database_server_id', event.target.value)}
+                                                >
+                                                    {database_servers.map((db) => (
+                                                        <option key={db.id} value={db.id}>
+                                                            {db.name}
+                                                        </option>
+                                                    ))}
+                                                </Select>
+                                            ) : null}
+                                            <p className="text-ui text-fg-muted">
+                                                {!host
+                                                    ? 'No database servers are ready. Select None to continue without a database.'
+                                                    : privateNetwork
+                                                      ? 'Private network if reachable. Otherwise over the internet, encrypted.'
+                                                      : 'Connects over the internet, encrypted.'}
+                                            </p>
+                                        </>
+                                    )}
+                                    {(errors.database || errors.database_server_id) && (
+                                        <p role="alert" className="text-ui text-danger-fg">
+                                            {errors.database ?? errors.database_server_id}
+                                        </p>
+                                    )}
+                                </fieldset>
+                            )}
                             <SiteUser
                                 key={server_id}
                                 name={user_name}

@@ -403,6 +403,30 @@ async fn an_admin_creates_a_site_with_form_defaults_and_the_same_validation(app:
     assert_eq!((site.server_id, site.port, site.workers), (mine.id, 8001, 1));
     assert_eq!(site.health_path, "/up");
     queue.assert_pushed_where::<app::jobs::SetUpSite>(|job| job.site.id == site.id);
+    let remote = call(
+        "create_site",
+        json!({
+            "server_id":mine.id,"database":"server","database_server_id":database.id,
+            "name":"api","domain":"api.test","repository":"acme/shop","branch":"main","runtime":"go","binary_name":"api"
+        }),
+    );
+    let made = mcp(&app, Some(&token.plain_text), remote).await.json();
+    let mut api = Site::first_where(Site::domain.eq("api.test")).await?.or_abort(500)?;
+    assert_eq!(made["result"]["structuredContent"]["site_id"], api.id);
+    assert_eq!(api.database_server_id, Some(database.id));
+    update!(api {
+        database_network: Some("private")
+    })
+    .await?;
+    let status = mcp(
+        &app,
+        Some(&token.plain_text),
+        call("site_status", json!({"site_id":api.id})),
+    )
+    .await
+    .json();
+    assert_eq!(status["result"]["structuredContent"]["database_server"], database.name);
+    assert_eq!(status["result"]["structuredContent"]["database_network"], "private");
     Ok(())
 }
 

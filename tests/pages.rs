@@ -234,6 +234,8 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
                 .has("id")
                 .equals("name", "sg-prod-1")
                 .equals("status", "ready")
+                .equals("role", "app_database")
+                .equals("private_ip_address", serde_json::Value::Null)
                 .has("ip_address")
                 .has("taken_names")
                 .has("taken_slugs")

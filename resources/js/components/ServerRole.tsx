@@ -3,7 +3,7 @@ import type { ServerRole } from '@/types/models';
 
 const roles = {
     app_database: { title: 'App + database', description: 'Everything on one server. The simplest setup.' },
-    app: { title: 'App only', description: 'Runs sites using a database server.' },
+    app: { title: 'App only', description: 'Runs sites with a separate database or none.' },
     database: { title: 'Database only', description: 'PostgreSQL for your app servers.' },
 } as const;
 
@@ -63,11 +63,6 @@ export function RoleChoices({
                     </label>
                 ))}
             </div>
-            {value === 'app' && (
-                <p className="mt-2 text-ui text-fg-muted">
-                    Adding sites here will be available when you can connect a database server.
-                </p>
-            )}
             {error && <p className="mt-1.5 text-ui text-danger-fg">{error}</p>}
         </fieldset>
     );

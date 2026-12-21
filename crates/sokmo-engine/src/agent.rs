@@ -446,3 +446,77 @@ mod key_tests {
         assert_eq!(many.validate(), Err(ValidationError::TooManySshKeys(MAX_SITE_KEYS)));
     }
 }
+
+/// Minimum for hosting databases for other servers.
+pub const REMOTE_DATABASE_AGENT: (u64, u64, u64) = (0, 8, 0);
+
+/// The panel's immutable ownership mark and derived role name.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DatabaseIdentity {
+    /// Role and database name.
+    pub name: String,
+    /// Site public ID.
+    pub owner: String,
+}
+
+/// A request to a database-only host. All fields travel on stdin.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RemoteDatabase {
+    /// Sizes of all active databases on this host.
+    Sizes {},
+    /// Provision the role, database and exact source grant.
+    Grant {
+        /// Matching site.
+        site: DatabaseIdentity,
+        /// Random credential.
+        password: String,
+        /// Source app address.
+        source: std::net::IpAddr,
+        /// Destination address.
+        address: std::net::IpAddr,
+        /// Require encrypted traffic.
+        public: bool,
+    },
+    /// Close access and optionally delete the owned data.
+    Revoke {
+        /// Matching site.
+        site: DatabaseIdentity,
+        /// Explicitly confirmed by an administrator.
+        drop_database: bool,
+    },
+    /// Read fixed statistics as the site's role.
+    Status {
+        /// Matching site.
+        site: DatabaseIdentity,
+        /// Read the queue instead of table statistics.
+        queue: bool,
+    },
+}
+
+impl RemoteDatabase {
+    /// No request values are part of the command line or display label.
+    pub fn command(&self) -> Result<RemoteCommand, serde_json::Error> {
+        let key = match self {
+            Self::Sizes {} => "database.sizes",
+            Self::Grant { .. } => "database.grant",
+            Self::Revoke { .. } => "database.revoke",
+            Self::Status { queue: false, .. } => "site.database.status",
+            Self::Status { queue: true, .. } => "site.queue.status",
+        };
+        Ok(RemoteCommand {
+            key: key.into(),
+            display: key.into(),
+            script: format!("{HELPER} db remote"),
+            stdin: Some(serde_json::to_vec(self)?),
+            timeout: std::time::Duration::from_secs(60),
+        })
+    }
+}
+
+/// RFC1918 addresses on the same /16 are candidates for an app-side TCP probe.
+pub fn private_pair(source: std::net::IpAddr, address: std::net::IpAddr) -> bool {
+    matches!((source,address), (std::net::IpAddr::V4(a), std::net::IpAddr::V4(b))
+        if a != b && a.is_private() && b.is_private() && a.octets()[..2]==b.octets()[..2])
+}

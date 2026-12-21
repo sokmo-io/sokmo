@@ -40,8 +40,19 @@ impl SetUpSite {
             return Ok(());
         };
 
-        let result = set_up(&*remote, &mut site).await;
+        let initial_remote = site.database_server_id.is_some() && site.database_network.is_none();
+        let mut result = set_up(&*remote, &mut site).await;
         let mut site = Site::find_or_fail(site.id).await?;
+        // A later file or environment failure must not leave a new site reachable.
+        if initial_remote
+            && result.is_err()
+            && site.database_network.is_some()
+            && let Err(error) = crate::actions::databases::undo_setup(&*remote, &mut site).await
+        {
+            result = Err(laravel::Error::msg(format!(
+                "Could not revoke the new database grant. Retry setup or remove the site. {error}"
+            )));
+        }
 
         let (result, meta) = match result {
             Ok(()) => {
@@ -153,13 +164,36 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
             site.public_id.to_string(),
             &target,
         )?;
-        commands::require(&connection, &apply).await?;
+        // The 0.7.5 helper on app-only hosts refuses site operations until upgraded.
+        let result = commands::require(&connection, &apply).await;
+        if server.role == crate::models::ServerRole::App
+            && result.as_ref().is_err_and(|error| {
+                error
+                    .to_string()
+                    .contains("Site operations need an App + database server")
+            })
+        {
+            commands::require(&connection, &sokmo_engine::agent::update()).await?;
+            commands::require(&connection, &apply).await?;
+        } else {
+            result?;
+        }
     } else {
-        let account = sokmo_engine::site::root_account(&target, &site.public_id.to_string())?;
+        let account = sokmo_engine::site::root_account(
+            &target,
+            &site.public_id.to_string(),
+            server.role.provisioning().needs("postgresql"),
+        )?;
         commands::require(&connection, &account).await?;
     }
-    progress(site, "database").await;
-    create_database(&connection, site).await?;
+    if site.database != "none" && !site.databases().exists().await? {
+        progress(site, "database").await;
+        if site.database_server_id.is_some() {
+            crate::actions::databases::create(remote, &server, &connection, site).await?;
+        } else {
+            create_database(&connection, site).await?;
+        }
+    }
     progress(site, "files").await;
 
     let environment = environments::add_baseline(site).await?;
@@ -194,10 +228,6 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
 
 /// The site's role and database, once. The password goes into `DATABASE_URL` and nowhere else.
 async fn create_database(connection: &Connection, site: &mut Site) -> laravel::Result<()> {
-    if site.databases().exists().await? {
-        return Ok(());
-    }
-
     let name = site.database_name();
     let password = laravel::str::random(32);
     let owner = site.public_id.to_string();

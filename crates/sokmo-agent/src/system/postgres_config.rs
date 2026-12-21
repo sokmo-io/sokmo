@@ -2,7 +2,7 @@ use super::Tuning;
 use crate::{host::Host, registry};
 use anyhow::{Context, Result, ensure};
 
-fn version(host: &impl Host) -> Result<String> {
+pub(crate) fn version(host: &impl Host) -> Result<String> {
     let clusters = host.exec("/usr/bin/pg_lsclusters", &["--no-header"])?;
     let mut online = clusters.lines().filter_map(|line| {
         let mut fields = line.split_whitespace();
@@ -94,7 +94,7 @@ fn check(host: &impl Host, v: &str) -> Result<bool> {
 const TUNING: &str = "conf.d/50-sokmo.conf";
 
 // The cluster owns its configuration directory. Resolve paths and replace files as postgres, never as root.
-fn file(host: &impl Host, v: &str, name: &str, operation: &str, input: &str) -> Result<String> {
+pub(crate) fn file(host: &impl Host, v: &str, name: &str, operation: &str, input: &str) -> Result<String> {
     let script = r#"cd "$1"
 file=$3
 test ! -L "$file"
@@ -163,7 +163,7 @@ pub fn configure(host: &impl Host, t: &Tuning) -> Result<()> {
 
 pub fn pending(host: &impl Host) -> Result<bool> {
     let sql = "SELECT EXISTS (SELECT FROM pg_settings WHERE pending_restart
-        AND name IN ('shared_buffers','max_connections','shared_preload_libraries'))";
+        AND name IN ('listen_addresses','shared_buffers','max_connections','shared_preload_libraries'))";
     let result = host.exec(
         "/usr/sbin/runuser",
         &[
@@ -277,6 +277,9 @@ fn validate_peer(host: &impl Host, mappings: &[(String, String, &str)]) -> Resul
 }
 
 pub fn peer<'a>(host: &impl Host, records: impl IntoIterator<Item = &'a registry::Record>) -> Result<()> {
+    if !super::role(host)?.needs("postgresql") {
+        return Ok(());
+    }
     let mut mappings = Vec::new();
     for record in records {
         if host.exists(&registry::removing(record.site.id))? {

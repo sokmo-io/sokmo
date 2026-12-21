@@ -233,20 +233,25 @@ pub enum SiteSetupOutcome {
 }
 
 /// Check the database role even on repeat setups where the panel already has a database.
-pub fn root_account(site: &SiteTarget, owner: &str) -> Result<RemoteCommand, ValidationError> {
+pub fn root_account(site: &SiteTarget, owner: &str, postgres: bool) -> Result<RemoteCommand, ValidationError> {
     site.validate()?;
     let sql = crate::database::account_sql(site, owner, false).map_err(|_| ValidationError::Registration)?;
+    let guard = if postgres {
+        "runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 -d postgres\n"
+    } else {
+        ""
+    };
     Ok(RemoteCommand {
         key: "site.user".into(),
         script: format!(
-            "set -eu\ncd /\nrunuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 -d postgres\nexec sh -c {} account {} {} {}",
+            "set -eu\ncd /\n{guard}exec sh -c {} account {} {} {}",
             quote(include_str!("../../../ops/provision/site-account.sh")),
             quote(&site.user),
             quote(owner),
             quote(&site.database)
         ),
         display: format!("Check the role and set up user {}", site.user),
-        stdin: Some(sql.into_bytes()),
+        stdin: postgres.then(|| sql.into_bytes()),
         timeout: UNIT_RESTART_TIMEOUT,
     })
 }

@@ -185,6 +185,8 @@ export interface SiteRow {
 }
 
 export interface ServerOption {
+    role?: 'app_database' | 'app';
+    private_ip_address?: string | null;
     taken_names?: string[];
     taken_slugs?: string[];
     site_users?: { id: PublicId; name: string; domain: string; user: string }[];

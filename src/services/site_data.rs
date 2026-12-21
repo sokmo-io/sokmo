@@ -2,67 +2,12 @@
 use std::time::Duration;
 
 use laravel::str::Uuid;
-use sokmo_engine::{RemoteCommand, SiteTarget, deploy::as_user_prefix, shell::quote};
-
-const DATABASE: &str = r"BEGIN READ ONLY;
-SET LOCAL search_path = pg_catalog;
-WITH tables AS MATERIALIZED (
-    SELECT schemaname || '.' || relname AS name, pg_total_relation_size(relid) AS bytes
-    FROM pg_stat_user_tables
-)
-SELECT json_build_object(
-    'version', current_setting('server_version_num')::int / 10000,
-    'bytes', pg_database_size(current_database()),
-    'connections', (SELECT count(*) FROM pg_stat_activity
-        WHERE datname = current_database() AND state = 'active' AND pid <> pg_backend_pid()),
-    'tables', (SELECT count(*) FROM tables),
-    'largest', ARRAY(SELECT row_to_json(t) FROM
-        (SELECT * FROM tables WHERE bytes IS NOT NULL ORDER BY bytes DESC, name LIMIT 5) t)
-);
-COMMIT;
-";
-
-// The runner cuts lines at 16 KiB. Split JSON on character boundaries, including for UTF-8 errors.
-const QUEUE: &str = r"BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY;
-SET LOCAL search_path = pg_catalog;
-SET LOCAL TIME ZONE 'UTC';
-SELECT to_regclass('public.jobs') IS NOT NULL AND to_regclass('public.failed_jobs') IS NOT NULL AS ready \gset
-\if :ready
-WITH jobs AS (
-    SELECT queue, count(*) FILTER (WHERE reserved_at IS NULL) AS pending,
-        count(reserved_at) AS reserved, min(created_at) FILTER (WHERE reserved_at IS NULL) AS oldest
-    FROM public.jobs GROUP BY queue
-), failures AS (
-    SELECT queue, count(*) AS failed FROM public.failed_jobs GROUP BY queue
-), counts AS (
-    SELECT queue, coalesce(pending, 0) AS pending, coalesce(reserved, 0) AS reserved,
-        coalesce(failed, 0) AS failed,
-        CASE WHEN oldest IS NOT NULL THEN greatest(0, extract(epoch FROM now() - oldest)::bigint) END AS oldest_seconds
-    FROM jobs FULL JOIN failures USING (queue) ORDER BY queue
-), recent AS MATERIALIZED (
-    SELECT id, job_id, queue, failed_at, left(error, 8192) AS error,
-        CASE WHEN octet_length(payload) <= 1048576 AND pg_input_is_valid(payload, 'jsonb')
-            THEN payload::jsonb END AS data
-    FROM public.failed_jobs ORDER BY failed_at DESC, id DESC LIMIT 50
-), details AS (
-    SELECT job_id, queue, failed_at::timestamptz AS failed_at, error,
-        left(coalesce(
-            CASE WHEN jsonb_typeof(data->'displayName') = 'string' THEN data->>'displayName' END,
-            CASE WHEN jsonb_typeof(data->'display_name') = 'string' THEN data->>'display_name' END,
-            CASE WHEN jsonb_typeof(data->'job') = 'string' THEN data->>'job' END,
-            'Unknown job'), 512) AS name
-    FROM recent ORDER BY failed_at DESC, id DESC
-), report AS MATERIALIZED (
-    SELECT json_build_object('state', 'ready',
-        'queues', ARRAY(SELECT row_to_json(c) FROM counts c),
-        'failed', ARRAY(SELECT row_to_json(d) FROM details d))::text AS body
-)
-SELECT substr(body, pos, 3000) FROM report, generate_series(1, length(body), 3000) pos ORDER BY pos;
-\else
-SELECT json_build_object('state', 'missing', 'queues', json_build_array(), 'failed', json_build_array());
-\endif
-COMMIT;
-";
+use sokmo_engine::{
+    RemoteCommand, SiteTarget,
+    database::{DATABASE, QUEUE},
+    deploy::as_user_prefix,
+    shell::quote,
+};
 
 pub enum Report {
     Database,

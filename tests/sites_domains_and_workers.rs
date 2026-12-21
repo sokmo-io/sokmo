@@ -280,36 +280,84 @@ async fn only_managers_can_change_the_settings(app: Application) -> laravel::Res
 }
 
 #[laravel::test]
-async fn site_creation_and_the_picker_require_an_app_with_a_local_database(app: Application) -> laravel::Result<()> {
-    let (user, team) = support::owner().await?;
+async fn placement_is_limited_to_the_teams_ready_database_hosts(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::member(TeamRole::Admin).await?;
     let queue = laravel::queue::fake();
-    for role in [ServerRole::Database, ServerRole::App] {
-        let server = Server::factory().recycle(&team).create().role(role).await?;
-        app.get("/sites/create")
-            .acting_as(&user)
-            .await
-            .assert_inertia()
-            .has_count("servers", 0)
-            .equals("has_database_servers", true)
-            .equals("has_app_only_servers", role == ServerRole::App);
-        app.post("/sites")
-            .acting_as(&user)
-            .json(json!({
-                "server_id": server.public_id, "name": "shop", "domain": "shop.example.com", "repository": "acme/shop",
-                "branch": "main", "runtime": "rust", "binary_name": "shop"
-            }))
-            .await
-            .assert_invalid_messages(&[("server_id", "App + database")]);
-    }
-    let combined = Server::factory().recycle(&team).create().await?;
+    let db = Server::factory()
+        .recycle(&team)
+        .create()
+        .role(ServerRole::Database)
+        .await?;
+    let busy = Server::factory()
+        .recycle(&team)
+        .create()
+        .role(ServerRole::Database)
+        .status(ServerStatus::Provisioning)
+        .await?;
+    let foreign = Server::factory().create().role(ServerRole::Database).await?;
+    let web = Server::factory().recycle(&team).create().role(ServerRole::App).await?;
     app.get("/sites/create")
         .acting_as(&user)
         .await
         .assert_inertia()
         .has_count("servers", 1)
-        .equals("servers.0.id", combined.public_id);
+        .equals("servers.0.id", web.public_id)
+        .has_count("database_servers", 1)
+        .equals("database_servers.0.id", db.public_id);
+    let combined = Server::factory().recycle(&team).create().await?;
+    let request = |server: &Server, choice: &str, host: Option<&Server>| {
+        json!({
+            "server_id":server.public_id,"database":choice,"database_server_id":host.map(|s|s.public_id),
+            "name":choice,"domain":format!("{choice}.test"),"repository":"acme/shop","branch":"main","runtime":"rust","binary_name":"shop"
+        })
+    };
+    for host in [None, Some(&busy), Some(&foreign), Some(&web), Some(&combined)] {
+        app.post("/sites")
+            .acting_as(&user)
+            .json(request(&web, "server", host))
+            .await
+            .assert_invalid(&["database_server_id"]);
+    }
+    app.post("/sites")
+        .acting_as(&user)
+        .json(request(&web, "local", None))
+        .await
+        .assert_invalid(&["database"]);
+    app.post("/sites")
+        .acting_as(&user)
+        .json(request(&db, "none", None))
+        .await
+        .assert_invalid(&["server_id"]);
+    app.post("/sites")
+        .acting_as(&user)
+        .json(request(&combined, "none", Some(&db)))
+        .await
+        .assert_invalid(&["database_server_id"]);
     queue.assert_nothing_pushed();
-    assert_eq!(Site::query().count().await?, 0);
+    for (server, choice, host) in [
+        (&combined, "local", None),
+        (&web, "server", Some(&db)),
+        (&web, "none", None),
+    ] {
+        app.post("/sites")
+            .acting_as(&user)
+            .json(request(server, choice, host))
+            .await
+            .assert_redirect();
+        let site = Site::first_where(Site::name.eq(choice)).await?.or_abort(500)?;
+        assert_eq!(site.database, choice);
+        assert_eq!(site.database_server_id, host.map(|s| s.id));
+        queue.assert_pushed_where::<SetUpSite>(|job| job.site.id == site.id);
+    }
+    for role in [TeamRole::Viewer, TeamRole::Deployer] {
+        let (member, team) = support::member(role).await?;
+        let server = Server::factory().recycle(&team).create().await?;
+        app.post("/sites")
+            .acting_as(&member)
+            .json(request(&server, "none", None))
+            .await
+            .assert_forbidden();
+    }
     Ok(())
 }
 
@@ -332,8 +380,8 @@ async fn the_new_site_page_says_which_servers_are_ready(app: Application) -> lar
     assert_eq!(
         servers,
         json!([
-            { "site_users": [], "taken_names": [], "taken_slugs": [], "id": ready.public_id, "ip_address":ready.ip_address, "name": "a-ready", "status": "ready" },
-            { "site_users": [], "taken_names": [], "taken_slugs": [], "id": pending.public_id,"ip_address":pending.ip_address, "name": "b-new", "status": "provisioning" },
+            { "site_users": [], "taken_names": [], "taken_slugs": [], "id": ready.public_id, "ip_address":ready.ip_address, "name": "a-ready", "status": "ready", "role": "app_database", "private_ip_address": null },
+            { "site_users": [], "taken_names": [], "taken_slugs": [], "id": pending.public_id,"ip_address":pending.ip_address, "name": "b-new", "status": "provisioning", "role": "app_database", "private_ip_address": null },
         ])
     );
 

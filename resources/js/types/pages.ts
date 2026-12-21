@@ -60,6 +60,7 @@ export interface ServersIndexPageProps {
 }
 
 export interface ServerShowPageProps {
+    databases?: { name: string; bytes: number | null; site_id: string; site_name: string }[];
     server: ServerDetail;
     steps: ProvisionStep[];
     sites: SiteUnit[];
@@ -79,7 +80,7 @@ export interface SitesIndexPageProps {
 
 export interface SiteCreatePageProps {
     has_database_servers?: boolean;
-    has_app_only_servers?: boolean;
+    database_servers?: { id: string; name: string; private_ip_address?: string | null }[];
     site_names: string[];
     reserved_slugs: string[];
     reserved_names: string[];
@@ -107,6 +108,14 @@ export interface SiteShowPageProps {
     /** Developer SSH access to the site's Unix user. Missing = the backend doesn't send it yet. */
     ssh_access?: SshAccess;
     database?: SiteDatabase | null;
+    database_choice?: 'local' | 'server' | 'none';
+    database_host?: {
+        id: string;
+        name: string;
+        address: string;
+        port: number;
+        network: 'private' | 'public' | null;
+    } | null;
     queue_status?: QueueStatus | null;
     worker_states?: string[] | null;
     /** The .env keys, for the Environment tab. */
@@ -176,6 +185,7 @@ export interface SettingsSshKeysPageProps {
 }
 
 export interface SiteEnvironmentPageProps {
+    remoteDatabase?: boolean;
     site: SiteDetail;
     keys: EnvKey[];
     /** Owners and admins change settings; when false, owner/admin-only actions are hidden. */

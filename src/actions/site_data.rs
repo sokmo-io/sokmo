@@ -32,6 +32,9 @@ struct Table {
 }
 
 pub async fn database(site: &Site, refresh: bool) -> laravel::Result<Database> {
+    if site.database == "none" {
+        return Err(laravel::abort(404));
+    }
     let key = format!("site:database:{}", site.public_id);
     if !refresh && let Some(data) = cache::get(&key).await? {
         return Ok(data);
@@ -120,8 +123,19 @@ async fn database_target(site: &Site) -> laravel::Result<SiteTarget> {
 
 async fn query<T: DeserializeOwned>(site: &Site, target: &SiteTarget, report: Report) -> laravel::Result<T> {
     let remote = laravel::resolve::<dyn Remote>().await?;
-    let connection = remote.connect(&site.server).await?;
-    let command = report.command(target, connection.agent());
+    let (connection, command) = if site.database_server_id.is_some() {
+        let host = super::databases::host(site).await?;
+        let command = sokmo_engine::agent::RemoteDatabase::Status {
+            site: site.database_identity(),
+            queue: matches!(report, Report::Queue),
+        }
+        .command()?;
+        (remote.connect(&host).await?, command)
+    } else {
+        let connection = remote.connect(&site.server).await?;
+        let command = report.command(target, connection.agent());
+        (connection, command)
+    };
     let mut running = connection.runner.run(&command).await?;
     let mut output = String::new();
     while let Some(line) = running.next_line().await {

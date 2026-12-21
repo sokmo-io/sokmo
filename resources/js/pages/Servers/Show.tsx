@@ -73,6 +73,7 @@ export default function ServersShow({
     server,
     steps,
     sites,
+    databases = [],
     metrics,
     panel_ip_missing,
     can_manage,
@@ -156,6 +157,7 @@ export default function ServersShow({
         'server',
         'steps',
         'sites',
+        'databases',
         'fleet',
     ]);
 
@@ -346,12 +348,37 @@ export default function ServersShow({
                 }
             />
 
-            {ready && server.role === 'app' && (
-                <Banner tone="info" title="Ready for a database server">
-                    You’ll be able to add sites here once database connections between servers are available.
-                </Banner>
+            {ready && server.role === 'database' && (
+                <Card as="section">
+                    <CardHeader title="Databases" icon="database" />
+                    {databases.length ? (
+                        <ul className="mx-4 mb-3 divide-y divide-line text-ui">
+                            {databases.map((db) => (
+                                <li
+                                    key={db.site_id}
+                                    className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"
+                                >
+                                    <code className="truncate">{db.name}</code>
+                                    <Link
+                                        className="row-start-2 truncate text-fg-muted hover:underline sm:row-auto"
+                                        href={'/sites/' + db.site_id + '?tab=database'}
+                                    >
+                                        {db.site_name}
+                                    </Link>
+                                    <span className="tabular-nums text-fg-muted">
+                                        {db.bytes === null ? 'Size unavailable' : formatBytes(db.bytes)}
+                                    </span>
+                                </li>
+                            ))}
+                        </ul>
+                    ) : (
+                        <p className="px-4 pb-4 text-ui text-fg-muted">
+                            No databases yet. Choose this server when creating a site.
+                        </p>
+                    )}
+                </Card>
             )}
-            {ready && server.role === 'app_database' && sites.length === 0 && (
+            {ready && server.role !== 'database' && sites.length === 0 && (
                 <EmptyState
                     art="sites"
                     title="Ready for your first site"
@@ -730,7 +757,7 @@ export default function ServersShow({
                                         : 'Sokmo forgets the server, its setup record and metrics. The server itself keeps running until you delete it at its provider.'}
                                 </p>
                             </div>
-                            <RemoveServerButton server={server} disabled={sites.length > 0} />
+                            <RemoveServerButton server={server} disabled={sites.length > 0 || databases.length > 0} />
                         </div>
                     )}
                 </Card>
@@ -1978,7 +2005,7 @@ function ConnectionStatus({
                         .join(', ')}
                     .
                 </li>
-                {server.role === 'app_database' && <li>Once the agent is connected, add your first site.</li>}
+                {server.role !== 'database' && <li>Once the agent is connected, add your first site.</li>}
             </ol>
         </Context>
     );

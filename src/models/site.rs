@@ -25,6 +25,10 @@ pub struct Site {
     pub slug: String,
     pub domain: String,
     pub user_name: Option<String>,
+    #[default]
+    pub database: String,
+    pub database_server_id: Option<u64>,
+    pub database_network: Option<String>,
     pub database_role: Option<String>,
     pub shared_with: Option<Uuid>,
     pub repository: String,
@@ -125,6 +129,13 @@ impl Site {
 
     pub fn unix_user(&self) -> String {
         self.user_name.clone().unwrap_or_else(|| format!("site_{}", self.id))
+    }
+
+    pub fn database_identity(&self) -> sokmo_engine::agent::DatabaseIdentity {
+        sokmo_engine::agent::DatabaseIdentity {
+            name: self.database_name(),
+            owner: self.public_id.to_string(),
+        }
     }
 
     pub fn database_name(&self) -> String {

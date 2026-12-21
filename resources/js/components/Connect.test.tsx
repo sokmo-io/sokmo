@@ -173,7 +173,7 @@ it.each([
         expect(card).toContain('Databases · 3');
         expect(card).not.toContain('No sites yet');
     }
-    if (role !== 'app_database') expect(html).not.toContain('/sites/create');
+    if (role === 'database') expect(html).not.toContain('/sites/create');
     if (role === 'app') expect(html).not.toContain('PostgreSQL 18');
 });
 
@@ -419,4 +419,21 @@ it('pastes a new key when none are saved and includes the server port in the tes
         submit.mockRestore();
         vi.unstubAllGlobals();
     }
+});
+
+it('shows hosted database sizes and links each site from the database server', () => {
+    const html = renderToStaticMarkup(
+        <Show
+            server={{ ...server, status: 'ready', role: 'database' }}
+            databases={[{ name: 'shop_2', bytes: 1048576, site_id: 'web', site_name: 'Shop' }]}
+            sites={[]}
+            steps={[]}
+            can_manage
+        />,
+    );
+    expect(html).toContain('shop_2');
+    expect(html).toContain('href="/sites/web?tab=database"');
+    expect(html).toContain('Shop');
+    expect(html).not.toContain('Size unavailable');
+    expect(html).not.toContain('Add a site');
 });

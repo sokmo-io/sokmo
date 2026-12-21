@@ -472,7 +472,7 @@ pub struct Server {
     pub name: String,
     /// The public IP address.
     pub ip_address: String,
-    /// app_database, app or database. Only app_database accepts new sites for now.
+    /// app_database, app or database. Both app roles accept sites.
     pub role: String,
     /// Where it runs.
     pub provider: Provider,
@@ -590,6 +590,10 @@ pub struct Daemon {
 /// One site in detail.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct SiteStatus {
+    /// Host server name, absent for sites without a database.
+    pub database_server: Option<String>,
+    /// local, private, public, or null before a remote connection is established.
+    pub database_network: Option<String>,
     /// The site.
     pub site: Site,
     /// The live release, or `null` before the first deploy.
@@ -703,11 +707,27 @@ pub struct DnsStatus {
     pub value: std::net::IpAddr,
 }
 
+/// Managed PostgreSQL placement.
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DatabaseChoice {
+    /// Use PostgreSQL on the app server.
+    Local,
+    /// Use the selected database server.
+    Server,
+    /// Skip database creation.
+    None,
+}
+
 /// Inputs for site setup.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NewSite {
-    /// Ready app_database server from list_servers.
+    /// local (default for app_database), server (default for app), or none.
+    pub database: Option<DatabaseChoice>,
+    /// Ready database host from list_servers, required with server.
+    pub database_server_id: Option<i64>,
+    /// Ready app or app_database server from list_servers.
     pub server_id: i64,
     /// Unique workspace name and permanent folder and unit stem on this server.
     /// Use 2–40 lowercase ASCII letters, digits or single hyphens. Start with a letter

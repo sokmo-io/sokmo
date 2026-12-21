@@ -143,6 +143,10 @@ pub struct NewSite {
     #[fill(skip)]
     pub server_id: Uuid,
     #[fill(skip)]
+    pub database: Option<String>,
+    #[fill(skip)]
+    pub database_server_id: Option<Uuid>,
+    #[fill(skip)]
     pub user_name: Option<String>,
     #[fill(skip)]
     pub share_with: Option<Uuid>,
@@ -257,7 +261,7 @@ pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Serv
             .await?;
 
         if !server.role.can_create_site() {
-            invalid!(server_id => "Choose an App + database server. Sites need a local database for now.");
+            invalid!(server_id => "Choose an App or App + database server.");
         }
         if server.status == ServerStatus::Waiting {
             invalid!(server_id => "Connect this server first.");
@@ -265,6 +269,29 @@ pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Serv
         if server.switching_agent {
             invalid!(server_id => "Wait for the server to finish switching to the agent.");
         }
+        let combined = server.role == crate::models::ServerRole::AppDatabase;
+        let database = input.database.as_deref().unwrap_or(if combined { "local" } else { "server" });
+        let database_server_id = match database {
+            "server" => {
+                let Some(id) = input.database_server_id else {
+                    invalid!(database_server_id => "Choose a ready database server.");
+                };
+                let Some(host) = Server::query()
+                    .filter(Server::public_id.eq(id) & Server::team_id.eq(team_id))
+                    .filter(Server::role.eq(crate::models::ServerRole::Database) & Server::status.eq(ServerStatus::Ready))
+                    .lock_for_update()
+                    .first()
+                    .await?
+                else {
+                    invalid!(database_server_id => "Choose a ready database server.");
+                };
+                Some(host.id)
+            }
+            "local" if !combined => invalid!(database => "This server has no local PostgreSQL."),
+            "local" | "none" if input.database_server_id.is_none() => None,
+            "local" | "none" => invalid!(database_server_id => "Only specify a host for a remote database."),
+            _ => invalid!(database => "Choose local, server or none."),
+        };
         let existing = server.sites().get().await?;
         check_name(team_id, None, &input.name, &existing).await?;
         check_hostnames(
@@ -312,12 +339,25 @@ pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Serv
             }
             name
         };
+        let mut taken = taken;
+        if let Some(id) = database_server_id {
+            taken.extend(
+                Site::query()
+                    .filter(Site::database_server_id.eq(id))
+                    .pluck(Site::database_role)
+                    .await?
+                    .into_iter()
+                    .flatten(),
+            );
+        }
         let database_role = sokmo_engine::target::suggest_name(&input.domain, &taken, "_");
         let site = create!(Site {
             slug: &input.name,
             user_name: Some(user_name),
             shared_with: input.share_with,
             database_role: Some(database_role),
+            database,
+            database_server_id,
             team_id: team_id,
             server_id: server.id,
             port,
@@ -437,4 +477,63 @@ async fn next_free_port(server_id: u64) -> laravel::Result<i32> {
     let next = highest.map_or(FIRST_PORT, |highest| highest.max(FIRST_PORT - 1) + 1);
 
     Ok(next)
+}
+
+pub async fn remove(site: &Site, confirmation: &str, drop_database: bool) -> laravel::Result<()> {
+    use crate::models::{Deployment, DeploymentStatus, SetupStatus};
+    use sokmo_engine::agent;
+    let remote = laravel::resolve::<dyn Remote>().await?;
+    db::transaction(async |_| {
+        let app = Server::query()
+            .filter(Server::id.eq(site.server_id) & Server::team_id.eq(site.team_id))
+            .lock_for_update()
+            .first_or_fail()
+            .await?;
+        let site = Site::query()
+            .filter(Site::id.eq(site.id) & Site::team_id.eq(app.team_id))
+            .lock_for_update()
+            .first_or_fail()
+            .await?;
+        if confirmation != site.name {
+            invalid!(confirmation => "Enter the site name to confirm.");
+        }
+        if drop_database && site.database_server_id.is_none() {
+            invalid!(drop_database => "Only remote databases can be dropped here.");
+        }
+        if app.switching_agent
+            || site.setup_status == SetupStatus::Running
+            || site
+                .deployments()
+                .filter(Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running]))
+                .exists()
+                .await?
+        {
+            invalid!(confirmation => "Wait for setup and deployments to finish.");
+        }
+        if app.ssh_user != agent::USER {
+            invalid!(confirmation => "Switch the server to the Sokmo agent before removing this site.");
+        }
+        let connection = remote.connect(&app).await?;
+        if site.database_server_id.is_some() {
+            let host = super::databases::host(&site).await?;
+            let db = remote.connect(&host).await?;
+            if super::databases::revoke(&db, &site, drop_database).await.is_err() {
+                invalid!(confirmation => "Could not revoke database access. Check the database server and retry.");
+            }
+        }
+        let command = sokmo_engine::RemoteCommand {
+            key: "site.remove".into(),
+            display: "Remove site".into(),
+            script: format!("{} site remove {}", agent::HELPER, site.id),
+            stdin: None,
+            timeout: std::time::Duration::from_secs(180),
+        };
+        let result = commands::capture(&*connection.runner, &command).await?;
+        if !result.succeeded && result.last_line() != "Error: Unregistered site" {
+            invalid!(confirmation => "Could not remove the site on its server. Check the agent and retry.");
+        }
+        site.delete().await?;
+        Ok(())
+    })
+    .await
 }

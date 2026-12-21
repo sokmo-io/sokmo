@@ -60,6 +60,8 @@ struct Machine {
     joined: Cell<bool>,
     swap: Cell<Option<&'static str>>,
     pending: Cell<bool>,
+    listen: Cell<&'static str>,
+    foreign_role: Cell<bool>,
     preload: Cell<&'static str>,
     override_preload: Cell<bool>,
     invalid_peer: Cell<bool>,
@@ -202,6 +204,20 @@ impl Host for Machine {
                 }
             }
             ("/usr/sbin/sysctl", _) => "10",
+            ("/usr/sbin/ufw", "status") => "Status: active",
+            ("/usr/sbin/ufw", "allow" | "--force") => "",
+            ("/usr/sbin/runuser", _) if args.contains(&"-XAtqw") => {
+                let sql = std::str::from_utf8(input)?;
+                self.calls.borrow_mut().push(sql.into());
+                match sql {
+                    "SHOW listen_addresses;" => self.listen.get(),
+                    "SHOW ssl;" => "on",
+                    _ if sql.starts_with("SELECT datname,pg_database_size") => "shop|123",
+                    _ if sql.contains("pg_hba_file_rules") => "t",
+                    _ if sql.contains("SET SESSION AUTHORIZATION") => "{}",
+                    _ => panic!("unexpected query"),
+                }
+            }
             ("/usr/bin/pg_lsclusters", _) => "17 main 5433 down postgres\n18 main 5432 online postgres /data",
             ("/usr/sbin/runuser", _) if args.contains(&"pg-config") => {
                 assert_eq!(args[1], "postgres");
@@ -259,7 +275,15 @@ impl Host for Machine {
             ("/usr/sbin/runuser", _) => {
                 let sql = std::str::from_utf8(input)?;
                 self.calls.borrow_mut().push(sql.into());
-                assert!(sql.contains("ALTER ROLE %I CONNECTION LIMIT 31") || sql.contains("NOLOGIN"));
+                if self.foreign_role.get() && sql.contains("Sokmo did not make it") {
+                    bail!("Foreign role");
+                }
+                assert!(
+                    sql.contains("ALTER ROLE %I CONNECTION LIMIT 31")
+                        || sql.contains("NOLOGIN")
+                        || sql.contains("ALTER SYSTEM")
+                        || sql.contains("A role exists")
+                );
                 if sql.contains("sokmo:owner-2") && self.shop.get() {
                     assert!(sql.contains("rolname = 'shop_2'") && !sql.contains("rolname = 'shop'"));
                 }
@@ -1086,5 +1110,201 @@ fn metadata_failure_blocks_new_account_access_until_retry() -> Result<()> {
     crate::apply(&host, site, &[])?;
     assert!(host.joined.get());
     assert!(host.live_rules.borrow().contains("elements = { 1236 }"));
+    Ok(())
+}
+
+#[test]
+fn app_only_registration_upgrade_and_removal_skip_postgres() -> Result<()> {
+    let host = Machine::default();
+    host.install("/var/lib/sokmo/role.json", Some("\"app\""))?;
+    let mut spec = crate::tests::spec(1);
+    spec.user = Some("shop".into());
+    spec.database = Some("shop".into());
+    crate::apply(&host, spec, &[])?;
+    let record = registry::Record::decode(&host.config(&registry::path(1))?.unwrap())?;
+    let records = [record];
+    reconcile(&host, &records[0], &records, None)?;
+    crate::unregister(&host, &records, 1)?;
+    assert!(
+        !host
+            .calls
+            .borrow()
+            .iter()
+            .any(|s| s.contains("psql") || s.contains("pg_lsclusters"))
+    );
+    Ok(())
+}
+
+fn grant(name: &str) -> serde_json::Value {
+    serde_json::json!({"operation":"grant","site":{"name":name,"owner":format!("owner-{name}")},
+        "source":"10.8.1.4","address":"10.8.2.8","public":false,"password":"a".repeat(32)})
+}
+
+fn remote(host: &Machine, body: serde_json::Value) -> Result<()> {
+    crate::remote_db::execute(host, &serde_json::to_vec(&body)?)
+}
+
+#[test]
+fn remote_grants_share_a_firewall_rule_and_revoke_only_the_owned_database() -> Result<()> {
+    use serde_json::json;
+    let host = Machine::default();
+    let first = grant("shop");
+    let second = grant("blog");
+    for op in [&first, &first, &second] {
+        remote(&host, op.clone())?;
+    }
+    let hba = host.config(HBA)?.unwrap();
+    assert_eq!(
+        hba.matches("host \"shop\" \"shop\" 10.8.1.4/32 scram-sha-256").count(),
+        1
+    );
+    assert!(hba.contains("local all all peer"));
+    assert!(
+        host.calls
+            .borrow()
+            .iter()
+            .any(|s| s == "/usr/sbin/ufw allow from 10.8.1.4 to any port 5432 proto tcp comment PostgreSQL (Sokmo)")
+    );
+    assert!(
+        !host
+            .config("/var/lib/sokmo/databases.json")?
+            .unwrap()
+            .contains(&"a".repeat(32))
+    );
+    assert!(
+        !host
+            .calls
+            .borrow()
+            .iter()
+            .any(|s| s.starts_with('/') && s.contains(&"a".repeat(32)))
+    );
+    for _ in 0..2 {
+        remote(&host, json!({"operation":"sizes"}))?;
+    }
+    assert!(
+        host.calls
+            .borrow()
+            .iter()
+            .any(|s| s.contains("datname IN ('shop','blog')"))
+    );
+    assert!(remote(&host, json!({"operation":"sizes","sql":"select 1"})).is_err());
+    for queue in [false, true] {
+        remote(&host, json!({"operation":"status","site":first["site"],"queue":queue}))?;
+    }
+    assert!(
+        host.calls
+            .borrow()
+            .iter()
+            .any(|s| s.contains("SET SESSION AUTHORIZATION \"shop\";") && s.contains("pg_database_size"))
+    );
+    assert!(host.calls.borrow().iter().any(|s| s.contains("public.failed_jobs")));
+    let revoke = json!({"operation":"revoke","site":first["site"],"drop_database":false});
+    remote(&host, revoke.clone())?;
+    remote(&host, revoke)?;
+    assert!(!host.config(HBA)?.unwrap().contains("shop"));
+    assert!(host.config(HBA)?.unwrap().contains("blog"));
+    assert!(
+        !host
+            .calls
+            .borrow()
+            .iter()
+            .any(|s| s.contains("delete allow") || s.contains("DROP DATABASE"))
+    );
+    assert!(remote(&host, json!({"operation":"status","site":first["site"],"queue":false})).is_err());
+    let drop = json!({"operation":"revoke","site":second["site"],"drop_database":true});
+    for _ in 0..2 {
+        remote(&host, drop.clone())?;
+    }
+    assert_eq!(host.config(HBA)?.unwrap(), "local all all peer\n");
+    let calls = host.calls.borrow();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|s| s.contains("delete allow from 10.8.1.4"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|s| s.contains("DROP DATABASE IF EXISTS \"blog\"")
+                && s.contains("DROP ROLE IF EXISTS \"blog\"")
+                && s.contains("sokmo:owner-blog"))
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn public_access_waits_for_a_listener_and_requires_tls() -> Result<()> {
+    let host = Machine::default();
+    let mut body = grant("shop");
+    body["address"] = "2001:db8::9".into();
+    body["source"] = "2001:db8::3".into();
+    body["public"] = true.into();
+    host.listen.set("localhost,10.8.2.8");
+    assert!(
+        remote(&host, body.clone())
+            .unwrap_err()
+            .to_string()
+            .contains("Restart PostgreSQL")
+    );
+    assert!(!host.calls.borrow().iter().any(|s| s.contains("ufw allow")));
+    host.listen.set("localhost,10.8.2.8,2001:db8::9");
+    remote(&host, body.clone())?;
+    assert!(
+        host.config(HBA)?
+            .unwrap()
+            .contains("hostssl \"shop\" \"shop\" 2001:db8::3/128 scram-sha-256")
+    );
+    remote(
+        &host,
+        serde_json::json!({"operation":"revoke","site":body["site"],"drop_database":false}),
+    )?;
+    assert!(
+        host.calls
+            .borrow()
+            .iter()
+            .any(|s| s.contains("SET listen_addresses = 'localhost,10.8.2.8'"))
+    );
+    assert!(!host.calls.borrow().iter().any(|s| s.contains("main restart")));
+    Ok(())
+}
+
+#[test]
+fn remote_operations_reject_untrusted_input_and_failed_grants_are_closed() -> Result<()> {
+    let host = Machine::default();
+    for (field, bad) in [
+        ("source", "10.8.0.1/16"),
+        ("source", "10.8.2.1;id"),
+        ("address", "127.0.0.1"),
+        ("address", "203.0.113.1"),
+        ("password", "short"),
+        ("extra", "unknown"),
+    ] {
+        let mut request = grant("shop");
+        request[field] = bad.into();
+        assert!(remote(&host, request).is_err());
+    }
+    for bad in ["postgres", "site_-1", "pg_monitor", "a\nb", "shop\"", "all"] {
+        assert!(remote(&host, grant(bad)).is_err());
+    }
+    for op in ["status", "revoke"] {
+        let mut body = serde_json::json!({"operation":op,"site":{"name":"shop","owner":"bad'"}});
+        body[if op == "status" { "queue" } else { "drop_database" }] = false.into();
+        assert!(remote(&host, body).is_err());
+    }
+    assert!(host.calls.borrow().is_empty());
+    host.foreign_role.set(true);
+    assert!(remote(&host, grant("shop")).is_err());
+    assert!(!host.exists("/var/lib/sokmo/databases.json")?);
+    host.foreign_role.set(false);
+    host.reject.set("/usr/sbin/ufw allow");
+    assert!(remote(&host, grant("shop")).is_err());
+    assert!(!host.config(HBA)?.unwrap().contains("shop"));
+    assert!(host.calls.borrow().iter().any(|s| s.contains("delete allow")));
+    host.reject.set("");
+    remote(&host, grant("shop"))?;
     Ok(())
 }

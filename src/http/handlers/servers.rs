@@ -339,14 +339,35 @@ pub async fn show(
             .filter_map(|v| v.as_str().map(str::to_owned))
             .collect(),
     });
+    let mut databases = Vec::new();
+    if server.role == ServerRole::Database {
+        let hosted = server
+            .hosted_databases()
+            .filter(Site::team_id.eq(server.team_id))
+            .order_by(Site::name)
+            .get()
+            .await?;
+        if !hosted.is_empty() {
+            let sizes = crate::actions::databases::sizes(&server).await.unwrap_or_default();
+            for site in hosted {
+                let name = site.database_name();
+                databases.push(serde_json::json!({
+                    "name":name, "bytes":sizes.get(&name),
+                    "site_id":site.public_id, "site_name":site.name
+                }));
+            }
+        }
+    }
+    let required = server.required_agent().await?;
     head::merge(Head::new().title(&server.name));
 
     Ok(inertia::render(
         "Servers/Show",
         props! {
-            server => ServerDetail::new(server, provision_started, connection, root_key_choices),
+            server => ServerDetail::new(server, required, provision_started, connection, root_key_choices),
             steps,
             sites,
+            databases,
             if let Some(metrics) = &metrics {
                 metrics,
             }
@@ -393,6 +414,7 @@ fn provision_steps(server: &Server) -> Vec<ProvisionStepRow> {
 impl ServerDetail {
     fn new(
         server: Server,
+        required: (u64, u64, u64),
         provision_started: bool,
         connection: Option<ConnectionState>,
         root_key_choices: Option<Vec<RootKeyRow>>,
@@ -413,7 +435,7 @@ impl ServerDetail {
             reboot_window: server.reboot_window,
             postgres_restart_pending: server.postgres_restart_pending,
             agent_required: {
-                let (major, minor, patch) = server.role.required_agent();
+                let (major, minor, patch) = required;
                 format!("{major}.{minor}.{patch}")
             },
             host_key_fingerprint: server.host_key_fingerprint,
@@ -440,7 +462,7 @@ pub async fn destroy(Authenticated(user): Authenticated<User>, server: Server) -
     user.authorize(ServerPolicy::delete, &server).await?;
 
     let sites = Site::query()
-        .filter(Site::server_id.eq(server.id))
+        .filter(Site::server_id.eq(server.id) | Site::database_server_id.eq(server.id))
         .order_by(Site::domain)
         .pluck(Site::domain)
         .await?;

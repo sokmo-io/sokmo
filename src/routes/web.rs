@@ -67,6 +67,7 @@ pub fn routes(route: &mut Router) {
             .get("/sites/{site}/logs", site_logs::index)
             .middleware(Throttle::per_minute(60).bucket("site-logs"));
         route.put("/sites/{site}", sites::update);
+        route.delete("/sites/{site}", sites::destroy);
         route.get("/sites/{site}/deploy", site_deployments::show);
         route.post("/sites/{site}/deploy", site_deployments::store);
         route.post("/sites/{site}/rollback", site_rollbacks::store);

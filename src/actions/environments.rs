@@ -79,6 +79,9 @@ fn contents(site: &Site) -> &str {
 }
 
 pub fn database_queue(site: &Site) -> bool {
+    if site.database == "none" {
+        return false;
+    }
     contents(site)
         .lines()
         .rev()
@@ -137,11 +140,51 @@ async fn modify(
 
 impl UpdateEnvironment {
     pub async fn save(&self, site: &mut Site) -> laravel::Result<()> {
-        modify(site, |current, config| self.apply(current, config)).await?;
+        if self.key == "DATABASE_URL" && site.database_server_id.is_some() {
+            self.change_database_url(site).await?;
+        } else {
+            modify(site, |current, config| self.apply(current, config)).await?;
+        }
         if self.remove || self.replacement().is_some() {
             PushEnvironment { site: site.clone() }.dispatch().await?;
         }
         Ok(())
+    }
+
+    async fn change_database_url(&self, site: &mut Site) -> laravel::Result<()> {
+        let remote = laravel::resolve::<dyn crate::services::remote::Remote>().await?;
+        db::transaction(async |_| {
+            let mut latest = Site::query()
+                .filter(Site::id.eq(site.id) & Site::team_id.eq(site.team_id))
+                .lock_for_update()
+                .first_or_fail()
+                .await?;
+            if latest.setup_status == crate::models::SetupStatus::Running || latest.database_network.is_none() {
+                invalid!(key => "Finish database setup before changing DATABASE_URL.");
+            }
+            let mut config = latest.environment_config_keys.0.clone();
+            let environment = self.apply(contents(&latest), &mut config)?;
+            if environment != contents(&latest) {
+                let host = super::databases::host(&latest).await?;
+                let connection = remote.connect(&host).await?;
+                if super::databases::revoke(&connection, &latest, false).await.is_err() {
+                    invalid!(key => "Could not revoke database access. Check the database server and retry.");
+                }
+                latest.databases().delete().await?;
+                config.retain(|key| key != "DATABASE_URL");
+                update!(latest {
+                    database: "none",
+                    database_server_id: None::<u64>,
+                    database_network: None::<String>,
+                    environment: environment.as_str(),
+                    environment_config_keys: config
+                })
+                .await?;
+            }
+            *site = latest;
+            Ok(())
+        })
+        .await
     }
 
     fn replacement(&self) -> Option<&str> {
@@ -216,7 +259,9 @@ pub fn baseline(site: &Site, database_url: Option<&str>) -> Vec<(&'static str, S
         ("QUEUE_CONNECTION", "database".to_owned()),
         ("SESSION_DRIVER", "database".to_owned()),
     ];
-    if let Some(url) = database_url {
+    if site.database == "none" {
+        values.retain(|(key, _)| !matches!(*key, "CACHE_STORE" | "QUEUE_CONNECTION" | "SESSION_DRIVER"));
+    } else if let Some(url) = database_url {
         values.push(("DATABASE_URL", url.to_owned()));
     }
     values

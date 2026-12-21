@@ -321,7 +321,7 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
         ['summary', 'servers', 'diary', 'fleet', 'counts', 'deploys_per_day'],
     );
 
-    const siteServers = servers.filter((server) => server.role === 'app_database');
+    const siteServers = servers.filter((server) => server.role !== 'database');
     const sites: Located[] = servers
         .flatMap((server) => (server.sites ?? []).map((site) => ({ site, server })))
         .sort((a, b) => siteRank(a.site) - siteRank(b.site));
@@ -1159,7 +1159,7 @@ function SetupChecklist({
         },
         {
             key: 'server',
-            label: 'Add an App + database server',
+            label: 'Add an app server',
             done: readyServers > 0,
             detail:
                 servers > 0

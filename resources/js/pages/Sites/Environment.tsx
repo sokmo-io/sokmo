@@ -188,14 +188,17 @@ function check(data: EnvForm, canKeep: boolean) {
 }
 
 /** The Environment tab of a site: the keys, the editor sheet and a restart. */
-export function EnvironmentPanel({ site, keys, can_manage }: SiteEnvironmentPageProps) {
+export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase }: SiteEnvironmentPageProps) {
     const canManage = can_manage === true;
     const { deploy } = usePermissions();
     const asked = useQueryParam('key') ?? '';
     const form = useForm<EnvForm>({ key: asked.toUpperCase(), value: '', type: null });
     const existing = keys.find((entry) => entry.key === form.data.key);
     const exists = Boolean(existing);
-    const type = form.data.type ?? existing?.type ?? defaultType(form.data.key, form.data.value);
+    const managedUrl = remoteDatabase && form.data.key === 'DATABASE_URL';
+    const type = managedUrl
+        ? 'secret'
+        : (form.data.type ?? existing?.type ?? defaultType(form.data.key, form.data.value));
     const canKeep = existing?.type === 'config' && type === 'secret';
     const formRef = useRef<HTMLFormElement>(null);
     const keyRef = useRef<HTMLInputElement>(null);
@@ -427,6 +430,12 @@ export function EnvironmentPanel({ site, keys, can_manage }: SiteEnvironmentPage
                                     )}
                                 </Field>
                             )}
+                            {managedUrl && (
+                                <p className="text-ui text-attention-fg">
+                                    Replacing or removing this URL disconnects the managed database and revokes access
+                                    immediately. The database and role are retained.
+                                </p>
+                            )}
                             <fieldset className="flex flex-col gap-1.5">
                                 <legend className="mb-1.5 text-[12.5px] font-medium text-fg">Type</legend>
                                 <div className="inline-flex self-start rounded-lg border border-line bg-subtle p-0.5">
@@ -440,6 +449,7 @@ export function EnvironmentPanel({ site, keys, can_manage }: SiteEnvironmentPage
                                                 type="radio"
                                                 name="type"
                                                 value={option}
+                                                disabled={managedUrl && option === 'config'}
                                                 checked={type === option}
                                                 onChange={() => form.setData('type', option)}
                                             />

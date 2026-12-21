@@ -60,6 +60,8 @@ fn site(id: i64, domain: &str, server_id: i64) -> Site {
 
 fn site_status(site: Site) -> SiteStatus {
     SiteStatus {
+        database_server: None,
+        database_network: None,
         site,
         current_release: Some(release(2, "b2c3d4e")),
         last_deployment: None,

@@ -41,11 +41,11 @@ pub use audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
 pub use auth::{TokenVerifier, VerifyError};
 pub use http::{McpBody, McpConfig, McpService};
 pub use panel::{
-    AppLog, BranchList, Caller, ConnectCommand, Daemon, DaemonKind, DaemonRestarted, DeployLog, Deployment,
-    DeploymentStarted, DeploymentStatus, DeploymentStep, DnsStatus, EnvKey, EnvList, EnvType, EnvValue, FailedJob,
-    FailureKind, HealthCheck, JobRetried, MAX_APP_LOG_LINES, NewSite, PanelApi, PanelError, Provider, QueueCounts,
-    QueueState, QueueStatus, Release, Repository, RepositoryList, Runtime, Server, ServerList, ServerStatus, SetEnv,
-    Site, SiteCreated, SiteList, SiteState, SiteStatus, StepStatus, Trigger,
+    AppLog, BranchList, Caller, ConnectCommand, Daemon, DaemonKind, DaemonRestarted, DatabaseChoice, DeployLog,
+    Deployment, DeploymentStarted, DeploymentStatus, DeploymentStep, DnsStatus, EnvKey, EnvList, EnvType, EnvValue,
+    FailedJob, FailureKind, HealthCheck, JobRetried, MAX_APP_LOG_LINES, NewSite, PanelApi, PanelError, Provider,
+    QueueCounts, QueueState, QueueStatus, Release, Repository, RepositoryList, Runtime, Server, ServerList,
+    ServerStatus, SetEnv, Site, SiteCreated, SiteList, SiteState, SiteStatus, StepStatus, Trigger,
 };
 pub use scope::{ParseScopeError, Scope, authorize};
 pub use server::{FORBIDDEN, SokmoMcp};

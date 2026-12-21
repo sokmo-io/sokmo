@@ -121,9 +121,8 @@ async fn verify(remote: &dyn Remote, server: &Server) -> laravel::Result<Connect
         return Err(laravel::Error::msg("The installed agent protocol is incompatible."));
     }
     // A new server must end up with the agent this panel needs, with its settings applied.
-    if agent::parse_version(&text).is_none_or(|version| version < server.role.required_agent())
-        || !agent::is_configured(&text)
-    {
+    let required = server.required_agent().await?;
+    if agent::parse_version(&text).is_none_or(|version| version < required) || !agent::is_configured(&text) {
         return Err(laravel::Error::msg(format!(
             "The Sokmo agent on the server is not ready: {}",
             output.last_line().trim()

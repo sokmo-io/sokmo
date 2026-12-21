@@ -354,6 +354,7 @@ impl ServerCard {
                     .query(|sites| sites.order_by(Site::domain))
                     .with(SiteCard::relations()),
             )
+            .with_count(Server::hosted_databases)
             .with(Server::latest_metric)
             .get()
             .await?;
@@ -397,8 +398,7 @@ impl ServerCard {
             size_label: server.size_label,
             provider: server.provider,
             role: server.role,
-            // Managed databases are still local to their sites until remote placement is available.
-            database_count: (server.role == ServerRole::Database).then_some(0),
+            database_count: (server.role == ServerRole::Database).then(|| server.hosted_databases.count()),
             status: server.status,
             provision_step: server.provision_step,
             command_expires_at,
