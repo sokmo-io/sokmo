@@ -364,7 +364,7 @@ pub async fn show(
         let hosted = server
             .hosted_databases()
             .filter(Site::team_id.eq(server.team_id))
-            .with(Site::server)
+            .with((Site::server, Site::latest_check))
             .order_by(Site::name)
             .get()
             .await?;
@@ -372,7 +372,10 @@ pub async fn show(
             let name = site.database_name();
             databases.push(serde_json::json!({
                 "name": name, "site_id": site.public_id, "site_name": site.name,
-                "app_server": site.server.name, "network": site.database_network
+                "status": site.status,
+                "response_ms": site.latest_check.as_ref().and_then(|check| check.response_ms),
+                "app_server": site.server.name, "app_server_id": site.server.public_id,
+                "network": site.database_network
             }));
             hosted_names.insert(name);
         }

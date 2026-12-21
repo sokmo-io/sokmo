@@ -7,6 +7,9 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+The overview and a database server's page show which app servers and sites use that database server, how they
+connect, and whether each site is up.
+
 An access token can be limited to chosen sites on the Agents page. Each token and connected app may make
 120 MCP requests a minute; beyond that the endpoint answers `429` with `Retry-After`.
 

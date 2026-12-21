@@ -61,6 +61,8 @@ export interface SiteUnit {
 export interface ServerSummary {
     role: ServerRole;
     database_count?: number;
+    /** On a database server, the sites that keep their database there. */
+    hosted?: { site_id: PublicId; network: string | null }[];
     id: PublicId;
     name: string;
     ip_address: string;
