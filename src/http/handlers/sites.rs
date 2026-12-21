@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use laravel::db;
@@ -151,8 +152,26 @@ fn watch_removal(session: &Session, site: &Site) {
     }
 }
 
+/// When each site's live release was deployed. A failed or rolled back deploy leaves it alone.
+async fn live_since(team_id: u64) -> laravel::Result<HashMap<i64, Timestamp>> {
+    let team_id = i64::try_from(team_id)?;
+    let rows: Vec<(i64, Timestamp)> = db::query!(
+        "SELECT sites.id, live.created_at FROM sites
+         CROSS JOIN LATERAL (
+            SELECT created_at FROM deployments
+            WHERE site_id = sites.id AND status = 'succeeded'
+            ORDER BY id DESC LIMIT 1
+         ) AS live
+         WHERE sites.team_id = {team_id}"
+    )
+    .select_as()
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
 pub async fn index(Authenticated(user): Authenticated<User>, session: Session) -> laravel::Result<Page> {
     let team = Team::current(&user).await?;
+    let live_since = live_since(team.id).await?;
 
     let sites: Vec<SiteRow> = Site::query()
         .filter(Site::team_id.eq(team.id))
@@ -162,7 +181,6 @@ pub async fn index(Authenticated(user): Authenticated<User>, session: Session) -
             Site::favicon_version,
             Site::current_release,
             Site::latest_check,
-            Site::latest_deployment,
             recent_checks(),
         ))
         .get()
@@ -178,7 +196,7 @@ pub async fn index(Authenticated(user): Authenticated<User>, session: Session) -
             release_message: site.current_release.as_ref().map(|release| release.message.clone()),
             server_id: site.server.public_id,
             repository: site.repository,
-            last_deploy_at: site.latest_deployment.as_ref().map(|deployment| deployment.created_at),
+            last_deploy_at: live_since.get(&site.id.cast_signed()).copied(),
             response_ms: site.latest_check.as_ref().and_then(|check| check.response_ms),
             name: site.name,
             domain: site.domain,

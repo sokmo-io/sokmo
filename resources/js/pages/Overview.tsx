@@ -678,7 +678,7 @@ function Kpis({
                     fleet.down === 0
                         ? 'none'
                         : downServers.length === 1
-                          ? `all on ${downServers[0]}`
+                          ? `${fleet.down === 1 ? '' : 'all '}on ${downServers[0]}`
                           : `on ${plural(downServers.length, 'server')}`
                 }
             />

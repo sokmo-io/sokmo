@@ -204,14 +204,14 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
                                             event.currentTarget.blur();
                                         }
                                     }}
-                                    placeholder="Search by name, domain, server, runtime or SHA"
+                                    placeholder="Search by name, domain, server or SHA"
                                     aria-keyshortcuts="/"
                                     autoComplete="off"
                                     autoCapitalize="none"
                                     spellCheck={false}
-                                    className={cn(control, 'pr-8 pl-8')}
+                                    className={cn(control, 'pr-8 pl-8 text-ellipsis max-sm:pr-2.5')}
                                 />
-                                <Kbd className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 pointer-coarse:hidden">
+                                <Kbd className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 pointer-coarse:hidden max-sm:hidden">
                                     /
                                 </Kbd>
                             </label>
@@ -262,7 +262,11 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
                                     <select
                                         value={server}
                                         onChange={(event) => setServer(event.target.value)}
-                                        className={cn(control, 'w-auto max-w-56 pr-8 font-mono text-[12px]')}
+                                        className={cn(
+                                            control,
+                                            'w-auto max-w-56 pr-8 text-[12px]',
+                                            server && 'font-mono',
+                                        )}
                                     >
                                         <option value="">All servers</option>
                                         {servers.map((name) => (

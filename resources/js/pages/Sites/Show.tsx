@@ -810,7 +810,7 @@ export default function SitesShow({
                                     </div>
                                 ) : null}
                                 {setupStatus === 'ok' && canManage && (
-                                    <div className="flex flex-col gap-2 border-t border-line-muted px-4 pt-3 pb-1">
+                                    <div className="flex flex-col gap-2 border-t border-line-muted px-4 py-3">
                                         <p className="text-xs leading-normal text-fg-muted">
                                             Reapply the current service units and Caddy configuration.
                                         </p>

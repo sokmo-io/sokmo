@@ -16,7 +16,8 @@ Sites show their own favicon in the site list, the overview, the site page and t
 it after each deploy and once a day; a site without one shows its runtime's mark.
 
 The site list is shorter and easier to scan: each site takes two lines, and its last deploy shows the message, time
-and commit together. On a phone, each site has one Deploy button.
+and commit together. A deploy that failed or was rolled back does not change them. On a phone, each site has one
+Deploy button.
 
 The overview and a database server's page show which app servers and sites use that database server, how they
 connect, and whether each site is up.

@@ -199,6 +199,13 @@ async fn a_provisioning_server_shows_its_steps(app: Application) -> laravel::Res
 async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Result<()> {
     let owner = demo_owner(&app).await?;
     let shop = site("shop.example.com").await?;
+    // The newest deploy of the shop was rolled back, so the one before it is live.
+    let live = shop
+        .deployments()
+        .filter(Deployment::status.eq(DeploymentStatus::Succeeded))
+        .order_by(Deployment::id.desc())
+        .first_or_fail()
+        .await?;
 
     app.get("/sites")
         .acting_as(&owner)
@@ -224,7 +231,10 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
                 .has_count("pulse", 24)
                 .equals("pulse.0.checked_at", "2026-12-19T11:36:00Z")
                 .equals("pulse.23.checked_at", "2026-12-19T11:59:00Z")
-        });
+        })
+        .equals("sites.2.domain", "shop.example.com")
+        .equals("sites.2.release_sha", "b7e21d0")
+        .equals("sites.2.last_deploy_at", json!(live.created_at));
 
     app.get("/sites/create")
         .acting_as(&owner)
