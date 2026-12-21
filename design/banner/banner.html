@@ -2,7 +2,7 @@
 <html lang="en">
     <head>
         <meta charset="utf-8">
-        <title>Sokmo — Fleet overview and site health</title>
+        <title>Sokmo — Site list and site health</title>
         <style>
             @font-face {
                 font-family: 'Geist Variable';
@@ -75,24 +75,24 @@
                 box-shadow: 0 0 0 2px var(--s-frame), 0 40px 90px -30px var(--s-shadow-strong);
             }
 
-            /* Zoomed into the part of the overview that matters, so it stays legible when the banner is small. */
+            /* The phone covers the last columns of the site list; the names, status and health stay visible. */
             .desktop {
-                top: 150px;
-                left: 830px;
-                width: 1330px;
-                height: 900px;
+                top: 108px;
+                left: 820px;
+                width: 1440px;
+                height: 984px;
                 border-radius: 18px;
             }
 
             .desktop img {
                 display: block;
-                width: 1900px;
+                width: 100%;
             }
 
             .phone {
-                right: 80px;
-                bottom: 70px;
-                width: 430px;
+                right: 70px;
+                bottom: 40px;
+                width: 440px;
                 border: 12px solid #0b0c0e;
                 border-radius: 54px;
             }
@@ -112,8 +112,8 @@
                 Automatic rollbacks &nbsp;·&nbsp; MCP for agents
             </p>
         </header>
-        <div class="desktop"><img alt="Fleet overview on desktop"></div>
-        <div class="phone"><img alt="Site health and deployment controls on mobile"></div>
+        <div class="desktop"><img alt="Site list on desktop"></div>
+        <div class="phone"><img alt="Site health and deploy controls on a phone"></div>
         <script>
             const dark = new URLSearchParams(location.search).get('theme') === 'dark';
             const theme = dark ? 'dark' : 'light';
