@@ -234,6 +234,7 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
                 .equals("status", "ready")
                 .has("ip_address")
                 .has("taken_names")
+                .has("taken_slugs")
                 .has("site_users")
         });
 
@@ -246,6 +247,8 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
         .scope("site", |site| {
             site.equals("id", shop.public_id)
                 .equals("name", "shop")
+                .equals("slug", "shop")
+                .equals("base_dir", shop.base_dir())
                 .equals("domain", "shop.example.com")
                 .equals("repository", "asyraf/shop")
                 .equals("branch", "main")
@@ -283,7 +286,7 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
         .has_count("daemons", 3)
         .equals(
             "daemons.0",
-            json!({ "kind": "web", "unit_name": "shop-example-com-web.service", "status": "active" }),
+            json!({ "kind": "web", "unit_name": "shop-web.service", "status": "active" }),
         )
         .has_count("pulse", 60)
         .scope("pulse.0", |check| {

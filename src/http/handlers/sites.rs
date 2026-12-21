@@ -11,7 +11,7 @@ use serde_json::json;
 
 use crate::actions::site_data;
 pub use crate::actions::sites::NewSite;
-use crate::actions::sites::{check_hostnames, check_port};
+use crate::actions::sites::{check_hostnames, check_name, check_port};
 use crate::http::daily;
 use crate::http::handlers::deployments::step_timeline;
 use crate::http::resources::{PulseCheck, SiteDetail, pulse_strip, recent_checks, release_sha};
@@ -27,7 +27,7 @@ const DEPLOYMENTS_SHOWN: u64 = 20;
 #[laravel::input(fills = Site)]
 #[validate(authorize(SitePolicy::update, route))]
 pub struct SiteSettings {
-    #[validate(required, max_length(60), not_regex(r"\p{Cc}").message("Remove control characters from the site name."))]
+    #[validate(required)]
     pub name: Sometimes<String>,
     #[fill(skip)]
     #[validate(between(1024, 65535))]
@@ -91,6 +91,7 @@ struct ShareOption {
 #[derive(Serialize)]
 struct ServerOption {
     taken_names: Vec<String>,
+    taken_slugs: Vec<String>,
     site_users: Vec<ShareOption>,
     ip_address: std::net::IpAddr,
     id: Uuid,
@@ -161,6 +162,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
     user.authorize(SitePolicy::create, ()).await?;
 
     let mut servers = Vec::new();
+    let mut site_names = Vec::new();
     for server in Server::query()
         .filter(Server::team_id.eq(user.current_team_id))
         .order_by(Server::name)
@@ -169,6 +171,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         .await?
     {
         let sites = &server.sites;
+        site_names.extend(sites.iter().map(|site| site.name.clone()));
         let site_users = sites
             .iter()
             .filter(|site| crate::actions::sites::can_share(&server, site))
@@ -181,6 +184,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
             .collect();
         servers.push(ServerOption {
             site_users,
+            taken_slugs: sites.iter().map(|site| site.slug.clone()).collect(),
             taken_names: crate::actions::sites::reserved_on_server(sites),
             ip_address: server.ip_address,
             id: server.public_id,
@@ -196,7 +200,11 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         .is_some_and(|app| app.installation_id.is_some());
     Ok(inertia::render(
         "Sites/Create",
-        props! { servers, github_connected, reserved_names => sokmo_engine::target::RESERVED_NAMES },
+        props! {
+            servers, github_connected, site_names,
+            reserved_slugs => crate::support::site_name::RESERVED,
+            reserved_names => sokmo_engine::target::RESERVED_NAMES
+        },
     ))
 }
 
@@ -363,6 +371,11 @@ pub async fn update(
             {
                 invalid!(port => "Another site on this server uses this port. Pick another.");
             }
+        }
+        if let Some(name) = input.name.present() {
+            check_name(site.team_id, Some(site.id), name, &[]).await?;
+        }
+        if reconfigure {
             update!(site { port, ..&input }).await?;
         } else if let Some(name) = input.name.present().filter(|name| **name != old_name) {
             update!(site { name }).await?;

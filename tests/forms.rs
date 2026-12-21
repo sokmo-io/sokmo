@@ -129,7 +129,7 @@ async fn format_errors_say_what_to_type(app: Application) -> laravel::Result<()>
 }
 
 #[laravel::test]
-async fn creating_a_site_requires_a_valid_display_name(app: Application) -> laravel::Result<()> {
+async fn creating_a_site_requires_a_valid_site_slug(app: Application) -> laravel::Result<()> {
     let _queue = laravel::queue::fake();
     let (user, team) = support::owner().await?;
     let server = Server::factory().recycle(&team).create().await?;
@@ -142,7 +142,20 @@ async fn creating_a_site_requires_a_valid_display_name(app: Application) -> lara
         .json(body.clone())
         .await
         .assert_invalid(&["name"]);
-    for name in ["  ", "Shop\nWeb", "Shop\u{85}Web", &"a".repeat(61)] {
+    for name in [
+        "  ",
+        "Shop\nWeb",
+        "Shop\u{85}Web",
+        "1shop",
+        "shop--web",
+        "a-",
+        "A_B",
+        "sokmo",
+        "panel",
+        "sokmo-panel",
+        "panel-new",
+        &"a".repeat(41),
+    ] {
         body["name"] = json!(name);
         app.post("/sites")
             .acting_as(&user)
@@ -151,7 +164,7 @@ async fn creating_a_site_requires_a_valid_display_name(app: Application) -> lara
             .assert_invalid(&["name"]);
     }
     app.assert_database_count("sites", 0).await;
-    body["name"] = json!("界".repeat(60));
+    body["name"] = json!("a".repeat(40));
     app.post("/sites").acting_as(&user).json(body).await.assert_redirect();
     Ok(())
 }
@@ -177,7 +190,7 @@ async fn owners_can_create_a_site_with_its_units(app: Application) -> laravel::R
                     .to_string()
                     .as_str(),
             ),
-            ("name", "  Shop Web  "),
+            ("name", "  shop-web  "),
             ("domain", "Shop.Example.com"),
             ("repository", "asyraf/shop"),
             ("branch", "main"),
@@ -191,17 +204,75 @@ async fn owners_can_create_a_site_with_its_units(app: Application) -> laravel::R
         .or_abort(404)?;
     response.assert_redirect_to(format!("/sites/{}", site.public_id));
     assert_eq!(site.team_id, team.id);
-    assert_eq!(site.name, "Shop Web");
+    assert_eq!(site.name, "shop-web");
+    assert_eq!(site.slug, "shop-web");
+    assert_eq!(site.base_dir(), "/home/shop/shop-web");
     assert_eq!(site.port, 8002);
     assert_eq!(site.health_path, "/up");
 
     let units = site.daemons().order_by(Daemon::id).get().await?;
     let kinds: Vec<DaemonKind> = units.iter().map(|daemon| daemon.kind).collect();
     assert_eq!(kinds, DaemonKind::ALL);
-    assert_eq!(units[0].unit_name, "shop-example-com-web.service");
-    assert_eq!(units[2].unit_name, "shop-example-com-scheduler.timer");
+    assert_eq!(units[0].unit_name, "shop-web-web.service");
+    assert_eq!(units[1].unit_name, "shop-web-worker@.service");
+    assert_eq!(units[2].unit_name, "shop-web-scheduler.timer");
     queue.assert_pushed_where::<app::jobs::SetUpSite>(|job| job.site.id == site.id);
 
+    let runner = support::FakeRemote::new().install(&app);
+    app.job(app::jobs::SetUpSite { site }).await.assert_succeeded();
+    let history = runner.history();
+    for (key, path) in [
+        ("site.directories", "/home/shop/shop-web"),
+        ("site.units", "/etc/systemd/system/shop-web-web.service"),
+        ("site.units", "/etc/systemd/system/shop-web-worker@.service"),
+        ("site.caddy", "/etc/caddy/sites/shop-web.caddy"),
+        ("site.scheduler", "/etc/systemd/system/shop-web-scheduler.timer"),
+    ] {
+        assert!(
+            history
+                .iter()
+                .any(|command| command.key == key && command.script.contains(path)),
+            "{path}"
+        );
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn workspace_names_and_server_folders_have_separate_scopes(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let (user, team) = support::owner().await?;
+    let first = Server::factory().recycle(&team).create().await?;
+    let second = Server::factory().recycle(&team).create().await?;
+    let site = Site::factory()
+        .recycle(&team)
+        .for_(Site::server, &first)
+        .create()
+        .name("store")
+        .slug("shop")
+        .await?;
+    let post = |server: &Server, name: &str| {
+        app.post("/sites").acting_as(&user).json(json!({
+            "server_id":server.public_id, "name":name, "domain":"new.example.com", "repository":"acme/shop",
+            "branch":"main", "runtime":"rust", "binary_name":"shop"
+        }))
+    };
+    post(&second, "store")
+        .await
+        .assert_invalid_messages(&[("name", "Try store-2")]);
+    post(&first, "shop")
+        .await
+        .assert_invalid_messages(&[("name", "Try shop-2")]);
+    post(&second, "shop").await.assert_redirect();
+    app.put(format!("/sites/{}", site.public_id))
+        .acting_as(&user)
+        .json(json!({"name":"shop", "workers": 2}))
+        .await
+        .assert_invalid(&["name"]);
+    let saved = Site::find_or_fail(site.id).await?;
+    assert_eq!(saved.name, "store");
+    assert_eq!(saved.workers, 1);
     Ok(())
 }
 
@@ -220,7 +291,7 @@ async fn a_site_on_a_server_still_provisioning_says_it_waits(app: Application) -
         .acting_as(&user)
         .form([
             ("server_id", server.public_id.to_string().as_str()),
-            ("name", "Blog"),
+            ("name", "blog"),
             ("domain", "blog.example.com"),
             ("repository", "acme/blog"),
             ("branch", "main"),
@@ -261,7 +332,7 @@ async fn a_site_cannot_use_another_teams_server_or_a_taken_port(app: Application
         .from("/sites/create")
         .form([
             ("server_id", theirs.public_id.to_string().as_str()),
-            ("name", "Shop"),
+            ("name", "shop"),
             ("domain", "shop.example.com"),
             ("repository", "asyraf/shop"),
             ("branch", "main"),
@@ -279,7 +350,7 @@ async fn a_site_cannot_use_another_teams_server_or_a_taken_port(app: Application
                 "server_id",
                 support::server_public_id(mine.server_id).await?.to_string().as_str(),
             ),
-            ("name", "Shop"),
+            ("name", "shop"),
             ("domain", "shop.example.com"),
             ("repository", "asyraf/shop"),
             ("branch", "main"),

@@ -1,18 +1,21 @@
 //! Site creation, unit restarts and journals.
 
+use std::collections::HashSet;
+
 use laravel::db;
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::validation::{Rule, Rules, invalid};
-use sokmo_engine::{SiteTarget, www_counterpart};
+use sokmo_engine::www_counterpart;
 
 use crate::jobs::SetUpSite;
-use crate::models::{Daemon, DaemonKind, DaemonStatus, Runtime, Server, ServerStatus, Site, SitePolicy, User};
+use crate::models::{Daemon, DaemonKind, DaemonStatus, Runtime, Server, ServerStatus, Site, SitePolicy, Team, User};
 use crate::services::commands;
 use crate::services::remote::Connection;
 use crate::services::remote::Remote;
 use crate::support::redact::Redactor;
+use crate::support::site_name;
 
 /// Restarts one of the site's systemd units and returns its state afterwards, as `systemctl
 /// is-active` prints it. The unit's daemon row keeps that state.
@@ -143,7 +146,7 @@ pub struct NewSite {
     pub user_name: Option<String>,
     #[fill(skip)]
     pub share_with: Option<Uuid>,
-    #[validate(required, max_length(60), not_regex(r"\p{Cc}").message("Remove control characters from the site name."))]
+    #[validate(required)]
     pub name: String,
     #[transform(lowercase)]
     #[validate(
@@ -260,10 +263,7 @@ pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Serv
             invalid!(server_id => "Wait for the server to finish switching to the agent.");
         }
         let existing = server.sites().get().await?;
-        let slug = SiteTarget::slug_for_domain(&input.domain);
-        if existing.iter().any(|site| site.slug() == slug) {
-            invalid!(domain => "Another site on this server uses the same name on disk. Pick a different domain.");
-        }
+        check_name(team_id, None, &input.name, &existing).await?;
         check_hostnames(
             None,
             server.id,
@@ -311,6 +311,7 @@ pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Serv
         };
         let database_role = sokmo_engine::target::suggest_name(&input.domain, &taken, "_");
         let site = create!(Site {
+            slug: &input.name,
             user_name: Some(user_name),
             shared_with: input.share_with,
             database_role: Some(database_role),
@@ -323,7 +324,7 @@ pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Serv
         .await?;
 
         for kind in DaemonKind::ALL {
-            create!(site.daemons() { kind, unit_name: kind.unit_name(&site.slug()) }).await?;
+            create!(site.daemons() { kind, unit_name: kind.unit_name(&site.slug) }).await?;
         }
 
         // Dispatched inside the transaction, it is pushed once the site is committed.
@@ -332,6 +333,43 @@ pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Serv
         Ok((site, server))
     })
     .await
+}
+
+/// Only creation claims a server slug. Renames only claim a workspace name.
+pub(crate) async fn check_name(
+    team_id: u64,
+    site_id: Option<u64>,
+    name: &str,
+    server_sites: &[Site],
+) -> laravel::Result<()> {
+    if !site_name::valid_format(name) {
+        invalid!(name => "Use 2–40 lowercase letters, digits or single hyphens. Start with a letter and end with a letter or digit.");
+    }
+
+    // Serialize competing creates and renames across different servers in this workspace.
+    Team::query()
+        .filter(Team::id.eq(team_id))
+        .lock_for_update()
+        .first_or_fail()
+        .await?;
+    let mut others = Site::query().filter(Site::team_id.eq(team_id));
+    if let Some(id) = site_id {
+        others = others.filter(Site::id.ne(id));
+    }
+    let names = others.pluck(Site::name).await?;
+    let reason = if site_name::RESERVED.contains(&name) {
+        "This site name is reserved."
+    } else if names.iter().any(|other| other == name) {
+        "This name is already taken in this workspace."
+    } else if server_sites.iter().any(|site| site.slug == name) {
+        "Another site on this server still uses this folder and unit name."
+    } else {
+        return Ok(());
+    };
+    let mut taken: HashSet<_> = names.into_iter().collect();
+    taken.extend(server_sites.iter().map(|site| site.slug.clone()));
+    let suggestion = site_name::suggest(name, &taken);
+    invalid!(name => format!("{reason} Try {suggestion}."));
 }
 
 /// Refuses host names a site cannot have: an alias that repeats the domain or the `www` redirect,

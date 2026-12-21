@@ -15,7 +15,7 @@ async fn a_new_site_takes_aliases_a_www_redirect_workers_and_queues(app: Applica
         .acting_as(&user)
         .json(json!({
             "server_id": server.public_id,
-            "name": "Shop",
+            "name": "shop",
             "domain": "shop.example.com",
             "repository": "acme/shop",
             "branch": "main",
@@ -61,7 +61,7 @@ async fn a_site_without_the_new_fields_gets_one_worker_and_no_aliases(app: Appli
         .acting_as(&user)
         .form([
             ("server_id", server.public_id.to_string().as_str()),
-            ("name", "Blog"),
+            ("name", "blog"),
             ("domain", "blog.example.com"),
             ("repository", "acme/blog"),
             ("branch", "main"),
@@ -101,7 +101,7 @@ async fn aliases_and_queues_are_checked(app: Application) -> laravel::Result<()>
     let post = |extra: serde_json::Value| {
         let mut body = json!({
             "server_id": server.public_id,
-            "name": "Shop",
+            "name": "shop",
             "domain": "shop.example.com",
             "repository": "acme/shop",
             "branch": "main",
@@ -160,15 +160,20 @@ async fn renaming_a_site_records_its_domain_in_the_diary_without_running_setup(
 ) -> laravel::Result<()> {
     let queue = laravel::queue::fake();
     let (user, team) = support::owner().await?;
-    let mut site = Site::factory().recycle(&team).create().await?;
+    let mut site = Site::factory()
+        .recycle(&team)
+        .create()
+        .domain("legacy.example.com")
+        .slug("legacy-example-com")
+        .await?;
     update!(site {
-        name: "Old",
+        name: "old",
         workers: 3,
         setup_status: SetupStatus::Ok
     })
     .await?;
     let url = format!("/sites/{}", site.public_id);
-    for name in [" ", "Bad\tName", &"x".repeat(61)] {
+    for name in [" ", "Bad\tName", "panel", "x--y", &"x".repeat(41)] {
         app.put(&url)
             .acting_as(&user)
             .json(json!({"name": name}))
@@ -178,12 +183,15 @@ async fn renaming_a_site_records_its_domain_in_the_diary_without_running_setup(
     for _ in 0..2 {
         app.put(&url)
             .acting_as(&user)
-            .json(json!({"name": "  New site  "}))
+            .json(json!({"name": "  new-site  ", "slug": "new-site"}))
             .await
             .assert_redirect_to(&url);
     }
     let saved = Site::find_or_fail(site.id).await?;
-    assert_eq!(saved.name, "New site");
+    assert_eq!(saved.name, "new-site");
+    assert_eq!(saved.slug, "legacy-example-com");
+    assert_eq!(saved.base_dir(), site.base_dir());
+    assert_eq!(saved.target()?.app_units(), site.target()?.app_units());
     assert_eq!(saved.workers, 3);
     queue.assert_nothing_pushed();
     let logs = AuditLog::query()
@@ -192,7 +200,7 @@ async fn renaming_a_site_records_its_domain_in_the_diary_without_running_setup(
         .await?;
     assert_eq!(logs.len(), 1);
     assert_eq!(logs[0].target, site.domain);
-    assert_eq!(logs[0].meta, Some(json!({"from": "Old", "to": "New site"})));
+    assert_eq!(logs[0].meta, Some(json!({"from": "old", "to": "new-site"})));
     Ok(())
 }
 
@@ -290,8 +298,8 @@ async fn the_new_site_page_says_which_servers_are_ready(app: Application) -> lar
     assert_eq!(
         servers,
         json!([
-            { "site_users": [], "taken_names": [], "id": ready.public_id, "ip_address":ready.ip_address, "name": "a-ready", "status": "ready" },
-            { "site_users": [], "taken_names": [], "id": pending.public_id,"ip_address":pending.ip_address, "name": "b-new", "status": "provisioning" },
+            { "site_users": [], "taken_names": [], "taken_slugs": [], "id": ready.public_id, "ip_address":ready.ip_address, "name": "a-ready", "status": "ready" },
+            { "site_users": [], "taken_names": [], "taken_slugs": [], "id": pending.public_id,"ip_address":pending.ip_address, "name": "b-new", "status": "provisioning" },
         ])
     );
 
@@ -314,7 +322,7 @@ async fn the_setup_writes_aliases_the_redirect_and_every_worker(app: Application
 
     let site = Site::find_or_fail(site.id).await?;
     assert_eq!(site.setup_status, SetupStatus::Ok, "{:?}", site.setup_error);
-    let slug = site.slug();
+    let slug = &site.slug;
     let history = runner.history();
     let units = history
         .iter()
@@ -363,7 +371,7 @@ async fn reserved_ports_are_refused_and_old_settings_can_be_corrected(app: Appli
         app.post("/sites")
             .acting_as(&user)
             .json(json!({
-                "server_id": server.public_id, "name": "Shop", "domain": "another.example.com", "repository": "acme/shop",
+                "server_id": server.public_id, "name": "shop", "domain": "another.example.com", "repository": "acme/shop",
                 "branch": "main", "runtime": "rust", "binary_name": "shop", "port": port
             }))
             .await
@@ -388,7 +396,7 @@ async fn site_users_are_scoped_reserved_and_shared_only_by_explicit_choice(app: 
     update!(server { ssh_user: "sokmo" }).await?;
     let post = |domain: &str, name: Option<&str>, share: Option<laravel::str::Uuid>| {
         app.post("/sites").acting_as(&owner).json(json!({
-            "server_id":server.public_id,"name":"Shop","domain":domain,"repository":"acme/shop","branch":"main",
+            "server_id":server.public_id,"name":domain.replace('.', "-"),"domain":domain,"repository":"acme/shop","branch":"main",
             "runtime":"rust","binary_name":"shop","user_name":name,"share_with":share
         }))
     };
@@ -417,6 +425,9 @@ async fn site_users_are_scoped_reserved_and_shared_only_by_explicit_choice(app: 
         .has_count("servers.0.site_users", 1)
         .equals("servers.0.site_users.0.user", "store-1")
         .equals("servers.0.site_users.0.domain", "shop.test")
+        .equals("servers.0.taken_slugs.0", &first.slug)
+        .equals("site_names.0", &first.name)
+        .has("reserved_slugs")
         .has("reserved_names");
     let foreign = Site::factory().create().await?;
     post("shop.example", None, Some(foreign.public_id))
@@ -431,7 +442,7 @@ async fn site_users_are_scoped_reserved_and_shared_only_by_explicit_choice(app: 
     let second = Site::first_where(Site::domain.eq("shop.example"))
         .await?
         .or_abort(404)?;
-    assert_eq!(second.name, first.name);
+    assert_ne!(second.name, first.name);
     assert_eq!(second.unix_user(), first.unix_user());
     assert_eq!(second.database_name(), "shop_2");
     assert_eq!(second.shared_with, Some(first.public_id));

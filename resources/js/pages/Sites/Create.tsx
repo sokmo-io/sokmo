@@ -56,7 +56,6 @@ type SiteField = Exclude<keyof SiteForm, keyof SiteSettingsValue>;
 function check(data: SiteForm, server: ServerOption | undefined, reserved: string[]): Errors<SiteField> {
     return compact<SiteField>({
         server_id: data.server_id === '' ? 'Pick the server this site runs on.' : undefined,
-        name: checkRequired(data.name ?? '', 'a site name'),
         domain: checkDomain(data.domain),
         user_name:
             data.share_with === null && data.user_name !== null
@@ -95,7 +94,37 @@ function binaryFromRepository(repository: string): string {
         .slice(0, 64);
 }
 
-export default function SitesCreate({ servers, github_connected, reserved_names }: SiteCreatePageProps) {
+function slugify(raw: string) {
+    return raw
+        .replace(/[^a-zA-Z0-9]+/g, '-')
+        .replace(/^-|-$/g, '')
+        .toLowerCase();
+}
+
+function suggestSiteName(raw: string, taken: Map<string, string>) {
+    const slug = slugify(raw);
+    const base = !slug ? 'site' : slug.length === 1 || /^[0-9]/.test(slug) ? 'site-' + slug : slug;
+    for (let i = 1; ; i++) {
+        const suffix = i === 1 ? '' : '-' + i;
+        const name = base.slice(0, 40 - suffix.length).replace(/-$/, '') + suffix;
+        if (!taken.has(name)) return name;
+    }
+}
+
+function checkSiteName(name: string, taken: Map<string, string>) {
+    if (name.length < 2 || name.length > 40) return 'Use 2–40 characters for the site name.';
+    if (!/^[a-z]/.test(name)) return 'Start the site name with a letter.';
+    const reason = taken.get(name);
+    if (reason) return `${reason} Try ${suggestSiteName(name, taken)}.`;
+}
+
+export default function SitesCreate({
+    servers,
+    github_connected,
+    reserved_names,
+    site_names,
+    reserved_slugs,
+}: SiteCreatePageProps) {
     const wanted = useQueryParam('server') ?? '';
     // ⌘K's "Create a site for '…'" passes what was typed.
     const typedDomain = (useQueryParam('domain') ?? '').trim().toLowerCase();
@@ -141,7 +170,15 @@ export default function SitesCreate({ servers, github_connected, reserved_names 
     const binary_name = binaryTouched
         ? form.data.binary_name
         : (source.data?.binary ?? binaryFromRepository(repository));
-    const name = form.data.name ?? repository.split('/').at(-1)?.slice(0, 60) ?? '';
+    const taken = new Map<string, string>();
+    for (const slug of server?.taken_slugs ?? []) {
+        taken.set(slug, 'Another site on this server still uses this folder and unit name.');
+    }
+    for (const name of site_names) taken.set(name, 'This name is already taken in this workspace.');
+    for (const name of reserved_slugs) taken.set(name, 'This site name is reserved.');
+    const draft = form.data.name ?? suggestSiteName(repository.split('/').at(-1) ?? '', taken);
+    const name = slugify(draft);
+    const nameError = checkSiteName(name, taken);
     const values = { ...form.data, name, domain: domainFrom(domain), runtime, binary_name, user_name };
     const showFields = editing || form.errors.binary_name || form.errors.runtime;
     const hasBranch = branches.data?.branches.includes(branch);
@@ -196,6 +233,7 @@ export default function SitesCreate({ servers, github_connected, reserved_names 
         event.preventDefault();
         if (!hasBranch || source.loading || form.processing) return;
         const problems = check(values, server, reserved_names);
+        if (nameError) problems.name = nameError;
         if (Object.keys(problems).length > 0) {
             if (problems.port || problems.health_path) setAdvancedOpen(true);
             form.clearErrors();
@@ -205,7 +243,7 @@ export default function SitesCreate({ servers, github_connected, reserved_names 
         }
         form.transform(({ port, ...rest }) => ({
             ...rest,
-            name: name.trim(),
+            name,
             domain: values.domain,
             runtime,
             binary_name,
@@ -372,9 +410,26 @@ export default function SitesCreate({ servers, github_connected, reserved_names 
                     <form ref={formRef} onSubmit={submit} className="flex flex-col" noValidate>
                         <div className="flex flex-col gap-5 border-t border-line px-4 pt-4 pb-5">
                             <SiteNameField
-                                value={name}
+                                value={draft}
                                 onChange={(value) => set('name', value)}
-                                error={form.errors.name}
+                                normalize={slugify}
+                                error={form.errors.name ?? nameError}
+                                hint={
+                                    <span aria-live="polite" className="[overflow-wrap:anywhere]">
+                                        {name && (
+                                            <>
+                                                Site name <code className="text-fg">{name}</code> ·{' '}
+                                            </>
+                                        )}
+                                        {name && !nameError ? (
+                                            <>
+                                                permanent folder <code>{name}/</code> · units <code>{name}-*</code>
+                                            </>
+                                        ) : (
+                                            'Use lowercase letters, digits and single hyphens.'
+                                        )}
+                                    </span>
+                                }
                             />
                             <div className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
                                 <span className="font-mono text-fg [overflow-wrap:anywhere]">{repository}</span>
@@ -522,7 +577,7 @@ export default function SitesCreate({ servers, github_connected, reserved_names 
                                                 set('domain', temporaryAddress(address));
                                             set('server_id', next);
                                             set('share_with', null);
-                                            form.clearErrors('share_with', 'user_name');
+                                            form.clearErrors('name', 'share_with', 'user_name');
                                         }}
                                         required
                                     >

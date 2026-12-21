@@ -39,7 +39,7 @@ async fn setting_up_a_site_creates_its_database_units_caddy_block_and_env(app: A
     );
 
     let history = runner.history();
-    let slug = site.slug();
+    let slug = &site.slug;
     // Named by the site's ID, and marked as made for this site.
     let name = format!("site_{}", site.id);
     let guard = stdin(&history[0]);

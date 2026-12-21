@@ -21,6 +21,8 @@ pub struct Site {
     pub team_id: u64,
     pub server_id: u64,
     pub name: String,
+    /// Immutable folder, unit and Caddy file stem.
+    pub slug: String,
     pub domain: String,
     pub user_name: Option<String>,
     pub database_role: Option<String>,
@@ -118,7 +120,7 @@ pub enum SiteStatus {
 
 impl Site {
     pub fn base_dir(&self) -> String {
-        format!("/home/{}/{}", self.unix_user(), self.slug())
+        format!("/home/{}/{}", self.unix_user(), self.slug)
     }
 
     pub fn unix_user(&self) -> String {
@@ -129,12 +131,6 @@ impl Site {
         self.database_role
             .clone()
             .unwrap_or_else(|| sokmo_engine::database::database_name(self.id))
-    }
-
-    /// The domain as a slug, such as `shop-example-com`. It names the units, the Caddy file and the
-    /// timer on the server...
-    pub fn slug(&self) -> String {
-        SiteTarget::slug_for_domain(&self.domain)
     }
 
     /// The site as the engine sees it. Fails for values the engine refuses, such as a port below 1024...
@@ -235,6 +231,7 @@ impl SiteFactory {
             team: Team::factory(),
             server: Server::factory(),
             name: &name,
+            slug: &name,
             domain: format!("{name}.example.com"),
             repository: format!("acme/{name}"),
             runtime: Runtime::Rust,

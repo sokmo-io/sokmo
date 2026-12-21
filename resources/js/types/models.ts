@@ -183,6 +183,7 @@ export interface SiteRow {
 
 export interface ServerOption {
     taken_names?: string[];
+    taken_slugs?: string[];
     site_users?: { id: PublicId; name: string; domain: string; user: string }[];
     ip_address: string;
     id: PublicId;
@@ -194,6 +195,8 @@ export interface ServerOption {
 export interface SiteDetail {
     id: PublicId;
     name: string;
+    slug: string;
+    base_dir: string;
     domain: string;
     runtime: Runtime;
     status: SiteStatus;

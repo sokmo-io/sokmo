@@ -109,7 +109,7 @@ async fn a_passing_deploy_switches_the_site_to_the_release(app: Application) -> 
     assert!(
         history[0]
             .script
-            .contains(&format!("/home/site_{}/{}", site.id, site.slug()))
+            .contains(&format!("/home/site_{}/{}", site.id, site.slug))
     );
 
     // The installation token was scoped to the site's repository and reading artifacts.
@@ -369,7 +369,7 @@ async fn a_deploy_records_what_the_units_are_running_afterwards(app: Application
     let (site, releases, deployment, _) = queued_deploy(&app).await?;
     switch_from(&runner, &releases[0].sha);
     for kind in DaemonKind::ALL {
-        laravel::model::create!(site.daemons() { kind, unit_name: kind.unit_name(&site.slug()) }).await?;
+        laravel::model::create!(site.daemons() { kind, unit_name: kind.unit_name(&site.slug) }).await?;
     }
     let workers = usize::try_from(site.workers).unwrap_or(0);
     let mut states = vec!["active"; 1 + workers];

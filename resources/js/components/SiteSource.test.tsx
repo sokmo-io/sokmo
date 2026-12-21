@@ -8,6 +8,8 @@ import { DnsAnswer, RepositoryRows, temporaryAddress, workflowFile, type Detecti
 const state = vi.hoisted(() => ({
     url: '/sites/create',
     selected: false,
+    repository: 'acme/shop',
+    name: null as string | null,
     detection: { runtime: 'go', binary: 'api', go_command: 'api', workflow: false } as Detection,
 }));
 
@@ -16,7 +18,7 @@ vi.mock('@inertiajs/react', () => ({
     usePoll: () => ({ start: vi.fn(), stop: vi.fn() }),
     usePage: () => ({ url: state.url, props: {} }),
     useForm: (data: object) => ({
-        data: state.selected ? { ...data, repository: 'acme/shop', branch: 'trunk' } : data,
+        data: state.selected ? { ...data, repository: state.repository, branch: 'trunk', name: state.name } : data,
         errors: {},
     }),
 }));
@@ -26,22 +28,29 @@ vi.mock('./SiteSource', async (importOriginal) => ({
         data: !path ? undefined : path.startsWith('branches') ? { branches: ['main', 'trunk'] } : state.detection,
     }),
 }));
+const naming = {
+    site_names: [],
+    reserved_slugs: ['panel', 'sokmo', 'sokmo-panel', 'panel-new'],
+    reserved_names: ['root'],
+};
 const server = { id: 'one', name: 'web', ip_address: '203.0.113.8', status: 'ready' as const };
 const second = { ...server, id: 'two', name: 'web-2' };
 beforeEach(() => {
     state.url = '/sites/create';
     state.selected = false;
+    state.name = null;
+    state.repository = 'acme/shop';
     state.detection = { runtime: 'go', binary: 'api', go_command: 'api', workflow: false };
 });
 it('keeps the server and domain through Connect GitHub', () => {
     state.url += '?server=two&domain=shop.test';
-    const html = render(<Create reserved_names={['root']} servers={[server, second]} github_connected={false} />);
+    const html = render(<Create {...naming} servers={[server, second]} github_connected={false} />);
     expect(html).toContain('Connect GitHub');
     expect(html).toContain('/settings/github?new_site=true&amp;server=two&amp;domain=shop.test');
     expect(html).not.toContain('Create site');
 });
 it('starts with a searchable picker and labels private repositories and push times', () => {
-    const html = render(<Create reserved_names={['root']} servers={[server]} github_connected />);
+    const html = render(<Create {...naming} servers={[server]} github_connected />);
     expect(html).toContain('Search repositories');
     expect(html).not.toContain('Binary name');
     const rows = render(
@@ -58,9 +67,7 @@ it('starts with a searchable picker and labels private repositories and push tim
 });
 it('selects the repo default and only ready server, hiding detected fields and advanced defaults', () => {
     state.selected = true;
-    const html = render(
-        <Create reserved_names={['root']} github_connected servers={[server, { ...second, status: 'failed' }]} />,
-    );
+    const html = render(<Create {...naming} github_connected servers={[server, { ...second, status: 'failed' }]} />);
     expect(html).toMatch(/Site details.*?>Name<\/label><input[^>]*name="name"[^>]*value="shop".*?>Branch<\/label>/s);
     expect(html).toContain('value="trunk" selected=""');
     expect(html).toContain('value="one" selected=""');
@@ -75,10 +82,37 @@ it('selects the repo default and only ready server, hiding detected fields and a
     );
     expect(html).toMatch(/sticky.*?>Cancel<.*?>Create site</s);
 });
+it('previews the slug and skips workspace names and retained server folders', () => {
+    state.selected = true;
+    state.repository = 'acme/Sokmo_Hello';
+    const view = () =>
+        render(
+            <Create
+                {...naming}
+                site_names={['sokmo-hello']}
+                github_connected
+                servers={[{ ...server, taken_slugs: ['sokmo-hello-2'] }]}
+            />,
+        );
+    expect(view()).toContain('value="sokmo-hello-3"');
+    state.name = 'My__Web App!';
+    expect(view()).toMatch(/Site name .*?>my-web-app<.*?folder .*?>my-web-app\/<.*?units .*?>my-web-app-\*</s);
+    state.name = 'Sokmo Hello';
+    expect(view()).toContain('already taken in this workspace. Try sokmo-hello-3.');
+    state.name = 'sokmo-hello-2';
+    expect(view()).toContain('on this server still uses this folder');
+    state.name = 'Panel';
+    expect(view()).toContain('reserved. Try panel-2.');
+    state.name = '123app';
+    expect(view()).toContain('Start the site name with a letter.');
+    state.name = 'a'.repeat(41);
+    expect(view()).toContain('Use 2–40 characters');
+});
+
 it('offers editable fallbacks, respects a server link and avoids guessing between servers', () => {
     state.selected = true;
     state.detection = { runtime: null, binary: null, go_command: null, workflow: true };
-    const view = () => render(<Create reserved_names={['root']} github_connected servers={[server, second]} />);
+    const view = () => render(<Create {...naming} github_connected servers={[server, second]} />);
     expect(view()).toContain('Pick a ready server');
     state.url += '?server=two';
     const html = view();
@@ -112,7 +146,7 @@ it('summarises the available user on the selected server', () => {
     state.selected = true;
     state.url += '?server=two&domain=shop.example.com';
     const html = render(
-        <Create reserved_names={['root']} github_connected servers={[server, { ...second, taken_names: ['shop'] }]} />,
+        <Create {...naming} github_connected servers={[server, { ...second, taken_names: ['shop'] }]} />,
     );
     expect(html).toMatch(/Runs as .*?>shop2<.*?Change site user.*?>Change</s);
     expect(html).not.toContain('Use the same user');
@@ -153,7 +187,15 @@ it('shows the site name as the heading with the status and a separate domain lin
     state.url = '/sites/shop?tab=settings';
     const html = render(
         <Show
-            site={{ id: 'shop', name: 'Storefront', domain: 'shop.example.com', runtime: 'rust', status: 'up' }}
+            site={{
+                id: 'shop',
+                name: 'storefront',
+                slug: 'legacy',
+                base_dir: '/home/app/legacy',
+                domain: 'shop.example.com',
+                runtime: 'rust',
+                status: 'up',
+            }}
             deployments={[]}
             daemons={[]}
             pulse={[]}
@@ -165,8 +207,9 @@ it('shows the site name as the heading with the status and a separate domain lin
             latest_steps={[]}
         />,
     );
-    expect(html).toMatch(/Site settings.*?>Name<\/label><input[^>]*value="Storefront"/s);
+    expect(html).toContain('Folder /home/app/legacy · units legacy-*');
+    expect(html).toMatch(/Site settings.*?>Name<\/label><input[^>]*value="storefront"/s);
     expect(html).toMatch(
-        /<h1[^>]*>.*?title="Storefront">Storefront<\/span>.*?<\/h1>.*?Up.*?href="https:\/\/shop.example.com".*?>shop.example.com<\/span>/s,
+        /<h1[^>]*>.*?title="storefront">storefront<\/span>.*?<\/h1>.*?Up.*?href="https:\/\/shop.example.com".*?>shop.example.com<\/span>/s,
     );
 });

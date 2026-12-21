@@ -78,6 +78,8 @@ export interface SitesIndexPageProps {
 }
 
 export interface SiteCreatePageProps {
+    site_names: string[];
+    reserved_slugs: string[];
     reserved_names: string[];
     github_connected: boolean;
     servers: ServerOption[];

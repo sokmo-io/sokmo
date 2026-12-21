@@ -707,7 +707,9 @@ pub struct DnsStatus {
 pub struct NewSite {
     /// Ready server from list_servers.
     pub server_id: i64,
-    /// Display name, 1 to 60 characters.
+    /// Unique workspace name and permanent folder and unit stem on this server.
+    /// Use 2–40 lowercase ASCII letters, digits or single hyphens. Start with a letter
+    /// and end with a letter or digit. Reserved names are panel, sokmo, sokmo-panel and panel-new.
     pub name: String,
     /// Host name without a scheme.
     pub domain: String,

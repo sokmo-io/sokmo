@@ -938,6 +938,15 @@ function SiteSettingsCard({
                     <legend className="sr-only">Site settings</legend>
                     <SiteNameField
                         value={form.data.name}
+                        hint={
+                            <>
+                                <span className="block font-mono text-fg-2 [overflow-wrap:anywhere]">
+                                    Folder {site.base_dir} · units {site.slug}-*
+                                </span>
+                                Renaming keeps this folder and these units. Use 2–40 lowercase letters, digits or single
+                                hyphens. Start with a letter and end with a letter or digit.
+                            </>
+                        }
                         error={form.errors.name}
                         onChange={(value) => {
                             form.clearErrors('name');

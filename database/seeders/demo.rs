@@ -211,6 +211,7 @@ async fn site(
         team,
         server,
         name: binary_name,
+        slug: binary_name,
         domain,
         repository: format!("asyraf/{binary_name}"),
         runtime,
@@ -226,7 +227,7 @@ async fn site(
     for kind in DaemonKind::ALL {
         create!(site.daemons() {
             kind,
-            unit_name: kind.unit_name(&site.slug()),
+            unit_name: kind.unit_name(&site.slug),
             status: DaemonStatus::Active,
         })
         .await?;
@@ -419,7 +420,7 @@ fn step_result(site: &Site, release: &Release, key: &str, outcome: &Outcome) -> 
             StepStatus::Ok,
             format!(
                 "current is back on the previous release\nRestarted {0}-web and {0}-worker",
-                site.slug()
+                site.slug
             ),
         ),
         _ => (StepStatus::Ok, String::new()),

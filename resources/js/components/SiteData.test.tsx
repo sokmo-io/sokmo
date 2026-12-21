@@ -17,7 +17,9 @@ vi.mock('@inertiajs/react', () => ({
 
 const site = {
     id: 'shop',
-    name: 'Store',
+    name: 'store',
+    slug: 'shop',
+    base_dir: '/home/app/shop',
     domain: 'shop.test',
     binary_name: 'store',
     runtime: 'go',

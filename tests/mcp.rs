@@ -341,26 +341,46 @@ async fn an_admin_creates_a_site_with_form_defaults_and_the_same_validation(app:
     let mine = Server::factory().recycle(&team).create().await?;
     let foreign = Server::factory().create().await?;
     let token = AccessToken::issue(&user, "site-admin", TokenScope::Admin).await?;
-    let request = |server_id, binary: &str| {
+    let request = |server_id, binary: &str, name: &str, domain: &str| {
         call(
             "create_site",
             json!({
                 "server_id":server_id,"binary_name":binary,"repository":"acme/shop","branch":"stable",
-                "name":"  Shop  ","domain":"shop.test","runtime":"go"
+                "name":name,"domain":domain,"runtime":"go"
             }),
         )
     };
-    for bad in [request(foreign.id, "app"), request(mine.id, "../app")] {
+    for bad in [
+        request(foreign.id, "app", "store", "shop.test"),
+        request(mine.id, "../app", "store", "shop.test"),
+        request(mine.id, "app", "Shop", "shop.test"),
+        request(mine.id, "app", "panel-new", "shop.test"),
+    ] {
         let body = mcp(&app, Some(&token.plain_text), bad).await.json();
         assert_eq!(body["result"]["isError"], true, "{body}");
     }
     queue.assert_nothing_pushed();
-    let result = mcp(&app, Some(&token.plain_text), request(mine.id, "shop"))
-        .await
-        .json();
+    let result = mcp(
+        &app,
+        Some(&token.plain_text),
+        request(mine.id, "shop", "store", "shop.test"),
+    )
+    .await
+    .json();
     let site = Site::query().filter(Site::team_id.eq(team.id)).first_or_fail().await?;
     assert_eq!(result["result"]["structuredContent"]["site_id"], site.id);
-    assert_eq!(site.name, "Shop");
+    assert_eq!(site.name, "store");
+    assert_eq!(site.slug, "store");
+    assert_eq!(site.base_dir(), "/home/shop/store");
+    let duplicate = mcp(
+        &app,
+        Some(&token.plain_text),
+        request(mine.id, "api", "store", "api.test"),
+    )
+    .await
+    .json();
+    assert_eq!(duplicate["result"]["isError"], true, "{duplicate}");
+    assert!(duplicate.to_string().contains("Try store-2"), "{duplicate}");
     assert_eq!((site.server_id, site.port, site.workers), (mine.id, 8001, 1));
     assert_eq!(site.health_path, "/up");
     queue.assert_pushed_where::<app::jobs::SetUpSite>(|job| job.site.id == site.id);

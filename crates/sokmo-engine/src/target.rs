@@ -113,7 +113,7 @@ pub struct SiteTarget {
     /// The site's directory on the server, `/home/<user>/<slug>`, such as
     /// `/home/site_12/app-example-com`. Its last part is the site's slug, which names the systemd
     /// units, the Caddy file and the timer (see `ops/templates/README.md`), so it may only
-    /// hold lowercase letters, digits and hyphens. [`SiteTarget::slug_for_domain`] makes one.
+    /// hold lowercase letters, digits and hyphens.
     pub base_dir: String,
     /// The port the app listens on, on `127.0.0.1`.
     pub port: u16,
@@ -260,8 +260,7 @@ impl SiteTarget {
         self.base_dir.rsplit('/').next().unwrap_or_default()
     }
 
-    /// A slug for a domain: `app.example.com` becomes `app-example-com`. Use it to build
-    /// `base_dir` when a site is created.
+    /// Legacy server slug for sites created before the panel stored it independently.
     pub fn slug_for_domain(domain: &str) -> String {
         let slug: String = domain
             .chars()

@@ -31,7 +31,7 @@ pub async fn store(
     let mut states = Vec::new();
     for kind in kinds {
         match actions::sites::restart(&*remote, &site, kind).await {
-            Ok(state) => states.push(format!("{} is {state}", kind.unit_name(&site.slug()))),
+            Ok(state) => states.push(format!("{} is {state}", kind.unit_name(&site.slug))),
             Err(error) => {
                 AuditLog::user(
                     &user,

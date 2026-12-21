@@ -85,7 +85,7 @@ pub async fn enroll(remote: &dyn Remote, server: &mut Server) -> laravel::Result
     laravel::db::transaction(async |_| {
         for site in &sites {
             update!(site.daemons().filter(Daemon::kind.eq(DaemonKind::Scheduler)) {
-                unit_name: DaemonKind::Scheduler.unit_name(&site.slug())
+                unit_name: DaemonKind::Scheduler.unit_name(&site.slug)
             })
             .await?;
         }

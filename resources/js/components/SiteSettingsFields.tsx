@@ -10,15 +10,19 @@ import { control, Field, TextInput, ValidationMessage } from './Field';
 
 export function SiteNameField({
     value,
+    hint,
+    normalize,
     onChange,
     error,
 }: {
     value: string;
+    hint: ReactNode;
+    normalize?: (value: string) => string;
     onChange: (value: string) => void;
     error?: string;
 }) {
     return (
-        <Field label="Name" hint="Up to 60 characters." error={error}>
+        <Field label="Name" hint={hint} error={error}>
             {({ id, describedBy, invalid }) => (
                 <TextInput
                     id={id}
@@ -28,9 +32,12 @@ export function SiteNameField({
                     value={value}
                     onChange={(event) => onChange(event.target.value)}
                     onBlur={() => {
-                        if (value !== value.trim()) onChange(value.trim());
+                        const next = normalize ? normalize(value) : value.trim();
+                        if (value !== next) onChange(next);
                     }}
                     autoComplete="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
                     required
                 />
             )}

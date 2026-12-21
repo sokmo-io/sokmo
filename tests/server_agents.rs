@@ -64,7 +64,7 @@ async fn switches_only_after_registering_existing_sites(app: Application) -> lar
     let (server, site) = existing().await?;
     let scheduler = create!(site.daemons() {
         kind: DaemonKind::Scheduler,
-        unit_name: format!("/etc/cron.d/sokmo-{}", site.slug())
+        unit_name: format!("/etc/cron.d/sokmo-{}", site.slug)
     })
     .await?;
     app.job(SwitchServerAgent { server: server.clone() })
@@ -411,6 +411,8 @@ async fn sites_sharing_a_login_receive_distinct_database_credentials(app: Applic
         let history = runner.history();
         let apply = history.iter().rev().find(|c| c.key == "site.apply").or_abort(500)?;
         let spec: sokmo_engine::agent::SiteSpec = serde_json::from_slice(apply.stdin.as_ref().unwrap())?;
+        assert_eq!(spec.slug, site.slug);
+        assert_eq!(spec.target()?.base_dir, site.base_dir());
         assert_eq!(spec.share_with, site.shared_with.map(|id| id.to_string()));
         assert_eq!(spec.target()?.user, "shop");
         assert_eq!(spec.database_name(), db.name);

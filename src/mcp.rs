@@ -797,7 +797,7 @@ impl PanelApi for Panel {
 
                 Ok(AppLog {
                     site_id,
-                    unit_name: kind(daemon).unit_name(&site.slug()),
+                    unit_name: kind(daemon).unit_name(&site.slug),
                     lines,
                 })
             })
@@ -881,7 +881,7 @@ impl PanelApi for Panel {
 
                 Ok(DaemonRestarted {
                     site_id,
-                    unit_name: kind(daemon).unit_name(&site.slug()),
+                    unit_name: kind(daemon).unit_name(&site.slug),
                     status: state,
                 })
             })
