@@ -1,12 +1,12 @@
 use laravel::auth::{Access, policy};
-use laravel::model::{BelongsTo, create, model};
+use laravel::model::{BelongsTo, BelongsToMany, create, model, update};
 use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::models::{Team, TeamRole, User, team_access};
+use crate::models::{Site, Team, TeamRole, User, team_access};
 
 /// A personal access token for the MCP endpoint. Only the SHA-256 hash is stored...
 #[model(route_key = "public_id")]
@@ -19,6 +19,9 @@ pub struct AccessToken {
     pub user_id: u64,
     pub name: String,
     pub scope: TokenScope,
+    /// Kept apart from `sites`, so a token whose last site is deleted reaches nothing, not every site.
+    #[default]
+    pub limited_to_sites: bool,
     #[serde(skip)]
     pub token_hash: String,
     pub expires_at: Option<Timestamp>,
@@ -30,6 +33,8 @@ pub struct AccessToken {
     pub team: BelongsTo<Team>,
     #[belongs_to]
     pub user: BelongsTo<User>,
+    #[belongs_to_many]
+    pub sites: BelongsToMany<Site>,
 }
 
 /// Each scope includes the ones before it: `admin` can do what `deploy` can, and `deploy` what `read` can...
@@ -73,6 +78,21 @@ impl AccessToken {
         .await?;
 
         Ok(NewToken { token, plain_text })
+    }
+
+    pub async fn limit_to_sites(&mut self, site_ids: &[u64]) -> laravel::Result<()> {
+        update!(self { limited_to_sites: true }).await?;
+        self.sites().sync(site_ids).await?;
+        Ok(())
+    }
+
+    /// The sites the token may reach, or `None` for every site of its team.
+    pub async fn allowed_sites(&self) -> laravel::Result<Option<Vec<u64>>> {
+        if !self.limited_to_sites {
+            return Ok(None);
+        }
+        let sites = self.sites().get().await?;
+        Ok(Some(sites.into_iter().map(|site| site.id).collect()))
     }
 
     pub async fn is_active(&self) -> laravel::Result<bool> {

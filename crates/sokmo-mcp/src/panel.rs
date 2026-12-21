@@ -23,6 +23,16 @@ pub struct Caller {
     pub token_name: String,
     /// The token's scope.
     pub scope: Scope,
+    /// The only sites the token may reach, or `None` for every site of the team.
+    pub sites: Option<Vec<i64>>,
+}
+
+impl Caller {
+    /// Whether the token may reach the site.
+    #[must_use]
+    pub fn may_reach(&self, site_id: i64) -> bool {
+        self.sites.as_ref().is_none_or(|sites| sites.contains(&site_id))
+    }
 }
 
 /// The largest number of journal lines [`PanelApi::app_log`] is asked for.

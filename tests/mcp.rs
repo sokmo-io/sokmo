@@ -897,3 +897,99 @@ async fn set_env_defaults_to_save_and_can_request_a_restart(app: Application) ->
     assert!(runner.keys().is_empty());
     Ok(())
 }
+
+#[laravel::test]
+async fn a_site_limited_token_reaches_only_its_sites(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::member(TeamRole::Owner).await?;
+    let (allowed, _) = support::site_with_releases(&team, 1).await?;
+    let (hidden, _) = support::site_with_releases(&team, 1).await?;
+    let mut token = AccessToken::issue(&user, "limited", TokenScope::Admin).await?;
+    token.token.limit_to_sites(&[allowed.id]).await?;
+    let send = |tool: &'static str, arguments: Value| mcp(&app, Some(&token.plain_text), call(tool, arguments));
+
+    let sites = send("list_sites", json!({})).await.json();
+    let sites = sites["result"]["structuredContent"]["sites"]
+        .as_array()
+        .cloned()
+        .unwrap();
+    assert_eq!(sites.len(), 1);
+    assert_eq!(sites[0]["id"], allowed.id);
+
+    let servers = send("list_servers", json!({})).await.json();
+    let servers = servers["result"]["structuredContent"]["servers"]
+        .as_array()
+        .cloned()
+        .unwrap();
+    assert_eq!(servers.len(), 1);
+    assert_eq!(servers[0]["id"], allowed.server_id);
+
+    let status = send("site_status", json!({ "site_id": allowed.id })).await.json();
+    assert_ne!(status["result"]["isError"], true);
+
+    let sha = "a".repeat(40);
+    for (tool, arguments) in [
+        ("site_status", json!({ "site_id": hidden.id })),
+        ("deploy_log", json!({ "site_id": hidden.id })),
+        ("app_log", json!({ "site_id": hidden.id })),
+        ("list_env", json!({ "site_id": hidden.id })),
+        ("queue_status", json!({ "site_id": hidden.id })),
+        ("get_env", json!({ "site_id": hidden.id, "key": "APP_NAME" })),
+        (
+            "set_env",
+            json!({ "site_id": hidden.id, "key": "APP_NAME", "value": "x", "type": "config" }),
+        ),
+        ("deploy_site", json!({ "site_id": hidden.id, "sha": sha })),
+        ("rollback_site", json!({ "site_id": hidden.id, "release_id": 1 })),
+        ("restart_daemon", json!({ "site_id": hidden.id, "daemon": "web" })),
+        ("retry_failed_job", json!({ "site_id": hidden.id, "job_id": "1" })),
+    ] {
+        let body = send(tool, arguments).await.json();
+        assert_eq!(body["result"]["isError"], true, "{tool}: {body}");
+        assert!(
+            body["result"]["content"][0]["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("not found")),
+            "{tool}: {body}"
+        );
+    }
+
+    for tool in [
+        "create_site",
+        "create_connect_command",
+        "list_repositories",
+        "list_branches",
+        "dns_status",
+    ] {
+        let body = send(tool, json!({})).await.json();
+        assert_eq!(body["error"]["data"]["limited_to_sites"], true, "{tool}: {body}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn each_token_has_its_own_request_limit(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::member(TeamRole::Owner).await?;
+    let busy = AccessToken::issue(&user, "busy", TokenScope::Read).await?;
+    let calm = AccessToken::issue(&user, "calm", TokenScope::Read).await?;
+    for _ in 0..120 {
+        laravel::rate_limit::hit(
+            &format!("mcp:token:{}", busy.token.id),
+            laravel::rate_limit::Limit::per_minute(120),
+        )
+        .await?;
+    }
+
+    let limited = mcp(&app, Some(&busy.plain_text), call("list_sites", json!({}))).await;
+    limited.assert_status(429).assert_header("retry-after", "1");
+    mcp(&app, Some(&calm.plain_text), call("list_sites", json!({})))
+        .await
+        .assert_ok();
+
+    app.travel(1.minutes());
+    mcp(&app, Some(&busy.plain_text), call("list_sites", json!({})))
+        .await
+        .assert_ok();
+
+    Ok(())
+}

@@ -112,6 +112,19 @@ impl ToolName {
         }
     }
 
+    /// Whether the tool works on the whole team, so a token limited to chosen sites may not call it.
+    #[must_use]
+    pub const fn needs_every_site(self) -> bool {
+        matches!(
+            self,
+            Self::CreateSite
+                | Self::CreateConnectCommand
+                | Self::ListRepositories
+                | Self::ListBranches
+                | Self::DnsStatus
+        )
+    }
+
     /// What the tool does, written for coding agents.
     #[must_use]
     pub const fn description(self) -> &'static str {

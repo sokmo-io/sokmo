@@ -431,7 +431,7 @@ async fn the_agents_and_audit_pages_render(app: Application) -> laravel::Result<
         .component("Agents/Index")
         .has_count("tokens", 1)
         .first("tokens", |token| {
-            token.has("id").equals("name", "Claude Code").equals("scope", "deploy").has("last_used_at").has("expires_at").has("created_at").has_count("calls_per_day", 14)
+            token.has("id").equals("name", "Claude Code").equals("scope", "deploy").equals("sites", json!(null)).has("last_used_at").has("expires_at").has("created_at").has_count("calls_per_day", 14)
         })
         .equals("mcp_url", format!("{}/mcp", laravel::config().app.url.trim_end_matches('/')))
         .has_count("tools", 18)

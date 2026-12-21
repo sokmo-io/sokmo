@@ -8,13 +8,15 @@ use laravel::time::Timestamp;
 use serde::Serialize;
 
 use crate::http::daily::{self, CallDay};
-use crate::models::{AccessToken, AccessTokenPolicy, OAuthGrant, OAuthToken, Team, TokenScope, User};
+use crate::models::{AccessToken, AccessTokenPolicy, OAuthGrant, OAuthToken, Site, Team, TokenScope, User};
 
 #[derive(Serialize)]
 struct TokenRow {
     id: Uuid,
     name: String,
     scope: TokenScope,
+    /// The domains the token is limited to; `null` when it reaches every site.
+    sites: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_used_at: Option<Timestamp>,
     expires_at: Option<Timestamp>,
@@ -133,6 +135,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         .filter(AccessToken::team_id.eq(team.id))
         .order_by(AccessToken::created_at.desc())
         .order_by(AccessToken::id.desc())
+        .with(AccessToken::sites)
         .get()
         .await?
         .into_iter()
@@ -145,11 +148,24 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
                 id: token.public_id,
                 name: token.name,
                 scope: token.scope,
+                sites: token.limited_to_sites.then(|| {
+                    let mut domains: Vec<_> = token.sites.iter().map(|site| site.domain.clone()).collect();
+                    domains.sort();
+                    domains
+                }),
                 last_used_at: token.last_used_at,
                 expires_at: token.expires_at,
                 created_at: token.created_at,
             }
         })
+        .collect();
+    let sites: Vec<_> = Site::query()
+        .filter(Site::team_id.eq(team.id))
+        .order_by(Site::domain)
+        .get()
+        .await?
+        .into_iter()
+        .map(|site| serde_json::json!({ "id": site.public_id, "domain": site.domain }))
         .collect();
     let can_manage = user.can(AccessTokenPolicy::create, ()).await?;
     let mcp_url = crate::actions::oauth::resource();
@@ -180,6 +196,6 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
 
     Ok(inertia::render(
         "Agents/Index",
-        props! { tokens, grants, mcp_url, tools => TOOLS, can_manage },
+        props! { tokens, grants, sites, mcp_url, tools => TOOLS, can_manage },
     ))
 }

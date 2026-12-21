@@ -7,10 +7,11 @@ import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent,
 import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
+import { Checkbox } from '@/components/Checkbox';
 import { LineChart } from '@/components/charts';
 import { Dialog } from '@/components/Dialog';
 import { SCOPES, rank, ScopePicker } from '@/components/ScopePicker';
-import { Field, Select, TextInput } from '@/components/Field';
+import { Field, Select, TextInput, ValidationMessage } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Time } from '@/components/Time';
 import { SettingsLayout } from '@/layouts/SettingsLayout';
@@ -19,7 +20,7 @@ import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { usePersistentChoice } from '@/hooks/usePersistentChoice';
 import { cn } from '@/lib/cn';
 import type { AccessToken, McpTool, TokenScope } from '@/types/models';
-import type { AgentsIndexPageProps, ConnectedApp } from '@/types/pages';
+import type { AgentsIndexPageProps, ConnectedApp, SiteChoice } from '@/types/pages';
 
 /** A scope as E's tiny mono chip; admin is set in amber because it can change the most. */
 function Scope({ scope }: { scope: TokenScope }) {
@@ -48,12 +49,14 @@ interface TokenForm {
     name: string;
     scope: TokenScope;
     expires_in: string;
+    /** The chosen sites, or null for every site. */
+    sites: string[] | null;
 }
 
-export default function AgentsIndex({ grants, tokens, mcp_url, tools, can_manage }: AgentsIndexPageProps) {
+export default function AgentsIndex({ grants, tokens, sites, mcp_url, tools, can_manage }: AgentsIndexPageProps) {
     const canManage = can_manage === true;
     const { token: newToken } = useFlash();
-    const form = useForm<TokenForm>({ name: '', scope: 'deploy', expires_in: '90' });
+    const form = useForm<TokenForm>({ name: '', scope: 'deploy', expires_in: '90', sites: null });
     const formRef = useRef<HTMLFormElement>(null);
     const newTokenRef = useRef<HTMLHeadingElement>(null);
     const focusError = useFocusFirstError(formRef, form.errors);
@@ -73,6 +76,11 @@ export default function AgentsIndex({ grants, tokens, mcp_url, tools, can_manage
         event.preventDefault();
         if (!form.data.name.trim()) {
             form.setError('name', 'Give the token a name, like “laptop” or “CI”, so you know which one to revoke.');
+            focusError();
+            return;
+        }
+        if (form.data.sites?.length === 0) {
+            form.setError('sites', 'Choose at least one site.');
             focusError();
             return;
         }
@@ -147,6 +155,17 @@ export default function AgentsIndex({ grants, tokens, mcp_url, tools, can_manage
                 onChange={(value) => form.setData('scope', value)}
                 error={form.errors.scope}
             />
+            {sites.length > 0 && (
+                <SiteAccess
+                    sites={sites}
+                    value={form.data.sites}
+                    onChange={(value) => {
+                        form.setData('sites', value);
+                        form.clearErrors('sites');
+                    }}
+                    error={form.errors.sites}
+                />
+            )}
             <ActionBar
                 cancel={() => {
                     form.reset();
@@ -363,7 +382,83 @@ function AppRow({ grant, canManage }: { grant: ConnectedApp; canManage: boolean 
     );
 }
 
+// ---------------------------------------------------------------- token sites
+
+/** Every site, or a checklist of the ones the token may reach. */
+function SiteAccess({
+    sites,
+    value,
+    onChange,
+    error,
+}: {
+    sites: SiteChoice[];
+    value: string[] | null;
+    onChange: (value: string[] | null) => void;
+    error?: string;
+}) {
+    const id = useId();
+    return (
+        <div className="flex flex-col gap-1.5">
+            <Field
+                label="Sites"
+                hint={value ? 'It cannot create sites or connect servers.' : 'Includes sites you add later.'}
+            >
+                {({ id: selectId, describedBy }) => (
+                    <Select
+                        id={selectId}
+                        aria-describedby={describedBy}
+                        value={value ? 'chosen' : 'all'}
+                        onChange={(event) => onChange(event.target.value === 'chosen' ? [] : null)}
+                    >
+                        <option value="all">All sites</option>
+                        <option value="chosen">Only chosen sites</option>
+                    </Select>
+                )}
+            </Field>
+            {value && (
+                <ul
+                    aria-label="Chosen sites"
+                    className="ui-enter max-h-56 overflow-y-auto rounded-md border border-line p-1"
+                >
+                    {sites.map((site) => (
+                        <li key={site.id}>
+                            <label className="flex min-h-8 cursor-pointer items-center gap-2.5 rounded-[5px] px-2 transition-colors duration-[120ms] hover:bg-hover pointer-coarse:min-h-10">
+                                <Checkbox
+                                    checked={value.includes(site.id)}
+                                    aria-invalid={Boolean(error)}
+                                    aria-describedby={error ? `${id}-error` : undefined}
+                                    onCheckedChange={(checked) =>
+                                        onChange(
+                                            checked
+                                                ? [...value, site.id]
+                                                : value.filter((chosen) => chosen !== site.id),
+                                        )
+                                    }
+                                />
+                                <span className="min-w-0 truncate font-mono text-[12px] text-fg">{site.domain}</span>
+                            </label>
+                        </li>
+                    ))}
+                </ul>
+            )}
+            {error && <ValidationMessage id={`${id}-error`}>{error}</ValidationMessage>}
+        </div>
+    );
+}
+
 // ---------------------------------------------------------------- token rows
+
+/** Which sites a limited token reaches: the domain of one, or a count that names them on hover. */
+function TokenSites({ sites }: { sites: string[] }) {
+    if (sites.length === 0) {
+        return <span className="text-[11.5px] text-attention-fg">No sites left</span>;
+    }
+    return (
+        <span className="truncate text-[11.5px] text-fg-muted" title={sites.join(', ')}>
+            {sites.length <= 2 ? sites.join(', ') : `${sites[0]} and ${sites.length - 1} more sites`}
+        </span>
+    );
+}
 
 /** One token as E's agent row: a glyph tile, the mono name and scope chip, what it did last, when, and Revoke. */
 function TokenRow({ token, revoke }: { token: AccessToken; revoke: ReactNode }) {
@@ -387,6 +482,7 @@ function TokenRow({ token, revoke }: { token: AccessToken; revoke: ReactNode }) 
                     </span>
                     <Scope scope={token.scope} />
                 </span>
+                {token.sites && <TokenSites sites={token.sites} />}
             </span>
             {calls && (
                 <span className="w-24 shrink-0 max-lg:hidden">

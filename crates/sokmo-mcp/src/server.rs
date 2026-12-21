@@ -245,6 +245,11 @@ impl<P: PanelApi, A: AuditSink> ServerHandler for SokmoMcp<P, A> {
                 .await;
             return Err(denied(tool, &caller));
         }
+        if caller.sites.is_some() && tool.needs_every_site() {
+            self.record(&caller, tool.as_str(), target, AuditOutcome::Denied, None)
+                .await;
+            return Err(site_limited(tool, &caller));
+        }
 
         let key = if matches!(tool, ToolName::GetEnv | ToolName::SetEnv) {
             arguments.get("key").and_then(Value::as_str).map(str::to_owned)
@@ -303,6 +308,18 @@ fn denied(tool: ToolName, caller: &Caller) -> ErrorData {
             "required_scope": required,
             "token_scope": caller.scope,
         })),
+    )
+}
+
+fn site_limited(tool: ToolName, caller: &Caller) -> ErrorData {
+    ErrorData::new(
+        FORBIDDEN,
+        format!(
+            "`{tool}` works on the whole team, but the token `{name}` is limited to chosen sites. \
+             Nothing was changed. Call list_sites to see the sites it may use.",
+            name = caller.token_name,
+        ),
+        Some(json!({ "tool": tool.as_str(), "limited_to_sites": true })),
     )
 }
 

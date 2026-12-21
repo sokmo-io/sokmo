@@ -80,7 +80,9 @@ it('keeps a webhook secret in the card across polls until dismissed and accepts 
 it('remembers only the MCP client tab when a new token is shown', () => {
     page.url = '/agents';
     page.flash = { token: 'one-time-token' };
-    const agents = <AgentsIndex grants={[]} tokens={[]} tools={[]} mcp_url="https://panel.test/mcp" can_manage />;
+    const agents = (
+        <AgentsIndex grants={[]} tokens={[]} sites={[]} tools={[]} mcp_url="https://panel.test/mcp" can_manage />
+    );
     act(() => root.render(agents));
     expect(document.body.textContent).toContain('one-time-token');
     click('Codex');
@@ -91,6 +93,54 @@ it('remembers only the MCP client tab when a new token is shown', () => {
     act(() => root.render(agents));
     expect(document.querySelector('[role=tab][aria-selected=true]')?.textContent).toBe('Codex');
     expect(document.body.textContent).not.toContain('one-time-token');
+});
+
+it('limits a new token to the chosen sites and shows what each token reaches', () => {
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
+    page.url = '/agents';
+    const token = { scope: 'read' as const, created_at: '2026-12-21T10:00:00Z', calls_per_day: [] };
+    const sites = [
+        { id: 'one', domain: 'shop.example.com' },
+        { id: 'two', domain: 'blog.example.com' },
+    ];
+    act(() =>
+        root.render(
+            <AgentsIndex
+                grants={[]}
+                tokens={[
+                    { ...token, id: 'a', name: 'ci', sites: ['shop.example.com'] },
+                    { ...token, id: 'b', name: 'old', sites: [] },
+                ]}
+                sites={sites}
+                tools={[]}
+                mcp_url="https://panel.test/mcp"
+                can_manage
+            />,
+        ),
+    );
+    expect(document.body.textContent).toContain('shop.example.com');
+    expect(document.body.textContent).toContain('No sites left');
+
+    click('New token');
+    const submit = () => act(() => document.querySelector<HTMLButtonElement>('button[type=submit]')!.click());
+    const set = (element: HTMLInputElement | HTMLSelectElement, value: string) =>
+        act(() => {
+            const prototype = element instanceof HTMLSelectElement ? HTMLSelectElement : HTMLInputElement;
+            Object.getOwnPropertyDescriptor(prototype.prototype, 'value')!.set!.call(element, value);
+            element.dispatchEvent(
+                new Event(element instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }),
+            );
+        });
+    set(document.querySelector<HTMLInputElement>('form input')!, 'laptop');
+    set(document.querySelector<HTMLSelectElement>('option[value=chosen]')!.closest('select')!, 'chosen');
+    submit();
+    expect(document.body.textContent).toContain('Choose at least one site.');
+    expect(post).not.toHaveBeenCalled();
+
+    act(() => document.querySelectorAll<HTMLInputElement>('input[type=checkbox]')[1].click());
+    expect(document.body.textContent).not.toContain('Choose at least one site.');
+    submit();
+    expect(post.mock.calls[0][1]).toMatchObject({ name: 'laptop', sites: ['two'] });
 });
 
 it('keeps the Diary chart independent of results and resets pagination when filters change', async () => {

@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use laravel::context::Context;
 use laravel::model::{create, update};
+use laravel::rate_limit::{self, Limit, TooManyAttempts};
 use laravel::time::Timestamp;
 use serde_json::json;
 use sokmo_mcp::{
@@ -126,6 +127,14 @@ fn id(value: i64) -> u64 {
     u64::try_from(value).unwrap_or_default()
 }
 
+/// The ids of a site-limited token's sites, or `None` when it may reach every site.
+fn allowed_sites(caller: &Caller) -> Option<Vec<u64>> {
+    caller
+        .sites
+        .as_ref()
+        .map(|sites| sites.iter().copied().map(id).collect())
+}
+
 fn signed(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
@@ -134,14 +143,19 @@ fn time(timestamp: Timestamp) -> String {
     timestamp.to_string()
 }
 
+/// The only way a tool gets a site: it must be the team's, and one the token may reach.
 async fn find_site(caller: &Caller, site_id: i64) -> Result<Site> {
+    let missing = || PanelError::NotFound(format!("site {site_id} was not found in this team"));
+    if !caller.may_reach(site_id) {
+        return Err(missing());
+    }
     Site::query()
         .filter(Site::id.eq(id(site_id)) & Site::team_id.eq(team(caller)))
         .with((Site::server, Site::current_release, Site::latest_check))
         .first()
         .await
         .map_err(internal)?
-        .ok_or_else(|| PanelError::NotFound(format!("site {site_id} was not found in this team")))
+        .ok_or_else(missing)
 }
 
 fn kind(daemon: DaemonKind) -> Kind {
@@ -624,12 +638,16 @@ impl PanelApi for Panel {
         self.context
             .clone()
             .scope(async move {
-                let servers = Server::query()
-                    .filter(Server::team_id.eq(team))
-                    .order_by(Server::name)
-                    .get()
-                    .await
-                    .map_err(internal)?;
+                let mut query = Server::query().filter(Server::team_id.eq(team));
+                if let Some(sites) = allowed_sites(caller) {
+                    let hosts = Site::query()
+                        .filter(Site::team_id.eq(team) & Site::id.is_in(sites))
+                        .get()
+                        .await
+                        .map_err(internal)?;
+                    query = query.filter(Server::id.is_in(hosts.iter().map(|site| site.server_id).collect::<Vec<_>>()));
+                }
+                let servers = query.order_by(Server::name).get().await.map_err(internal)?;
 
                 Ok(servers
                     .into_iter()
@@ -676,6 +694,9 @@ impl PanelApi for Panel {
             .clone()
             .scope(async move {
                 let mut query = Site::query().filter(Site::team_id.eq(team));
+                if let Some(sites) = allowed_sites(caller) {
+                    query = query.filter(Site::id.is_in(sites));
+                }
                 if let Some(server_id) = server_id {
                     let exists = Server::query()
                         .filter(Server::id.eq(id(server_id)) & Server::team_id.eq(team))
@@ -920,6 +941,15 @@ impl PanelApi for Panel {
     }
 }
 
+/// Requests a minute for each token or connected app: enough to follow a deploy, and a stop for a
+/// loop that got away.
+const REQUESTS_PER_MINUTE: u32 = 120;
+
+async fn throttle(kind: &str, id: u64) -> laravel::Result<()> {
+    rate_limit::attempt(&format!("mcp:{kind}:{id}"), Limit::per_minute(REQUESTS_PER_MINUTE)).await??;
+    Ok(())
+}
+
 impl TokenVerifier for Tokens {
     async fn verify(&self, token: &str) -> std::result::Result<Option<Caller>, VerifyError> {
         let hash = AccessToken::hash(token);
@@ -927,22 +957,32 @@ impl TokenVerifier for Tokens {
         self.context
             .clone()
             .scope(async move {
-                let (credential, team_id, token_name, scope) =
+                let (credential, team_id, token_name, scope, sites) =
                     if let Some(mut found) = AccessToken::first_where(AccessToken::token_hash.eq(&hash)).await? {
                         if !found.is_active().await? {
                             return Ok(None);
                         }
+                        throttle("token", found.id).await?;
                         update!(found {
                             last_used_at: laravel::now()
                         })
                         .await?;
-                        (Credential::Personal(found.id), found.team_id, found.name, found.scope)
+                        let sites = found.allowed_sites().await?;
+                        (
+                            Credential::Personal(found.id),
+                            found.team_id,
+                            found.name,
+                            found.scope,
+                            sites,
+                        )
                     } else if let Some(grant) = actions::oauth::verify(&hash).await? {
+                        throttle("grant", grant.id).await?;
                         (
                             Credential::Grant(grant.id),
                             grant.team_id,
                             grant.client.name.clone(),
                             grant.scope,
+                            None,
                         )
                     } else {
                         return Ok(None);
@@ -956,10 +996,16 @@ impl TokenVerifier for Tokens {
                         TokenScope::Deploy => Scope::Deploy,
                         TokenScope::Admin => Scope::Admin,
                     },
+                    sites: sites.map(|sites| sites.into_iter().map(signed).collect()),
                 }))
             })
             .await
-            .map_err(|error: laravel::Error| VerifyError(error.to_string().into()))
+            .map_err(|error: laravel::Error| match error.downcast_ref::<TooManyAttempts>() {
+                Some(limited) => VerifyError::RateLimited {
+                    retry_after: limited.retry_after().into(),
+                },
+                None => VerifyError::Unavailable(error.to_string().into()),
+            })
     }
 }
 

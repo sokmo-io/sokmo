@@ -313,6 +313,8 @@ export interface AccessToken {
     id: PublicId;
     name: string;
     scope: TokenScope;
+    /** The domains the token is limited to; null when it reaches every site. */
+    sites: string[] | null;
     expires_at?: Timestamp | null;
     last_used_at?: Timestamp | null;
     created_at: Timestamp;

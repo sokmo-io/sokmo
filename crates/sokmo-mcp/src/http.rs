@@ -6,9 +6,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use bytes::Bytes;
-use http::header::{AUTHORIZATION, CONTENT_TYPE, HOST, ORIGIN, WWW_AUTHENTICATE};
+use http::header::{AUTHORIZATION, CONTENT_TYPE, HOST, ORIGIN, RETRY_AFTER, WWW_AUTHENTICATE};
 use http::uri::Authority;
 use http::{HeaderMap, HeaderValue, Request, Response, StatusCode, Uri};
 use http_body::Body;
@@ -19,7 +20,7 @@ use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, Stream
 use serde_json::json;
 
 use crate::audit::AuditSink;
-use crate::auth::TokenVerifier;
+use crate::auth::{TokenVerifier, VerifyError};
 use crate::panel::PanelApi;
 use crate::server::SokmoMcp;
 
@@ -185,6 +186,7 @@ impl<P: PanelApi, V: TokenVerifier, A: AuditSink> McpService<P, V, A> {
                 self.inner.handle(request).await
             }
             Ok(None) => unauthorized(Rejection::UnknownToken, self.resource_metadata.as_deref()),
+            Err(VerifyError::RateLimited { retry_after }) => too_many_requests(retry_after),
             Err(error) => {
                 tracing::error!(%error, "MCP token check failed");
                 token_check_unavailable()
@@ -366,6 +368,17 @@ fn unauthorized(rejection: Rejection, metadata: Option<&str>) -> Response<McpBod
         })
         .unwrap_or_else(|| HeaderValue::from_static(challenge));
     response.headers_mut().insert(WWW_AUTHENTICATE, challenge);
+    response
+}
+
+fn too_many_requests(retry_after: Duration) -> Response<McpBody> {
+    let seconds = retry_after.as_secs() + u64::from(retry_after.subsec_nanos() > 0 || retry_after.is_zero());
+    let mut response = json_response(
+        StatusCode::TOO_MANY_REQUESTS,
+        "too_many_requests",
+        &format!("This access token made too many requests. Try again in {seconds} s."),
+    );
+    response.headers_mut().insert(RETRY_AFTER, HeaderValue::from(seconds));
     response
 }
 
