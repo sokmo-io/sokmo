@@ -6,6 +6,7 @@ import { Button } from '@/components/Button';
 import { Field, TextInput } from '@/components/Field';
 import { Banner } from '@/components/FormAlert';
 import { AuthFrame } from '@/components/AuthFrame';
+import { PasskeyButton } from '@/components/PasskeyButton';
 import { useFlash } from '@/hooks/useFlash';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import type { LoginPageProps } from '@/types/pages';
@@ -84,7 +85,7 @@ export default function Login({ errors }: LoginPageProps) {
                                 aria-invalid={invalid}
                                 value={form.data.email}
                                 onChange={(event) => form.setData('email', event.target.value)}
-                                autoComplete="username"
+                                autoComplete="username webauthn"
                                 autoCapitalize="none"
                                 spellCheck={false}
                                 required
@@ -112,6 +113,7 @@ export default function Login({ errors }: LoginPageProps) {
                         </Button>
                     </ActionBar>
                 </form>
+                <PasskeyButton login disabled={form.processing} />
             </div>
         </AuthFrame>
     );

@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 
 import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
+import { Passkeys } from '@/components/Passkeys';
 import { Dialog } from '@/components/Dialog';
 import { Field, TextInput } from '@/components/Field';
 import { Card, CardHeader } from '@/components/Card';
@@ -28,10 +29,12 @@ type SignIn = NonNullable<SettingsSecurityPageProps['recent_sign_ins']>[number];
 
 export default function SettingsSecurity({
     two_factor,
+    passkeys = [],
     sessions,
     recent_sign_ins,
     password_changed_at,
 }: SettingsSecurityPageProps) {
+    const totp = two_factor.totp ?? two_factor.enabled;
     const { recovery_codes } = useFlash();
 
     return (
@@ -47,16 +50,16 @@ export default function SettingsSecurity({
             >
                 {two_factor.required && (
                     <Banner tone="warning" title="Turn on two-factor sign-in to keep using Sokmo">
-                        Owners and admins can change servers, secrets and who has access, so Sokmo asks for a code from
-                        your phone as well as your password. Setting it up takes about a minute; the rest of the panel
-                        opens as soon as it is on.
+                        Add a passkey or set up an authenticator app. Owners and admins need a second factor to manage
+                        servers and team access.
                     </Banner>
                 )}
 
                 {recovery_codes && <RecoveryCodes codes={recovery_codes} />}
 
-                {two_factor.enabled ? (
-                    <Enabled state={two_factor} />
+                <Passkeys keys={passkeys} keepLast={Boolean(two_factor.must_keep_factor && !totp)} />
+                {totp ? (
+                    <Enabled state={two_factor} hasPasskey={passkeys.length > 0} />
                 ) : two_factor.pending ? (
                     <Pending state={two_factor} />
                 ) : (
@@ -91,7 +94,7 @@ function RecoveryCodesLeft({ state }: { state: TwoFactorState }) {
                 id="codes-left-title"
                 title="Recovery codes"
                 icon="token"
-                description="one-time sign-ins without your phone"
+                description="one-time codes for your second step"
             >
                 {state.enabled && (
                     <span className="ml-auto">
@@ -102,14 +105,13 @@ function RecoveryCodesLeft({ state }: { state: TwoFactorState }) {
             {state.enabled ? (
                 <div className="flex flex-col gap-3 px-4 pt-1 pb-4">
                     <p className="max-w-2xl text-[12.5px] text-fg-muted">
-                        Each code signs you in once without your authenticator app. Sokmo can’t make a new set from here
-                        yet: turn two-factor sign-in off and on again, then save the new codes.
+                        Use a code after your password if you lose access to your passkey or authenticator app.
                     </p>
                     {low && (
                         <Banner tone="warning">
                             {left === 0
-                                ? 'No recovery codes left. Lose your phone now and you can’t sign in.'
-                                : `Only ${left === 1 ? '1 code' : `${left} codes`} left. Make a fresh set before you run out.`}
+                                ? 'No recovery codes left. Keep a spare passkey to avoid losing access.'
+                                : `Only ${left === 1 ? '1 code' : `${left} codes`} left. Keep a spare passkey for backup.`}
                         </Banner>
                     )}
                 </div>
@@ -310,7 +312,7 @@ function Off() {
                 <FormAlert title="Couldn’t start the setup" messages={[error, errors.code]} className="w-full" />
                 <ActionBar>
                     <Button icon="firewall" onClick={start} loading={busy} loadingText="Starting…">
-                        Turn on two-factor sign-in
+                        Set up an authenticator app
                     </Button>
                 </ActionBar>
             </div>
@@ -319,7 +321,7 @@ function Off() {
 }
 
 /** The box header shared by every two-factor state. */
-function TwoFactorHeader({ title = 'Two-factor sign-in', state }: { title?: string; state: ReactNode }) {
+function TwoFactorHeader({ title = 'Authenticator app', state }: { title?: string; state: ReactNode }) {
     return (
         <CardHeader
             icon="firewall"
@@ -375,7 +377,7 @@ function Pending({ state }: { state: TwoFactorState }) {
     return (
         <Card as="section" aria-labelledby="tfa-title">
             <TwoFactorHeader
-                title="Set up two-factor sign-in"
+                title="Set up an authenticator app"
                 state={<StatusChip tone="info">not on yet</StatusChip>}
             />
             <div className="flex flex-wrap items-start gap-x-8 gap-y-6 px-4 pt-2 pb-4">
@@ -478,7 +480,7 @@ function Pending({ state }: { state: TwoFactorState }) {
 
 // ----------------------------------------------------------------- enabled
 
-function Enabled({ state }: { state: TwoFactorState }) {
+function Enabled({ state, hasPasskey }: { state: TwoFactorState; hasPasskey: boolean }) {
     const [open, setOpen] = useState(false);
 
     return (
@@ -493,25 +495,36 @@ function Enabled({ state }: { state: TwoFactorState }) {
                         <Shield size={14} />
                     </span>
                     <p className="min-w-0 flex-[1_1_260px] text-[12.5px]">
-                        Sign-in asks for a code from your authenticator app after the password.
+                        You can use an authenticator code after your password.
                         {state.confirmed_at && (
                             <span className="text-fg-muted"> Turned on {formatDay(state.confirmed_at)}.</span>
                         )}
                     </p>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-b-md px-4 py-3">
-                    <p className="text-[12.5px] text-fg-muted">Turning it off makes your password enough to sign in.</p>
-                    <Button variant="danger" onClick={() => setOpen(true)} aria-haspopup="dialog">
-                        Turn off two-factor sign-in
+                    <p className="text-[12.5px] text-fg-muted">
+                        {hasPasskey
+                            ? 'Your passkeys will still work.'
+                            : state.must_keep_factor
+                              ? 'Add a passkey before removing this app.'
+                              : 'Without this app, your password alone will sign you in.'}
+                    </p>
+                    <Button
+                        variant="danger"
+                        disabled={state.must_keep_factor && !hasPasskey}
+                        onClick={() => setOpen(true)}
+                        aria-haspopup="dialog"
+                    >
+                        Remove authenticator app
                     </Button>
                 </div>
             </div>
-            <DisableDialog open={open} onClose={() => setOpen(false)} />
+            <DisableDialog hasPasskey={hasPasskey} open={open} onClose={() => setOpen(false)} />
         </Card>
     );
 }
 
-function DisableDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+function DisableDialog({ open, onClose, hasPasskey }: { hasPasskey: boolean; open: boolean; onClose: () => void }) {
     const form = useForm({ password: '' });
     const formRef = useRef<HTMLFormElement>(null);
     const focusError = useFocusFirstError(formRef, form.errors);
@@ -545,8 +558,12 @@ function DisableDialog({ open, onClose }: { open: boolean; onClose: () => void }
             onClose={close}
             locked={form.processing}
             icon="firewall"
-            title="Turn off two-factor sign-in?"
-            description="After this, your password alone signs you in. Your recovery codes stop working too."
+            title="Remove authenticator app?"
+            description={
+                hasPasskey
+                    ? 'Your passkeys will still work. Save the new recovery codes that replace your existing ones.'
+                    : 'Your password alone will sign you in and your recovery codes will stop working.'
+            }
         >
             <form ref={formRef} onSubmit={submit} noValidate className="flex flex-col gap-4">
                 <Field label="Your password" error={form.errors.password}>
@@ -588,9 +605,7 @@ function RecoveryCodes({ codes }: { codes: string[] }) {
 
     function download() {
         const blob = new Blob(
-            [
-                `Sokmo recovery codes\n${window.location.host}\n\n${text}\n\nEach code signs you in once, without your authenticator app.\n`,
-            ],
+            [`Sokmo recovery codes\n${window.location.host}\n\n${text}\n\nEach code works once after your password.\n`],
             { type: 'text/plain' },
         );
         const url = URL.createObjectURL(blob);
@@ -627,8 +642,8 @@ function RecoveryCodes({ codes }: { codes: string[] }) {
                             Save these recovery codes now
                         </h2>
                         <p className="text-[12.5px] text-fg-2">
-                            They are shown only this once. If you lose your phone, each code signs you in one time. Keep
-                            them in a password manager, not next to your phone.
+                            Each code works once after your password. These codes replace any previous set. Save them in
+                            a safe place now.
                         </p>
                     </div>
                 </div>

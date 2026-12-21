@@ -8,6 +8,7 @@ mod health_check;
 mod oauth;
 mod owner_setup;
 pub use owner_setup::OwnerSetup;
+mod passkey;
 mod release;
 mod server;
 mod server_metric;
@@ -27,6 +28,7 @@ pub use deployment::{
 pub use github_app::{GitHubApp, GitHubAppPolicy, GitHubDelivery};
 pub use health_check::{HealthCheck, PULSE_LENGTH, PULSE_STRIP_LENGTH};
 pub use oauth::{OAuthClient, OAuthCode, OAuthGrant, OAuthToken};
+pub use passkey::Passkey;
 pub use release::{RELEASES_KEPT, Release, ReleaseFactory, artifact_digest, short_sha};
 pub use server::{
     AgentPhase, POSTGRES_DEFAULT, POSTGRES_VERSIONS, PROVISION_STEPS, Provider, ProvisionStep, Server, ServerFactory,

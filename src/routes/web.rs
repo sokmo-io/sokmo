@@ -4,9 +4,10 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     access_tokens, agents, audit_logs, connections, deployments, github_settings, oauth, overview, owner_setup,
-    server_agents, server_host_keys, server_maintenance, server_provisions, server_root_keys, servers, sessions,
-    settings, site_deployments, site_environments, site_queue, site_restarts, site_rollbacks, site_setups,
-    site_sources, site_ssh_keys, sites, ssh_keys, team_switches, teams, two_factor, two_factor_challenges,
+    passkey_sessions, passkeys, server_agents, server_host_keys, server_maintenance, server_provisions,
+    server_root_keys, servers, sessions, settings, site_deployments, site_environments, site_queue, site_restarts,
+    site_rollbacks, site_setups, site_sources, site_ssh_keys, sites, ssh_keys, team_switches, teams, two_factor,
+    two_factor_challenges,
 };
 use crate::http::handlers::{notification_channel_tests, notification_channels, notification_settings};
 
@@ -17,6 +18,12 @@ pub fn routes(route: &mut Router) {
         route.post("/setup", owner_setup::store);
         route.get("/login", sessions::create);
         route.post("/login", sessions::store);
+        route
+            .post("/login/passkey/options", passkey_sessions::create)
+            .middleware(Throttle::per_minute(10).bucket("passkey-options"));
+        route
+            .post("/login/passkey", passkey_sessions::store)
+            .middleware(Throttle::per_minute(5).bucket("passkey-login"));
         route.get("/two-factor-challenge", two_factor_challenges::create);
         route.post("/two-factor-challenge", two_factor_challenges::store);
     });
@@ -89,6 +96,20 @@ pub fn routes(route: &mut Router) {
         route.get("/settings/about", settings::about::show);
         route.get("/settings/team", teams::show);
         route.get("/settings/security", two_factor::show);
+        route
+            .post("/settings/security/passkeys/options", passkeys::create)
+            .middleware(Throttle::per_minute(5).bucket("passkey-registration"));
+        route
+            .middleware(
+                Throttle::per_minute(5)
+                    .and(laravel::rate_limit::Limit::per_hour(20))
+                    .bucket("passkey-management"),
+            )
+            .group(|route| {
+                route.post("/settings/security/passkeys", passkeys::store);
+                route.patch("/settings/security/passkeys/{passkey}", passkeys::update);
+                route.delete("/settings/security/passkeys/{passkey}", passkeys::destroy);
+            });
         route.post("/settings/two-factor", two_factor::store);
         route.post("/settings/two-factor/confirm", two_factor::confirm);
         route.delete("/settings/two-factor", two_factor::destroy);

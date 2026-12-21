@@ -1,0 +1,203 @@
+import { useForm } from '@inertiajs/react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+
+import { ActionBar } from '@/components/ActionBar';
+import { Button } from '@/components/Button';
+import { Card, CardHeader } from '@/components/Card';
+import { Dialog } from '@/components/Dialog';
+import { Field, TextInput } from '@/components/Field';
+import { Time } from '@/components/Time';
+import { addPasskey, passkeyError, usePasskeySupport } from '@/lib/passkeys';
+import type { SavedPasskey } from '@/types/pages';
+
+type Action = { mode: 'add' } | { mode: 'rename' | 'remove'; key: SavedPasskey };
+const path = '/settings/security/passkeys';
+
+export function Passkeys({ keys, keepLast }: { keys: SavedPasskey[]; keepLast: boolean }) {
+    const supported = usePasskeySupport();
+    const [action, setAction] = useState<Action>();
+    const locked = keepLast && keys.length === 1;
+
+    return (
+        <Card as="section" aria-labelledby="passkeys-title">
+            <CardHeader id="passkeys-title" title="Passkeys" icon="token" description={`${keys.length} of 10`}>
+                {keys.length > 0 && <span className="ml-auto text-xs text-success-fg">Two-factor sign-in on</span>}
+            </CardHeader>
+            <div className="flex flex-col gap-3 px-4 pb-4 text-[12.5px]">
+                <p className="leading-relaxed text-fg-muted">
+                    Use your fingerprint, face or device PIN to sign in without a password. A passkey also works as a
+                    second step after your password.
+                </p>
+                {keys.length > 0 && (
+                    <ul className="divide-y divide-line border-y border-line">
+                        {keys.map((key) => (
+                            <li key={key.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
+                                <div className="min-w-0">
+                                    <p className="font-medium [overflow-wrap:anywhere]">{key.name}</p>
+                                    <p className="mt-0.5 text-xs text-fg-muted">
+                                        <Time prefix="Created " at={key.created_at} mode="date" /> ·{' '}
+                                        <Time prefix="Last used " at={key.last_used_at} fallback="Never used" />
+                                    </p>
+                                </div>
+                                <div className="flex gap-2">
+                                    <Button
+                                        variant="default"
+                                        size="sm"
+                                        aria-label={`Rename ${key.name}`}
+                                        onClick={() => setAction({ mode: 'rename', key })}
+                                    >
+                                        Rename
+                                    </Button>
+                                    <Button
+                                        variant="danger"
+                                        size="sm"
+                                        aria-label={`Remove ${key.name}`}
+                                        disabled={locked}
+                                        onClick={() => setAction({ mode: 'remove', key })}
+                                    >
+                                        Remove
+                                    </Button>
+                                </div>
+                            </li>
+                        ))}
+                    </ul>
+                )}
+                {locked && (
+                    <p className="text-fg-muted">
+                        Add another passkey or set up an authenticator app before removing this passkey.
+                    </p>
+                )}
+                {supported ? (
+                    <Button
+                        className="self-start"
+                        variant="default"
+                        icon="token"
+                        disabled={keys.length >= 10}
+                        onClick={() => setAction({ mode: 'add' })}
+                    >
+                        Add a passkey
+                    </Button>
+                ) : (
+                    <p className="text-fg-muted">To add a passkey, use a supported browser over HTTPS.</p>
+                )}
+            </div>
+            {action && <PasskeyDialog action={action} close={() => setAction(undefined)} />}
+        </Card>
+    );
+}
+
+function PasskeyDialog({ action, close }: { action: Action; close: () => void }) {
+    const removing = action.mode === 'remove';
+    const form = useForm({
+        name: action.mode === 'add' ? '' : action.key.name,
+        password: '',
+        credential: '',
+        passkey: '',
+    });
+    const [waiting, setWaiting] = useState(false);
+    const pending = useRef<AbortController | null>(null);
+    useEffect(() => () => pending.current?.abort(), []);
+    const title = removing ? 'Remove passkey' : action.mode === 'add' ? 'Add a passkey' : 'Rename passkey';
+
+    async function submit(event: FormEvent) {
+        event.preventDefault();
+        form.clearErrors();
+        const options = { preserveScroll: true, onSuccess: close, onError: () => form.reset('password') };
+        if (action.mode === 'remove') {
+            form.transform(({ password }) => ({ password }));
+            form.delete(`${path}/${action.key.id}`, options);
+            return;
+        }
+        const name = form.data.name.trim();
+        if (!name) {
+            form.setError('name', 'Enter a name for this passkey.');
+            return;
+        }
+        if (action.mode === 'rename') {
+            form.transform(() => ({ name }));
+            form.patch(`${path}/${action.key.id}`, options);
+            return;
+        }
+        setWaiting(true);
+        const controller = new AbortController();
+        pending.current = controller;
+        try {
+            const credential = await addPasskey(controller.signal);
+            if (controller.signal.aborted) return;
+            form.transform(() => ({ name, credential }));
+            form.post(path, options);
+        } catch (error) {
+            if (!controller.signal.aborted) form.setError('passkey', passkeyError(error));
+        } finally {
+            setWaiting(false);
+        }
+    }
+
+    return (
+        <Dialog
+            open
+            title={title}
+            onClose={close}
+            locked={form.processing}
+            description={
+                removing
+                    ? `You won’t be able to sign in to Sokmo with “${action.key.name}”. Confirm with your password.`
+                    : undefined
+            }
+        >
+            <form onSubmit={submit} className="flex flex-col gap-4">
+                {removing ? (
+                    <Field label="Your password" error={form.errors.password}>
+                        {({ id, describedBy, invalid }) => (
+                            <TextInput
+                                id={id}
+                                data-autofocus
+                                type="password"
+                                name="password"
+                                required
+                                autoComplete="current-password"
+                                aria-invalid={invalid}
+                                aria-describedby={describedBy}
+                                value={form.data.password}
+                                onChange={(event) => form.setData('password', event.target.value)}
+                            />
+                        )}
+                    </Field>
+                ) : (
+                    <Field label="Passkey name" error={form.errors.name}>
+                        {({ id, describedBy, invalid }) => (
+                            <TextInput
+                                id={id}
+                                data-autofocus
+                                name="name"
+                                maxLength={80}
+                                required
+                                autoComplete="off"
+                                placeholder="MacBook Touch ID"
+                                aria-invalid={invalid}
+                                aria-describedby={describedBy}
+                                value={form.data.name}
+                                readOnly={waiting}
+                                onChange={(event) => form.setData('name', event.target.value)}
+                            />
+                        )}
+                    </Field>
+                )}
+                {(form.errors.passkey || form.errors.credential) && (
+                    <p role="alert" className="text-xs text-danger-fg">
+                        {form.errors.passkey ?? form.errors.credential}
+                    </p>
+                )}
+                <ActionBar cancel={close} busy={form.processing}>
+                    <Button
+                        type="submit"
+                        variant={removing ? 'destructive' : 'primary'}
+                        loading={waiting || form.processing}
+                    >
+                        {title}
+                    </Button>
+                </ActionBar>
+            </form>
+        </Dialog>
+    );
+}

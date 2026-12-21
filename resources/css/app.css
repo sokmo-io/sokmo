@@ -1381,3 +1381,19 @@ html[data-input='keyboard'] .ui-press:active {
         opacity: 1;
     }
 }
+
+@media (prefers-reduced-motion: no-preference) {
+    .otp-error {
+        animation: otp-shake 220ms ease-in-out;
+    }
+
+    @keyframes otp-shake {
+        25%,
+        75% {
+            transform: translateX(-3px);
+        }
+        50% {
+            transform: translateX(3px);
+        }
+    }
+}

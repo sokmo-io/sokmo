@@ -67,6 +67,7 @@ pub async fn store(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Res
     if user.has_two_factor() {
         let session = request.session()?;
         session.regenerate()?;
+        session.forget(crate::services::passkeys::AUTHENTICATION);
         session.put(
             two_factor_challenges::PENDING,
             PendingLogin {

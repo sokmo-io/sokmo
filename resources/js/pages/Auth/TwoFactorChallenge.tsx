@@ -1,127 +1,176 @@
-import { ActionBar } from '@/components/ActionBar';
 import { Link, useForm } from '@inertiajs/react';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useRef, useState } from 'react';
 
+import { AuthFrame } from '@/components/AuthFrame';
 import { Button } from '@/components/Button';
 import { Field, TextInput } from '@/components/Field';
-import { Shield } from '@/components/icons';
-import { useFocusFirstError } from '@/hooks/useFocusFirstError';
-import { AuthFrame } from '@/components/AuthFrame';
+import { PasskeyButton } from '@/components/PasskeyButton';
+import { glyph, Shield } from '@/components/icons';
+import { cn } from '@/lib/cn';
 import type { TwoFactorChallengePageProps } from '@/types/pages';
 
-type Mode = 'code' | 'recovery';
+const Phone = glyph(
+    'Phone',
+    <>
+        <rect x="3.5" y="1.25" width="9" height="13.5" rx="2" />
+        <path d="M7 12.25h2" />
+    </>,
+);
 
-interface ChallengeForm {
-    code: string;
-    recovery_code: string;
-}
+type Mode = 'code' | 'passkey' | 'another' | 'recovery';
+const empty = ['', '', '', '', '', ''];
 
-export default function TwoFactorChallenge({ errors }: TwoFactorChallengePageProps) {
-    const [mode, setMode] = useState<Mode>(errors?.recovery_code ? 'recovery' : 'code');
-    const form = useForm<ChallengeForm>({ code: '', recovery_code: '' });
-    const formRef = useRef<HTMLFormElement>(null);
-    const inputRef = useRef<HTMLInputElement>(null);
-    const switched = useRef(false);
-    const focusError = useFocusFirstError(formRef, form.errors);
+export default function TwoFactorChallenge({
+    errors,
+    has_totp,
+    has_passkey,
+    has_recovery,
+}: TwoFactorChallengePageProps) {
+    const first = has_totp ? 'code' : 'passkey';
+    const [mode, setMode] = useState<Mode>(errors?.recovery_code ? 'recovery' : first);
+    const [digits, setDigits] = useState(empty);
+    const [error, setError] = useState(errors?.recovery_code ?? errors?.code);
+    const inputs = useRef<Array<HTMLInputElement | null>>([]);
+    const form = useForm({ code: '', recovery_code: '' });
 
-    // After a switch, the new field gets focus (the first render uses autoFocus).
-    useEffect(() => {
-        if (switched.current) {
-            inputRef.current?.focus();
-        }
-    }, [mode]);
-
-    function toggle() {
-        switched.current = true;
-        form.clearErrors();
-        setMode((current) => (current === 'code' ? 'recovery' : 'code'));
+    function changeMode(next: Mode) {
+        setMode(next);
+        setError(undefined);
+        setDigits(empty);
+        form.reset();
     }
 
-    function submit(event: FormEvent<HTMLFormElement>) {
-        event.preventDefault();
-        if (mode === 'code') {
-            const code = form.data.code.replace(/\s+/g, '');
-            if (!/^\d{6}$/.test(code)) {
-                form.setError('code', 'Enter the six-digit code from your authenticator app.');
-                focusError();
-                return;
-            }
-            form.transform(() => ({ code }));
-        } else {
-            const recovery = form.data.recovery_code.trim().toLowerCase();
-            if (recovery === '') {
-                form.setError('recovery_code', 'Enter one of your recovery codes, like k3v9q-2mx7d.');
-                focusError();
-                return;
-            }
-            form.transform(() => ({ recovery_code: recovery }));
+    function verify(code: string) {
+        if (form.processing) return;
+        const recovery = form.data.recovery_code.trim().toLowerCase();
+        if (mode === 'code' && code.length !== 6) {
+            setError('Enter all six digits.');
+            inputs.current[digits.indexOf('')]?.focus();
+            return;
         }
+        if (mode === 'recovery' && !recovery) {
+            setError('Enter one of your recovery codes.');
+            return;
+        }
+        form.transform(() => (mode === 'code' ? { code } : { recovery_code: recovery }));
         form.post('/two-factor-challenge', {
-            onError: () => {
-                form.reset('code', 'recovery_code');
-                focusError();
+            onError: (messages) => {
+                setError(messages.recovery_code ?? messages.code);
+                setDigits(empty);
+                form.reset();
+                inputs.current[0]?.focus();
             },
         });
     }
 
-    const codeError = form.errors.code ?? (mode === 'code' ? errors?.code : undefined);
-    // "Too many tries" comes back on `code` whichever field was sent.
-    const recoveryError = form.errors.recovery_code ?? errors?.recovery_code ?? form.errors.code;
+    function enter(index: number, value: string) {
+        if (form.processing) return;
+        const text = value.replace(/\s/g, '');
+        if (/^\d{6}$/.test(text)) {
+            setError(undefined);
+            setDigits(text.split(''));
+            inputs.current[5]?.focus();
+            verify(text);
+        } else if (/^\d?$/.test(text)) {
+            setError(undefined);
+            const next = digits.map((digit, i) => (i === index ? text : digit));
+            setDigits(next);
+            if (text) inputs.current[index + 1]?.focus();
+            // The sixth digit sends the code, as a paste does: no extra tap on Verify.
+            if (text && next.every(Boolean)) verify(next.join(''));
+        }
+    }
 
+    const code = mode === 'code';
+    const recovery = mode === 'recovery';
     return (
-        <AuthFrame>
-            <div className="flex flex-col gap-6">
-                <div className="flex flex-col gap-1.5">
-                    <span
-                        aria-hidden="true"
-                        className="mb-2 grid size-9 place-items-center rounded-lg border border-line-strong/70 bg-subtle text-accent-fg"
-                    >
-                        <Shield size={16} />
+        <AuthFrame features={false}>
+            <div className="flex flex-col gap-5">
+                <div className="flex flex-col items-center gap-2 text-center">
+                    <span className="mb-1 grid size-10 place-items-center rounded-lg border border-line bg-subtle text-fg-2">
+                        {code ? <Phone size={20} /> : <Shield size={20} />}
                     </span>
                     <h1 id="challenge-title" className="text-display">
-                        One more step
+                        {mode === 'another' ? 'Another method' : "Verify it's you"}
                     </h1>
-                    <p className="text-[12.5px] text-pretty text-fg-muted">
-                        {mode === 'code'
-                            ? 'Open your authenticator app and type the six-digit code it shows for Sokmo.'
-                            : 'Lost your phone? Type one of the recovery codes you saved. Each one works once.'}
+                    <p className="text-[13px] leading-relaxed text-pretty text-fg-muted">
+                        {code
+                            ? 'Enter the 6-digit code from your authenticator app. It changes every 30 seconds.'
+                            : recovery
+                              ? 'Enter a recovery code you saved when you set up two-factor sign-in. Each code works once.'
+                              : mode === 'passkey'
+                                ? 'Use a passkey saved for this account to finish signing in.'
+                                : 'Choose how to verify your account.'}
                     </p>
                 </div>
 
-                <section aria-labelledby="challenge-title">
-                    <form ref={formRef} onSubmit={submit} className="flex flex-col gap-4" noValidate>
-                        {mode === 'code' ? (
-                            <Field key="code" label="Code" error={codeError}>
-                                {({ id, describedBy, invalid }) => (
-                                    <TextInput
-                                        ref={inputRef}
-                                        id={id}
-                                        name="code"
-                                        mono
-                                        aria-describedby={describedBy}
-                                        aria-invalid={invalid}
-                                        value={form.data.code}
-                                        onChange={(event) => {
-                                            form.setData('code', event.target.value);
-                                            if (form.errors.code) {
-                                                form.clearErrors('code');
-                                            }
-                                        }}
-                                        inputMode="numeric"
-                                        autoComplete="one-time-code"
-                                        pattern="[0-9 ]*"
-                                        maxLength={7}
-                                        autoFocus
-                                        required
-                                        className="min-h-11 text-center text-lg tracking-[0.3em] sm:text-lg"
-                                    />
+                {(code || recovery) && (
+                    <form
+                        aria-labelledby="challenge-title"
+                        className="flex flex-col gap-4"
+                        noValidate
+                        onSubmit={(event) => {
+                            event.preventDefault();
+                            verify(digits.join(''));
+                        }}
+                    >
+                        {code ? (
+                            <div className="flex flex-col gap-2">
+                                <div
+                                    role="group"
+                                    aria-label="Authenticator code"
+                                    className={cn('flex items-center gap-1.5 sm:gap-2', error && 'otp-error')}
+                                >
+                                    {digits.map((digit, index) => (
+                                        <input
+                                            key={index}
+                                            ref={(el) => {
+                                                inputs.current[index] = el;
+                                            }}
+                                            aria-label={`Digit ${index + 1} of 6`}
+                                            aria-describedby={error ? 'code-error' : undefined}
+                                            aria-invalid={Boolean(error)}
+                                            className={cn(
+                                                'h-12 min-w-0 flex-1 rounded-md border border-line-strong bg-control text-center font-mono text-xl text-fg focus:border-accent-line focus:outline-2 focus:outline-offset-1 focus:outline-accent-line aria-invalid:border-danger-line',
+                                                index === 3 && 'ml-2',
+                                            )}
+                                            inputMode="numeric"
+                                            autoComplete={index === 0 ? 'one-time-code' : 'off'}
+                                            autoFocus={index === 0}
+                                            value={digit}
+                                            readOnly={form.processing}
+                                            onFocus={(event) => event.currentTarget.select()}
+                                            onChange={(event) => enter(index, event.target.value)}
+                                            onPaste={(event) => {
+                                                event.preventDefault();
+                                                enter(index, event.clipboardData.getData('text'));
+                                            }}
+                                            onKeyDown={(event) => {
+                                                if (event.key === 'Backspace') {
+                                                    event.preventDefault();
+                                                    const previous = digit ? index : Math.max(0, index - 1);
+                                                    enter(previous, '');
+                                                    inputs.current[previous]?.focus();
+                                                } else if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+                                                    event.preventDefault();
+                                                    inputs.current[
+                                                        index + (event.key === 'ArrowLeft' ? -1 : 1)
+                                                    ]?.focus();
+                                                }
+                                            }}
+                                        />
+                                    ))}
+                                </div>
+                                {error && (
+                                    <p id="code-error" role="alert" className="text-xs text-danger-fg">
+                                        {error}
+                                    </p>
                                 )}
-                            </Field>
+                            </div>
                         ) : (
-                            <Field key="recovery" label="Recovery code" error={recoveryError}>
+                            <Field label="Recovery code" error={error}>
                                 {({ id, describedBy, invalid }) => (
                                     <TextInput
-                                        ref={inputRef}
                                         id={id}
                                         name="recovery_code"
                                         mono
@@ -130,9 +179,7 @@ export default function TwoFactorChallenge({ errors }: TwoFactorChallengePagePro
                                         value={form.data.recovery_code}
                                         onChange={(event) => {
                                             form.setData('recovery_code', event.target.value);
-                                            if (form.errors.recovery_code) {
-                                                form.clearErrors('recovery_code');
-                                            }
+                                            setError(undefined);
                                         }}
                                         autoComplete="off"
                                         autoCapitalize="none"
@@ -145,24 +192,49 @@ export default function TwoFactorChallenge({ errors }: TwoFactorChallengePagePro
                                 )}
                             </Field>
                         )}
-                        <ActionBar>
-                            <Button type="submit" loading={form.processing} loadingText="Verifying…">
-                                Verify
-                            </Button>
-                        </ActionBar>
+                        <Button size="lg" type="submit" loading={form.processing} loadingText="Verifying…">
+                            Verify
+                        </Button>
                     </form>
-                </section>
-                <div className="-mx-5 -mb-5 flex flex-col items-start gap-0.5 rounded-b-lg border-t border-line bg-subtle px-5 py-3 text-[12.5px] sm:-mx-6 sm:-mb-6 sm:px-6">
-                    <button
-                        type="button"
-                        onClick={toggle}
-                        className="min-h-8 rounded-sm font-medium text-accent-fg hover:underline hover:underline-offset-4 pointer-coarse:min-h-10"
-                    >
-                        {mode === 'code' ? 'Use a recovery code instead' : 'Use the code from my app'}
-                    </button>
+                )}
+
+                {code && (has_passkey || has_recovery) && (
+                    <div className="flex items-center gap-3 text-xs text-fg-subtle before:h-px before:flex-1 before:bg-line after:h-px after:flex-1 after:bg-line">
+                        or
+                    </div>
+                )}
+                <div className="flex flex-col gap-2">
+                    {has_passkey && !recovery && (
+                        <PasskeyButton primary={mode === 'passkey'} disabled={form.processing} />
+                    )}
+                    {mode === 'another' && has_recovery && (
+                        <Button variant="default" size="lg" onClick={() => changeMode('recovery')}>
+                            Use a recovery code
+                        </Button>
+                    )}
+                    {mode === 'another' || recovery ? (
+                        <Button
+                            variant="invisible"
+                            disabled={form.processing}
+                            onClick={() => changeMode(recovery ? 'another' : first)}
+                        >
+                            Back
+                        </Button>
+                    ) : (
+                        (has_recovery || (has_passkey && code)) && (
+                            <Button
+                                variant="invisible"
+                                size="lg"
+                                disabled={form.processing}
+                                onClick={() => changeMode('another')}
+                            >
+                                Use another method
+                            </Button>
+                        )
+                    )}
                     <Link
                         href="/login"
-                        className="min-h-8 content-center rounded-sm text-fg-muted hover:text-fg hover:underline hover:underline-offset-4 pointer-coarse:min-h-10"
+                        className="self-center rounded-sm px-2 py-2 text-xs text-fg-muted hover:text-fg hover:underline"
                     >
                         Back to sign in
                     </Link>

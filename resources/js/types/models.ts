@@ -317,6 +317,7 @@ export interface McpTool {
 
 /** What a denied or failed agent call recorded. */
 export interface AuditMeta {
+    method?: string;
     redirect_host?: string;
     grant_scope?: string;
     key?: string | null;

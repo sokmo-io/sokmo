@@ -133,6 +133,8 @@ const verbs: Record<string, Verb> = {
     list_sites: verb('listed the sites', 'list the sites'),
     list_servers: verb('listed the servers', 'list the servers'),
     'team.switch': verb('switched to the team', 'switch to the team'),
+    'passkey.add': verb('added the passkey', 'add the passkey'),
+    'passkey.remove': verb('removed the passkey', 'remove the passkey'),
     login: verb('signed in', 'sign in'),
     deploy: verb('deployed', 'deploy'),
     'environment.push': verb('pushed the environment to', 'push the environment to'),
@@ -171,6 +173,7 @@ function readableTarget(target: string | null | undefined): string {
 }
 
 function sentence(entry: AuditEntry): string {
+    if (entry.action === 'login' && entry.meta?.method === 'passkey') return 'signed in with a passkey.';
     if (entry.action === 'oauth.grant') {
         return `connected ${entry.target} with ${entry.meta?.grant_scope} access via ${entry.meta?.redirect_host}.`;
     }

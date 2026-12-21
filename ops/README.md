@@ -358,11 +358,11 @@ Use a disposable x86-64 droplet with at least 1 GB RAM and 2 GB free. Choose an 
    runuser -u sokmo -- sudo -n /usr/sbin/sokmo-agent version </dev/null
    ```
 
-4. **Deploy both runtimes**. Point two DNS names at the droplet. Create one Rust site and one Go site with separate managed users, one worker and the scheduler enabled. Deploy a build with a migration and a working `/up` endpoint to each. Repeat the following as root for each domain, replacing `rust.example.com`. Expect HTTP 200, active services and timer, each site owned by its own account, a `750` release directory and `600` environment file. The first dash command must print the site username. The last two commands must be denied.
+4. **Deploy both runtimes**. Point two DNS names at the droplet. Create one Rust site and one Go site with separate managed users, one worker and the scheduler enabled. Deploy a build with a migration and a working `/up` endpoint to each. Repeat the following as root for each domain, replacing `rust.example.com` and using the folder name shown in Site settings. Expect HTTP 200, active services and timer, each site owned by its own account, a `750` release directory and `600` environment file. The first dash command must print the site username. The last two commands must be denied.
 
    ```bash
    domain=rust.example.com
-   slug=${domain//./-}
+   slug=rust-app
    user=$(systemctl show -p User --value "$slug-web.service")
    base="/home/$user/$slug"
    curl -fsS -o /dev/null -w '%{http_code}\n' "https://$domain/up"

@@ -1,8 +1,8 @@
-//! Settings → Security: turn two-factor sign-in on (scan, confirm with a code, keep the recovery
-//! codes) or off (with the password).
+//! Settings → Security and the authenticator app lifecycle.
 
 use laravel::auth::Auth;
 use laravel::config::Section;
+use laravel::db;
 use laravel::hash::Password;
 use laravel::head::{self, Head};
 use laravel::inertia::{self, Page, props};
@@ -14,7 +14,7 @@ use serde::Serialize;
 
 use crate::config::sokmo::Sokmo;
 use crate::http::handlers::two_factor_challenges::now_seconds;
-use crate::models::{AuditLog, User};
+use crate::models::{AuditLog, Passkey, User};
 use crate::services::two_factor;
 
 #[laravel::input]
@@ -34,6 +34,8 @@ pub struct Disable {
 #[derive(Serialize)]
 struct TwoFactor {
     enabled: bool,
+    totp: bool,
+    must_keep_factor: bool,
     /// Set up but not confirmed yet: the QR code and secret are shown until it is.
     pending: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -52,7 +54,7 @@ struct TwoFactor {
 
 pub async fn show(Authenticated(user): Authenticated<User>, config: Section<Sokmo>) -> laravel::Result<Page> {
     let enabled = user.has_two_factor();
-    let pending = !enabled && user.two_factor_secret.is_some();
+    let pending = !user.has_totp() && user.two_factor_secret.is_some();
     let (otpauth_url, qr_svg, secret) = match (&user.two_factor_secret, pending) {
         (Some(secret), true) => {
             let url = two_factor::otpauth_url(secret, &user.email)?;
@@ -70,8 +72,11 @@ pub async fn show(Authenticated(user): Authenticated<User>, config: Section<Sokm
     Ok(inertia::render(
         "Settings/Security",
         props! {
+            passkeys => Passkey::for_user(user.id).await?,
             two_factor => TwoFactor {
                 enabled,
+                totp: user.has_totp(),
+                must_keep_factor: config.require_two_factor,
                 pending,
                 confirmed_at: user.two_factor_confirmed_at,
                 otpauth_url,
@@ -92,46 +97,56 @@ pub async fn show(Authenticated(user): Authenticated<User>, config: Section<Sokm
 }
 
 /// Starts the setup with a new secret. Sign-in does not ask for codes until it is confirmed.
-pub async fn store(Authenticated(mut user): Authenticated<User>) -> laravel::Result<Redirect> {
-    if user.has_two_factor() {
-        invalid!(code => "Two-factor sign-in is already on.");
-    }
+pub async fn store(Authenticated(user): Authenticated<User>) -> laravel::Result<Redirect> {
+    db::transaction(async |_| {
+        let mut user = user.lock_for_security().await?;
+        if user.has_totp() {
+            invalid!(code => "Your authenticator app is already set up.");
+        }
 
-    update!(user {
-        two_factor_secret: Some(two_factor::new_secret()),
-        two_factor_confirmed_at: None::<Timestamp>,
-        two_factor_recovery_codes: None::<Vec<String>>,
-        two_factor_last_step: None::<i64>,
+        update!(user {
+            two_factor_secret: Some(two_factor::new_secret()),
+            two_factor_confirmed_at: None::<Timestamp>,
+            two_factor_last_step: None::<i64>,
+        })
+        .await?;
+
+        Ok(())
     })
     .await?;
 
     Ok(redirect!(show))
 }
 
-/// Turns two-factor sign-in on once a code from the app matches, and shows the recovery codes once.
+/// Confirm the authenticator and issue fresh recovery codes.
 pub async fn confirm(
-    Authenticated(mut user): Authenticated<User>,
+    Authenticated(user): Authenticated<User>,
     Valid(input): Valid<Confirm>,
 ) -> laravel::Result<Redirect> {
-    let Some(secret) = user.two_factor_secret.as_deref().cloned() else {
-        invalid!(code => "Start the setup first.");
-    };
-    if user.has_two_factor() {
-        invalid!(code => "Two-factor sign-in is already on.");
-    }
-    let Some(step) = two_factor::verify(&secret, &input.code, None, now_seconds()) else {
-        invalid!(code => "That code does not match. Check the time on your phone and try the newest code.");
-    };
+    let codes = db::transaction(async |_| {
+        let mut user = user.lock_for_security().await?;
+        let Some(secret) = user.two_factor_secret.as_deref().cloned() else {
+            invalid!(code => "Start the setup first.");
+        };
+        if user.has_totp() {
+            invalid!(code => "Your authenticator app is already set up.");
+        }
+        let Some(step) = two_factor::verify(&secret, &input.code, None, now_seconds()) else {
+            invalid!(code => "That code does not match. Check the time on your phone and try the newest code.");
+        };
 
-    let (codes, hashes) = two_factor::recovery_codes();
-    update!(user {
-        two_factor_confirmed_at: laravel::now(),
-        two_factor_last_step: Some(step),
-        two_factor_recovery_codes: Some(hashes),
+        let (codes, hashes) = two_factor::recovery_codes();
+        update!(user {
+            two_factor_confirmed_at: laravel::now(),
+            two_factor_last_step: Some(step),
+            two_factor_recovery_codes: Some(hashes),
+        })
+        .await?;
+
+        AuditLog::user(&user, "two_factor.enable", &user.email, "succeeded", None).await?;
+        Ok(codes)
     })
     .await?;
-
-    AuditLog::user(&user, "two_factor.enable", &user.email, "succeeded", None).await?;
     inertia::flash("recovery_codes", codes)?;
     inertia::flash(
         "success",
@@ -141,26 +156,45 @@ pub async fn confirm(
     Ok(redirect!(show))
 }
 
-/// Turns two-factor sign-in off, after checking the password.
+/// Remove the authenticator app and revoke its old recovery codes.
 pub async fn destroy(
     auth: Auth<User>,
-    Authenticated(mut user): Authenticated<User>,
+    Authenticated(user): Authenticated<User>,
+    config: Section<Sokmo>,
     Valid(input): Valid<Disable>,
 ) -> laravel::Result<Redirect> {
     if auth.validate(&user.email, &input.password).await?.is_none() {
         invalid!(password => "That password is not right.");
     }
 
-    update!(user {
-        two_factor_secret: None::<String>,
-        two_factor_confirmed_at: None::<Timestamp>,
-        two_factor_recovery_codes: None::<Vec<String>>,
-        two_factor_last_step: None::<i64>,
+    db::transaction(async |_| {
+        let mut user = user.lock_for_security().await?;
+        if !user.has_totp() {
+            invalid!(password => "No authenticator app is enabled.");
+        }
+        if config.require_two_factor && user.passkey_handle.is_none() {
+            invalid!(password => "Add a passkey before turning off your authenticator app.");
+        }
+        let hashes = if user.passkey_handle.is_some() {
+            let (codes, hashes) = two_factor::recovery_codes();
+            inertia::flash("recovery_codes", codes)?;
+            Some(hashes)
+        } else {
+            None
+        };
+        update!(user {
+            two_factor_secret: None::<String>,
+            two_factor_confirmed_at: None::<Timestamp>,
+            two_factor_recovery_codes: hashes,
+            two_factor_last_step: None::<i64>,
+        })
+        .await?;
+
+        AuditLog::user(&user, "two_factor.disable", &user.email, "succeeded", None).await?;
+        Ok(())
     })
     .await?;
-
-    AuditLog::user(&user, "two_factor.disable", &user.email, "succeeded", None).await?;
-    inertia::flash("success", "Two-factor sign-in is off.")?;
+    inertia::flash("success", "Authenticator app removed.")?;
 
     Ok(redirect!(show))
 }

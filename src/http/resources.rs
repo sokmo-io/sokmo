@@ -753,7 +753,7 @@ fn target_of(entry: &AuditLog) -> Option<(TargetKind, TargetKey)> {
         "token.create" | "token.revoke" => TargetKind::Token,
         "team.create" => return Some((TargetKind::Team, TargetKey::Unnamed)),
         // The target is the member's email address, which other members need not see linked.
-        "two_factor.enable" | "two_factor.disable" => return Some((TargetKind::User, TargetKey::Unnamed)),
+        "two_factor.enable" | "two_factor.disable" | "login" => return Some((TargetKind::User, TargetKey::Unnamed)),
         _ if action.starts_with("site.") => TargetKind::Site,
         "server.connect.expire" => return Some((TargetKind::Server, TargetKey::Unnamed)),
         _ if action.starts_with("server.") => TargetKind::Server,
@@ -798,6 +798,8 @@ fn path_of(url: &str) -> String {
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub struct AuditDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub redirect_host: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grant_scope: Option<String>,
@@ -830,6 +832,7 @@ impl AuditDetail {
         let over_mcp = entry.actor_type == ActorType::Agent;
 
         let detail = Self {
+            method: text(meta.and_then(|meta| meta.get("method"))),
             redirect_host: text(meta.and_then(|meta| meta.get("redirect_host"))),
             grant_scope: entry
                 .action
@@ -913,6 +916,11 @@ fn describe(entry: &AuditLog) -> String {
         ("token.revoke", _) => format!("revoked the access token {target}."),
         ("profile.update", _) => "changed their name.".to_owned(),
         ("password.update", _) => "changed their password.".to_owned(),
+        ("passkey.add", _) => format!("added the passkey {target}."),
+        ("passkey.remove", _) => format!("removed the passkey {target}."),
+        ("login", _) if entry.meta.as_ref().is_some_and(|meta| meta["method"] == "passkey") => {
+            "signed in with a passkey.".to_owned()
+        }
         ("two_factor.enable", _) => "turned on two-factor sign-in.".to_owned(),
         ("two_factor.disable", _) => "turned off two-factor sign-in.".to_owned(),
         ("github.register", "succeeded") => format!("registered the GitHub App {target}."),

@@ -1,6 +1,6 @@
 use laravel::auth::Auth;
 use laravel::head::{self, Head};
-use laravel::inertia;
+use laravel::inertia::{self, props};
 use laravel::model::update;
 use laravel::prelude::*;
 use laravel::rate_limit::{self, Limit};
@@ -32,14 +32,25 @@ pub struct Challenge {
 }
 
 pub async fn create(session: Session) -> laravel::Result<Response> {
-    let pending: Option<PendingLogin> = session.get(PENDING);
-    if pending.is_none() {
+    let Some(pending) = session.get::<PendingLogin>(PENDING) else {
         return Ok(redirect!(sessions::create).into_response());
-    }
+    };
+    let Some(user) = User::find(pending.user_id).await?.filter(User::has_two_factor) else {
+        session.forget(PENDING);
+        return Ok(redirect!(sessions::create).into_response());
+    };
 
-    head::merge(Head::new().title("Two-factor code"));
+    head::merge(Head::new().title("Verify it's you"));
 
-    Ok(inertia::render("Auth/TwoFactorChallenge", ()).into_response())
+    Ok(inertia::render(
+        "Auth/TwoFactorChallenge",
+        props! {
+            has_totp => user.has_totp(),
+            has_passkey => user.passkey_handle.is_some(),
+            has_recovery => user.two_factor_recovery_codes.as_deref().is_some_and(|codes| !codes.is_empty()),
+        },
+    )
+    .into_response())
 }
 
 pub async fn store(auth: Auth<User>, session: Session, Valid(input): Valid<Challenge>) -> laravel::Result<Redirect> {
@@ -52,17 +63,38 @@ pub async fn store(auth: Auth<User>, session: Session, Valid(input): Valid<Chall
         invalid!(code => format!("Too many tries. Please try again in {seconds} seconds."));
     }
 
-    let Some(mut user) = User::find(pending.user_id).await? else {
-        session.forget(PENDING);
-        return Ok(redirect!(sessions::create));
-    };
-    let Some(secret) = user.two_factor_secret.as_deref().cloned() else {
+    let user = laravel::db::transaction(async |_| {
+        let Some(mut user) = User::query()
+            .filter(User::id.eq(pending.user_id))
+            .lock_for_update()
+            .first()
+            .await?
+            .filter(User::has_two_factor)
+        else {
+            return Ok(None);
+        };
+        verify(&mut user, &input).await?;
+        Ok(Some(user))
+    })
+    .await?;
+    let Some(user) = user else {
         session.forget(PENDING);
         return Ok(redirect!(sessions::create));
     };
 
+    rate_limit::clear(&key).await?;
+    session.forget(PENDING);
+    auth.login(&user).remember(pending.remember).await?;
+
+    Ok(Redirect::intended(overview::show, ()))
+}
+
+async fn verify(user: &mut User, input: &Challenge) -> laravel::Result<()> {
     if let Some(code) = input.code.as_deref().filter(|code| !code.trim().is_empty()) {
-        let Some(step) = two_factor::verify(&secret, code, user.two_factor_last_step, now_seconds()) else {
+        let Some(secret) = user.two_factor_secret.as_deref().filter(|_| user.has_totp()) else {
+            invalid!(code => "Use a passkey to verify your account.");
+        };
+        let Some(step) = two_factor::verify(secret, code, user.two_factor_last_step, now_seconds()) else {
             invalid!(code => "That code is not valid. Use the newest code from your authenticator app.");
         };
         update!(user {
@@ -84,11 +116,7 @@ pub async fn store(auth: Auth<User>, session: Session, Valid(input): Valid<Chall
         invalid!(code => "Enter the code from your authenticator app.");
     }
 
-    rate_limit::clear(&key).await?;
-    session.forget(PENDING);
-    auth.login(&user).remember(pending.remember).await?;
-
-    Ok(Redirect::intended(overview::show, ()))
+    Ok(())
 }
 
 pub fn now_seconds() -> u64 {

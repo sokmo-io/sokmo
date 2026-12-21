@@ -3,6 +3,7 @@ pub mod dns;
 pub mod github;
 pub mod health_report;
 pub mod oauth_clients;
+pub mod passkeys;
 pub mod remote;
 pub mod site_data;
 pub mod ssh_keys;

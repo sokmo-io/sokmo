@@ -213,6 +213,9 @@ export interface AuditIndexPageProps {
 }
 
 export interface TwoFactorChallengePageProps {
+    has_totp: boolean;
+    has_passkey: boolean;
+    has_recovery: boolean;
     errors?: Partial<Record<'code' | 'recovery_code', string>>;
 }
 
@@ -238,6 +241,8 @@ export interface SettingsGitHubPageProps {
 }
 
 export interface TwoFactorState {
+    totp?: boolean;
+    must_keep_factor?: boolean;
     enabled: boolean;
     /** Set up but not confirmed: the QR code and secret are shown until it is. */
     pending: boolean;
@@ -251,7 +256,15 @@ export interface TwoFactorState {
     required?: boolean;
 }
 
+export interface SavedPasskey {
+    id: number;
+    name: string;
+    created_at: Timestamp;
+    last_used_at: Timestamp | null;
+}
+
 export interface SettingsSecurityPageProps {
+    passkeys?: SavedPasskey[];
     two_factor: TwoFactorState;
     errors?: Partial<Record<'code' | 'password', string>>;
     /** Where this account is signed in. Missing = Sokmo doesn't report sessions yet. */

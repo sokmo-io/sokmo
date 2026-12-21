@@ -1,0 +1,334 @@
+use app::models::{AuditLog, Passkey, TeamRole, User};
+use laravel::model::{create, update};
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+use serde_json::Value;
+use url::Url;
+use webauthn_authenticator_rs::{WebauthnAuthenticator, softpasskey::SoftPasskey};
+
+const ORIGIN: &str = "https://panel.example.com";
+const KEYS: &str = "/settings/security/passkeys";
+const OPTIONS: &str = "/login/passkey/options";
+const LOGIN: &str = "/login/passkey";
+
+fn panel() -> Application {
+    app::testing::configure().with_env("APP_URL", ORIGIN).create()
+}
+
+fn required() -> Application {
+    app::testing::configure()
+        .with_env("APP_URL", ORIGIN)
+        .with_env("SOKMO_REQUIRE_TWO_FACTOR", "true")
+        .create()
+}
+
+struct Device {
+    key: SoftPasskey,
+    handle: Value,
+    id: String,
+}
+
+impl Device {
+    async fn enroll(app: &Application, user: &User) -> Self {
+        let start = app.post(format!("{KEYS}/options")).acting_as(user).await;
+        let mut options = start.assert_ok().json();
+        assert_eq!(options["publicKey"]["rp"]["id"], "panel.example.com");
+        let handle = options["publicKey"]["user"]["id"].clone();
+        let selection = &mut options["publicKey"]["authenticatorSelection"];
+        assert_eq!(selection["residentKey"], "required");
+        assert_eq!(selection["userVerification"], "required");
+
+        // SoftPasskey signs real assertions but has no resident storage. Supply the
+        // credential and account handle ourselves when simulating the browser picker.
+        selection["requireResidentKey"] = json!(false);
+        selection["residentKey"] = json!("discouraged");
+        let mut key = SoftPasskey::new(true);
+        let made = key
+            .do_registration(Url::parse(ORIGIN).unwrap(), serde_json::from_value(options).unwrap())
+            .unwrap();
+        let credential = serde_json::to_string(&made).unwrap();
+        app.post(KEYS)
+            .acting_as(user)
+            .with_cookies_from(&start)
+            .form([("name", "Laptop"), ("credential", credential.as_str())])
+            .await
+            .assert_redirect_to("/settings/security")
+            .assert_session_missing("passkey.registration");
+        Self {
+            key,
+            handle,
+            id: made.id,
+        }
+    }
+
+    fn sign(&mut self, start: &TestResponse, origin: &str) -> String {
+        let mut options = start.assert_ok().json();
+        assert_eq!(options["publicKey"]["userVerification"], "required");
+        options["publicKey"]["allowCredentials"] = json!([{"type":"public-key", "id":self.id}]);
+        let assertion = self
+            .key
+            .do_authentication(Url::parse(origin).unwrap(), serde_json::from_value(options).unwrap())
+            .unwrap();
+        let mut answer = serde_json::to_value(assertion).unwrap();
+        answer["response"]["userHandle"] = self.handle.clone();
+        answer.to_string()
+    }
+}
+
+async fn owner() -> laravel::Result<User> {
+    User::factory().with_role(TeamRole::Owner).create().await
+}
+
+async fn enable_totp(user: &mut User) -> laravel::Result<()> {
+    update!(user {
+        two_factor_secret: Some(app::services::two_factor::new_secret()),
+        two_factor_confirmed_at: laravel::now(),
+    })
+    .await?;
+    Ok(())
+}
+
+#[laravel::test(app = panel)]
+async fn discoverable_login_skips_totp_updates_usage_and_records_the_method(app: Application) -> laravel::Result<()> {
+    let mut user = owner().await?;
+    enable_totp(&mut user).await?;
+    let mut device = Device::enroll(&app, &user).await;
+    let saved = Passkey::query().first_or_fail().await?;
+    assert!(saved.last_used_at.is_none());
+    let options = app.post(OPTIONS).json(json!({})).await;
+    let response = device.sign(&options, ORIGIN);
+    app.post(LOGIN)
+        .with_cookies_from(&options)
+        .form([("credential", response.as_str())])
+        .await
+        .assert_authenticated_as(&user)
+        .assert_redirect_to("/")
+        .assert_session_missing("two_factor.login");
+    let used = Passkey::find_or_fail(saved.id).await?;
+    assert!(used.last_used_at.is_some());
+    assert_ne!(saved.credential, used.credential);
+    let log = AuditLog::query()
+        .filter(AuditLog::action.eq("login"))
+        .first_or_fail()
+        .await?;
+    assert_eq!(log.meta, Some(json!({"method":"passkey"})));
+    Ok(())
+}
+
+#[laravel::test(app = panel)]
+async fn wrong_origin_consumes_the_challenge_and_old_challenges_expire(app: Application) -> laravel::Result<()> {
+    let user = owner().await?;
+    let mut device = Device::enroll(&app, &user).await;
+    let start = app.post(OPTIONS).json(json!({})).await;
+    let wrong = device.sign(&start, "https://panel.example.com:8443");
+    let valid = device.sign(&start, ORIGIN);
+    let failed = app
+        .post(LOGIN)
+        .with_cookies_from(&start)
+        .json(json!({"credential":wrong}))
+        .await;
+    failed
+        .assert_guest()
+        .assert_invalid(&["passkey"])
+        .assert_session_missing("passkey.authentication");
+    app.post(LOGIN)
+        .with_cookies_from(&start)
+        .json(json!({"credential":valid}))
+        .await
+        .assert_guest()
+        .assert_invalid_messages(&[("passkey", "expired")]);
+
+    let start = app.post(OPTIONS).json(json!({})).await;
+    let expired = device.sign(&start, ORIGIN);
+    app.travel(6.minutes());
+    app.post(LOGIN)
+        .with_cookies_from(&start)
+        .json(json!({"credential":expired}))
+        .await
+        .assert_guest()
+        .assert_invalid_messages(&[("passkey", "expired")]);
+    assert!(Passkey::query().first_or_fail().await?.last_used_at.is_none());
+    Ok(())
+}
+
+#[laravel::test(app = panel)]
+async fn a_passkey_alone_requires_a_second_step_bound_to_the_password_owner(app: Application) -> laravel::Result<()> {
+    let user = owner().await?;
+    let mut device = Device::enroll(&app, &user).await;
+    let other = owner().await?;
+    let mut unrelated = Device::enroll(&app, &other).await;
+
+    let login = app
+        .post("/login")
+        .form([("email", user.email.as_str()), ("password", "password")])
+        .await;
+    login.assert_guest().assert_redirect_to("/two-factor-challenge");
+    app.get("/two-factor-challenge")
+        .with_cookies_from(&login)
+        .await
+        .assert_inertia()
+        .equals("has_passkey", true)
+        .equals("has_totp", false)
+        .equals("has_recovery", true)
+        .etc();
+    let start = app
+        .post(OPTIONS)
+        .with_cookies_from(&login)
+        .json(json!({"second_factor":true}))
+        .await;
+    let wrong = unrelated.sign(&start, ORIGIN);
+    let failed = app
+        .post(LOGIN)
+        .with_cookies_from(&start)
+        .json(json!({"credential":wrong}))
+        .await;
+    failed.assert_guest().assert_invalid(&["passkey"]);
+    let retry = app
+        .post(OPTIONS)
+        .with_cookies_from(&failed)
+        .json(json!({"second_factor":true}))
+        .await;
+    let valid = device.sign(&retry, ORIGIN);
+    app.post(LOGIN)
+        .with_cookies_from(&retry)
+        .form([("credential", valid)])
+        .await
+        .assert_authenticated_as(&user)
+        .assert_session_missing("two_factor.login");
+    Ok(())
+}
+
+#[laravel::test(app = required)]
+async fn the_last_factor_is_protected_in_both_directions(app: Application) -> laravel::Result<()> {
+    let user = owner().await?;
+    Device::enroll(&app, &user).await;
+    let mut user = User::find_or_fail(user.id).await?;
+    app.get("/").acting_as(&user).await.assert_ok();
+    let key = Passkey::query().first_or_fail().await?;
+    let path = format!("{KEYS}/{}", key.id);
+    app.delete(&path)
+        .acting_as(&user)
+        .form([("password", "password")])
+        .await
+        .assert_invalid(&["password"]);
+    app.assert_model_exists(&key).await;
+    enable_totp(&mut user).await?;
+    app.delete(&path)
+        .acting_as(&user)
+        .form([("password", "wrong")])
+        .await
+        .assert_invalid(&["password"]);
+    app.delete(&path)
+        .acting_as(&user)
+        .form([("password", "password")])
+        .await
+        .assert_redirect_to("/settings/security");
+    app.assert_model_missing(&key).await;
+    let user = User::find_or_fail(user.id).await?;
+    assert!(user.passkey_handle.is_none());
+    app.delete("/settings/two-factor")
+        .acting_as(&user)
+        .form([("password", "password")])
+        .await
+        .assert_invalid(&["password"]);
+    assert!(User::find_or_fail(user.id).await?.has_totp());
+    Ok(())
+}
+
+#[laravel::test(app = panel)]
+async fn passkeys_are_private_to_the_owner_and_limited_to_ten(app: Application) -> laravel::Result<()> {
+    let user = owner().await?;
+    Device::enroll(&app, &user).await;
+    let user = User::find_or_fail(user.id).await?;
+    let other = owner().await?;
+    let key = Passkey::query().first_or_fail().await?;
+    let path = format!("{KEYS}/{}", key.id);
+    app.patch(&path)
+        .acting_as(&other)
+        .form([("name", "Phone")])
+        .await
+        .assert_not_found();
+    app.delete(&path)
+        .acting_as(&other)
+        .form([("password", "password")])
+        .await
+        .assert_not_found();
+    app.patch(&path)
+        .acting_as(&user)
+        .form([("name", "Phone")])
+        .await
+        .assert_redirect_to("/settings/security");
+    app.get("/settings/security")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("passkeys.0.name", "Phone")
+        .missing("passkeys.0.credential")
+        .equals("two_factor.enabled", true)
+        .etc();
+    for i in 1..10 {
+        create!(Passkey {
+            user_id: user.id,
+            name: "Another",
+            credential_id: format!("other-{i}"),
+            credential: key.credential.clone()
+        })
+        .await?;
+    }
+    app.post(format!("{KEYS}/options"))
+        .acting_as(&user)
+        .json(json!({}))
+        .await
+        .assert_invalid(&["passkey"]);
+    Ok(())
+}
+
+#[laravel::test(app = panel)]
+async fn an_older_signature_counter_is_rejected_even_with_a_fresh_challenge(app: Application) -> laravel::Result<()> {
+    let user = owner().await?;
+    let mut device = Device::enroll(&app, &user).await;
+    let first = app.post(OPTIONS).json(json!({})).await;
+    let second = app.post(OPTIONS).json(json!({})).await;
+    let older = device.sign(&first, ORIGIN);
+    let newer = device.sign(&second, ORIGIN);
+
+    app.post(LOGIN)
+        .with_cookies_from(&second)
+        .json(json!({"credential": newer}))
+        .await
+        .assert_authenticated_as(&user);
+    app.post(LOGIN)
+        .with_cookies_from(&first)
+        .json(json!({"credential": older}))
+        .await
+        .assert_guest()
+        .assert_invalid(&["passkey"]);
+    Ok(())
+}
+
+#[laravel::test(app = panel)]
+async fn registration_is_session_bound_and_passkey_login_is_throttled(app: Application) -> laravel::Result<()> {
+    app.post(format!("{KEYS}/options")).await.assert_redirect_to("/login");
+    let owner = owner().await?;
+    app.post(KEYS)
+        .acting_as(&owner)
+        .json(json!({"name":"Laptop", "credential":"{}"}))
+        .await
+        .assert_invalid(&["passkey"]);
+    app.post(OPTIONS)
+        .json(json!({"second_factor":true}))
+        .await
+        .assert_invalid(&["passkey"]);
+    for _ in 0..5 {
+        app.post(LOGIN)
+            .json(json!({"credential":"{}"}))
+            .await
+            .assert_invalid(&["passkey"]);
+    }
+    app.post(LOGIN)
+        .json(json!({"credential":"{}"}))
+        .await
+        .assert_status(429)
+        .assert_guest();
+    Ok(())
+}

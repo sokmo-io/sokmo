@@ -2,6 +2,7 @@ use laravel::auth::{Authenticatable, RememberToken};
 use laravel::crypt::Encrypted;
 use laravel::hash::PasswordHash;
 use laravel::model::{BelongsTo, BelongsToMany, Faker, IntoCreate, create, factory, joined, model};
+use laravel::str::Uuid;
 use laravel::time::Timestamp;
 
 use crate::models::{Membership, Team, TeamRole};
@@ -18,6 +19,9 @@ pub struct User {
     #[serde(skip)]
     pub remember_token: Option<RememberToken>,
     pub current_team_id: u64,
+    /// Opaque WebAuthn user ID, set with the first passkey and cleared with the last.
+    #[serde(skip)]
+    pub passkey_handle: Option<Uuid>,
     /// The TOTP secret, base32. Set while two-factor sign-in is being set up or is on...
     #[serde(skip)]
     pub two_factor_secret: Option<Encrypted<String>>,
@@ -40,7 +44,20 @@ pub struct User {
 
 impl User {
     pub fn has_two_factor(&self) -> bool {
+        self.has_totp() || self.passkey_handle.is_some()
+    }
+
+    pub fn has_totp(&self) -> bool {
         self.two_factor_confirmed_at.is_some() && self.two_factor_secret.is_some()
+    }
+
+    // Serialize factor changes so concurrent removals cannot both see a spare factor.
+    pub async fn lock_for_security(&self) -> laravel::Result<Self> {
+        Self::query()
+            .filter(Self::id.eq(self.id))
+            .lock_for_update()
+            .first_or_fail()
+            .await
     }
 }
 
