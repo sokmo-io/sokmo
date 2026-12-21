@@ -21,7 +21,8 @@ pub use channel::{Channel, ChannelKind, ChannelPolicy, ChannelSecrets, ChannelSe
 pub use config::NotificationSettings;
 pub use delivery::{DeliverNotification, Delivery, DeliveryStatus, MAX_ATTEMPTS, backoff};
 pub use events::{
-    deploy_finished, provision_finished, server_disk_low, site_down, site_recovered, site_removal_failed, test_message,
+    deploy_finished, environment_failed, provision_finished, server_disk_low, site_down, site_recovered,
+    site_removal_failed, test_message,
 };
 pub use monitor::{SiteMonitor, observe};
 pub(crate) use transport::is_local_name;
@@ -33,6 +34,7 @@ pub use transport::{AlertEmail, is_public_ip, signature};
 pub enum EventType {
     SiteDown,
     SiteRecovered,
+    EnvironmentFailed,
     SiteRemovalFailed,
     DeploySucceeded,
     DeployFailed,
@@ -48,9 +50,10 @@ pub enum EventType {
 
 impl EventType {
     /// The events a channel may subscribe to, in the order the settings page lists them.
-    pub const SUBSCRIBABLE: [EventType; 10] = [
+    pub const SUBSCRIBABLE: [EventType; 11] = [
         Self::SiteDown,
         Self::SiteRecovered,
+        Self::EnvironmentFailed,
         Self::SiteRemovalFailed,
         Self::DeploySucceeded,
         Self::DeployFailed,
@@ -64,6 +67,7 @@ impl EventType {
     pub fn label(self) -> &'static str {
         match self {
             Self::SiteDown => "Site down",
+            Self::EnvironmentFailed => "Environment update failed",
             Self::SiteRemovalFailed => "Site deletion failed",
             Self::SiteRecovered => "Site recovered",
             Self::DeploySucceeded => "Deploy succeeded",
@@ -79,6 +83,7 @@ impl EventType {
 
     pub fn description(self) -> &'static str {
         match self {
+            Self::EnvironmentFailed => "Writing the environment, restarting the site or checking its health failed.",
             Self::SiteRemovalFailed => "Site deletion stopped and needs attention.",
             Self::SiteDown => "A site failed its /up check several minutes in a row. One alert per incident.",
             Self::SiteRecovered => "A site that was down answers /up with 200 again.",

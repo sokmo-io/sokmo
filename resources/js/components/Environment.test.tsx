@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { http } from '@inertiajs/react';
+import { http, router } from '@inertiajs/react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
@@ -171,4 +171,56 @@ it('describes show, hide and copy without exposing the value in a tip', async ()
     act(() => copy.focus());
     expect(tip()?.textContent).toBe('Copy value');
     expect(copy.getAttribute('aria-describedby')).toBe(tip()?.id);
+});
+
+it('defaults to Save and restart for a live release and allows saving only', () => {
+    act(() => root.render(<Environment site={{ ...site, release_sha: 'abc123' }} keys={[config]} can_manage />));
+    act(() => document.querySelector<HTMLButtonElement>('[aria-label="Change APP_ENV"]')!.click());
+    const choice = document.querySelector<HTMLInputElement>('dialog input[type="checkbox"]')!;
+    const label = () => document.querySelector('dialog button[type="submit"] .grid > span:first-child')?.textContent;
+    expect(choice.checked).toBe(true);
+    expect(label()).toContain('Save and restart');
+    act(() => choice.click());
+    expect(label()?.trim()).toBe('Save');
+});
+
+it('shows progress, the plain save prompt, health and a retry without any values', () => {
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
+    function status(environment_status: 'saved' | 'pending' | 'failed' | 'applied', claimed = false) {
+        act(() =>
+            root.render(
+                <Environment
+                    site={{
+                        ...site,
+                        release_sha: 'abc123',
+                        environment_status,
+                        environment_claimed: claimed,
+                        environment_restart: environment_status !== 'saved',
+                        environment_error:
+                            environment_status === 'failed' ? 'Restarted but /up returned HTTP 503.' : null,
+                    }}
+                    keys={[config]}
+                    can_manage
+                />,
+            ),
+        );
+    }
+    const button = (text: string) =>
+        Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.trim() === text);
+    status('saved');
+    act(() => button('Restart to apply')!.click());
+    expect(post).toHaveBeenCalledWith('/sites/site/environment/apply', {}, expect.any(Object));
+    status('pending');
+    expect(document.body.textContent).toContain('Environment update queued');
+    expect(button('Restart to apply')).toBeUndefined();
+    status('pending', true);
+    expect(document.body.textContent).toContain('Updating environment');
+    status('failed');
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain('HTTP 503');
+    act(() => button('Retry')!.click());
+    expect(post).toHaveBeenCalledTimes(2);
+    status('applied');
+    expect(document.body.textContent).toContain('Environment applied');
+    expect(document.body.textContent).toContain('/up returned HTTP 200');
+    expect(button('Retry')).toBeUndefined();
 });

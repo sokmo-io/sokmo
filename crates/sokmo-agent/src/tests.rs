@@ -195,6 +195,8 @@ fn derives_commands_from_registered_units_and_filters_by_uid() {
     assert!(unit(&host, &site, "edit", "all").is_err());
     assert!(unit(&host, &site, "start", "ssh.service").is_err());
     unit(&host, &site, "restart", "workers").unwrap();
+    unit(&host, &site, "restart", "environment").unwrap();
+    assert!(unit(&host, &site, "stop", "environment").is_err());
     journal(&host, &site, 1234, "worker", 99999, &[]).unwrap();
     journal(&host, &site, 1234, "scheduler", 10, &[]).unwrap();
     assert!(journal(&host, &site, 1234, "worker", 1, &["json", "--file=/tmp/x"]).is_err());
@@ -203,6 +205,7 @@ fn derives_commands_from_registered_units_and_filters_by_uid() {
         *host.0.borrow(),
         [
             "/usr/bin/systemctl restart app-1-worker@1.service app-1-worker@2.service",
+            "/usr/bin/systemctl restart app-1-web.service app-1-worker@1.service app-1-worker@2.service app-1-scheduler.timer",
             "/usr/bin/journalctl --no-pager -o short-iso -n 2000 _UID=1234 _SYSTEMD_UNIT=app-1-worker@1.service _SYSTEMD_UNIT=app-1-worker@2.service",
             "/usr/bin/journalctl --no-pager -o short-iso -n 10 _UID=1234 SYSLOG_IDENTIFIER=app-1-scheduler",
             "/usr/bin/journalctl --no-pager -o json -n 2000 --quiet --output-fields=MESSAGE,_SYSTEMD_UNIT --after-cursor s=abc;i=1 _UID=1234 _SYSTEMD_UNIT=app-1-worker@1.service _SYSTEMD_UNIT=app-1-worker@2.service"

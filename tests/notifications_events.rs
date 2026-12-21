@@ -579,3 +579,29 @@ async fn removal_failure_notifies_subscribed_channels_without_ssh_details(app: A
     assert!(!sent[0].message.text.contains("private SSH detail"));
     Ok(())
 }
+
+#[laravel::test]
+async fn environment_failure_notifies_subscribers_without_ssh_output(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    support::FakeRemote::new().refusing(support::SECRET).install(&app);
+    let (owner, team) = support::owner().await?;
+    let channel = slack_channel(&team, "ops", vec![EventType::EnvironmentFailed]).await?;
+    let (mut site, _) = support::site_with_releases(&team, 1).await?;
+    update!(site {
+        setup_status: app::models::SetupStatus::Ok
+    })
+    .await?;
+    app.post(format!("/sites/{}/environment", site.public_id))
+        .acting_as(&owner)
+        .json(json!({"key":"API_TOKEN","value":support::SECRET,"restart":true}))
+        .await
+        .assert_redirect();
+    app.job(support::environment_job(&site).await?).await.assert_succeeded();
+    queue.assert_pushed_times::<app::notifications::DeliverNotification>(1);
+    let sent = deliveries(&channel).await?;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].event, EventType::EnvironmentFailed);
+    assert!(sent[0].message.text.contains("Could not connect"));
+    support::assert_no_secrets(&json!(sent[0].message));
+    Ok(())
+}

@@ -61,6 +61,24 @@ pub struct Site {
     #[default]
     #[serde(skip)]
     pub environment_config_keys: Json<Vec<String>>,
+    #[serde(skip)]
+    pub environment_id: Option<Uuid>,
+    #[serde(skip)]
+    pub environment_pending_at: Option<Timestamp>,
+    #[default]
+    #[serde(skip)]
+    pub environment_claimed: bool,
+    #[default]
+    #[serde(skip)]
+    pub environment_restart: bool,
+    #[serde(skip)]
+    pub environment_error: Option<String>,
+    #[default]
+    #[serde(skip)]
+    pub environment_changes: Json<Vec<String>>,
+    /// Encrypted until managed access has been revoked. An empty replacement removes the key.
+    #[serde(skip)]
+    pub pending_database_url: Option<Encrypted<String>>,
     /// Whether the units, Caddy block, timer and database are on the server yet...
     #[default]
     pub setup_status: SetupStatus,
@@ -144,6 +162,19 @@ impl Site {
     pub fn revoking_database(&self) -> bool {
         self.database_revoking_at
             .is_some_and(|at| at.plus(Self::REVOKE_TIMEOUT_MINUTES.minutes()).is_future())
+    }
+
+    pub fn environment_status(&self) -> Option<&'static str> {
+        self.environment_id?;
+        Some(if self.environment_pending_at.is_some() {
+            "pending"
+        } else if self.environment_error.is_some() {
+            "failed"
+        } else if self.environment_restart {
+            "applied"
+        } else {
+            "saved"
+        })
     }
 
     pub fn removing(&self) -> bool {

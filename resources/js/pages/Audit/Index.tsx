@@ -187,6 +187,22 @@ function sentence(entry: AuditEntry): string {
     if (entry.action === 'server.connect.use' && entry.result === 'pending') {
         return `reported a different source address for ${target}.`;
     }
+    if (entry.action === 'env.update') {
+        const keys = entry.meta?.key || 'the environment';
+        if (entry.result === 'queued') {
+            return entry.meta?.restart
+                ? `queued a change to ${keys} and a restart of ${target}.`
+                : `queued a change to ${keys} on ${target}.`;
+        }
+        if (kind === 'failed') {
+            return entry.meta?.restarted
+                ? `restarted ${target} with ${keys}, but the health check failed.`
+                : `couldn’t apply ${keys} on ${target}.`;
+        }
+        return entry.meta?.restarted
+            ? `applied ${keys} on ${target} and verified its health after restart.`
+            : `saved ${keys} on ${target} without restarting.`;
+    }
     if (entry.action === 'site.delete' && entry.result === 'started') {
         return `started removing the site ${target}.`;
     }

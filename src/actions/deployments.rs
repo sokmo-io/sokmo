@@ -205,6 +205,7 @@ async fn start(
 
         // Site setup shares the lock: it writes the units and `.env` a deploy relies on.
         let busy = server.switching_agent
+            || locked.environment_pending_at.is_some()
             || locked.removing()
             || locked.setup_status == SetupStatus::Running
             || Deployment::query()

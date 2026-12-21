@@ -976,15 +976,15 @@ fn systemctl(host: &impl Host, options: &[&str], units: &[String]) -> Result<()>
 }
 
 fn unit(host: &impl Host, site: &SiteTarget, verb: &str, kind: &str) -> Result<()> {
-    let units = match kind {
-        "web" => vec![site.web_unit()],
-        "workers" => site.worker_units(),
-        "all" if verb == "is-active" => {
+    let units = match (verb, kind) {
+        (_, "web") => vec![site.web_unit()],
+        (_, "workers") => site.worker_units(),
+        ("is-active", "all") | ("restart", "environment") => {
             let mut names = site.app_units();
             names.push(site.scheduler_timer());
             names
         }
-        "all" => site.app_units(),
+        (_, "all") => site.app_units(),
         _ => bail!("Unknown unit"),
     };
     match verb {

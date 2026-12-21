@@ -3,7 +3,7 @@ use laravel::prelude::*;
 use serde_json::json;
 
 use crate::actions::environments::{self, UpdateEnvironment};
-use crate::models::{AuditLog, SetupStatus, Site, SitePolicy, User};
+use crate::models::{AuditLog, Site, SitePolicy, User};
 
 /// The environment is a tab of the site page. Old links (and `?key=`) land on it.
 pub async fn edit(Authenticated(user): Authenticated<User>, site: Site, request: Request) -> laravel::Result<Redirect> {
@@ -25,28 +25,17 @@ pub async fn edit(Authenticated(user): Authenticated<User>, site: Site, request:
 /// Sets or removes one key without echoing its value.
 pub async fn update(
     Authenticated(user): Authenticated<User>,
-    mut site: Site,
+    site: Site,
     Valid(input): Valid<UpdateEnvironment>,
 ) -> laravel::Result<Redirect> {
-    input.save(&mut site).await?;
-
-    AuditLog::user(
-        &user,
-        "environment.update",
-        &site.domain,
-        "succeeded",
-        Some(json!({ "key": input.key, "removed": input.remove })),
-    )
-    .await?;
-
-    let mut message = if input.remove {
+    let saved = Box::pin(environments::save(&user, &site, Some(&input))).await?;
+    let mut message = if saved.environment_pending_at.is_some() {
+        format!("Queued an update for {}.", input.key)
+    } else if input.remove {
         format!("Removed {}.", input.key)
     } else {
         format!("Saved {}.", input.key)
     };
-    if site.setup_status == SetupStatus::Ok && (input.remove || input.value.is_some()) {
-        message.push_str(" Restart the app to apply it.");
-    }
     if input.key == "APP_DEBUG"
         && !input.remove
         && input
@@ -60,6 +49,16 @@ pub async fn update(
     inertia::flash("success", message)?;
 
     Ok(Redirect::back())
+}
+
+pub mod applications {
+    use super::*;
+
+    pub async fn store(Authenticated(user): Authenticated<User>, site: Site) -> laravel::Result<Redirect> {
+        user.authorize(SitePolicy::deploy, &site).await?;
+        Box::pin(environments::save(&user, &site, None)).await?;
+        Ok(Redirect::back())
+    }
 }
 
 pub mod reveals {

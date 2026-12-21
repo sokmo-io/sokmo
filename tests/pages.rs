@@ -256,6 +256,8 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
             site.equals("id", shop.public_id)
                 .equals("name", "shop")
                 .equals("slug", "shop")
+                .equals("environment_claimed", false)
+                .equals("environment_restart", false)
                 .equals("base_dir", shop.base_dir())
                 .equals("domain", "shop.example.com")
                 .equals("repository", "asyraf/shop")

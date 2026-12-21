@@ -431,7 +431,7 @@ impl PanelApi for Panel {
         self.context
             .clone()
             .scope(async move {
-                let (_, mut site) = managed_site(&self.call, caller, input.site_id).await?;
+                let (user, site) = managed_site(&self.call, caller, input.site_id).await?;
                 let change = UpdateEnvironment {
                     key: input.key,
                     value: input.value,
@@ -440,15 +440,16 @@ impl PanelApi for Panel {
                         sokmo_mcp::EnvType::Secret => "secret".into(),
                     }),
                     remove: false,
+                    restart: input.restart,
                 };
                 change.validate().await.map_err(|_| {
                     PanelError::InvalidInput(
                         "Use an uppercase key and a single-line value of at most 4096 characters.".into(),
                     )
                 })?;
-                change.save(&mut site).await.map_err(|error| {
+                let site = Box::pin(actions::environments::save(&user, &site, Some(&change))).await.map_err(|error| {
                     if error.is::<laravel::validation::InvalidInput>() {
-                        PanelError::InvalidInput("Enter a new value.".into())
+                        PanelError::InvalidInput("Check the value and site status. Wait for active operations to finish before retrying.".into())
                     } else {
                         internal(error)
                     }

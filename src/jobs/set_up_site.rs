@@ -117,7 +117,12 @@ async fn claim(server_id: u64, site_id: u64) -> laravel::Result<Option<Site>> {
             .filter(Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running]))
             .exists()
             .await?;
-        if deploying || site.removing() || site.revoking_database() || site.setup_status == SetupStatus::Running {
+        if deploying
+            || site.environment_pending_at.is_some()
+            || site.removing()
+            || site.revoking_database()
+            || site.setup_status == SetupStatus::Running
+        {
             return Ok(None);
         }
 

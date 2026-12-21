@@ -208,9 +208,16 @@ async fn saving_the_environment_keeps_the_servers_app_key(app: Application) -> l
 #[laravel::test]
 async fn a_site_that_is_not_set_up_gets_its_env_from_the_setup(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);
-    let site = Site::factory().create().await?;
-
-    app.job(PushEnvironment { site }).await.assert_succeeded();
+    let queue = laravel::queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = Site::factory().recycle(&team).create().await?;
+    app.post(format!("/sites/{}/environment", site.public_id))
+        .acting_as(&owner)
+        .form([("key", "REGION"), ("value", "west")])
+        .await
+        .assert_redirect();
+    queue.assert_not_pushed::<PushEnvironment>();
+    assert_eq!(Site::find_or_fail(site.id).await?.environment_keys(), ["REGION"]);
 
     assert!(runner.keys().is_empty());
 
@@ -458,30 +465,34 @@ async fn replacing_a_managed_url_requires_successful_revoke_and_keeps_the_data(
         .acting_as(&owner)
         .json(change.clone())
         .await
-        .assert_invalid(&["key"]);
+        .assert_redirect();
+    assert!(runner.keys().is_empty());
+    app.job(support::environment_job(&site).await?).await.assert_succeeded();
+    assert_eq!(Site::find_or_fail(site.id).await?.environment_status(), Some("failed"));
     assert_eq!(Site::find_or_fail(site.id).await?.database_server_id, Some(host.id));
     let runner = support::FakeRemote::new().install(&app);
     app.post(&path).acting_as(&owner).json(change).await.assert_redirect();
+    app.job(support::environment_job(&site).await?).await.assert_succeeded();
     let saved = Site::find_or_fail(site.id).await?;
     assert_eq!(saved.database, "none");
     assert!(saved.database_server_id.is_none());
     assert!(saved.environment.as_deref().unwrap().contains("DATABASE_URL=new"));
-    assert_eq!(runner.keys(), ["database.revoke"]);
+    assert_eq!(runner.keys(), ["database.revoke", "site.app_key", "site.env"]);
     assert!(stdin(&runner.history()[0]).contains("\"drop_database\":false"));
     Ok(())
 }
 
 #[laravel::test]
-async fn a_slow_database_revoke_allows_health_writes_and_preserves_other_edits(
+async fn a_slow_database_revoke_allows_health_writes_but_blocks_competing_saves(
     app: Application,
 ) -> laravel::Result<()> {
-    use app::actions::{environments::UpdateEnvironment, health};
+    use app::actions::health;
     use app::models::SiteStatus;
     let _queue = laravel::queue::fake();
     let mut remote = support::FakeRemote::new();
     let pause = remote.pause("database.revoke");
     let runner = remote.install(&app);
-    let (_, team) = support::owner().await?;
+    let (owner, team) = support::owner().await?;
     let (mut site, _) = support::site_with_releases(&team, 1).await?;
     let db = Server::factory()
         .recycle(&team)
@@ -496,44 +507,41 @@ async fn a_slow_database_revoke_allows_health_writes_and_preserves_other_edits(
         environment: "DATABASE_URL=old"
     })
     .await?;
-    let change = UpdateEnvironment {
-        key: "DATABASE_URL".into(),
-        value: Some("new".into()),
-        kind: None,
-        remove: false,
-    };
-    let mut concurrent = site.clone();
-    let save = change.save(&mut site);
+    let path = format!("/sites/{}/environment", site.public_id);
+    app.post(&path)
+        .acting_as(&owner)
+        .json(json!({"key":"DATABASE_URL", "value":"new"}))
+        .await
+        .assert_redirect();
+    let job = support::environment_job(&site).await?;
+    let save = async { app.job(job).await };
     tokio::pin!(save);
     tokio::select! {
-        result = &mut save => panic!("revoke did not pause: {result:?}"),
+        _ = &mut save => panic!("revoke did not pause"),
         () = pause.started.notified() => {}
     }
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         health::check_all(&sokmo_engine::FakeHealthChecker::always(503)).await?;
-        let current = Site::find_or_fail(concurrent.id).await?;
+        let current = Site::find_or_fail(site.id).await?;
         assert_eq!(current.status, SiteStatus::Down);
         assert!(current.database_revoking_at.is_some());
         assert_eq!(current.environment.as_deref().unwrap(), "DATABASE_URL=old");
-        assert!(change.save(&mut concurrent).await.is_err());
-        UpdateEnvironment {
-            key: "REGION".into(),
-            value: Some("west".into()),
-            kind: None,
-            remove: false,
-        }
-        .save(&mut concurrent)
-        .await
+        app.post(&path)
+            .acting_as(&owner)
+            .json(json!({"key":"REGION", "value":"west"}))
+            .await
+            .assert_invalid(&["key"]);
+        Ok::<_, laravel::Error>(())
     })
     .await
     .expect("site writes blocked by SSH")?;
     pause.resume.notify_one();
-    save.await?;
-    let saved = Site::find_or_fail(concurrent.id).await?;
+    save.await.assert_succeeded();
+    let saved = Site::find_or_fail(site.id).await?;
     assert!(saved.database_revoking_at.is_none());
     assert_eq!(saved.status, SiteStatus::Down);
-    assert_eq!(saved.environment.as_deref().unwrap(), "DATABASE_URL=new\nREGION=west\n");
-    assert_eq!(runner.keys(), ["database.revoke"]);
+    assert_eq!(saved.environment.as_deref().unwrap(), "DATABASE_URL=new\n");
+    assert_eq!(runner.keys(), ["database.revoke", "site.app_key", "site.env"]);
     Ok(())
 }
 
@@ -815,7 +823,9 @@ async fn removing_the_remote_database_url_revokes_access_and_clears_placement(ap
         .await
         .assert_redirect_to(&path);
 
-    assert_eq!(runner.keys(), ["database.revoke"]);
+    assert!(runner.keys().is_empty());
+    app.job(support::environment_job(&site).await?).await.assert_succeeded();
+    assert_eq!(runner.keys(), ["database.revoke", "site.app_key", "site.env"]);
     let request: serde_json::Value = serde_json::from_str(&stdin(&runner.history()[0]))?;
     assert_eq!(request["site"], json!(site.database_identity()));
     assert_eq!(request["drop_database"], false);

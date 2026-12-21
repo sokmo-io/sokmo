@@ -243,6 +243,16 @@ impl sokmo_engine::Runner for PausedCommand {
 pub const SECRET: &str = "s3cr/et&x<y";
 pub const DATABASE_URL: &str = "postgres://shop:remote-password@10.0.0.8:5432/shop";
 
+pub async fn environment_job(site: &Site) -> laravel::Result<app::jobs::PushEnvironment> {
+    Ok(app::jobs::PushEnvironment {
+        site_id: site.id,
+        environment_id: Site::find_or_fail(site.id)
+            .await?
+            .environment_id
+            .expect("queued environment"),
+    })
+}
+
 pub async fn seed_secrets(site: &mut Site) -> laravel::Result<()> {
     let host = app::models::Server::factory()
         .recycle(&Team::find_or_fail(site.team_id).await?)

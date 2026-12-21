@@ -14,6 +14,9 @@ pub async fn store(Authenticated(user): Authenticated<User>, site: Site) -> lara
 }
 
 pub(super) async fn retry(user: &User, site: Site) -> laravel::Result<Redirect> {
+    if site.environment_pending_at.is_some() {
+        invalid!(setup => "Wait for the environment update to finish.");
+    }
     if site.setup_status == SetupStatus::Running {
         invalid!(setup => "The setup is already running.");
     }
