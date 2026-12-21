@@ -1,10 +1,9 @@
-//! Every 5 minutes, the health scripts in `ops/provision/health` run on each ready server: disk,
+//! The health scripts in `ops/provision/health` normally run every five minutes and report disk,
 //! memory and load, and pending reboots and updates. Each run is one `server_metrics` row, kept
 //! for [`METRICS_KEPT_DAYS`] days, and a disk that is filling up alerts the team.
 
-use laravel::model::create;
-use laravel::prelude::*;
-use laravel::time::ToSpan;
+use laravel::model::{create, update};
+use laravel::time::{Dates, ToSpan};
 
 use crate::actions;
 use crate::config::sokmo::Sokmo;
@@ -29,6 +28,7 @@ pub async fn collect_all() -> laravel::Result<()> {
 
     let servers = Server::query()
         .filter(Server::status.eq(ServerStatus::Ready))
+        .filter(Server::next_metrics_at.is_null() | Server::next_metrics_at.le(laravel::now().timestamp()))
         .order_by(Server::id)
         .get()
         .await?;
@@ -43,31 +43,40 @@ pub async fn collect_all() -> laravel::Result<()> {
 /// came back: the server could not be reached, or every script failed. A script that failed or
 /// printed something other than the contract leaves its columns empty and its reason in `errors`.
 pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> laravel::Result<Option<ServerMetric>> {
-    let connection = match remote.connect(server).await {
+    let connection = match remote.connect_for_poll(server).await {
         Ok(connection) => connection,
         Err(error) => {
-            tracing::warn!(server_id = server.id, %error, "could not connect to collect metrics");
+            record_connection(server, Some(error.to_string())).await?;
             return Ok(None);
         }
     };
-
-    // Servers on the agent get the sokmo-agent this panel needs before anything else runs.
-    let mut current = server.clone();
-    if let Err(error) = actions::agent_updates::keep_current(&connection, &mut current).await {
-        tracing::warn!(server_id = server.id, %error, "could not check the sokmo-agent version");
-    }
-    // SSH key grants or revokes the server did not get yet.
-    if let Err(error) = actions::site_keys::reconcile(&connection, &mut current).await {
-        tracing::warn!(server_id = server.id, %error, "could not bring SSH keys in step");
-    }
 
     let dir = laravel::config().app.base_path.join("ops/provision/health");
     let mut outputs = Vec::with_capacity(health_report::SCRIPTS.len());
     for (key, file, timeout) in health_report::SCRIPTS {
         let script = health_report::read_script(&dir, file).await?;
         let command = health_report::command(key, file, script, timeout);
-        outputs.push((file, health_report::run(&*connection.runner, &command).await));
+        // The first script makes the first SSH connection. Don't retry a dead host
+        // for every script, agent operation and site on the server.
+        let output = health_report::run(&*connection.runner, &command).await;
+        if let Err(ReportError::Connection(reason)) = output {
+            record_connection(server, Some(reason)).await?;
+            return Ok(None);
+        }
+        outputs.push((file, output));
     }
+    record_connection(server, None).await?;
+
+    // Reconcile the agent before SSH keys and site units.
+    let mut current = server.clone();
+    if let Err(error) = Box::pin(actions::agent_updates::keep_current(&connection, &mut current)).await {
+        tracing::warn!(server_id = server.id, %error, "could not check the sokmo-agent version");
+    }
+    // SSH key grants or revokes the server did not get yet.
+    if let Err(error) = Box::pin(actions::site_keys::reconcile(&connection, &mut current)).await {
+        tracing::warn!(server_id = server.id, %error, "could not bring SSH keys in step");
+    }
+
     // The same connection reads each site's units, so the site pages show what is running.
     let sites = Site::query()
         .filter(Site::server_id.eq(server.id))
@@ -75,7 +84,7 @@ pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> la
         .get()
         .await?;
     for site in &sites {
-        if let Err(error) = actions::sites::refresh_units(&connection, site).await {
+        if let Err(error) = Box::pin(actions::sites::refresh_units(&connection, site)).await {
             tracing::warn!(site_id = site.id, %error, "could not read unit states");
         }
     }
@@ -95,10 +104,42 @@ pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> la
     let metric = store(server, disk.as_ref(), memory.as_ref(), reboot.as_ref(), &errors).await?;
 
     if let Some(disk) = &disk {
-        alert_if_disk_low(server, disk, config.disk_alert_percent).await;
+        Box::pin(alert_if_disk_low(server, disk, config.disk_alert_percent)).await;
     }
 
     Ok(Some(metric))
+}
+
+fn poll_minutes(failures: i32) -> i64 {
+    match failures {
+        0 => 5,
+        1 => 1,
+        2 => 2,
+        3 => 5,
+        4 => 15,
+        _ => 30,
+    }
+}
+
+async fn record_connection(server: &Server, error: Option<String>) -> laravel::Result<()> {
+    let now = laravel::now();
+    let (failures, since) = if let Some(reason) = &error {
+        let failures = server.metrics_failures.saturating_add(1);
+        tracing::warn!(server_id = server.id, %reason, failures, "could not connect to collect metrics");
+        (failures, Some(server.metrics_failed_at.unwrap_or(now.timestamp())))
+    } else {
+        (0, None)
+    };
+    // Match the scheduler's minute boundaries even when the SSH handshake took a few seconds.
+    let minute = now.with().second(0).subsec_nanosecond(0).build()?;
+    update!(Server::query().filter(Server::id.eq(server.id) & Server::status.eq(ServerStatus::Ready)) {
+        metrics_failures: failures,
+        metrics_failed_at: since,
+        metrics_error: error,
+        next_metrics_at: Some(minute.plus(poll_minutes(failures).minutes()).timestamp()),
+    })
+    .await?;
+    Ok(())
 }
 
 /// What one script reported, or `None` with its reason added to `errors`.
@@ -186,5 +227,16 @@ async fn alert_if_disk_low(server: &Server, disk: &Disk, threshold: u8) {
     let free_bytes = u64::try_from(fs.free_bytes).unwrap_or_default();
     if let Err(error) = notifications::server_disk_low(server, used_percent, free_bytes).await {
         tracing::error!(server_id = server.id, %error, "could not queue the disk alert");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn retries_level_off_at_half_an_hour() {
+        assert_eq!(
+            [0, 1, 2, 3, 4, 5, 6, i32::MAX].map(super::poll_minutes),
+            [5, 1, 2, 5, 15, 30, 30, 30]
+        );
     }
 }

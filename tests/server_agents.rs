@@ -29,7 +29,7 @@ async fn only_managers_can_queue_the_switch(app: Application) -> laravel::Result
         .await
         .assert_redirect_to(format!("/servers/{}", server.public_id));
     queue.assert_pushed_times::<SwitchServerAgent>(1);
-    queue.assert_pushed_where::<SwitchServerAgent>(|job| job.server.id == server.id);
+    queue.assert_pushed_where::<SwitchServerAgent>(|job| job.queue() == "high" && job.server.id == server.id);
     app.assert_database_has(
         "audit_logs",
         json!({"action":"server.agent","result":"queued","target":server.name}),

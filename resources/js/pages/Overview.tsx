@@ -159,7 +159,7 @@ function headline(fleet: FleetCounts, summary: OverviewSummary, sites: Located[]
     };
 }
 
-type AttentionKind = 'down' | 'setup-failed' | 'deploying' | 'setting-up' | 'server-levels';
+type AttentionKind = 'unreachable' | 'down' | 'setup-failed' | 'deploying' | 'setting-up' | 'server-levels';
 
 interface Attention {
     key: string;
@@ -210,6 +210,18 @@ function attentionItems(sites: Located[], servers: ServerSummary[]): Attention[]
     }
     const total = provisionLabels.length;
     for (const server of servers) {
+        if (server.unreachable_since) {
+            items.push({
+                key: `server-${server.id}`,
+                kind: 'unreachable',
+                tone: 'bad',
+                href: `/servers/${server.id}`,
+                name: server.name,
+                evidence: server.metrics_error ?? 'SSH connection failed',
+                place: server.ip_address,
+            });
+            continue;
+        }
         if (server.status === 'failed' || server.status === 'provisioning') {
             const done = Math.min(Math.max(server.provision_step, 0), total);
             const step = provisionLabels[Math.min(done, total - 1)];
@@ -446,7 +458,9 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                 <SetupChecklist
                     servers={siteServers.length}
                     waiting={siteServers.find((s) => s.status === 'waiting')?.id}
-                    readyServers={siteServers.filter((server) => server.status === 'ready').length}
+                    readyServers={
+                        siteServers.filter((server) => server.status === 'ready' && !server.unreachable_since).length
+                    }
                     githubConnected={summary.github_connected}
                 />
             )}
@@ -780,6 +794,7 @@ function ByRuntime({ sites }: { sites: SiteUnit[] }) {
 
 const lookGroups: Array<{ key: string; label: string; swatch: string; text: string }> = [
     { key: 'down', label: 'Down', swatch: 'bg-cell-bad', text: 'text-danger-fg' },
+    { key: 'unreachable', label: 'Unreachable', swatch: 'bg-cell-bad', text: 'text-danger-fg' },
     { key: 'setup-failed', label: 'Setup failed', swatch: 'bg-cell-bad', text: 'text-danger-fg' },
     { key: 'slow', label: 'Slow', swatch: 'bg-cell-warn', text: 'text-attention-fg' },
     { key: 'server-levels', label: 'Server needs a look', swatch: 'bg-cell-warn', text: 'text-attention-fg' },

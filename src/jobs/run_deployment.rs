@@ -34,7 +34,7 @@ impl RunDeployment {
     pub const TIMEOUT_MINUTES: i64 = 40;
 }
 
-#[job(name = "deployments.run", tries = 1, timeout = RunDeployment::TIMEOUT_MINUTES.minutes())]
+#[job(name = "deployments.run", queue = "high", tries = 1, timeout = RunDeployment::TIMEOUT_MINUTES.minutes())]
 impl RunDeployment {
     async fn handle(
         self,

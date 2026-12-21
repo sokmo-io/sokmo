@@ -286,9 +286,31 @@ curl -fsSL "https://raw.githubusercontent.com/sokmo-io/sokmo/$tag/ops/install.sh
 4. Unpacks the release into `releases/<tag>/`, links `shared/storage`.
 5. On the first install: gets `APP_KEY` from `./sokmo key:generate --show`, writes `shared/.env` (mode 600, through `mktemp`) with `APP_ENV=production`, `APP_DEBUG=false` and `APP_URL=https://<domain>`, then creates the `sokmo` PostgreSQL role (random password, sent to `psql` on standard input, never on its command line) and database, and only then moves `.env` into place. It refuses to make a new key if the database already exists without its `.env`, because a new key cannot decrypt the stored secrets.
 6. Runs `./sokmo migrate --force` from the new release, then switches `current`.
-7. Writes `sokmo-web.service`, `sokmo-worker.service` and `/etc/cron.d/sokmo-panel`, and a Caddy site for the domain; waits up to 30 s for `/up`. If the panel does not answer, it points `current` back at the release that was live before (when there is one), restarts the units and exits 3; migrations are not reversed. On success it keeps the last five releases.
+7. Writes `sokmo-web.service`, `sokmo-worker.service`, `sokmo-background.service` and `/etc/cron.d/sokmo-panel`, and a Caddy site for the domain; waits up to 30 s for `/up`. If the panel does not answer, it points `current` back at the release that was live before (when there is one), restarts the units and exits 3; migrations are not reversed. On success it keeps the last five releases.
 
 Rerunning it upgrades the panel: `.env`, the database and storage are kept.
+
+### Panel queue workers
+
+Use `QUEUE_CONNECTION=database` and run both workers continuously from the panel release. The scheduler still runs `./sokmo schedule:run` every minute.
+
+| Unit | Command | Work |
+| --- | --- | --- |
+| `sokmo-worker.service` | `./sokmo queue:work --queue=high --sleep=1` | Deploys, rollbacks, environment updates, setup, server enrollment and removals |
+| `sokmo-background.service` | `./sokmo queue:work --queue=default,background --sleep=1` | Notifications and outstanding jobs on `default`, then metrics and site uptime on `background` |
+
+A worker finishes its current job before checking another queue. Keep the high queue on its own worker so even a running poll cannot delay an action. In development, restart `npm run dev` to launch both workers.
+
+**Upgrading an existing panel** requires the new server polling migration and both unit definitions. Run the updated installer for the release, or run `./sokmo migrate --force`, update the panel units from `install_services` in `ops/install.sh`, then run:
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable sokmo-worker sokmo-background
+sudo systemctl restart sokmo-web sokmo-worker sokmo-background
+systemctl is-active sokmo-web sokmo-worker sokmo-background
+```
+
+Leave existing jobs on `default` to drain. Managed sites keep their own worker settings. Ready servers normally report every five minutes. After SSH failures the panel retries at intervals of 1, 2, 5, 15 and then 30 minutes. Two consecutive failures show **Unreachable** with the first failure time and latest error. Successful SSH polling clears the warning. HTTPS uptime checks continue independently every minute.
 
 ### Release asset contract
 
@@ -396,7 +418,7 @@ Use a disposable x86-64 droplet with at least 1 GB RAM and 2 GB free. Choose an 
    runuser -u sokmo -- sudo -n -u postgres /usr/bin/dash -c 'id -un'
    ```
 
-5. **Exercise recovery**. Save an environment change in the panel, restart the worker, read its journal and check that a scheduled job runs. Deploy a second build, roll back and verify the previous release and `/up`. Reboot the disposable host, reconnect and repeat the service, guard, agent and HTTP checks. Check that both site UIDs appear in the guard set. For panel installation, use a separate fresh host and the [panel installer](#panel-installer) with a release containing the updated steps. Verify `/up` and `systemctl is-active sokmo-web sokmo-worker` there.
+5. **Exercise recovery**. Save an environment change in the panel, restart the worker, read its journal and check that a scheduled job runs. Deploy a second build, roll back and verify the previous release and `/up`. Reboot the disposable host, reconnect and repeat the service, guard, agent and HTTP checks. Check that both site UIDs appear in the guard set. For panel installation, use a separate fresh host and the [panel installer](#panel-installer) with a release containing the updated steps. Verify `/up` and `systemctl is-active sokmo-web sokmo-worker sokmo-background` there.
 
 ## Checks run on these files
 

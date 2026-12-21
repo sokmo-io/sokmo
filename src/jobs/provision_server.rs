@@ -25,7 +25,7 @@ pub struct ProvisionServer {
     pub server: Server,
 }
 
-#[job(name = "servers.provision", tries = 1, timeout = 3.hours(), unique_for = 3.hours())]
+#[job(name = "servers.provision", queue = "high", tries = 1, timeout = 3.hours(), unique_for = 3.hours())]
 impl ProvisionServer {
     fn unique_id(&self) -> u64 {
         self.server.id

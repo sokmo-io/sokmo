@@ -7,14 +7,13 @@ use crate::config::sokmo::Sokmo;
 use crate::models::{Server, ServerStatus};
 use crate::services::remote::Remote;
 
-/// Runs the health scripts on one server and stores the snapshot. One per server at a time; a
-/// slow or unreachable server never holds up the others.
+/// Runs the health scripts on one server and stores the snapshot. Only one poll per server at a time.
 #[derive(Queueable)]
 pub struct CollectServerMetrics {
     pub server: Server,
 }
 
-#[job(name = "servers.metrics", tries = 1, timeout = 4.minutes(), unique_for = 5.minutes())]
+#[job(name = "servers.metrics", queue = "background", tries = 1, timeout = 4.minutes(), unique_for = 5.minutes())]
 impl CollectServerMetrics {
     fn unique_id(&self) -> u64 {
         self.server.id
@@ -25,11 +24,13 @@ impl CollectServerMetrics {
         let Some(server) = Server::find(self.server.id).await? else {
             return Ok(());
         };
-        if server.status != ServerStatus::Ready {
+        if server.status != ServerStatus::Ready
+            || server.next_metrics_at.is_some_and(|at| at > laravel::now().timestamp())
+        {
             return Ok(());
         }
 
-        metrics::collect(&server, &*remote, &config).await?;
+        Box::pin(metrics::collect(&server, &*remote, &config)).await?;
 
         Ok(())
     }

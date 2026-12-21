@@ -23,6 +23,8 @@ use tempfile::NamedTempFile;
 use crate::models::Server;
 use crate::services::ssh_keys;
 
+const POLL_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// An open way to run commands on one server.
 pub struct Connection {
     pub target: ServerTarget,
@@ -53,16 +55,35 @@ pub trait Remote: Send + Sync {
     async fn scan_host_key(&self, server: &Server) -> Option<String>;
 
     /// Opens a connection to the server with its selected key.
-    async fn connect(&self, server: &Server) -> laravel::Result<Connection>;
+    async fn connect(&self, server: &Server) -> laravel::Result<Connection> {
+        self.connect_with_timeout(server, None).await
+    }
+
+    /// SSH opens a new connection for every command. Apply the deadline to each handshake.
+    async fn connect_with_timeout(&self, server: &Server, timeout: Option<Duration>) -> laravel::Result<Connection>;
+
+    async fn connect_for_poll(&self, server: &Server) -> laravel::Result<Connection> {
+        tokio::time::timeout(
+            POLL_CONNECT_TIMEOUT,
+            self.connect_with_timeout(server, Some(POLL_CONNECT_TIMEOUT)),
+        )
+        .await
+        .map_err(|_| laravel::Error::msg("SSH connection timed out after 3 seconds"))?
+    }
 
     /// Sends the `GET /up` health checks.
     fn health(&self) -> Arc<dyn HealthChecker>;
+
+    fn polling_health(&self) -> Arc<dyn HealthChecker> {
+        self.health()
+    }
 }
 
 /// The production remote: the system `ssh` binary and HTTPS health checks.
 pub struct SshRemote {
     program: PathBuf,
     health: Arc<dyn HealthChecker>,
+    polling_health: Arc<dyn HealthChecker>,
 }
 
 impl SshRemote {
@@ -70,14 +91,8 @@ impl SshRemote {
     pub fn new(program: impl Into<PathBuf>, health: Arc<dyn HealthChecker>) -> Self {
         Self {
             program: program.into(),
+            polling_health: health.clone(),
             health,
-        }
-    }
-
-    fn options(&self, options: SshOptions) -> SshOptions {
-        SshOptions {
-            program: self.program.clone(),
-            ..options
         }
     }
 }
@@ -151,7 +166,7 @@ impl Remote for SshRemote {
         (parsed.algorithm() == ssh_key::Algorithm::Ed25519 && parsed.to_openssh().ok()? == key).then_some(key)
     }
 
-    async fn connect(&self, server: &Server) -> laravel::Result<Connection> {
+    async fn connect_with_timeout(&self, server: &Server, timeout: Option<Duration>) -> laravel::Result<Connection> {
         let host_key = required_host_key(server.host_key.as_deref())?;
         let private_key = private_key(server)?;
         let key = write_key_file(private_key)?;
@@ -166,7 +181,12 @@ impl Remote for SshRemote {
         let mut known_hosts = tempfile::Builder::new().prefix("sokmo-known-hosts-").tempfile()?;
         known_hosts.write_all(known_hosts_line(&target, host_key).as_bytes())?;
         known_hosts.flush()?;
-        let runner = SshRunner::new(target.clone(), self.options(SshOptions::new(known_hosts.path())))?;
+        let mut options = SshOptions::new(known_hosts.path());
+        options.program = self.program.clone();
+        if let Some(timeout) = timeout {
+            options.connect_timeout = timeout;
+        }
+        let runner = SshRunner::new(target.clone(), options)?;
 
         Ok(Connection {
             target,
@@ -177,6 +197,10 @@ impl Remote for SshRemote {
 
     fn health(&self) -> Arc<dyn HealthChecker> {
         Arc::clone(&self.health)
+    }
+
+    fn polling_health(&self) -> Arc<dyn HealthChecker> {
+        Arc::clone(&self.polling_health)
     }
 }
 
@@ -194,9 +218,12 @@ fn write_key_file(private_key: &str) -> laravel::Result<NamedTempFile> {
 
 #[singleton(as = dyn Remote)]
 async fn ssh_remote() -> laravel::Result<SshRemote> {
-    let health = HttpHealthChecker::new(Duration::from_secs(10))?;
-
-    Ok(SshRemote::new("ssh", Arc::new(health)))
+    let timeout = Duration::from_secs(10);
+    Ok(SshRemote {
+        program: "ssh".into(),
+        health: Arc::new(HttpHealthChecker::new(timeout)?),
+        polling_health: Arc::new(HttpHealthChecker::with_connect_timeout(timeout, POLL_CONNECT_TIMEOUT)?),
+    })
 }
 
 #[cfg(test)]

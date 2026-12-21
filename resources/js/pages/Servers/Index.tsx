@@ -8,29 +8,34 @@ import { ServerCard, serverGrid, siteRank } from '@/components/ServerRack';
 import { useListNav } from '@/hooks/useHotkeys';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { plural } from '@/lib/format';
+import type { ServerSummary } from '@/types/models';
 import type { ServersIndexPageProps } from '@/types/pages';
 
-const serverRank: Record<string, number> = { failed: 0, provisioning: 1, waiting: 2, ready: 3 };
+const serverRank = { unreachable: 0, failed: 1, provisioning: 2, waiting: 3, ready: 4 };
+
+function state(server: ServerSummary) {
+    return server.unreachable_since ? 'unreachable' : server.status;
+}
 
 /**
  * Every server as a card (direction E): its state, size and address, its
  * sites as cells, and CPU, memory and disk as level bars. Problems first:
- * a failed setup, then servers setting up, then the rest by name.
+ * unreachable hosts, failed setups and servers setting up, then the rest by name.
  */
 export default function ServersIndex({ servers }: ServersIndexPageProps) {
     const { manage } = usePermissions();
     const settingUp = servers.some((server) => server.status === 'provisioning');
     const ordered = [...servers].sort(
-        (a, b) => (serverRank[a.status] ?? 3) - (serverRank[b.status] ?? 3) || a.name.localeCompare(b.name),
+        (a, b) => serverRank[state(a)] - serverRank[state(b)] || a.name.localeCompare(b.name),
     );
 
     useLivePoll(settingUp, 4000, ['servers', 'fleet']);
     const nav = useListNav(ordered.map((server) => `/servers/${server.id}`));
 
     const sites = servers.flatMap((server) => server.sites ?? []);
-    const counts = { waiting: 0, ready: 0, provisioning: 0, failed: 0 };
+    const counts = { waiting: 0, ready: 0, provisioning: 0, failed: 0, unreachable: 0 };
     servers.forEach((server) => {
-        if (server.status in counts) counts[server.status] += 1;
+        counts[state(server)] += 1;
     });
     const down = sites.filter((site) => siteRank(site) === 0).length;
 
@@ -86,6 +91,12 @@ export default function ServersIndex({ servers }: ServersIndexPageProps) {
                                         },
                                         { key: 'setup', label: 'Setting up', value: counts.provisioning, tone: 'info' },
                                         { key: 'failed', label: 'Failed', value: counts.failed, tone: 'bad' },
+                                        {
+                                            key: 'unreachable',
+                                            label: 'Unreachable',
+                                            value: counts.unreachable,
+                                            tone: 'bad',
+                                        },
                                     ]}
                                 />
                             )

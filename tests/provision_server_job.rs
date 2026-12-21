@@ -246,7 +246,7 @@ async fn owners_start_provisioning_from_the_server_page(app: Application) -> lar
         .await
         .assert_redirect_to(format!("/servers/{}", server.public_id));
 
-    queue.assert_pushed_where::<ProvisionServer>(|job| job.server.id == server.id);
+    queue.assert_pushed_where::<ProvisionServer>(|job| job.queue() == "high" && job.server.id == server.id);
 
     Ok(())
 }
@@ -373,7 +373,7 @@ async fn retry_finishes_provisioning_with_only_the_enrolled_agent(app: Applicati
             .acting_as(&owner)
             .await
             .assert_redirect_to(format!("/servers/{}", server.public_id));
-        queue.assert_pushed_where::<ProvisionServer>(|job| job.server.id == server.id);
+        queue.assert_pushed_where::<ProvisionServer>(|job| job.queue() == "high" && job.server.id == server.id);
         let runner = support::FakeRemote::new().install(&app);
         runner.on_key(
             "agent.version",

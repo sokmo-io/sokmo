@@ -45,6 +45,11 @@ pub struct Server {
     #[default]
     pub status: ServerStatus,
     #[default]
+    pub metrics_failures: i32,
+    pub metrics_failed_at: Option<Timestamp>,
+    pub metrics_error: Option<String>,
+    pub next_metrics_at: Option<Timestamp>,
+    #[default]
     pub provision_step: i16,
     /// The PostgreSQL major version provisioning installs, from [`POSTGRES_VERSIONS`]. Chosen when
     /// the server is added; minor updates arrive on their own, a major upgrade is a separate step.
@@ -107,6 +112,11 @@ pub struct Server {
 }
 
 impl Server {
+    pub fn unreachable_since(&self) -> Option<Timestamp> {
+        self.metrics_failed_at
+            .filter(|_| self.status == ServerStatus::Ready && self.metrics_failures >= 2)
+    }
+
     pub fn adding_root_key(&self) -> bool {
         self.root_key_started_at
             .is_some_and(|at| at.plus(5.minutes()).is_future())

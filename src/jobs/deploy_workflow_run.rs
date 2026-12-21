@@ -22,7 +22,7 @@ pub struct DeployWorkflowRun {
     pub message: String,
 }
 
-#[job(name = "github.deploy_run", tries = 20, backoff = [30.seconds()], timeout = 2.minutes())]
+#[job(name = "github.deploy_run", queue = "high", tries = 20, backoff = [30.seconds()], timeout = 2.minutes())]
 impl DeployWorkflowRun {
     async fn handle(self, github: Inject<GitHub>) -> laravel::Result<()> {
         let site = self.site;

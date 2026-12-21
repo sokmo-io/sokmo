@@ -12,7 +12,7 @@ pub struct SwitchServerAgent {
     pub server: Server,
 }
 
-#[job(name = "servers.agent", tries = 1, timeout = 3.hours(), unique_for = 3.hours())]
+#[job(name = "servers.agent", queue = "high", tries = 1, timeout = 3.hours(), unique_for = 3.hours())]
 impl SwitchServerAgent {
     fn unique_id(&self) -> u64 {
         self.server.id

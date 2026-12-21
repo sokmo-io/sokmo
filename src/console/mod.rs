@@ -1,11 +1,10 @@
 mod install;
 
-use laravel::container::Inject;
 use laravel::schedule::{self, Schedule};
 use laravel::time::ToSpan;
 
 use crate::actions::{connect, health, metrics, recovery};
-use crate::services::remote::Remote;
+use crate::jobs::CheckSites;
 
 #[schedule::tasks]
 fn schedule(schedule: &mut Schedule) {
@@ -38,18 +37,17 @@ fn schedule(schedule: &mut Schedule) {
     schedule
         .call(collect_server_metrics)
         .name("servers.metrics")
-        .every_five_minutes()
+        .every_minute()
         .without_overlapping_for(5.minutes());
 }
 
 /// `GET /up` on every live site, every minute.
-pub async fn check_sites(remote: Inject<dyn Remote>) -> laravel::Result<()> {
-    // Boxed: these futures are large enough to overflow a runtime thread's stack in debug builds.
-    Box::pin(health::check_all(&*remote.health())).await
+pub async fn check_sites() -> laravel::Result<()> {
+    CheckSites.dispatch().await?;
+    Ok(())
 }
 
-/// Disk, memory, load and pending updates of every ready server, every 5 minutes. Each server
-/// gets its own queued job.
+/// Healthy servers report every five minutes. Check for due retries every minute.
 pub async fn collect_server_metrics() -> laravel::Result<()> {
     Box::pin(metrics::collect_all()).await
 }

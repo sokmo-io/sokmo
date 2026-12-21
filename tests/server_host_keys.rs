@@ -23,6 +23,7 @@ impl FakeSsh {
 dir=$(dirname "$0")
 for arg in "$@"; do
   case "$arg" in
+    ConnectTimeout=*) echo "${arg#ConnectTimeout=}" >> "$dir/timeouts" ;;
     UserKnownHostsFile=*) known=${arg#UserKnownHostsFile=} ;;
     StrictHostKeyChecking=*) mode=${arg#StrictHostKeyChecking=} ;;
   esac
@@ -269,5 +270,21 @@ async fn the_agent_uses_its_own_key_and_the_pinned_host(_app: Application) -> la
     assert_eq!(std::fs::read_to_string(&connection.target.key_path)?, "agent-key\n");
     assert!(commands::capture(&*connection.runner, &uptime()).await?.succeeded);
     assert_eq!(ssh.modes(), ["yes"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_polling_shortens_the_ssh_handshake(_app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let key = host_key();
+    let server = pinned(&team, &key).await?;
+    let ssh = FakeSsh::new(&key);
+    let remote = ssh.remote();
+    let poll = remote.connect_for_poll(&server).await?;
+    let deploy = remote.connect(&server).await?;
+    for connection in [poll, deploy] {
+        assert!(commands::capture(&*connection.runner, &uptime()).await?.succeeded);
+    }
+    assert_eq!(read_lines(&ssh.dir.path().join("timeouts")), ["3", "10"]);
     Ok(())
 }

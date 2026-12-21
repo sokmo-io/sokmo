@@ -17,7 +17,10 @@ async fn a_failing_site_is_marked_down_and_recovers(app: Application) -> laravel
         FakeHealth::Status(200),
     ]);
 
-    health::check_all(&checker).await?;
+    support::FakeRemote::new().with_health(checker.clone()).install(&app);
+    Box::pin(app.job(app::jobs::CheckSites).into_future())
+        .await
+        .assert_succeeded();
     assert_eq!(Site::find_or_fail(site.id).await?.status, SiteStatus::Down);
     health::check_all(&checker).await?;
     health::check_all(&checker).await?;

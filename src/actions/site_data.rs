@@ -62,7 +62,7 @@ pub async fn workers(site: &Site) -> laravel::Result<Vec<DaemonStatus>> {
         15.seconds(),
         async || {
             let remote = laravel::resolve::<dyn Remote>().await?;
-            let connection = remote.connect(&site.server).await?;
+            let connection = remote.connect_for_poll(&site.server).await?;
             let states = super::sites::unit_states(&connection, site).await?;
             Ok(states[1..states.len() - 1].to_vec())
         },
@@ -130,9 +130,9 @@ async fn query<T: DeserializeOwned>(site: &Site, target: &SiteTarget, report: Re
             queue: matches!(report, Report::Queue),
         }
         .command()?;
-        (remote.connect(&host).await?, command)
+        (remote.connect_for_poll(&host).await?, command)
     } else {
-        let connection = remote.connect(&site.server).await?;
+        let connection = remote.connect_for_poll(&site.server).await?;
         let command = report.command(target, connection.agent());
         (connection, command)
     };
