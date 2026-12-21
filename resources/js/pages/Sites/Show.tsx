@@ -96,7 +96,7 @@ export default function SitesShow({
     env_keys = [],
 }: SiteShowPageProps) {
     const canManage = can_manage === true;
-    const canDeploy = can_deploy === true;
+    const canDeploy = can_deploy === true && !site.removing;
     const paletteSites = usePage().props.palette?.sites ?? [];
     const pageErrors = usePage().props.errors as Record<string, string | undefined> | undefined;
     const [busy, setBusy] = useState(false);
@@ -114,7 +114,7 @@ export default function SitesShow({
 
     // Everything a deploy changes: the step list and the kept releases too, and the top bar's
     // fleet summary, so nothing on the page is left showing the deploy as running.
-    useLivePoll(deploying || setupBusy, 3000, [
+    useLivePoll(Boolean(site.removing) || deploying || setupBusy, 3000, [
         'site',
         'deployments',
         'daemons',
@@ -250,6 +250,17 @@ export default function SitesShow({
         group: 'This site',
         enabled: Boolean(latest),
     });
+
+    if (site.removing) {
+        return (
+            <>
+                <PageHeader crumbs={[{ label: 'Sites', href: '/sites' }, { label: site.name }]} title={site.name} />
+                <Banner tone="info">
+                    <span role="status">Removing… This may take several minutes.</span>
+                </Banner>
+            </>
+        );
+    }
 
     const siteLook = lookFor(siteStatus, site.status);
     const lastCheck = pulse[pulse.length - 1];
@@ -395,6 +406,20 @@ export default function SitesShow({
                 }
             />
 
+            {site.removal_error && (
+                <Banner
+                    tone="danger"
+                    role="alert"
+                    title="Site deletion failed"
+                    actions={
+                        canManage &&
+                        ssh_access?.agent && <RemoveSite site={site} database={database_choice} access={ssh_access} />
+                    }
+                >
+                    {site.removal_error}
+                </Banner>
+            )}
+
             {!canDeploy && (
                 <Banner tone="info">
                     You can look around, but your role can’t deploy, roll back or restart this site. Ask an owner or
@@ -512,8 +537,10 @@ export default function SitesShow({
                         workerUnit={daemons.find((daemon) => daemon.kind === 'worker')?.unit_name}
                     />
                     {ssh_access && <SshAccessCard siteId={site.id} access={ssh_access} canManage={canManage} />}
-                    {canManage && ssh_access?.agent && (
-                        <RemoveSite site={site} database={database_choice} access={ssh_access} />
+                    {!site.removal_error && canManage && ssh_access?.agent && (
+                        <Card as="section" className="p-4 text-ui">
+                            <RemoveSite site={site} database={database_choice} access={ssh_access} />
+                        </Card>
                     )}
                 </FormLayout>
             ) : (
@@ -1468,7 +1495,7 @@ function RemoveSite({
         if (!confirmed || form.processing) return;
         form.clearErrors();
         form.delete('/sites/' + site.id, {
-            preserveScroll: true,
+            onSuccess: close,
             onNetworkError: () => {
                 form.setError('confirmation', 'Connection lost. Check the site before retrying.');
                 return false;
@@ -1480,9 +1507,9 @@ function RemoveSite({
         });
     }
     return (
-        <Card as="section" className="p-4 text-ui">
+        <>
             <Button variant="danger" onClick={() => setOpen(true)}>
-                Delete site
+                {site.removal_error ? 'Retry deletion' : 'Delete site'}
             </Button>
             <Dialog
                 open={open}
@@ -1557,6 +1584,6 @@ function RemoveSite({
                     </ActionBar>
                 </form>
             </Dialog>
-        </Card>
+        </>
     );
 }

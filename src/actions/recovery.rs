@@ -1,5 +1,5 @@
 //! Work the panel started and then lost track of, because a queue worker died or the panel
-//! restarted mid-job. A deploy, site setup or provisioning run that is still marked as running
+//! restarted mid-job. A deploy, site setup, removal or provisioning run that is still marked as running
 //! long after its job's own time limit can no longer finish, but it blocks every later run of
 //! the same kind. Every minute, such runs are marked failed with a reason, so the site or server
 //! can be deployed, set up or provisioned again.
@@ -22,6 +22,8 @@ pub const DEPLOY_LOST_AFTER_MINUTES: i64 = crate::jobs::RunDeployment::TIMEOUT_M
 /// A site setup job stops after 20 minutes (`SetUpSite`).
 pub const SETUP_LOST_AFTER_MINUTES: i64 = 25;
 
+pub const REMOVAL_LOST_AFTER_MINUTES: i64 = crate::jobs::RemoveSite::TIMEOUT_MINUTES + 5;
+
 /// A provisioning job stops after 3 hours (`ProvisionServer`).
 pub const PROVISION_LOST_AFTER_MINUTES: i64 = 185;
 
@@ -32,6 +34,7 @@ const LOST: &str = "The panel stopped while this was running (a queue worker or 
 pub struct Recovered {
     pub deployments: usize,
     pub setups: usize,
+    pub removals: usize,
     pub provisions: usize,
 }
 
@@ -40,6 +43,7 @@ pub async fn recover_lost_runs() -> laravel::Result<Recovered> {
     Ok(Recovered {
         deployments: lost_deployments().await?,
         setups: lost_setups().await?,
+        removals: lost_removals().await?,
         provisions: lost_provisions().await?,
     })
 }
@@ -186,6 +190,27 @@ async fn lost_setups() -> laravel::Result<usize> {
         Ok(count)
     })
     .await
+}
+
+async fn lost_removals() -> laravel::Result<usize> {
+    let cutoff = laravel::now().minus(REMOVAL_LOST_AFTER_MINUTES.minutes());
+    let lost = db::transaction(async |_| {
+        let mut lost = Site::query()
+            .filter(Site::removing_at.lt(cutoff))
+            .lock_for_update()
+            .skip_locked()
+            .get()
+            .await?;
+        for site in &mut lost {
+            crate::jobs::RemoveSite::record_failure(site, LOST).await?;
+        }
+        Ok(lost)
+    })
+    .await?;
+    for site in &lost {
+        crate::notifications::site_removal_failed(site, LOST).await;
+    }
+    Ok(lost.len())
 }
 
 async fn interrupted_revocations() -> laravel::Result<()> {

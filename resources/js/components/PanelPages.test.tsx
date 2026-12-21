@@ -6,6 +6,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import SiteShow from '@/pages/Sites/Show';
+import SitesIndex from '@/pages/Sites/Index';
 import Audit from '@/pages/Audit/Index';
 import ErrorPage from '@/pages/Error';
 import Authorize from '@/pages/OAuth/Authorize';
@@ -13,6 +14,7 @@ import Notifications from '@/pages/Settings/Notifications';
 import { DeployDialog, previewDeploy } from './deploy/DeployDialog';
 import { RepositoryPicker } from './SiteSource';
 
+const startPoll = vi.hoisted(() => vi.fn());
 const page = vi.hoisted(() => ({
     url: '/settings/notifications',
     flash: {} as { secret?: string },
@@ -26,11 +28,12 @@ vi.mock('@inertiajs/react', async (original) => ({
     ...(await original<typeof import('@inertiajs/react')>()),
     Link: 'a',
     usePage: () => page,
-    usePoll: () => ({ start: vi.fn(), stop: vi.fn() }),
+    usePoll: () => ({ start: startPoll, stop: vi.fn() }),
 }));
 
 let root: Root;
 beforeEach(() => {
+    startPoll.mockClear();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     root = createRoot(document.body.appendChild(document.createElement('div')));
 });
@@ -172,13 +175,15 @@ it('retains GitHub rate-limit feedback through the panel client', async () => {
     expect(document.body.textContent).toContain('GitHub limited access');
 });
 
-it.each(['local', 'server', 'none'] as const)('confirms and retries site deletion with a %s database', (database) => {
-    page.url = '/sites/shop?tab=settings';
-    const remove = vi.spyOn(router, 'delete').mockImplementation(() => {});
+function renderDeletion(
+    database: 'local' | 'server' | 'none',
+    state: { removing?: boolean; removal_error?: string } = {},
+) {
     act(() =>
         root.render(
             <SiteShow
                 site={{
+                    ...state,
                     id: 'shop',
                     name: 'Store',
                     slug: 'shop',
@@ -210,6 +215,48 @@ it.each(['local', 'server', 'none'] as const)('confirms and retries site deletio
             />,
         ),
     );
+}
+
+it('polls during removal and requires fresh confirmation after a failed deletion', () => {
+    page.url = '/sites/shop';
+    renderDeletion('server', { removing: true });
+    expect(document.body.textContent).toContain('Removing…');
+    expect(document.body.textContent).not.toContain('Delete site');
+    expect(startPoll).toHaveBeenCalled();
+    renderDeletion('server', { removal_error: 'Could not revoke database access.' });
+    expect(document.body.textContent).toContain('Could not revoke database access.');
+    click('Retry deletion');
+    const dialog = document.querySelector('dialog[open]')!;
+    expect(dialog.querySelector<HTMLButtonElement>('button[type=submit]')!.disabled).toBe(true);
+    expect(dialog.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked).toBe(false);
+});
+
+it('polls the list for removing sites and shows the outcome', () => {
+    page.url = '/sites';
+    const site = {
+        id: 'shop',
+        name: 'Store',
+        domain: 'shop.test',
+        runtime: 'go',
+        status: 'up',
+        server_id: 'web',
+        server_name: 'web',
+        repository: 'team/shop',
+    } as const;
+    act(() => root.render(<SitesIndex sites={[{ ...site, removing: true }]} />));
+    expect(document.body.textContent).toContain('Removing…');
+    expect(startPoll).toHaveBeenCalled();
+    act(() => root.render(<SitesIndex sites={[{ ...site, removal_error: 'SSH failed' }]} />));
+    expect(document.body.textContent).toContain('Deletion failed');
+    expect(document.body.textContent).toContain('SSH failed');
+    act(() => root.render(<SitesIndex sites={[]} />));
+    expect(document.body.textContent).not.toContain('Store');
+});
+
+it.each(['local', 'server', 'none'] as const)('confirms and retries site deletion with a %s database', (database) => {
+    page.url = '/sites/shop?tab=settings';
+    const remove = vi.spyOn(router, 'delete').mockImplementation(() => {});
+    renderDeletion(database);
     click('Delete site');
     const dialog = document.querySelector('dialog[open]')!;
     expect(dialog.textContent).toContain('cannot be undone');

@@ -63,7 +63,7 @@ function compare(sort: SortKey, a: SiteRow, b: SiteRow): number {
 export default function SitesIndex({ sites }: SitesIndexPageProps) {
     const { manage, deploy: canDeploy } = usePermissions();
     const up = sites.filter((site) => site.status === 'up').length;
-    const busy = sites.some((site) => site.status === 'deploying');
+    const busy = sites.some((site) => site.removing || site.status === 'deploying');
     const [query, setQuery] = useUrlState('q', '');
     const [status, setStatusRaw] = useUrlState('status', 'all');
     const [server, setServer] = useUrlState('server', '');
@@ -73,7 +73,7 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
     const sentinel = useRef<HTMLDivElement>(null);
     const [stuck, setStuck] = useState(false);
 
-    useLivePoll(busy, 4000, ['sites', 'fleet']);
+    useLivePoll(busy, 4000, ['sites', 'fleet', 'palette']);
 
     useHotkey(
         '/',
@@ -453,9 +453,15 @@ interface SiteLineProps {
 }
 
 function SiteLine({ site, columns, hasPulse, canDeploy, changed, onDeploy, ...keys }: SiteLineProps) {
-    const state = siteCellState(site);
+    const state = site.removing ? 'info' : site.removal_error ? 'bad' : siteCellState(site);
     const look = lookFor(siteStatus, site.status);
-    const word = state === 'warn' ? 'Slow' : look.label;
+    const word = site.removing
+        ? 'Removing…'
+        : site.removal_error
+          ? 'Deletion failed'
+          : state === 'warn'
+            ? 'Slow'
+            : look.label;
     const has = site.response_ms !== null && site.response_ms !== undefined;
     return (
         <li
@@ -483,9 +489,10 @@ function SiteLine({ site, columns, hasPulse, canDeploy, changed, onDeploy, ...ke
                         <span className="truncate text-[12px] text-fg-muted" title={site.domain}>
                             {site.domain}
                         </span>
+                        {site.removal_error && <span className="text-xs text-danger-fg">{site.removal_error}</span>}
                         <span className="flex min-w-0 flex-wrap items-center gap-2 text-[11px] text-fg-subtle">
                             <RuntimeChip runtime={site.runtime} />
-                            {site.status !== 'up' && (
+                            {(site.removing || site.removal_error || site.status !== 'up') && (
                                 <span className={cn('truncate font-medium lg:hidden', stateText[state])}>{word}</span>
                             )}
                             <span className="font-mono lg:hidden">{site.server_name}</span>
@@ -566,7 +573,7 @@ function SiteLine({ site, columns, hasPulse, canDeploy, changed, onDeploy, ...ke
                     >
                         Log
                     </Button>
-                    {canDeploy && site.status !== 'deploying' && (
+                    {canDeploy && !site.removing && site.status !== 'deploying' && (
                         <Button
                             size="sm"
                             variant="invisible"

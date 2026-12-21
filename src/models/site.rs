@@ -33,6 +33,16 @@ pub struct Site {
     pub database_revoking_at: Option<Timestamp>,
     #[serde(skip)]
     pub removing_at: Option<Timestamp>,
+    #[serde(skip)]
+    pub removal_id: Option<Uuid>,
+    #[default]
+    #[serde(skip)]
+    pub removal_claimed: bool,
+    #[default]
+    #[serde(skip)]
+    pub drop_database: bool,
+    #[serde(skip)]
+    pub removal_error: Option<String>,
     pub database_role: Option<String>,
     pub shared_with: Option<Uuid>,
     pub repository: String,
@@ -137,8 +147,7 @@ impl Site {
     }
 
     pub fn removing(&self) -> bool {
-        // Leave time for an agent update before the removal command.
-        self.removing_at.is_some_and(|at| at.plus(25.minutes()).is_future())
+        self.removing_at.is_some()
     }
 
     pub fn base_dir(&self) -> String {
