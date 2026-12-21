@@ -184,7 +184,9 @@ impl ServerRole {
     pub fn required_agent(self) -> (u64, u64, u64) {
         match self {
             Self::AppDatabase => sokmo_engine::agent::REQUIRED_AGENT,
-            Self::App | Self::Database => sokmo_engine::agent::REQUIRED_AGENT.max((0, 7, 5)),
+            // App servers run sites only with agent 0.8.0, which drops the 0.7.5 guard.
+            Self::App => sokmo_engine::agent::REQUIRED_AGENT.max(sokmo_engine::agent::REMOTE_DATABASE_AGENT),
+            Self::Database => sokmo_engine::agent::REQUIRED_AGENT.max((0, 7, 5)),
         }
     }
 

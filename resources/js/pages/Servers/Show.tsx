@@ -354,18 +354,30 @@ export default function ServersShow({
                     {databases.length ? (
                         <ul className="mx-4 mb-3 divide-y divide-line text-ui">
                             {databases.map((db) => (
-                                <li
-                                    key={db.site_id}
-                                    className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"
-                                >
-                                    <code className="truncate">{db.name}</code>
-                                    <Link
-                                        className="row-start-2 truncate text-fg-muted hover:underline sm:row-auto"
-                                        href={'/sites/' + db.site_id + '?tab=database'}
-                                    >
-                                        {db.site_name}
-                                    </Link>
-                                    <span className="tabular-nums text-fg-muted">
+                                <li key={db.site_id} className="flex items-center justify-between gap-4 py-3">
+                                    <div className="min-w-0">
+                                        <code className="block truncate text-fg">{db.name}</code>
+                                        <p className="mt-0.5 truncate text-[12px] text-fg-muted">
+                                            Used by{' '}
+                                            <Link
+                                                className="tap-compact text-fg-2 hover:underline"
+                                                href={'/sites/' + db.site_id + '?tab=database'}
+                                            >
+                                                {db.site_name}
+                                            </Link>
+                                            {db.app_server && <> on {db.app_server}</>}
+                                            {db.network && (
+                                                <>
+                                                    {' '}
+                                                    ·{' '}
+                                                    {db.network === 'private'
+                                                        ? 'private network'
+                                                        : 'over the internet, encrypted'}
+                                                </>
+                                            )}
+                                        </p>
+                                    </div>
+                                    <span className="shrink-0 tabular-nums text-fg-muted">
                                         {db.bytes === null ? 'Size unavailable' : formatBytes(db.bytes)}
                                     </span>
                                 </li>

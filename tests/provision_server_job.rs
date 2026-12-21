@@ -104,9 +104,10 @@ async fn provisioning_bootstraps_root_and_verifies_the_agent(app: Application) -
 async fn split_roles_keep_eight_rows_and_enroll_the_agent(app: Application) -> laravel::Result<()> {
     for (role, skip) in [(ServerRole::App, 5), (ServerRole::Database, 7)] {
         let runner = support::FakeRemote::new().install(&app);
+        let version = if role == ServerRole::App { "0.8.0" } else { "0.7.5" };
         runner.on_key(
             "agent.version",
-            FakeResponse::ok().stdout("sokmo-agent 0.7.5 protocol 1 configured"),
+            FakeResponse::ok().stdout(format!("sokmo-agent {version} protocol 1 configured")),
         );
         let mut server = new_server().await?;
         update!(server {

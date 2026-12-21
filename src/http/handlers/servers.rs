@@ -351,9 +351,11 @@ pub async fn show(
             let sizes = crate::actions::databases::sizes(&server).await.unwrap_or_default();
             for site in hosted {
                 let name = site.database_name();
+                let app_server = Server::find(site.server_id).await?.map(|app| app.name);
                 databases.push(serde_json::json!({
                     "name":name, "bytes":sizes.get(&name),
-                    "site_id":site.public_id, "site_name":site.name
+                    "site_id":site.public_id, "site_name":site.name,
+                    "app_server":app_server, "network":site.database_network
                 }));
             }
         }

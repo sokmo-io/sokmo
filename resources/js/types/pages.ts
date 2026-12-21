@@ -60,7 +60,14 @@ export interface ServersIndexPageProps {
 }
 
 export interface ServerShowPageProps {
-    databases?: { name: string; bytes: number | null; site_id: string; site_name: string }[];
+    databases?: {
+        name: string;
+        bytes: number | null;
+        site_id: string;
+        site_name: string;
+        app_server?: string | null;
+        network?: string | null;
+    }[];
     server: ServerDetail;
     steps: ProvisionStep[];
     sites: SiteUnit[];

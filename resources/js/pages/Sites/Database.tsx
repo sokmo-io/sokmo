@@ -44,7 +44,7 @@ export function DatabasePanel({
                 {host && (
                     <p className="px-4 pb-3 text-ui text-fg-muted">
                         Hosted on{' '}
-                        <Link className="text-fg underline" href={'/servers/' + host.id}>
+                        <Link className="tap-compact text-fg underline" href={'/servers/' + host.id}>
                             {host.name}
                         </Link>{' '}
                         ·{' '}
