@@ -90,7 +90,9 @@ export function MobileNavigation() {
                     ))}
                 </nav>
                 <div className="border-t border-line pt-1 text-sm">
-                    <ThemePicker />
+                    <div className="px-2 py-3">
+                        <ThemePicker />
+                    </div>
                     {user && (
                         <>
                             <Link className="flex flex-col justify-center px-2" href="/settings/profile">

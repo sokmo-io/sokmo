@@ -50,7 +50,7 @@ it.each([true, false])('keeps identity, theme, version and sign out in the accou
     expect(html.split('popover="auto"')[0]).not.toContain(user.email);
     expect(html).toContain(user.email);
     expect(html).toMatch(
-        /settings\/profile.*?settings\/security.*?Light.*?Dark.*?System.*?Sokmo v3.2.1.*?href="\/logout" method="post".*?Sign out/s,
+        /settings\/profile.*?settings\/security.*?aria-label="Light".*?aria-label="Dark".*?aria-label="System".*?href="\/logout" method="post".*?Sign out.*?About Sokmo v3.2.1.*?v3.2.1/s,
     );
     // Theme (3) and, since dark is the default, the dark tone (3).
     expect(html.match(/type="radio"/g)).toHaveLength(6);

@@ -5,17 +5,9 @@ import { AuthFrame } from '@/components/AuthFrame';
 import { Button } from '@/components/Button';
 import { Field, TextInput } from '@/components/Field';
 import { PasskeyButton } from '@/components/PasskeyButton';
-import { glyph, Shield } from '@/components/icons';
+import { EmptyArt } from '@/components/illustrations';
 import { cn } from '@/lib/cn';
 import type { TwoFactorChallengePageProps } from '@/types/pages';
-
-const Phone = glyph(
-    'Phone',
-    <>
-        <rect x="3.5" y="1.25" width="9" height="13.5" rx="2" />
-        <path d="M7 12.25h2" />
-    </>,
-);
 
 type Mode = 'code' | 'passkey' | 'another' | 'recovery';
 const empty = ['', '', '', '', '', ''];
@@ -87,9 +79,11 @@ export default function TwoFactorChallenge({
         <AuthFrame features={false}>
             <div className="flex flex-col gap-5">
                 <div className="flex flex-col items-center gap-2 text-center">
-                    <span className="mb-1 grid size-10 place-items-center rounded-lg border border-line bg-subtle text-fg-2">
-                        {code ? <Phone size={20} /> : <Shield size={20} />}
-                    </span>
+                    <div className="mb-2">
+                        <EmptyArt
+                            name={code ? 'verify' : mode === 'passkey' ? 'passkey' : recovery ? 'recovery' : 'verify'}
+                        />
+                    </div>
                     <h1 id="challenge-title" className="text-display">
                         {mode === 'another' ? 'Another method' : "Verify it's you"}
                     </h1>
