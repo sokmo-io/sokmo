@@ -42,8 +42,19 @@ impl AuditLog {
         result: &str,
         meta: Option<Value>,
     ) -> laravel::Result<AuditLog> {
+        Self::for_team(user, user.current_team_id, action, target, result, meta).await
+    }
+
+    pub async fn for_team(
+        user: &User,
+        team_id: u64,
+        action: &str,
+        target: &str,
+        result: &str,
+        meta: Option<Value>,
+    ) -> laravel::Result<AuditLog> {
         create!(AuditLog {
-            team_id: user.current_team_id,
+            team_id,
             actor_type: ActorType::User,
             actor_name: &user.name,
             action,

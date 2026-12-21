@@ -335,6 +335,7 @@ pub(crate) fn claimable_keys(server: &Server, token: &ConnectToken) -> Vec<Repor
     let Some(report) = &token.report else { return vec![] };
     if token.server_id != server.id
         || token.team_id != server.team_id
+        || token.confirmation().is_some()
         || !report["failures"].as_array().is_some_and(Vec::is_empty)
     {
         return vec![];
@@ -521,6 +522,7 @@ pub(crate) async fn record(
     mut server: Server,
     user: &User,
     source: IpAddr,
+    confirmed: bool,
 ) -> laravel::Result<Value> {
     if server.adding_root_key() {
         return Err(laravel::abort(423));
@@ -539,7 +541,8 @@ pub(crate) async fn record(
     }
     let v4 = report.ipv4.map(IpAddr::V4);
     let v6 = report.ipv6.map(IpAddr::V6);
-    let ip = if v6 == Some(source) {
+    let matched = v4 == Some(source) || v6 == Some(source);
+    let ip = if matched {
         source
     } else {
         v4.or(v6).unwrap_or(server.ip_address)
@@ -554,7 +557,26 @@ pub(crate) async fn record(
     if name.is_empty() {
         return Err(laravel::abort(422));
     }
-    if !report.host_key.is_empty() && server.host_key.is_none() {
+    let mismatch = !confirmed && !matched;
+    if mismatch && failures.is_empty() {
+        let confirmation = json!({"source":source, "address":ip, "nonce":laravel::str::random(32)});
+        update!(token {
+            report: Some(json!({"facts":report, "failures":failures, "confirmation":confirmation})),
+            used_at: Some(laravel::now().timestamp())
+        })
+        .await?;
+        AuditLog::for_team(
+            user,
+            server.team_id,
+            "server.connect.use",
+            &name,
+            "pending",
+            Some(json!({"server":server.public_id, "source":source, "address":ip, "queued":false})),
+        )
+        .await?;
+        return Ok(json!({"proceed":false,"connected":true,"retryable":false}));
+    }
+    if !mismatch && !report.host_key.is_empty() && server.host_key.is_none() {
         update!(server {
             host_key: Some(report.host_key.as_str()),
             host_key_fingerprint: ssh_keys::fingerprint(&report.host_key),
@@ -587,7 +609,11 @@ pub(crate) async fn record(
     .await?;
     AuditLog::user(
         user,
-        "server.connect.use",
+        if confirmed {
+            "server.connect.confirm"
+        } else {
+            "server.connect.use"
+        },
         &name,
         if failures.is_empty() { "succeeded" } else { "failed" },
         Some(json!({"server":server.public_id,"source":source,"queued":proceed})),

@@ -40,6 +40,7 @@ pub fn routes(route: &mut Router) {
         route.get("/servers/create", servers::create);
         route.post("/servers/connect", connections::store);
         route.post("/servers/{server}/connect", connections::update);
+        route.post("/servers/{server}/connect/confirm", connections::confirmations::store);
         route.post("/servers", servers::store);
         route.get("/servers/{server}", servers::show);
         route.put("/servers/{server}", servers::update);

@@ -7,6 +7,15 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Five wrong two-factor codes require a fresh sign-in. Each account allows 20 wrong codes per hour.
+GitHub installation callbacks now verify the session and the app that owns the installation.
+SSH key changes appear only in the affected sites’ team Diaries. Personal key additions and claims stay private.
+Teams can use the same domain on separate servers. Each team and server still requires unique hostnames.
+An owner must confirm a connection report sent from an address the server didn’t report.
+Failed journal reads hide site secrets. OAuth requests without a scope get Read access.
+Personal tokens default to 90 days and stop working when their owner loses the required team access.
+Panel releases exclude the old helper binary. The installer stages files under /root and saves the private owner link in /root/sokmo-setup-link.
+
 Site setup now verifies public PostgreSQL connections against the database server's CA and IP address.
 Retry setup to upgrade an existing public connection. Private connections are unchanged.
 

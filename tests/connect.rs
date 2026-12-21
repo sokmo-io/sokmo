@@ -165,6 +165,7 @@ async fn a_failed_report_protects_the_server_even_after_renewal(app: Application
     body["ipv4"] = Value::Null;
     body["ipv6"] = Value::Null;
     app.post(format!("{url}/report"))
+        .header("x-forwarded-for", "203.0.113.4")
         .header("x-forwarded-proto", "https")
         .json(body)
         .await
@@ -250,6 +251,7 @@ async fn command_is_scoped_revocable_and_expires(app: Application) -> laravel::R
         missing.assert_status(404);
         assert_eq!(missing.text(), "Not found");
         app.post(format!("{path}/report"))
+            .header("x-forwarded-for", "203.0.113.4")
             .header("x-forwarded-proto", "https")
             .json(json!({}))
             .await
@@ -269,6 +271,7 @@ async fn a_report_cannot_cross_teams(app: Application) -> laravel::Result<()> {
         .await
         .assert_status(404);
     app.post(format!("{url}/report"))
+        .header("x-forwarded-for", "203.0.113.4")
         .header("x-forwarded-proto", "https")
         .json(report())
         .await
@@ -293,6 +296,7 @@ async fn validated_report_pins_once_and_starts_for_matching_owner(app: Applicati
         let mut invalid = body.clone();
         invalid[field] = bad;
         app.post(&endpoint)
+            .header("x-forwarded-for", "203.0.113.4")
             .header("x-forwarded-proto", "https")
             .json(invalid)
             .await
@@ -312,6 +316,7 @@ async fn validated_report_pins_once_and_starts_for_matching_owner(app: Applicati
     body["private_ipv4"] = json!("10.8.0.3");
     let result = app
         .post(&endpoint)
+        .header("x-forwarded-for", "203.0.113.4")
         .header("x-forwarded-proto", "https")
         .json(body.clone())
         .await;
@@ -332,6 +337,7 @@ async fn validated_report_pins_once_and_starts_for_matching_owner(app: Applicati
         .await
         .assert_status(404);
     app.post(&endpoint)
+        .header("x-forwarded-for", "203.0.113.4")
         .header("x-forwarded-proto", "https")
         .json(body)
         .await
@@ -373,6 +379,7 @@ async fn a_manual_provider_survives_command_renewal(app: Application) -> laravel
     let mut body = report();
     body["provider"] = json!("hetzner");
     app.post(format!("{url}/report"))
+        .header("x-forwarded-for", "203.0.113.4")
         .header("x-forwarded-proto", "https")
         .json(body)
         .await
@@ -395,6 +402,7 @@ async fn provider_corrections_survive_another_report(app: Application) -> larave
     body["provider"] = json!("aws; untrusted");
     let send = |body| {
         app.post(format!("{url}/report"))
+            .header("x-forwarded-for", "203.0.113.4")
             .header("x-forwarded-proto", "https")
             .json(body)
     };
@@ -460,6 +468,7 @@ async fn failed_checks_block_even_console_override_and_missing_owner_requires_co
         }
         let response = app
             .post(format!("{url}/report"))
+            .header("x-forwarded-for", "203.0.113.4")
             .header("x-forwarded-proto", "https")
             .json(body)
             .await;
@@ -513,6 +522,7 @@ async fn failed_checks_allow_the_same_command_until_success_or_original_expiry(
     app.travel(55.minutes());
     for path in [&url, &expiring] {
         app.post(format!("{path}/report"))
+            .header("x-forwarded-for", "203.0.113.4")
             .header("x-forwarded-proto", "https")
             .json(body.clone())
             .await
@@ -537,6 +547,7 @@ async fn failed_checks_allow_the_same_command_until_success_or_original_expiry(
     body["failed_mirrors"] = json!([]);
     body["installed"] = json!(true);
     app.post(format!("{url}/report"))
+        .header("x-forwarded-for", "203.0.113.4")
         .header("x-forwarded-proto", "https")
         .json(body.clone())
         .await
@@ -550,6 +561,7 @@ async fn failed_checks_allow_the_same_command_until_success_or_original_expiry(
         .assert_status(404);
     app.travel(6.minutes());
     app.post(format!("{expiring}/report"))
+        .header("x-forwarded-for", "203.0.113.4")
         .header("x-forwarded-proto", "https")
         .json(body)
         .await
@@ -566,11 +578,13 @@ async fn a_changed_host_key_consumes_the_retry_and_preserves_the_pin(app: Applic
     first["root_login"] = json!(false);
     first["installed"] = json!(false);
     app.post(format!("{url}/report"))
+        .header("x-forwarded-for", "203.0.113.4")
         .header("x-forwarded-proto", "https")
         .json(first.clone())
         .await
         .assert_ok();
     app.post(format!("{url}/report"))
+        .header("x-forwarded-for", "203.0.113.4")
         .header("x-forwarded-proto", "https")
         .json(report())
         .await
@@ -663,6 +677,7 @@ async fn connected_with_keys(
     body["root_keys"] = json!(fingerprints);
     body["root_public_keys"] = json!(keys);
     app.post(format!("{url}/report"))
+        .header("x-forwarded-for", "203.0.113.4")
         .header("x-forwarded-proto", "https")
         .json(body)
         .await
@@ -696,11 +711,8 @@ async fn claiming_a_reported_key_verifies_access_without_ssh_and_matches_the_nex
         Server::find_or_fail(server.id).await?.verified_root_keys.as_slice(),
         [OWNER_FP]
     );
-    let entry = AuditLog::first_where(AuditLog::action.eq("ssh_key.claim"))
-        .await?
-        .unwrap();
-    assert_eq!(entry.target, server.name);
-    assert_eq!(entry.meta, Some(json!({"key":"dev@laptop","fingerprint":OWNER_FP})));
+    app.assert_database_missing("audit_logs", json!({"action":"ssh_key.claim"}))
+        .await;
     assert!(runner.history().is_empty());
     app.get(&path)
         .acting_as(&user)
@@ -1084,5 +1096,77 @@ async fn a_slow_root_key_check_releases_the_server_row_and_excludes_another_add(
     assert_eq!(saved.verified_root_keys.as_slice(), [OWNER_FP]);
     assert_eq!(saved.size_label, "updated while waiting");
     assert_eq!(runner.keys(), ["server.root_key.add"]);
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
+async fn a_mismatched_source_requires_an_owner_to_confirm_this_report(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    let admin = User::factory()
+        .recycle(&team)
+        .with_role(TeamRole::Admin)
+        .create()
+        .await?;
+    let key = saved_key(&user).await?;
+    let (server, url) = command(&app, &user).await?;
+    let path = format!("/servers/{}", server.public_id);
+    let mut body = report();
+    body["root_keys"] = json!([key.fingerprint]);
+    app.post(format!("{url}/report"))
+        .header("x-forwarded-proto", "https")
+        .header("x-forwarded-for", "198.51.100.7")
+        .json(body)
+        .await
+        .assert_ok()
+        .assert_json_path("proceed", false);
+    let waiting = Server::find_or_fail(server.id).await?;
+    assert_eq!(waiting.status, ServerStatus::Waiting);
+    assert!(waiting.host_key.is_none());
+    let page = app.get(&path).acting_as(&user).await;
+    let props = page.assert_ok().assert_inertia();
+    props
+        .equals("server.connection.confirmation.source", "198.51.100.7")
+        .equals("server.connection.confirmation.address", "203.0.113.4");
+    let nonce = &props.page().props["server"]["connection"]["confirmation"]["nonce"];
+    app.get(&path)
+        .acting_as(&admin)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .missing("server.connection.confirmation.nonce")
+        .etc();
+    let confirm = format!("{path}/connect/confirm");
+    app.post(&confirm)
+        .acting_as(&admin)
+        .json(json!({"nonce":nonce}))
+        .await
+        .assert_forbidden();
+    app.post(&confirm)
+        .acting_as(&user)
+        .json(json!({"nonce":"stale"}))
+        .await
+        .assert_status(422);
+    app.post(format!("{path}/provision"))
+        .acting_as(&user)
+        .json(json!({"console_access":true}))
+        .await
+        .assert_status(422);
+    queue.assert_nothing_pushed();
+    app.post(&confirm)
+        .acting_as(&user)
+        .json(json!({"nonce":nonce}))
+        .await
+        .assert_redirect_to(&path);
+    assert_eq!(
+        Server::find_or_fail(server.id).await?.status,
+        ServerStatus::Provisioning
+    );
+    app.post(&confirm)
+        .acting_as(&user)
+        .json(json!({"nonce":nonce}))
+        .await
+        .assert_status(422);
+    queue.assert_pushed_times::<ProvisionServer>(1);
     Ok(())
 }

@@ -123,7 +123,7 @@ pub async fn journal(remote: &dyn Remote, site: &Site, kind: DaemonKind, lines: 
         return Err(laravel::Error::msg(format!(
             "journalctl failed with {}: {}",
             read.exit,
-            read.last_line()
+            Redactor::for_site(site).redact(read.last_line())
         )));
     }
 
@@ -157,8 +157,7 @@ pub struct NewSite {
         required,
         max_length(253),
         regex(r"\A([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\z")
-            .message("Enter a domain without https:// or a path, like shop.example.com."),
-        unique(Site::domain)
+            .message("Enter a domain without https:// or a path, like shop.example.com.")
     )]
     pub domain: String,
     #[validate(required, max_length(200), regex(r"\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z").message("Enter the repository as owner/name, like acme/shop."))]
@@ -447,13 +446,13 @@ pub(crate) async fn check_hostnames(
     let used: Vec<String> = others.get().await?.iter().flat_map(Site::hostnames).collect();
 
     if site_id.is_none() && used.iter().any(|name| name == domain) {
-        invalid!(domain => "Another site already answers on this domain.");
+        invalid!(domain => "This domain is already taken.");
     }
     if let Some(index) = aliases.iter().position(|alias| used.contains(alias)) {
-        invalid!(format!("aliases.{index}") => "Another site already answers on this domain.");
+        invalid!(format!("aliases.{index}") => "This domain is already taken.");
     }
     if let Some(from) = redirect.filter(|from| used.contains(from)) {
-        invalid!(www_redirect => format!("Another site already answers on {from}."));
+        invalid!(www_redirect => format!("The domain {from} is already taken."));
     }
 
     Ok(())

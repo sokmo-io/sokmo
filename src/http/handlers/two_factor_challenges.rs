@@ -18,6 +18,10 @@ pub const PENDING: &str = "two_factor.login";
 pub struct PendingLogin {
     pub user_id: u64,
     pub remember: bool,
+    #[serde(default)]
+    pub challenge_id: String,
+    #[serde(default)]
+    pub failures: u8,
 }
 
 #[laravel::input]
@@ -54,7 +58,7 @@ pub async fn create(session: Session) -> laravel::Result<Response> {
 }
 
 pub async fn store(auth: Auth<User>, session: Session, Valid(input): Valid<Challenge>) -> laravel::Result<Redirect> {
-    let Some(pending) = session.get::<PendingLogin>(PENDING) else {
+    let Some(mut pending) = session.get::<PendingLogin>(PENDING) else {
         return Ok(redirect!(sessions::create));
     };
     let key = format!("two-factor:{}", pending.user_id);
@@ -63,7 +67,7 @@ pub async fn store(auth: Auth<User>, session: Session, Valid(input): Valid<Chall
         invalid!(code => format!("Too many tries. Please try again in {seconds} seconds."));
     }
 
-    let user = laravel::db::transaction(async |_| {
+    let outcome = laravel::db::transaction(async |_| {
         let Some(mut user) = User::query()
             .filter(User::id.eq(pending.user_id))
             .lock_for_update()
@@ -71,15 +75,46 @@ pub async fn store(auth: Auth<User>, session: Session, Valid(input): Valid<Chall
             .await?
             .filter(User::has_two_factor)
         else {
-            return Ok(None);
+            return Ok(Ok(None));
         };
-        verify(&mut user, &input).await?;
-        Ok(Some(user))
+        // The framework limiter refills gradually. Keep a rolling hour under the user lock.
+        let hourly = format!("two-factor-hour:{}", user.id);
+        let now = now_seconds();
+        let mut failures: Vec<(u64, String)> = laravel::cache::get(&hourly).await?.unwrap_or_default();
+        failures.retain(|(time, _)| now.saturating_sub(*time) < 3600);
+        // Parallel requests may have read the same session before the previous failure was saved.
+        let attempts = failures.iter().filter(|(_, id)| *id == pending.challenge_id).count();
+        if attempts >= 5 {
+            return Ok(Ok(None));
+        }
+        if failures.len() >= 20 {
+            invalid!(code => "Too many tries. Please try again later.");
+        }
+        if let Some(message) = verify(&mut user, &input).await? {
+            failures.push((now, pending.challenge_id.clone()));
+            laravel::cache::put(&hourly, failures, 1.hours()).await?;
+            if attempts >= 4 || pending.failures >= 4 {
+                return Ok(Ok(None));
+            }
+            return Ok(Err(message));
+        }
+        Ok(Ok(Some(user)))
     })
     .await?;
-    let Some(user) = user else {
-        session.forget(PENDING);
-        return Ok(redirect!(sessions::create));
+    let user = match outcome {
+        Ok(Some(user)) => user,
+        Ok(None) => {
+            session.forget(PENDING);
+            return Ok(redirect!(sessions::create));
+        }
+        Err(message) => {
+            pending.failures += 1;
+            session.put(PENDING, &pending);
+            if input.code.is_none() && input.recovery_code.is_some() {
+                invalid!(recovery_code => message);
+            }
+            invalid!(code => message);
+        }
     };
 
     rate_limit::clear(&key).await?;
@@ -89,13 +124,15 @@ pub async fn store(auth: Auth<User>, session: Session, Valid(input): Valid<Chall
     Ok(Redirect::intended(overview::show, ()))
 }
 
-async fn verify(user: &mut User, input: &Challenge) -> laravel::Result<()> {
+async fn verify(user: &mut User, input: &Challenge) -> laravel::Result<Option<&'static str>> {
     if let Some(code) = input.code.as_deref().filter(|code| !code.trim().is_empty()) {
         let Some(secret) = user.two_factor_secret.as_deref().filter(|_| user.has_totp()) else {
-            invalid!(code => "Use a passkey to verify your account.");
+            return Ok(Some("Use a passkey to verify your account."));
         };
         let Some(step) = two_factor::verify(secret, code, user.two_factor_last_step, now_seconds()) else {
-            invalid!(code => "That code is not valid. Use the newest code from your authenticator app.");
+            return Ok(Some(
+                "That code is not valid. Use the newest code from your authenticator app.",
+            ));
         };
         update!(user {
             two_factor_last_step: Some(step)
@@ -105,7 +142,7 @@ async fn verify(user: &mut User, input: &Challenge) -> laravel::Result<()> {
         let hash = two_factor::hash_code(recovery_code);
         let mut hashes = user.two_factor_recovery_codes.as_deref().cloned().unwrap_or_default();
         let Some(index) = hashes.iter().position(|stored| *stored == hash) else {
-            invalid!(recovery_code => "That recovery code is not valid, or it was used already.");
+            return Ok(Some("That recovery code is not valid, or it was used already."));
         };
         hashes.remove(index);
         update!(user {
@@ -113,15 +150,12 @@ async fn verify(user: &mut User, input: &Challenge) -> laravel::Result<()> {
         })
         .await?;
     } else {
-        invalid!(code => "Enter the code from your authenticator app.");
+        return Ok(Some("Enter the code from your authenticator app."));
     }
 
-    Ok(())
+    Ok(None)
 }
 
 pub fn now_seconds() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
-        .unwrap_or_default()
+    laravel::now().timestamp().as_second().try_into().unwrap_or_default()
 }

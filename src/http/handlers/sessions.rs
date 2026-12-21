@@ -73,6 +73,8 @@ pub async fn store(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Res
             PendingLogin {
                 user_id: user.id,
                 remember: form.remember,
+                challenge_id: laravel::str::random(32),
+                failures: 0,
             },
         );
 

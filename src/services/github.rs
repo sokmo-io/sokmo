@@ -61,6 +61,21 @@ impl GitHub {
         }
     }
 
+    pub async fn owns_installation(app: &GitHubApp, id: u64) -> laravel::Result<bool> {
+        use laravel::prelude::*;
+        let auth = AppAuth::from_pem(app.jwt_issuer(), &Secret::new(app.private_key.as_str())).map_err(github_error)?;
+        let jwt = auth.jwt().map_err(github_error)?;
+        let installation: serde_json::Value =
+            laravel::http::client::get(format!("https://api.github.com/app/installations/{id}"))
+                .header("User-Agent", "sokmo")
+                .token(jwt.expose())
+                .timeout(10.seconds())
+                .await?
+                .ensure_successful()?
+                .json()?;
+        Ok(installation["id"] == id && installation["app_id"] == app.app_id)
+    }
+
     /// Exchanges the manifest flow's code for the new app's credentials.
     pub async fn exchange_manifest_code(&self, code: &str) -> Result<AppCredentials, sokmo_github::Error> {
         self.client.exchange_manifest_code(code).await

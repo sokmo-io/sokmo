@@ -52,6 +52,8 @@ struct ConnectionState {
     reported: bool,
     active: bool,
     host_changed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    confirmation: Option<serde_json::Value>,
     failures: Vec<String>,
     checks: Vec<(&'static str, StepStatus)>,
 }
@@ -312,6 +314,15 @@ pub async fn show(
     } else {
         None
     };
+    let confirmation = if let Some(value) = token.as_ref().and_then(ConnectToken::confirmation) {
+        Some(if user.can(ServerPolicy::confirm_report, &server).await? {
+            value.clone()
+        } else {
+            serde_json::json!({})
+        })
+    } else {
+        None
+    };
     let connection = token.map(|token| ConnectionState {
         found_keys: if root_key_choices
             .as_ref()
@@ -323,6 +334,7 @@ pub async fn show(
         },
         expires_at: token.expires_at,
         reported: token.report.is_some(),
+        confirmation,
         active: token.used_at.is_none() && token.expires_at > laravel::now().timestamp(),
         host_changed: token.report.as_ref().is_some_and(|r| r["host_changed"] == true),
         checks: token

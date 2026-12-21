@@ -517,8 +517,7 @@ async fn an_admin_token_still_requires_a_current_manager(app: Application) -> la
         call("set_env", json!({"site_id":site.id,"key":"REGION","value":"bad"})),
     ] {
         let denied = mcp(&app, Some(&token.plain_text), body).await;
-        denied.assert_dont_see("not-for-viewers");
-        assert_eq!(denied.json()["result"]["isError"], true);
+        denied.assert_status(401).assert_dont_see("not-for-viewers");
     }
     Ok(())
 }
@@ -585,16 +584,7 @@ async fn deploy_tools_recheck_the_token_owners_membership_and_role(app: Applicat
             ("restart_daemon", json!({"site_id":site.id,"daemon":"web"})),
         ] {
             let response = mcp(&app, Some(&token.plain_text), call(tool, args)).await;
-            response.assert_ok();
-            assert_eq!(response.json()["result"]["isError"], true, "{tool}");
-            assert_eq!(
-                AuditLog::query()
-                    .filter(AuditLog::team_id.eq(team.id) & AuditLog::action.eq(tool))
-                    .filter(AuditLog::result.eq("denied") & AuditLog::actor_name.eq("former-owner"))
-                    .count()
-                    .await?,
-                if removed { 2 } else { 1 }
-            );
+            response.assert_status(401);
         }
     }
     assert_eq!(Deployment::query().count().await?, 0);
@@ -653,5 +643,50 @@ async fn every_site_tool_refuses_another_teams_site(app: Application) -> laravel
     );
     assert!(runner.keys().is_empty());
     queue.assert_nothing_pushed();
+    Ok(())
+}
+
+#[laravel::test]
+async fn expired_and_removed_members_read_tokens_are_rejected_before_use(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let short = AccessToken::issue(&user, "expires", TokenScope::Read).await?;
+    let permanent = AccessToken::issue_until(&user, "never", TokenScope::Read, None).await?;
+    app.travel(91.days());
+    mcp(&app, Some(&short.plain_text), call("list_sites", json!({})))
+        .await
+        .assert_status(401);
+    assert!(AccessToken::find_or_fail(short.token.id).await?.last_used_at.is_none());
+    mcp(&app, Some(&permanent.plain_text), call("list_sites", json!({})))
+        .await
+        .assert_ok();
+    user.teams().detach(team.id).await?;
+    mcp(&app, Some(&permanent.plain_text), call("list_sites", json!({})))
+        .await
+        .assert_status(401);
+    Ok(())
+}
+
+#[laravel::test]
+async fn failed_journal_reads_redact_the_last_line(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key(
+        "site.journal",
+        sokmo_engine::FakeResponse::exit(1).stderr("failure with secret-value"),
+    );
+    let (user, team) = support::owner().await?;
+    let mut site = Site::factory().recycle(&team).create().await?;
+    update!(site {
+        environment: "API_KEY=secret-value"
+    })
+    .await?;
+    let token = AccessToken::issue(&user, "logs", TokenScope::Read).await?;
+    let response = mcp(
+        &app,
+        Some(&token.plain_text),
+        call("app_log", json!({"site_id":site.id})),
+    )
+    .await;
+    response.assert_ok().assert_dont_see("secret-value");
+    assert!(response.json().to_string().contains("failure with [redacted]"));
     Ok(())
 }

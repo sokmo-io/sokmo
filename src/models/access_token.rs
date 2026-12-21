@@ -21,6 +21,7 @@ pub struct AccessToken {
     pub scope: TokenScope,
     #[serde(skip)]
     pub token_hash: String,
+    pub expires_at: Option<Timestamp>,
     pub last_used_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -50,6 +51,15 @@ impl AccessToken {
     const PREFIX: &str = "sokmo_";
 
     pub async fn issue(user: &User, name: &str, scope: TokenScope) -> laravel::Result<NewToken> {
+        Self::issue_until(user, name, scope, Some(laravel::now().plus(90.days()).timestamp())).await
+    }
+
+    pub async fn issue_until(
+        user: &User,
+        name: &str,
+        scope: TokenScope,
+        expires_at: Option<Timestamp>,
+    ) -> laravel::Result<NewToken> {
         let plain_text = format!("{}{}", Self::PREFIX, laravel::str::random(40));
 
         let token = create!(AccessToken {
@@ -57,11 +67,33 @@ impl AccessToken {
             user,
             name,
             scope,
+            expires_at,
             token_hash: Self::hash(&plain_text),
         })
         .await?;
 
         Ok(NewToken { token, plain_text })
+    }
+
+    pub async fn is_active(&self) -> laravel::Result<bool> {
+        if self
+            .expires_at
+            .is_some_and(|expiry| expiry <= laravel::now().timestamp())
+        {
+            return Ok(false);
+        }
+        let Some(user) = User::find(self.user_id).await? else {
+            return Ok(false);
+        };
+        let Some(member) = user.teams().joined().find(self.team_id).await? else {
+            return Ok(false);
+        };
+        let role = member.join.role;
+        Ok(match self.scope {
+            TokenScope::Read => role.can_view(),
+            TokenScope::Deploy => role.can_deploy(),
+            TokenScope::Admin => role.can_manage(),
+        })
     }
 
     pub fn hash(plain_text: &str) -> String {

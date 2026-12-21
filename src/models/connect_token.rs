@@ -25,6 +25,10 @@ pub struct ConnectToken {
 }
 
 impl ConnectToken {
+    pub fn confirmation(&self) -> Option<&Value> {
+        self.report.as_ref()?.get("confirmation")
+    }
+
     /// Renewal replaces the unique token. Even after a failed report and renewal,
     /// the size and address recorded on the server must keep it out of this set.
     pub fn unused_drafts() -> Builder<Self> {

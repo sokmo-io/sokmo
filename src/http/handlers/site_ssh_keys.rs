@@ -60,8 +60,9 @@ pub async fn store(
         grant.delete().await?;
         site_keys::changed(&mut site).await?;
         let _ = site_keys::sync(&*remote, &site).await;
-        AuditLog::user(
+        AuditLog::for_team(
             &user,
+            site.team_id,
             "ssh_access.grant",
             &site.domain,
             "failed",
@@ -71,8 +72,9 @@ pub async fn store(
         invalid!(ssh_key => format!("Couldn't add it on the server: {error}"));
     }
 
-    AuditLog::user(
+    AuditLog::for_team(
         &user,
+        site.team_id,
         "ssh_access.grant",
         &site.domain,
         "succeeded",
@@ -107,8 +109,9 @@ pub async fn destroy(
     site_keys::changed(&mut site).await?;
     let result = site_keys::sync(&*remote, &site).await;
 
-    AuditLog::user(
+    AuditLog::for_team(
         &user,
+        site.team_id,
         "ssh_access.revoke",
         &site.domain,
         if result.is_ok() { "succeeded" } else { "failed" },

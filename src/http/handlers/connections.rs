@@ -122,6 +122,48 @@ fn render(panel: &str, secret: &str, source: IpAddr, id: &str, key: &str) -> lar
         .replace("@KEY@", &format!("{key} sokmo@bootstrap")))
 }
 
+pub mod confirmations {
+    use super::*;
+
+    #[laravel::input]
+    #[validate(authorize(ServerPolicy::confirm_report, route))]
+    pub struct Confirmation {
+        #[validate(required, max_length(32))]
+        nonce: String,
+    }
+
+    pub async fn store(
+        Authenticated(user): Authenticated<User>,
+        server: Server,
+        Valid(input): Valid<Confirmation>,
+    ) -> laravel::Result<Redirect> {
+        laravel::db::transaction(async |_| {
+            let current = Server::query()
+                .filter(Server::id.eq(server.id) & Server::team_id.eq(user.current_team_id))
+                .lock_for_update()
+                .first_or_fail()
+                .await?;
+            let token = ConnectToken::for_server(current.id).await?.or_abort(404)?;
+            let report = token.report.as_ref().or_abort(409)?;
+            let Some(confirmation) = token.confirmation() else {
+                invalid!(server => "This report no longer needs confirmation.");
+            };
+            if current.status != ServerStatus::Waiting
+                || token.team_id != current.team_id
+                || confirmation["nonce"] != input.nonce
+            {
+                invalid!(server => "The report changed. Reload before confirming.");
+            }
+            let source = serde_json::from_value(confirmation["source"].clone())?;
+            let facts = serde_json::from_value(report["facts"].clone())?;
+            connect::record(facts, token, current, &user, source, true).await?;
+            Ok(())
+        })
+        .await?;
+        Ok(redirect!(crate::http::handlers::servers::show, &server))
+    }
+}
+
 pub mod reports {
     use super::*;
     pub async fn store(Params(secret): Params<String>, request: Request) -> laravel::Result<Response> {
@@ -140,8 +182,10 @@ pub mod reports {
             }
             let report: Report =
                 serde_json::from_slice(request.content().or_abort(422)?).map_err(|_| laravel::abort(422))?;
-            Ok(Json(connect::record(report, token, server, &user, request.ip()).await?)
-                .with_header("cache-control", "no-store"))
+            Ok(
+                Json(connect::record(report, token, server, &user, request.ip(), false).await?)
+                    .with_header("cache-control", "no-store"),
+            )
         })
         .await
     }

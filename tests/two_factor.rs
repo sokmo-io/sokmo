@@ -14,10 +14,7 @@ fn code_for(secret: &str, time: u64) -> String {
 }
 
 fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
-        .unwrap_or_default()
+    laravel::now().timestamp().as_second().try_into().unwrap()
 }
 
 /// An owner with two-factor sign-in on, and their secret.
@@ -36,7 +33,7 @@ async fn owner_with_two_factor() -> laravel::Result<(User, String)> {
 }
 
 fn pending(user: &User) -> serde_json::Value {
-    json!({ "two_factor": { "login": { "user_id": user.id, "remember": false } } })
+    json!({ "two_factor": { "login": { "user_id": user.id, "remember": false, "challenge_id": laravel::str::random(32) } } })
 }
 
 #[laravel::test]
@@ -65,7 +62,7 @@ async fn turning_two_factor_on_needs_a_working_code(app: Application) -> laravel
     app.post("/settings/two-factor/confirm")
         .acting_as(&started)
         .from("/settings/security")
-        .form([("code", "000000")])
+        .form([("code", "invalid")])
         .await
         .assert_redirect_back_with_errors(&["code"]);
 
@@ -216,5 +213,82 @@ async fn turning_two_factor_off_needs_the_password(app: Application) -> laravel:
         .assert_redirect_to("/settings/security");
     assert!(!User::find_or_fail(user.id).await?.has_two_factor());
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn five_failures_require_the_password_again(app: Application) -> laravel::Result<()> {
+    let (user, _) = owner_with_two_factor().await?;
+    let mut response = app
+        .post("/login")
+        .form([("email", user.email.as_str()), ("password", "password")])
+        .await;
+    response.assert_redirect_to("/two-factor-challenge");
+    for attempt in 1..=5 {
+        response = app
+            .post("/two-factor-challenge")
+            .with_cookies_from(&response)
+            .from("/two-factor-challenge")
+            .form([("code", "wrong")])
+            .await;
+        if attempt < 5 {
+            response
+                .assert_redirect_back_with_errors(&["code"])
+                .assert_session_present("two_factor.login");
+        }
+    }
+    response
+        .assert_redirect_to("/login")
+        .assert_session_missing("two_factor.login")
+        .assert_guest();
+    app.travel(2.minutes());
+    app.post("/two-factor-challenge")
+        .with_cookies_from(&response)
+        .form([("recovery_code", "aaaaa-bbbbb")])
+        .await
+        .assert_redirect_to("/login")
+        .assert_guest();
+    Ok(())
+}
+
+#[laravel::test]
+async fn hourly_limit_survives_new_sessions_and_minute_windows(app: Application) -> laravel::Result<()> {
+    let (user, _) = owner_with_two_factor().await?;
+    for _ in 0..4 {
+        for _ in 0..5 {
+            app.post("/two-factor-challenge")
+                .with_session(pending(&user))
+                .form([("code", "wrong")])
+                .await
+                .assert_invalid_messages(&[("code", "not valid")]);
+        }
+        app.travel(2.minutes());
+    }
+    app.post("/two-factor-challenge")
+        .with_session(pending(&user))
+        .form([("recovery_code", "aaaaa-bbbbb")])
+        .await
+        .assert_invalid_messages(&[("code", "Too many tries")])
+        .assert_guest();
+    app.travel(1.hours());
+    app.post("/two-factor-challenge")
+        .with_session(pending(&user))
+        .form([("recovery_code", "aaaaa-bbbbb")])
+        .await
+        .assert_authenticated_as(&user);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_code_two_steps_old_is_refused(app: Application) -> laravel::Result<()> {
+    let (user, secret) = owner_with_two_factor().await?;
+    let code = code_for(&secret, now());
+    app.travel(60.seconds());
+    app.post("/two-factor-challenge")
+        .with_session(pending(&user))
+        .form([("code", code)])
+        .await
+        .assert_invalid_messages(&[("code", "not valid")])
+        .assert_guest();
     Ok(())
 }

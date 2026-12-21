@@ -100,6 +100,7 @@ export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
         checks?: [string, StepStatus][];
         active: boolean;
         host_changed?: boolean;
+        confirmation?: { source?: string; address?: string; nonce?: string };
         failures: string[];
     } | null;
     ssh_port?: number;
@@ -302,6 +303,7 @@ export interface AccessToken {
     id: PublicId;
     name: string;
     scope: TokenScope;
+    expires_at?: Timestamp | null;
     last_used_at?: Timestamp | null;
     /** The MCP tool of the last call, e.g. `deploy_site`. */
     last_tool?: string | null;

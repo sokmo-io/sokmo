@@ -113,6 +113,7 @@ mod tests {
         // 30 seconds later the previous code is still accepted once.
         assert!(verify(RFC_SECRET, "287082", None, 89).is_some());
         assert!(verify(RFC_SECRET, "287 082", None, 59).is_some());
+        assert!(verify(RFC_SECRET, "287082", None, 119).is_none());
     }
 
     #[test]

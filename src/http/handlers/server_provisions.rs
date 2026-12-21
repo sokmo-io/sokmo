@@ -35,6 +35,9 @@ pub async fn store(
             invalid!(server => "Connect the server first.");
         }
         if let Some(token) = ConnectToken::for_server(current.id).await? {
+            if token.confirmation().is_some() {
+                invalid!(server => "An owner must confirm the report address first.");
+            }
             if token
                 .report
                 .as_ref()

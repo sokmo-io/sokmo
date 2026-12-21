@@ -64,26 +64,13 @@ pub async fn store(
     Authenticated(user): Authenticated<User>,
     Valid(input): Valid<NewSshKey>,
 ) -> laravel::Result<Redirect> {
-    let key = save(&user, input).await?;
+    let key = insert(&user, input).await?;
     inertia::flash(
         "success",
         format!("Added {}. An owner or admin can now grant it a site.", key.name),
     )?;
 
     Ok(redirect!(index))
-}
-
-pub(super) async fn save(user: &User, input: NewSshKey) -> laravel::Result<SshKey> {
-    let key = insert(user, input).await?;
-    AuditLog::user(
-        user,
-        "ssh_key.create",
-        &key.name,
-        "succeeded",
-        Some(json!({ "fingerprint": key.fingerprint })),
-    )
-    .await?;
-    Ok(key)
 }
 
 pub(super) async fn insert(user: &User, input: NewSshKey) -> laravel::Result<SshKey> {
@@ -122,13 +109,10 @@ pub async fn destroy(
 ) -> laravel::Result<Redirect> {
     user.authorize(SshKeyPolicy::delete, &ssh_key).await?;
 
-    let site_ids: Vec<u64> = SiteSshKey::query()
+    let site_ids = SiteSshKey::query()
         .filter(SiteSshKey::ssh_key_id.eq(ssh_key.id))
-        .get()
-        .await?
-        .iter()
-        .map(|grant| grant.site_id)
-        .collect();
+        .pluck(SiteSshKey::site_id)
+        .await?;
     let name = ssh_key.name.clone();
     let fingerprint = ssh_key.fingerprint.clone();
     ssh_key.delete().await?;
@@ -136,20 +120,24 @@ pub async fn destroy(
     let mut failed = Vec::new();
     for mut site in Site::query().filter(Site::id.is_in(site_ids)).get().await? {
         site_keys::changed(&mut site).await?;
-        if let Err(error) = site_keys::sync(&*remote, &site).await {
+        let error = site_keys::sync(&*remote, &site)
+            .await
+            .err()
+            .map(|e| crate::support::redact::Redactor::for_site(&site).redact(&e.to_string()));
+        AuditLog::for_team(
+            &user,
+            site.team_id,
+            "ssh_key.delete",
+            &site.domain,
+            if error.is_some() { "failed" } else { "succeeded" },
+            Some(json!({ "key": name, "fingerprint": fingerprint, "reason": error })),
+        )
+        .await?;
+        if let Some(error) = error {
             failed.push(format!("{}: {error}", site.domain));
         }
     }
 
-    let result = if failed.is_empty() { "succeeded" } else { "failed" };
-    AuditLog::user(
-        &user,
-        "ssh_key.delete",
-        &name,
-        result,
-        Some(json!({ "fingerprint": fingerprint, "not_removed_from": failed })),
-    )
-    .await?;
     if failed.is_empty() {
         inertia::flash("success", format!("Removed {name} from Sokmo and all site accounts."))?;
     } else {

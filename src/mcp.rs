@@ -816,7 +816,12 @@ impl PanelApi for Panel {
                 let remote = laravel::resolve::<dyn Remote>().await.map_err(internal)?;
                 let lines = actions::sites::journal(&*remote, &site, kind(daemon), lines)
                     .await
-                    .map_err(|error| PanelError::Conflict(format!("Sokmo could not read the journal: {error}")))?;
+                    .map_err(|error| {
+                        PanelError::Conflict(format!(
+                            "Sokmo could not read the journal: {}",
+                            Redactor::for_site(&site).redact(&error.to_string())
+                        ))
+                    })?;
 
                 Ok(AppLog {
                     site_id,
@@ -921,6 +926,9 @@ impl TokenVerifier for Tokens {
             .scope(async move {
                 let (credential, team_id, token_name, scope) =
                     if let Some(mut found) = AccessToken::first_where(AccessToken::token_hash.eq(&hash)).await? {
+                        if !found.is_active().await? {
+                            return Ok(None);
+                        }
                         update!(found {
                             last_used_at: laravel::now()
                         })

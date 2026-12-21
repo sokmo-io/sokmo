@@ -208,16 +208,14 @@ install_release() {
     if [[ -f $release/.sokmo-checksum && $(<"$release/.sokmo-checksum") == "$(<"$staging/checksum")" ]]; then
         info "Release $version is already unpacked"
     else
-        local tmp=$release.tmp.$$
-        rm -rf "$tmp"
-        cp -a "$staging/release" "$tmp"
+        local tmp=$staging/release
         chmod 755 "$tmp/$binary"
         cp "$staging/checksum" "$tmp/.sokmo-checksum"
         # Shared files live outside the release, like every Sokmo site.
         rm -rf "$tmp/storage" "$tmp/.env"
         chown -R "$user:$user" "$tmp"
         rm -rf "$release"
-        mv "$tmp" "$release"
+        mv -T "$tmp" "$release"
         info "Unpacked release $version"
     fi
     ln -sfn "$app_dir/shared/storage" "$release/storage"
@@ -475,7 +473,7 @@ main() {
     fi
     info "Installing Sokmo $version for https://$domain"
 
-    staging=$(mktemp -d)
+    staging=$(mktemp -d /root/sokmo-release.XXXXXXXX)
     trap 'rm -rf "$staging"' EXIT
     download_release "$staging"
 
@@ -505,8 +503,11 @@ main() {
     token=$(cd "$app_dir/releases/$version" && as_sokmo "./$binary" sokmo:setup-token) ||
         fail 3 "Could not check owner setup. Run sokmo:setup-token from the panel release."
     if [[ -n $token ]]; then
-        info "Create the owner account within 24 hours. Keep this one-time link private."
-        printf 'https://%s/login#setup=%s\n' "$domain" "$token"
+        local link=$staging/setup-link
+        install -m 600 /dev/null "$link"
+        printf 'https://%s/login#setup=%s\n' "$domain" "$token" >"$link"
+        mv -Tf "$link" /root/sokmo-setup-link
+        info "Create the owner account within 24 hours using the private link in /root/sokmo-setup-link."
         info "Run the installer again if the link expires."
     fi
     ok "Sokmo $version is installed: https://$domain"
