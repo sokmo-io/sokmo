@@ -19,6 +19,8 @@ ops/
 
 Step 1 defines the Ubuntu check used by the panel's connect script, all eight steps and the panel installer. After changing the marked block in `01-connect.sh`, run `bash ops/sync-ubuntu-check.sh` to refresh the standalone scripts. The engine tests check that they agree. The mirror probe checks each distinct HTTP(S) mirror and suite for the host codename, including updates and security, in both deb822 and legacy sources.
 
+Before the first SSH login, the panel pins the Ed25519 host key from the connect report. If you add the server by IP, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the provider console. A team owner pastes the `SHA256:…` fingerprint on the server page. The panel checks it against the result of `ssh-keyscan` before saving the key. Resetting a pin blocks logins until the key is verified again.
+
 The panel runs steps 1–7 as root using `ProvisionPlan`. Step 8 installs the Sokmo agent and then needs a second SSH connection, as `sokmo`, so the provisioning job runs it separately. A retry resumes at the failed step. A switched server cannot run provisioning through the agent.
 
 Choose a role before setup starts. The panel keeps all eight positions and marks unused steps as skipped. The scripts read `SOKMO_SERVER_ROLE`.
@@ -72,6 +74,8 @@ New servers switch automatically. On a ready server using root, an owner or admi
 Agent 0.5.0 keeps protocol 1. The `configured` stamp means the required security setup succeeded. This includes apt trust settings, SSH drop-ins, sudoers and removal of the legacy helper. From 0.7.0 the agent also reconciles PostgreSQL peer rules and the `sokmo` map before marking itself configured. Before reloading SSH, the agent checks the configuration, root public key authentication and the agent’s authorized keys path. A failed security change fails package configuration.
 
 **Instance metadata.** Starting in 0.7.1, security setup requires `nftables`. The agent rejects traffic from site UIDs (including SSH shells and background jobs) to `169.254.169.254`, `100.100.100.200` and `fd00:ec2::254` to protect cloud credentials and user-data. Root, `sokmo` and other system accounts keep access. The agent maintains its own `inet sokmo_guard` table alongside ufw. At boot, `sokmo-guard.service` loads `/etc/sokmo-guard.nft`. For an AWS app that needs credentials, configure a dedicated, least-privilege access key instead of using the instance role.
+
+**Loopback.** Agent 0.8.3 extends the same table to cover TCP on `lo` for IPv4 and IPv6. A site UID can initiate connections to its own registered ports, DNS (53) and PostgreSQL (5432). Sites sharing a UID share all its ports. Replies to Caddy pass through connection tracking. Caddy can reach all sites and the panel gets no site exception. Configure and every site apply or removal regenerate the rules under the registry lock.
 
 **Tuning warnings.** Swap, sysctl, PostgreSQL, needrestart, journald, Caddy, the shared slice and each site run independently. A failed step prints a warning and leaves apt usable. The agent atomically replaces `/var/lib/sokmo/tuning.json` (root, 0600) with its version and the current failures. Run `sudo sokmo-agent tuning status` to read one warning per line. The panel reads `tuning_errors` from `version`, shows the details in **Server maintenance** and retries `configure` at most hourly. Correct the listed settings or restore edited files, then wait for the retry or run `sudo sokmo-agent configure`. Successful steps disappear from the report.
 
@@ -271,11 +275,12 @@ See [`templates/README.md`](templates/README.md) for the placeholders, where eac
 `install.sh` installs the panel on its own droplet (decision 0008):
 
 ```shell
-curl -fsSL https://raw.githubusercontent.com/sokmo-io/sokmo/main/ops/install.sh |
-    sudo bash -s -- --domain panel.example.com --email you@example.com
+tag=v0.1.0  # Replace with the reviewed release tag.
+curl -fsSL "https://raw.githubusercontent.com/sokmo-io/sokmo/$tag/ops/install.sh" |
+    sudo bash -s -- --version "$tag" --domain panel.example.com --email you@example.com
 ```
 
-1. Resolves the release (the latest, or `--version v0.1.0`), downloads `sokmo-linux-x86_64.tar.gz` and `SHA256SUMS` from GitHub Releases, and stops unless the SHA-256 sums match.
+1. Resolves the release (the latest, or `--version v0.1.0`), downloads the archive, checksums and signature from GitHub Releases, and requires a valid signature, matching tag and matching SHA-256 digest.
 2. Runs provision steps 01, 02, 05, 06 and 07 from the downloaded release, so the panel server gets the same packages, PostgreSQL, firewall and Caddy as app servers. Step 04 is skipped: the person installing may be logged in with a password. It prints how to run it.
 3. Creates the `sokmo-panel` user and `/home/sokmo-panel/panel/{releases,shared}`, the same layout as a site. It stops (exit 3) if any of those paths, `shared/.env` or `current` is a symlink: the panel and the apps run as `sokmo`, and a root script that followed a planted link would change the file it points to.
 4. Unpacks the release into `releases/<tag>/`, links `shared/storage`.
@@ -290,11 +295,13 @@ Rerunning it upgrades the panel: `.env`, the database and storage are kept.
 The installer expects each GitHub release of Sokmo to carry:
 
 - `sokmo-linux-x86_64.tar.gz`, built on Ubuntu 24.04, holding at its top level `sokmo` (the binary), `public/` (with `public/build/`), `resources/views/` and `ops/` (this directory);
-- `SHA256SUMS`, in `sha256sum` format, with a line for that archive.
+- `SHA256SUMS`, with a `# Sokmo <tag>` comment followed by a `sha256sum` line for that archive
+- `SHA256SUMS.sig`, a detached OpenPGP signature over the complete checksum file.
 
-`.github/workflows/release.yml` builds and publishes both when a `v*` tag that matches `Cargo.toml`'s version is pushed. A tag with a hyphen (`v0.2.0-rc.1`) becomes a prerelease, which `releases/latest` (and so the installer's default) skips.
+`.github/workflows/release.yml` builds and publishes all three files when a `v*` tag that matches `Cargo.toml`'s version is pushed. A tag with a hyphen (`v0.2.0-rc.1`) becomes a prerelease, which `releases/latest` (and so the installer's default) skips.
 
-The checksum file comes from the same release, so it catches a corrupted or truncated download, not a compromised release. The release workflow also records a GitHub build provenance attestation for the archive (`gh attestation verify sokmo-linux-x86_64.tar.gz --repo sokmo-io/sokmo`), but the installer does not check it yet; that is left for v0.2's public installer.
+The installer uses `gpgv` with the [pinned signing key](../SECURITY.md#panel-release-signatures).
+You can also verify build provenance with `gh attestation verify sokmo-linux-x86_64.tar.gz --repo sokmo-io/sokmo`.
 
 ## App build workflows
 

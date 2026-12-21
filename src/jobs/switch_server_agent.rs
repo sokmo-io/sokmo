@@ -23,7 +23,7 @@ impl SwitchServerAgent {
         if !server.can_switch_agent() {
             return Ok(());
         }
-        let (result, meta) = match server_agents::enroll(&*remote, &mut server).await {
+        let (result, meta) = match Box::pin(server_agents::enroll(&*remote, &mut server)).await {
             Ok(()) => {
                 laravel::db::transaction(async |_| server_agents::finish(&mut server).await).await?;
                 ("succeeded", json!({}))

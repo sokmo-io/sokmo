@@ -29,6 +29,7 @@ const server: ServerDetail = {
     name: 'web',
     ip_address: '203.0.113.8',
     ssh_port: 22,
+    host_key_fingerprint: 'SHA256:pinned',
     status: 'waiting',
     provider: 'custom',
     size_label: null,
@@ -45,6 +46,21 @@ const server: ServerDetail = {
 function view(changes: Partial<ServerDetail>) {
     return renderToStaticMarkup(<Show server={{ ...server, ...changes }} sites={[]} steps={[]} can_manage />);
 }
+it('requires an owner to verify an unpinned host before provisioning', () => {
+    const html = view({ host_key_fingerprint: null });
+    expect(html).toContain('ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub');
+    expect(html).toContain('Verify host key');
+    expect(html).toMatch(/<button[^>]+disabled[^>]*>[^<]*(?:<[^>]+>)*Start provisioning/);
+    expect(view({})).toContain('SHA256:pinned');
+    member.role = 'admin';
+    try {
+        const admin = view({ host_key_fingerprint: null });
+        expect(admin).not.toContain('Verify host key');
+        expect(admin).toContain('An owner must verify');
+    } finally {
+        member.role = 'owner';
+    }
+});
 it('opens with the detected provider and submits the selected correction', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const put = vi.spyOn(router, 'put').mockImplementation(() => {});

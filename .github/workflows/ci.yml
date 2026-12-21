@@ -121,6 +121,9 @@ jobs:
             - name: Agent version has a changelog entry
               run: bash scripts/check-agent-changelog.sh
 
+            - name: Verify signed installer downloads
+              run: bash scripts/test-installer.sh
+
             - name: bash -n
               run: |
                   for script in ops/install.sh ops/provision/*.sh ops/provision/health/*.sh; do

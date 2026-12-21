@@ -357,7 +357,7 @@ fn register(host: &impl Host, spec: SiteSpec, records: &[Record], import: bool) 
         uid,
         installed: Default::default(),
     };
-    system::guard(host, records.iter().chain([&record]))?;
+    system::guard(host, records.iter().filter(|r| r.site.id != site.id).chain([&record]))?;
     if old.is_none() {
         record.save(host)?;
     }
@@ -814,8 +814,8 @@ fn unregister(host: &impl Host, records: &[Record], id: u64) -> Result<()> {
         )?;
     } else {
         retire_account(host, record)?;
-        system::guard(host, records.iter().filter(|r| r.site.id != id))?;
     }
+    system::guard(host, records.iter().filter(|r| r.site.id != id))?;
     host.install(&registry::keys_version_path(id), None)?;
     host.install(&registry::path(id), None)?;
     host.install(&marker, None)

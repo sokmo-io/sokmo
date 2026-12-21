@@ -228,8 +228,19 @@ async fn a_server_that_refuses_the_key_fails_at_connect(app: Application) -> lar
 async fn owners_start_provisioning_from_the_server_page(app: Application) -> laravel::Result<()> {
     let queue = laravel::queue::fake();
     let (user, team) = support::owner().await?;
-    let server = Server::factory().provisioning(0).recycle(&team).create().await?;
+    let mut server = Server::factory().provisioning(0).recycle(&team).create().await?;
 
+    app.post(format!("/servers/{}/provision", server.public_id))
+        .acting_as(&user)
+        .json(json!({}))
+        .await
+        .assert_status(422)
+        .assert_invalid_messages(&[("server", "SSH host key")]);
+    queue.assert_nothing_pushed();
+    update!(server {
+        host_key: Some("pinned")
+    })
+    .await?;
     app.post(format!("/servers/{}/provision", server.public_id))
         .acting_as(&user)
         .await
@@ -351,6 +362,7 @@ async fn retry_finishes_provisioning_with_only_the_enrolled_agent(app: Applicati
         let key = app::services::ssh_keys::generate("agent@test")?;
         update!(server {
             status,
+            host_key: Some("pinned"),
             ssh_user: "sokmo",
             ssh_private_key: None::<String>,
             ssh_public_key: None::<String>,

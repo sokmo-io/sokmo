@@ -120,6 +120,8 @@ const verbs: Record<string, Verb> = {
     'server.provision': verb('provisioned', 'provision'),
     'server.connect.expire': verb('removed the unused draft', 'remove the unused draft'),
     'server.delete': verb('removed the server', 'remove the server'),
+    'server.host_key.pin': verb('verified the host key of', 'verify the host key of'),
+    'server.host_key.reset': verb('removed the host key of', 'remove the host key of'),
     'server.host_key': verb('re-trusted the host key of', 're-trust the host key of'),
     'environment.update': verb('changed the environment of', 'change the environment of'),
     set_env: verb('changed the environment of', 'change the environment of'),

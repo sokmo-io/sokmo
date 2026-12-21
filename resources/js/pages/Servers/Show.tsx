@@ -28,6 +28,7 @@ import { RoleChip, RoleChoices } from '@/components/ServerRole';
 import { RackUnit, SetupBar, siteCell, siteRank } from '@/components/ServerRack';
 import { StatusMark } from '@/components/StatusLed';
 import { Time } from '@/components/Time';
+import { usePermissions } from '@/hooks/usePermissions';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { cn } from '@/lib/cn';
 import { formatDateTime, plural } from '@/lib/format';
@@ -88,6 +89,8 @@ export default function ServersShow({
     /** The server-side fix whose command dialog is open. */
     const [fix, setFix] = useState<FixKind | null>(null);
     const canManage = can_manage === true;
+    const owner = usePermissions().role === 'owner';
+    const pinned = Boolean(server.host_key_fingerprint);
 
     const failed = server.status === 'failed';
     const hostKeyMismatch = failed && isHostKeyMismatch(server.provision_error);
@@ -189,7 +192,7 @@ export default function ServersShow({
         }
     }, [server.id, needsSizes]);
 
-    const canRetrust = canManage && Boolean(server.host_key_fingerprint);
+    const canRetrust = owner && pinned;
     const orderedSites = [...sites].sort(
         (a, b) => siteRank(a) - siteRank(b) || a.name.localeCompare(b.name) || a.domain.localeCompare(b.domain),
     );
@@ -281,7 +284,7 @@ export default function ServersShow({
                                 description="Check your recovery options before setup"
                             />
                             <div className="grid gap-3 p-4">
-                                {accessCheck}
+                                {pinned ? accessCheck : <HostKeyCard server={server} mismatch={false} />}
                                 {accessBlocked && (
                                     <p className="text-ui text-attention-fg">
                                         No matching owner key found. Check both copies of your key.
@@ -293,7 +296,7 @@ export default function ServersShow({
                                     </p>
                                 ))}
                                 <ActionBar cancel="/servers" busy={starting}>
-                                    <Button variant="primary" loading={starting} onClick={provision}>
+                                    <Button variant="primary" disabled={!pinned} loading={starting} onClick={provision}>
                                         Continue setup
                                     </Button>
                                 </ActionBar>
@@ -405,6 +408,8 @@ export default function ServersShow({
                     </>
                 }
             />
+
+            {!pinned && <HostKeyCard server={server} mismatch={false} />}
 
             {ready && server.role === 'database' && (
                 <Card as="section">
@@ -527,13 +532,14 @@ export default function ServersShow({
                                     </p>
                                     {canManage ? (
                                         <>
-                                            {accessCheck}
+                                            {pinned && accessCheck}
                                             <FormAlert title="Couldn’t start" messages={startMessages} />
                                             <ActionBar cancel="/servers" busy={starting}>
                                                 <Button
                                                     icon="deploy"
                                                     variant="primary"
                                                     onClick={provision}
+                                                    disabled={!pinned}
                                                     loading={starting}
                                                     loadingText="Starting…"
                                                 >
@@ -614,6 +620,7 @@ export default function ServersShow({
                                             icon="rollback"
                                             variant={hostKeyMismatch ? 'default' : 'primary'}
                                             onClick={provision}
+                                            disabled={!pinned}
                                             loading={starting}
                                             loadingText="Retrying…"
                                         >
@@ -780,9 +787,7 @@ export default function ServersShow({
                 </Card>
             )}
 
-            {(server.provision_started || server.host_key_fingerprint || hostKeyMismatch) && (
-                <HostKeyCard server={server} mismatch={hostKeyMismatch} canManage={canManage} />
-            )}
+            {pinned && <HostKeyCard server={server} mismatch={hostKeyMismatch} />}
 
             {ready && steps.length > 0 && (
                 <Card as="section" aria-label="Setup steps">
@@ -808,15 +813,15 @@ export default function ServersShow({
                             <div className="flex min-w-0 flex-[1_1_320px] flex-col gap-0.5">
                                 <h3 className="text-[13px] font-medium text-fg">Re-trust the SSH host key</h3>
                                 <p className="text-[12.5px] text-fg-muted">
-                                    Sokmo forgets the key it trusts and accepts whatever the server shows next time.
-                                    Only after you rebuilt the server or changed its host keys on purpose.
+                                    After a rebuild or key change, forget the old key and verify the new fingerprint
+                                    before connecting.
                                 </p>
                             </div>
-                            {canManage ? (
+                            {owner ? (
                                 <RetrustButton server={server} mismatch={false} />
                             ) : (
                                 <span className="text-[12.5px] text-fg-muted">
-                                    Only owners and admins can re-trust a host key.
+                                    Only owners can re-trust a host key.
                                 </span>
                             )}
                         </div>
@@ -1757,11 +1762,47 @@ function Maintenance({ server, canManage, sites }: { server: ServerDetail; canMa
     );
 }
 
-/**
- * The SSH host key Sokmo pinned at its first connection. Every later connection must show the
- * same key; re-trusting forgets it, so the next connection pins whatever the server presents.
- */
-function HostKeyCard({ server, mismatch, canManage }: { server: ServerDetail; mismatch: boolean; canManage: boolean }) {
+function VerifyHostKey({ server }: { server: ServerDetail }) {
+    const form = useForm({ fingerprint: '' });
+    return (
+        <form
+            className="grid gap-3 text-ui"
+            onSubmit={(event) => {
+                event.preventDefault();
+                form.post(`/servers/${server.id}/host-key`, { preserveScroll: true });
+            }}
+        >
+            <p>
+                Before Sokmo logs in, run this on the server’s console through your provider. Paste the part starting
+                with SHA256 below.
+            </p>
+            <CommandBox value={FINGERPRINT_COMMAND} label="Copy command" />
+            <Field label="Ed25519 host key fingerprint" error={form.errors.fingerprint}>
+                {({ id, describedBy, invalid }) => (
+                    <TextInput
+                        id={id}
+                        aria-describedby={describedBy}
+                        aria-invalid={invalid}
+                        required
+                        autoComplete="off"
+                        spellCheck={false}
+                        placeholder="SHA256:…"
+                        value={form.data.fingerprint}
+                        onChange={(event) => form.setData('fingerprint', event.target.value)}
+                    />
+                )}
+            </Field>
+            <ActionBar>
+                <Button type="submit" variant="primary" loading={form.processing}>
+                    Verify host key
+                </Button>
+            </ActionBar>
+        </form>
+    );
+}
+
+function HostKeyCard({ server, mismatch }: { server: ServerDetail; mismatch: boolean }) {
+    const owner = usePermissions().role === 'owner';
     const fingerprint = server.host_key_fingerprint;
 
     return (
@@ -1835,21 +1876,20 @@ function HostKeyCard({ server, mismatch, canManage }: { server: ServerDetail; mi
                             </p>
                         )}
                     </div>
+                ) : owner ? (
+                    <VerifyHostKey key={server.id + server.ip_address + server.ssh_port} server={server} />
                 ) : (
-                    <p className="text-[12.5px] text-fg-muted">
-                        No key pinned yet. Sokmo trusts the key the server presents at the next connection and checks it
-                        every time after that.
-                    </p>
+                    <ReadOnlyNote>An owner must verify the SSH host key before Sokmo can connect.</ReadOnlyNote>
                 )}
             </div>
 
             {/* On a mismatch the re-trust is the fix, so it stays here; otherwise it lives in the danger zone. */}
             {fingerprint && mismatch && (
                 <div className="flex flex-col items-start gap-2.5 border-t border-line px-4 py-3.5">
-                    {canManage ? (
+                    {owner ? (
                         <RetrustButton server={server} mismatch />
                     ) : (
-                        <ReadOnlyNote>Only owners and admins can re-trust a host key.</ReadOnlyNote>
+                        <ReadOnlyNote>Only owners can re-trust a host key.</ReadOnlyNote>
                     )}
                 </div>
             )}
@@ -1891,9 +1931,7 @@ function RetrustButton({ server, mismatch }: { server: ServerDetail; mismatch: b
                             Only do this if you rebuilt the server or changed its host keys on purpose.
                         </span>
                         <span className="mt-2 block">
-                            Sokmo forgets the key it trusts now and accepts whatever key the server shows at the next
-                            connection. If someone is intercepting that connection, Sokmo would trust them instead, and
-                            they would see your deploys and .env values.
+                            Sokmo stops connecting until you verify the new fingerprint or run a new connect command.
                         </span>
                         <span className="mt-2 block">
                             Check the fingerprint on the server’s console first:{' '}
@@ -2175,9 +2213,7 @@ function Waiting({ server, reveal }: { server: ServerDetail; reveal: boolean }) 
                         </div>
                     </details>
                 )}
-                {state.host_changed && server.host_key_fingerprint && (
-                    <HostKeyCard server={server} mismatch canManage />
-                )}
+                {state.host_changed && server.host_key_fingerprint && <HostKeyCard server={server} mismatch />}
                 <details className="group border-t border-line">
                     <Summary>Server options</Summary>
                     <div className="flex justify-end gap-2 px-4 pb-4">

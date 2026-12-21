@@ -83,8 +83,7 @@ pub struct Server {
     pub ssh_public_key: Option<String>,
     /// Why the last provisioning run stopped, when it failed...
     pub provision_error: Option<String>,
-    /// The SSH host key Sokmo trusts for this server, `ssh-ed25519 AAAA...`: learned on the first
-    /// successful connection, required on every later one...
+    /// OpenSSH host key from the connect report or verified by an owner before login...
     #[serde(skip)]
     pub host_key: Option<String>,
     /// The pinned key's `SHA256:...` fingerprint, to compare with the server's console...
@@ -267,6 +266,10 @@ impl ServerPolicy {
 
     pub async fn provision(user: &User, server: &Server) -> laravel::Result<Access> {
         team_access(user, server.team_id, TeamRole::can_manage).await
+    }
+
+    pub async fn pin_host_key(user: &User, server: &Server) -> laravel::Result<Access> {
+        team_access(user, server.team_id, |role| role == TeamRole::Owner).await
     }
 
     pub async fn confirm_report(user: &User, server: &Server) -> laravel::Result<Access> {

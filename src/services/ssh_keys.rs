@@ -6,8 +6,7 @@
 //! `servers.agent_private_key`. Each touches disk only as a mode-600
 //! temporary file while a command runs (see [`crate::services::remote`]).
 //!
-//! It also reads the server's own host key, which Sokmo pins on first contact: [`known_host_key`]
-//! takes it from the `known_hosts` line `ssh` wrote, and [`fingerprint`] gives the `SHA256:...` form
+//! [`known_host_key`] reads a candidate from ssh-keyscan. [`fingerprint`] gives the `SHA256:...` form
 //! that `ssh-keygen -l` prints on the server.
 
 use base64ct::{Base64, Base64Unpadded, Encoding};
