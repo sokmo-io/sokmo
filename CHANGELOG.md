@@ -12,6 +12,9 @@ zone. Uptime days stay in UTC.
 
 Two sites saved at the same moment can no longer both claim the same domain or alias.
 
+Once a day, Sokmo deletes Diary entries and deployments older than one year, and GitHub webhook records older than
+30 days. Each site always keeps its last 50 deployments, and releases on your servers are not touched.
+
 Sites show their own favicon in the site list, the overview, the site page and the command palette. Sokmo fetches
 it after each deploy and once a day; a site without one shows its runtime's mark.
 

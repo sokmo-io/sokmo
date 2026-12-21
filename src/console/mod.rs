@@ -3,7 +3,7 @@ mod install;
 use laravel::schedule::{self, Schedule};
 use laravel::time::ToSpan;
 
-use crate::actions::{connect, favicons, health, metrics, recovery};
+use crate::actions::{connect, favicons, health, metrics, recovery, retention};
 use crate::jobs::CheckSites;
 
 #[schedule::tasks]
@@ -21,6 +21,12 @@ fn schedule(schedule: &mut Schedule) {
         .name("sites.prune-uptime-days")
         .daily()
         .without_overlapping_for(5.minutes());
+
+    schedule
+        .call(retention::delete_old_history)
+        .name("panel.delete-old-history")
+        .daily()
+        .without_overlapping_for(1.hour());
 
     schedule
         .call(check_sites)

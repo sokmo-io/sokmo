@@ -1,0 +1,133 @@
+//! Deletes history nobody needs any more, once a day. Releases, and the files on the servers, are not touched.
+
+use laravel::db;
+use laravel::time::{Dates, Timestamp, ToSpan};
+
+use crate::models::{GitHubDelivery, RELEASES_KEPT};
+
+/// A year of the Diary answers who changed what, and when.
+pub const AUDIT_LOGS_KEPT_YEARS: i64 = 1;
+
+/// The same year as the Diary, whose entries link to their deployment.
+pub const DEPLOYMENTS_KEPT_YEARS: i64 = 1;
+
+/// A site that is rarely deployed still shows its last deployments, whatever their age.
+pub const DEPLOYMENTS_KEPT_PER_SITE: i64 = 50;
+
+/// Deliveries are only recorded to ignore repeats, and GitHub can repeat one for just a few days.
+pub const GITHUB_DELIVERIES_KEPT_DAYS: i64 = 30;
+
+/// Each batch is its own statement, so a large first run does not hold its locks for long.
+const BATCH: u64 = 1_000;
+
+/// Each table is on its own: one that fails is logged, and the others are still cleaned up.
+pub async fn delete_old_history() -> laravel::Result<()> {
+    let now = laravel::now();
+    let year_old_logs = now.minus(AUDIT_LOGS_KEPT_YEARS.years()).timestamp();
+    let year_old_deployments = now.minus(DEPLOYMENTS_KEPT_YEARS.years()).timestamp();
+    let old_deliveries = now.minus(GITHUB_DELIVERIES_KEPT_DAYS.days()).timestamp();
+
+    log("audit_logs", delete_audit_logs(year_old_logs).await);
+    log("deployments", delete_deployments(year_old_deployments).await);
+    log("github_deliveries", delete_github_deliveries(old_deliveries).await);
+    Ok(())
+}
+
+fn log(table: &str, deleted: laravel::Result<u64>) {
+    match deleted {
+        Ok(0) => {}
+        Ok(rows) => tracing::info!(table, rows, "deleted old history"),
+        Err(error) => tracing::error!(table, %error, "could not delete old history"),
+    }
+}
+
+/// Goes team by team, because every index on the table starts with the team.
+async fn delete_audit_logs(before: Timestamp) -> laravel::Result<u64> {
+    let batch = i64::try_from(BATCH)?;
+    let mut total = 0;
+    loop {
+        let deleted = db::query!(
+            "DELETE FROM audit_logs WHERE id IN (
+                SELECT old.id FROM teams
+                CROSS JOIN LATERAL (
+                    SELECT id FROM audit_logs
+                    WHERE team_id = teams.id AND created_at < {before}
+                    ORDER BY created_at
+                    LIMIT {batch}
+                ) AS old
+                LIMIT {batch}
+            )"
+        )
+        .delete()
+        .await?;
+        total += deleted;
+        if deleted < BATCH {
+            return Ok(total);
+        }
+    }
+}
+
+/// Steps go with their deployment. The last attempt of each release a site can still go back to
+/// stays: without it a failed release looks untried and a healthy one cannot be rolled back to.
+async fn delete_deployments(before: Timestamp) -> laravel::Result<u64> {
+    let batch = i64::try_from(BATCH)?;
+    let last_kept = DEPLOYMENTS_KEPT_PER_SITE - 1;
+    let releases_kept = i64::try_from(RELEASES_KEPT)?;
+    let mut total = 0;
+    loop {
+        let deleted = db::query!(
+            "DELETE FROM deployments WHERE id IN (
+                SELECT old.id FROM sites
+                CROSS JOIN LATERAL (
+                    SELECT created_at, id FROM deployments
+                    WHERE site_id = sites.id
+                    ORDER BY created_at DESC, id DESC
+                    OFFSET {last_kept} LIMIT 1
+                ) AS last_kept
+                CROSS JOIN LATERAL (
+                    SELECT ARRAY(
+                        SELECT MAX(id) FROM deployments
+                        WHERE release_id IN (
+                            SELECT id FROM releases
+                            WHERE site_id = sites.id
+                            ORDER BY created_at DESC, id DESC
+                            LIMIT {releases_kept}
+                        )
+                        GROUP BY release_id
+                    ) AS ids
+                ) AS last_attempts
+                CROSS JOIN LATERAL (
+                    SELECT id FROM deployments
+                    WHERE site_id = sites.id
+                        AND created_at < {before}
+                        AND (created_at, id) < (last_kept.created_at, last_kept.id)
+                        AND status NOT IN ('queued', 'running')
+                        AND id <> ALL (last_attempts.ids)
+                    LIMIT {batch}
+                ) AS old
+                LIMIT {batch}
+            )"
+        )
+        .delete()
+        .await?;
+        total += deleted;
+        if deleted < BATCH {
+            return Ok(total);
+        }
+    }
+}
+
+async fn delete_github_deliveries(before: Timestamp) -> laravel::Result<u64> {
+    let mut total = 0;
+    loop {
+        let deleted = GitHubDelivery::query()
+            .filter(GitHubDelivery::created_at.lt(before))
+            .limit(BATCH)
+            .delete()
+            .await?;
+        total += deleted;
+        if deleted < BATCH {
+            return Ok(total);
+        }
+    }
+}
