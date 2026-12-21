@@ -376,10 +376,10 @@ it('uses the saved Sites sort only without a URL sort and remembers explicit cho
     const response = open('/sites?sort=name&status=up');
     expect(response.getAttribute('aria-pressed')).toBe('false');
     expect(localStorage.getItem('sokmo:sites-sort')).toBe('response');
-    click('Deployed');
+    click('Last deploy');
     expect(location.search).toBe('?sort=deploy&status=up');
     expect(localStorage.getItem('sokmo:sites-sort')).toBe('deploy');
-    click('Deployed');
+    click('Last deploy');
     expect(location.search).toBe('?sort=problems&status=up');
     expect(localStorage.length).toBe(0);
 });
