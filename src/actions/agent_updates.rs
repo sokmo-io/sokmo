@@ -60,6 +60,21 @@ fn last_words(lines: &[String]) -> String {
         .unwrap_or_default()
 }
 
+/// [`keep_current`] for an action a person just asked for: update now instead of waiting for the
+/// hourly retry, so a grant or a setup does not fail because an earlier try came too soon.
+pub async fn keep_current_now(
+    connection: &Connection,
+    server: &mut Server,
+) -> laravel::Result<Option<(u64, u64, u64)>> {
+    if server.agent_update_tried_at.is_some() {
+        update!(server {
+            agent_update_tried_at: None
+        })
+        .await?;
+    }
+    keep_current(connection, server).await
+}
+
 /// Reads the server's agent version and updates the agent when it is older than the panel
 /// needs, or retries `configure` after a security failure or tuning warning.
 /// Returns the version the server runs afterwards. Servers still on root are left alone.

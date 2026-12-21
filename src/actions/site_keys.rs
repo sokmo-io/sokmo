@@ -63,7 +63,7 @@ pub async fn sync_over(connection: &Connection, server: &mut Server, site: &Site
         ));
     }
     // The agent first: an update can take minutes, and the list must be read after it.
-    let helper = crate::actions::agent_updates::keep_current(connection, server).await?;
+    let helper = crate::actions::agent_updates::keep_current_now(connection, server).await?;
     if helper.is_none_or(|found| found < agent::REQUIRED_AGENT) || server.agent_update_error.is_some() {
         return Err(laravel::Error::msg(server.agent_update_error.clone().unwrap_or_else(
             || "This server's sokmo-agent is too old for SSH access. Sokmo updates it within the hour.".to_owned(),

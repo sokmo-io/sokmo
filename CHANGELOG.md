@@ -33,7 +33,8 @@ Work towards v0.1. Everything below has been tested end to end on DigitalOcean d
   running and failed jobs, with retry and delete) and Settings.
 - Developer SSH access per site, revoked instantly.
 - A site can keep its database on a database server, reached over the private network (or over the internet
-  with TLS), with access limited to the app server's address.
+  with TLS), with access limited to the app server's address. Developers tunnel to it through the app server,
+  and only to that database.
 
 ### Deploys
 
