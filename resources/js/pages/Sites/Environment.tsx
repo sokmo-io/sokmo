@@ -1,3 +1,4 @@
+import { Tip } from '@/components/Tip';
 import { ActionBar } from '@/components/ActionBar';
 import { usePermissions } from '@/hooks/usePermissions';
 import { http, router, useForm } from '@inertiajs/react';
@@ -144,30 +145,34 @@ function EnvironmentValue({ siteId, entry, canManage }: { siteId: string; entry:
                 </span>
             </span>
             {canManage && !secret && (
-                <span className="flex shrink-0 items-center gap-1">
+                <span className="relative flex shrink-0 items-center gap-1">
                     <span className="w-7">
                         {shown && (
-                            <CopyButton
-                                value={value}
-                                variant="invisible"
-                                label={`Copy value of ${entry.key}`}
-                                className="tap-compact w-7 gap-0 px-0 pointer-coarse:h-8! [&_.grid]:sr-only"
-                            />
+                            <Tip text="Copy value">
+                                <CopyButton
+                                    value={value}
+                                    variant="invisible"
+                                    label={`Copy value of ${entry.key}`}
+                                    className="tap-compact w-7 gap-0 px-0 pointer-coarse:h-8! [&_.grid]:sr-only"
+                                />
+                            </Tip>
                         )}
                     </span>
-                    <Button
-                        variant="invisible"
-                        size="sm"
-                        className="tap-compact w-7 px-0 pointer-coarse:h-8!"
-                        aria-label={`${shown ? 'Hide' : 'Show'} value of ${entry.key}`}
-                        aria-busy={pending}
-                        onClick={(event) => void toggle(event.detail > 0)}
-                    >
-                        <span className="relative block">
-                            <Eye size={15} />
-                            {shown && <span className="absolute top-1/2 left-0 h-px w-full rotate-45 bg-current" />}
-                        </span>
-                    </Button>
+                    <Tip text={shown ? 'Hide value' : 'Show value'}>
+                        <Button
+                            variant="invisible"
+                            size="sm"
+                            className="tap-compact w-7 px-0 pointer-coarse:h-8!"
+                            aria-label={`${shown ? 'Hide' : 'Show'} value of ${entry.key}`}
+                            aria-busy={pending}
+                            onClick={(event) => void toggle(event.detail > 0)}
+                        >
+                            <span className="relative block">
+                                <Eye size={15} />
+                                {shown && <span className="absolute top-1/2 left-0 h-px w-full rotate-45 bg-current" />}
+                            </span>
+                        </Button>
+                    </Tip>
                 </span>
             )}
         </>
@@ -357,6 +362,13 @@ export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase }: Sit
                 <p className="max-w-[70ch] text-[12.5px] text-fg-muted">
                     Config values can be shown, and each look goes in the Diary. Secret values are never shown again.
                     The app reads changes when it restarts.
+                    {canManage && (
+                        <span className="touch-only">
+                            {' '}
+                            Tap the eye to show or hide a Config value. The copy button appears while the value is
+                            visible.
+                        </span>
+                    )}
                 </p>
                 {deploy && (
                     <ConfirmButton

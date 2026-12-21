@@ -45,7 +45,7 @@ export function Kpi({
     mono = false,
     className,
 }: {
-    label: string;
+    label: ReactNode;
     tone?: KpiTone;
     /** A 14 px line icon in front of the label, in the tone's colour. */
     icon?: IconSource;

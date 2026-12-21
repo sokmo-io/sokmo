@@ -1,4 +1,5 @@
-import { passed } from '@/lib/health';
+import { Tip } from '@/components/Tip';
+import { medianTip, p95Tip, passed } from '@/lib/health';
 import { cn } from '@/lib/cn';
 import { timeAgo } from '@/lib/format';
 import type { HealthCheck } from '@/types/models';
@@ -151,14 +152,18 @@ export function Pulse({ checks, slots = 60, variant = 'full', height: compactHei
                     )}
                 </span>
                 {p50 !== null && (
-                    <span>
-                        p50 <b className="font-medium text-fg">{p50}</b> ms
-                    </span>
+                    <Tip text={medianTip}>
+                        <span>
+                            p50 <b className="font-medium text-fg">{p50}</b> ms
+                        </span>
+                    </Tip>
                 )}
                 {p95 !== null && (
-                    <span>
-                        p95 <b className="font-medium text-fg">{p95}</b> ms
-                    </span>
+                    <Tip text={p95Tip}>
+                        <span>
+                            p95 <b className="font-medium text-fg">{p95}</b> ms
+                        </span>
+                    </Tip>
                 )}
                 {last && (
                     <span className="max-sm:basis-full">
@@ -175,6 +180,11 @@ export function Pulse({ checks, slots = 60, variant = 'full', height: compactHei
                 )}
             </figcaption>
             {strip}
+            {p50 !== null && (
+                <p className="touch-only text-xs text-fg-muted">
+                    p50 · {medianTip}. p95 · {p95Tip}.
+                </p>
+            )}
             <div aria-hidden="true" className="flex justify-between font-mono text-[10.5px] text-fg-subtle">
                 <span>
                     {recent.length < slots ? `${recent.length} of ${slots} checks so far` : `${slots} checks ago`}

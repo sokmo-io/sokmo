@@ -1,3 +1,4 @@
+import { Tip } from '@/components/Tip';
 import { ActionBar } from '@/components/ActionBar';
 import { router, useForm } from '@inertiajs/react';
 import { Check, Mcp, Plus, Token } from '@/components/icons';
@@ -22,14 +23,18 @@ import type { AgentsIndexPageProps, ConnectedApp } from '@/types/pages';
 /** A scope as E's tiny mono chip; admin is set in amber because it can change the most. */
 function Scope({ scope }: { scope: TokenScope }) {
     return (
-        <span
-            className={cn(
-                'inline-flex h-[17px] items-center rounded-[3px] border px-[5px] font-mono text-[10px] leading-none',
-                scope === 'admin' ? 'border-attention-line text-attention-fg' : 'border-line-strong/70 text-fg-muted',
-            )}
-        >
-            {scope}
-        </span>
+        <Tip text={SCOPES.find((option) => option.value === scope)!.description}>
+            <span
+                className={cn(
+                    'inline-flex h-[17px] items-center rounded-[3px] border px-[5px] font-mono text-[10px] leading-none',
+                    scope === 'admin'
+                        ? 'border-attention-line text-attention-fg'
+                        : 'border-line-strong/70 text-fg-muted',
+                )}
+            >
+                {scope}
+            </span>
+        </Tip>
     );
 }
 
@@ -207,6 +212,13 @@ export default function AgentsIndex({ grants, tokens, mcp_url, tools, can_manage
             )}
 
             <ConnectClient url={mcp_url} />
+            <div className="touch-only space-y-1 text-xs text-fg-muted">
+                {SCOPES.map(({ value, label, description }) => (
+                    <p key={value}>
+                        <strong className="font-medium text-fg">{label}</strong> · {description}
+                    </p>
+                ))}
+            </div>
 
             <Card as="section" aria-labelledby="apps-title">
                 <CardHeader id="apps-title" title="Connected apps" icon="agent" />
@@ -394,10 +406,13 @@ function TokenRow({ token, revoke }: { token: AccessToken; revoke: ReactNode }) 
                     {token.last_used_at ? (
                         <>
                             {recent && (
-                                <i
-                                    aria-hidden="true"
-                                    className="mr-1.5 inline-block size-1.5 rounded-full bg-current align-middle"
-                                />
+                                <Tip text="Used in the last hour">
+                                    <span
+                                        role="img"
+                                        aria-label="Recent activity"
+                                        className="mr-1.5 inline-block size-1.5 rounded-full bg-current align-middle"
+                                    />
+                                </Tip>
                             )}
                             <Time at={token.last_used_at} prefix="used " />
                         </>

@@ -155,3 +155,20 @@ it('defaults from both the key and URL, while keeping an explicit override for t
     enter(key, 'redis_url');
     expect(selected()).toBe('secret');
 });
+
+it('describes show, hide and copy without exposing the value in a tip', async () => {
+    vi.spyOn(http.getClient(), 'request').mockResolvedValue(response);
+    render();
+    const eye = show();
+    const tip = () => document.querySelector('[role=tooltip]');
+    act(() => eye.focus());
+    expect(tip()?.textContent).toBe('Show value');
+    await act(async () => eye.click());
+    expect(tip()?.textContent).toBe('Hide value');
+    const copy = Array.from(document.querySelectorAll('button')).find((button) =>
+        button.textContent?.includes('Copy value of APP_ENV'),
+    )!;
+    act(() => copy.focus());
+    expect(tip()?.textContent).toBe('Copy value');
+    expect(copy.getAttribute('aria-describedby')).toBe(tip()?.id);
+});

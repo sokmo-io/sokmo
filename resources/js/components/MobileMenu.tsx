@@ -1,3 +1,4 @@
+import { Tip } from '@/components/Tip';
 import { router } from '@inertiajs/react';
 import { useEffect, useState, type MouseEvent, type ReactNode } from 'react';
 
@@ -45,15 +46,18 @@ interface MobileMenuProps {
 export function MobileMenu({ open, onClose, title, children }: MobileMenuProps) {
     return (
         <Dialog open={open} onClose={onClose} title={title} className="more-sheet">
-            <button
-                type="button"
-                data-autofocus
-                aria-label="Close menu"
-                onClick={onClose}
-                className="absolute top-4 right-3 grid size-11 place-items-center rounded-md"
-            >
-                <X size={18} />
-            </button>
+            <Tip text="Close menu">
+                <button
+                    type="button"
+                    data-autofocus
+                    aria-label="Close menu"
+                    onClick={onClose}
+                    className="touch-label absolute top-4 right-3 grid size-11 place-items-center rounded-md"
+                >
+                    <X size={18} />
+                    <span className="touch-only">Close</span>
+                </button>
+            </Tip>
             {children}
         </Dialog>
     );

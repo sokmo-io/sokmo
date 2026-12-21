@@ -1,21 +1,11 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useState, type CSSProperties, type ReactNode, type Ref } from 'react';
 
 import { cn } from '@/lib/cn';
 import { keyboardInput } from '@/lib/motion';
 
-/*
- * Tooltip timing, shared by every tooltip in the panel: the first one
- * waits a moment (the stylesheet's --tip-delay) and fades in; while one is
- * open, or for a short while after it closes, the next opens at once with
- * no motion. A tooltip shown by keyboard focus is instant too.
- */
 let openTips = 0;
 let closedAt = -Infinity;
 const WARM_MS = 400;
-
-function warm(): boolean {
-    return openTips > 0 || performance.now() - closedAt < WARM_MS || keyboardInput();
-}
 
 interface TooltipProps {
     children: ReactNode;
@@ -25,27 +15,52 @@ interface TooltipProps {
     origin?: 'bottom' | 'left';
     /** How long the first tooltip waits, in ms. */
     delay?: number;
+    id?: string;
+    focus?: boolean;
+    ref?: Ref<HTMLDivElement>;
 }
 
-/** A visual tooltip shell (aria-hidden: its target carries the accessible name). Mount it while it shows. */
-export function Tooltip({ children, className, style, origin = 'bottom', delay = 250 }: TooltipProps) {
-    const [instant] = useState(warm);
+/** Without an id the shell is visual only, as on the sidebar and charts. */
+export function Tooltip({
+    children,
+    className,
+    style,
+    origin = 'bottom',
+    delay = 250,
+    id,
+    focus = keyboardInput(),
+    ref,
+}: TooltipProps) {
+    const [warm] = useState(() => openTips > 0 || performance.now() - closedAt < WARM_MS);
+    const [elapsed, setElapsed] = useState(false);
+    const instant = focus || warm;
+    const visible = instant || !delay || elapsed;
+
+    // A pointer passing through before the delay expires shouldn't warm the next tip.
     useEffect(() => {
+        if (!visible) {
+            const timer = window.setTimeout(() => setElapsed(true), delay);
+            return () => window.clearTimeout(timer);
+        }
         openTips += 1;
         return () => {
             openTips -= 1;
             closedAt = performance.now();
         };
-    }, []);
+    }, [delay, visible]);
+
+    if (!visible) return null;
     return (
         <div
-            aria-hidden="true"
+            ref={ref}
+            id={id}
+            role={id ? 'tooltip' : undefined}
+            aria-hidden={id ? undefined : true}
             data-instant={instant ? '' : undefined}
             className={cn('ui-tip-in', className)}
             style={
                 {
                     '--tip-origin': origin === 'left' ? 'left center' : 'bottom center',
-                    '--tip-delay': `${delay}ms`,
                     ...style,
                 } as CSSProperties
             }

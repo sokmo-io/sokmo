@@ -1,3 +1,4 @@
+import { Tip } from '@/components/Tip';
 import { ListOrigin } from '@/components/PageHeader';
 import { Link, router, usePage } from '@inertiajs/react';
 import { useCallback, useEffect, useState, type ContextType, type ReactNode } from 'react';
@@ -330,15 +331,18 @@ function TopBar({ slotRef, title }: { slotRef: (element: HTMLElement | null) => 
                     <span className="num text-[11px] text-fg-muted">{state}</span>
                 </Link>
             )}
-            <button
-                type="button"
-                onClick={() => setShortcutSheet(true)}
-                aria-label="Keyboard shortcuts and help"
-                aria-keyshortcuts="?"
-                className="ui-press grid size-8 place-items-center rounded-md border border-line bg-panel text-fg-2 hover:border-line-strong hover:text-fg"
-            >
-                <Help size={16} aria-hidden="true" />
-            </button>
+            <Tip text="Keyboard shortcuts and help">
+                <button
+                    type="button"
+                    onClick={() => setShortcutSheet(true)}
+                    aria-label="Keyboard shortcuts and help"
+                    aria-keyshortcuts="?"
+                    className="touch-label ui-press grid size-8 place-items-center rounded-md border border-line bg-panel text-fg-2 hover:border-line-strong hover:text-fg"
+                >
+                    <Help size={16} aria-hidden="true" />
+                    <span className="touch-only">Shortcuts and help</span>
+                </button>
+            </Tip>
         </header>
     );
 }

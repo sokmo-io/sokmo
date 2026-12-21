@@ -231,22 +231,38 @@ it('polls during removal and requires fresh confirmation after a failed deletion
     expect(dialog.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked).toBe(false);
 });
 
+const listedSite = {
+    id: 'shop',
+    name: 'Store',
+    domain: 'shop.test',
+    runtime: 'go',
+    status: 'up',
+    server_id: 'web',
+    server_name: 'web',
+    repository: 'team/shop',
+} as const;
+it('explains the response sort and how to return to problems first', () => {
+    page.url = '/sites';
+    act(() => root.render(<SitesIndex sites={[listedSite]} />));
+    const button = document.querySelector<HTMLButtonElement>('button[aria-label="Response time"]')!;
+    expect(button.textContent).toBe('Resp.');
+    expect(button.hasAttribute('title')).toBe(false);
+    act(() => button.focus());
+    expect(document.querySelector('[role=tooltip]')?.textContent).toBe('Sort by response time, slowest first');
+    act(() => button.click());
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    expect(document.querySelector('[role=tooltip]')?.textContent).toBe(
+        'Sorted slowest first. Press to sort problems first',
+    );
+    act(() => button.click());
+});
+
 it('polls the list for removing sites and shows the outcome', () => {
     page.url = '/sites';
-    const site = {
-        id: 'shop',
-        name: 'Store',
-        domain: 'shop.test',
-        runtime: 'go',
-        status: 'up',
-        server_id: 'web',
-        server_name: 'web',
-        repository: 'team/shop',
-    } as const;
-    act(() => root.render(<SitesIndex sites={[{ ...site, removing: true }]} />));
+    act(() => root.render(<SitesIndex sites={[{ ...listedSite, removing: true }]} />));
     expect(document.body.textContent).toContain('Removing…');
     expect(startPoll).toHaveBeenCalled();
-    act(() => root.render(<SitesIndex sites={[{ ...site, removal_error: 'SSH failed' }]} />));
+    act(() => root.render(<SitesIndex sites={[{ ...listedSite, removal_error: 'SSH failed' }]} />));
     expect(document.body.textContent).toContain('Deletion failed');
     expect(document.body.textContent).toContain('SSH failed');
     act(() => root.render(<SitesIndex sites={[]} />));

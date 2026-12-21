@@ -1,3 +1,4 @@
+import { Tip } from '@/components/Tip';
 import { useId, useState, type KeyboardEvent, type ReactNode } from 'react';
 
 import { Minus, Plus, X } from '@/components/icons';
@@ -309,15 +310,18 @@ export function ChipsField({
                                     </span>
                                 )}
                                 <span className="min-w-0 [overflow-wrap:anywhere]">{item}</span>
-                                <button
-                                    type="button"
-                                    onClick={() => onChange(items.filter((_, i) => i !== index))}
-                                    disabled={disabled}
-                                    aria-label={`Remove ${item}`}
-                                    className="grid size-6 shrink-0 place-items-center rounded-full text-fg-muted hover:bg-hover hover:text-fg disabled:opacity-50 pointer-coarse:size-8"
-                                >
-                                    <X size={14} aria-hidden="true" />
-                                </button>
+                                <Tip text={`Remove ${item}`}>
+                                    <button
+                                        type="button"
+                                        onClick={() => onChange(items.filter((_, i) => i !== index))}
+                                        disabled={disabled}
+                                        aria-label={`Remove ${item}`}
+                                        className="touch-label grid size-6 shrink-0 place-items-center rounded-full text-fg-muted hover:bg-hover hover:text-fg disabled:opacity-50 pointer-coarse:size-8"
+                                    >
+                                        <X size={14} aria-hidden="true" />
+                                        <span className="touch-only">Remove</span>
+                                    </button>
+                                </Tip>
                             </li>
                         );
                     })}
@@ -455,33 +459,37 @@ export function Stepper({ label, value, min, max, onChange, hint, error, disable
                 }
                 className="flex h-8 w-fit items-stretch divide-x divide-line-strong/80 overflow-hidden rounded-md border border-line-strong/80 pointer-coarse:h-10"
             >
-                <button
-                    type="button"
-                    onClick={() => step(-1)}
-                    disabled={disabled || value <= min}
-                    aria-label={`Fewer ${unit[1]}`}
-                    aria-invalid={Boolean(error) || undefined}
-                    className={buttonClass}
-                >
-                    <Minus size={14} aria-hidden="true" />
-                </button>
+                <Tip text={`Fewer ${unit[1]}`}>
+                    <button
+                        type="button"
+                        onClick={() => step(-1)}
+                        disabled={disabled || value <= min}
+                        aria-label={`Fewer ${unit[1]}`}
+                        aria-invalid={Boolean(error) || undefined}
+                        className={buttonClass}
+                    >
+                        <Minus size={14} aria-hidden="true" />
+                    </button>
+                </Tip>
                 <output
                     aria-live="polite"
-                    className="num grid min-w-12 place-items-center bg-sunken px-2 text-[12.5px] font-medium"
+                    className="num flex min-w-12 items-center justify-center gap-1 bg-sunken px-2 text-[12.5px] font-medium"
                 >
                     {value}
-                    <span className="sr-only"> {value === 1 ? unit[0] : unit[1]}</span>
+                    <span className="sr-only pointer-coarse:not-sr-only"> {value === 1 ? unit[0] : unit[1]}</span>
                 </output>
-                <button
-                    type="button"
-                    onClick={() => step(1)}
-                    disabled={disabled || value >= max}
-                    aria-label={`More ${unit[1]}`}
-                    aria-invalid={Boolean(error) || undefined}
-                    className={buttonClass}
-                >
-                    <Plus size={14} aria-hidden="true" />
-                </button>
+                <Tip text={`More ${unit[1]}`}>
+                    <button
+                        type="button"
+                        onClick={() => step(1)}
+                        disabled={disabled || value >= max}
+                        aria-label={`More ${unit[1]}`}
+                        aria-invalid={Boolean(error) || undefined}
+                        className={buttonClass}
+                    >
+                        <Plus size={14} aria-hidden="true" />
+                    </button>
+                </Tip>
             </div>
             {hint && (
                 <p id={`${id}-hint`} className="text-[11.5px] leading-normal text-fg-muted">

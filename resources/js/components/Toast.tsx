@@ -1,3 +1,4 @@
+import { Tip } from '@/components/Tip';
 import { usePage } from '@inertiajs/react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 
@@ -133,14 +134,17 @@ export function Toast({ kind, message, onDismiss }: ToastProps) {
                 </span>
                 <span className="text-[12.5px] leading-snug text-fg [overflow-wrap:anywhere]">{message}</span>
             </p>
-            <button
-                type="button"
-                onClick={leave}
-                aria-label="Dismiss"
-                className="ui-press grid size-7 shrink-0 place-items-center rounded-md text-fg-2 hover:bg-hover hover:text-fg pointer-coarse:size-10"
-            >
-                <X size={14} aria-hidden="true" />
-            </button>
+            <Tip text="Dismiss">
+                <button
+                    type="button"
+                    onClick={leave}
+                    aria-label="Dismiss"
+                    className="touch-label ui-press grid size-7 shrink-0 place-items-center rounded-md text-fg-2 hover:bg-hover hover:text-fg pointer-coarse:size-10"
+                >
+                    <X size={14} aria-hidden="true" />
+                    <span className="touch-only">Dismiss</span>
+                </button>
+            </Tip>
         </li>
     );
 }

@@ -1,6 +1,10 @@
 import { formatClock, shortSha } from './format';
 import type { DeploymentRow, HealthCheck } from '@/types/models';
 
+export const medianTip = 'Median: half of checks answered faster than this';
+export const medianUpTip = "Median response time of each site's /up health check";
+export const p95Tip = '95% of checks answered faster than this';
+
 // Match the health monitor and daily uptime calculation.
 export function passed(check: Pick<HealthCheck, 'status_code'>) {
     return check.status_code === 200;
