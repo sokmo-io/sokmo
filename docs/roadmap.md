@@ -1,6 +1,6 @@
 # Roadmap
 
-> Updated 2026-12-21. Each version is published only after it has been used on real apps.
+> Updated 2026-12-21. Each version is published only after it has been used on real apps. Each item is tracked as an issue on the [roadmap board](https://github.com/orgs/sokmo-io/projects/2).
 
 ## v0.1: own use
 

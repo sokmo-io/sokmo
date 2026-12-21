@@ -112,7 +112,7 @@ The code is a Cargo workspace:
 | **v0.2** (first public release) | Laravel PHP sites, backups to S3-compatible storage with restore, monitoring and alerts, DigitalOcean droplets from the API, a one-line installer and self-update, and the rest of the MCP tools |
 | **v0.3** | Several servers per site with a load balancer, a preview environment for each pull request, and teams with roles |
 
-Details are in [`docs/roadmap.md`](docs/roadmap.md).
+Every planned feature is an issue on the public [roadmap board](https://github.com/orgs/sokmo-io/projects/2), grouped by version in its [By version](https://github.com/orgs/sokmo-io/projects/2/views/3) view. Details are in [`docs/roadmap.md`](docs/roadmap.md).
 
 ## Documentation
 
