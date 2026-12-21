@@ -39,12 +39,14 @@ pub struct Recovered {
 }
 
 pub async fn recover_lost_runs() -> laravel::Result<Recovered> {
-    interrupted_revocations().await?;
+    // Each pass builds a large future (transactions and notifications). Box them so debug
+    // builds of the scheduler do not overflow the worker thread's stack.
+    Box::pin(interrupted_revocations()).await?;
     Ok(Recovered {
-        deployments: lost_deployments().await?,
-        setups: lost_setups().await?,
-        removals: lost_removals().await?,
-        provisions: lost_provisions().await?,
+        deployments: Box::pin(lost_deployments()).await?,
+        setups: Box::pin(lost_setups()).await?,
+        removals: Box::pin(lost_removals()).await?,
+        provisions: Box::pin(lost_provisions()).await?,
     })
 }
 
