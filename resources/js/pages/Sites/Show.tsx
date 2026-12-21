@@ -604,11 +604,11 @@ export default function SitesShow({
                                     <h2 id="uptime-title" className="text-title">
                                         Uptime
                                     </h2>
-                                    <span className="text-[12px] text-fg-muted">{uptime_days.length} days</span>
+                                    <span className="text-[12px] text-fg-muted">{uptime_days.length} days (UTC)</span>
                                 </div>
                                 <Heatmap
                                     days={uptime_days}
-                                    label={`Daily uptime for the last ${uptime_days.length} days`}
+                                    label={`Daily uptime for the last ${uptime_days.length} days (UTC)`}
                                 />
                             </Card>
                         )}

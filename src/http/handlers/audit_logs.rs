@@ -30,9 +30,14 @@ struct Entry {
     meta: Option<AuditDetail>,
 }
 
-pub async fn index(Authenticated(user): Authenticated<User>, Query(filters): Query<Filters>) -> laravel::Result<Page> {
+pub async fn index(
+    Authenticated(user): Authenticated<User>,
+    Query(filters): Query<Filters>,
+    request: Request,
+) -> laravel::Result<Page> {
     let team = Team::current(&user).await?;
     let team_id = team.id;
+    let now = daily::local_now(&request);
     let mut logs = AuditLog::query().filter(AuditLog::team_id.eq(team_id));
     if let Some(actor) = filters.actor {
         logs = logs.filter(AuditLog::actor_type.eq(actor));
@@ -85,7 +90,7 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(filters): Que
         props! {
             entries => inertia::merge(entries),
             next_page,
-            activity => inertia::lazy(async move || daily::audit_activity(team_id).await),
+            activity => inertia::lazy(async move || daily::audit_activity(team_id, &now).await),
         },
     ))
 }

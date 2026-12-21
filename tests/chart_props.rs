@@ -148,6 +148,119 @@ async fn the_overview_has_deploys_per_day_for_the_last_14_days(app: Application)
 }
 
 #[laravel::test]
+async fn today_and_daily_charts_share_the_viewers_midnight(app: Application) -> laravel::Result<()> {
+    for (cookie, clock, midnight, today, yesterday) in [
+        (
+            "sokmo_timezone=Asia%2FKuala_Lumpur",
+            "2026-12-20T16:01:00Z",
+            "2026-12-20T16:00:00Z",
+            "2026-12-21",
+            "2026-12-20",
+        ),
+        (
+            "sokmo_timezone=America%2FLos_Angeles",
+            "2026-12-21T00:01:00Z",
+            "2026-12-20T08:00:00Z",
+            "2026-12-20",
+            "2026-12-19",
+        ),
+        // The name browsers still report for Asia/Kolkata.
+        (
+            "sokmo_timezone=Asia%2FCalcutta",
+            "2026-12-20T18:31:00Z",
+            "2026-12-20T18:30:00Z",
+            "2026-12-21",
+            "2026-12-20",
+        ),
+    ] {
+        app.travel_to(clock.parse::<Timestamp>()?);
+        let (user, team) = support::owner().await?;
+        let (site, releases) = support::site_with_releases(&team, 1).await?;
+        let token = AccessToken::issue(&user, "agent", TokenScope::Read).await?.token;
+        let start = midnight.parse::<Timestamp>()?;
+        for at in [start.minus(1.seconds()), start] {
+            deploy(&site, &releases[0], DeploymentStatus::RolledBack, at).await?;
+            mcp_call(&team, &token.name, Some(token.id), at).await?;
+        }
+
+        let get = |path| app.get(path).acting_as(&user).header("cookie", cookie);
+        let overview = get("/").await;
+        let diary = get("/audit").await;
+        let agents = get("/agents").await;
+        assert_eq!(prop(&overview, "summary.deploys_today"), 1);
+        assert_eq!(prop(&overview, "summary.rollbacks_today"), 1);
+        for (i, date) in [(12, yesterday), (13, today)] {
+            assert_eq!(
+                prop(&overview, "deploys_per_day")[i],
+                json!({"date":date, "failed":1, "succeeded":0})
+            );
+            assert_eq!(prop(&diary, "activity")[i], json!({"date":date, "total":1, "bad":0}));
+            assert_eq!(
+                prop(&agents, "tokens.0.calls_per_day")[i],
+                json!({"date":date, "count":1})
+            );
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn missing_unknown_and_oversized_zones_use_utc(app: Application) -> laravel::Result<()> {
+    app.travel_to(now());
+    let (user, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 1).await?;
+    deploy(
+        &site,
+        &releases[0],
+        DeploymentStatus::RolledBack,
+        "2026-12-19T23:59:59Z".parse()?,
+    )
+    .await?;
+    for zone in [None, Some("Mars/Olympus"), Some(&"x".repeat(1024))] {
+        let mut request = app.get("/").acting_as(&user);
+        if let Some(zone) = zone {
+            request = request.header("cookie", format!("sokmo_timezone={zone}"));
+        }
+        let response = request.await;
+        assert_eq!(prop(&response, "summary.deploys_today"), 0);
+        assert_eq!(prop(&response, "summary.rollbacks_today"), 0);
+        assert_eq!(prop(&response, "deploys_per_day.13.date"), "2026-12-20");
+        assert_eq!(prop(&response, "deploys_per_day.12.failed"), 1);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn short_and_long_days_each_get_one_bucket(app: Application) -> laravel::Result<()> {
+    for (midnight, hours, date) in [
+        ("2026-03-08T05:00:00Z", 23, "2026-03-08"),
+        ("2026-11-01T04:00:00Z", 25, "2026-11-01"),
+    ] {
+        let start = midnight.parse::<Timestamp>()?;
+        let end = start.plus(hours.hours());
+        app.travel_to(end);
+        let (user, team) = support::owner().await?;
+        let (site, releases) = support::site_with_releases(&team, 1).await?;
+        for at in [start.minus(1.seconds()), start, end.minus(1.seconds()), end] {
+            deploy(&site, &releases[0], DeploymentStatus::Succeeded, at).await?;
+        }
+
+        let response = app
+            .get("/")
+            .acting_as(&user)
+            .header("cookie", "sokmo_timezone=America%2FNew_York")
+            .await;
+        let days = prop(&response, "deploys_per_day");
+        assert_eq!(days.as_array().map(Vec::len), Some(14));
+        assert_eq!(days[11]["succeeded"], 1);
+        assert_eq!(days[12], json!({"date":date, "succeeded":2, "failed":0}));
+        assert_eq!(days[13]["succeeded"], 1);
+        assert_eq!(prop(&response, "summary.deploys_today"), 1);
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_team_without_deploys_gets_14_empty_days(app: Application) -> laravel::Result<()> {
     app.travel_to(now());
     let (user, _) = support::owner().await?;
@@ -235,7 +348,11 @@ async fn the_site_page_has_uptime_per_day_for_the_last_90_days(app: Application)
     uptime(&neighbour, 0, 1, 0).await?;
     uptime(&elsewhere, 0, 1, 0).await?;
 
-    let response = app.get(format!("/sites/{}", site.public_id)).acting_as(&user).await;
+    let response = app
+        .get(format!("/sites/{}", site.public_id))
+        .acting_as(&user)
+        .header("cookie", "sokmo_timezone=Asia%2FTokyo")
+        .await;
     response.assert_ok();
     let days = prop(&response, "uptime_days");
 

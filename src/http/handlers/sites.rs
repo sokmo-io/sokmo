@@ -14,7 +14,7 @@ use tokio::sync::OnceCell;
 
 use crate::actions::site_data;
 pub use crate::actions::sites::NewSite;
-use crate::actions::sites::{check_hostnames, check_name, check_port};
+use crate::actions::sites::{check_hostnames, check_name, check_port, lock_team};
 use crate::http::daily;
 use crate::http::handlers::deployments::step_timeline;
 use crate::http::handlers::site_ssh_keys::SshAccess;
@@ -486,45 +486,34 @@ pub async fn update(
     mut site: Site,
     Valid(input): Valid<SiteSettings>,
 ) -> laravel::Result<Redirect> {
-    let port = input.port.unwrap_or(site.port);
-    let aliases = input.aliases.present().unwrap_or(&site.aliases.0);
-    let www_redirect = input.www_redirect.present().copied().unwrap_or(site.www_redirect);
-    let reconfigure = port != site.port
-        || aliases != &site.aliases.0
-        || www_redirect != site.www_redirect
-        || input.workers.present().is_some_and(|workers| *workers != site.workers)
-        || input.queues.present().is_some_and(|queues| queues != &site.queues.0);
+    let reconfigure = db::transaction(async |_| {
+        let server = Server::query().lock_for_update().find_or_fail(site.server_id).await?;
+        site = Site::query().lock_for_update().find_or_fail(site.id).await?;
+        lock_team(site.team_id).await?;
 
-    if reconfigure {
-        check_hostnames(
-            Some(site.id),
-            site.server_id,
-            site.team_id,
-            &site.domain,
-            aliases,
-            www_redirect,
-        )
-        .await?;
-    }
-    if reconfigure || input.port.is_some() {
-        check_port(port)?;
-    }
+        let port = input.port.unwrap_or(site.port);
+        let aliases = input.aliases.present().unwrap_or(&site.aliases.0);
+        let www_redirect = input.www_redirect.present().copied().unwrap_or(site.www_redirect);
+        let reconfigure = port != site.port
+            || aliases != &site.aliases.0
+            || www_redirect != site.www_redirect
+            || input.workers.present().is_some_and(|workers| *workers != site.workers)
+            || input.queues.present().is_some_and(|queues| queues != &site.queues.0);
 
-    let old_name = site.name.clone();
-    db::transaction(async |_| {
+        if reconfigure || input.port.is_some() {
+            check_port(port)?;
+        }
         if reconfigure {
-            let server = Server::query()
-                .filter(Server::id.eq(site.server_id))
-                .lock_for_update()
-                .first_or_fail()
-                .await?;
-            if Site::query()
-                .lock_for_update()
-                .find_or_fail(site.id)
-                .await?
-                .environment_pending_at
-                .is_some()
-            {
+            check_hostnames(
+                Some(site.id),
+                site.server_id,
+                site.team_id,
+                &site.domain,
+                aliases,
+                www_redirect,
+            )
+            .await?;
+            if site.environment_pending_at.is_some() {
                 invalid!(domain => "Wait for the environment update to finish before reconfiguring this site.");
             }
             if server.switching_agent {
@@ -538,6 +527,7 @@ pub async fn update(
                 invalid!(port => "Another site on this server uses this port. Pick another.");
             }
         }
+        let old_name = site.name.clone();
         if let Some(name) = input.name.present() {
             check_name(site.team_id, Some(site.id), name, &[]).await?;
         }
@@ -557,7 +547,7 @@ pub async fn update(
             )
             .await?;
         }
-        Ok(())
+        Ok(reconfigure)
     })
     .await?;
 

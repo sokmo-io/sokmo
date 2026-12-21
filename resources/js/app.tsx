@@ -5,10 +5,12 @@ import AppLayout from './layouts/AppLayout';
 import { trackInputModality } from './lib/motion';
 
 import { watchPanelConnection } from './lib/panelConnection';
+import { watchTimeZone } from './lib/timeZone';
 import { watchWorkspace } from './lib/workspace';
 
 trackInputModality();
 if (typeof window !== 'undefined') {
+    watchTimeZone();
     watchWorkspace();
     watchPanelConnection();
 }

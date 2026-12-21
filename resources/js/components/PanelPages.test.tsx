@@ -98,7 +98,11 @@ it('remembers only the MCP client tab when a new token is shown', () => {
 it('limits a new token to the chosen sites and shows what each token reaches', () => {
     const post = vi.spyOn(router, 'post').mockImplementation(() => {});
     page.url = '/agents';
-    const token = { scope: 'read' as const, created_at: '2026-12-21T10:00:00Z', calls_per_day: [] };
+    const token = {
+        scope: 'read' as const,
+        created_at: '2026-12-21T10:00:00Z',
+        calls_per_day: [{ date: '2026-12-21', count: 2 }],
+    };
     const sites = [
         { id: 'one', domain: 'shop.example.com' },
         { id: 'two', domain: 'blog.example.com' },
@@ -120,6 +124,9 @@ it('limits a new token to the chosen sites and shows what each token reaches', (
     );
     expect(document.body.textContent).toContain('shop.example.com');
     expect(document.body.textContent).toContain('No sites left');
+    expect(document.querySelector('[aria-label^="Calls per day by ci"]')?.getAttribute('aria-valuetext')).toContain(
+        '2026-12-21',
+    );
 
     click('New token');
     const submit = () => act(() => document.querySelector<HTMLButtonElement>('button[type=submit]')!.click());
@@ -145,6 +152,7 @@ it('limits a new token to the chosen sites and shows what each token reaches', (
 
 it('keeps the Diary chart independent of results and resets pagination when filters change', async () => {
     vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 21, 12));
     const get = vi.spyOn(router, 'get').mockImplementation(() => {});
     page.url = '/audit?actor=agent';
     const entry = {
@@ -160,6 +168,10 @@ it('keeps the Diary chart independent of results and resets pagination when filt
     const next = '/audit?actor=agent&cursor=older';
     act(() => root.render(<Audit entries={[entry]} activity={activity} next_page={next} />));
     expect(document.body.textContent).toContain('345 entries');
+    expect(document.body.textContent).not.toContain('days (UTC)');
+    expect(document.querySelector('[aria-label^="Diary entries per day"]')?.getAttribute('aria-valuetext')).toContain(
+        'Today',
+    );
     click('Load older');
     expect(get).toHaveBeenCalledWith(
         next,
@@ -271,7 +283,7 @@ function renderSite(
                 pulse={[]}
                 releases_kept={0}
                 rollback_target={null}
-                uptime_days={[]}
+                uptime_days={[{ date: '2026-12-21', percent: 100 }]}
                 latest_steps={[]}
                 database_choice={database}
                 ssh_access={{
@@ -287,6 +299,14 @@ function renderSite(
         ),
     );
 }
+
+it('labels uptime in UTC and keeps the recorded calendar date', () => {
+    page.url = '/sites/shop';
+    renderSite('local');
+    const chart = document.querySelector('[aria-label^="Daily uptime"]');
+    expect(chart?.getAttribute('aria-label')).toContain('UTC');
+    expect(chart?.getAttribute('aria-valuetext')).toContain('2026-12-21');
+});
 
 it('polls while the environment badge is visible and clears it on completion', () => {
     page.url = '/sites/shop';
@@ -356,6 +376,9 @@ it('restores the selected deploy history on Overview', () => {
         />
     );
     act(() => root.render(overview));
+    expect(document.querySelector('[aria-label^="Deploys per day"]')?.getAttribute('aria-valuetext')).toContain(
+        '2026-12-23',
+    );
     click('7d');
     expect(localStorage.getItem('sokmo:overview-range')).toBe('7d');
     act(() => root.render(null));

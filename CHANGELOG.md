@@ -7,6 +7,11 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Today's deploy and rollback counts and the daily charts on Overview, Diary and Agents use your browser's time
+zone. Uptime days stay in UTC.
+
+Two sites saved at the same moment can no longer both claim the same domain or alias.
+
 Sites show their own favicon in the site list, the overview, the site page and the command palette. Sokmo fetches
 it after each deploy and once a day; a site without one shows its runtime's mark.
 
