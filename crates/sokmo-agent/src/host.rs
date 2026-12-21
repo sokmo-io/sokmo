@@ -194,14 +194,15 @@ pub fn account(
     host: &impl Host,
     user: &str,
     expected: Option<u32>,
-    pending: Option<&str>,
+    pending: Option<&sokmo_engine::agent::SiteSpec>,
     applying: bool,
-) -> Result<u32> {
+) -> Result<(u32, u32)> {
     let home = format!("/home/{user}");
     let mut entry = host.run("/usr/bin/getent", &["passwd", user], &[], &[0, 2])?;
     let mut creating = false;
-    let comment = format!("sokmo-{}", pending.unwrap_or_default());
-    if let Some(owner) = pending {
+    let comment = pending.map(|spec| format!("sokmo-{}", spec.owner)).unwrap_or_default();
+    if let Some(spec) = pending {
+        let owner = &spec.owner;
         let path = format!("{}/{user}.pending", crate::registry::DIR);
         if entry.is_empty() {
             ensure!(
@@ -210,10 +211,12 @@ pub fn account(
             );
         }
         match host.config(&path)? {
-            Some(mark) => ensure!(mark == owner, "Site identity changed"),
+            Some(mark) => ensure!(mark == *owner, "Site identity changed"),
             None => {
                 ensure!(entry.is_empty(), "Unmanaged user {user}");
                 ensure!(metadata(&home)?.is_none(), "Unmanaged home {home}");
+                // The account can exist before the registry entry if useradd or the guard is interrupted.
+                host.save(&crate::registry::creating(spec.id), &serde_json::to_vec(spec)?)?;
                 host.save(&path, owner.as_bytes())?;
             }
         }
@@ -278,7 +281,7 @@ pub fn account(
         "Unexpected group memberships for {user}"
     );
     host.check_home(&home, uid, gid, creating)?;
-    Ok(uid)
+    Ok((uid, gid))
 }
 
 fn site_groups(groups: &str, user: &str) -> bool {

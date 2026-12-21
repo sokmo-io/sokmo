@@ -48,6 +48,10 @@ pub fn path(id: u64) -> String {
     format!("{DIR}/{id}.json")
 }
 
+pub fn creating(id: u64) -> String {
+    format!("{DIR}/{id}.creating")
+}
+
 pub fn removing(id: u64) -> String {
     format!("{DIR}/{id}.removing")
 }

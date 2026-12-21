@@ -560,15 +560,7 @@ pub async fn destroy(
     Authenticated(user): Authenticated<User>,
     Valid(input): Valid<DeleteSite>,
 ) -> laravel::Result<Redirect> {
-    crate::actions::sites::remove(&site, &input.confirmation, input.drop_database).await?;
-    AuditLog::user(
-        &user,
-        "site.delete",
-        &site.domain,
-        "succeeded",
-        Some(json!({"drop_database":input.drop_database})),
-    )
-    .await?;
+    crate::actions::sites::remove(&user, &site, &input.confirmation, input.drop_database).await?;
     inertia::flash("success", "Site removed.")?;
     Ok(redirect!(index))
 }

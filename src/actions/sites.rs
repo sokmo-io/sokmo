@@ -479,11 +479,11 @@ async fn next_free_port(server_id: u64) -> laravel::Result<i32> {
     Ok(next)
 }
 
-pub async fn remove(site: &Site, confirmation: &str, drop_database: bool) -> laravel::Result<()> {
+pub async fn remove(user: &User, site: &Site, confirmation: &str, drop_database: bool) -> laravel::Result<()> {
     use crate::models::{Deployment, DeploymentStatus, SetupStatus};
     use sokmo_engine::agent;
     let remote = laravel::resolve::<dyn Remote>().await?;
-    let (app, site) = db::transaction(async |_| {
+    let (mut app, site) = db::transaction(async |_| {
         let app = Server::query()
             .filter(Server::id.eq(site.server_id) & Server::team_id.eq(site.team_id))
             .lock_for_update()
@@ -497,8 +497,13 @@ pub async fn remove(site: &Site, confirmation: &str, drop_database: bool) -> lar
         if confirmation != site.name {
             invalid!(confirmation => "Enter the site name to confirm.");
         }
-        if drop_database && site.database_server_id.is_none() {
-            invalid!(drop_database => "Only remote databases can be dropped here.");
+        if drop_database
+            && !matches!(
+                (site.database.as_str(), site.database_server_id),
+                ("local", None) | ("server", Some(_))
+            )
+        {
+            invalid!(drop_database => "This site has no managed database to delete.");
         }
         if app.switching_agent
             || site.removing()
@@ -524,23 +529,31 @@ pub async fn remove(site: &Site, confirmation: &str, drop_database: bool) -> lar
     .await?;
 
     let result = async {
-        let connection = remote.connect(&app).await?;
+        let Ok(connection) = remote.connect(&app).await else {
+            invalid!(confirmation => "Could not connect to the app server. Check SSH and retry.");
+        };
+        let version = super::agent_updates::ensure_version(&connection, &mut app, agent::REMOVE_SITE_AGENT).await;
+        if !matches!(version, Ok(Some(v)) if v >= agent::REMOVE_SITE_AGENT) || app.agent_update_error.is_some() {
+            invalid!(confirmation => "Removal requires a configured sokmo-agent 0.9.0 or later. Check the server page and retry.");
+        }
         if site.database_server_id.is_some() {
             let host = super::databases::host(&site).await?;
-            let db = remote.connect(&host).await?;
+            let Ok(db) = remote.connect(&host).await else {
+                invalid!(confirmation => "Could not connect to the database server. Check SSH and retry.");
+            };
             if super::databases::revoke(&db, &site, drop_database).await.is_err() {
                 invalid!(confirmation => "Could not revoke database access. Check the database server and retry.");
             }
         }
+        let flag = if drop_database && site.database == "local" { " --drop-database" } else { "" };
         let command = sokmo_engine::RemoteCommand {
             key: "site.remove".into(),
             display: "Remove site".into(),
-            script: format!("{} site remove {}", agent::HELPER, site.id),
+            script: format!("{} site remove {}{flag}", agent::HELPER, site.id),
             stdin: None,
             timeout: std::time::Duration::from_secs(180),
         };
-        let result = commands::capture(&*connection.runner, &command).await?;
-        if !result.succeeded && result.last_line() != "Error: Unregistered site" {
+        if !commands::capture(&*connection.runner, &command).await.is_ok_and(|result| result.succeeded) {
             invalid!(confirmation => "Could not remove the site on its server. Check the agent and retry.");
         }
         Ok(())
@@ -555,6 +568,20 @@ pub async fn remove(site: &Site, confirmation: &str, drop_database: bool) -> lar
             .first_or_fail()
             .await?;
         if result.is_ok() {
+            let database = match current.database.as_str() {
+                "none" => "none",
+                _ if drop_database => "dropped",
+                _ => "kept",
+            };
+            crate::models::AuditLog::for_team(
+                user,
+                current.team_id,
+                "site.delete",
+                &current.domain,
+                "succeeded",
+                Some(serde_json::json!({"database":database, "drop_database":drop_database})),
+            )
+            .await?;
             current.delete().await?;
         } else {
             update!(current {

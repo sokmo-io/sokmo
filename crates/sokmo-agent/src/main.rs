@@ -8,7 +8,7 @@ use serde::Deserialize;
 use sokmo_engine::{
     SiteFile, SiteFiles, SiteTarget,
     agent::{PROTOCOL, SiteKeys, SiteSpec},
-    database::{account_sql, database_sql, unused_role_sql},
+    database::{account_sql, database_sql, ownership_sql, unused_role_sql},
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::OpenOptions;
@@ -138,14 +138,15 @@ fn main() -> Result<()> {
         | ["journal", id, _, _, "json"]
         | ["journal", id, _, _, "json", _]
         | ["site", "remove", id]
+        | ["site", "remove", id, "--drop-database"]
         | ["site", "keys", id]
         | ["site", "pg-ca", id]
         | ["db", "create", id] => id.parse()?,
         _ => bail!("Unknown operation"),
     };
-    if matches!(args.as_slice(), ["site", "remove", _]) {
+    if args.starts_with(&["site", "remove"]) {
         ensure!(data.is_empty(), "Unexpected input");
-        return unregister(&System, &records, id);
+        return unregister(&System, &records, id, args.len() == 4);
     }
     let (record, site, _, _) = registered(&System, &records, id)?;
     if matches!(args.as_slice(), ["site", "pg-ca", _]) {
@@ -348,9 +349,9 @@ fn register(host: &impl Host, spec: SiteSpec, records: &[Record], import: bool) 
     } else {
         old.map(|r| r.uid)
     };
-    let pending = expected.is_none().then_some(spec.owner.as_str());
+    let pending = expected.is_none().then_some(&spec);
     let can_join = spec.share_with.is_none() && !records.iter().any(|r| r.user == user && r.site.id != site.id);
-    let uid = account(host, user, expected, pending, can_join)?;
+    let (uid, _) = account(host, user, expected, pending, can_join)?;
     let record = Record {
         site: spec,
         user: user.into(),
@@ -362,6 +363,7 @@ fn register(host: &impl Host, spec: SiteSpec, records: &[Record], import: bool) 
         record.save(host)?;
     }
     host.install(&format!("{}/{user}.pending", registry::DIR), None)?;
+    host.install(&registry::creating(record.site.id), None)?;
     // A bootstrap interrupted after usermod must already recognize every group member.
     host::grant_access(host, user)?;
     Ok(record)
@@ -737,14 +739,22 @@ fn reload_caddy(host: &impl Host) -> Result<()> {
     Ok(())
 }
 
-fn unregister(host: &impl Host, records: &[Record], id: u64) -> Result<()> {
+fn unregister(host: &impl Host, records: &[Record], id: u64, drop_database: bool) -> Result<()> {
     let marker = registry::removing(id);
     let pending = host.config(&marker)?;
-    let Some(record) = records.iter().find(|r| r.site.id == id) else {
-        // The registry entry is the penultimate deletion.
-        ensure!(pending.is_some(), "Unregistered site");
-        return host.install(&marker, None);
+    let recovered;
+    let record = if let Some(record) = records.iter().find(|r| r.site.id == id) {
+        record
+    } else if let Some(record) = interrupted_registration(host, records, id)? {
+        recovered = record;
+        &recovered
+    } else {
+        if pending.is_some() {
+            host.install(&marker, None)?;
+        }
+        return Ok(());
     };
+    let site = validate(&record.site, records, registry::panel_port()?)?;
     let mut shared = false;
     for other in records.iter().filter(|r| r.site.id != id && r.user == record.user) {
         ensure!(
@@ -754,38 +764,125 @@ fn unregister(host: &impl Host, records: &[Record], id: u64) -> Result<()> {
         );
         shared = true;
     }
-    let (site, files, legacy) = if let Some(state) = pending {
-        let site = record.site.target()?;
+    if let Some(gid) = pending.as_deref().and_then(|state| state.strip_prefix("account:")) {
+        ensure!(!shared, "Account is still shared");
+        delete_account(host, record, gid.parse()?)?;
+    } else {
+        ensure!(
+            matches!(pending.as_deref(), None | Some("cron" | "timer")),
+            "Invalid removal marker"
+        );
+        let (_, gid) = account(host, &site.user, Some(record.uid), None, !shared)?;
         let files = render(&site)?;
-        ensure!(matches!(state.as_str(), "cron" | "timer"), "Invalid removal marker");
-        (site, files, state == "cron")
-    } else {
-        let (_, site, files, cron) = registered(host, records, id)?;
-        host.save(&marker, if cron.is_some() { b"cron" } else { b"timer" })?;
-        (site, files, cron.is_some())
-    };
-
-    if system::role(host)?.needs("postgresql") {
-        disable_role(host, record)?;
+        // Like a repair, allow missing managed files after an interrupted setup or removal.
+        let legacy = check_files(host, &site, &files, registry::Access::Update(record, &files))?;
+        let local = system::role(host)?.needs("postgresql");
+        ensure!(!drop_database || local, "No local PostgreSQL");
+        if pending.is_none() {
+            host.save(&marker, if legacy.is_some() { b"cron" } else { b"timer" })?;
+        }
+        if local {
+            revoke_database(host, &site.database, &record.site.owner, drop_database)?;
+        }
+        remove_services(host, records, record, &site, &files, legacy)?;
+        if shared {
+            host.exec(
+                "/usr/sbin/runuser",
+                &[
+                    "-u",
+                    &site.user,
+                    "--",
+                    "/usr/bin/rm",
+                    "-rf",
+                    "--one-file-system",
+                    "--",
+                    &site.base_dir,
+                ],
+            )?;
+        } else {
+            close_account(host, record)?;
+            // userdel can remove the private group too. Keep its verified identity across crashes.
+            host.save(&marker, format!("account:{gid}").as_bytes())?;
+            delete_account(host, record, gid)?;
+        }
     }
+    system::guard(host, records.iter().filter(|r| r.site.id != id))?;
+    let imports = "/var/lib/sokmo/imports";
+    if let Some(list) = host.config(imports)? {
+        let grant = format!("{id}:{}", record.site.owner);
+        let remaining: String = list
+            .split_inclusive('\n')
+            .filter(|line| line.trim_end() != grant)
+            .collect();
+        if remaining != list {
+            host.save(imports, remaining.as_bytes())?;
+        }
+    }
+    host.install(&registry::keys_version_path(id), None)?;
+    host.install(&registry::creating(id), None)?;
+    host.install(&registry::path(id), None)?;
+    host.install(&marker, None)
+}
+
+// A pending account has no grants, files or database yet. Only the matching root-owned
+// intent and useradd comment can bind it to this ID before the first registry save.
+fn interrupted_registration(host: &impl Host, records: &[Record], id: u64) -> Result<Option<Record>> {
+    let path = registry::creating(id);
+    let Some(data) = host.config(&path)? else {
+        return Ok(None);
+    };
+    let spec: SiteSpec = serde_json::from_str(&data)?;
+    ensure!(spec.id == id && spec.share_with.is_none(), "Invalid pending site");
+    let user = validate(&spec, records, registry::panel_port()?)?.user;
+    let pending = format!("{}/{user}.pending", registry::DIR);
+    if let Some(mark) = host.config(&pending)? {
+        ensure!(mark == spec.owner, "Site identity changed");
+        if !host
+            .run("/usr/bin/getent", &["passwd", &user], &[], &[0, 2])?
+            .is_empty()
+        {
+            let (uid, _) = account(host, &user, None, Some(&spec), true)?;
+            let record = Record {
+                site: spec,
+                user,
+                uid,
+                installed: Default::default(),
+            };
+            record.save(host)?;
+            return Ok(Some(record));
+        }
+        host.install(&pending, None)?;
+    }
+    host.install(&path, None)?;
+    Ok(None)
+}
+
+fn remove_services(
+    host: &impl Host,
+    records: &[Record],
+    record: &Record,
+    site: &SiteTarget,
+    files: &SiteFiles,
+    legacy: Option<String>,
+) -> Result<()> {
     system::peer(host, records)?;
-    let remaining = union(host, records, &site, None)?;
-    install_keys(host, &site, record.uid, &remaining, None)?;
-    if legacy {
-        host.install(&sokmo_engine::site::legacy_cron(&site)?.path, None)?;
-    } else {
-        if host.exists(&files.timer.path)? {
-            host.exec(SYSTEMCTL, &["disable", "--now", &site.scheduler_timer()])?;
-        }
-        if host.exists(&files.scheduler.path)? {
-            host.exec(SYSTEMCTL, &["stop", &site.scheduler_unit()])?;
-        }
+    let remaining = union(host, records, site, None)?;
+    install_keys(host, site, record.uid, &remaining, None)?;
+    if let Some(path) = legacy {
+        host.install(&path, None)?;
+    }
+    if host.exists(&files.timer.path)? {
+        host.exec(SYSTEMCTL, &["disable", "--now", &site.scheduler_timer()])?;
+    }
+    if host.exists(&files.scheduler.path)? {
+        host.exec(SYSTEMCTL, &["stop", &site.scheduler_unit()])?;
     }
     if host.exists(&files.web.path)? {
         host.exec(SYSTEMCTL, &["disable", "--now", &site.web_unit()])?;
     }
-    let workers = site.worker_units();
-    if !workers.is_empty() && host.exists(&files.worker.path)? {
+    if host.exists(&files.worker.path)? {
+        stop_excess(host, site)?;
+        let workers = site.worker_units();
         systemctl(host, &["disable", "--now"], &workers)?;
     }
     if host.exists(&files.caddy.path)? {
@@ -798,53 +895,26 @@ fn unregister(host: &impl Host, records: &[Record], id: u64) -> Result<()> {
         host.install(&file.path, None)?;
     }
     host.exec(SYSTEMCTL, &["daemon-reload"])?;
-    if shared {
-        // Leave shared storage and .env intact. Never traverse a writable home as root.
-        host.exec(
-            "/usr/sbin/runuser",
-            &[
-                "-u",
-                &site.user,
-                "--",
-                "/usr/bin/rm",
-                "-rf",
-                "--",
-                &format!("{}/releases", site.base_dir),
-            ],
-        )?;
-    } else {
-        retire_account(host, record)?;
-    }
-    system::guard(host, records.iter().filter(|r| r.site.id != id))?;
-    host.install(&registry::keys_version_path(id), None)?;
-    host.install(&registry::path(id), None)?;
-    host.install(&marker, None)
+    Ok(())
 }
 
-fn disable_role(host: &impl Host, record: &Record) -> Result<()> {
-    let role = record.site.database_name();
-    let owner = &record.site.owner;
-    // The database step may never have run. Commit NOLOGIN before ending live connections.
-    postgres(
-        host,
-        &format!(
-            r#"DO $$
-BEGIN
-    IF EXISTS (SELECT FROM pg_roles WHERE rolname = '{role}') THEN
-        IF (SELECT shobj_description(oid, 'pg_authid') FROM pg_roles WHERE rolname = '{role}')
-            IS DISTINCT FROM 'sokmo:{owner}' THEN
-            RAISE EXCEPTION 'Sokmo did not make it for this site';
-        END IF;
-        ALTER ROLE "{role}" NOLOGIN;
-    END IF;
-END $$;
-SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '{role}';
+fn revoke_database(host: &impl Host, name: &str, owner: &str, drop_database: bool) -> Result<()> {
+    let guard = ownership_sql(name, owner, false).map_err(anyhow::Error::msg)?;
+    let mut sql = format!(
+        r#"{guard}
+SELECT format('ALTER ROLE %I NOLOGIN','{name}') WHERE EXISTS (SELECT FROM pg_roles WHERE rolname='{name}')\gexec
+SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename='{name}';
 "#
-        ),
-    )
+    );
+    if drop_database {
+        sql.push_str(&format!(
+            "DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE);\nDROP ROLE IF EXISTS \"{name}\";\n"
+        ));
+    }
+    postgres(host, &sql)
 }
 
-fn retire_account(host: &impl Host, record: &Record) -> Result<()> {
+fn close_account(host: &impl Host, record: &Record) -> Result<()> {
     let user = &record.user;
     if host
         .exec("/usr/bin/id", &["-nG", user])?
@@ -861,12 +931,41 @@ fn retire_account(host: &impl Host, record: &Record) -> Result<()> {
         &[],
         &[0, 1],
     )?;
+    Ok(())
+}
+
+fn delete_account(host: &impl Host, record: &Record, gid: u32) -> Result<()> {
+    let user = &record.user;
+    ensure!(gid != 0, "Invalid private group");
+    if !host.run("/usr/bin/getent", &["passwd", user], &[], &[0, 2])?.is_empty() {
+        let (_, current) = account(host, user, Some(record.uid), None, true)?;
+        ensure!(current == gid, "Private group changed");
+        host.exec("/usr/sbin/userdel", &[user])?;
+    }
+    let group = host.run("/usr/bin/getent", &["group", user], &[], &[0, 2])?;
+    if !group.is_empty() {
+        let fields: Vec<_> = group.trim_end().split(':').collect();
+        ensure!(
+            fields.len() == 4 && fields[0] == user && fields[2] == gid.to_string() && fields[3].is_empty(),
+            "Private group changed"
+        );
+        host.exec("/usr/sbin/groupdel", &[user])?;
+    }
+    let home = format!("/home/{user}");
+    if host.exists(&home)? {
+        host.check_home(&home, record.uid, gid, false)?;
+        host.exec("/usr/bin/rm", &["-rf", "--one-file-system", "--", &home])?;
+    }
+    let deny = "/etc/cron.deny";
+    if let Some(list) = host.config(deny)? {
+        let remaining: String = list.split_inclusive('\n').filter(|line| line.trim() != user).collect();
+        if remaining != list {
+            host.install(deny, Some(&remaining))?;
+        }
+    }
     host.install(&registry::account_marker(user), None)?;
     host.install(&format!("{}/{user}.pending", registry::DIR), None)?;
-    host.save(
-        &format!("{}/{user}.retired", registry::DIR),
-        &serde_json::to_vec(record)?,
-    )
+    host.install(&format!("{}/{user}.retired", registry::DIR), None)
 }
 
 fn systemctl(host: &impl Host, options: &[&str], units: &[String]) -> Result<()> {

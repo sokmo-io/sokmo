@@ -187,6 +187,11 @@ function sentence(entry: AuditEntry): string {
     if (entry.action === 'server.connect.use' && entry.result === 'pending') {
         return `reported a different source address for ${target}.`;
     }
+    if (entry.action === 'site.delete' && entry.result === 'succeeded') {
+        if (entry.meta?.database === 'dropped') return `removed the site ${target} and deleted its database and role.`;
+        if (entry.meta?.database === 'kept')
+            return `removed the site ${target} and kept its database with access revoked.`;
+    }
     if (entry.action === 'ssh_key.delete' && entry.meta?.key) {
         const verb = kind === 'failed' ? 'couldn’t remove' : 'removed';
         return `${verb} the SSH key ${entry.meta.key} from ${target}.`;

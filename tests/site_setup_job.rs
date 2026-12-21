@@ -263,11 +263,8 @@ async fn remote_setup_probes_falls_back_reads_and_revokes_on_confirmed_delete(ap
     let (owner, team) = support::owner().await?;
     for fallback in [false, true] {
         let runner = support::FakeRemote::new().install(&app);
+        removal_agent(&runner);
         if fallback {
-            runner.on_key(
-                "agent.version",
-                FakeResponse::ok().stdout("sokmo-agent 0.8.2 protocol 1 configured"),
-            );
             runner.on(
                 |cmd| cmd.key == "database.grant" && stdin(cmd).contains("\"public\":true"),
                 FakeResponse::ok().stderr("OpenSSL diagnostic").stdout(CA),
@@ -419,6 +416,9 @@ async fn remote_setup_probes_falls_back_reads_and_revokes_on_confirmed_delete(ap
             .assert_redirect();
         assert!(Site::find(site.id).await?.is_none());
         let history = runner.history();
+        let remove = history.last().unwrap();
+        assert_eq!(remove.key, "site.remove");
+        assert!(!remove.script.contains("--drop-database"));
         let revoke = history.iter().rev().find(|cmd| cmd.key == "database.revoke").unwrap();
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&stdin(revoke))?["drop_database"],
@@ -600,8 +600,9 @@ async fn failed_site_removal_releases_its_claim_and_allows_a_deploy(app: Applica
     let mut remote = support::FakeRemote::new();
     let pause = remote.pause("site.remove");
     let runner = remote.install(&app);
+    removal_agent(&runner);
     runner.on_key("site.remove", FakeResponse::exit(1));
-    let (_, team) = support::owner().await?;
+    let (owner, team) = support::owner().await?;
     let (site, releases) = support::site_with_releases(&team, 1).await?;
     let mut web = Server::find_or_fail(site.server_id).await?;
     let keys = app::services::ssh_keys::generate("sokmo@test")?;
@@ -610,7 +611,7 @@ async fn failed_site_removal_releases_its_claim_and_allows_a_deploy(app: Applica
         agent_private_key: &keys.private_key
     })
     .await?;
-    let remove = sites::remove(&site, &site.name, false);
+    let remove = sites::remove(&owner, &site, &site.name, false);
     tokio::pin!(remove);
     tokio::select! {
         result = &mut remove => panic!("removal did not pause: {result:?}"),
@@ -723,6 +724,7 @@ async fn only_managers_of_the_site_can_retry_setup_or_delete_it(app: Application
     use app::models::{TeamRole, User};
     let queue = laravel::queue::fake();
     let runner = support::FakeRemote::new().install(&app);
+    removal_agent(&runner);
     let (owner, team) = support::owner().await?;
     let (other, _) = support::owner().await?;
     let deployer = User::factory()
@@ -775,7 +777,7 @@ async fn only_managers_of_the_site_can_retry_setup_or_delete_it(app: Application
         .await
         .assert_redirect_to("/sites");
     app.assert_model_missing(&site).await;
-    assert_eq!(runner.keys(), ["site.remove"]);
+    assert_eq!(runner.keys(), ["agent.version", "site.remove"]);
     Ok(())
 }
 
@@ -819,5 +821,159 @@ async fn removing_the_remote_database_url_revokes_access_and_clears_placement(ap
     );
     app.assert_model_missing(&db).await;
     queue.assert_pushed_times::<PushEnvironment>(1);
+    Ok(())
+}
+
+async fn enable_site_agent(site: &Site) -> laravel::Result<()> {
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    let keys = app::services::ssh_keys::generate("sokmo@test")?;
+    update!(server {
+        ssh_user: "sokmo",
+        agent_private_key: &keys.private_key
+    })
+    .await?;
+    Ok(())
+}
+
+fn removal_agent(runner: &sokmo_engine::FakeRunner) {
+    runner.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout("sokmo-agent 0.9.0 protocol 1 configured"),
+    );
+}
+
+#[laravel::test]
+async fn local_removal_requires_confirmation_and_records_only_the_database_decision(
+    app: Application,
+) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    removal_agent(&runner);
+    let (owner, team) = support::owner().await?;
+    for drop_database in [false, true] {
+        let (site, releases) = support::site_with_releases(&team, 1).await?;
+        enable_site_agent(&site).await?;
+        let path = format!("/sites/{}", site.public_id);
+        let before = runner.keys().len();
+        for body in [
+            json!({}),
+            json!({"confirmation":format!("{}!", site.name), "drop_database":true}),
+        ] {
+            app.delete(&path)
+                .acting_as(&owner)
+                .json(body)
+                .await
+                .assert_status(422)
+                .assert_invalid(&["confirmation"]);
+        }
+        assert_eq!(runner.keys().len(), before);
+        app.assert_model_exists(&site).await;
+        let mut body = json!({"confirmation": site.name});
+        if drop_database {
+            body["drop_database"] = true.into();
+        }
+        app.delete(&path)
+            .acting_as(&owner)
+            .json(body)
+            .await
+            .assert_redirect_to("/sites");
+        app.assert_model_missing(&site).await;
+        app.assert_model_missing(&releases[0]).await;
+        assert_eq!(&runner.keys()[before..], ["agent.version", "site.remove"]);
+        let flag = if drop_database { " --drop-database" } else { "" };
+        assert_eq!(
+            runner.history()[before + 1].script,
+            format!("sudo -n /usr/sbin/sokmo-agent site remove {}{flag}", site.id)
+        );
+        let log = AuditLog::query()
+            .filter(AuditLog::action.eq("site.delete") & AuditLog::target.eq(&site.domain))
+            .first_or_fail()
+            .await?;
+        assert_eq!(log.team_id, team.id);
+        assert_eq!(log.actor_name, owner.name);
+        assert_eq!(log.result, "succeeded");
+        let outcome = if drop_database { "dropped" } else { "kept" };
+        assert_eq!(
+            log.meta,
+            Some(json!({"database":outcome,"drop_database":drop_database}))
+        );
+        app.get("/audit")
+            .acting_as(&owner)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals("entries.0.target", &site.domain)
+            .equals("entries.0.meta.database", outcome);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn removal_waits_for_queued_and_running_deployments_and_refuses_a_missing_database(
+    app: Application,
+) -> laravel::Result<()> {
+    use app::actions::deployments::{self, Actor};
+    use app::models::{DeploymentStatus, Trigger};
+    let _queue = laravel::queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    let (owner, team) = support::owner().await?;
+    let (mut site, releases) = support::site_with_releases(&team, 1).await?;
+    enable_site_agent(&site).await?;
+    update!(site { database: "none" }).await?;
+    let path = format!("/sites/{}", site.public_id);
+    app.delete(&path)
+        .acting_as(&owner)
+        .json(json!({"confirmation":site.name,"drop_database":true}))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["drop_database"]);
+    let mut deployment = deployments::deploy(&site, &releases[0], Trigger::Push, Actor::GitHub).await?;
+    for status in [DeploymentStatus::Queued, DeploymentStatus::Running] {
+        update!(deployment { status }).await?;
+        app.delete(&path)
+            .acting_as(&owner)
+            .json(json!({"confirmation":site.name}))
+            .await
+            .assert_status(422)
+            .assert_invalid(&["confirmation"]);
+        assert!(Site::find_or_fail(site.id).await?.removing_at.is_none());
+    }
+    assert!(runner.keys().is_empty());
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_old_agent_blocks_removal_before_even_a_remote_database_is_revoked(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout("sokmo-agent 0.8.3 protocol 1 configured"),
+    );
+    let (owner, team) = support::owner().await?;
+    let mut site = Site::factory().recycle(&team).create().await?;
+    enable_site_agent(&site).await?;
+    let db = Server::factory()
+        .recycle(&team)
+        .create()
+        .role(app::models::ServerRole::Database)
+        .await?;
+    update!(site {
+        database: "server",
+        database_server_id: Some(db.id)
+    })
+    .await?;
+    app.delete(format!("/sites/{}", site.public_id))
+        .acting_as(&owner)
+        .json(json!({"confirmation":site.name,"drop_database":true}))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["confirmation"]);
+    assert_eq!(runner.keys(), ["agent.version", "agent.update", "agent.version"]);
+    assert!(Site::find_or_fail(site.id).await?.removing_at.is_none());
+    assert!(
+        !AuditLog::query()
+            .filter(AuditLog::action.eq("site.delete"))
+            .exists()
+            .await?
+    );
     Ok(())
 }

@@ -255,19 +255,7 @@ fn revoke(host: &impl Host, mut grants: Vec<Grant>, site: &DatabaseIdentity, dro
     {
         remove_listener(host, grant.address)?;
     }
-    let guard = ownership_sql(name, owner, false).map_err(anyhow::Error::msg)?;
-    let mut sql = format!(
-        r#"{guard}
-SELECT format('ALTER ROLE %I NOLOGIN','{name}') WHERE EXISTS (SELECT FROM pg_roles WHERE rolname='{name}')\gexec
-SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename='{name}';
-"#
-    );
-    if drop_database {
-        sql.push_str(&format!(
-            "DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE);\nDROP ROLE IF EXISTS \"{name}\";\n"
-        ));
-    }
-    postgres(host, &sql)?;
+    crate::revoke_database(host, name, owner, drop_database)?;
     if !drop_database {
         grant.access = Access::Revoked;
         grants.push(grant);

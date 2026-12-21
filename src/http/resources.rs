@@ -804,6 +804,8 @@ fn path_of(url: &str) -> String {
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub struct AuditDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub redirect_host: Option<String>,
@@ -838,6 +840,9 @@ impl AuditDetail {
         let over_mcp = entry.actor_type == ActorType::Agent;
 
         let detail = Self {
+            database: meta
+                .filter(|_| entry.action == "site.delete")
+                .and_then(|meta| text(meta.get("database"))),
             method: text(meta.and_then(|meta| meta.get("method"))),
             redirect_host: text(meta.and_then(|meta| meta.get("redirect_host"))),
             grant_scope: entry

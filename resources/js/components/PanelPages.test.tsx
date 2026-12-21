@@ -5,6 +5,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
+import SiteShow from '@/pages/Sites/Show';
 import Audit from '@/pages/Audit/Index';
 import ErrorPage from '@/pages/Error';
 import Authorize from '@/pages/OAuth/Authorize';
@@ -169,4 +170,117 @@ it('retains GitHub rate-limit feedback through the panel client', async () => {
     });
     expect(request).toHaveBeenCalledWith(expect.objectContaining({ method: 'get', url: '/sites/create/repositories' }));
     expect(document.body.textContent).toContain('GitHub limited access');
+});
+
+it.each(['local', 'server', 'none'] as const)('confirms and retries site deletion with a %s database', (database) => {
+    page.url = '/sites/shop?tab=settings';
+    const remove = vi.spyOn(router, 'delete').mockImplementation(() => {});
+    act(() =>
+        root.render(
+            <SiteShow
+                site={{
+                    id: 'shop',
+                    name: 'Store',
+                    slug: 'shop',
+                    base_dir: '/home/app/shop',
+                    domain: 'shop.test',
+                    runtime: 'go',
+                    status: 'up',
+                    port: 8101,
+                }}
+                can_manage
+                can_deploy
+                deployments={[]}
+                daemons={[]}
+                pulse={[]}
+                releases_kept={0}
+                rollback_target={null}
+                uptime_days={[]}
+                latest_steps={[]}
+                database_choice={database}
+                ssh_access={{
+                    user: 'app',
+                    host: '192.0.2.1',
+                    port: 22,
+                    keys: [],
+                    available: [],
+                    agent: true,
+                    shared_sites: database === 'server' ? ['blog.test'] : [],
+                }}
+            />,
+        ),
+    );
+    click('Delete site');
+    const dialog = document.querySelector('dialog[open]')!;
+    expect(dialog.textContent).toContain('cannot be undone');
+    expect(dialog.textContent).toContain('/home/app/shop');
+    expect(dialog.textContent).toContain(database === 'server' ? 'shared with blog.test' : 'Delete the Unix user app');
+    const checkbox = dialog.querySelector<HTMLInputElement>('input[type=checkbox]');
+    if (database === 'none') {
+        expect(checkbox).toBeNull();
+    } else {
+        expect(checkbox!.checked).toBe(false);
+        expect(dialog.textContent).toContain('Also delete the database');
+        act(() => checkbox!.click());
+        expect(dialog.textContent).toContain(database === 'local' ? 'delete the local' : 'delete the remote');
+    }
+    const input = dialog.querySelector<HTMLInputElement>('input:not([type=checkbox])')!;
+    const submit = dialog.querySelector<HTMLButtonElement>('button[type=submit]')!;
+    function type(value: string) {
+        act(() => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+    }
+    type('store');
+    expect(submit.disabled).toBe(true);
+    type('Store');
+    expect(submit.disabled).toBe(false);
+    act(() => submit.click());
+    expect(remove).toHaveBeenCalledWith(
+        '/sites/shop',
+        expect.objectContaining({
+            data: { confirmation: 'Store', drop_database: database !== 'none' },
+        }),
+    );
+    const visit = remove.mock.calls[0][1]!;
+    act(() => {
+        visit.onStart?.({} as never);
+    });
+    expect(input.disabled && submit.disabled).toBe(true);
+    if (checkbox) expect(checkbox.disabled).toBe(true);
+    expect(dialog.querySelector('[role=status]')?.textContent).toContain('Removing');
+    act(() => {
+        visit.onError?.({ confirmation: 'Agent unavailable' });
+        visit.onFinish?.({} as never);
+    });
+    expect(dialog.querySelector('[role=alert]')?.textContent).toContain('Agent unavailable');
+    expect(submit.textContent).toContain('Retry deletion');
+    act(() => submit.click());
+    expect(remove).toHaveBeenCalledTimes(2);
+});
+
+it('shows the domain and database outcome in the Diary after site removal', () => {
+    page.url = '/audit';
+    const entry = {
+        actor_type: 'user' as const,
+        actor_name: 'Ada',
+        action: 'site.delete',
+        result: 'succeeded',
+        created_at: '2026-12-21T10:00:00Z',
+    };
+    act(() =>
+        root.render(
+            <Audit
+                entries={[
+                    { ...entry, id: 4, target: 'shop.test', meta: { database: 'dropped' } },
+                    { ...entry, id: 3, target: 'blog.test', meta: { database: 'kept' } },
+                ]}
+                activity={[]}
+                next_page={null}
+            />,
+        ),
+    );
+    expect(document.body.textContent).toContain('shop.test and deleted its database and role');
+    expect(document.body.textContent).toContain('blog.test and kept its database with access revoked');
 });
