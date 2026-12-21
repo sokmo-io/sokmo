@@ -1,0 +1,40 @@
+use laravel::container::Inject;
+use laravel::queue::{Queueable, job};
+
+use crate::actions::{agent_updates, site_keys};
+use crate::models::{Server, ServerStatus};
+use crate::services::remote::Remote;
+
+/// Keeps one server's sokmo-agent and SSH keys current, apart from the metrics poll because an agent
+/// update can take many minutes.
+#[derive(Queueable)]
+pub struct ServerUpkeep {
+    pub server_id: u64,
+}
+
+// Two agent checks (upkeep and the keys' own retry) can each take 18 minutes with SSH grace.
+// Allow another 15 minutes for key writes. Uniqueness includes time spent in the queue.
+#[job(name = "servers.upkeep", queue = "background", tries = 1, timeout = 55.minutes(), unique)]
+impl ServerUpkeep {
+    fn unique_id(&self) -> u64 {
+        self.server_id
+    }
+
+    async fn handle(self, remote: Inject<dyn Remote>) -> laravel::Result<()> {
+        let Some(mut server) = Server::find(self.server_id).await? else {
+            return Ok(());
+        };
+        if server.status != ServerStatus::Ready {
+            return Ok(());
+        }
+
+        let connection = remote.connect(&server).await?;
+        if let Err(error) = Box::pin(agent_updates::keep_current(&connection, &mut server)).await {
+            tracing::warn!(server_id = server.id, %error, "could not check the sokmo-agent version");
+        }
+        if let Err(error) = Box::pin(site_keys::reconcile(&connection, &mut server)).await {
+            tracing::warn!(server_id = server.id, %error, "could not bring SSH keys in step");
+        }
+        Ok(())
+    }
+}

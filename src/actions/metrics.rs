@@ -7,7 +7,7 @@ use laravel::time::{Dates, ToSpan};
 
 use crate::actions;
 use crate::config::sokmo::Sokmo;
-use crate::jobs::CollectServerMetrics;
+use crate::jobs::{CollectServerMetrics, ServerUpkeep};
 use crate::models::{METRICS_KEPT_DAYS, Server, ServerMetric, ServerStatus, Site};
 use crate::notifications;
 use crate::services::health_report::{self, Disk, FileSystem, Memory, Reboot, ReportError};
@@ -65,17 +65,14 @@ pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> la
         }
         outputs.push((file, output));
     }
+    if outputs
+        .iter()
+        .all(|(_, output)| matches!(output, Err(ReportError::NoExit(_))))
+    {
+        record_connection(server, Some("SSH returned no exit status for any health check.".into())).await?;
+        return Ok(None);
+    }
     record_connection(server, None).await?;
-
-    // Reconcile the agent before SSH keys and site units.
-    let mut current = server.clone();
-    if let Err(error) = Box::pin(actions::agent_updates::keep_current(&connection, &mut current)).await {
-        tracing::warn!(server_id = server.id, %error, "could not check the sokmo-agent version");
-    }
-    // SSH key grants or revokes the server did not get yet.
-    if let Err(error) = Box::pin(actions::site_keys::reconcile(&connection, &mut current)).await {
-        tracing::warn!(server_id = server.id, %error, "could not bring SSH keys in step");
-    }
 
     // The same connection reads each site's units, so the site pages show what is running.
     let sites = Site::query()
@@ -99,18 +96,23 @@ pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> la
     let memory = parsed(outputs.next(), Memory::parse, &mut errors);
     let reboot = parsed(outputs.next(), Reboot::parse, &mut errors);
 
-    if disk.is_none() && memory.is_none() && reboot.is_none() {
+    let metric = if disk.is_none() && memory.is_none() && reboot.is_none() {
         tracing::warn!(server_id = server.id, errors = %errors.join("; "), "no health script reported");
-        return Ok(None);
-    }
-
-    let metric = store(server, disk.as_ref(), memory.as_ref(), reboot.as_ref(), &errors).await?;
+        None
+    } else {
+        Some(store(server, disk.as_ref(), memory.as_ref(), reboot.as_ref(), &errors).await?)
+    };
 
     if let Some(disk) = &disk {
         Box::pin(alert_if_disk_low(server, disk, config.disk_alert_percent)).await;
     }
 
-    Ok(Some(metric))
+    let upkeep = ServerUpkeep { server_id: server.id };
+    if let Err(error) = upkeep.dispatch().await {
+        tracing::warn!(server_id = server.id, %error, "could not queue server upkeep");
+    }
+
+    Ok(metric)
 }
 
 fn poll_minutes(failures: i32) -> i64 {

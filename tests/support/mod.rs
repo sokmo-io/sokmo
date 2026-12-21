@@ -349,3 +349,9 @@ pub fn assert_no_secrets(body: &serde_json::Value) {
 pub fn single_health_attempt() -> laravel::Application {
     app::testing::configure().with_env("SOKMO_HEALTH_TIMEOUT", "0").create()
 }
+
+pub fn unavailable_queue() -> Application {
+    app::testing::configure()
+        .with_envs([("QUEUE_CONNECTION", "database"), ("DB_QUEUE_TABLE", "missing_jobs")])
+        .create()
+}

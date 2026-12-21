@@ -184,6 +184,9 @@ function sentence(entry: AuditEntry): string {
     const target = untargeted.has(entry.action) ? '' : readableTarget(entry.target);
     const over = entry.actor_type === 'agent' ? ' over MCP' : '';
     const kind = resultKind(entry.result);
+    if (entry.action === 'deploy' && entry.result === 'waiting') {
+        return `is waiting to deploy to ${target}.`;
+    }
     if (entry.action === 'server.connect.use' && entry.result === 'pending') {
         return `reported a different source address for ${target}.`;
     }

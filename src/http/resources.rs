@@ -946,6 +946,7 @@ fn describe(entry: &AuditLog) -> String {
     };
 
     match (entry.action.as_str(), entry.result.as_str()) {
+        ("deploy", "waiting") => format!("is waiting to deploy {sha} to {target}."),
         ("deploy", "queued") => format!("started a deploy of {sha} to {target}{over_mcp}."),
         ("deploy", "succeeded") => format!("deployed {sha} to {target}."),
         ("deploy", "rolled_back") => format!("saw {sha} fail its health check on {target} and rolled it back."),

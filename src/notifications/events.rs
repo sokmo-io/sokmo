@@ -45,6 +45,22 @@ pub async fn site_removal_failed(site: &Site, reason: &str) {
     .await;
 }
 
+pub async fn deploy_start_failed(site: &Site, sha: &str, reason: &str) {
+    notify_quietly(Notice {
+        team_id: site.team_id,
+        event: EventType::DeployFailed,
+        also: None,
+        message: Message {
+            title: format!("Could not deploy {sha} to {}", site.name),
+            text: reason.to_owned(),
+            severity: Severity::Danger,
+            url: Some(panel_url(&format!("/sites/{}", site.public_id))),
+            facts: vec![Fact::new("Site", &site.domain), Fact::new("Release", sha)],
+        },
+    })
+    .await;
+}
+
 /// Tells the team how a deploy or rollback ended. `site` is the site as the run left it.
 pub async fn deploy_finished(
     deployment: &Deployment,
@@ -289,12 +305,8 @@ pub async fn scheduler_status(site: &Site, stopped: bool, last_run_at: Option<Ti
 /// how many deliveries were queued.
 pub async fn server_disk_low(server: &Server, used_percent: u8, free_bytes: u64) -> laravel::Result<usize> {
     let key = format!("notifications:disk-low:{}", server.id);
-    if !cache::add(&key, true, 6.hours()).await? {
-        return Ok(0);
-    }
-
     let free_gb = free_bytes as f64 / 1_000_000_000.0;
-    notify(Notice {
+    let notice = Notice {
         team_id: server.team_id,
         event: EventType::DiskLow,
         also: None,
@@ -311,8 +323,18 @@ pub async fn server_disk_low(server: &Server, used_percent: u8, free_bytes: u64)
                 Fact::new("Free", format!("{free_gb:.1} GB")),
             ],
         },
-    })
-    .await
+    };
+    let queued = cache::lock(&format!("{key}:sending"), 5.minutes())?
+        .get(async || {
+            if cache::has(&key).await? {
+                return Ok(0);
+            }
+            let queued = notify(notice).await?;
+            cache::put(&key, true, 6.hours()).await?;
+            Ok(queued)
+        })
+        .await?;
+    Ok(queued.unwrap_or_default())
 }
 
 /// The message the settings page's "Send test" button sends.

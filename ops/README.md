@@ -297,9 +297,9 @@ Use `QUEUE_CONNECTION=database` and run both workers continuously from the panel
 | Unit | Command | Work |
 | --- | --- | --- |
 | `sokmo-worker.service` | `./sokmo queue:work --queue=high --sleep=1` | Deploys, rollbacks, environment updates, setup, server enrollment and removals |
-| `sokmo-background.service` | `./sokmo queue:work --queue=default,background --sleep=1` | Notifications and outstanding jobs on `default`, then metrics and site uptime on `background` |
+| `sokmo-background.service` | `./sokmo queue:work --queue=default,background --concurrency=8 --sleep=1` | Notifications and outstanding jobs on `default`, then metrics, server upkeep and site uptime on `background` |
 
-A worker finishes its current job before checking another queue. Keep the high queue on its own worker so even a running poll cannot delay an action. In development, restart `npm run dev` to launch both workers.
+The background worker runs eight jobs at once, so a server that takes minutes to update its agent does not hold up health checks. Keep the high queue on its own worker so even a running poll cannot delay an action. In development, restart `npm run dev` to launch both workers.
 
 **Upgrading an existing panel** requires the new server polling migration and both unit definitions. Run the updated installer for the release, or run `./sokmo migrate --force`, update the panel units from `install_services` in `ops/install.sh`, then run:
 

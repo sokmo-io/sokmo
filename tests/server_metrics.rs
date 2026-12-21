@@ -1,6 +1,6 @@
 mod support;
 
-use app::jobs::CollectServerMetrics;
+use app::jobs::{CollectServerMetrics, ServerUpkeep};
 use app::models::{Daemon, DaemonKind, Release, Server, ServerMetric, ServerStatus, SetupStatus, Site, Team};
 use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, EventType, Severity};
 use app::services::health_report::{Disk, Memory, Reboot, ReportError};
@@ -95,6 +95,7 @@ async fn deliveries(channel: &Channel) -> laravel::Result<Vec<Delivery>> {
 
 #[laravel::test]
 async fn the_three_scripts_run_on_stdin_and_fill_one_snapshot(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
     let runner = support::FakeRemote::new().install(&app);
     healthy(&runner, &disk(42, 29 * GB, None));
     let server = Server::factory().create().await?;
@@ -103,6 +104,7 @@ async fn the_three_scripts_run_on_stdin_and_fill_one_snapshot(app: Application) 
         .await
         .assert_succeeded();
 
+    queue.assert_pushed_where::<ServerUpkeep>(|job| job.queue() == "background" && job.server_id == server.id);
     assert_eq!(
         runner.keys(),
         ["health.disk", "health.memory", "health.reboot_required"]
@@ -182,6 +184,7 @@ async fn a_script_that_breaks_the_contract_leaves_only_its_part_empty(app: Appli
 
 #[laravel::test]
 async fn nothing_is_stored_when_no_script_reports(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
     let runner = support::FakeRemote::new().install(&app);
     answer(&runner, "health.disk", "schema=1\nroot_used_percent=abc");
     answer(&runner, "health.memory", "");
@@ -193,6 +196,7 @@ async fn nothing_is_stored_when_no_script_reports(app: Application) -> laravel::
         .assert_succeeded();
     app.assert_database_count("server_metrics", 0).await;
 
+    queue.assert_pushed_times::<ServerUpkeep>(1);
     assert_eq!(Server::find_or_fail(server.id).await?.metrics_failures, 0);
     app.travel(5.minutes());
     support::FakeRemote::new()
@@ -858,6 +862,18 @@ async fn a_bad_report_or_unreachable_server_changes_no_heartbeat(app: Applicatio
     poll_schedulers(&app, &server, &reports.replace("@9990", "@bad")).await;
     assert_eq!(metrics(&server).await?.len(), 2);
     app.travel(5.minutes());
+    let runner = support::FakeRemote::new().install(&app);
+    healthy(&runner, &disk(42, 29 * GB, None));
+    runner.on_key("site.status", FakeResponse::exit(124));
+    runner.on_key(
+        "site.schedulers",
+        FakeResponse::exit(124).stdout(format!("10000\n{reports}")),
+    );
+    app.job(CollectServerMetrics { server: server.clone() })
+        .await
+        .assert_succeeded();
+    assert_eq!(metrics(&server).await?.len(), 3);
+    app.travel(5.minutes());
     support::FakeRemote::new().refusing("connection refused").install(&app);
     app.job(CollectServerMetrics { server: server.clone() })
         .await
@@ -865,6 +881,7 @@ async fn a_bad_report_or_unreachable_server_changes_no_heartbeat(app: Applicatio
 
     for previous in [before, other_before] {
         let saved = Daemon::find_or_fail(previous.id).await?;
+        assert_eq!(saved.status, previous.status);
         assert_eq!(saved.checked_at, previous.checked_at);
         assert_eq!(saved.last_run_at, previous.last_run_at);
         assert_eq!(saved.last_run_failed, previous.last_run_failed);
@@ -872,5 +889,139 @@ async fn a_bad_report_or_unreachable_server_changes_no_heartbeat(app: Applicatio
         assert_eq!(saved.stopped_at, None);
     }
     assert!(deliveries(&channel).await?.is_empty());
+    Ok(())
+}
+
+#[laravel::test]
+async fn upkeep_needs_a_remote_reply_and_only_one_copy_per_server(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let server = Server::factory().create().await?;
+    let poll = || CollectServerMetrics { server: server.clone() };
+    support::FakeRemote::new().refusing("connection refused").install(&app);
+    app.job(poll()).await.assert_succeeded();
+    queue.assert_nothing_pushed();
+
+    app.travel(5.minutes());
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key("health.disk", FakeResponse::exit(255));
+    app.job(poll()).await.assert_succeeded();
+    queue.assert_nothing_pushed();
+
+    app.travel(5.minutes());
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on(
+        |_| true,
+        FakeResponse {
+            output: Vec::new(),
+            code: None,
+        },
+    );
+    app.job(poll()).await.assert_succeeded();
+    queue.assert_nothing_pushed();
+
+    let runner = support::FakeRemote::new().install(&app);
+    healthy(&runner, &disk(42, 29 * GB, None));
+    for _ in 0..2 {
+        app.travel(5.minutes());
+        app.job(poll()).await.assert_succeeded();
+    }
+    assert_eq!(metrics(&server).await?.len(), 2);
+    queue.assert_pushed_times::<ServerUpkeep>(1);
+    let other = Server::factory().create().await?;
+    app.job(CollectServerMetrics { server: other }).await.assert_succeeded();
+    queue.assert_pushed_times::<ServerUpkeep>(2);
+    Ok(())
+}
+
+#[laravel::test(app = support::unavailable_queue)]
+async fn a_failed_upkeep_dispatch_keeps_the_snapshot(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    healthy(&runner, &disk(42, 29 * GB, None));
+    let server = Server::factory().create().await?;
+    app.job(CollectServerMetrics { server: server.clone() })
+        .await
+        .assert_succeeded();
+    assert_eq!(metrics(&server).await?[0].root_used_percent, Some(42));
+    Ok(())
+}
+
+#[laravel::test]
+async fn upkeep_skips_reset_and_deleted_servers(app: Application) -> laravel::Result<()> {
+    let remote = support::FakeRemote::new();
+    let connections = remote.connections.clone();
+    remote.install(&app);
+    let mut server = Server::factory().create().await?;
+    let server_id = server.id;
+    update!(server {
+        status: ServerStatus::Waiting
+    })
+    .await?;
+    app.job(ServerUpkeep { server_id }).await.assert_succeeded();
+    server.delete().await?;
+    app.job(ServerUpkeep { server_id }).await.assert_succeeded();
+    assert_eq!(connections.load(std::sync::atomic::Ordering::Relaxed), 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn upkeep_rechecks_the_agent_for_pending_keys_and_continues_after_a_failed_write(
+    app: Application,
+) -> laravel::Result<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let queue = queue::fake();
+    let remote = support::FakeRemote::new();
+    let connections = remote.connections.clone();
+    let runner = remote.install(&app);
+    let mut server = Server::factory().create().await?;
+    update!(server {
+        ssh_user: "sokmo",
+        agent_private_key: "fake key"
+    })
+    .await?;
+    let (mut first, _) = deployed(&server, 8101).await?;
+    let (mut second, _) = deployed(&server, 8102).await?;
+    update!(first { ssh_keys_version: 1 }).await?;
+    update!(second { ssh_keys_version: 1 }).await?;
+    healthy(&runner, &disk(42, 29 * GB, None));
+
+    app.job(CollectServerMetrics { server: server.clone() })
+        .await
+        .assert_succeeded();
+    queue.assert_pushed_times::<ServerUpkeep>(1);
+    assert_eq!(connections.load(Ordering::Relaxed), 1);
+    assert!(
+        !runner
+            .keys()
+            .iter()
+            .any(|key| key.starts_with("agent.") || key == "site.keys")
+    );
+
+    let failed = AtomicBool::new(false);
+    runner.on(
+        move |cmd| cmd.key == "agent.version" && !failed.swap(true, Ordering::Relaxed),
+        FakeResponse::exit(1),
+    );
+    runner.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout("sokmo-agent 0.10.0 protocol 1 configured"),
+    );
+    runner.on_script(
+        &format!("site keys {}", first.id),
+        FakeResponse::exit(1).stderr("write failed"),
+    );
+    app.job(ServerUpkeep { server_id: server.id }).await.assert_succeeded();
+
+    assert_eq!(connections.load(Ordering::Relaxed), 2);
+    assert!(runner.keys().ends_with(&[
+        "agent.version".into(),
+        "agent.version".into(),
+        "site.keys".into(),
+        "site.keys".into()
+    ]));
+    let first = Site::find_or_fail(first.id).await?;
+    assert_eq!(first.ssh_keys_synced_version, 0);
+    assert!(first.ssh_keys_error.unwrap().contains("write failed"));
+    assert_eq!(Site::find_or_fail(second.id).await?.ssh_keys_synced_version, 1);
     Ok(())
 }

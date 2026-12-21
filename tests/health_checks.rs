@@ -106,3 +106,33 @@ async fn the_calendar_keeps_both_days_when_the_pulse_prunes_yesterday(app: Appli
 
     Ok(())
 }
+
+#[laravel::test]
+async fn a_check_that_cannot_be_saved_does_not_skip_the_next_site(app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    support::site_with_releases(&team, 1).await?;
+    support::site_with_releases(&team, 1).await?;
+    laravel::db::query!("ALTER TABLE health_checks ADD CONSTRAINT reject_first_answer CHECK (status_code <> 503)")
+        .statement()
+        .await?;
+    let checker = FakeHealthChecker::new([FakeHealth::Status(503), FakeHealth::Status(200)]);
+
+    health::check_all(&checker).await?;
+
+    app.assert_database_count("health_checks", 1).await;
+    app.assert_database_has("health_checks", json!({"status_code": 200}))
+        .await;
+    app.assert_database_count("site_uptime_days", 1).await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_missing_site_list_fails_the_health_check(_app: Application) -> laravel::Result<()> {
+    laravel::db::query!("ALTER TABLE sites RENAME TO unavailable_sites")
+        .statement()
+        .await?;
+    let checker = FakeHealthChecker::always(200);
+    assert!(health::check_all(&checker).await.is_err());
+    assert!(checker.requests().is_empty());
+    Ok(())
+}
