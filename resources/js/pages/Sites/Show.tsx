@@ -33,7 +33,7 @@ import { useUrlState } from '@/hooks/useUrlState';
 import { formatDuration, plural, shortSha } from '@/lib/format';
 import { ariaKeys, withShortcut } from '@/lib/hotkeys';
 import { isHostKeyMismatch } from '@/lib/hostKey';
-import { deploymentStatus, lookFor, processStatus, siteStatus, type IconName } from '@/lib/status';
+import { deploymentLook, lookFor, processStatus, siteStatus, type IconName } from '@/lib/status';
 import { releaseState } from '@/components/Release';
 import { SshAccessCard } from '@/components/SshAccessCard';
 import { cn } from '@/lib/cn';
@@ -512,8 +512,8 @@ export default function SitesShow({
                                             </span>
                                         }
                                         actions={
-                                            <StatusPill tone={lookFor(deploymentStatus, latest.status).tone}>
-                                                {lookFor(deploymentStatus, latest.status).label}
+                                            <StatusPill tone={deploymentLook(latest).tone}>
+                                                {deploymentLook(latest).label}
                                             </StatusPill>
                                         }
                                     />
@@ -821,7 +821,7 @@ function ReleaseLineage({
     return (
         <ol className="flex flex-col divide-y divide-line-muted">
             {deployments.map((deployment) => {
-                const look = lookFor(deploymentStatus, deployment.status);
+                const look = deploymentLook(deployment);
                 const state = releaseState(deployment.status, deployment.id === liveId);
                 const word = state === 'live' ? 'Serving' : state === 'shipped' ? 'Shipped' : look.label;
                 const tone = state === 'live' ? 'ok' : state === 'shipped' ? 'neutral' : look.tone;
@@ -1254,7 +1254,7 @@ function SiteKpis({
     const p50 = pct(times, 0.5);
     const good = pulse.filter(ok).length;
     const share = pulse.length ? (good / pulse.length) * 100 : null;
-    const latestLook = latest ? lookFor(deploymentStatus, latest.status) : null;
+    const latestLook = latest ? deploymentLook(latest) : null;
     const age = latest ? ageParts(latest.created_at) : null;
     return (
         <section aria-label="Site numbers" className="grid grid-cols-2 gap-2 sm:gap-2.5 lg:grid-cols-4">
@@ -1352,7 +1352,7 @@ function DeployDurations({ deployments }: { deployments: DeploymentRow[] }) {
                 format={(v) => formatDuration(v)}
                 data={timed.map((d) => ({
                     label: shortSha(d.sha),
-                    detail: `${shortSha(d.sha)} · ${lookFor(deploymentStatus, d.status).label}`,
+                    detail: `${shortSha(d.sha)} · ${deploymentLook(d).label}`,
                     parts: [
                         {
                             value: d.duration_ms ?? 0,

@@ -146,6 +146,20 @@ export const deploymentStatus: Record<DeploymentStatus, StatusLook> = {
     rolled_back: { label: 'Rolled back', tone: 'warn', icon: 'badge-rolledback' },
 };
 
+/**
+ * A deployment's look. A rollback that brought back a release which is failing too is not a
+ * calm amber "Rolled back": the site is still down, so it says so in red.
+ */
+export function deploymentLook(deployment: {
+    status: DeploymentStatus;
+    restored_healthy?: boolean | null;
+}): StatusLook {
+    if (deployment.restored_healthy === false) {
+        return { label: 'Rolled back · still down', tone: 'bad', icon: 'badge-failed' };
+    }
+    return lookFor(deploymentStatus, deployment.status);
+}
+
 /** A systemd unit's state, from `systemctl is-active`. */
 export const processStatus: Record<string, StatusLook> = {
     active: { label: 'Running', tone: 'ok', icon: 'badge-up' },

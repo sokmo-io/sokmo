@@ -16,7 +16,7 @@ import { useLivePoll } from '@/hooks/useLivePoll';
 import { cn } from '@/lib/cn';
 import { clock24, formatClock, formatDuration, shortSha } from '@/lib/format';
 import { isHostKeyMismatch } from '@/lib/hostKey';
-import { deploymentStatus, lookFor } from '@/lib/status';
+import { deploymentLook } from '@/lib/status';
 import type { DeploymentCause, DeploymentDetail, SiteDetail } from '@/types/models';
 
 type DeploymentStep = DeployStep;
@@ -361,7 +361,7 @@ export default function DeploymentsShow({
     const broken = deployment.status === 'failed' || deployment.status === 'rolled_back';
     const live = deployment.status === 'queued' || deployment.status === 'running';
     const rolledBack = deployment.status === 'rolled_back';
-    const look = lookFor(deploymentStatus, deployment.status);
+    const look = deploymentLook(deployment);
     const ordered = [...(steps as DeployStep[])].sort((a, b) => a.position - b.position);
     const log = useMemo(() => normaliseLog(rawLog as DeployLogLine[]), [rawLog]);
     const why = broken ? normaliseCause(cause) : null;
