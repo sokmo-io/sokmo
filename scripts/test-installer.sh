@@ -11,6 +11,8 @@ source "$work/installer"
 
 export GNUPGHOME="$work/gnupg"
 mkdir -m 700 "$GNUPGHOME"
+# release_keyring comes from the sourced installer; the test redefines it further down.
+# shellcheck disable=SC2218
 release_keyring > "$work/pin.gpg"
 gpg --batch --dearmor < ops/provision/sokmo-archive-keyring.asc | cmp - "$work/pin.gpg"
 
