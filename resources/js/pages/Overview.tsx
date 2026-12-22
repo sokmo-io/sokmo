@@ -1,10 +1,10 @@
 import { Tip } from '@/components/Tip';
-import { medianTip, medianUpTip, p95Tip, passed } from '@/lib/health';
+import { median, medianTip, medianUpTip, p95Tip, quantile } from '@/lib/health';
 import { RuntimeChip } from '@/components/icons/Chips';
 import { PageHeader } from '@/components/PageHeader';
 import { PanelReleaseNotice } from '@/components/PanelUpdate';
 import { usePermissions } from '@/hooks/usePermissions';
-import { useLivePoll } from '@/hooks/useLivePoll';
+import { useSitesPoll } from '@/hooks/useSitesPoll';
 import { Link } from '@inertiajs/react';
 import { useMemo, useState, type ReactNode } from 'react';
 
@@ -25,8 +25,10 @@ import {
     SLOW_MS,
     byUrgency,
     ServerGroups,
+    useRack,
     useServerGroups,
     SiteHealthRows,
+    type RackServer,
 } from '@/components/ServerRack';
 import { Time } from '@/components/Time';
 import { Topology, type TopologyLink } from '@/components/Topology';
@@ -48,9 +50,10 @@ import {
     pluralWord,
     shortSha,
 } from '@/lib/format';
+import { loadsSearchIndex } from '@/lib/searchIndex';
 import { fleetLooks, provisionLabels, tidyNote, type Tone } from '@/lib/status';
-import type { OverviewSummary, RecentCheck, ServerSummary, SiteUnit } from '@/types/models';
-import type { DeployDay, OverviewPageProps } from '@/types/pages';
+import type { OverviewSummary, ServerSummary, SiteUnit } from '@/types/models';
+import type { CheckRound, DeployDay, OverviewPageProps } from '@/types/pages';
 
 interface Located {
     site: SiteUnit;
@@ -73,15 +76,17 @@ interface Headline {
  * good" in green while a site is down; the copy is chosen by count.
  */
 function headline(fleet: FleetCounts, summary: OverviewSummary, sites: Located[]): Headline {
-    const { down, deploying, downSites, deployingSites } = fleet;
+    const { down, deploying } = fleet;
+    const first = (status: SiteUnit['status']) => sites.find(({ site }) => site.status === status)?.site;
     const total = fleet.known ? fleet.sites : summary.sites_total;
     const up = fleet.known ? fleet.up : summary.sites_up;
 
     if (fleet.tone === 'bad') {
-        if (down === 1 && downSites[0]) {
+        const downSite = first('down');
+        if (down === 1 && downSite) {
             const others = total - 1;
             return {
-                title: `${downSites[0].name} is down.`,
+                title: `${downSite.name} is down.`,
                 lead:
                     others > 0
                         ? `It is failing its health check; the other ${plural(others, 'site')} ${pluralWord(others, 'is', 'are')} fine. If a deploy caused it, Sokmo rolls it back by itself.`
@@ -121,14 +126,13 @@ function headline(fleet: FleetCounts, summary: OverviewSummary, sites: Located[]
         };
     }
     if (fleet.tone === 'info') {
-        const first = deployingSites[0];
-        const sha = first ? sites.find(({ site }) => site.id === first.id)?.site.release_sha : null;
+        const site = first('deploying');
         return {
             title:
                 deploying > 1
                     ? `${plural(deploying, 'site')} are deploying.`
-                    : first
-                      ? `${first.name} is deploying${sha ? ` ${shortSha(sha)}` : ''}.`
+                    : site
+                      ? `${site.name} is deploying${site.release_sha ? ` ${shortSha(site.release_sha)}` : ''}.`
                       : 'A deploy is running.',
             lead: 'Health is checked before a release goes live. A bad answer puts the last good release back.',
             tone: 'info',
@@ -296,62 +300,31 @@ function isSlow(site: SiteUnit): boolean {
     return site.status === 'up' && typeof site.response_ms === 'number' && site.response_ms >= SLOW_MS;
 }
 
-function quantile(sorted: number[], q: number): number {
-    if (sorted.length === 0) return NaN;
-    const i = (sorted.length - 1) * q;
-    const lo = Math.floor(i);
-    const hi = Math.ceil(i);
-    return sorted[lo] + (sorted[hi] - sorted[lo]) * (i - lo);
-}
-
-interface CheckSlot {
-    t: string | null;
-    p50: number | null;
-    p95: number | null;
-    errorRate: number | null;
-    status: string;
-}
-
 /** The overview shows this many servers; the servers page has them all. */
 const SHOWN_SERVERS = 6;
 
-/**
- * The fleet's last checks lined up by position from the newest (each site
- * sends its last 24, oldest first): per slot, the median and p95 response
- * time of the good answers, and the share of bad answers.
- */
-function checkSlots(sites: SiteUnit[]): CheckSlot[] {
-    const pulses = sites.map((site) => site.pulse ?? []).filter((p) => p.length > 0);
-    const length = Math.max(0, ...pulses.map((p) => p.length));
-    const slots: CheckSlot[] = [];
-    for (let k = length - 1; k >= 0; k--) {
-        const checks = pulses.map((p) => p[p.length - 1 - k]).filter(Boolean) as RecentCheck[];
-        const good = checks.filter(passed);
-        const times = good
-            .map((c) => c.response_ms)
-            .filter((v): v is number => typeof v === 'number')
-            .sort((a, b) => a - b);
-        slots.push({
-            t: checks.find((c) => c.checked_at)?.checked_at ?? null,
-            p50: times.length ? quantile(times, 0.5) : null,
-            p95: times.length ? quantile(times, 0.95) : null,
-            status: `${good.length}/${checks.length} OK`,
-            errorRate: checks.length ? ((checks.length - good.length) / checks.length) * 100 : null,
-        });
-    }
-    return slots;
-}
-
-function median(values: number[]): number | null {
-    const sorted = [...values].sort((a, b) => a - b);
-    return sorted.length ? quantile(sorted, 0.5) : null;
-}
-
 // ---------------------------------------------------------------- page
 
-const liveProps = ['summary', 'servers', 'diary', 'fleet', 'counts', 'project_overall', 'deploys_per_day', 'first_run'];
+const liveProps = [
+    'summary',
+    'servers',
+    'check_rounds',
+    'diary',
+    'fleet',
+    'counts',
+    'project_overall',
+    'deploys_per_day',
+    'first_run',
+];
 
-export default function Overview({ summary, servers, diary, deploys_per_day }: OverviewPageProps) {
+export default function Overview({
+    summary,
+    servers: ownServers,
+    sites: ownSites,
+    check_rounds,
+    diary,
+    deploys_per_day,
+}: OverviewPageProps) {
     const fleet = useFleetCounts('overview');
     const look = fleetLooks[fleet.overall] ?? fleetLooks.ok;
     const [hl, setHl] = useState<string | null>(null);
@@ -360,13 +333,18 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
     const run = useFirstRun();
     const checklist = run && !run.hidden ? run : null;
     const moving = !!checklist?.steps.some((step) => step.state === 'running' || step.started);
-    useLivePoll(moving, 4000, liveProps);
-    useLivePoll(!moving && (!!checklist || servers.some((server) => server.status !== 'waiting')), 15000, liveProps);
+    useSitesPoll(moving, 4000, liveProps);
+    useSitesPoll(
+        !moving && (!!checklist || ownServers.some((server) => server.status !== 'waiting')),
+        15000,
+        liveProps,
+    );
 
+    const servers = useRack(ownServers, ownSites);
     const siteServers = servers.filter((server) => server.role !== 'database');
     const databaseServers = servers.filter((server) => server.role === 'database' && server.status === 'ready');
     const sites: Located[] = servers
-        .flatMap((server) => (server.sites ?? []).map((site) => ({ site, server })))
+        .flatMap((server) => server.sites.map((site) => ({ site, server })))
         .sort((a, b) => siteRank(a.site) - siteRank(b.site));
     const byId = [...sites].sort(
         (a, b) => a.site.name.localeCompare(b.site.name) || a.site.domain.localeCompare(b.site.domain),
@@ -426,6 +404,7 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                     <>
                         {!checklist && summary.sites_total > 0 && (
                             <Button
+                                {...loadsSearchIndex}
                                 onClick={() => openPalette('deploy ')}
                                 variant="default"
                                 icon="rocket"
@@ -465,8 +444,8 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                         ) : undefined
                     }
                     actions={
-                        failing && fleet.down === 1 && fleet.downSites[0] ? (
-                            <Button size="sm" href={`/sites/${fleet.downSites[0].id}`} variant="default">
+                        failing && fleet.down === 1 && sites[0]?.site.status === 'down' ? (
+                            <Button size="sm" href={`/sites/${sites[0].site.id}`} variant="default">
                                 Open site
                             </Button>
                         ) : failing && fleet.down > 1 ? (
@@ -487,7 +466,7 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
             {checklist && <FirstRunChecklist run={checklist} />}
             {!checklist && summary.sites_total === 0 && <SitesEmpty />}
 
-            {live && <Kpis summary={summary} fleet={fleet} sites={sites} slow={slow.length} />}
+            {live && <Kpis summary={summary} fleet={fleet} sites={sites} rounds={check_rounds} slow={slow.length} />}
 
             {live && (
                 <div className="grid grid-cols-1 items-stretch gap-3.5 xl:grid-cols-[minmax(0,1fr)_344px]">
@@ -591,7 +570,7 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                 </div>
             )}
 
-            {live && <Metrics sites={sites.map(({ site }) => site)} days={deploys_per_day} summary={summary} />}
+            {live && <Metrics rounds={check_rounds} days={deploys_per_day} summary={summary} />}
 
             {databaseServers.length > 0 && (
                 <Card as="section" aria-labelledby="connections-title">
@@ -652,11 +631,13 @@ function Kpis({
     summary,
     fleet,
     sites,
+    rounds,
     slow,
 }: {
     summary: OverviewSummary;
     fleet: FleetCounts;
     sites: Located[];
+    rounds: CheckRound[];
     slow: number;
 }) {
     const total = fleet.known ? fleet.sites : summary.sites_total;
@@ -669,9 +650,9 @@ function Kpis({
     const sorted = [...times].sort((a, b) => a - b);
     const med = median(times);
     const p95 = sorted.length ? quantile(sorted, 0.95) : null;
-    const checks = sites.flatMap(({ site }) => site.pulse ?? []);
-    const okChecks = checks.filter(passed).length;
-    const okShare = checks.length ? (okChecks / checks.length) * 100 : null;
+    const checks = rounds.reduce((sum, round) => sum + round.total, 0);
+    const okChecks = rounds.reduce((sum, round) => sum + round.passed, 0);
+    const okShare = checks ? (okChecks / checks) * 100 : null;
 
     return (
         <section aria-label="Key numbers" className="grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-2.5 xl:grid-cols-6">
@@ -753,7 +734,7 @@ function Kpis({
                     format={(value) => percentDigits(value, 1)}
                     exact={formatPercent(okShare, 2)}
                     unit="%"
-                    foot={`${formatNumber(okChecks)} of ${plural(checks.length, 'check')}`}
+                    foot={`${formatNumber(okChecks)} of ${plural(checks, 'check')}`}
                 />
             ) : (
                 <Kpi label="Checks ok" icon="health" tone="neutral" value={null} foot="no checks yet" />
@@ -767,9 +748,9 @@ function Kpis({
 
 // ---------------------------------------------------------------- health card parts
 
-function ByServer({ servers }: { servers: ServerSummary[] }) {
-    const most = Math.max(1, ...servers.map((s) => (s.sites ?? []).length));
-    const shown = [...servers].sort((a, b) => (b.sites ?? []).length - (a.sites ?? []).length).slice(0, SHOWN_SERVERS);
+function ByServer({ servers }: { servers: RackServer[] }) {
+    const most = Math.max(1, ...servers.map((s) => s.sites.length));
+    const shown = [...servers].sort((a, b) => b.sites.length - a.sites.length).slice(0, SHOWN_SERVERS);
     const tones: Array<[CellState, string]> = [
         ['ok', 'bg-cell-ok'],
         ['warn', 'bg-cell-warn'],
@@ -782,7 +763,7 @@ function ByServer({ servers }: { servers: ServerSummary[] }) {
             <p className="lbl mb-2">By server</p>
             <ul className="flex flex-col">
                 {shown.map((server) => {
-                    const own = server.sites ?? [];
+                    const own = server.sites;
                     return (
                         <li
                             key={server.id}
@@ -1059,14 +1040,21 @@ function MetricCard({
 const deployRanges = ['7d', '14d'] as const;
 
 /** Response-time and error sparklines from the fleet's last checks, and deploys per day when sent. */
-function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days: DeployDay[]; summary: OverviewSummary }) {
+function Metrics({ rounds, days, summary }: { rounds: CheckRound[]; days: DeployDay[]; summary: OverviewSummary }) {
     const [range, setRange] = usePersistentChoice('sokmo:overview-range', deployRanges, '14d');
     if (range === '7d') days = days.slice(-7);
-    const slots = checkSlots(sites);
+    const slots = rounds.map(({ at, p50, p95, passed, total }) => ({
+        t: at,
+        p50,
+        p95,
+        status: `${passed}/${total} OK`,
+        errorRate: ((total - passed) / total) * 100,
+    }));
     const hasChecks = slots.length >= 2;
-    const lastWith = <K extends keyof CheckSlot>(key: K) =>
+    const lastWith = <K extends keyof (typeof slots)[number]>(key: K) =>
         [...slots].reverse().find((s) => s[key] !== null)?.[key] ?? null;
-    const firstWith = <K extends keyof CheckSlot>(key: K) => slots.find((s) => s[key] !== null)?.[key] ?? null;
+    const firstWith = <K extends keyof (typeof slots)[number]>(key: K) =>
+        slots.find((s) => s[key] !== null)?.[key] ?? null;
     const p50 = lastWith('p50') as number | null;
     const p95 = lastWith('p95') as number | null;
     const err = lastWith('errorRate') as number | null;

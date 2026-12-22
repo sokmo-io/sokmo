@@ -19,9 +19,19 @@ const page = vi.hoisted(() => ({
         auth: { user: { name: 'Ada Lee', email: 'ada@example.test' } },
         team: { id: 'one', name: 'Bluebird' },
         teams: [{ id: 'one', name: 'Bluebird', role: 'owner' }],
-        palette: {
-            sites: [{ id: 'shop', name: 'Shop', domain: 'shop.test', status: 'down' }],
-            servers: [{ status: 'waiting' }],
+        fleet: {
+            overall: 'failing',
+            counts: {
+                sites_up: 0,
+                sites_down: 1,
+                sites_deploying: 0,
+                sites_waiting: 0,
+                servers_total: 1,
+                servers_waiting: 1,
+                servers_failed: 0,
+                servers_provisioning: 0,
+                servers_unreachable: 0,
+            },
         },
     },
 }));

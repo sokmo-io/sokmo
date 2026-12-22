@@ -1,4 +1,4 @@
-import { Link, router, usePage } from '@inertiajs/react';
+import { Link, router } from '@inertiajs/react';
 import { ChevronRight, Search } from '@/components/icons';
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
@@ -362,8 +362,8 @@ const targetPaths: Record<string, string> = {
     status_page: '/status-pages/',
 };
 
-/** Where a row leads: the backend's URL, else its target type and id, else a site of that domain. */
-function linkFor(entry: AuditEntry, domains: Map<string, string>): string | null {
+/** Where a row leads: the backend's URL, else its target type and id. */
+function linkFor(entry: AuditEntry): string | null {
     if (entry.target_url) {
         return entry.target_url;
     }
@@ -376,8 +376,7 @@ function linkFor(entry: AuditEntry, domains: Map<string, string>): string | null
             return `${base}${entry.target_id}`;
         }
     }
-    const site = entry.target ? domains.get(entry.target) : undefined;
-    return site !== undefined ? `/sites/${site}` : null;
+    return null;
 }
 
 const actorWord: Record<string, string> = {
@@ -419,7 +418,6 @@ function activityDays(days: AuditIndexPageProps['activity']) {
 }
 
 export default function AuditIndex({ entries, next_page, activity: counts }: AuditIndexPageProps) {
-    const palette = usePage().props.palette;
     const run = useFirstRun();
     const [actor, setActor] = useState(useQueryParam('actor') ?? 'all');
     const [result, setResult] = useState(useQueryParam('result') ?? 'all');
@@ -485,14 +483,9 @@ export default function AuditIndex({ entries, next_page, activity: counts }: Aud
         group: 'This page',
     });
 
-    const domains = useMemo(
-        () => new Map((palette?.sites ?? []).map((site) => [site.domain, site.id] as const)),
-        [palette],
-    );
-
     const activity = useMemo(() => activityDays(counts), [counts]);
     const freshIds = useNewIds(entries.map((entry) => entry.id));
-    const links = entries.map((entry) => linkFor(entry, domains));
+    const links = entries.map((entry) => linkFor(entry));
     const nav = useListNav(links);
 
     const days: Array<{

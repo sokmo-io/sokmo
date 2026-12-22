@@ -23,14 +23,15 @@ import { Unknown } from '@/components/Unknown';
 import { previewDeploy } from '@/components/deploy/DeployDialog';
 import { useChangedKeys } from '@/hooks/useChanges';
 import { useHotkey, useListNav } from '@/hooks/useHotkeys';
-import { useLivePoll } from '@/hooks/useLivePoll';
 import { useRovingFocus } from '@/hooks/useRovingFocus';
+import { useSitesPoll } from '@/hooks/useSitesPoll';
 import { useTableSort } from '@/hooks/useTableSort';
 import { useUrlState } from '@/hooks/useUrlState';
 import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
 import { compareText, formatNumber, plural } from '@/lib/format';
 import { ariaKeys } from '@/lib/hotkeys';
+import { searchSites } from '@/lib/siteSearch';
 import { sortRows, timeValue, UNSORTED, type Sorting } from '@/lib/sort';
 import { lookFor, siteStatus } from '@/lib/status';
 import type { SiteRow, SiteStatus } from '@/types/models';
@@ -102,7 +103,7 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
     const deferredQuery = useDeferredValue(query);
     const searchRef = useRef<HTMLInputElement>(null);
 
-    useLivePoll(busy, 4000, ['sites', 'fleet', 'palette']);
+    useSitesPoll(busy, 4000, ['fleet']);
 
     useHotkey(
         '/',
@@ -140,21 +141,14 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
     }
 
     const shown = useMemo(() => {
-        const words = deferredQuery.toLowerCase().split(/\s+/).filter(Boolean);
         const matching = sites
-            .filter((site) => {
-                if (statusFilter !== 'all' && site.status !== statusFilter) {
-                    return false;
-                }
-                if (server && site.server_name !== server) {
-                    return false;
-                }
-                const haystack =
-                    `${site.name} ${site.domain} ${site.server_name} ${site.runtime} ${site.release_sha ?? ''} ${site.release_message ?? ''}`.toLowerCase();
-                return words.every((word) => haystack.includes(word));
-            })
+            .filter(
+                (site) =>
+                    (statusFilter === 'all' || site.status === statusFilter) &&
+                    (!server || site.server_name === server),
+            )
             .sort(byProblem);
-        return sortRows(matching, columns, sorting);
+        return sortRows(searchSites(matching, deferredQuery), columns, sorting);
     }, [sites, deferredQuery, statusFilter, server, sorting]);
 
     const nav = useListNav(shown.map((site) => `/sites/${site.id}`));
@@ -167,7 +161,7 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
             }
         },
     );
-    const hasPulse = sites.some((site) => Array.isArray(site.pulse));
+    const hasPulse = sites.some((site) => site.pulse);
 
     return (
         <>
@@ -211,7 +205,7 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
                                             event.currentTarget.blur();
                                         }
                                     }}
-                                    placeholder="Search by name, domain, server or SHA"
+                                    placeholder="Search by name or domain"
                                     aria-keyshortcuts={ariaKeys('/')}
                                     autoComplete="off"
                                     autoCapitalize="none"
@@ -320,7 +314,7 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
                             stack="50rem"
                             sorting={sorting}
                             onSort={sort}
-                            order="problems first"
+                            order={deferredQuery.trim() ? 'best match first' : 'problems first'}
                         >
                             {shown.map((site, index) => (
                                 <SiteLine
@@ -416,8 +410,11 @@ const SiteLine = memo(function SiteLine({ site, hasPulse, canDeploy, changed, ..
             </Cell>
             {hasPulse && (
                 <Cell className={healthFrom}>
-                    {site.pulse && site.pulse.length > 0 ? (
-                        <Pulse checks={site.pulse} slots={24} variant="compact" height={18} className="w-24" />
+                    {site.pulse ? (
+                        // Above the row's own link, so that the pointer reaches the bars.
+                        <Link href={`/sites/${site.id}`} tabIndex={-1} className="tap-compact relative block w-24">
+                            <Pulse strip={site.pulse} />
+                        </Link>
                     ) : (
                         <span className="font-mono text-[11px] text-fg-subtle">no checks</span>
                     )}

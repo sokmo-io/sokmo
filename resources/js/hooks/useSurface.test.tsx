@@ -173,7 +173,7 @@ it('lets shortcuts work while a menu closes', () => {
 it('gives focus back to the crumb’s button before it opens the chosen page', async () => {
     act(() =>
         root.render(
-            <CrumbSwitcher label="Switch site" placeholder="Find" items={[{ label: 'Shop', href: '/shop' }]} />,
+            <CrumbSwitcher label="Switch site" placeholder="Find" find={() => [{ label: 'Shop', href: '/shop' }]} />,
         ),
     );
     const trigger = find('button')!;

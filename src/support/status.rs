@@ -28,14 +28,27 @@ pub struct FleetCounts {
     pub sites_down: u64,
     pub sites_deploying: u64,
     pub sites_waiting: u64,
+    pub servers_total: u64,
+    pub servers_waiting: u64,
     pub servers_failed: u64,
     pub servers_provisioning: u64,
+    /// Ready, but the last checks could not reach them.
+    pub servers_unreachable: u64,
 }
 
 #[derive(db::FromRow)]
 struct StateCount {
     state: String,
     total: i64,
+}
+
+#[derive(db::FromRow)]
+struct ServerCounts {
+    total: i64,
+    waiting: i64,
+    failed: i64,
+    provisioning: i64,
+    unreachable: i64,
 }
 
 impl FleetCounts {
@@ -70,10 +83,18 @@ impl FleetCounts {
         )
         .select_as()
         .await?;
-        let servers: Vec<StateCount> = db::query!(
-            "SELECT status AS state, COUNT(*) AS total FROM servers WHERE team_id = {team_id} AND ({project}::bigint IS NULL OR project_id = {project}) GROUP BY status"
+        let servers: Option<ServerCounts> = db::query!(
+            "SELECT COUNT(*) AS total,
+                COUNT(*) FILTER (WHERE status = 'waiting') AS waiting,
+                COUNT(*) FILTER (WHERE status = 'failed') AS failed,
+                COUNT(*) FILTER (WHERE status = 'provisioning') AS provisioning,
+                COUNT(*) FILTER (
+                    WHERE status = 'ready' AND metrics_failed_at IS NOT NULL AND metrics_failures >= 2
+                ) AS unreachable
+            FROM servers
+            WHERE team_id = {team_id} AND ({project}::bigint IS NULL OR project_id = {project})"
         )
-        .select_as()
+        .select_one_as()
         .await?;
 
         let mut counts = Self::default();
@@ -87,13 +108,13 @@ impl FleetCounts {
                 _ => {}
             }
         }
-        for row in servers {
-            let total = u64::try_from(row.total).unwrap_or_default();
-            match row.state.as_str() {
-                "failed" => counts.servers_failed = total,
-                "provisioning" => counts.servers_provisioning = total,
-                _ => {}
-            }
+        if let Some(servers) = servers {
+            let count = |total: i64| u64::try_from(total).unwrap_or_default();
+            counts.servers_total = count(servers.total);
+            counts.servers_waiting = count(servers.waiting);
+            counts.servers_failed = count(servers.failed);
+            counts.servers_provisioning = count(servers.provisioning);
+            counts.servers_unreachable = count(servers.unreachable);
         }
 
         Ok(counts)

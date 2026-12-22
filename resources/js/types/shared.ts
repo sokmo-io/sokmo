@@ -50,7 +50,7 @@ export interface PaletteSite {
     runtime?: Runtime;
     favicon_url?: string;
     status?: string;
-    server_name?: string;
+    server_id?: PublicId;
     /** The serving release, for "Copy the SHA of …". */
     release_sha?: string | null;
 }
@@ -59,17 +59,16 @@ export interface PaletteServer {
     id: PublicId;
     name: string;
     status?: string;
+    /** It is set up, but the last checks could not reach it. */
+    unreachable?: boolean;
     /** For "Copy the IP of …" and the SSH command. */
     ip_address?: string;
     ssh_port?: number;
 }
 
-/**
- * Optional: every site and server of the current team, so Cmd/Ctrl+K can
- * reach them from any page. Without it the palette knows what the user has
- * already seen this session.
- */
+/** Every site and server of the current team, from GET /search. */
 export interface PaletteIndex {
+    team: PublicId;
     sites: PaletteSite[];
     servers: PaletteServer[];
 }
@@ -122,5 +121,4 @@ export interface SharedProps {
     /** `overall` is derived from `counts` on the backend. */
     fleet: { overall: FleetOverall; counts?: FleetCountsProp | null };
     request_id?: string | null;
-    palette?: PaletteIndex | null;
 }

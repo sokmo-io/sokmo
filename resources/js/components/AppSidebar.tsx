@@ -10,6 +10,7 @@ import { useSurface } from '@/hooks/useSurface';
 import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
 import { keyCaps, withShortcut } from '@/lib/hotkeys';
+import { loadsSearchIndex } from '@/lib/searchIndex';
 import type { IconName } from '@/lib/status';
 
 import { openPalette, useShortcutLabel } from './CommandPalette';
@@ -349,7 +350,7 @@ export function AppSidebar({ rail, onToggleRail }: { rail: boolean; onToggleRail
             )}
 
             {rail && (
-                <div className="mt-2 flex shrink-0 justify-center px-2">
+                <div className="mt-2 flex shrink-0 justify-center px-2" {...loadsSearchIndex}>
                     <button
                         type="button"
                         onClick={() => openPalette()}

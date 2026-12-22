@@ -11,8 +11,9 @@ export function useLivePoll(
     interval: number,
     only: string[],
     background: 'throttle' | 'pause' = 'throttle',
+    headers?: Record<string, string>,
 ): void {
-    const { start, stop } = usePoll(interval, { only }, { autoStart: false, background });
+    const { start, stop } = usePoll(interval, () => ({ only, headers }), { autoStart: false, background });
 
     useEffect(() => {
         if (active) {

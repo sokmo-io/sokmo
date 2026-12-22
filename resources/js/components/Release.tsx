@@ -31,16 +31,21 @@ export function releaseState(status: DeploymentStatus, live: boolean): ReleaseSt
     }
 }
 
-/** A deploy's word and tone in a list: the one that serves stands out from the ones it replaced. */
+/**
+ * A deploy's word and tone in a list: the one that serves stands out from the ones it replaced.
+ * `note` goes on a line of its own, because the column fits one word.
+ */
 export function releaseLook(
     deployment: { status: DeploymentStatus; restored_healthy?: boolean | null },
     live: boolean,
-): { state: ReleaseState; word: string; tone: Tone } {
+): { state: ReleaseState; word: string; note?: string; tone: Tone } {
     const state = releaseState(deployment.status, live);
     if (state === 'live') return { state, word: 'Serving', tone: 'ok' };
     if (state === 'shipped') return { state, word: 'Shipped', tone: 'neutral' };
     const look = deploymentLook(deployment);
-    return { state, word: live && state === 'failed' ? 'Failed · current' : look.label, tone: look.tone };
+    if (live && state === 'failed') return { state, word: 'Failed', note: 'current', tone: look.tone };
+    const [word, note] = look.label.split(' · ');
+    return { state, word, note, tone: look.tone };
 }
 
 // The mark's own geometry (Logo.tsx), in a 48 x 48 box.

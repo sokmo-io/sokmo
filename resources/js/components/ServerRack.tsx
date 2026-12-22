@@ -1,6 +1,6 @@
 import { Tip } from '@/components/Tip';
 import { Link, router, useHttp, usePage } from '@inertiajs/react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 
 import { useNow } from '@/hooks/useNow';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -20,7 +20,7 @@ import { handoff, type InstallCommand } from '@/lib/installCommand';
 import { Icon } from '@/components/Icon';
 import { RoleChip } from '@/components/ServerRole';
 import { lookFor, provisionLabels, runtimeLabel, siteStatus, tidyNote, type Tone } from '@/lib/status';
-import type { RecentCheck, ServerSummary, SiteUnit } from '@/types/models';
+import type { PublicId, ServerSummary, SiteUnit } from '@/types/models';
 
 import { Button } from './Button';
 import { SegBar, type Cell, type CellState } from './charts';
@@ -29,6 +29,21 @@ import { MiniMeter } from './Meters';
 import { SiteMark } from './SiteMark';
 import { Time } from './Time';
 import { Unknown } from './Unknown';
+
+export type RackServer = ServerSummary & { sites: SiteUnit[] };
+
+/** Each server with its own sites. A page gets the two apart, so that it can ask for the sites that changed. */
+export function useRack(servers: ServerSummary[], sites: SiteUnit[]): RackServer[] {
+    return useMemo(() => {
+        const own = new Map<PublicId | undefined, SiteUnit[]>();
+        for (const site of sites) {
+            const list = own.get(site.server_id);
+            if (list) list.push(site);
+            else own.set(site.server_id, [site]);
+        }
+        return servers.map((server) => ({ ...server, sites: own.get(server.id) ?? [] }));
+    }, [servers, sites]);
+}
 
 /** A site answering slower than this is "slow" (amber). */
 export const SLOW_MS = 500;
@@ -71,12 +86,6 @@ export const cellTone: Record<CellState, Tone> = {
     off: 'neutral',
 };
 
-function lastStamp(pulse: RecentCheck[] | null | undefined): string | number | null {
-    const last = pulse?.[pulse.length - 1];
-    if (!last) return null;
-    return last.checked_at ?? `${pulse!.length}:${last.status_code}:${last.response_ms ?? ''}`;
-}
-
 function unitNote(site: SiteUnit): string {
     if (site.note) {
         return tidyNote(site.note);
@@ -105,7 +114,7 @@ export function siteCell(site: SiteUnit, place?: string): Cell {
         place,
         href: `/sites/${site.id}`,
         mark: <SiteMark site={site} />,
-        stamp: lastStamp(site.pulse),
+        stamp: site.checked_at ?? null,
     };
 }
 
@@ -270,17 +279,17 @@ export function SiteHealthRows({ cells, highlight }: { cells: Cell[]; highlight?
 
 export const serverGrid = 'grid grid-cols-[repeat(auto-fit,minmax(min(100%,19rem),1fr))] gap-2.5 px-4 pt-1 pb-4';
 
-function serverRank(server: ServerSummary): number {
+function serverRank(server: RackServer): number {
     if (server.unreachable_since) return 0;
     if (server.status === 'failed') return 1;
-    if (server.sites?.some((site) => site.status === 'down')) return 2;
+    if (server.sites.some((site) => site.status === 'down')) return 2;
     if (server.open_alerts?.length) return 3;
     if (server.status === 'provisioning') return 4;
     return server.status === 'waiting' ? 5 : 6;
 }
 
 /** Servers with a problem first, then the rest by name. */
-export function byUrgency(servers: ServerSummary[]): ServerSummary[] {
+export function byUrgency(servers: RackServer[]): RackServer[] {
     return [...servers].sort((a, b) => serverRank(a) - serverRank(b) || a.name.localeCompare(b.name));
 }
 
@@ -357,9 +366,6 @@ function sitesOn(server: ServerSummary): string {
     return `/sites?server=${encodeURIComponent(server.name)}`;
 }
 
-/** A server as ServerCard reads it (the summary carries its provider). */
-export type ServerCardData = ServerSummary;
-
 /**
  * A server as a card (direction E): state dot, mono name and site count; its
  * size and address; its role and provider; CPU, memory and disk as level
@@ -373,14 +379,14 @@ export function ServerCard({
     className,
     ...keys
 }: {
-    server: ServerCardData;
+    server: RackServer;
     as?: 'li' | 'article';
     className?: string;
 } & Record<string, unknown>) {
     const failed = server.status === 'failed';
     const waiting = server.status === 'waiting';
     const settingUp = server.status === 'provisioning';
-    const own = [...(server.sites ?? [])].sort(
+    const own = [...server.sites].sort(
         (a, b) => siteRank(a) - siteRank(b) || a.name.localeCompare(b.name) || a.domain.localeCompare(b.domain),
     );
     const total = provisionLabels.length;
@@ -630,14 +636,14 @@ function RenewCommand({ id }: { id: string }) {
 
 interface ServerGroup {
     heading?: string;
-    servers: ServerSummary[];
+    servers: RackServer[];
     start: number;
 }
 
-export function useServerGroups(servers: ServerSummary[]): ServerGroup[] {
+export function useServerGroups(servers: RackServer[]): ServerGroup[] {
     const { projects = [], current_project } = usePage().props;
     if (projects.length < 2 || current_project) return [{ servers, start: 0 }];
-    const groups = new Map<string | undefined, ServerSummary[]>();
+    const groups = new Map<string | undefined, RackServer[]>();
     for (const server of servers) {
         const group = groups.get(server.project_id) ?? [];
         group.push(server);

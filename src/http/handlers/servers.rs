@@ -13,6 +13,7 @@ use serde::Serialize;
 use crate::actions::droplets::STALLED_MINUTES;
 use crate::actions::{connect, server_removal};
 use crate::config::sokmo::Sokmo;
+use crate::http::changes::Changes;
 use crate::http::outages::OutageRow;
 use crate::http::resources::{ServerCard, ServerMetrics, SiteCard};
 use crate::models::{
@@ -181,13 +182,27 @@ struct ProvisionStepRow {
     output: String,
 }
 
-pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
+pub async fn index(Authenticated(user): Authenticated<User>, request: Request) -> laravel::Result<Page> {
     let team = Team::current(&user).await?;
+    let changes = Changes::asked_by(&request);
     let servers = Box::pin(ServerCard::for_team(team.id, user.current_project_id)).await?;
+    let sites = Box::pin(SiteCard::list(changes.of(user.visible_sites()))).await?;
+    let sites_total = if changes.is_partial() {
+        user.visible_sites().count().await?
+    } else {
+        sites.len() as u64
+    };
 
     head::merge(Head::new().title("Servers"));
 
-    Ok(inertia::render("Servers/Index", props! { servers }))
+    Ok(inertia::render(
+        "Servers/Index",
+        props! {
+            servers, sites_total,
+            sites => changes.prop(sites),
+            read_at => changes.read_at,
+        },
+    ))
 }
 
 pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
@@ -325,15 +340,7 @@ pub async fn show(
     user.authorize(ServerPolicy::view, &server).await?;
     server.load(Server::project).await?;
 
-    let sites: Vec<SiteCard> = Site::query()
-        .filter(Site::server_id.eq(server.id))
-        .order_by(Site::domain)
-        .with(SiteCard::relations())
-        .get()
-        .await?
-        .iter()
-        .map(SiteCard::from)
-        .collect();
+    let sites = SiteCard::list(Site::query().filter(Site::server_id.eq(server.id))).await?;
     let rows = server
         .provision_steps()
         .order_by(crate::models::ProvisionStep::position)

@@ -5,10 +5,10 @@ import { SegBar } from '@/components/charts';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { useFirstRun } from '@/components/FirstRun';
 import { PageHeader } from '@/components/PageHeader';
-import { byUrgency, ServerGroups, useServerGroups, siteRank } from '@/components/ServerRack';
+import { byUrgency, ServerGroups, useRack, useServerGroups, siteRank } from '@/components/ServerRack';
 import { useCurrentProject } from '@/components/ProjectSwitcher';
 import { useListNav } from '@/hooks/useHotkeys';
-import { useLivePoll } from '@/hooks/useLivePoll';
+import { useSitesPoll } from '@/hooks/useSitesPoll';
 import { whoCan } from '@/lib/firstRun';
 import { plural } from '@/lib/format';
 import type { ServerSummary } from '@/types/models';
@@ -22,18 +22,17 @@ function state(server: ServerSummary) {
  * Every server as a card (direction E): its state, size and address, CPU,
  * memory and disk as level bars, and its sites. Problems first, then by name.
  */
-export default function ServersIndex({ servers }: ServersIndexPageProps) {
+export default function ServersIndex({ servers, sites }: ServersIndexPageProps) {
     const { manage } = usePermissions();
     const project = useCurrentProject();
     const run = useFirstRun();
     const settingUp = servers.some((server) => server.status === 'provisioning');
-    const groups = useServerGroups(byUrgency(servers));
+    const groups = useServerGroups(byUrgency(useRack(servers, sites)));
     const ordered = groups.flatMap((group) => group.servers);
 
-    useLivePoll(settingUp, 4000, ['servers', 'fleet']);
+    useSitesPoll(settingUp, 4000, ['servers', 'fleet']);
     const nav = useListNav(ordered.map((server) => `/servers/${server.id}`));
 
-    const sites = servers.flatMap((server) => server.sites ?? []);
     const counts = { waiting: 0, ready: 0, provisioning: 0, failed: 0, unreachable: 0 };
     servers.forEach((server) => {
         counts[state(server)] += 1;

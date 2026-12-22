@@ -306,7 +306,7 @@ async fn a_pulse_reload_skips_unrequested_site_and_shared_queries(app: Applicati
     page.component("Sites/Show")
         .has("uptime_days")
         .has("ssh_access")
-        .has("palette");
+        .missing("palette");
     assert!(queries.swap(0, Ordering::SeqCst) > 0);
 
     page.reload_only(&["pulse"])
@@ -321,7 +321,6 @@ async fn a_pulse_reload_skips_unrequested_site_and_shared_queries(app: Applicati
         .missing("rollback_target")
         .missing("releases_kept")
         .missing("teams")
-        .missing("palette")
         .missing("fleet");
     assert_eq!(queries.load(Ordering::SeqCst), 0);
 

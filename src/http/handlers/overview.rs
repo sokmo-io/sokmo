@@ -5,8 +5,9 @@ use laravel::task;
 use laravel::time::{Dates, Timestamp, ZonedDateTime};
 use serde::Serialize;
 
-use crate::http::daily;
-use crate::http::resources::{DiaryEntry, ServerCard};
+use crate::http::changes::Changes;
+use crate::http::resources::{DiaryEntry, ServerCard, SiteCard};
+use crate::http::{checks, daily};
 use crate::models::{AuditLog, Deployment, DeploymentStatus, HealthCheck, Site, Team, User};
 use crate::support::status::FleetCounts;
 
@@ -27,10 +28,13 @@ struct Summary {
 #[laravel::auth::page(home)]
 pub async fn show(Authenticated(user): Authenticated<User>, request: Request) -> laravel::Result<Page> {
     let team = Team::current(&user).await?;
+    let changes = Changes::asked_by(&request);
 
     let now = daily::local_now(&request);
-    let (servers, counts, entries, deploys_per_day) = task::try_join!(
+    let (servers, sites, site_ids, counts, entries, deploys_per_day) = task::try_join!(
         Box::pin(ServerCard::for_team(team.id, user.current_project_id)),
+        Box::pin(SiteCard::list(changes.of(user.visible_sites()))),
+        user.visible_sites().pluck(Site::id),
         FleetCounts::for_user(&user),
         AuditLog::query()
             .filter(AuditLog::team_id.eq(team.id))
@@ -50,11 +54,22 @@ pub async fn show(Authenticated(user): Authenticated<User>, request: Request) ->
     } else {
         None
     };
+    let sites_total = if changes.is_partial() {
+        site_ids.len()
+    } else {
+        sites.len()
+    };
     head::merge(Head::new().title("Overview"));
 
     Ok(inertia::render(
         "Overview",
-        props! { summary, counts, project_overall, servers, diary, deploys_per_day },
+        props! {
+            summary, counts, project_overall, servers, diary, deploys_per_day,
+            sites => changes.prop(sites),
+            sites_total,
+            read_at => changes.read_at,
+            check_rounds => inertia::lazy(async move || checks::rounds(&site_ids).await),
+        },
     ))
 }
 
