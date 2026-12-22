@@ -139,6 +139,7 @@ Every planned feature is an issue on the public [roadmap board](https://github.c
 | [Architecture](docs/architecture.md) | The panel, the agent, the servers and a deploy |
 | [Rust, Go and PHP versions](docs/build-versions.md) | Pinning and raising the version that builds an app |
 | [Backups](docs/backups.md) | Backing up databases on a schedule, what gets deleted, the key that opens a backup, and restoring by hand |
+| [What Sokmo keeps](docs/data.md) | How long each kind of data stays, and how the panel stays fast |
 | [Status pages](docs/status-pages.md) | Public pages with uptime and incidents, and what they never show |
 | [MCP](docs/mcp.md) | Connecting agents and the tools they can use |
 | [Notifications](docs/notifications.md) | Channels, quiet hours, the daily summary and the sign of life |

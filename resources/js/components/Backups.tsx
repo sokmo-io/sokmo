@@ -1,9 +1,13 @@
 import { HttpResponseError } from '@inertiajs/core';
 import { Link, router } from '@inertiajs/react';
-import { Fragment, useState } from 'react';
+import { Fragment, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 
 import { ActionBar } from '@/components/ActionBar';
-import { StatusPill } from '@/components/Badge';
+import { NightMark } from '@/components/backups/NightMark';
+import { SizeBars } from '@/components/backups/SizeBars';
+import { StartDialog } from '@/components/backups/StartDialog';
+import { BackupWay } from '@/components/backups/Way';
 import { Banner } from '@/components/Banner';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
@@ -11,15 +15,25 @@ import { CheckboxCard } from '@/components/Checkbox';
 import { CommandBox } from '@/components/CommandBox';
 import { Dialog } from '@/components/Dialog';
 import { FormAlert } from '@/components/FormAlert';
-import { Menu, type MenuItem } from '@/components/Menu';
-import { StatusChip } from '@/components/SettingsNav';
+import { ChevronRight } from '@/components/icons';
+import { RestoreStartDialog, useShown } from '@/components/Restore';
+import { StepIcon } from '@/components/Steps';
 import { Time } from '@/components/Time';
 import { usePermissions } from '@/hooks/usePermissions';
+import { carriesTime, covered, nightWords, olderCopy, sizesUpTo } from '@/lib/backups';
 import { cn } from '@/lib/cn';
-import { exactBytes, formatBytes, formatDuration, formatNumber, plural } from '@/lib/format';
+import { exactBytes, formatBytes, formatNumber, plural } from '@/lib/format';
 import { panelJson } from '@/lib/panelHttp';
-import { backupStatus, lookFor } from '@/lib/status';
-import type { Backup, BackupKey, BackupSummary, OldServer } from '@/types/models';
+import { backupStatus, lookFor, toneText } from '@/lib/status';
+import type {
+    Backup,
+    BackupDisk,
+    BackupKey,
+    BackupSummary,
+    NightState,
+    OldServer,
+    StorageOption,
+} from '@/types/models';
 
 export const backupActive = (backup: Backup) => backup.status === 'queued' || backup.status === 'running';
 
@@ -216,185 +230,453 @@ function waitingFor(backup: Backup) {
     return 'Starts soon. A deploy or another backup on the same server goes first.';
 }
 
+/** What a press on a copy opens. Only one of these is open at a time. */
+type Asked = { what: 'details' | 'restore' | 'hand' | 'delete'; backup: Backup };
+
+interface DialogOptions {
+    /** The backups on the page: they stay fresh in an open dialog. */
+    backups: Backup[];
+    canManage: boolean;
+    /** Why no restore can start now. */
+    restoreBlocked?: string;
+    disk?: BackupDisk | null;
+    /** Brings the list of copies into view, on a page that has one for a single site. */
+    onOlder?: () => void;
+    /** For a person who can make a copy now, and why not at this moment. */
+    starting?: { storage: StorageOption[]; blocked?: string };
+}
+
+/** The details of a copy, and what a person can do with it from there. */
+export function useBackupDialogs({
+    backups,
+    canManage,
+    restoreBlocked,
+    disk = null,
+    onOlder,
+    starting,
+}: DialogOptions) {
+    const [startFor, setStartFor] = useState<string | null>(null);
+    const [asked, setAsked] = useState<Asked | null>(null);
+    const fresh = asked && (backups.find(({ id }) => id === asked.backup.id) ?? asked.backup);
+    const of = (what: Asked['what']) => (asked?.what === what ? fresh : null);
+    const ask = (what: Asked['what'], backup: Backup) => setAsked({ what, backup });
+    const close = () => setAsked(null);
+    const restoring = of('restore');
+    function start(siteId: string) {
+        close();
+        setStartFor(siteId);
+    }
+    return {
+        ask,
+        start,
+        dialogs: (
+            <>
+                <DetailsDialog
+                    backup={of('details')}
+                    backups={backups}
+                    canManage={canManage}
+                    restoreBlocked={restoreBlocked}
+                    starting={starting}
+                    onStart={start}
+                    onAsk={ask}
+                    onClose={close}
+                />
+                <RestoreStartDialog
+                    backup={restoring}
+                    disk={disk}
+                    onOlder={restoring && olderCopy(restoring, backups) ? onOlder : undefined}
+                    onClose={close}
+                />
+                <RestoreDialog backup={of('hand')} onClose={close} />
+                <DeleteDialog backup={of('delete')} onClose={close} />
+                {starting && (
+                    <StartDialog siteId={startFor} onClose={() => setStartFor(null)} storage={starting.storage} />
+                )}
+            </>
+        ),
+    };
+}
+
+export const canRestore = (backup: Backup, canManage: boolean) =>
+    backup.status === 'succeeded' && canManage && backup.storage !== null && backup.site_id !== null;
+
+/** The state of a copy as a night has it, so that lists and nights show the same shapes. */
+function markOf(backup: Backup): NightState {
+    switch (backup.status) {
+        case 'succeeded':
+            return backup.tested_at ? 'tested' : 'saved';
+        case 'failed':
+            return 'failed';
+        case 'stopped':
+            return 'missed';
+        case 'running':
+            return 'running';
+        case 'queued':
+            return 'due';
+        default:
+            return 'unknown';
+    }
+}
+
+function stateWords(backup: Backup): string {
+    if (backup.status === 'succeeded') return backup.tested_at ? 'Saved, tested' : 'Saved';
+    return lookFor(backupStatus, backup.status).label;
+}
+
 interface BackupListProps {
     backups: Backup[];
     /** Name the site on each row, for the list of the whole team. */
     showSite?: boolean;
     canStop: boolean;
-    canManage: boolean;
+    onOpen: (backup: Backup) => void;
 }
 
-export function BackupList({ backups, showSite = false, canStop, canManage }: BackupListProps) {
-    const [restoring, setRestoring] = useState<Backup | null>(null);
-    const [deleting, setDeleting] = useState<Backup | null>(null);
+/** Up to this many rows are there at once. The newest matter most. */
+const FEW = 10;
+
+export function BackupList({ backups, showSite = false, canStop, onOpen }: BackupListProps) {
+    const [whole, setWhole] = useState(false);
+    const list = useRef<HTMLOListElement>(null);
+    const short = !showSite && !whole && backups.length > FEW;
+
+    function showAll() {
+        flushSync(() => setWhole(true));
+        // The button is gone, so the keyboard goes on at the first new row.
+        list.current?.children[FEW]?.querySelector<HTMLElement>('button')?.focus({ preventScroll: true });
+    }
 
     return (
         <>
-            <ol className="flex flex-col divide-y divide-line-muted">
-                {backups.map((backup) => (
+            <ol ref={list} className="flex flex-col divide-y divide-line-muted">
+                {(short ? backups.slice(0, FEW) : backups).map((backup) => (
                     <BackupRow
                         key={backup.id}
                         backup={backup}
                         showSite={showSite}
                         canStop={canStop}
-                        canManage={canManage}
-                        onRestore={() => setRestoring(backup)}
-                        onDelete={() => setDeleting(backup)}
+                        onOpen={() => onOpen(backup)}
                     />
                 ))}
             </ol>
-            <RestoreDialog backup={restoring} onClose={() => setRestoring(null)} />
-            <DeleteDialog backup={deleting} onClose={() => setDeleting(null)} />
+            {short && (
+                <div className="border-t border-line px-4 py-2">
+                    <Button size="sm" variant="invisible" onClick={showAll}>
+                        Show {plural(backups.length - FEW, 'more backup')}
+                    </Button>
+                </div>
+            )}
         </>
     );
 }
 
+/** One line: when, how large, and how it went. A press shows the rest. */
 function BackupRow({
     backup,
     showSite,
     canStop,
-    canManage,
-    onRestore,
-    onDelete,
+    onOpen,
 }: {
     backup: Backup;
     showSite: boolean;
     canStop: boolean;
-    canManage: boolean;
-    onRestore: () => void;
-    onDelete: () => void;
+    onOpen: () => void;
 }) {
-    const [busy, setBusy] = useState<'stop' | 'download' | null>(null);
+    const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
-    const look = lookFor(backupStatus, backup.status);
+    const mark = markOf(backup);
     const active = backupActive(backup);
-    const saved = backup.status === 'succeeded';
-    const at = backup.finished_at ?? backup.created_at;
-    const took =
-        saved && backup.started_at && backup.finished_at
-            ? formatDuration(Date.parse(backup.finished_at) - Date.parse(backup.started_at))
-            : null;
-
-    async function download() {
-        setBusy('download');
-        setError(null);
-        try {
-            const { url } = await panelJson<{ url: string }>({ method: 'post', url: `/backups/${backup.id}/download` });
-            window.location.assign(url);
-        } catch (error) {
-            setError(reason(error, 'Couldn’t make the download link. Try again.'));
-        } finally {
-            setBusy(null);
-        }
-    }
+    const at = backup.started_at ?? backup.created_at;
 
     function stop() {
         router.delete(`/backups/${backup.id}/run`, {
             preserveScroll: true,
             onStart: () => {
-                setBusy('stop');
+                setBusy(true);
                 setError(null);
             },
             onError: (errors) => setError(Object.values(errors)[0] ?? 'Couldn’t stop the backup. Try again.'),
-            onFinish: () => setBusy(null),
+            onFinish: () => setBusy(false),
         });
     }
 
-    const items: MenuItem[] = [
-        ...(saved && canManage && backup.storage
-            ? [{ label: 'Download', detail: 'The encrypted file', onSelect: download, disabled: busy !== null }]
-            : []),
-        ...(saved ? [{ label: 'Restore by hand', detail: 'The commands to run', onSelect: onRestore }] : []),
-        ...(!active && canManage ? [{ label: 'Delete', onSelect: onDelete, danger: true }] : []),
-    ];
-
     return (
-        <li aria-label={`Backup of ${backup.domain}`} className="flex flex-col gap-2 px-4 py-3">
-            <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
-                <div className="flex min-w-0 flex-[1_1_220px] flex-col gap-1">
-                    <span className="text-[13px] font-medium [overflow-wrap:anywhere] text-fg">
-                        {showSite ? (
-                            backup.site_id ? (
-                                <Link
-                                    href={`/sites/${backup.site_id}?tab=backups`}
-                                    className="tap-compact hover:text-accent-fg hover:underline"
-                                >
-                                    {backup.site_name}
-                                </Link>
-                            ) : (
-                                <>
-                                    {backup.site_name} <span className="font-normal text-fg-muted">(site removed)</span>
-                                </>
-                            )
-                        ) : (
-                            <Time at={at} mode="datetime" />
-                        )}
-                    </span>
-                    <span className="flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[11px] text-fg-muted">
-                        {backup.bytes !== null && (saved || backup.status === 'running') && (
-                            <span title={exactBytes(backup.bytes)} className="num">
-                                {formatBytes(backup.bytes)}
-                                {backup.status === 'running' && ' sent'}
-                            </span>
-                        )}
-                        {took && <span className="num">took {took}</span>}
-                        {backup.postgres_version !== null && <span>PostgreSQL {backup.postgres_version}</span>}
-                        <span className="[overflow-wrap:anywhere]">{showSite ? backup.domain : backup.database}</span>
-                        <span className="[overflow-wrap:anywhere]">
-                            {backup.trigger === 'schedule' ? 'by the schedule' : `by ${backup.actor}`}
-                        </span>
-                    </span>
-                    {saved && backup.object_key && (
-                        <span className="font-mono text-[11px] [overflow-wrap:anywhere] text-fg-subtle">
-                            {backup.bucket && `${backup.bucket}/`}
-                            {backup.object_key}
-                        </span>
-                    )}
-                </div>
-                <div className="ml-auto flex items-center gap-2">
-                    {showSite && <Time at={at} className="text-[11.5px] text-fg-muted" />}
-                    {saved && <StatusChip tone="muted">not tested</StatusChip>}
-                    <StatusPill tone={look.tone}>{look.label}</StatusPill>
-                    {active && canStop && (
-                        <Button
-                            size="sm"
-                            variant="default"
-                            loading={busy === 'stop'}
-                            loadingText="Stopping…"
-                            onClick={stop}
-                        >
-                            Stop
-                        </Button>
-                    )}
-                    {items.length > 0 && (
-                        <Menu label={`More actions for the backup of ${backup.domain}`} items={items} />
-                    )}
-                </div>
-            </div>
-            {backup.status === 'queued' && <p className="text-[12px] text-fg-muted">{waitingFor(backup)}</p>}
-            {backup.status === 'expired' && !backup.error && (
-                <p className="text-[12px] text-fg-muted">Past its time. Its file is being deleted.</p>
-            )}
-            {backup.error && (
-                <p
+        <li aria-label={`Backup of ${backup.domain}`} className="relative flex flex-col gap-1.5 px-4 py-1.5">
+            <div className="flex min-h-8 items-center gap-3 max-sm:gap-2 pointer-coarse:min-h-10">
+                <NightMark state={mark} size={12} />
+                <button
+                    type="button"
+                    aria-haspopup="dialog"
+                    onClick={onOpen}
                     className={cn(
-                        'text-[12px] leading-normal [overflow-wrap:anywhere]',
-                        backup.status === 'failed' ? 'text-danger-fg' : 'text-fg-muted',
+                        'stretch-link grid min-w-0 flex-1 content-center items-baseline gap-x-3 text-left text-[12.5px]',
+                        showSite
+                            ? 'grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[minmax(0,1fr)_8.5rem_5rem]'
+                            : 'grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[minmax(0,1fr)_5rem]',
                     )}
                 >
-                    {backup.error}
-                </p>
+                    {showSite && (
+                        <span className="-my-1 min-w-0 truncate py-1 font-medium text-fg" title={backup.site_name}>
+                            {backup.site_name}
+                            {backup.site_id === null && <span className="font-normal text-fg-muted"> (removed)</span>}
+                        </span>
+                    )}
+                    <span
+                        className={cn(
+                            'nums sm:whitespace-nowrap',
+                            showSite ? 'text-fg-muted max-sm:order-3 max-sm:col-span-2' : 'text-fg',
+                        )}
+                    >
+                        <Time
+                            at={at}
+                            mode="near"
+                            className={showSite ? 'max-sm:whitespace-normal' : 'first-letter:uppercase inline-block'}
+                        />
+                    </span>
+                    <span
+                        className="nums text-right whitespace-nowrap text-fg-muted"
+                        title={backup.bytes !== null ? exactBytes(backup.bytes) : undefined}
+                    >
+                        {backup.bytes !== null &&
+                            (backup.status === 'succeeded' || backup.status === 'running') &&
+                            formatBytes(backup.bytes)}
+                    </span>
+                </button>
+                <span
+                    className={cn(
+                        'w-24 shrink-0 text-[12px] whitespace-nowrap max-sm:w-auto',
+                        covered(mark) ? 'text-fg-muted' : toneText[nightWords[mark].tone],
+                    )}
+                >
+                    {stateWords(backup)}
+                </span>
+                {active && canStop ? (
+                    <Button
+                        size="sm"
+                        variant="default"
+                        loading={busy}
+                        loadingText="Stopping…"
+                        onClick={stop}
+                        className="relative z-[1]"
+                    >
+                        Stop
+                    </Button>
+                ) : (
+                    <ChevronRight size={14} aria-hidden="true" className="shrink-0 text-fg-subtle" />
+                )}
+            </div>
+            {backup.status === 'queued' && <p className="pb-1 pl-6 text-[12px] text-fg-muted">{waitingFor(backup)}</p>}
+            {active && backup.error && (
+                <p className="pb-1 pl-6 text-[12px] [overflow-wrap:anywhere] text-attention-fg">{backup.error}</p>
             )}
             <FormAlert messages={[error]} />
         </li>
     );
 }
 
-/** Keeps what a dialog shows until it has closed. */
-function useShown(backup: Backup | null): Backup | null {
-    const [shown, setShown] = useState(backup);
-    if (backup && backup !== shown) setShown(backup);
-    return backup ?? shown;
+/** How many copies the picture of sizes compares. */
+const COMPARED = 14;
+
+/** Everything about one copy: how far it came, whether it is tested, and what to do with it. */
+function DetailsDialog({
+    backup,
+    backups,
+    canManage,
+    restoreBlocked,
+    starting,
+    onStart,
+    onAsk,
+    onClose,
+}: {
+    backup: Backup | null;
+    backups: Backup[];
+    canManage: boolean;
+    restoreBlocked?: string;
+    starting: DialogOptions['starting'];
+    onStart: (siteId: string) => void;
+    onAsk: (what: Asked['what'], backup: Backup) => void;
+    onClose: () => void;
+}) {
+    const shown = useShown(backup);
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const saved = shown?.status === 'succeeded';
+    const nothingSaved = shown?.status === 'failed' || shown?.status === 'stopped';
+    const again = nothingSaved && starting && starting.storage.length > 0 ? shown.site_id : null;
+    const mark = shown && markOf(shown);
+
+    function close() {
+        setError(null);
+        onClose();
+    }
+
+    function go(what: Asked['what']) {
+        if (!shown) return;
+        setError(null);
+        onAsk(what, shown);
+    }
+
+    async function download() {
+        if (!shown) return;
+        setBusy(true);
+        setError(null);
+        try {
+            const { url } = await panelJson<{ url: string }>({ method: 'post', url: `/backups/${shown.id}/download` });
+            window.location.assign(url);
+        } catch (error) {
+            setError(reason(error, 'Couldn’t make the download link. Try again.'));
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    return (
+        <Dialog
+            open={backup !== null}
+            onClose={close}
+            closeButton
+            className="w-[min(600px,calc(100vw-2rem))]"
+            title={
+                shown && (
+                    <>
+                        Backup of <Time at={shown.started_at ?? shown.created_at} mode="near" />
+                    </>
+                )
+            }
+            description={
+                shown &&
+                mark && (
+                    <span className="flex flex-wrap items-center gap-x-2">
+                        <NightMark state={mark} />
+                        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                            <span className={saved ? undefined : toneText[nightWords[mark].tone]}>
+                                {stateWords(shown)}
+                            </span>{' '}
+                            · {shown.site_name}
+                        </span>
+                    </span>
+                )
+            }
+        >
+            {shown && (
+                <>
+                    <div className="rounded-md border border-line bg-subtle px-3 py-4">
+                        <BackupWay backup={shown} />
+                    </div>
+                    {shown.error && (
+                        <p
+                            className={cn(
+                                'text-[12.5px] leading-relaxed [overflow-wrap:anywhere]',
+                                shown.status === 'failed' ? 'text-danger-fg' : 'text-fg-2',
+                            )}
+                        >
+                            {shown.error}
+                            {shown.status === 'failed' && shown.stopped_at === null && (
+                                <span className="text-fg-muted"> The reason does not say how far it came.</span>
+                            )}
+                        </p>
+                    )}
+                    {shown.status === 'queued' && <p className="text-[12.5px] text-fg-muted">{waitingFor(shown)}</p>}
+                    {shown.status === 'expired' && !shown.error && (
+                        <p className="text-[12.5px] text-fg-muted">Past its time. Its file is being deleted.</p>
+                    )}
+                    {saved && <SizeBars copies={sizesUpTo(shown, backups, COMPARED)} />}
+                    {saved && (
+                        <p className="flex items-start gap-2 text-[12.5px] leading-relaxed text-fg-2">
+                            <StepIcon state={shown.tested_at ? 'ok' : 'pending'} className="mt-[3px]" />
+                            <span>
+                                {shown.tested_at ? (
+                                    <>
+                                        Tested <Time at={shown.tested_at} />: a restore gave{' '}
+                                        {shown.tested_tables !== null && shown.tested_rows !== null
+                                            ? `${plural(shown.tested_tables, 'table')} and ${plural(shown.tested_rows, 'row')}`
+                                            : 'every table'}
+                                        .
+                                    </>
+                                ) : (
+                                    'Not tested yet. A restore tests it, and the site keeps its own database meanwhile.'
+                                )}
+                            </span>
+                        </p>
+                    )}
+                    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 border-t border-line pt-3 text-[12px]">
+                        <dt className="text-fg-muted">Started by</dt>
+                        <dd className="[overflow-wrap:anywhere] text-fg-2">
+                            {shown.trigger === 'schedule' ? 'The schedule' : shown.actor}
+                            {shown.attempt > 1 && ', second try'}
+                        </dd>
+                        {saved && shown.object_key && (
+                            <>
+                                <dt className="text-fg-muted">File</dt>
+                                <dd className="font-mono text-[11px] leading-[18px] [overflow-wrap:anywhere] text-fg-2">
+                                    {shown.object_key}
+                                    {carriesTime(shown.object_key) && <span className="text-fg-muted"> (UTC)</span>}
+                                </dd>
+                            </>
+                        )}
+                        {shown.site_id && (
+                            <>
+                                <dt className="text-fg-muted">Site</dt>
+                                <dd className="[overflow-wrap:anywhere]">
+                                    <Link
+                                        href={`/sites/${shown.site_id}?tab=backups`}
+                                        className="tap-compact text-accent-fg hover:underline"
+                                    >
+                                        {shown.domain}
+                                    </Link>
+                                </dd>
+                            </>
+                        )}
+                    </dl>
+                    <FormAlert messages={[error]} />
+                    <ActionBar
+                        className={
+                            // Four buttons in a row would break their words on a phone.
+                            saved && canManage
+                                ? 'max-sm:grid max-sm:grid-cols-2 max-sm:[&>:last-child:nth-child(odd)]:col-span-2'
+                                : undefined
+                        }
+                    >
+                        {!backupActive(shown) && canManage && (
+                            <Button variant={nothingSaved ? 'default' : 'danger'} onClick={() => go('delete')}>
+                                {nothingSaved ? 'Remove from list' : 'Delete'}
+                            </Button>
+                        )}
+                        {again !== null && (
+                            <Button
+                                variant="primary"
+                                icon="backup"
+                                disabled={starting?.blocked !== undefined}
+                                title={starting?.blocked}
+                                onClick={() => onStart(again)}
+                            >
+                                Back up now
+                            </Button>
+                        )}
+                        {saved && (
+                            <Button variant="default" onClick={() => go('hand')}>
+                                By hand
+                            </Button>
+                        )}
+                        {saved && canManage && shown.storage && (
+                            <Button variant="default" loading={busy} loadingText="Preparing…" onClick={download}>
+                                Download
+                            </Button>
+                        )}
+                        {canRestore(shown, canManage) && (
+                            <Button
+                                variant="primary"
+                                disabled={restoreBlocked !== undefined}
+                                title={restoreBlocked}
+                                onClick={() => go('restore')}
+                            >
+                                Restore
+                            </Button>
+                        )}
+                    </ActionBar>
+                </>
+            )}
+        </Dialog>
+    );
 }
 
 const plain = /^[\w.-]+$/;
@@ -518,7 +800,12 @@ function DeleteDialog({ backup, onClose }: { backup: Backup | null; onClose: () 
             )}
             <FormAlert messages={[error]} />
             <ActionBar cancel={close} busy={busy} focusCancel>
-                <Button variant="destructive" loading={busy} loadingText="Deleting…" onClick={remove}>
+                <Button
+                    variant={saved ? 'destructive' : 'primary'}
+                    loading={busy}
+                    loadingText={saved && !listOnly ? 'Deleting…' : 'Removing…'}
+                    onClick={remove}
+                >
                     {saved && !listOnly ? 'Delete backup' : 'Remove from list'}
                 </Button>
             </ActionBar>

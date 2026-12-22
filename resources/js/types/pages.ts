@@ -55,8 +55,12 @@ import type {
     Backup,
     BackupKey,
     BackupPlan,
+    BackupDisk,
+    BackupNight,
     BackupSite,
+    Restore,
     BackupSummary,
+    TeamNights,
     NewSitesPlan,
     OldServer,
     StorageConnection,
@@ -526,7 +530,18 @@ export interface SiteBackups {
     plan: BackupPlan | null;
     /** No backup can run before this server is on the Sokmo agent. */
     needs_agent: OldServer | null;
+    /** The newest ones. */
     rows: Backup[];
+    /** How many there are in all. */
+    total: number;
+    /** The last 14, oldest first. */
+    nights: BackupNight[];
+    /** When one of the copies was last restored with every table. */
+    last_tested_at: string | null;
+    /** Null when the server never sent a reading. */
+    disk: BackupDisk | null;
+    /** The second database of the site, or why there is none. */
+    restore: Restore | null;
     /** The newest complete backup, also when it is too old for `rows`. */
     last_good: Backup | null;
     backup_key: BackupKey | null;
@@ -541,6 +556,7 @@ export interface BackupsIndexPageProps {
     view: 'sites' | 'history';
     /** Every site with a database; empty in the history. */
     sites: BackupSite[];
+    nights: TeamNights;
     /** Null in the history. */
     summary: BackupSummary | null;
     new_sites: NewSitesPlan | null;

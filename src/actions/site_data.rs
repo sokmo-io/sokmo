@@ -35,6 +35,23 @@ impl Database {
     pub fn bytes(&self) -> u64 {
         self.facts.bytes
     }
+
+    pub fn tables(&self) -> u64 {
+        self.facts.tables
+    }
+
+    /// PostgreSQL's major version.
+    pub fn version(&self) -> u32 {
+        self.facts.version
+    }
+}
+
+/// After a switch, the numbers are those of another database.
+pub(super) async fn forget_database(site_id: Option<u64>) -> laravel::Result<()> {
+    if let Some(site) = Site::query().find(site_id.unwrap_or_default()).await? {
+        cache::forget(&format!("site:database:{}", site.public_id)).await?;
+    }
+    Ok(())
 }
 
 pub async fn database(site: &Site, refresh: bool) -> laravel::Result<Database> {

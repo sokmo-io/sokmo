@@ -22,6 +22,30 @@ others. An old reading is not shown as if it were new, and database servers, whi
 out. The server now comes before the web address, because the DNS record depends on it. Beside the form, a small picture
 of what Sokmo will make fills in while you choose.
 
+Restore a backup from the panel. On a site's **Backups** tab, choose **Restore**. The server makes a new database beside the
+one the site uses, with live output, and checks it: the file is whole, every table is there and every row is counted. The
+site notices nothing. Then you see both databases side by side, and whether every table is there, and may switch. Sokmo first says what will be missing, how
+often you deployed since and that waiting jobs run again, and asks for the site's name. The old database stays under a dated
+name until you remove it, and you can go back to the old data. A damaged file, a wrong key, a missing PostgreSQL extension, too little
+disk or a server restart ends in one clear sentence and leaves nothing behind. Only owners and admins can do it, and the
+Diary has every step. A backup that was restored once says "tested". Needs sokmo-agent 0.15.0, which the panel installs by
+itself. See [restore a backup](docs/backups.md#restore-a-backup).
+
+Backups you can see. A site's **Backups** tab says in one sentence whether it is safe, and shows the last 14 nights as
+marks: saved, tested, failed or missed, with the size of each copy. The list has one calm line per copy. A press opens its
+details: the way from the database to the bucket and where it stopped, its size beside the ones before, and whether it was
+tested. Restore says up to when the copy has your data, and leads to an older one if you lost something before that.
+Switch, go back and remove each show what they do: which database the site uses, how much disk it takes or gives back, and
+which part of your data will be missing. The **Backups** page of a team says how many sites have a copy
+from last night, puts sites with the same cause together with one action, and shows every server by night. See
+[is everything safe](docs/backups.md#is-everything-safe).
+
+The panel stays fast when it gets old. With 400 sites, 100,000 deploys and 82,000 backups, Backups, Storage, Deploys, the
+search in the Diary, the server pages and the job that finishes GitHub builds read whole tables; now they read what they
+show. A test opens every page with a year of history and fails when one reads more. Releases that nothing needs any more
+and failed backups go after a year, failed background jobs after 30 days. `docs/data.md` says what is kept and for how
+long. The search in the Diary uses `pg_trgm`, a part of PostgreSQL; where that is not allowed it still works, only slower.
+
 A server now has pages, each with an address of its own: **Overview**, **Sites** (with more than five), **Access**,
 **Updates** and **Settings**. On a wide screen they are a menu beside the main menu, under the name and state of the
 server, with a number only where something needs a look; the main menu folds to its icons there and opens again on the
@@ -129,8 +153,8 @@ longer goes unnoticed: the site and Deploys show it, with the commit that is sti
 good build comes after it. The page of a deploy shows its steps once, and on a phone they fold into one line, so the log
 is near the top. Search (`⌘K`) can restart the web server, the worker, or everything of a site.
 
-Every page below another one has a Back button above its title, and in the top bar on a phone. It names where it goes and
-returns to the page you came from, with its filters and scroll position; after a direct visit it goes one level up.
+Every page below another one has a Back button at the start of the top bar, where it takes no room from the page and stays in
+reach. It says where it goes when the path beside it does not, and returns to the page you came from, with its filters and scroll position; after a direct visit it goes one level up.
 
 Give a status page your own domain, such as status.example.com, under Details in its editor. The panel shows the one DNS
 record to add, ready to copy, says what it sees now (not found yet, points somewhere else, behind a proxy, ready) and
@@ -533,6 +557,15 @@ is older than the version it needs and records each update in the Diary.
 
 ### 0.15.0 — 2026-12-23
 
+- A new job restores a backup into a new database. It reads the file from storage with a signed link, goes on after a lost
+  connection, and gets the key of that one file, never the team's key.
+- It restores through a temporary login that has only the rights of the site's role. The new database counts as ready only
+  when the end of the file is confirmed, every table is there and every row is counted.
+- It looks for a newer PostgreSQL, missing extensions and free disk before it begins, and watches the disk while it works.
+- Two more jobs change the names of the site's database and a copy in one transaction, and remove a copy. They touch only
+  databases that a restore made for the same site.
+- A restore that is stopped, killed or cut off by a server restart removes what it made.
+- Deleting a site with its database also deletes its copies.
 - `journal <site> <kind> <lines> follow [cursor]` follows a site's log for the panel. It says when the cursor is no longer
   in the journal, and ends when its connection ends, when nobody reads it, and after 30 minutes in any case.
 

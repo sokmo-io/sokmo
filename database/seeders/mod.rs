@@ -4,7 +4,7 @@ pub mod fleet;
 use laravel::db::seeder;
 
 pub use demo::demo;
-pub use fleet::fleet;
+pub use fleet::{fleet, old_fleet};
 
 #[seeder(default, without_events)]
 pub async fn database() -> laravel::Result<()> {

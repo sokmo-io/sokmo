@@ -6,7 +6,7 @@ use laravel::time::ToSpan;
 
 use crate::actions::{
     backup_plans, backup_retention, backups, builds, connect, droplets, favicons, health, metrics, panel_updates,
-    recovery, retention, status_domains,
+    recovery, restores, retention, status_domains,
 };
 use crate::jobs::CheckSites;
 use crate::notifications;
@@ -40,6 +40,8 @@ fn schedule(schedule: &mut Schedule) {
         .name("panel.delete-old-history")
         .daily()
         .without_overlapping_for(1.hour());
+
+    schedule.command("queue:flush --hours=720").daily();
 
     schedule
         .call(panel_updates::check_daily)
@@ -80,6 +82,12 @@ fn schedule(schedule: &mut Schedule) {
     schedule
         .call(move_backups_along)
         .name("backups.move-along")
+        .every_minute()
+        .without_overlapping_for(5.minutes());
+
+    schedule
+        .call(move_restores_along)
+        .name("restores.move-along")
         .every_minute()
         .without_overlapping_for(5.minutes());
 
@@ -169,6 +177,11 @@ pub async fn recover_lost_runs() -> laravel::Result<()> {
 /// Starts waiting backups and asks about running ones. See [`backups`].
 pub async fn move_backups_along(resolver: Inject<Resolver>) -> laravel::Result<()> {
     Box::pin(backups::move_along(&resolver)).await
+}
+
+/// Sends the waiting steps of restores and asks about running ones. See [`restores`].
+pub async fn move_restores_along() -> laravel::Result<()> {
+    Box::pin(restores::move_along()).await
 }
 
 /// Starts a panel update that waits, and records one that ended.

@@ -138,7 +138,8 @@ pub struct Server {
     pub provision_steps: HasMany<ProvisionStep>,
     #[has_many]
     pub metrics: HasMany<ServerMetric>,
-    #[has_one(latest_of_many = ServerMetric::captured_at)]
+    /// Only with [`Server::load_latest_metric`]: `with` reads every snapshot.
+    #[has_one]
     pub latest_metric: HasOne<Option<ServerMetric>>,
 }
 

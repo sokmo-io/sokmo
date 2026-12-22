@@ -79,6 +79,7 @@ impl RunDeployment {
             redactor: Redactor::for_site(&site),
         };
 
+        Box::pin(actions::restores::wait_for_switch(&site)).await?;
         let connection = remote.connect(&server).await;
         let ready = match &connection {
             Err(error) => Err(error.to_string()),

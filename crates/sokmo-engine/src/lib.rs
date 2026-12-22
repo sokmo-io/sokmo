@@ -57,6 +57,7 @@ pub mod known;
 pub mod laravel_php;
 pub mod php;
 pub mod provision;
+pub mod restore;
 pub mod runner;
 pub mod shell;
 pub mod site;

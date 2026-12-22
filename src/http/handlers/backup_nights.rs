@@ -1,0 +1,323 @@
+//! What happened each night, for the marks on the Backups pages.
+
+use std::collections::HashMap;
+
+use laravel::db;
+use laravel::str::Uuid;
+use laravel::time::civil::Date;
+use laravel::time::tz::{TimeZone, TimeZoneDatabase};
+use laravel::time::{Dates, Timestamp, ToSpan};
+use serde::Serialize;
+
+use super::backups::SiteCoverage;
+use crate::models::{BackupDefault, BackupEvery, BackupPlan, BackupStatus, Site};
+
+const NIGHTS: usize = 14;
+/// So long after its minute, a run without a row is not simply on its way.
+const LATE_MINUTES: i64 = 15;
+
+const NOT_KEPT: &str = "Copies this old are not kept.";
+const NOT_ON: &str = "The schedule was not on that night.";
+const DELETED: &str = "Someone deleted this copy.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NightState {
+    Saved,
+    /// Saved, and a restore of it had every table.
+    Tested,
+    Failed,
+    /// The schedule was on, and no copy came of it.
+    Missed,
+    Running,
+    /// Later today.
+    Due,
+    /// Nothing says whether there should be a copy.
+    Unknown,
+}
+
+impl NightState {
+    fn code(self) -> char {
+        match self {
+            Self::Saved => 's',
+            Self::Tested => 't',
+            Self::Failed => 'f',
+            Self::Missed => 'm',
+            Self::Running => 'r',
+            Self::Due => 'd',
+            Self::Unknown => 'u',
+        }
+    }
+}
+
+/// A calendar day where the schedule runs, with its newest copy.
+#[derive(Clone, Debug, Serialize)]
+pub struct Night {
+    pub date: Date,
+    pub state: NightState,
+    /// When the copy began, or when it is due.
+    pub at: Option<Timestamp>,
+    pub bytes: Option<i64>,
+    pub seconds: Option<i64>,
+    /// How many good copies there are, and how many tries failed.
+    pub copies: usize,
+    pub failed: usize,
+    pub reason: Option<String>,
+    pub backup_id: Option<Uuid>,
+}
+
+/// What a plan promised.
+#[derive(Clone, Copy)]
+pub struct Schedule<'a> {
+    pub site: Uuid,
+    pub every: BackupEvery,
+    pub zone: &'a str,
+    pub keep_days: i16,
+    pub turned_on_at: Option<Timestamp>,
+    pub next_run_at: Option<Timestamp>,
+}
+
+#[derive(db::FromRow)]
+struct Run {
+    site: Uuid,
+    id: Uuid,
+    status: BackupStatus,
+    tested: bool,
+    bytes: Option<i64>,
+    error: Option<String>,
+    created_at: Timestamp,
+    started_at: Option<Timestamp>,
+    finished_at: Option<Timestamp>,
+}
+
+#[derive(db::FromRow)]
+struct Deleted {
+    domain: String,
+    backup_at: String,
+}
+
+fn zone(name: &str) -> TimeZone {
+    TimeZoneDatabase::bundled().get(name).unwrap_or(TimeZone::UTC)
+}
+
+fn dates(zone: &TimeZone) -> Vec<Date> {
+    let today = laravel::now().timestamp().to_zoned_datetime(zone.clone()).date();
+    (0..NIGHTS as i64).rev().map(|back| today.minus(back.days())).collect()
+}
+
+/// Before this no night is shown, in any time zone.
+fn since() -> Timestamp {
+    laravel::now().minus((NIGHTS as i64 + 1).days()).timestamp()
+}
+
+/// The runs of one site, newest first, as nights.
+fn nights(
+    zone: &TimeZone,
+    schedule: Option<Schedule>,
+    runs: &[Run],
+    deleted: &[Timestamp],
+) -> laravel::Result<Vec<Night>> {
+    let now = laravel::now().timestamp();
+    let day = |at: Timestamp| at.to_zoned_datetime(zone.clone()).date();
+    let mut by_day: HashMap<Date, Vec<&Run>> = HashMap::new();
+    for run in runs {
+        by_day.entry(day(run.created_at)).or_default().push(run);
+    }
+    dates(zone)
+        .into_iter()
+        .map(|date| {
+            let runs = by_day.get(&date).map(Vec::as_slice).unwrap_or_default();
+            let of = |status: BackupStatus| runs.iter().copied().filter(move |run| run.status == status);
+            let mut night = Night {
+                date,
+                state: NightState::Unknown,
+                at: None,
+                bytes: None,
+                seconds: None,
+                copies: of(BackupStatus::Succeeded).count(),
+                failed: of(BackupStatus::Failed).count(),
+                reason: None,
+                backup_id: None,
+            };
+            let newest = of(BackupStatus::Succeeded)
+                .next()
+                .map(|run| (NightState::Saved, run))
+                .or_else(|| {
+                    let active = runs.iter().copied().find(|run| run.status.active());
+                    active.map(|run| (NightState::Running, run))
+                })
+                .or_else(|| of(BackupStatus::Failed).next().map(|run| (NightState::Failed, run)))
+                .or_else(|| of(BackupStatus::Stopped).next().map(|run| (NightState::Missed, run)));
+            if let Some((state, run)) = newest {
+                let tested = of(BackupStatus::Succeeded).any(|run| run.tested);
+                night.state = if tested { NightState::Tested } else { state };
+                night.at = Some(run.started_at.unwrap_or(run.created_at));
+                night.bytes = run.bytes.filter(|_| state == NightState::Saved);
+                night.seconds = run
+                    .started_at
+                    .zip(run.finished_at)
+                    .map(|(from, to)| from.diff_in_seconds(&to));
+                night.reason.clone_from(&run.error);
+                night.backup_id = Some(run.id);
+                return Ok(night);
+            }
+
+            let due = match schedule {
+                Some(schedule) => {
+                    let midnight = date.to_zoned_datetime(zone.clone())?.timestamp();
+                    BackupPlan::next_run(schedule.every, schedule.zone, schedule.site, midnight.minus(1.second()))?
+                        .filter(|at| day(*at) == date)
+                        // The plan's own time wins while it is still to come.
+                        .map(|at| {
+                            schedule
+                                .next_run_at
+                                .filter(|next| *next > now && day(*next) == date)
+                                .unwrap_or(at)
+                        })
+                        .map(|at| (schedule, at))
+                }
+                None => None,
+            };
+            if deleted.iter().any(|at| day(*at) == date) {
+                night.reason = Some(DELETED.to_owned());
+            } else if let Some((schedule, at)) = due {
+                let kept_since = now.minus((i64::from(schedule.keep_days) * 24).hours());
+                if at > now.minus(LATE_MINUTES.minutes()) {
+                    night.state = NightState::Due;
+                    night.at = Some(at);
+                } else if at < kept_since {
+                    night.reason = Some(NOT_KEPT.to_owned());
+                } else if schedule.turned_on_at.is_some_and(|on| on <= at) {
+                    night.state = NightState::Missed;
+                } else {
+                    night.reason = Some(NOT_ON.to_owned());
+                }
+            } else {
+                night.reason = Some(NOT_ON.to_owned());
+            }
+            Ok(night)
+        })
+        .collect()
+}
+
+/// The nights of one site.
+pub async fn of_site(site: &Site, plan: Option<&BackupPlan>) -> laravel::Result<Vec<Night>> {
+    let zone = match plan {
+        Some(plan) => zone(&plan.time_zone),
+        None => {
+            let default = BackupDefault::first_where(BackupDefault::team_id.eq(site.team_id)).await?;
+            zone(default.as_ref().map_or("UTC", |default| default.time_zone.as_str()))
+        }
+    };
+    let schedule = plan.map(|plan| Schedule {
+        site: site.public_id,
+        every: plan.every,
+        zone: &plan.time_zone,
+        keep_days: plan.keep_days,
+        turned_on_at: plan.turned_on_at,
+        next_run_at: plan.next_run_at,
+    });
+    let runs = runs(site.team_id, Some(site.id)).await?;
+    let deleted: Vec<_> = deleted(site.team_id)
+        .await?
+        .into_iter()
+        .filter(|(domain, _)| *domain == site.domain)
+        .map(|(_, at)| at)
+        .collect();
+    nights(&zone, schedule, &runs, &deleted)
+}
+
+async fn runs(team_id: u64, site_id: Option<u64>) -> laravel::Result<Vec<Run>> {
+    let team = i64::try_from(team_id)?;
+    let site = site_id.map(i64::try_from).transpose()?;
+    let since = since();
+    db::query!(
+        "SELECT sites.public_id AS site, backups.public_id AS id, backups.status,
+            backups.restore_tested_at IS NOT NULL AS tested, backups.bytes,
+            CASE WHEN backups.status IN ('failed', 'stopped') THEN backups.error END AS error,
+            backups.created_at, backups.started_at, backups.finished_at
+         FROM backups JOIN sites ON sites.id = backups.site_id
+         WHERE backups.team_id = {team} AND backups.created_at > {since} AND ({site}::bigint IS NULL OR backups.site_id = {site})
+         ORDER BY backups.created_at DESC, backups.id DESC"
+    )
+    .select_as()
+    .await
+}
+
+/// The copies that people deleted themselves: domain and when they began.
+async fn deleted(team_id: u64) -> laravel::Result<Vec<(String, Timestamp)>> {
+    let team = i64::try_from(team_id)?;
+    let since = since();
+    let rows: Vec<Deleted> = db::query!(
+        "SELECT target AS domain, meta->>'backup_at' AS backup_at FROM audit_logs
+         WHERE team_id = {team} AND created_at > {since} AND action = 'backup.delete' AND meta->>'backup_at' IS NOT NULL"
+    )
+    .select_as()
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| Some((row.domain, row.backup_at.parse().ok()?)))
+        .collect())
+}
+
+/// What the marks of all sites have in common.
+#[derive(Default, Serialize)]
+pub struct TeamNights {
+    pub dates: Vec<Date>,
+    /// Why nights failed. A site points at these, because many share one.
+    pub reasons: Vec<String>,
+}
+
+/// Fills in the nights of every site. The page has one calendar: that of most schedules.
+pub async fn of_team(team_id: u64, sites: &mut [SiteCoverage]) -> laravel::Result<TeamNights> {
+    let mut zones: HashMap<&str, usize> = HashMap::new();
+    for site in sites.iter() {
+        if let Some(zone) = &site.time_zone {
+            *zones.entry(zone).or_default() += 1;
+        }
+    }
+    let most = zones.into_iter().max_by_key(|(name, sites)| (*sites, *name));
+    let zone = zone(most.map_or("UTC", |(name, _)| name));
+
+    let mut runs_of: HashMap<Uuid, Vec<Run>> = HashMap::new();
+    for run in runs(team_id, None).await? {
+        runs_of.entry(run.site).or_default().push(run);
+    }
+    let mut deleted_of: HashMap<String, Vec<Timestamp>> = HashMap::new();
+    for (domain, at) in deleted(team_id).await? {
+        deleted_of.entry(domain).or_default().push(at);
+    }
+    let mut reasons: Vec<String> = Vec::new();
+    for site in sites {
+        let schedule = site.time_zone.as_deref().map(|zone| Schedule {
+            site: site.id,
+            every: site.every,
+            zone,
+            keep_days: site.keep_days.unwrap_or_default(),
+            turned_on_at: site.turned_on_at,
+            next_run_at: site.next_run_at,
+        });
+        let runs = runs_of.remove(&site.id).unwrap_or_default();
+        let deleted = deleted_of.remove(&site.domain).unwrap_or_default();
+        let nights = nights(&zone, schedule, &runs, &deleted)?;
+        site.nights = nights.iter().map(|night| night.state.code()).collect();
+        site.night_reasons = nights
+            .into_iter()
+            .enumerate()
+            .filter(|(_, night)| matches!(night.state, NightState::Failed | NightState::Missed))
+            .filter_map(|(index, night)| Some((index, night.reason?)))
+            .map(|(index, reason)| {
+                let known = reasons.iter().position(|known| *known == reason);
+                let place = known.unwrap_or_else(|| {
+                    reasons.push(reason);
+                    reasons.len() - 1
+                });
+                (index, place)
+            })
+            .collect();
+    }
+    Ok(TeamNights {
+        dates: dates(&zone),
+        reasons,
+    })
+}

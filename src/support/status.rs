@@ -136,11 +136,16 @@ impl FleetCounts {
             return Ok(Overall::Deploying);
         }
 
-        let recently_rolled_back = deployments
+        // The last one, and not whether there is one: that would read every deploy of a team that has none.
+        let last_rolled_back = deployments
             .filter(Deployment::status.eq(DeploymentStatus::RolledBack))
-            .filter(Deployment::finished_at.ge(laravel::now().minus(30.minutes()).timestamp()))
-            .exists()
+            .order_by(Deployment::created_at.desc())
+            .order_by(Deployment::id.desc())
+            .first()
             .await?;
+        let recently_rolled_back = last_rolled_back
+            .and_then(|deployment| deployment.finished_at)
+            .is_some_and(|at| at >= laravel::now().minus(30.minutes()).timestamp());
 
         Ok(if recently_rolled_back {
             Overall::Recovered

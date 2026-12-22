@@ -1,0 +1,274 @@
+// @vitest-environment happy-dom
+import { router } from '@inertiajs/react';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+
+import { BackupsPanel } from '@/pages/Sites/Backups';
+import type { Backup, BackupDisk, Restore } from '@/types/models';
+import type { SiteBackups } from '@/types/pages';
+
+vi.mock('@inertiajs/react', async (original) => ({
+    ...(await original<typeof import('@inertiajs/react')>()),
+    Link: 'a',
+    usePage: () => ({
+        url: '/sites/site-1',
+        flash: {},
+        props: {
+            auth: { user: { name: 'Ada' } },
+            team: { id: 'a' },
+            teams: [{ id: 'a', name: 'Team', role: 'owner' }],
+        },
+    }),
+}));
+
+const at = '2026-12-22T01:00:00Z';
+const saved: Backup = {
+    id: 'backup-1',
+    site_id: 'site-1',
+    site_name: 'Shop',
+    domain: 'shop.example.com',
+    database: 'shop',
+    status: 'succeeded',
+    error: null,
+    actor: 'Ada',
+    bytes: 5_000_000,
+    postgres_version: 18,
+    storage: 'Offsite',
+    bucket: 'acme-files',
+    object_key: 'shop.dump.age',
+    file_name: 'shop.dump.age',
+    trigger: 'manual',
+    attempt: 1,
+    deploy_stops: 0,
+    start_after: null,
+    created_at: at,
+    started_at: at,
+    finished_at: at,
+    tested_at: null,
+    tested_tables: null,
+    tested_rows: null,
+    stopped_at: null,
+    room_needed: 2_000_000_000,
+};
+const ready: Restore = {
+    id: 'restore-1',
+    status: 'ready',
+    actor: 'Ada',
+    backup_id: 'backup-1',
+    backup_at: at,
+    backup_bytes: 5_000_000,
+    database: 'shop',
+    restored_name: 'shop_restored_20261223_040506',
+    kept_name: null,
+    log: [{ at, tone: 'good', text: '12 tables and 3,400 rows are in.' }],
+    bytes: 5_000_000,
+    tables: 12,
+    rows: 3400,
+    restored_bytes: 9_000_000,
+    live_tables: 13,
+    live_bytes: 9_500_000,
+    error: null,
+    waiting: false,
+    deploys: ['2026-12-22T09:00:00Z', '2026-12-22T15:00:00Z'],
+    created_at: at,
+    switched_at: null,
+    finished_at: null,
+};
+const live: Restore = { ...ready, status: 'live', kept_name: 'shop_before_20261223_050607', switched_at: at };
+
+let root: Root;
+beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.spyOn(router, 'reload').mockImplementation(() => {});
+    root = createRoot(document.body.appendChild(document.createElement('div')));
+});
+afterEach(() => {
+    act(() => root.unmount());
+    document.body.replaceChildren();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+});
+
+function show(restore: Restore | null, more: Partial<SiteBackups> = {}) {
+    const rows = more.rows ?? [saved];
+    const backups: SiteBackups = {
+        plan: null,
+        needs_agent: null,
+        rows,
+        total: rows.length,
+        nights: [],
+        last_tested_at: null,
+        disk: null,
+        restore,
+        last_good: saved,
+        backup_key: { public_key: 'age1example', downloaded_at: at },
+        can_download_key: true,
+        storage: [{ id: 'one', name: 'Offsite', bucket: 'acme-files', prefix: null }],
+        can_start: true,
+        can_manage: true,
+        ...more,
+    };
+    act(() => root.render(<BackupsPanel siteId="site-1" siteName="Shop" ready backups={backups} />));
+}
+const text = () => document.body.textContent ?? '';
+// A button that can load also holds the words it shows then, such as "RestoreStarting…".
+const buttons = (label: string) =>
+    Array.from(document.querySelectorAll('button')).filter((item) => {
+        const words = item.textContent?.trim() ?? '';
+        return words.startsWith(label) && /^([A-Z].*…)?$/.test(words.slice(label.length));
+    });
+const inDialog = (label: string) => buttons(label).find((item) => item.closest('dialog[open]'))!;
+
+it('restores the newest backup from its row, after saying that the site keeps its database', () => {
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
+    show(null, { rows: [saved, { ...saved, id: 'backup-2', tested_at: at }] });
+    expect(buttons('Restore').filter((item) => !item.closest('dialog'))).toHaveLength(1);
+    act(() => buttons('Restore')[0].click());
+    expect(text()).toContain('The site keeps its own until you switch.');
+    act(() => inDialog('Restore').click());
+    expect(post.mock.calls[0][0]).toBe('/backups/backup-1/restore');
+});
+
+const disk: BackupDisk = { server: 'web-1', total: 80e9, free: 30e9, read_at: at, old: false };
+
+it('draws the room on the disk before the press, and nothing from an old reading', () => {
+    const open = (disk: BackupDisk | null) => {
+        show(null, { disk });
+        act(() => buttons('Restore')[0].click());
+        return document.querySelector('dialog[open]')!;
+    };
+    expect(open(disk).querySelector('figure')!.textContent).toMatch(
+        /Used 50\sGBFree now 30\sGBRoom it needs, with a reserve about 2\sGB$/,
+    );
+    expect(inDialog('Restore')).toBeDefined();
+
+    const tight = open({ ...disk, free: 1e9 });
+    expect(tight.querySelector('figure')!.textContent).toMatch(
+        /end of the disk.*Free now 1\sGB.*about 2\sGBMissing 1\sGB$/,
+    );
+    expect(tight.querySelector('[role="alert"]')!.textContent).toContain('There is not enough room');
+    expect(inDialog('Try anyway')).toBeDefined();
+
+    const old = open({ ...disk, old: true });
+    expect(old.querySelector('figure')).toBeNull();
+    expect(old.textContent).toContain('The last disk reading of web-1 is too old');
+});
+
+const boxes = (root: ParentNode = document) =>
+    Array.from(root.querySelectorAll('[role="group"] li')).map((box) => box.textContent);
+
+it('compares both databases, and switches only with the name of the site', () => {
+    show(ready);
+    const [own, restored] = boxes();
+    expect(own).toContain('the site uses this');
+    expect(restored).toContain('shop_restored_20261223_040506');
+    expect(restored).toContain('(UTC)');
+    expect(own).not.toContain('(UTC)');
+    expect(buttons('Restore')[0].disabled).toBe(true);
+
+    act(() => buttons('Switch the site')[0].click());
+    const dialog = document.querySelector('dialog[open]')!;
+    expect(dialog.textContent).toMatch(
+        /of data will be missing from the site\. It stays in the old database, so you can go back\./,
+    );
+    expect(dialog.textContent).toMatch(/in the backup.*not in it/);
+    expect(dialog.textContent).toContain('takes the name of the current one');
+    expect(dialog.textContent).toContain('2 deploys since then');
+    expect(boxes(dialog)[0]).toContain('the site uses this');
+    expect(boxes(dialog)[1]).toContain('after the switch');
+    expect(inDialog('Switch the site').disabled).toBe(true);
+});
+
+it('shows what is lost before it goes back, and how much space a removal gives', () => {
+    const remove = vi.spyOn(router, 'delete').mockImplementation(() => {});
+    show(live, { disk });
+    const [old, restored] = boxes();
+    expect(old).toContain('shop_before_20261223_050607');
+    expect(restored).toContain('the site uses this');
+    act(() => buttons('Go back to the old data')[0].click());
+    expect(document.querySelector('dialog[open]')!.textContent).toContain('It stays in the restored database.');
+    expect(remove).not.toHaveBeenCalled();
+    act(() => inDialog('Go back to the old data').click());
+    expect(remove.mock.calls[0][0]).toBe('/restores/restore-1/switch');
+    act(() => inDialog('Cancel').click());
+
+    act(() => buttons('Remove the old one')[0].click());
+    expect(text()).toContain('After this you can’t go back');
+    expect(document.querySelector('dialog[open] figure')!.textContent).toMatch(/Comes back 9\.5\sMB/);
+    act(() => inDialog('Remove database').click());
+    expect(remove.mock.calls[1][0]).toBe('/restores/restore-1');
+});
+
+it('says what the copy holds, and leads to an older one when there is one', () => {
+    const older: Backup = { ...saved, id: 'backup-0', created_at: '2026-12-21T01:00:00Z' };
+    const ask = (rows: Backup[]) => {
+        show(null, { rows });
+        act(() => buttons('Restore')[0].click());
+        return document.querySelector('dialog[open]')!;
+    };
+    expect(ask([saved]).textContent).toContain('It holds the data up to');
+    expect(text()).not.toContain('Lost it earlier?');
+    expect(ask([saved, { ...older, status: 'failed' }]).textContent).not.toContain('Lost it earlier?');
+
+    expect(ask([saved, older]).textContent).toContain('Lost it earlier?');
+    act(() => inDialog('Choose an older copy').click());
+    expect(document.querySelector('dialog[open]')).toBeNull();
+    expect(document.activeElement!.id).toBe('site-backups-title');
+});
+
+it('says whether every table is there, before the site moves', () => {
+    show({ ...ready, live_tables: 12 });
+    expect(text()).toContain('All 12 tables are there.');
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    show(ready);
+    const warning = () => document.querySelector('[role="alert"]')!.textContent;
+    expect(warning()).toContain('It has 12 tables, but the site’s own database has 13.');
+    expect(warning()).toContain('There were 2 deploys since the backup');
+    show({ ...ready, deploys: [] });
+    expect(warning()).toContain('Find out why before you switch.');
+    show({ ...ready, live_tables: null });
+    expect(text()).toContain('It has 12 tables.');
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+});
+
+it('shows the steps of a restore with the time each took', () => {
+    const second = (seconds: number) => new Date(Date.parse(at) + seconds * 1000).toISOString();
+    const log: Restore['log'] = [
+        { at, tone: 'step', text: 'Opening the backup', step: 'check' },
+        { at: second(9), tone: 'step', text: 'Reading the data', step: 'read' },
+    ];
+    show({ ...ready, status: 'restoring', tables: null, rows: null, bytes: 2_500_000, log });
+    expect(document.querySelector('[role="progressbar"]')!.getAttribute('aria-valuenow')).toBe('50');
+    expect(text()).toMatch(
+        /Open the backup, look for room \(done\)9\.0\ss.*Read the data \(running\)2\.5\sMB of 5\sMB/,
+    );
+    expect(boxes()[0]).toContain('the site uses this');
+
+    log.push({ at: second(20), tone: 'bad', text: 'The file is damaged.' });
+    show({ ...ready, status: 'failed', tables: null, error: 'The file is damaged.', log });
+    expect(document.querySelector('[role="progressbar"]')).toBeNull();
+    expect(boxes()).toEqual([]);
+    expect(text()).toContain('Read the data');
+});
+
+it('says why a restore ended, and shows the others only what they may do', () => {
+    show({ ...ready, status: 'failed', tables: null, error: 'The backup file is damaged.' });
+    expect(text()).toContain('The site was not touched');
+    expect(text()).toContain('The backup file is damaged.');
+    expect(buttons('Try again')).toHaveLength(1);
+
+    show(ready, { can_manage: false });
+    expect(text()).toContain('Only an owner or admin can go on with it.');
+    expect(buttons('Switch the site').filter((item) => !item.closest('dialog'))).toHaveLength(0);
+    expect(buttons('Restore')).toHaveLength(0);
+});
+
+it('shows ten of many backups first', () => {
+    show(null, { rows: Array.from({ length: 60 }, (_, id) => ({ ...saved, id: String(id) })), total: 360 });
+    const rows = () => document.querySelectorAll('[aria-label="Backup of shop.example.com"]').length;
+    expect(rows()).toBe(10);
+    expect(text()).toContain('These are the newest 60 of 360.');
+    act(() => buttons('Show 50 more backups')[0].click());
+    expect(rows()).toBe(60);
+});

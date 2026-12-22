@@ -28,7 +28,7 @@ const backupSetup = {
 const backupRows = [
     { status: 'queued', deploy_stops: 2 },
     { status: 'succeeded', bytes: 734_003_200 },
-    { status: 'failed', attempt: 2, error: longText },
+    { status: 'failed', attempt: 2, error: longText, stopped_at: 'bucket' },
     { status: 'expired', bytes: 734_003_200 },
 ].map((row, id) => ({
     id: String(id),
@@ -51,6 +51,11 @@ const backupRows = [
     created_at: before,
     started_at: before,
     finished_at: before,
+    tested_at: null,
+    tested_tables: null,
+    tested_rows: null,
+    stopped_at: null,
+    room_needed: 98_734_003_200,
     ...row,
 }));
 
@@ -161,6 +166,65 @@ const repositories = [
         { runtime: null },
     ),
 ];
+
+const restore = (more) => ({
+    id: 'a',
+    actor: 'Alexandra Featherstone-Richardson',
+    backup_id: '1',
+    backup_at: before,
+    backup_bytes: 734_003_200,
+    database: 'customer_support_europe_acme_logistics',
+    restored_name: 'customer_support_europe_acme_logis_restored_20261223_040506',
+    kept_name: null,
+    log: [
+        { at: before, tone: 'step', text: 'Opening the backup and looking for free disk space', step: 'check' },
+        { at: before, tone: 'step', text: 'Reading the data into a new database', step: 'read' },
+        { at: before, tone: 'bad', text: longText },
+    ],
+    bytes: 334_003_200,
+    tables: 1284,
+    rows: 98_765_432_101,
+    restored_bytes: 98_734_003_200,
+    live_tables: 1284,
+    live_bytes: 98_934_003_200,
+    error: longText,
+    waiting: false,
+    deploys: Array.from({ length: 12 }, (_, hour) => new Date(Date.now() - 9e6 + hour * 7e5).toISOString()),
+    created_at: before,
+    switched_at: null,
+    finished_at: null,
+    ...more,
+});
+
+const nightStates = 'saved saved unknown tested saved saved missed saved saved failed saved saved failed missed';
+const nights = nightStates.split(' ').map((state, night) => ({
+    date: new Date(Date.now() - (13 - night) * 864e5).toISOString().slice(0, 10),
+    state,
+    at: before,
+    bytes: state === 'saved' || state === 'tested' ? (night + 1) * 73_400_320_000 : null,
+    seconds: 3725,
+    copies: 1,
+    failed: 2,
+    reason: state === 'failed' ? longText : null,
+    backup_id: '1',
+}));
+const disk = (free) => ({
+    server: 'production-frankfurt-web-server-with-a-long-name',
+    total: 1_998_734_003_200,
+    free,
+    read_at: before,
+    old: free === null,
+});
+
+const manyBackups = Array.from({ length: 60 }, (_, id) => ({
+    ...backupRows[1],
+    id: String(id),
+    site_id: 'a',
+    bytes: 734_003_200 + id * 9_000_000,
+    tested_at: id % 4 === 3 ? before : null,
+    tested_tables: id % 4 === 3 ? 1284 : null,
+    tested_rows: id % 4 === 3 ? 98_765_432_101 : null,
+}));
 
 export function pages({ longSite, shop, longServer, longProject, server, provisioning, failed, longDeploy, deploy }) {
     const tabs = ['overview', 'deployments', 'logs', 'environment', 'database', 'backups', 'queue', 'settings'];
@@ -308,7 +372,7 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
         {
             name: 'backups',
             path: '/backups',
-            open: ['Turn on', 'Change', 'Select'],
+            open: ['Turn on', 'Change', 'Select', 'Show the sites'],
             props: {
                 view: 'sites',
                 sites: ['problem', 'unplanned', 'pending', 'good', 'good', 'good', 'unplanned'].map((state, id) => ({
@@ -330,7 +394,16 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
                         id === 6 ? { id: 'a', name: 'production-frankfurt-web-server-1', switching: false } : null,
                     active: null,
                     reason: state === 'problem' ? longText : null,
+                    nights: ['sssssssfssmsff', 'uuuuuuuuuuuuuu', 'uuuuuuuuuuuuud', 'ssssssssssssts'][Math.min(id, 3)],
+                    night_reasons:
+                        state === 'problem'
+                            ? [
+                                  [12, 0],
+                                  [13, 0],
+                              ]
+                            : undefined,
                 })),
+                nights: { dates: nights.map(({ date }) => date), reasons: [longText] },
                 summary: { sites: 7, fresh: 3, unplanned: 2, next_run_at: soon, stored_bytes: 734_003_200 },
                 new_sites: { every: 'six_hours', keep_days: 90, storage: 'a' },
                 without_database: 3,
@@ -341,7 +414,7 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
         {
             name: 'backups-history',
             path: '/backups?view=history',
-            open: ['Delete', 'Restore by hand'],
+            open: ['Backup of'],
             props: { view: 'history', backups: backupRows, ...backupSetup, can_stop: true },
         },
         {
@@ -363,6 +436,11 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
                         keeps_old: true,
                     },
                     rows: backupRows,
+                    total: 4,
+                    nights,
+                    last_tested_at: before,
+                    disk: disk(null),
+                    restore: null,
                     last_good: backupRows[1],
                     needs_agent: null,
                     can_start: true,
@@ -370,6 +448,54 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
                 },
             },
         },
+        {
+            name: 'site-backups-first',
+            path: `/sites/${longSite}?tab=backups`,
+            props: {
+                backups: {
+                    plan: null,
+                    rows: backupRows.slice(1, 2),
+                    total: 1,
+                    nights: nights.map((night) => ({ ...night, state: 'unknown', bytes: null, backup_id: null })),
+                    last_tested_at: null,
+                    disk: null,
+                    restore: null,
+                    last_good: backupRows[1],
+                    needs_agent: null,
+                    can_start: true,
+                    ...backupSetup,
+                },
+            },
+        },
+        ...[
+            restore({ status: 'restoring', tables: null, rows: null }),
+            restore({ status: 'ready' }),
+            restore({
+                status: 'live',
+                kept_name: 'customer_support_europe_acme_logis_before_20261223_050607',
+                switched_at: before,
+            }),
+            restore({ status: 'failed', tables: null, finished_at: before }),
+        ].map((restore) => ({
+            name: `site-restore-${restore.status}`,
+            path: `/sites/${longSite}?tab=backups`,
+            open: ['Switch the site', 'Go back to the old data', 'Remove', 'Restore'],
+            props: {
+                backups: {
+                    plan: null,
+                    rows: manyBackups,
+                    total: 360,
+                    nights,
+                    last_tested_at: before,
+                    disk: disk(restore.status === 'failed' ? 9_734_003_200 : 298_734_003_200),
+                    restore,
+                    last_good: manyBackups[0],
+                    needs_agent: null,
+                    can_start: true,
+                    ...backupSetup,
+                },
+            },
+        })),
         { name: 'connections', path: '/connections' },
         {
             name: 'connections-none',

@@ -378,14 +378,14 @@ impl Host {
 
 impl FleetMap {
     pub async fn of(team_id: u64, project_id: Option<u64>) -> laravel::Result<Self> {
-        let (found, servers) = task::try_join!(
+        let (found, mut servers) = task::try_join!(
             sites(team_id, project_id),
             Server::serving_project(team_id, project_id)
-                .with(Server::latest_metric)
                 .order_by(Server::name)
                 .order_by(Server::id)
                 .get(),
         )?;
+        Server::load_latest_metric(&mut servers).await?;
         let states = States::of(&found);
         let last_check = found.iter().filter_map(|site| site.checked_at).max();
 

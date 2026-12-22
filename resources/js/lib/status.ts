@@ -2,6 +2,7 @@ import type {
     BackupCoverage,
     DeploymentStep,
     BackupStatus,
+    RestoreStatus,
     ActorType,
     DeploymentStatus,
     DeploymentTrigger,
@@ -165,6 +166,19 @@ export const backupStatus: Record<BackupStatus, StatusLook> = {
     failed: { label: 'Failed', tone: 'bad', icon: 'badge-failed' },
     stopped: { label: 'Stopped', tone: 'neutral', icon: 'pause' },
     expired: { label: 'Deleting', tone: 'neutral', icon: 'pending' },
+};
+
+export const restoreStatus: Record<RestoreStatus, StatusLook> = {
+    queued: { label: 'Waiting', tone: 'neutral', icon: 'pending' },
+    restoring: { label: 'Restoring', tone: 'info', icon: 'badge-deploying' },
+    ready: { label: 'Ready to switch', tone: 'ok', icon: 'badge-up' },
+    switching: { label: 'Switching', tone: 'info', icon: 'badge-deploying' },
+    live: { label: 'In use', tone: 'ok', icon: 'badge-up' },
+    returning: { label: 'Going back', tone: 'info', icon: 'badge-deploying' },
+    removing: { label: 'Removing', tone: 'info', icon: 'badge-deploying' },
+    removed: { label: 'Removed', tone: 'neutral', icon: 'pending' },
+    failed: { label: 'Failed', tone: 'bad', icon: 'badge-failed' },
+    stopped: { label: 'Stopped', tone: 'neutral', icon: 'pause' },
 };
 
 /** A problem has two kinds: `failing` tells them apart. */

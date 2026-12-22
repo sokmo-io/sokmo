@@ -1,10 +1,10 @@
-//! Deletes history nobody needs any more, once a day. Releases, and the files on the servers, are not touched.
+//! Deletes history nobody needs any more, once a day. The files on the servers are not touched.
 
 use laravel::db;
 use laravel::time::{Dates, Timestamp, ToSpan};
 
 use crate::actions::incidents::INCIDENT_DAYS;
-use crate::models::{GitHubDelivery, RememberedDevice, SiteIncident};
+use crate::models::{Backup, BackupStatus, GitHubDelivery, RememberedDevice, SiteIncident};
 
 /// A year of the Diary answers who changed what, and when.
 pub const AUDIT_LOGS_KEPT_YEARS: i64 = 1;
@@ -14,6 +14,12 @@ pub const DEPLOYMENTS_KEPT_YEARS: i64 = 1;
 
 /// A site that is rarely deployed still shows its last deployments, whatever their age.
 pub const DEPLOYMENTS_KEPT_PER_SITE: i64 = 50;
+
+/// A release without its files and without a deployment tells nobody anything. No build is that old.
+pub const RELEASES_KEPT_YEARS: i64 = 1;
+
+/// A failed backup has no file. Good ones go when their schedule says so.
+pub const FAILED_BACKUPS_KEPT_YEARS: i64 = 1;
 
 /// Deliveries are recorded to ignore repeats, and GitHub can repeat one for just a few days.
 pub const GITHUB_DELIVERIES_KEPT_DAYS: i64 = 30;
@@ -30,6 +36,10 @@ pub async fn delete_old_history() -> laravel::Result<()> {
 
     log("audit_logs", delete_audit_logs(year_old_logs).await);
     log("deployments", delete_deployments(year_old_deployments).await);
+    let year_old_releases = now.minus(RELEASES_KEPT_YEARS.years()).timestamp();
+    log("releases", delete_releases(year_old_releases).await);
+    let year_old_backups = now.minus(FAILED_BACKUPS_KEPT_YEARS.years()).timestamp();
+    log("backups", delete_failed_backups(year_old_backups).await);
     log("github_deliveries", delete_github_deliveries(old_deliveries).await);
     log("remembered_devices", delete_expired_devices(now.timestamp()).await);
     let old_incidents = now.minus(INCIDENT_DAYS.days()).timestamp();
@@ -117,6 +127,51 @@ async fn delete_deployments(before: Timestamp) -> laravel::Result<u64> {
         )
         .delete()
         .await?;
+        total += deleted;
+        if deleted < BATCH {
+            return Ok(total);
+        }
+    }
+}
+
+/// After the deployments, so a release goes on the same day as its last one.
+async fn delete_releases(before: Timestamp) -> laravel::Result<u64> {
+    let batch = i64::try_from(BATCH)?;
+    let mut total = 0;
+    loop {
+        let deleted = db::query!(
+            "DELETE FROM releases WHERE id IN (
+                SELECT old.id FROM sites
+                CROSS JOIN LATERAL (
+                    SELECT id FROM releases
+                    WHERE site_id = sites.id AND created_at < {before} AND kept_position IS NULL
+                        AND id IS DISTINCT FROM sites.current_release_id
+                        AND NOT EXISTS (SELECT 1 FROM deployments WHERE release_id = releases.id)
+                        AND NOT EXISTS (SELECT 1 FROM deployments WHERE previous_release_id = releases.id)
+                    LIMIT {batch}
+                ) AS old
+                LIMIT {batch}
+            )"
+        )
+        .delete()
+        .await?;
+        total += deleted;
+        if deleted < BATCH {
+            return Ok(total);
+        }
+    }
+}
+
+/// One whose upload may still be open in storage stays until that is cleaned up.
+async fn delete_failed_backups(before: Timestamp) -> laravel::Result<u64> {
+    let mut total = 0;
+    loop {
+        let deleted = Backup::query()
+            .filter(Backup::status.is_in([BackupStatus::Failed, BackupStatus::Stopped]))
+            .filter(Backup::upload_open.eq(false) & Backup::created_at.lt(before))
+            .limit(BATCH)
+            .delete()
+            .await?;
         total += deleted;
         if deleted < BATCH {
             return Ok(total);

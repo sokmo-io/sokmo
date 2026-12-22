@@ -1,15 +1,15 @@
 import { useNow } from '@/hooks/useNow';
 import { cn } from '@/lib/cn';
-import { formatAbsolute, formatDate, formatDateTime, formatDay, shortAgo, timeAgo } from '@/lib/format';
+import { formatAbsolute, formatDate, formatDateTime, formatDay, formatNear, shortAgo, timeAgo } from '@/lib/format';
 
-export type TimeMode = 'relative' | 'short' | 'date' | 'datetime' | 'day';
+export type TimeMode = 'relative' | 'short' | 'date' | 'datetime' | 'day' | 'near';
 
 interface TimeProps {
     at: string | null | undefined;
     /**
      * `relative` ("5 min ago") for lists, the default. `short` ("5 min") in a list's narrow time
      * column. `date` ("Yesterday 17:53") where the day matters. Inside a sentence, `datetime`
-     * ("19 Dec 17:53") or `day` ("19 Dec").
+     * ("19 Dec 17:53"), `near` ("this morning 01:13") or `day` ("19 Dec").
      */
     mode?: TimeMode;
     /** Shown when there is no time. */
@@ -27,6 +27,7 @@ const shownAs: Record<TimeMode, (at: string, now: number) => string> = {
     date: (at, now) => formatDay(at, new Date(now)),
     datetime: (at, now) => formatDateTime(at, new Date(now)),
     day: (at, now) => formatDate(at, new Date(now)),
+    near: (at, now) => formatNear(at, new Date(now)),
 };
 
 /**

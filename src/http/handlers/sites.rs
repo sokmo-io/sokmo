@@ -402,14 +402,14 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         .order_by(Site::domain)
         .pluck(Site::name)
         .await?;
-    for server in Server::in_project(user.current_team_id, None)
+    let mut team_servers = Server::in_project(user.current_team_id, None)
         .with(Server::project)
         .order_by(Server::name)
         .with(Server::sites.query(|sites| sites.order_by(Site::domain)))
-        .with(Server::latest_metric)
         .get()
-        .await?
-    {
+        .await?;
+    Server::load_latest_metric(&mut team_servers).await?;
+    for server in team_servers {
         if !server.role.can_create_site() {
             has_database_servers |= server.role == crate::models::ServerRole::Database;
             if server.status == ServerStatus::Ready {
@@ -533,6 +533,7 @@ pub async fn show(
         user,
         with_server: OnceCell::new(),
         can_manage: OnceCell::new(),
+        can_deploy: OnceCell::new(),
     });
 
     Ok(inertia::render(
@@ -576,12 +577,12 @@ pub async fn show(
                 })))
             })),
             can_manage => inertia::lazy(page.callback(async |page| page.can_manage().await)),
-            can_deploy => inertia::lazy(page.callback(async |page| page.user.can(SitePolicy::deploy, &page.site).await)),
+            can_deploy => inertia::lazy(page.callback(async |page| page.can_deploy().await)),
             uptime_days => inertia::lazy(async move || daily::uptime_days(site_id).await),
             status_page => inertia::lazy(async move || status_pages::of_site(site_id).await),
             // The page where this person can tell visitors about the outage.
             incident_page => inertia::lazy(page.callback(async |page| {
-                if !page.user.can(SitePolicy::deploy, &page.site).await? {
+                if !page.can_deploy().await? {
                     return Ok(None);
                 }
                 status_pages::public_page_of_site(page.site.id).await
@@ -600,7 +601,10 @@ pub async fn show(
                     Ok(Vec::new())
                 }
             })),
-            backups => inertia::lazy(page.callback(async |page| SiteBackups::load(&page.site, &page.user).await)),
+            backups => inertia::lazy(page.callback(async |page| {
+                let (can_start, can_manage) = laravel::task::try_join!(page.can_deploy(), page.can_manage())?;
+                SiteBackups::load(&page.site, &page.user, can_start, can_manage).await
+            })),
             domains => inertia::lazy(page.callback(async |page| SiteDomains::load(page.with_server().await?).await)),
             env_plain => inertia::lazy(page.callback(async |page| {
                 Ok::<_, laravel::Error>(if page.can_manage().await? {
@@ -620,7 +624,8 @@ pub async fn show(
                 Ok::<_, laravel::Error>(site_data::queue(page.with_server().await?).await.ok())
             })),
         },
-    ).into_response())
+    )
+    .into_response())
 }
 
 /// Inertia resolves requested callbacks concurrently. Share their common queries within this request.
@@ -629,6 +634,7 @@ struct SitePage {
     user: User,
     with_server: OnceCell<Site>,
     can_manage: OnceCell<bool>,
+    can_deploy: OnceCell<bool>,
 }
 
 impl SitePage {
@@ -653,6 +659,13 @@ impl SitePage {
     async fn can_manage(&self) -> laravel::Result<bool> {
         self.can_manage
             .get_or_try_init(|| self.user.can(SitePolicy::update, &self.site))
+            .await
+            .copied()
+    }
+
+    async fn can_deploy(&self) -> laravel::Result<bool> {
+        self.can_deploy
+            .get_or_try_init(|| self.user.can(SitePolicy::deploy, &self.site))
             .await
             .copied()
     }

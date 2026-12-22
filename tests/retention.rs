@@ -4,8 +4,10 @@ use app::actions::deployments::{deploy_target, rollback_target};
 use app::actions::retention::delete_old_history;
 use app::http::resources::AuditTarget;
 use app::models::{
-    ActorType, AuditLog, Deployment, DeploymentStatus, GitHubDelivery, Release, Site, SiteIncident, Team,
+    ActorType, AuditLog, Backup, BackupStatus, Deployment, DeploymentStatus, GitHubDelivery, Release, Site,
+    SiteIncident, Team,
 };
+use app::seeders;
 use laravel::db;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
@@ -380,5 +382,70 @@ async fn an_upgrade_keeps_old_paths_and_a_poll_corrects_the_initial_list(_app: A
     let kept = releases::kept(&site).await?;
     assert_eq!(kept.iter().map(|r| r.id).collect::<Vec<_>>(), [rows[0].id, rows[2].id]);
     assert!(rollback_target(&site).await?.is_none());
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_release_goes_when_nothing_needs_it_any_more(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let (_, team) = support::owner().await?;
+    let (mut site, releases) = support::site_with_releases(&team, 6).await?;
+    let old = year_ago().minus(1.second());
+    let ids: Vec<u64> = releases.iter().map(|release| release.id).collect();
+    Deployment::query()
+        .filter(Deployment::site_id.eq(site.id))
+        .delete()
+        .await?;
+    update!(Release::query().filter(Release::site_id.eq(site.id)) { created_at: old, kept_position: None::<i32> })
+        .await?;
+    // The live one, one with files on the server, one with a deploy, one to go back to, and a new one.
+    update!(site {
+        current_release_id: Some(ids[0])
+    })
+    .await?;
+    update!(Release::query().filter(Release::id.eq(ids[1])) { kept_position: Some(1) }).await?;
+    let deployed = deployments(&site, &releases[2], 1, laravel::now().timestamp()).await?;
+    update!(Deployment::query().filter(Deployment::id.is_in(deployed)) { previous_release_id: Some(ids[3]) }).await?;
+    update!(Release::query().filter(Release::id.eq(ids[4])) { created_at: year_ago() }).await?;
+
+    for _ in 0..2 {
+        delete_old_history().await?;
+        let left: Vec<u64> = site.releases().order_by(Release::id).pluck(Release::id).await?;
+        assert_eq!(left, ids[..5]);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn failed_backups_go_after_a_year_and_good_ones_stay(app: Application) -> laravel::Result<()> {
+    support::owner().await?;
+    seeders::fleet::load().await?;
+    app.freeze_second();
+    let old = year_ago().minus(1.second());
+    let ids: Vec<u64> = Backup::query()
+        .filter(Backup::status.eq(BackupStatus::Succeeded))
+        .order_by(Backup::id)
+        .limit(5)
+        .pluck(Backup::id)
+        .await?;
+    Backup::query()
+        .filter(Backup::id.is_not_in(ids.clone()))
+        .delete()
+        .await?;
+    update!(Backup::query() { created_at: old }).await?;
+    for (id, status, upload_open) in [
+        (ids[1], BackupStatus::Failed, false),
+        (ids[2], BackupStatus::Stopped, false),
+        (ids[3], BackupStatus::Failed, true),
+    ] {
+        update!(Backup::query().filter(Backup::id.eq(id)) { status, upload_open }).await?;
+    }
+    update!(Backup::query().filter(Backup::id.eq(ids[4])) { status: BackupStatus::Failed, created_at: year_ago() })
+        .await?;
+
+    delete_old_history().await?;
+
+    let left: Vec<u64> = Backup::query().order_by(Backup::id).pluck(Backup::id).await?;
+    assert_eq!(left, [ids[0], ids[3], ids[4]]);
     Ok(())
 }

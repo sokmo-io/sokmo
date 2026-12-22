@@ -316,7 +316,7 @@ async fn serving_deployments(deployments: &[Deployment]) -> laravel::Result<Hash
          CROSS JOIN LATERAL (
             SELECT id FROM deployments
             WHERE site_id = sites.id AND release_id = sites.current_release_id AND status IN ('succeeded', 'failed')
-            ORDER BY id DESC LIMIT 1
+            ORDER BY created_at DESC, id DESC LIMIT 1
          ) AS live
          WHERE sites.id IN ({...sites})"
     )

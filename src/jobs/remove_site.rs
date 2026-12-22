@@ -6,7 +6,7 @@ use laravel::str::Uuid;
 use serde_json::json;
 use sokmo_engine::{RemoteCommand, agent};
 
-use crate::actions::{agent_updates, backups, databases};
+use crate::actions::{agent_updates, backups, databases, restores};
 use crate::models::{ActorType, AuditLog, Server, Site};
 use crate::notifications;
 use crate::services::{commands, public_http::Resolver, remote::Remote};
@@ -38,6 +38,9 @@ impl RemoveSite {
         let site = Site::find_or_fail(self.site_id).await?;
         if let Err(error) = Box::pin(backups::stop_for_removal(&*remote, &resolver, &site)).await {
             tracing::warn!(site_id = site.id, %error, "could not stop the backup before the removal");
+        }
+        if let Err(error) = Box::pin(restores::stop_for_removal(&*remote, &site)).await {
+            tracing::warn!(site_id = site.id, %error, "could not stop the restore before the removal");
         }
         let result = Box::pin(remove(&*remote, &site)).await;
         Box::pin(self.finish(result, true)).await

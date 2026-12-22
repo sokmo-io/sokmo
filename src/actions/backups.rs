@@ -13,10 +13,11 @@ use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use laravel::validation::invalid;
+use serde::Serialize;
 use serde_json::{Value, json};
-use sokmo_engine::job::{BACKUP_AGENT, JobAnswer, JobState, MAX_PARTS, Upload};
+use sokmo_engine::job::{BACKUP_AGENT, JobAnswer, JobProblem, JobState, MAX_PARTS, Upload};
 
-use super::{agent_updates, backup_plans, deployments, site_data, storage};
+use super::{agent_updates, backup_plans, deployments, restores, site_data, storage};
 use crate::jobs::{FollowBackup, StartBackup};
 use crate::models::{
     ActorType, AuditLog, Backup, BackupKey, BackupKind, BackupStatus, BackupTrigger, Deployment, Server, ServerStatus,
@@ -74,8 +75,47 @@ impl Parts {
     }
 }
 
+/// The places a backup passes on its way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupPart {
+    /// It never began to read the database.
+    Server,
+    Database,
+    Bucket,
+}
+
+impl BackupPart {
+    /// Where a failed backup stopped. The row keeps only the reason, and some reasons can come up
+    /// anywhere: then nobody knows.
+    pub fn reached(backup: &Backup) -> Option<Self> {
+        let reason = backup
+            .error
+            .as_deref()
+            .filter(|_| backup.status == BackupStatus::Failed)?;
+        let is = |problems: &[JobProblem]| problems.iter().any(|problem| problem.message() == reason);
+        if is(&[JobProblem::DumpFailed, JobProblem::TableLocked]) {
+            Some(Self::Database)
+        } else if is(&[
+            JobProblem::UploadRefused,
+            JobProblem::UploadFailed,
+            JobProblem::TooLarge,
+        ]) || ["torage", "bucket"].iter().any(|word| reason.contains(word))
+        {
+            Some(Self::Bucket)
+        } else if backup.started_at.is_none()
+            || is(&[JobProblem::NotStarted])
+            || reason.ends_with("It never started there.")
+        {
+            Some(Self::Server)
+        } else {
+            None
+        }
+    }
+}
+
 /// The server a site's database is on.
-pub(super) fn database_server(site: &Site) -> u64 {
+pub(crate) fn database_server(site: &Site) -> u64 {
     site.database_server_id.unwrap_or(site.server_id)
 }
 
@@ -185,13 +225,28 @@ async fn waits_for_quiet(backup: &Backup) -> laravel::Result<bool> {
         .await
 }
 
+/// Before this, a worker that took a backup is gone.
+fn lost() -> Timestamp {
+    laravel::now()
+        .minus(StartBackup::TIMEOUT_MINUTES.minutes())
+        .minus(1.minute())
+        .timestamp()
+}
+
+/// Whether a server works on a backup, or is about to.
+pub(super) async fn busy(server_id: u64) -> laravel::Result<bool> {
+    let taken = Backup::status.eq(BackupStatus::Queued) & Backup::claimed_at.ge(lost());
+    Backup::query()
+        .filter(Backup::server_id.eq(server_id))
+        .filter(Backup::status.eq(BackupStatus::Running) | taken)
+        .exists()
+        .await
+}
+
 /// Takes a waiting backup if nothing is in its way. The locks and their order are those of a new
 /// deploy, so a deploy sees this backup or this sees the deploy.
 async fn claim(id: u64) -> laravel::Result<Option<Backup>> {
-    let lost = laravel::now()
-        .minus(StartBackup::TIMEOUT_MINUTES.minutes())
-        .minus(1.minute())
-        .timestamp();
+    let lost = lost();
     db::transaction(async |_| {
         let waiting = Backup::query().find(id).await?;
         let Some((server_id, site_id)) = waiting.and_then(|backup| Some((backup.server_id?, backup.site_id?))) else {
@@ -215,7 +270,6 @@ async fn claim(id: u64) -> laravel::Result<Option<Backup>> {
         let (Some(server), Some(site), Some(mut backup)) = (server, site, backup) else {
             return Ok(None);
         };
-        let free = Backup::claimed_at.is_null() | Backup::claimed_at.lt(lost);
         let in_the_way = backup.status != BackupStatus::Queued
             || backup.claimed_at.is_some_and(|at| at >= lost)
             || backup.start_after.is_some_and(|at| at > laravel::now().timestamp())
@@ -225,11 +279,9 @@ async fn claim(id: u64) -> laravel::Result<Option<Backup>> {
             || site.setup_status == SetupStatus::Running
             || deployments::active(&site).await?
             || waits_for_quiet(&backup).await?
-            || Backup::query()
-                .filter(Backup::server_id.eq(server.id) & Backup::id.ne(backup.id))
-                .filter(Backup::status.eq(BackupStatus::Running) | (Backup::status.eq(BackupStatus::Queued) & !free))
-                .exists()
-                .await?;
+            // This one is not taken: that was looked at above.
+            || busy(server.id).await?
+            || restores::busy(server.id, None).await?;
         if in_the_way {
             return Ok(None);
         }
@@ -896,7 +948,7 @@ pub async fn remove(
         "backup.delete",
         &backup.domain,
         "succeeded",
-        Some(json!({ "file_kept": keep_file })),
+        Some(json!({ "file_kept": keep_file, "backup_at": backup.created_at })),
     )
     .await?;
     Ok(Ok(()))

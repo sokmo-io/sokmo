@@ -498,7 +498,14 @@ export default function SitesShow({
                         </span>
                     </div>
                 }
-                actionsClassName={dirty ? 'max-lg:hidden' : canDeploy && !beforeFirst ? 'site-actions' : undefined}
+                // On a phone these stay at the bottom of the screen. Beside backups, "Roll back" would read as one of data.
+                actionsClassName={
+                    dirty || openTab === 'backups'
+                        ? 'max-lg:hidden'
+                        : canDeploy && !beforeFirst
+                          ? 'site-actions'
+                          : undefined
+                }
                 actions={
                     <>
                         {canDeploy && !beforeFirst && (

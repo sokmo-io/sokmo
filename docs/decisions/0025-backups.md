@@ -2,7 +2,7 @@
 
 2026-12-22. Accepted. Backups are [#5](https://github.com/sokmo-io/sokmo/issues/5), the jobs under them are [#172](https://github.com/sokmo-io/sokmo/issues/172).
 
-**Decision.** The database's own server runs `pg_dump`, encrypts the stream and sends it straight to the team's bucket in parts. The panel keeps the storage keys and signs one URL per part. A restore goes into a new database, which is checked and then takes the old one's name. The old one stays for 7 days.
+**Decision.** The database's own server runs `pg_dump`, encrypts the stream and sends it straight to the team's bucket in parts. The panel keeps the storage keys and signs one URL per part. A restore goes into a new database, which is checked and then takes the old one's name. The old one stays until a person removes it.
 
 ## 1. The path of a dump
 
@@ -64,6 +64,18 @@ createdb -T template0 shop_restored
 pg_restore --no-owner --no-privileges --exit-on-error -d shop_restored restore.dump
 ```
 
+**Settled while building slice 4:**
+
+- **The old database stays until a person removes it,** not for 7 days. Only a person can say that nothing in it is missed, and the page shows it with its size. The site can have one copy at a time, so copies do not pile up.
+- **Only the key of one file reaches the server.** An age file has its own key in its header, wrapped for the team's key. The panel unwraps it and sends that. A server that is broken into can read the backup of its own site, and no other.
+- **What says that a file is whole** is its end: age signs every 64 KiB and marks the last. `pg_restore` can end well before it, so the agent reads on to the end before it counts.
+- **Checks before the switch:** the file is whole, `pg_restore` ended without an error, every table of the dump is there, and every row was counted. The numbers of the live database are for comparison only: they may differ for good reasons.
+- **Marks.** A copy carries the comment `sokmo:<site>:<job>`. The agent renames and removes only databases with the mark of the same site, so a database that somebody named alike is safe.
+- **Extensions.** The site's role adds the trusted ones. Others are added by `postgres` first, and only when the site's own database has them: a dump is no reason to give a site more.
+- **Disk.** Free space must cover the larger of the live database and four times the backup, what the write-ahead log may still grow, and 512 MiB. The agent looks again every 5 seconds and gives up before the site runs out.
+- **A switch does not wait in line.** A person confirmed it for now. If a deploy or a backup is in the way, it is refused, not done later.
+- **The job for slice 5** is the same one without a name to keep: it restores, checks, counts and removes.
+
 ## 6. Alerts
 
 Three events on the existing channels: **Backup failed** (after the second try), **No good backup** for 2 days, and **Restore test failed**. One message follows when it works again. "No good backup" looks only at the date of the last good one, so it also covers a stopped queue or an unreachable server. Backups never pause after failures; this replaces the pause in the December plan. A panel that is down cannot send alerts.
@@ -85,4 +97,4 @@ New commands: `job start`, `job status` and `job stop`, on app and database serv
 5. **Weekly restore test.**
 6. **Restore over the current one,** and a backup before a site is deleted.
 
-The first release is slices 1 to 5. Until 4 and 5 are in, the page says "not tested".
+The first release is slices 1 to 5. Until 5 is in, the page says "not tested" for a backup that nobody restored.
