@@ -83,7 +83,9 @@ it('counts the time of the running step, without telling a screen reader every s
     show({ started_at: '2026-12-23T10:00:00Z' });
     const time = () => document.querySelector('time') as HTMLTimeElement;
     expect(time().textContent).toBe('1:05');
-    act(() => vi.advanceTimersByTime(2000));
+    act(() => {
+        vi.advanceTimersByTime(2000);
+    });
     expect(time().textContent).toBe('1:07');
     expect(time().closest('[aria-live]')?.getAttribute('aria-live')).toBe('off');
 });
