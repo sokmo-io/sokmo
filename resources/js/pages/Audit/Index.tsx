@@ -123,6 +123,11 @@ const verbs: Record<string, Verb> = {
     'notification_channel.update': verb('changed the notification channel', 'change the notification channel'),
     'notification_channel.delete': verb('removed the notification channel', 'remove the notification channel'),
     'notification_channel.test': verb('sent a test message to', 'send a test message to'),
+    'storage.create': verb('added the storage connection', 'add the storage connection'),
+    'storage.update': verb('changed the storage connection', 'change the storage connection'),
+    'storage.delete': verb('removed the storage connection', 'remove the storage connection'),
+    'storage.test': verb('tested the storage connection', 'use the storage connection'),
+    'storage.attach': verb('attached the storage connection', 'attach the storage connection'),
     'team.create': verb('created the team', 'create the team'),
     'profile.update': verb('changed their name', 'change their name'),
     'password.update': verb('changed their password', 'change their password'),
@@ -252,6 +257,9 @@ function sentence(entry: AuditEntry): string {
     }
     if ((entry.action === 'environment.reveal' || entry.action === 'get_env') && entry.result === 'succeeded') {
         return `revealed ${entry.meta?.key ?? 'a Config value'} on ${target}${over}.`;
+    }
+    if (entry.action === 'storage.attach' && entry.meta?.site) {
+        return `attached the storage connection ${target} to ${entry.meta.site}.`;
     }
     if (!known) {
         const what = `ran ${entry.action}${target ? ` on ${target}` : ''}`;

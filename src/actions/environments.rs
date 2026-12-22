@@ -156,9 +156,9 @@ pub(crate) async fn busy(site: &Site) -> laravel::Result<bool> {
             .await?)
 }
 
-/// A retry uses the last saved input, including its restart choice. A standalone restart
-/// reapplies the saved file without asking for any of its values.
-pub async fn save(user: &User, site: &Site, change: Option<&UpdateEnvironment>) -> laravel::Result<Site> {
+/// Saves every change or none. Without changes, a retry uses the last saved input, including its
+/// restart choice, and a standalone restart reapplies the saved file without asking for its values.
+pub async fn save(user: &User, site: &Site, changes: &[UpdateEnvironment]) -> laravel::Result<Site> {
     let environment_id = laravel::str::uuid();
     let job = || PushEnvironment {
         site_id: site.id,
@@ -173,33 +173,41 @@ pub async fn save(user: &User, site: &Site, change: Option<&UpdateEnvironment>) 
             invalid!(key => "Wait for deployment, setup or removal to finish.");
         }
         let ready = latest.setup_status == SetupStatus::Ok;
-        let restart = change.map_or_else(
-            || latest.environment_error.is_none() || latest.environment_restart,
-            |input| input.restart,
-        );
+        let restart = if changes.is_empty() {
+            latest.environment_error.is_none() || latest.environment_restart
+        } else {
+            changes.iter().any(|input| input.restart)
+        };
         if restart && (!ready || latest.current_release_id.is_none()) {
             invalid!(key => "Deploy the site before restarting it.");
         }
         let mut keys = latest.environment_changes.0.clone();
-        if let Some(input) = change {
+        if !changes.is_empty() {
             if latest.pending_database_url.is_some()
                 && latest.environment_error.is_some()
-                && input.key != "DATABASE_URL"
+                && changes.iter().any(|input| input.key != "DATABASE_URL")
             {
                 invalid!(key => "Retry the failed DATABASE_URL change or replace it before editing another key.");
             }
-            let changed = input.store(&mut latest).await?;
-            if changed && !keys.contains(&input.key) {
-                keys.push(input.key.clone());
+            for input in changes {
+                let changed = input.store(&mut latest).await?;
+                if changed && !keys.contains(&input.key) {
+                    keys.push(input.key.clone());
+                }
             }
-            let queue = ready && (input.remove || input.replacement().is_some());
+            let queue = ready
+                && changes
+                    .iter()
+                    .any(|input| input.remove || input.replacement().is_some());
+            let names: Vec<&str> = changes.iter().map(|input| input.key.as_str()).collect();
+            let removed = changes.iter().all(|input| input.remove);
             AuditLog::for_team(
                 user,
                 latest.team_id,
                 "env.update",
                 &latest.domain,
                 if queue { "queued" } else { "succeeded" },
-                Some(json!({"key":input.key, "removed":input.remove, "restart":queue && restart, "restarted":false})),
+                Some(json!({"key":names.join(", "), "removed":removed, "restart":queue && restart, "restarted":false})),
             )
             .await?;
             if !queue {

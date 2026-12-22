@@ -344,6 +344,8 @@ export interface AuditMeta {
     redirect_host?: string;
     grant_scope?: string;
     key?: string | null;
+    /** The site a storage connection was attached to. */
+    site?: string | null;
     token_name?: string | null;
     required_scope?: string | null;
     held_scope?: string | null;
@@ -372,6 +374,23 @@ export interface FleetCountsProp {
     servers_failed: number;
     servers_provisioning: number;
 }
+
+export interface StorageConnection {
+    id: string;
+    name: string;
+    endpoint: string;
+    region: string;
+    bucket: string;
+    prefix: string | null;
+    /** The end of the access key, such as "…WXYZ"; never the key. */
+    key_hint: string | null;
+    tested_at: Timestamp | null;
+    /** Why the last test failed. */
+    test_error: string | null;
+}
+
+/** A connection as a site's Environment tab offers it. */
+export type StorageOption = Pick<StorageConnection, 'id' | 'name' | 'bucket' | 'prefix'>;
 
 export type ChannelType = 'webhook' | 'slack' | 'discord' | 'telegram' | 'email';
 export type DeliveryStatus = 'pending' | 'sent' | 'retrying' | 'failed';

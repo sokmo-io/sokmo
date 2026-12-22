@@ -1,5 +1,6 @@
 import { Tip } from '@/components/Tip';
 import { ActionBar } from '@/components/ActionBar';
+import { AttachStorage } from '@/components/AttachStorage';
 import { usePermissions } from '@/hooks/usePermissions';
 import { HttpCancelledError } from '@inertiajs/core';
 import { http, router, useForm } from '@inertiajs/react';
@@ -198,7 +199,7 @@ function check(data: EnvForm, canKeep: boolean) {
 }
 
 /** The Environment tab of a site: the keys, the editor sheet and a restart. */
-export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase }: SiteEnvironmentPageProps) {
+export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase, storage = [] }: SiteEnvironmentPageProps) {
     const canManage = can_manage === true;
     const { deploy } = usePermissions();
     const asked = useQueryParam('key') ?? '';
@@ -303,6 +304,16 @@ export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase }: Sit
         );
     }
 
+    const attachStorage = (
+        <AttachStorage
+            siteId={site.id}
+            connections={storage}
+            existing={keys.map((entry) => entry.key)}
+            live={live}
+            healthPath={healthPath}
+            disabled={locked}
+        />
+    );
     const inventory = (
         <section
             aria-labelledby={keys.length > 0 ? 'keys-title' : undefined}
@@ -314,7 +325,14 @@ export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase }: Sit
                 <EmptyState
                     art="environment"
                     title="No keys yet"
-                    action={canManage && <EmptyStateAction onClick={() => edit('')}>Add a key</EmptyStateAction>}
+                    action={
+                        canManage && (
+                            <>
+                                <EmptyStateAction onClick={() => edit('')}>Add a key</EmptyStateAction>
+                                {attachStorage}
+                            </>
+                        )
+                    }
                 >
                     {canManage
                         ? 'Add keys like DATABASE_URL to the .env file shared by every release.'
@@ -329,14 +347,17 @@ export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase }: Sit
                         description={`${keys.length} set`}
                         actions={
                             canManage && (
-                                <Button
-                                    size="sm"
-                                    icon={Plus}
-                                    className="tap-compact pointer-coarse:h-8!"
-                                    onClick={() => edit('')}
-                                >
-                                    Add
-                                </Button>
+                                <>
+                                    {attachStorage}
+                                    <Button
+                                        size="sm"
+                                        icon={Plus}
+                                        className="tap-compact pointer-coarse:h-8!"
+                                        onClick={() => edit('')}
+                                    >
+                                        Add
+                                    </Button>
+                                </>
                             )
                         }
                     />

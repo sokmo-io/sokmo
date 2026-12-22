@@ -141,6 +141,7 @@ export default function SitesShow({
     queue_status,
     worker_states,
     env_keys = [],
+    storage_connections = [],
 }: SiteShowPageProps) {
     const canManage = can_manage === true;
     const canDeploy = can_deploy === true && !site.removing;
@@ -558,6 +559,7 @@ export default function SitesShow({
                     remoteDatabase={database_choice === 'server'}
                     site={site}
                     keys={env_keys}
+                    storage={storage_connections}
                     can_manage={can_manage}
                 />
             ) : tab === 'database' ? (

@@ -48,6 +48,12 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
                 keywords: 'alerts email slack discord webhook notify',
             },
             {
+                label: 'Storage',
+                href: '/settings/storage',
+                icon: 'backup',
+                keywords: 's3 bucket object storage backups files endpoint access key',
+            },
+            {
                 label: 'GitHub',
                 href: '/settings/github',
                 icon: 'github',

@@ -65,6 +65,8 @@ const chipClass: Record<ChipTone, string> = {
 /** What a diary line is about, read from its words: the chip's glyph and colour. */
 export function diaryLook(entry: { actor_type: string; text: string }): { icon: IconName; tone: ChipTone } {
     const text = entry.text.toLowerCase();
+    // First, because the rest of the sentence is a name people chose.
+    if (/storage connection/.test(text)) return { icon: 'backup', tone: 'neutral' };
     if (/rolled .*back|roll(ed)? back|rollback/.test(text)) return { icon: 'rollback', tone: 'warn' };
     if (/fail|down|denied|error|refused/.test(text))
         return { icon: /server/.test(text) ? 'server' : 'alert', tone: 'bad' };

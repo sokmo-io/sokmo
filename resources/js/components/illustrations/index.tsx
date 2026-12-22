@@ -185,6 +185,16 @@ const arts = {
             <path d="M93.5 24.5h18m-18 8h12" opacity=".55" />
         </>
     ),
+    storage: (
+        <>
+            <path d="M5.5 6.5h18l10 10v21a4 4 0 0 1-4 4h-24a4 4 0 0 1-4-4v-27a4 4 0 0 1 4-4ZM23.5 6.5v10h10" />
+            <path d="M8.5 24.5h18m-18 8h12" opacity=".55" />
+            <Arrow x={42.5} />
+            <path d="m68.5 12.5 5 25c1 5.5 33 5.5 34 0l5-25" />
+            <ellipse cx="90.5" cy="12.5" rx="22" ry="6" className="stroke-accent-fg" />
+            <path d="M73 24.5c6 4 29 4 35 0" opacity=".55" />
+        </>
+    ),
     metrics: (
         <>
             {serverRack}

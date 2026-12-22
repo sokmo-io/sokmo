@@ -8,7 +8,8 @@ use crate::http::handlers::{
     owner_setup, passkey_sessions, passkeys, remembered_devices, server_agents, server_host_keys, server_maintenance,
     server_provisions, server_root_keys, servers, sessions, settings, site_deployments, site_environments,
     site_favicons, site_logs, site_queue, site_restarts, site_rollbacks, site_setups, site_sources, site_ssh_keys,
-    sites, ssh_keys, team_switches, teams, two_factor, two_factor_challenges,
+    site_storage, sites, ssh_keys, storage_connection_tests, storage_connections, team_switches, teams, two_factor,
+    two_factor_challenges,
 };
 use crate::http::handlers::{notification_channel_tests, notification_channels, notification_settings};
 use crate::http::middleware::require_confirmation;
@@ -123,6 +124,7 @@ pub fn routes(route: &mut Router) {
             "/sites/{site}/environment/apply",
             site_environments::applications::store,
         );
+        route.post("/sites/{site}/storage", site_storage::store);
 
         route.get("/deployments/{deployment}", deployments::show);
 
@@ -162,6 +164,19 @@ pub fn routes(route: &mut Router) {
 
         route.get("/settings/ssh-keys", ssh_keys::index);
         route.delete("/settings/ssh-keys/{ssh_key}", ssh_keys::destroy);
+
+        route.get("/settings/storage", storage_connections::index);
+        route
+            .middleware(Throttle::per_minute(10).bucket("storage-connections"))
+            .group(|route| {
+                route.post("/settings/storage", storage_connections::store);
+                route.put("/settings/storage/{storage_connection}", storage_connections::update);
+                route.post(
+                    "/settings/storage/{storage_connection}/test",
+                    storage_connection_tests::store,
+                );
+            });
+        route.delete("/settings/storage/{storage_connection}", storage_connections::destroy);
 
         route.get("/settings/github", github_settings::show);
         route.get("/settings/github/callback", github_settings::callback);

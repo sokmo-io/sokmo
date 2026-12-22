@@ -16,3 +16,4 @@ pub mod site_data;
 pub mod site_keys;
 pub mod site_logs;
 pub mod sites;
+pub mod storage;

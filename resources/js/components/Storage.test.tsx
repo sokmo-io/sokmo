@@ -1,0 +1,121 @@
+// @vitest-environment happy-dom
+import { http } from '@inertiajs/react';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+
+import Storage from '@/pages/Settings/Storage';
+import type { StorageConnection } from '@/types/models';
+import { AttachStorage } from './AttachStorage';
+
+const page = vi.hoisted(() => ({
+    url: '/settings/storage',
+    flash: {},
+    props: {
+        auth: { user: { name: 'Ada' } },
+        team: { id: 'active' },
+        teams: [{ id: 'active', name: 'Team', role: 'admin' }],
+    },
+}));
+vi.mock('@inertiajs/react', async (original) => ({
+    ...(await original<typeof import('@inertiajs/react')>()),
+    Link: 'a',
+    usePage: () => page,
+}));
+
+const backups: StorageConnection = {
+    id: 'storage-1',
+    name: 'Backups',
+    endpoint: 'https://s3.example.com',
+    region: 'eu-west-1',
+    bucket: 'acme-files',
+    prefix: null,
+    key_hint: '…WXYZ',
+    tested_at: '2026-12-22T01:00:00Z',
+    test_error: 'There is no bucket named acme-files at this endpoint.',
+};
+
+let root: Root;
+beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    root = createRoot(document.body.appendChild(document.createElement('div')));
+});
+afterEach(() => {
+    act(() => root.unmount());
+    document.body.replaceChildren();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+});
+
+function button(label: string) {
+    return Array.from(document.querySelectorAll('button')).find((item) => item.textContent?.trim().startsWith(label));
+}
+
+function field(label: string) {
+    const found = Array.from(document.querySelectorAll('label')).find((item) => item.textContent?.trim() === label);
+    return document.getElementById(found!.htmlFor) as HTMLInputElement;
+}
+
+it('shows why a test failed, and offers no changes to people who only read', () => {
+    act(() => root.render(<Storage connections={[backups]} can_manage={false} />));
+    expect(document.body.textContent).toContain('There is no bucket named acme-files');
+    expect(document.body.textContent).toContain('Read only');
+    expect(button('Test connection')).toBeUndefined();
+    expect(button('Connect a bucket')).toBeUndefined();
+});
+
+it('edits without the saved keys, and asks for them on a new connection', () => {
+    const request = vi.spyOn(http.getClient(), 'request');
+    act(() => root.render(<Storage connections={[backups]} can_manage />));
+    act(() => document.querySelector<HTMLButtonElement>('[aria-label="More actions for Backups"]')!.click());
+    act(() => Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))[0].click());
+    expect(field('Endpoint').value).toBe('https://s3.example.com');
+    expect(field('Access key').value).toBe('');
+    expect(field('Secret key').value).toBe('');
+    expect(field('Secret key').type).toBe('password');
+
+    act(() => button('Cancel')!.click());
+    act(() => button('Connect a bucket')!.click());
+    act(() => button('Connect and test')!.click());
+    expect(document.body.textContent).toContain('Enter the secret key.');
+    expect(request).not.toHaveBeenCalled();
+});
+
+it('says which .env keys it adds and which it replaces', () => {
+    const connections = [
+        { id: 'a', name: 'Backups', bucket: 'acme-files', prefix: null },
+        { id: 'b', name: 'Uploads', bucket: 'acme-uploads', prefix: 'shop' },
+    ];
+    act(() =>
+        root.render(
+            <AttachStorage
+                siteId="site-1"
+                connections={connections}
+                existing={['AWS_ACCESS_KEY_ID', 'AWS_PREFIX']}
+                live
+                healthPath="/up"
+            />,
+        ),
+    );
+    act(() => button('Use storage')!.click());
+    const text = () => document.querySelector('dialog, [role="dialog"]')!.textContent;
+    expect(text()).toContain('ReplacesAWS_ACCESS_KEY_ID');
+    expect(text()).toContain('RemovesAWS_PREFIX');
+    expect(text()).toContain('its queue or email uses the same AWS keys');
+
+    const select = document.querySelector('select')!;
+    act(() => {
+        select.value = 'b';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(text()).toContain('ReplacesAWS_ACCESS_KEY_ID, AWS_PREFIX');
+    expect(text()).not.toContain('Removes');
+});
+
+it('sends a team without a bucket to the storage settings', () => {
+    act(() =>
+        root.render(<AttachStorage siteId="site-1" connections={[]} existing={[]} live={false} healthPath="/up" />),
+    );
+    act(() => button('Use storage')!.click());
+    expect(document.querySelector('a[href="/settings/storage"]')?.textContent).toContain('Open storage settings');
+});

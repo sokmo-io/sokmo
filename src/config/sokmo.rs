@@ -34,6 +34,12 @@ pub struct Sokmo {
     /// Less than 2 GB free alerts too.
     #[env("SOKMO_DISK_ALERT_PERCENT", default = 85)]
     pub disk_alert_percent: u8,
+
+    /// Lets storage connections use private, loopback and link-local addresses, and plain `http://`
+    /// (`SOKMO_STORAGE_ALLOW_PRIVATE_ENDPOINTS`), for storage on your own network. Off by default,
+    /// so a team member cannot point the panel at its own network.
+    #[env("SOKMO_STORAGE_ALLOW_PRIVATE_ENDPOINTS", default = false)]
+    pub allow_private_storage: bool,
 }
 
 impl Sokmo {
