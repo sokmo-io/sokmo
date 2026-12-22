@@ -13,9 +13,9 @@ User={{user}}
 Group={{user}}
 Environment=DB_MAX_CONNECTIONS=2
 WorkingDirectory={{base_dir}}/current
-ExecStart={{base_dir}}/current/{{binary}} schedule:run
+ExecStart={{app}} schedule:run
 TimeoutStopSec={{worker_stop_timeout}}
-SyslogIdentifier={{site}}-scheduler
+{{php_background}}SyslogIdentifier={{site}}-scheduler
 
 NoNewPrivileges=yes
 UMask=0027
@@ -51,3 +51,4 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
 SystemCallErrorNumber=EPERM
+{{php_limits}}

@@ -1,7 +1,7 @@
-use std::fs::{self, File, OpenOptions, Permissions};
+use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, ensure};
@@ -36,6 +36,12 @@ pub trait Host {
 
     fn save(&self, path: &str, data: &[u8]) -> Result<()> {
         replace(path, data, 0o600)
+    }
+
+    /// Held while a PHP site is applied and while a version is removed. Otherwise the removal could
+    /// look for sites just before one is written.
+    fn php_lock(&self) -> PathBuf {
+        "/run/sokmo-php-use.lock".into()
     }
 
     fn session_poll_interval(&self) -> std::time::Duration {
@@ -191,15 +197,29 @@ pub fn replace(path: impl AsRef<Path>, bytes: &[u8], mode: u32) -> Result<()> {
 
 /// Waits for the lock. It ends with the returned file, also when the process is killed.
 pub fn lock(path: impl AsRef<Path>) -> Result<File> {
-    let file = OpenOptions::new()
+    let file = lock_file(path)?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// `None` when another process holds the lock.
+pub fn try_lock(path: impl AsRef<Path>) -> Result<Option<File>> {
+    let file = lock_file(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
+fn lock_file(path: impl AsRef<Path>) -> Result<File> {
+    Ok(OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
-        .open(path)?;
-    file.lock()?;
-    Ok(file)
+        .open(path)?)
 }
 
 pub fn remove(path: &str) -> Result<()> {

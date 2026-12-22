@@ -169,6 +169,9 @@ jobs:
                       text=${text//"{{binary}}"/app}
                       text=${text//"{{port}}"/8001}
                       text=${text//"{{worker_stop_timeout}}"/150}
+                      text=${text//"{{app}}"/"$base/current/app"}
+                      text=${text//"{{php_background}}"/}
+                      text=${text//"{{php_limits}}"/}
                       # The engine ends every file with a newline.
                       [[ $text == *$'\n' ]] || text+=$'\n'
                       printf '%s' "$text"

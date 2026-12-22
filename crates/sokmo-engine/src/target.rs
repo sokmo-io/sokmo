@@ -9,7 +9,10 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 use std::str::FromStr;
 
+use serde::{Deserialize, Serialize};
+
 use crate::error::ValidationError;
+use crate::php::PhpVersion;
 
 /// The server Sokmo connects to over SSH.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,13 +49,14 @@ impl ServerTarget {
 }
 
 /// The framework a site is built with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Runtime {
     /// Laravel for Rust. Releases ship `resources/views/` next to the binary.
     Rust,
     /// Laravel for Go. Views are built into the binary; deploys also run `queue:restart`.
     Go,
-    /// Laravel PHP. Not supported until v0.2.
+    /// Laravel PHP. The agent sets these sites up; deploys do not support them yet.
     Php,
 }
 
@@ -106,6 +110,8 @@ pub struct SiteTarget {
     pub domain: String,
     /// The app's framework.
     pub runtime: Runtime,
+    /// The PHP version, for [`Runtime::Php`] only.
+    pub php: Option<PhpVersion>,
     /// The binary's file name inside a release, such as `example-app`.
     pub binary_name: String,
     /// The managed Unix account, optionally shared with another site.
@@ -210,6 +216,9 @@ impl SiteTarget {
     pub fn validate(&self) -> Result<(), ValidationError> {
         validate_domain(&self.domain)?;
         validate_binary_name(&self.binary_name)?;
+        if self.php.is_some() != (self.runtime == Runtime::Php) {
+            return Err(ValidationError::PhpVersion);
+        }
         if self.id == 0
             || !crate::database::is_identifier(&self.database)
             || !(is_friendly_name(&self.database) || self.database == crate::database::database_name(self.id))
@@ -279,6 +288,12 @@ impl SiteTarget {
     /// The web server's systemd unit, `<slug>-web.service`.
     pub fn web_unit(&self) -> String {
         format!("{}-web.service", self.slug())
+    }
+
+    /// The socket of a PHP site, `<slug>-web.socket`. It starts the web unit at the next visit, so
+    /// stopping the site means stopping both.
+    pub fn socket_unit(&self) -> Option<String> {
+        self.php.map(|_| format!("{}-web.socket", self.slug()))
     }
 
     /// The scheduler runs once each time its timer fires.
@@ -655,6 +670,7 @@ mod tests {
         SiteTarget {
             domain: "example.com".into(),
             runtime: Runtime::Rust,
+            php: None,
             binary_name: "example-app".into(),
             id: 1,
             database: "site_1".into(),

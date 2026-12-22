@@ -14,7 +14,7 @@ Group={{user}}
 Environment=DB_MAX_CONNECTIONS=2
 WorkingDirectory={{base_dir}}/current
 # The app reads its .env itself, as the site's user (see the web unit).
-ExecStart={{base_dir}}/current/{{binary}} queue:work{{queue_args}}
+ExecStart={{app}} queue:work{{queue_args}}
 # A worker exits after `queue:restart` (and runs the code it started with), so
 # systemd must always start it again.
 Restart=always
@@ -62,6 +62,6 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
 SystemCallErrorNumber=EPERM
-
+{{php_limits}}
 [Install]
 WantedBy=multi-user.target

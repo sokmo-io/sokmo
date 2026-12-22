@@ -11,12 +11,15 @@ use sokmo_engine::{
     SiteFile, SiteFiles, SiteTarget,
     agent::{PROTOCOL, SiteKeys, SiteSpec},
     database::{account_sql, database_sql, ownership_sql, unused_role_sql},
+    laravel_php,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, Read};
 use std::net::{Ipv4Addr, SocketAddr};
+use std::time::Duration;
 
 use host::{Host, System, account, private_dir};
+use php::Php;
 use registry::{Record, check_files, render, validate};
 
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
@@ -195,7 +198,7 @@ fn registered<'a>(
     let record = records.iter().find(|r| r.site.id == id).context("Unregistered site")?;
     let site = validate(&record.site, records, registry::panel_port()?)?;
     account(host, &site.user, Some(record.uid), None, false)?;
-    let files = render(&site)?;
+    let files = render(host, &site)?;
     let legacy = check_files(host, &site, &files, registry::Access::Registered(record))?;
     Ok((record, site, files, legacy))
 }
@@ -247,6 +250,10 @@ fn postgres(host: &impl Host, sql: &str) -> Result<()> {
 }
 
 fn apply(host: &impl Host, spec: SiteSpec, records: &[Record]) -> Result<()> {
+    let _php = match spec.php {
+        Some(version) => Some(Php::new(host, Duration::ZERO).reserve(version)?),
+        None => None,
+    };
     let site = validate(&spec, records, registry::panel_port()?)?;
     ensure!(!host.exists(&registry::removing(spec.id))?, "Site removal in progress");
     for other in records.iter().filter(|r| r.user == site.user) {
@@ -258,7 +265,7 @@ fn apply(host: &impl Host, spec: SiteSpec, records: &[Record]) -> Result<()> {
     }
     let old = records.iter().find(|r| r.site.id == spec.id);
     let import = old.is_none() && registry::import_allowed(&spec)?;
-    let files = render(&site)?;
+    let files = render(host, &site)?;
     let previous = old.map(|r| r.site.target()).transpose()?;
     let before = previous.as_ref().unwrap_or(&site);
     let access = if import {
@@ -268,11 +275,14 @@ fn apply(host: &impl Host, spec: SiteSpec, records: &[Record]) -> Result<()> {
     } else {
         registry::Access::Create
     };
-    let legacy = check_files(host, before, &render(before)?, access)?;
+    let legacy = check_files(host, before, &render(host, before)?, access)?;
     let mut record = register(host, spec, records, import)?;
     system::peer(host, records.iter().filter(|r| r.site.id != site.id).chain([&record]))?;
+    if site.php.is_some() {
+        close_folders(host, &site)?;
+    }
     caddy(host, &files.caddy, true)?;
-    for file in [&files.web, &files.worker, &files.scheduler, &files.timer] {
+    for file in registry::units(&files) {
         if host.config(&file.path)?.as_ref() != Some(&file.contents) {
             host.install(&file.path, Some(&file.contents))?;
         }
@@ -294,6 +304,27 @@ fn apply(host: &impl Host, spec: SiteSpec, records: &[Record]) -> Result<()> {
     if !linked.is_empty() {
         systemctl(host, &["start"], &units)?;
     }
+    Ok(())
+}
+
+/// Caddy may read only what visitors may see. Only the site's user may touch paths below its home.
+fn close_folders(host: &impl Host, site: &SiteTarget) -> Result<()> {
+    let home = format!("/home/{}", site.user);
+    let mut args = vec![
+        "-u",
+        &site.user,
+        "--",
+        "/usr/bin/dash",
+        "-c",
+        include_str!("folders.sh"),
+        "folders",
+        &home,
+        &site.base_dir,
+        laravel_php::UPLOADS,
+    ];
+    args.extend(laravel_php::FOLDERS);
+    host.run("/usr/sbin/runuser", &args, &[], &[0])
+        .context("Could not set up the site's folders")?;
     Ok(())
 }
 
@@ -371,7 +402,7 @@ fn register(host: &impl Host, spec: SiteSpec, records: &[Record], import: bool) 
 
 fn enable_site(host: &impl Host, site: &SiteTarget, legacy: Option<&str>) -> Result<()> {
     stop_excess(host, site)?;
-    let units = site.app_units();
+    let units = site.socket_unit().into_iter().chain(site.app_units());
     let mut disabled = Vec::new();
     for name in units {
         if host.run(SYSTEMCTL, &["is-enabled", &name], &[], &[0, 1, 4])?.trim() != "enabled" {
@@ -773,7 +804,7 @@ fn unregister(host: &impl Host, records: &[Record], id: u64, drop_database: bool
             "Invalid removal marker"
         );
         let (_, gid) = account(host, &site.user, Some(record.uid), None, !shared)?;
-        let files = render(&site)?;
+        let files = render(host, &site)?;
         // Like a repair, allow missing managed files after an interrupted setup or removal.
         let legacy = check_files(host, &site, &files, registry::Access::Update(record, &files))?;
         let local = system::role(host)?.needs("postgresql");
@@ -799,6 +830,22 @@ fn unregister(host: &impl Host, records: &[Record], id: u64, drop_database: bool
                     &site.base_dir,
                 ],
             )?;
+            let others = |r: &&Record| r.site.id != id && r.user == record.user && r.site.php.is_some();
+            if site.php.is_some() && records.iter().filter(others).count() == 0 {
+                host.exec(
+                    "/usr/sbin/runuser",
+                    &[
+                        "-u",
+                        &site.user,
+                        "--",
+                        php::SETFACL,
+                        "-x",
+                        "u:caddy",
+                        "--",
+                        &format!("/home/{}", site.user),
+                    ],
+                )?;
+            }
         } else {
             close_account(host, record)?;
             // userdel can remove the private group too. Keep its verified identity across crashes.
@@ -875,7 +922,24 @@ fn remove_services(
         host.exec(SYSTEMCTL, &["disable", "--now", &site.scheduler_timer()])?;
     }
     if host.exists(&files.scheduler.path)? {
-        host.exec(SYSTEMCTL, &["stop", &site.scheduler_unit()])?;
+        let unit = site.scheduler_unit();
+        host.exec(SYSTEMCTL, &["stop", &unit])?;
+        if files.php.is_some() {
+            // Its background tasks outlive a stop. Exit 1: there are none.
+            host.run(
+                SYSTEMCTL,
+                &["kill", "--kill-whom=all", "--signal=KILL", &unit],
+                &[],
+                &[0, 1],
+            )?;
+        }
+    }
+    // Before the web unit, or a visitor starts that again.
+    if let Some(php) = &files.php
+        && let Some(socket) = site.socket_unit()
+        && host.exists(&php.socket.path)?
+    {
+        host.exec(SYSTEMCTL, &["disable", "--now", &socket])?;
     }
     if host.exists(&files.web.path)? {
         host.exec(SYSTEMCTL, &["disable", "--now", &site.web_unit()])?;
@@ -891,7 +955,7 @@ fn remove_services(
         // A previous process could have stopped between unlink and reload.
         reload_caddy(host)?;
     }
-    for file in [&files.web, &files.worker, &files.scheduler, &files.timer] {
+    for file in registry::units(files) {
         host.install(&file.path, None)?;
     }
     host.exec(SYSTEMCTL, &["daemon-reload"])?;
@@ -976,7 +1040,7 @@ fn systemctl(host: &impl Host, options: &[&str], units: &[String]) -> Result<()>
 }
 
 fn unit(host: &impl Host, site: &SiteTarget, verb: &str, kind: &str) -> Result<()> {
-    let units = match (verb, kind) {
+    let mut units = match (verb, kind) {
         (_, "web") => vec![site.web_unit()],
         (_, "workers") => site.worker_units(),
         ("is-active", "all") | ("restart", "environment") => {
@@ -987,6 +1051,10 @@ fn unit(host: &impl Host, site: &SiteTarget, verb: &str, kind: &str) -> Result<(
         (_, "all") => site.app_units(),
         _ => bail!("Unknown unit"),
     };
+    // The socket would start the web server again. A restart leaves it open, so visitors wait.
+    if verb == "stop" && kind != "workers" {
+        units.extend(site.socket_unit());
+    }
     match verb {
         "restart" | "start" | "stop" => systemctl(host, &[verb], &units),
         "is-active" => {

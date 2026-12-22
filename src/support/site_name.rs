@@ -106,6 +106,8 @@ mod tests {
                 binary_name: "app".into(),
                 workers: 1,
                 queues: vec![],
+                runtime: None,
+                php: None,
             };
             assert!(valid_format(name));
             assert_eq!(spec.target().is_ok(), !RESERVED.contains(&name), "{name}");

@@ -191,6 +191,7 @@ mod tests {
             domain: "shop.example.com".into(),
             base_dir: "/home/shop/shop".into(),
             runtime: sokmo_engine::Runtime::Rust,
+            php: None,
             port: 8101,
             health_path: "/up".into(),
             binary_name: "app".into(),

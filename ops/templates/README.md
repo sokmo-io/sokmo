@@ -15,6 +15,11 @@ The agent embeds these templates and renders them locally on the server. For ser
 | `{{binary}}` | services | The binary's file name inside a release (`sites.binary_name`) | `^[A-Za-z0-9._-]+$`, not `.` or `..` |
 | `{{port}}` | `site-web.service`, `Caddyfile.site` | The port the app listens on, on `127.0.0.1` | an integer from 1024 to 65535, unique on the server |
 | `{{queue_args}}` | `site-worker.service` | Empty, or ` --queue=high,default`: the queues to work, in priority order | each name `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` (no `,`, no `:`, no `%`), at most 10, no name twice |
+| `{{app}}` | worker and scheduler services | What runs the app's commands: `{{base_dir}}/current/{{binary}}`, or for PHP `/usr/bin/php8.5 {{base_dir}}/current/artisan` | built by the engine |
+| `{{php_background}}`, `{{php_limits}}` | services | Empty, except for PHP: `KillMode=process` for the scheduler, and a system call filter without links | built by the engine |
+| `{{php}}` | `site-php-web.service` | The PHP version, such as `8.5` | one of the versions in `crates/sokmo-engine/src/php.rs` |
+| `{{processes}}` | `site-php-web.conf` | How many requests the site answers at once: 4 on 1 GB of memory, 8 on 2 GB, 16 from 4 GB | built by the agent |
+| `{{public}}`, `{{entry}}` | `Caddyfile.php` | Laravel's `public` and `index.php` | `crates/sokmo-engine/src/laravel_php.rs` |
 | `{{worker_stop_timeout}}` | worker and scheduler services | Seconds systemd waits for the worker to finish its jobs before killing it | an integer; `150` unless the app's longest job `timeout` is over 60 s, then more than twice that timeout |
 
 Values are inserted unescaped, so the engine must check each against the pattern above before rendering, and must refuse to write a file that still contains `{{` after rendering.
@@ -26,10 +31,14 @@ Values are inserted unescaped, so the engine must check each against the pattern
 | `site-web.service` | `/etc/systemd/system/{{site}}-web.service` | root, 644 | `systemctl daemon-reload && systemctl enable {{site}}-web` |
 | `site-worker.service` | `/etc/systemd/system/{{site}}-worker@.service`, a template unit | root, 644 | `systemctl daemon-reload && systemctl enable {{site}}-worker@1.service … {{site}}-worker@N.service` for N workers (1 to 8); instances above N are stopped and disabled, and the agent refuses a conflicting legacy unit. Only the old root setup removes legacy units |
 | `Caddyfile.site` | `/etc/caddy/sites/{{site}}.caddy` | root, 644 | `caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile && systemctl reload caddy` |
+| `site-php-web.service` | in place of `site-web.service` | root, 644 | as above, with the socket |
+| `site-php-web.socket` | `/etc/systemd/system/{{site}}-web.socket` | root, 644 | `systemctl enable {{site}}-web.socket`. Stop it together with the web unit, or the next visitor starts that again |
+| `site-php-web.conf` | `/etc/systemd/system/{{site}}-web.conf`, which systemd ignores | root, 644 | read by PHP-FPM at a start or reload |
+| `Caddyfile.php` | in place of `Caddyfile.site` | root, 644 | as above |
 | `site-scheduler.service` | `/etc/systemd/system/{{site}}-scheduler.service` | root, 644 | The timer starts this oneshot if `current` exists. Logs use `{{site}}-scheduler`. |
 | `site-scheduler.timer` | `/etc/systemd/system/{{site}}-scheduler.timer` | root, 644 | `systemctl daemon-reload && systemctl enable --now {{site}}-scheduler.timer` |
 
-The timer fires at second zero of each minute with one-second accuracy. A run longer than a minute delays the next run because the timer never starts a second copy. Missed minutes are skipped. The oneshot has `TimeoutStartSec=10min` to stop hung runs. Put long jobs on the queue. The panel reads the timer state. Deploys leave the timer alone. The agent removes a legacy cron file only when it matches the old rendering exactly. It records the five rendered files in the private registry so future upgrades can distinguish its own previous output from local edits. Configure upgrades each site independently. If an upgrade fails, the previous files remain usable, including a matching 0.4.0 cron job. Configure enables services without restarting running applications. New service settings apply on their next deploy or restart.
+The timer fires at second zero of each minute with one-second accuracy. A run longer than a minute delays the next run because the timer never starts a second copy. Missed minutes are skipped. The oneshot has `TimeoutStartSec=10min` to stop hung runs. Put long jobs on the queue. The panel reads the timer state. Deploys leave the timer alone. The agent removes a legacy cron file only when it matches the old rendering exactly. It records the rendered files in the private registry so future upgrades can distinguish its own previous output from local edits. Configure upgrades each site independently. If an upgrade fails, the previous files remain usable, including a matching 0.4.0 cron job. Configure enables services without restarting running applications. New service settings apply on their next deploy or restart.
 
 Write each file to a temporary name in the same directory and `mv` it into place, so a half-written file is never read. For Caddy, validate before reloading; if validation fails, put the previous file back.
 
@@ -48,6 +57,14 @@ A deploy switches `current`, then runs `systemctl restart` on the web unit. The 
 This is not blue/green: requests wait for the gap instead of failing. Running the new release on a second port and switching Caddy's upstream is planned for later.
 
 Check the file after a change with `caddy adapt --validate --adapter caddyfile --config <file>`; the engine's tests do this with the real template where `caddy` is installed.
+
+## PHP sites
+
+The agent renders these; the old root setup refuses them. systemd holds the socket, so a request waits during a restart, and `systemctl reload` replaces the processes after they finish what they have, for up to 10 s. The worker and scheduler are the same templates as for other sites. Trusted hosts and proxies need no setting: PHP sees the visitor's address itself.
+
+Caddy serves files, so its user gets ACLs: pass through the home, the site, `releases` and `shared`, and read `shared/storage/app/public`. A default ACL closes everything else, also files the app makes world-readable. `site apply` sets this up. Each release then needs `setfacl -m u:caddy:x <release>` and `setfacl -R -m u:caddy:rX,d:u:caddy:rx <release>/public`, which belongs to the deploy. Keep `shared/.env` at mode 600: the default ACL replaces the umask.
+
+`scripts/test-agent-php-sites.sh` checks all of this on a real server.
 
 ## Aliases and the www redirect
 
