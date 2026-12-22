@@ -94,6 +94,7 @@ if [[ ${1:-} == stubs ]]; then
                 until [[ -e $ROOT/ready || -e $ROOT/ended ]]; do command sleep 0.05; done
                 [[ -e $ROOT/ready ]]
                 ;;
+            reload) [[ ! -f $ROOT/reload-fails ]] ;;
             is-active) [[ -f $ROOT/running/sokmo-web.service ]] ;;
             show) echo 4242 ;;
             *) ;;
@@ -189,6 +190,7 @@ build() {
     for step in 01-connect 02-packages 05-postgresql 06-firewall 07-caddy; do
         echo 'while [ -e "$ROOT/hold" ]; do sleep 0.05; done' >"$dir/ops/provision/$step.sh"
     done
+    echo 'printf %s "$SOKMO_TLS_ASK" >"$ROOT/tls-ask"' >>"$dir/ops/provision/07-caddy.sh"
     echo "$2" >"$dir/status"
     echo "$1" >"$dir/public/name"
     cat >"$dir/sokmo" <<'BIN'
@@ -483,10 +485,24 @@ rm "$root/listener"
 serves good "wrong listener"
 if install_panel good && install_panel no-start; then die "no-start was accepted"; fi
 serves good "same build again"
-touch "$root/caddy-fails"
-if install_panel rebuilt; then die "a Caddy failure was ignored"; fi
-serves rebuilt "Caddy failure after a healthy start"
-rm "$root/caddy-fails"
+site=$root/etc/caddy/sites/sokmo-panel.caddy
+[[ $(grep -cE '^https?:// \{$' "$site") == 2 ]] || die "no blocks for the domains of status pages"
+[[ $(cat "$root/tls-ask") == http://127.0.0.1:8000/internal/certificates ]] || die "the Caddy step was not told where to ask"
+# As an installation from before the domains of status pages has it.
+printf 'panel.example.com {\n\treverse_proxy 127.0.0.1:8000\n}\n' >"$work/old.caddy"
+for failure in caddy-fails reload-fails; do
+    cp "$work/old.caddy" "$site"
+    touch "$root/$failure"
+    if install_panel rebuilt; then die "$failure was ignored"; fi
+    serves rebuilt "$failure after a healthy start"
+    cmp -s "$work/old.caddy" "$site" || die "$failure did not bring the old Caddy file back"
+    rm "$root/$failure"
+done
+install_panel rebuilt || die "install after a Caddy failure"
+cp "$site" "$work/new.caddy"
+install_panel rebuilt || die "install twice"
+cmp -s "$work/new.caddy" "$site" || die "the Caddy file is not the same after a second run"
+[[ $(grep -cE '^https?:// \{$' "$site") == 2 ]] || die "the blocks for the domains of status pages are gone"
 echo "ok: redirects, errors, a dead service and another listener all go back to the running build"
 
 for i in 1 2 3 4 5 6 7; do

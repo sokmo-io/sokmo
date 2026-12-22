@@ -8,6 +8,11 @@ use serde::Serialize;
 #[async_trait]
 pub trait Resolver: Send + Sync {
     async fn addresses(&self, domain: &str) -> laravel::Result<Vec<IpAddr>>;
+
+    /// The addresses this machine sends from. Behind a router they are private.
+    async fn own_addresses(&self) -> Vec<IpAddr> {
+        Vec::new()
+    }
 }
 
 struct SystemResolver;
@@ -28,6 +33,20 @@ impl Resolver for SystemResolver {
             Err(error) if no_records(&error) => Ok(vec![]),
             Err(error) => Err(error.into()),
         }
+    }
+
+    async fn own_addresses(&self) -> Vec<IpAddr> {
+        let mut own = Vec::new();
+        // Connecting a UDP socket only picks the way out. It sends nothing.
+        for (from, to) in [("0.0.0.0:0", "1.1.1.1:53"), ("[::]:0", "[2606:4700:4700::1111]:53")] {
+            if let Ok(socket) = tokio::net::UdpSocket::bind(from).await
+                && socket.connect(to).await.is_ok()
+                && let Ok(address) = socket.local_addr()
+            {
+                own.push(address.ip());
+            }
+        }
+        own
     }
 }
 

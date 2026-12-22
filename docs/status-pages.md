@@ -19,6 +19,7 @@ With many sites, the list shows your projects first, or your servers when everyt
 
 **A new site never shows on a page by itself**, because its name or domain may not be public yet. When a page shows most sites of a project or a server and another site comes, the panel tells you on that page and offers to add it. Save the page with or without the site, and the panel does not ask about it again. A page with one site, or a few of many, is left alone.
 
+## Addresses
 
 | Address | What it gives |
 |---|---|
@@ -28,6 +29,71 @@ With many sites, the list shows your projects first, or your servers when everyt
 | `/status/{address}/badge.svg` | A small badge with the current state |
 
 A new page is a draft. Drafts and addresses that do not exist give the same "not found" answer, so nobody can find out which drafts exist. The address is random and hard to guess until you change it. Search engines are asked to leave a page out unless you allow them on that page.
+
+## Your own domain
+
+A page can have a domain of yours, such as `status.example.com`. Visitors then see your domain, with HTTPS, and never the address of the panel. A domain belongs to one page.
+
+1. Open the page, choose **Edit**, then **Details**, and type the domain under **Own domain**. Save.
+2. The page in the panel now shows one DNS record. Open the DNS settings of your domain, usually at the company where you bought it, and add that record. Type, name and value are ready to copy.
+3. Wait. The panel looks for the record by itself: every minute in the first two days, then every hour. **Check now** looks at once. It usually works after a few minutes. After a change of an old record it can take a day, because other DNS servers remember the old one.
+
+Publish the page if it is still a draft. Then the panel sets up HTTPS, which usually takes a minute, and the old address sends visitors to the new one.
+
+### Which record
+
+| Your domain | Type | Name | Value |
+|---|---|---|---|
+| `status.example.com` | `CNAME` | `status` | The panel's domain, such as `panel.example.com` |
+| `example.com`, without a subdomain | `A`, and `AAAA` if the panel has IPv6 | `@` | The panel's IP address, such as `203.0.113.7` |
+
+A DNS record is a line in the public address book of the internet. This one says "`status.example.com` is where `panel.example.com` is". Records for other names, such as your website and your email, stay as they are. Some companies want the whole name `status.example.com` in the name field, and some want it empty instead of `@`.
+
+A subdomain is the better choice: its record names the panel, so it stays right when the panel gets another IP address.
+
+### What the panel tells you
+
+| | What it means | What to do |
+|---|---|---|
+| Not found yet | There is no record for the domain | Add it, or wait a few minutes when you just did |
+| Points somewhere else | There is a record, but it leads to the address you see there | Change or remove the old record. An old `AAAA` record beside a right `A` record counts too |
+| Behind a proxy | The record leads to a proxy or CDN that passes visitors on to the panel | Turn the proxy off for this record, often called "DNS only". Behind a proxy the panel cannot get a certificate |
+| The record is right | The panel sets up HTTPS, or waits until you publish the page | Nothing, or publish |
+| HTTPS does not work yet | The record is right for more than 10 minutes, but the page does not open | See below |
+
+### When HTTPS does not come
+
+1. **Open ports 80 and 443** in the firewall of the panel's server and of its provider. The certificate authority visits the domain there.
+2. **Look at the last update of the panel** in Settings, About. The update sets up the web server for this in its last steps. If it stopped before the end, [update over SSH](../ops/README.md#update-over-ssh) once.
+3. **Look for a `CAA` record** on your domain. It lists who may give out certificates. Let's Encrypt has to be in it (`letsencrypt.org`), or there must be none.
+4. **Read the web server's log** on the panel's server: `sudo journalctl -u caddy --since "15 minutes ago" | grep status.example.com`. Let's Encrypt gives a limited number of certificates for a domain each week, and the log says so when that is the reason.
+
+The panel visits `https://` and your domain itself before it sends visitors there. If its server cannot open its own public address, which some home and office networks do not allow, it stays at "HTTPS does not work yet" and the old address keeps working.
+
+### What answers on the domain
+
+| Address | What it gives |
+|---|---|
+| `/` | The page |
+| `/history` | The incidents |
+| `/status.json` | The data as JSON |
+| `/badge.svg` | The badge |
+| `/images/…` | The page's own pictures |
+
+Everything else is "not found". There is no sign-in, no API and no other status page on this domain, and it never sets a cookie. The badge, JSON and pictures at the panel's address keep working, so links to them do not break.
+
+An unpublished or deleted page stops answering on its domain at once. Empty the field to remove the domain: the page is back at the panel's address. Remove the DNS record too, so the name does not lead to the panel for nothing.
+
+The panel's own domain, an IP address and the domain of a site cannot be used. When a domain is used by somebody else on this panel, the panel only says that it cannot be used.
+
+### With your own web server in front of the panel
+
+The installer sets up Caddy for all of this. If another web server receives the visitors, the panel cannot make certificates for it. Do this there, once for each domain:
+
+- Add the domain and its certificate.
+- Pass requests to `127.0.0.1:8000` with the `Host` header as it came, and with `X-Forwarded-For` and `X-Forwarded-Proto`.
+
+A web server on the same machine that can ask before it gets a certificate may ask the panel: `http://127.0.0.1:8000/internal/certificates?domain=status.example.com` answers `200` for the domain of a published page whose record is right, and `404` for every other name. It answers only programs on that machine.
 
 ## Look
 
@@ -145,5 +211,5 @@ A state is `operational`, `degraded`, `down` or `no_data`. The state of an incid
 - Sokmo builds a page once and gives the same copy to everyone for 20 seconds. More visitors do not mean more database queries. Your own changes show at once.
 - One visitor can send 60 requests a minute.
 - The page sets no cookies.
+- The own domain of a page does not work behind a proxy or CDN.
 - The page is served by the panel. While the panel is off, its status pages are off too.
-- A page cannot use its own domain yet.

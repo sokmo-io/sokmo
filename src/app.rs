@@ -1,8 +1,11 @@
 use laravel::cookie::EncryptCookies;
 use laravel::foundation::ApplicationBuilder;
+use laravel::http::middleware::{SecurityHeaders, TrustHosts};
 use laravel::{Application, inertia, model};
 
-use crate::http::middleware::{HandleInertiaRequests, check_trusted_device, require_team, require_two_factor};
+use crate::http::middleware::{
+    HandleInertiaRequests, check_host, check_trusted_device, require_team, require_two_factor,
+};
 use crate::models::User;
 use crate::routes;
 
@@ -20,7 +23,7 @@ pub fn configure() -> ApplicationBuilder {
                 .web(routes::web::routes)
                 .routes(routes::mcp::routes)
                 .routes(routes::status::routes)
-                .health("/up");
+                .routes(routes::machine::routes);
         })
         .with_views(|views, config| {
             let public = config.app.public_path("");
@@ -38,6 +41,11 @@ pub fn configure() -> ApplicationBuilder {
             // as cloudflared in development). Trusting loopback lets it see the client's real IP
             // and the https:// scheme, so redirects and URLs it builds stay on https.
             middleware.trust_proxies(["127.0.0.1", "::1"]);
+            middleware
+                .remove::<TrustHosts>()
+                .remove::<SecurityHeaders>()
+                .prepend(check_host)
+                .prepend(SecurityHeaders);
             middleware.replace(EncryptCookies::except([crate::http::daily::ZONE_COOKIE]));
             middleware.web(|web| {
                 web.prepend(crate::http::middleware::favicon_request)

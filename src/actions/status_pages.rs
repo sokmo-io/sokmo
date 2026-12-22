@@ -5,10 +5,12 @@ use std::collections::{HashMap, HashSet};
 use laravel::db;
 use laravel::model::{create, update};
 use laravel::str::Uuid;
+use laravel::time::Timestamp;
 use laravel::validation::{InvalidInput, invalid};
 use serde::Serialize;
 use url::Url;
 
+use crate::actions::status_domains::{self, DomainChoice};
 use crate::actions::status_images::Cleaned;
 use crate::actions::status_report::Listed;
 use crate::models::{
@@ -108,6 +110,28 @@ pub struct Draft {
     pub look: Option<Look>,
     pub images: Vec<(ImageKind, Cleaned)>,
     pub remove_images: Vec<ImageKind>,
+    /// `None` leaves the page's own domain as it is.
+    pub domain: Option<DomainChoice>,
+}
+
+impl Draft {
+    async fn save_domain(&self, user: &User, page: &mut StatusPage) -> laravel::Result<()> {
+        match &self.domain {
+            Some(choice) => status_domains::change(user, page, choice.name.as_deref()).await,
+            None => Ok(()),
+        }
+    }
+
+    /// Somebody can take the domain between the check of the form and this save.
+    async fn explain(&self, page_id: Option<u64>, team_id: u64, error: laravel::Error) -> laravel::Error {
+        if db::is_unique_violation(&error)
+            && let Some(domain) = self.domain.as_ref().and_then(|choice| choice.name.as_deref())
+            && let Err(taken) = status_domains::check_name(page_id, team_id, domain).await
+        {
+            return taken;
+        }
+        error
+    }
 }
 
 /// The chosen sites as a page lists them. A site of another team is refused like one that never existed.
@@ -204,7 +228,7 @@ pub async fn images(page_id: u64) -> laravel::Result<Vec<ImageVersion>> {
 
 pub async fn create(user: &User, draft: &Draft) -> laravel::Result<StatusPage> {
     let sites = listed(user.current_team_id, &draft.sites).await?;
-    Box::pin(db::transaction(async |_| {
+    let saved = Box::pin(db::transaction(async |_| {
         let mut page = create!(StatusPage {
             team_id: user.current_team_id,
             name: draft.name.trim(),
@@ -215,14 +239,23 @@ pub async fn create(user: &User, draft: &Draft) -> laravel::Result<StatusPage> {
         save_sites(&page, &sites).await?;
         save_look(&mut page, draft).await?;
         AuditLog::user(user, "status_page.create", &page.name, "succeeded", None).await?;
+        draft.save_domain(user, &mut page).await?;
         Ok(page)
     }))
-    .await
+    .await;
+    match saved {
+        Ok(page) => {
+            status_domains::check_soon(&page).await;
+            Ok(page)
+        }
+        Err(error) => Err(draft.explain(None, user.current_team_id, error).await),
+    }
 }
 
 pub async fn change(user: &User, page: &mut StatusPage, draft: &Draft) -> laravel::Result<()> {
     let sites = listed(page.team_id, &draft.sites).await?;
-    Box::pin(db::transaction(async |_| {
+    let domain = page.domain.clone();
+    let saved = Box::pin(db::transaction(async |_| {
         update!(page {
             name: draft.name.trim(),
             slug: &draft.slug,
@@ -239,9 +272,17 @@ pub async fn change(user: &User, page: &mut StatusPage, draft: &Draft) -> larave
         save_sites(page, &sites).await?;
         save_look(page, draft).await?;
         AuditLog::user(user, "status_page.update", &page.name, "succeeded", None).await?;
+        draft.save_domain(user, page).await?;
         Ok(())
     }))
-    .await
+    .await;
+    if let Err(error) = saved {
+        return Err(draft.explain(Some(page.id), page.team_id, error).await);
+    }
+    if page.domain != domain {
+        status_domains::check_soon(page).await;
+    }
+    Ok(())
 }
 
 async fn save_sites(page: &StatusPage, sites: &[Listed]) -> laravel::Result<()> {
@@ -311,7 +352,13 @@ pub async fn publish(user: &User, page: &mut StatusPage, published: bool) -> lar
         return Ok(());
     }
     Box::pin(db::transaction(async |_| {
-        update!(page { published }).await?;
+        update!(page {
+            published,
+            domain_checked_at: None::<Timestamp>,
+            domain_https_since: None::<Timestamp>,
+            domain_live_at: None::<Timestamp>,
+        })
+        .await?;
         let action = if published {
             "status_page.publish"
         } else {
@@ -320,7 +367,11 @@ pub async fn publish(user: &User, page: &mut StatusPage, published: bool) -> lar
         AuditLog::user(user, action, &page.name, "succeeded", None).await?;
         Ok(())
     }))
-    .await
+    .await?;
+    if published {
+        status_domains::check_soon(page).await;
+    }
+    Ok(())
 }
 
 pub async fn delete(user: &User, page: StatusPage) -> laravel::Result<()> {

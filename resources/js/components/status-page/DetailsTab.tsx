@@ -4,8 +4,11 @@ import { Button } from '@/components/Button';
 import { Checkbox } from '@/components/Checkbox';
 import { Field, TextInput, ValidationMessage } from '@/components/Field';
 import { Plus, X } from '@/components/icons';
+import { cleanDomain, isDomain } from '@/lib/statusDomain';
 import type { StatusPageFields } from '@/lib/statusPages';
-import type { StatusPageLook } from '@/types/models';
+import type { DnsTarget, StatusPageDomain, StatusPageLook } from '@/types/models';
+
+import { DomainStatus, DomainSteps } from './OwnDomain';
 
 const LINKS = 5;
 
@@ -15,12 +18,26 @@ interface DetailsTabProps {
     address: string;
     /** Whether visitors have the old address. */
     moved: boolean;
+    /** The saved domain as the panel sees it. */
+    domainStatus: StatusPageDomain | null;
+    published: boolean;
+    record: DnsTarget | undefined;
     errors: Record<string, string | undefined>;
     onChange: (changes: Partial<StatusPageFields>) => void;
     onLook: (changes: Partial<StatusPageLook>) => void;
 }
 
-export function DetailsTab({ data, address, moved, errors, onChange, onLook }: DetailsTabProps) {
+export function DetailsTab({
+    data,
+    address,
+    moved,
+    domainStatus,
+    published,
+    record,
+    errors,
+    onChange,
+    onLook,
+}: DetailsTabProps) {
     return (
         <div className="flex flex-col gap-5">
             <Field label="Name" hint="The title visitors see." error={errors.name}>
@@ -78,6 +95,14 @@ export function DetailsTab({ data, address, moved, errors, onChange, onLook }: D
                     />
                 )}
             </Field>
+            <OwnDomain
+                name={data.domain?.name ?? ''}
+                saved={domainStatus}
+                published={published}
+                record={record}
+                error={errors['domain.name']}
+                onChange={(name) => onChange({ domain: { name: name || null } })}
+            />
             <Links links={data.look.links} errors={errors} onChange={(links) => onLook({ links })} />
             <label
                 htmlFor="indexable"
@@ -90,6 +115,66 @@ export function DetailsTab({ data, address, moved, errors, onChange, onLook }: D
                 />
                 Let search engines list this page
             </label>
+        </div>
+    );
+}
+
+/** One field, which opens into the steps once it holds a domain that visitors cannot use yet. */
+function OwnDomain({
+    name,
+    saved,
+    published,
+    record,
+    error,
+    onChange,
+}: {
+    name: string;
+    saved: StatusPageDomain | null;
+    published: boolean;
+    record: DnsTarget | undefined;
+    error?: string;
+    onChange: (name: string) => void;
+}) {
+    const domain = cleanDomain(name);
+    const same = saved !== null && saved.name === domain;
+    return (
+        <div className="flex flex-col gap-3">
+            <Field
+                label="Own domain"
+                hint={
+                    saved?.live && !same ? (
+                        <span className="text-attention-fg">Links to {saved.name} stop working when you save.</span>
+                    ) : (
+                        'Optional. Visitors open the page at a domain of yours, like status.example.com.'
+                    )
+                }
+                error={error}
+            >
+                {({ id, describedBy, invalid }) => (
+                    <TextInput
+                        id={id}
+                        mono
+                        inputMode="url"
+                        aria-describedby={describedBy}
+                        aria-invalid={invalid}
+                        value={name}
+                        onChange={(event) => onChange(event.target.value)}
+                        onBlur={() => domain !== name && onChange(domain)}
+                        maxLength={300}
+                        autoComplete="off"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                    />
+                )}
+            </Field>
+            {same && <DomainStatus domain={saved} published={published} />}
+            {isDomain(domain) && !(same && saved.state === 'ready') && (
+                <DomainSteps domain={domain} record={record}>
+                    {same
+                        ? 'The panel looks again by itself. New records usually work after a few minutes, sometimes after a day.'
+                        : 'Save the page here. The panel then looks for the record by itself, sets up HTTPS and tells you when the domain is ready. That usually takes a few minutes, sometimes a day.'}
+                </DomainSteps>
+            )}
         </div>
     );
 }

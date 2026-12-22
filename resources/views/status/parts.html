@@ -26,7 +26,7 @@
     <nav aria-label="Links">
         <ul class="links">
             {% for link in frame.links %}
-            <li><a{% if frame.slug %} href="{{ link.url }}" rel="nofollow noreferrer"{% endif %}{% if loop.first %} class="button"{% endif %}>{{ link.label }}</a></li>
+            <li><a{% if frame.paths %} href="{{ link.url }}" rel="nofollow noreferrer"{% endif %}{% if loop.first %} class="button"{% endif %}>{{ link.label }}</a></li>
             {% endfor %}
         </ul>
     </nav>

@@ -14,7 +14,9 @@ use crate::http::handlers::{
     site_ssh_keys, site_storage, sites, ssh_keys, storage_connection_tests, storage_connections, team_invitations,
     team_members, team_switches, teams, two_factor, two_factor_challenges,
 };
-use crate::http::handlers::{incident_notes, incidents, status_page_publications, status_pages};
+use crate::http::handlers::{
+    incident_notes, incidents, status_page_domain_checks, status_page_publications, status_pages,
+};
 use crate::http::handlers::{notification_channel_tests, notification_channels, notification_settings};
 use crate::http::handlers::{outage_reactions, panel_heartbeats};
 use crate::http::middleware::require_confirmation;
@@ -297,6 +299,12 @@ pub fn routes(route: &mut Router) {
             "/status-pages/{status_page}/publication",
             status_page_publications::update,
         );
+        route
+            .post(
+                "/status-pages/{status_page}/domain/checks",
+                status_page_domain_checks::store,
+            )
+            .middleware(Throttle::per_minute(6).bucket("status-domain-checks"));
         route.post("/status-pages/{status_page}/incidents", incidents::store);
         route.put("/incidents/{site_incident}", incidents::update);
         route.delete("/incidents/{site_incident}", incidents::destroy);

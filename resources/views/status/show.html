@@ -2,7 +2,7 @@
 {% block head %}
     <title>{{ headline }} · {{ name }}</title>
     <meta name="description" content="{{ name }}: {{ headline }}">
-    {% if frame.slug %}<noscript><meta http-equiv="refresh" content="60"></noscript>{% endif %}
+    {% if frame.paths %}<noscript><meta http-equiv="refresh" content="60"></noscript>{% endif %}
 {% endblock %}
 {% block body %}
 {% import "status.parts" as ui %}
@@ -33,9 +33,9 @@
             <h2 id="uptime">{% if frame.bars %}Uptime{% else %}Sites{% endif %}</h2>
             {% if frame.bars %}
             <nav class="period" aria-label="Period">
-                {% if period.earlier %}<a class="step"{% if frame.slug %} href="?ago={{ period.earlier.ago }}#uptime"{% endif %} aria-label="Earlier: {{ period.earlier.label }}">{{ ui.icon("left") }}</a>{% else %}<span class="step" aria-hidden="true">{{ ui.icon("left") }}</span>{% endif %}
+                {% if period.earlier %}<a class="step"{% if frame.paths %} href="?ago={{ period.earlier.ago }}#uptime"{% endif %} aria-label="Earlier: {{ period.earlier.label }}">{{ ui.icon("left") }}</a>{% else %}<span class="step" aria-hidden="true">{{ ui.icon("left") }}</span>{% endif %}
                 <span>{{ period.label }}</span>
-                {% if period.later %}<a class="step"{% if frame.slug %} href="?ago={{ period.later.ago }}#uptime"{% endif %} aria-label="Later: {{ period.later.label }}">{{ ui.icon("right") }}</a>{% else %}<span class="step" aria-hidden="true">{{ ui.icon("right") }}</span>{% endif %}
+                {% if period.later %}<a class="step"{% if frame.paths %} href="?ago={{ period.later.ago }}#uptime"{% endif %} aria-label="Later: {{ period.later.label }}">{{ ui.icon("right") }}</a>{% else %}<span class="step" aria-hidden="true">{{ ui.icon("right") }}</span>{% endif %}
             </nav>
             {% endif %}
         </div>
@@ -91,7 +91,7 @@
     <section aria-labelledby="recent">
         <div class="head">
             <h2 id="recent">Last 7 days</h2>
-            <a class="more"{% if frame.slug %} href="/status/{{ frame.slug }}/history"{% endif %}>View history{{ ui.icon("right") }}</a>
+            <a class="more"{% if frame.paths %} href="{{ frame.paths.history }}"{% endif %}>View history{{ ui.icon("right") }}</a>
         </div>
         {% if recent %}{{ ui.incidents(recent) }}{% else %}<p class="quiet">No incidents ended in the last 7 days.</p>{% endif %}
     </section>
@@ -100,7 +100,7 @@
 
     <footer>
         <p>Sites are checked every minute. Days and times are in UTC.</p>
-        {% if frame.slug %}<a href="/status/{{ frame.slug }}.json">Data as JSON</a>{% endif %}
+        {% if frame.paths %}<a href="{{ frame.paths.json }}">Data as JSON</a>{% endif %}
     </footer>
 </main>
 <p id="announce" class="spoken" role="status"></p>

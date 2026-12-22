@@ -7,7 +7,7 @@ use laravel::time::{Dates, Timestamp};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use super::HISTORY_SHOWN;
+use super::{HISTORY_SHOWN, Links};
 use crate::actions::incidents::INCIDENT_DAYS;
 use crate::actions::status_colour::{Brand, Colour};
 use crate::actions::status_pages::Look;
@@ -63,7 +63,7 @@ struct Frame<'a> {
     links: &'a [PageLink],
     intro: Option<&'a str>,
     /// `None` in a preview, which has no address: its links go nowhere.
-    slug: Option<&'a str>,
+    paths: Option<&'a Links>,
     indexable: bool,
 }
 
@@ -117,7 +117,7 @@ impl<'a> Frame<'a> {
         look: &'a Look,
         pictures: &'a [Picture],
         style: Option<&'a str>,
-        slug: Option<&'a str>,
+        paths: Option<&'a Links>,
         indexable: bool,
     ) -> Self {
         let icon = pictures.iter().find(|picture| picture.kind == ImageKind::Icon);
@@ -145,7 +145,7 @@ impl<'a> Frame<'a> {
             logo: Logo::new(pictures, look.theme),
             links: &look.links,
             intro: look.intro.as_deref(),
-            slug,
+            paths,
             indexable,
         }
     }
@@ -294,11 +294,11 @@ pub fn show(
     report: &Report,
     look: &Look,
     pictures: &[Picture],
-    slug: &str,
+    links: &Links,
     indexable: bool,
 ) -> laravel::Result<Rendered> {
     let style = style(look);
-    let frame = Frame::new(look, pictures, style.as_deref(), Some(slug), indexable);
+    let frame = Frame::new(look, pictures, style.as_deref(), Some(links), indexable);
     // Without bars nothing on the page belongs to a period.
     let periods = if look.show_bars { &PERIODS[..] } else { &PERIODS[..1] };
     Ok(Rendered {
@@ -538,6 +538,7 @@ pub fn history(
     sites: usize,
     look: &Look,
     pictures: &[Picture],
+    links: &Links,
 ) -> laravel::Result<String> {
     let more = incidents.len() > HISTORY_SHOWN;
     incidents.truncate(HISTORY_SHOWN);
@@ -558,7 +559,7 @@ pub fn history(
     Ok(view(
         "status.history",
         data! {
-            frame => Frame::new(look, pictures, style.as_deref(), Some(&page.slug), page.indexable),
+            frame => Frame::new(look, pictures, style.as_deref(), Some(links), page.indexable),
             name => &page.name,
             days => INCIDENT_DAYS,
             shown => more.then_some(HISTORY_SHOWN),

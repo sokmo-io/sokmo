@@ -2,7 +2,14 @@ import { PageHeader } from '@/components/PageHeader';
 import { Editor } from '@/components/status-page/Editor';
 import type { StatusPagesEditPageProps } from '@/types/pages';
 
-export default function EditStatusPage({ page, address, sites, new_sites }: StatusPagesEditPageProps) {
+export default function EditStatusPage({
+    page,
+    domain_status,
+    record,
+    address,
+    sites,
+    new_sites,
+}: StatusPagesEditPageProps) {
     const { id, published, images, ...fields } = page;
     return (
         <>
@@ -25,6 +32,8 @@ export default function EditStatusPage({ page, address, sites, new_sites }: Stat
                 initial={fields}
                 images={images}
                 address={address}
+                domainStatus={domain_status}
+                record={record}
                 options={sites}
                 fresh={new_sites}
             />

@@ -12,8 +12,8 @@ use sokmo_engine::www_counterpart;
 use crate::actions::server_removal;
 use crate::jobs::{RemoveSite, SetUpSite};
 use crate::models::{
-    AuditLog, Daemon, DaemonKind, DaemonStatus, Runtime, Server, ServerStatus, SetupStatus, Site, SitePolicy, Team,
-    User,
+    AuditLog, Daemon, DaemonKind, DaemonStatus, Runtime, Server, ServerStatus, SetupStatus, Site, SitePolicy,
+    StatusPage, Team, User,
 };
 use crate::services::commands;
 use crate::services::remote::Connection;
@@ -463,7 +463,16 @@ pub(crate) async fn check_hostnames(
     if let Some(id) = site_id {
         others = others.filter(Site::id.ne(id));
     }
-    let used: Vec<String> = others.get().await?.iter().flat_map(Site::hostnames).collect();
+    let mut used: Vec<String> = others.get().await?.iter().flat_map(Site::hostnames).collect();
+    let mut names = vec![domain.to_owned()];
+    names.extend(aliases.iter().cloned());
+    names.extend(redirect.clone());
+    // A status page's own domain leads to the panel, so no site can answer there.
+    let pages = StatusPage::query()
+        .filter(StatusPage::domain.is_in(names))
+        .get()
+        .await?;
+    used.extend(pages.into_iter().filter_map(|page| page.domain));
 
     if site_id.is_none() && used.iter().any(|name| name == domain) {
         invalid!(domain => "This domain is already taken.");

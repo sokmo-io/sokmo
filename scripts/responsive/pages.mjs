@@ -261,6 +261,9 @@ export function pages({ longSite, shop, longServer, server, provisioning, failed
                 mail_ready: true,
             },
         },
+        { name: 'status-pages', path: '/status-pages' },
+        { name: 'status-page', path: '/status-pages/01a29d00-0000-7000-8000-000000000194', open: ['Open an incident'] },
+        { name: 'status-page-edit', path: '/status-pages/01a29d00-0000-7000-8000-000000000194/edit' },
         { name: 'ssh-keys', path: '/settings/ssh-keys' },
         { name: 'about', path: '/settings/about' },
     ];

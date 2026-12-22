@@ -9,7 +9,7 @@ import EditStatusPage from '@/pages/StatusPages/Edit';
 import StatusPagesIndex from '@/pages/StatusPages/Index';
 import ShowStatusPage from '@/pages/StatusPages/Show';
 import { defaultLook } from '@/lib/statusPages';
-import type { SiteIncident, StatusPageDetail, StatusPageImage } from '@/types/models';
+import type { DnsTarget, SiteIncident, StatusPageDetail, StatusPageDomain, StatusPageImage } from '@/types/models';
 
 const page = vi.hoisted(() => ({
     url: '/status-pages',
@@ -57,6 +57,9 @@ const acme: StatusPageDetail = {
     id: 'acme',
     name: 'Acme',
     url: 'https://panel.example.com/status/acme',
+    json_url: 'https://panel.example.com/status/acme.json',
+    badge_url: 'https://panel.example.com/status/acme/badge.svg',
+    domain: null,
     published: true,
     indexable: false,
     state: 'down',
@@ -255,7 +258,22 @@ const logo: StatusPageImage = {
     clear_on_dark: false,
 };
 
-function edit({ published = true, new_sites = [] }: { published?: boolean; new_sites?: typeof sites } = {}) {
+const target: DnsTarget = { host: 'panel.example.com', addresses: ['203.0.113.7', '2001:db8::7'] };
+
+const status: StatusPageDomain = {
+    name: 'status.example.com',
+    state: 'missing',
+    addresses: [],
+    checked_at: '2026-12-22T01:00:00Z',
+    https_since: null,
+    live: false,
+};
+
+function edit({
+    published = true,
+    new_sites = [],
+    domain = null,
+}: { published?: boolean; new_sites?: typeof sites; domain?: StatusPageDomain | null } = {}) {
     act(() =>
         root.render(
             <EditStatusPage
@@ -273,7 +291,10 @@ function edit({ published = true, new_sites = [] }: { published?: boolean; new_s
                         links: [{ label: 'Help', url: 'https://example.com/help' }],
                     },
                     images: [logo],
+                    domain: { name: domain?.name ?? null },
                 }}
+                domain_status={domain}
+                record={target}
                 address="https://panel.example.com/status/"
                 sites={sites}
                 new_sites={new_sites}
@@ -420,4 +441,108 @@ it('only shows incidents to people who may not deploy', () => {
     expect(text()).toContain('Shop is down');
     expect(button('Add a note')).toBeUndefined();
     expect(button('Open an incident')).toBeUndefined();
+});
+
+const field = (label: string) =>
+    Array.from(document.querySelectorAll('label')).find((one) => one.textContent === label)!
+        .control as HTMLInputElement;
+const recordShown = () => Array.from(document.querySelectorAll('dl dd'), (one) => one.textContent);
+
+it('opens the own domain into its record only when there is a whole domain', () => {
+    edit();
+    const put = vi.spyOn(router, 'put').mockImplementation(() => {});
+    expect(document.querySelector('#editor-details ol')).toBeNull();
+    type(field('Own domain'), 'status.exam');
+    type(field('Own domain'), 'status');
+    expect(document.querySelector('#editor-details ol')).toBeNull();
+    act(() => button('Save')!.click());
+    expect(put).not.toHaveBeenCalled();
+    expect(text()).toContain('Enter a domain, like status.example.com.');
+
+    // People paste an address.
+    type(field('Own domain'), 'https://Status.Example.com/');
+    expect(recordShown()).toEqual(['CNAME', 'status', 'panel.example.com']);
+    type(field('Own domain'), 'example.com');
+    expect(recordShown()).toEqual(['A', '@', '203.0.113.7', 'AAAA', '@', '2001:db8::7']);
+    type(field('Own domain'), 'status.example.co.uk');
+    expect(recordShown()[1]).toBe('status');
+
+    act(() => button('Save')!.click());
+    const transform = put.mock.lastCall![1];
+    expect(transform).toMatchObject({ domain: { name: 'status.example.co.uk' } });
+});
+
+it('keeps a domain that works to one line, and warns before it goes', () => {
+    edit({ domain: { ...status, state: 'ready', live: true } });
+    expect(text()).toContain('Visitors see the page at https://status.example.com.');
+    expect(document.querySelector('#editor-details ol')).toBeNull();
+    type(field('Own domain'), '');
+    expect(text()).toContain('Links to status.example.com stop working when you save.');
+});
+
+function overview(domain: StatusPageDomain | null, more: Partial<StatusPageDetail> = {}, can_manage = true) {
+    act(() =>
+        root.render(
+            <ShowStatusPage
+                page={{ ...acme, domain, ...more }}
+                incidents={[]}
+                new_sites={[]}
+                can_manage={can_manage}
+                can_deploy={can_manage}
+                record={domain && target}
+            />,
+        ),
+    );
+}
+
+it('says what the panel sees of a domain and what to do', () => {
+    vi.setSystemTime(new Date('2026-12-22T01:05:00Z'));
+    overview(null);
+    expect(text()).not.toContain('Own domain');
+
+    const cases: [Partial<StatusPageDomain>, Partial<StatusPageDetail>, string][] = [
+        [{ state: 'waiting', checked_at: null }, {}, 'Looking it up'],
+        [{ state: 'waiting' }, {}, 'No answer from the DNS'],
+        [{ state: 'missing' }, {}, 'Not found yet'],
+        [{ state: 'elsewhere', addresses: ['203.0.113.99'] }, {}, 'leads to 203.0.113.99'],
+        [{ state: 'proxied' }, {}, 'Behind a proxy'],
+        [{ state: 'ready' }, { published: false }, 'when you publish the page'],
+        [{ state: 'ready', https_since: '2026-12-22T01:00:00Z' }, {}, 'sets up HTTPS now'],
+        [{ state: 'ready', https_since: '2026-12-22T00:50:00Z' }, {}, 'HTTPS does not work yet'],
+    ];
+    for (const [domain, page, expected] of cases) {
+        overview({ ...status, ...domain }, page);
+        expect(text()).toContain(expected);
+        // Once the record is right, nobody needs to read how to add it.
+        expect(document.querySelector('dl') === null).toBe(domain.state === 'ready');
+    }
+
+    overview({ ...status, state: 'ready', live: true }, { url: 'https://status.example.com' });
+    expect(button('Check now')).toBeUndefined();
+    expect(text()).toContain('The address on the panel sends visitors here.');
+});
+
+it('checks a domain on request until there is an answer, and only for people who can change the page', () => {
+    overview(status, {}, false);
+    expect(button('Check now')).toBeUndefined();
+    expect(document.querySelector('dl')).toBeNull();
+
+    overview(status);
+    const post = vi.spyOn(router, 'post').mockImplementation((_url, _data, options) => {
+        options?.onSuccess?.({} as never);
+    });
+    // Too often: it stays on the page and says so.
+    post.mockImplementationOnce((_url, _data, options) => {
+        expect(options?.onHttpException?.({ status: 429 } as never)).toBe(false);
+    });
+    act(() => button('Check now')!.click());
+    expect(text()).toContain('Wait a minute, then try again.');
+
+    act(() => button('Check now')!.click());
+    expect(text()).not.toContain('Wait a minute');
+    expect(post.mock.lastCall![0]).toBe('/status-pages/acme/domain/checks');
+    expect(button('Check')!.getAttribute('aria-busy') ?? button('Check')!.textContent).toMatch(/true|Checking/);
+    overview({ ...status, checked_at: '2026-12-22T01:01:00Z', state: 'ready' });
+    expect(button('Check now')!.textContent).toContain('Check now');
+    expect(button('Check now')!.getAttribute('aria-busy')).not.toBe('true');
 });

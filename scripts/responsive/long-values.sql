@@ -121,4 +121,17 @@ values (1, 'v9.10.11', E'## What changed\n\n- A longer line about the change tha
     now() at time zone 'utc', now() at time zone 'utc', now() at time zone 'utc', now() at time zone 'utc')
 on conflict (id) do update set version = excluded.version, notes = excluded.notes, published_at = excluded.published_at, checked_at = excluded.checked_at;
 
+insert into status_pages (public_id, team_id, name, slug, published, domain, domain_state, domain_addresses, domain_set_at,
+    domain_checked_at, created_at, updated_at)
+select '01a29d00-0000-7000-8000-000000000194', id, 'Acme Logistics Europe customer support', 'acme-logistics', true,
+    'status.customer-support-portal.eu-central.acme-logistics.example.com', 'elsewhere',
+    '["203.0.113.99", "2001:db8:85a3:8d3:1319:8a2e:370:7348"]', now() at time zone 'utc', now() at time zone 'utc',
+    now() at time zone 'utc', now() at time zone 'utc'
+from teams limit 1;
+
+insert into status_page_sites (status_page_id, site_id, public_name, position, created_at, updated_at)
+select status_pages.id, sites.id, 'Customer support portal for partners', row_number() over (order by sites.id),
+    now() at time zone 'utc', now() at time zone 'utc'
+from status_pages, sites where status_pages.slug = 'acme-logistics' and sites.name in ('shop', 'customer-support-portal-staging');
+
 commit;
