@@ -147,6 +147,7 @@ export default function SitesShow({
     site,
     deployments,
     daemons,
+    live_logs = false,
     pulse,
     answers_day,
     answers_week,
@@ -651,6 +652,7 @@ export default function SitesShow({
                         siteId={site.id}
                         name={site.name}
                         source={logSource}
+                        streams={live_logs}
                         onSourceChange={setLogSource}
                     />
                 ) : tab === 'environment' ? (

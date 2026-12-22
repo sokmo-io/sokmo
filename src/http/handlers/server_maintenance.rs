@@ -117,12 +117,12 @@ pub async fn store(
             let reboot_window = matches!(operation, Operation::EnableReboots);
             update!(server { reboot_window }).await?;
             if reboot_window {
-                "Automatic reboots enabled for 03:30 server time."
+                "Automatic restarts are on, at 03:30 server time."
             } else {
-                "Automatic reboots disabled."
+                "Automatic restarts are off."
             }
         }
     };
     inertia::flash("success", message)?;
-    Ok(redirect!(servers::show, server.public_id))
+    Ok(redirect!(servers::show, server.public_id, "updates"))
 }

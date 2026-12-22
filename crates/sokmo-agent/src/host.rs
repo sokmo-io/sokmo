@@ -9,6 +9,7 @@ use anyhow::{Context, Result, ensure};
 use tempfile::NamedTempFile;
 
 use crate::fastcgi::{self, Page};
+use crate::follow;
 use crate::registry::{self, Record};
 
 pub trait Host {
@@ -36,6 +37,11 @@ pub trait Host {
             Some(text) => replace(path, text.as_bytes(), 0o644),
             None => remove(path),
         }
+    }
+
+    /// A program that everyone may run.
+    fn install_script(&self, path: &str, content: &str) -> Result<()> {
+        replace(path, content.as_bytes(), 0o755)
     }
 
     fn save(&self, path: &str, data: &[u8]) -> Result<()> {
@@ -139,6 +145,11 @@ pub trait Host {
             .status()
             .with_context(|| format!("starting {program}"))?;
         Ok(status.code().unwrap_or(1))
+    }
+
+    /// Runs a program for as long as the panel reads what it prints. See [`follow::supervise`].
+    fn follow(&self, program: &str, args: &[String], longest: Duration) -> Result<()> {
+        follow::supervise(program, args, longest)
     }
 
     /// Runs apt or dpkg without questions. Returns whether it ended well, and its errors in English.

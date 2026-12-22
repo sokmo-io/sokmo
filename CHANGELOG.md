@@ -25,11 +25,48 @@ which part of your data will be missing. The **Backups** page of a team says how
 from last night, puts sites with the same cause together with one action, and shows every server by night. See
 [is everything safe](docs/backups.md#is-everything-safe).
 
+A server now has pages, each with an address of its own: **Overview**, **Sites** (with more than five), **Access**,
+**Updates** and **Settings**. On a wide screen they are a menu beside the main menu, under the name and state of the
+server, with a number only where something needs a look; the main menu folds to its icons there and opens again on the
+other pages if you had it open. On a phone or tablet they are tabs.
+
+The overview starts with one sentence about the server and the one thing to do: which site is down, slow or failed its
+last deploy, that no reading came for a while, or that all is well. Under it load, CPU,
+memory and disk are four lines on one time: point at one and the others show the same moment. Beside them, from the top
+of the page, stands what the server carries: sites by language, databases, how many are backed up, and queue workers. The
+same card says what the server is: Ubuntu, web server, agent, cores, memory and disk, provider, the city it stands in
+with the flag of its country, its price where Sokmo made it, and uptime. The server knows its place from its provider;
+you type nothing. Then every site as a mark, with the
+names of those that need a look, how fast they answer, and the deploys of the last 14 days. The overview of the team
+also shows the use of its servers, answer times and deploys. When the disk fills steadily, the page says around which day it is full; without at least
+three days of steady growth it does not guess. The words beside the name, such as "Works, 1 site is slow", are the same on every page, and the
+list of servers, the search and the switcher show the same state: a server with a site that is down is never green there.
+SSH access and the host key are under Access, which starts with the command to log in yourself; restarts under Updates; the provider, the project, the alert
+limits, the setup steps and Remove under Settings. While a server is being set up nothing changes. Old links still lead
+to the right place.
+
+Updates has one list of what needs a restart: the server, PostgreSQL, PHP sites, services, and Rust and Go sites. Its
+number counts only what a person must do. What Sokmo cannot do itself yet, such as a restart of the server, says so and
+gives the command first. A site whose last deploy failed has its own mark, a cross, in the squares and lists. The warning
+that servers may ban the panel's own address is now shown once, in Settings under About, to the owner of the panel.
+Memory is shown in GB, as servers are sold.
+
+Pages stay fast when there is a lot of history. With 400 sites, a million deploys and 390,000 backups, the overview used to
+wait 144 ms for the database and now waits 21 ms, the list of sites 707 ms and now 54 ms, and the backups 581 ms and now
+44 ms.
+
 The menu is shorter and has no headings, only a thin line between its groups. What Sokmo works with outside your servers
 has one page, **Connections**: GitHub, storage, AI clients and DigitalOcean, each with its state. What needs you comes
 first and says what is wrong, and what is not connected has a Connect button. GitHub, storage and AI clients open from
 there and lead back to it. "Agents" is now called **AI clients**, so nobody takes it for the Sokmo agent on a server. All
 addresses and shortcuts stay the same, and search still finds each page by its name.
+
+The **Logs** of a site come as one live stream. A line is on the page a moment after the site writes it, where the page
+used to ask every 3 seconds with a new SSH connection each time. The panel follows a log once, however many people watch
+it, and stops a few seconds after the last one leaves. Pause it to read, and the new lines wait. After a lost connection
+the log goes on where it was; when lines are missing, the page says so. A hidden tab rests, and a tab that nobody
+touched for 30 minutes stops until you press Continue. Secrets are now also hidden when a program writes one in two
+pieces. This needs sokmo-agent 0.15.0 on the server; with an older one the page works as before.
 
 While Sokmo sets up a server, the running step shows what the server prints, at the newest line, and counts its time.
 Scroll up to read and it holds still; one press goes back to the newest line. A finished step folds its output away, and
@@ -508,6 +545,8 @@ is older than the version it needs and records each update in the Diary.
   databases that a restore made for the same site.
 - A restore that is stopped, killed or cut off by a server restart removes what it made.
 - Deleting a site with its database also deletes its copies.
+- `journal <site> <kind> <lines> follow [cursor]` follows a site's log for the panel. It says when the cursor is no longer
+  in the journal, and ends when its connection ends, when nobody reads it, and after 30 minutes in any case.
 
 ### 0.14.0 — 2026-12-23
 
@@ -522,7 +561,15 @@ is older than the version it needs and records each update in the Diary.
 - The job says how many processes of the site still run on the old version afterwards.
 - The release check names missing extensions also when the release needs a newer PHP.
 - `site apply` still refuses another PHP version for a site, and now says that a job changes it.
-- Purging the package also removes `sokmo-php-repair.service`.
+- `php` in a terminal, a script, cron or `sudo` is the version of the site whose folder it runs in, also `./artisan`
+  and `composer`, and also when one Linux user has several sites. It follows a change of version and an undone one.
+- Everywhere else `php` is the version chosen for the server with `php terminal <version>`. Until someone chooses, it is
+  what `php` was before. Installing another version no longer changes it. The chosen version cannot be removed while
+  there is another one.
+- `php8.4` and the other full names work as before, and a `php` that someone put on the server stays the one that runs.
+- `php status` also has the version in the terminal, the one most sites use, a `php` that is not Sokmo's, and the
+  settings that are not the same on the web and in the terminal, such as the memory limit.
+- Purging the package also removes `sokmo-php-repair.service`, and gives `php` back to Debian's own choice.
 - A command that is killed while it writes a site's record leaves a copy behind. The agent now removes such copies, and one
   no longer keeps an unused PHP version from being removed.
 - Removing a site while its scheduler runs no longer leaves a failed unit in `systemctl list-units`.

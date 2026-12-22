@@ -28,7 +28,7 @@ The server row selects a single SSH identity. Existing rows default to `root`. P
 
 The agent runs health checks directly. It may run `/usr/bin/dash` as any member of `sokmo-sites`, which deliberately gives the panel control of all managed sites. Each managed account retains a private primary group. The agent can run only `/usr/sbin/sokmo-agent` (the signed `sokmo-agent` package from apt.sokmo.io) as root. Its typed operations validate site settings, derive paths and unit names, and serialize changes under `/run/sokmo-agent.lock`. A root-only registry in `/var/lib/sokmo/sites/<id>.json` binds the UID, public ID, slug, hostnames, port and service settings. PostgreSQL uses the same ownership mark on both paths. Journal queries combine the site UID with trusted unit names or the scheduler tag.
 
-Agent 0.5.0 keeps protocol 1. The package and panel run `configure` under a second lock shared with site operations. Bootstrap can hold the main lock across apt without deadlocking postinst. Required security setup controls the configured stamp and the package result. Tuning runs each step independently. The root-only `/var/lib/sokmo/tuning.json` records the version and one line per failure. The panel checks `tuning_errors` on the version response, fetches `tuning status` for Server maintenance, clears `servers.tuning_error` at zero and shares the hourly retry limit with package updates.
+Agent 0.5.0 keeps protocol 1. The package and panel run `configure` under a second lock shared with site operations. Bootstrap can hold the main lock across apt without deadlocking postinst. Required security setup controls the configured stamp and the package result. Tuning runs each step independently. The root-only `/var/lib/sokmo/tuning.json` records the version and one line per failure. The panel checks `tuning_errors` on the version response, fetches `tuning status` for the Updates tab of the server, clears `servers.tuning_error` at zero and shares the hourly retry limit with package updates.
 
 Each site upgrades independently. The agent accepts the current files, its exact recorded installation or, for a 0.4.0 record without saved contents, the frozen units, Caddy site and matching cron job. A failed upgrade restores that site’s files. New limits apply on the next deploy or restart. Existing root-mode cron rows keep their names until enrollment reapplies the sites and switches the login. The timer never overlaps runs and the scheduler times out after ten minutes. All three services share a Unix user and leave its IPC objects intact on exit.
 
@@ -65,7 +65,10 @@ Agent 0.12.0 installs PHP 8.3 to 8.6 beside each other from packages.sury.org ([
 - **Change of version.** A job, `change_php`, with the site, its owner, the version and the health page. The steps are in [decision 0026](decisions/0026-php-sites.md#5-changing-the-version-of-a-live-site), the code in `crates/sokmo-agent/src/change.rs`. `job start` refuses at once what cannot work. `site apply` with another version is refused and points to the job.
 - **What a change leaves for others.** `/var/lib/sokmo/sites/<id>.changing` exists from the first unit file to the end, and `<id>.deploying` says until when a deploy may go on. With a `.changing` file and no running job, `sokmo-agent php repair` puts the site back. It also runs when the server starts.
 - **How a change ends.** "Undone" means that the old version answers again. "Not restored" means that the site needs a person: the old units are back, but the health page does not answer. After a time limit or a stop, the agent puts the units back and restarts them, but does not ask for the health page again.
-- **Removal.** A job. It refuses while a unit file in `/etc/systemd/system` or a registered site names the version, or any process runs it, and simulates first: if apt would remove any other package, it stops. The source stays, because `libpcre2` still gets its updates there.
+- **In the terminal.** `/usr/bin/php` leads through `update-alternatives` to `/usr/lib/sokmo-php`, a short shell program (`crates/sokmo-agent/src/php/terminal.sh`). In `/home/<user>/<site>` and below, links resolved, it reads the version from `<site>-web.service`; elsewhere from `/etc/sokmo-php`. Then it becomes `/usr/bin/php<version>`. The unit file is the only place that names a site's version, so a change and its undo need no step of their own. It runs with the rights of whoever types it and starts nothing else.
+- **The server's choice.** `php terminal <version>` writes `/etc/sokmo-php`. The first install, or the first agent from 0.14.0 on, writes what `php` was until then; no later install touches it. If `php` is already something else, such as `/usr/local/bin/php`, PHP 7.4 or a version set by hand with `update-alternatives`, it stays, and `php status` names it as `other_php`.
+- **Web and terminal.** `php status` asks PHP-FPM and the command line of each version for `memory_limit`, `max_execution_time` and `date.timezone` and lists those that differ. The units and pools of sites set none of them, so the answer is the same for every site of a version.
+- **Removal.** A job. It refuses while a unit file in `/etc/systemd/system` or a registered site names the version, any process runs it, or it is the choice for the terminal and another version is installed. It simulates first: if apt would remove any other package, it stops. The source stays, because `libpcre2` still gets its updates there.
 
 ## Updates on a server
 
@@ -132,7 +135,19 @@ The web server stops gracefully on `SIGTERM`. `SERVER_SHUTDOWN_TIMEOUT` defaults
 
 - **Long operations** are Workflows. Provisioning a server and deploying a site are made of steps, and each step is an SSH command. A restart of the panel resumes at the step that had not finished.
 - **Live output:** the Processes API reads output as it arrives. Each line is stored in the deployment log and broadcast to the page.
+- **Site logs:** see [Live logs](#live-logs).
 - **Secrets:** SSH keys and `.env` contents are encrypted with the panel's `APP_KEY`.
+
+### Live logs
+
+`GET /sites/{site}/logs/stream` sends a site's log as server-sent events. It needs sokmo-agent 0.15.0; with an older agent the page reads `GET /sites/{site}/logs` every 3 seconds.
+
+- **One program for each log.** `services/live_logs.rs` starts `sokmo-agent journal … follow` for the first watcher and keeps the last 2,000 lines, or 2 MB, in memory. Everybody who watches the log reads from there. The program ends 10 seconds after the last watcher left.
+- **Nothing stays behind on the server.** The panel keeps the program's input open and never writes to it. When the panel, its `ssh` or the connection ends, the input closes and the agent stops `journalctl`. When a machine vanishes without a word, the agent stops after 30 minutes. The panel starts it again from the last entry if somebody still watches.
+- **The place in the log** is the journal's cursor, sent as the event ID. A page that comes back continues after it, from the buffer or with one short read of what it missed. A new page gets the newest 200 lines; when the buffer has fewer, one short read adds the older ones. When the entry is no longer in the journal, or more than 2,000 came after it, the page starts at the newest lines and says so.
+- **Access** is that of the site's page. It is checked when the stream opens and every 30 seconds after that: the session, the remembered device, the user, their team and the site. A stream lasts 30 minutes at most; then the page opens the next one.
+- **Secrets** of the site are hidden in every line before it enters the buffer. A line that ends like the start of a secret waits up to 250 ms for the next line of the same process, so a secret in two pieces is hidden too.
+- **Limits:** 20 logs for each panel and 6 streams for each person. A slow browser costs no memory: it has only a place in the buffer. The lines it missed are counted and shown.
 
 ### Sign-in and sessions
 

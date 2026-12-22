@@ -11,13 +11,15 @@ export interface ChartRow {
 /** The numbers of a chart, newest first, for who reads better than they compare shapes. */
 export function ChartTable({ label, high, rows }: { label: string; high?: string; rows: ChartRow[] }) {
     const cell = 'py-1 pr-2.5 text-left align-baseline font-normal last:pr-1';
-    const heads = ['Time', 'Value', ...(high ? [high] : []), 'Note'];
+    const noted = rows.some((row) => row.note);
+    const heads = ['Time', 'Value', ...(high ? [high] : []), ...(noted ? ['Note'] : [])];
     return (
         <div
             tabIndex={0}
             role="region"
             aria-label={label}
-            className="max-h-56 overflow-y-auto overscroll-contain rounded-sm border-y border-line-muted focus-inset"
+            // The last row on show is cut, which says that there are more.
+            className="max-h-[213px] overflow-y-auto overscroll-contain rounded-sm border-y border-line-muted focus-inset"
         >
             <table className="w-full border-collapse text-[11.5px] leading-4 [overflow-wrap:normal]">
                 <thead className="sticky top-0 bg-panel">
@@ -37,7 +39,7 @@ export function ChartTable({ label, high, rows }: { label: string; high?: string
                             </th>
                             <td className={`${cell} num text-fg`}>{row.value}</td>
                             {high && <td className={`${cell} num text-fg-muted`}>{row.high}</td>}
-                            <td className={`${cell} text-fg-muted`}>{row.note}</td>
+                            {noted && <td className={`${cell} text-fg-muted`}>{row.note}</td>}
                         </tr>
                     ))}
                 </tbody>

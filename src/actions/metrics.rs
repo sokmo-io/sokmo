@@ -100,6 +100,19 @@ pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> la
     let memory = parsed(outputs.next(), Memory::parse, &mut errors);
     let reboot = parsed(outputs.next(), Reboot::parse, &mut errors);
 
+    if let Some(report) = &reboot {
+        // An older agent does not say these, and that does not make them unknown again.
+        let os_version = report.os_version.as_ref().or(server.os_version.as_ref());
+        let region = report.region.as_ref().or(server.region.as_ref());
+        if os_version != server.os_version.as_ref() || region != server.region.as_ref() {
+            Server::query()
+                .filter(Server::id.eq(server.id))
+                .update()
+                .os_version(os_version)
+                .region(region)
+                .await?;
+        }
+    }
     let metric = if disk.is_none() && memory.is_none() && reboot.is_none() {
         tracing::warn!(server_id = server.id, errors = %errors.join("; "), "no health script reported");
         None

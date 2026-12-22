@@ -178,7 +178,7 @@ it('names what needs a look above the groups, but not while filtering', () => {
     const sites = many(60).map((row, n) => (n === 7 ? { ...row, status: 'down' as const } : row));
     show(sites, { unreachable_servers: [{ id: 'w0', name: 'web-0', since: '2026-12-22T00:00:00Z' }] });
     expect(look()).toHaveLength(2);
-    expect(look()[0]).toContain('web-0 is unreachable20 sites affected');
+    expect(look()[0]).toContain('web-0 does not answer20 sites affected');
     expect(look()[1]).toContain('site-007 is downon web-1');
     search('site');
     expect(look()).toEqual([]);

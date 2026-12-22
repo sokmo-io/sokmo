@@ -68,6 +68,7 @@ const large: OverviewPageProps = {
     },
     troubles: Array.from({ length: 7 }, (_, n) => down(n)),
     troubles_total: 7,
+    usage: [],
     map: {
         servers: [mapServer('web-1', { down: 3, up: 45 }), mapServer('web-2', { slow: 6, up: 20 })],
         rest: { servers: 18, states: { ...none, up: 326 }, unsettled: false },
@@ -212,4 +213,24 @@ it('has no button a viewer cannot use, and says so when there was no deploy', ()
     show({ ...large, deploys_per_day: large.deploys_per_day.map((day) => ({ ...day, succeeded: 0, went_back: 0 })) });
     expect(text()).not.toContain('New site');
     expect(text()).toContain('No deploy in the last 14 days.');
+});
+
+it('marks every server on the way to full and names the fullest', () => {
+    const usage = Array.from({ length: 20 }, (_, n) => ({
+        id: `w${n}`,
+        name: `web-${n}`,
+        cpu: 20 + n,
+        memory: n === 0 ? null : 40,
+        disk: n === 7 ? 94 : 30,
+    }));
+    show({ ...large, usage });
+    const card = section('usage-title')!;
+    expect(card.textContent).toContain('1 above 80%of 20 servers');
+    expect(card.textContent).toContain('CPUweb-1939%');
+    expect(card.textContent).toContain('Diskweb-794%');
+    expect(card.querySelectorAll('span[style]')).toHaveLength(59);
+    show({ ...large, usage: usage.map((server) => ({ ...server, disk: 30 })) });
+    expect(section('usage-title')?.textContent).toContain('All have room');
+    show(large);
+    expect(section('usage-title')).toBeNull();
 });

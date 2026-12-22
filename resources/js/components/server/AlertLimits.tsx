@@ -1,0 +1,85 @@
+import { Link, useForm } from '@inertiajs/react';
+import type { FormEvent } from 'react';
+
+import { Button } from '@/components/Button';
+import { Card, CardHeader } from '@/components/Card';
+import { Field, TextInput } from '@/components/Field';
+import type { ServerShowPageProps } from '@/types/pages';
+
+const measures = [
+    ['cpu', 'CPU load'],
+    ['memory', 'Memory'],
+    ['disk', 'Disk'],
+] as const;
+
+export function AlertLimits({ id, limits }: { id: string; limits: NonNullable<ServerShowPageProps['metric_limits']> }) {
+    const form = useForm({
+        cpu: String(limits.cpu),
+        memory: String(limits.memory),
+        disk: String(limits.disk),
+    });
+    function save(event: FormEvent) {
+        event.preventDefault();
+        form.put(`/servers/${id}/metric-limits`, { preserveScroll: true, onSuccess: () => form.setDefaults() });
+    }
+    return (
+        <Card as="section" id="limits" aria-labelledby="limits-title" className="scroll-mt-24">
+            <CardHeader id="limits-title" title="When Sokmo alerts you" icon="bell" />
+            <form className="grid gap-3 border-t border-line p-4 text-ui" onSubmit={save}>
+                <p>
+                    Use 10 to 100, or 0 to turn an alert off. Changing a limit closes its alert without sending a
+                    recovery message.
+                </p>
+                <div className="grid min-w-0 gap-3 sm:grid-cols-3">
+                    {measures.map(([key, label]) => (
+                        <Field key={key} label={`${label} (%)`} error={form.errors[key]} className="min-w-0">
+                            {({ id, describedBy, invalid }) => (
+                                <TextInput
+                                    id={id}
+                                    name={key}
+                                    aria-describedby={describedBy}
+                                    aria-invalid={invalid}
+                                    className="min-h-11 min-w-0 motion-reduce:transition-none"
+                                    type="number"
+                                    inputMode="numeric"
+                                    required
+                                    min={0}
+                                    max={100}
+                                    value={form.data[key]}
+                                    onChange={(event) => form.setData(key, event.target.value)}
+                                />
+                            )}
+                        </Field>
+                    ))}
+                </div>
+                <div className="space-y-1 text-xs text-fg-muted">
+                    <p>
+                        CPU load per core and memory use must stay high for about 10 minutes. Disk takes about 5
+                        minutes.
+                    </p>
+                    <p>
+                        Alerts clear 5 points below the limit. Disk also warns below 2 GB free and needs 3 GB free to
+                        clear.
+                    </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Link
+                        href="/notifications"
+                        className="inline-flex min-h-11 items-center text-accent-fg hover:underline"
+                    >
+                        Notification channels
+                    </Link>
+                    <Button
+                        type="submit"
+                        variant="primary"
+                        className="min-h-11"
+                        disabled={!form.isDirty}
+                        loading={form.processing}
+                    >
+                        Save limits
+                    </Button>
+                </div>
+            </form>
+        </Card>
+    );
+}

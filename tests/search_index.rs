@@ -42,8 +42,11 @@ async fn it_lists_the_teams_sites_and_servers_and_no_others(app: Application) ->
             "servers": [{
                 "id": server.public_id,
                 "name": server.name,
+                "role": server.role,
                 "status": "ready",
                 "unreachable": false,
+                "open_alerts": [],
+                "marks": {"down": 0, "slow": 0, "failed": 0, "disk_almost_full": false},
                 "ip_address": server.ip_address.to_string(),
                 "ssh_port": 2222,
                 "project_id": server_project.public_id,

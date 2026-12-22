@@ -57,6 +57,7 @@ export type IconName =
     | 'overview'
     | 'pause'
     | 'pending'
+    | 'price'
     | 'refresh'
     | 'release'
     | 'restart'
@@ -292,3 +293,6 @@ const stepNames: Record<string, string> = {
 
 /** The short name of a step, the same in the track and in every sentence. */
 export const stepName = (step: Pick<DeploymentStep, 'key' | 'label'>) => stepNames[step.key ?? ''] ?? step.label;
+
+/** A site answering slower than this is "slow" (amber). */
+export const SLOW_MS = 500;

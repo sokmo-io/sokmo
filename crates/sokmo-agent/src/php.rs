@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail, ensure};
 use sokmo_engine::SiteTarget;
 use sokmo_engine::job::{JobProblem, OldPhp};
-use sokmo_engine::php::{InstalledPhp, PhpStatus, PhpVersion};
+use sokmo_engine::php::{COMPARED, InstalledPhp, PhpDifference, PhpStatus, PhpVersion};
 
 use crate::SYSTEMCTL;
 use crate::host::{self, Host, System};
@@ -47,6 +47,16 @@ Unattended-Upgrade::Origins-Pattern { "origin=deb.sury.org,codename=${distro_cod
 pub const APT_GET: &str = "/usr/bin/apt-get";
 const UNITS: &str = "/etc/systemd/system";
 
+/// What `php` is on a server with PHP. Debian's own mechanism for that name leads to it, so scripts, cron
+/// and sudo find it too, and it steps back for a `php` that somebody chose or put there by hand.
+const TERMINAL: &str = include_str!("php/terminal.sh");
+const TERMINAL_PATH: &str = "/usr/lib/sokmo-php";
+/// The version outside the folders of the sites. Everyone can read it.
+const CHOICE_PATH: &str = "/etc/sokmo-php";
+const ALTERNATIVES: &str = "/usr/bin/update-alternatives";
+/// Debian gives PHP 8.5 the priority 85, and the highest one wins.
+const PRIORITY: &str = "1000";
+
 /// Closes a PHP site's folders to Caddy. From Ubuntu; it is not always there.
 pub const SETFACL: &str = "/usr/bin/setfacl";
 
@@ -63,6 +73,7 @@ pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
             println!("{}", serde_json::to_string(&php.status(&records)?)?);
             Ok(())
         }
+        ["terminal", version] => php.choose(version.parse()?),
         ["repair"] => crate::change::repair_all(&System),
         _ => bail!("Unknown operation"),
     }
@@ -80,6 +91,10 @@ pub fn supported(host: &impl Host) -> Result<()> {
 pub fn configure(host: &impl Host) -> Result<()> {
     if host.config(SOURCE_PATH)?.is_some() {
         write_source(host, |_| Ok(()))?;
+        // A removal that waits for this very dpkg holds the lock, and looks after `php` itself.
+        if let Some(_use) = host::try_lock(host.php_lock())? {
+            Php::new(host, Duration::ZERO).offer()?;
+        }
     }
     Ok(())
 }
@@ -123,7 +138,19 @@ impl<'a, H: Host> Php<'a, H> {
         Ok(())
     }
 
+    /// Installs what is missing, and `php` stays what it was.
     fn add(&self, version: PhpVersion) -> Result<()> {
+        self.locked_offer()?;
+        self.add_packages(version)?;
+        self.locked_offer()
+    }
+
+    fn locked_offer(&self) -> Result<()> {
+        let _use = host::lock(self.host.php_lock())?;
+        self.offer()
+    }
+
+    fn add_packages(&self, version: PhpVersion) -> Result<()> {
         if self.complete(version).unwrap_or(false) {
             return Ok(());
         }
@@ -178,6 +205,13 @@ impl<'a, H: Host> Php<'a, H> {
     fn take_away(&self, version: PhpVersion) -> Result<()> {
         let _use = host::lock(self.host.php_lock())?;
         ensure!(!self.in_use(version)?, JobProblem::PhpInUse);
+        let chosen = self.chosen()? == Some(version);
+        if chosen {
+            // With the last version, `php` itself goes.
+            for other in PhpVersion::ALL.into_iter().filter(|other| *other != version) {
+                ensure!(self.installed(other)?.is_empty(), JobProblem::PhpInTerminal);
+            }
+        }
         self.repair()?;
         let installed = self.installed(version)?;
         if !installed.is_empty() {
@@ -194,7 +228,103 @@ impl<'a, H: Host> Php<'a, H> {
             ensure!(self.installed(version)?.is_empty(), JobProblem::PackagesFailed);
         }
         self.host.exec(SYSTEMCTL, &["unmask", &own_unit(version)])?;
+        if chosen {
+            self.host.install(CHOICE_PATH, None)?;
+        }
+        self.offer()
+    }
+
+    /// Makes `version` the one that `php` runs outside the folders of the sites.
+    fn choose(&self, version: PhpVersion) -> Result<()> {
+        let _use = self.reserve(version)?;
+        self.host.install(CHOICE_PATH, Some(&format!("{version}\n")))?;
+        self.offer()
+    }
+
+    fn chosen(&self) -> Result<Option<PhpVersion>> {
+        let text = self.host.config(CHOICE_PATH)?;
+        Ok(text.and_then(|text| text.trim_end().parse().ok()))
+    }
+
+    /// Lets `php` lead to [`TERMINAL`]. Without a choice, the version that `php` ran until now becomes
+    /// the choice, so one that is installed later changes nothing. The caller holds the lock.
+    fn offer(&self) -> Result<()> {
+        // 2: nothing has the name `php`.
+        let known = self.host.run(ALTERNATIVES, &["--query", "php"], &[], &[0, 2])?;
+        let ours = |path: &&str| *path == TERMINAL_PATH;
+        let programs: Vec<_> = known
+            .lines()
+            .filter_map(|line| line.strip_prefix("Alternative: "))
+            .collect();
+        let registered = programs.iter().any(ours);
+        if programs.iter().all(ours) {
+            if registered {
+                self.host.exec(ALTERNATIVES, &["--remove", "php", TERMINAL_PATH])?;
+                self.host.install(TERMINAL_PATH, None)?;
+            }
+            return Ok(());
+        }
+        let version = |path: &str| path.strip_prefix("/usr/bin/php")?.parse::<PhpVersion>().ok();
+        let now = known.lines().find_map(|line| line.strip_prefix("Value: "));
+        let before = match now.filter(|path| !ours(path)) {
+            Some(path) => version(path),
+            None => programs.iter().filter_map(|path| version(path)).max(),
+        };
+        // Someone's own PHP.
+        let Some(before) = before else { return Ok(()) };
+        if self.host.config(TERMINAL_PATH)?.as_deref() != Some(TERMINAL) {
+            self.host.install_script(TERMINAL_PATH, TERMINAL)?;
+        }
+        if self.chosen()?.is_none() {
+            self.host.install(CHOICE_PATH, Some(&format!("{before}\n")))?;
+        }
+        if !registered {
+            self.host.exec(
+                ALTERNATIVES,
+                &["--install", "/usr/bin/php", "php", TERMINAL_PATH, PRIORITY],
+            )?;
+        }
         Ok(())
+    }
+
+    /// The program that answers to `php` when it is not [`TERMINAL`].
+    fn other_php(&self) -> Result<Option<String>> {
+        // The usual order of PATH.
+        for folder in ["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin"] {
+            let path = format!("{folder}/php");
+            if self.host.exists(&path)? {
+                let file = self.host.run("/usr/bin/readlink", &["-f", &path], &[], &[0, 1])?;
+                let file = file.trim_end();
+                return Ok((file != TERMINAL_PATH).then(|| if file.is_empty() { path } else { file.into() }));
+            }
+        }
+        Ok(None)
+    }
+
+    /// See [`InstalledPhp::differences`]. The pool of a site sets none of these itself.
+    fn differences(&self, version: PhpVersion) -> Result<Vec<PhpDifference>> {
+        let web = self.host.exec(&format!("/usr/sbin/php-fpm{version}"), &["-i"])?;
+        let terminal = self.host.exec(&format!("/usr/bin/php{version}"), &["-i"])?;
+        let mut differences = Vec::new();
+        for name in COMPARED {
+            let read = |info: &str| {
+                let value = info
+                    .lines()
+                    .find_map(|line| line.strip_prefix(name)?.strip_prefix(" => "));
+                value
+                    .and_then(|value| Some(value.split(" => ").next()?.to_owned()))
+                    .with_context(|| format!("PHP {version} does not show {name}"))
+            };
+            let (web, terminal) = (read(&web)?, read(&terminal)?);
+            if web != terminal {
+                differences.push(PhpDifference {
+                    setting: name.into(),
+                    web,
+                    terminal,
+                });
+            }
+        }
+        Ok(differences)
     }
 
     fn status(&self, records: &[Record]) -> Result<PhpStatus> {
@@ -206,18 +336,28 @@ impl<'a, H: Host> Php<'a, H> {
                 continue;
             }
             let units = self.units(version)?;
+            let ready = self.has_all(version, &installed)?;
             versions.push(InstalledPhp {
                 version,
                 release: installed
                     .iter()
                     .find(|package| package.name.ends_with("-common"))
                     .and_then(|package| Some(package.release.split(['-', '+', '~']).next()?.into())),
-                ready: self.has_all(version, &installed)?,
+                ready,
                 sites: sites(records, &units)?,
                 in_use: !units.is_empty() || processes.contains(&version),
+                differences: if ready { self.differences(version).ok() } else { None },
             });
         }
+        let suggested = versions
+            .iter()
+            .filter(|php| php.ready)
+            .max_by_key(|php| (php.sites.len(), php.version))
+            .map(|php| php.version);
         Ok(PhpStatus {
+            terminal: self.chosen()?,
+            suggested,
+            other_php: if versions.is_empty() { None } else { self.other_php()? },
             versions: versions.into(),
         })
     }

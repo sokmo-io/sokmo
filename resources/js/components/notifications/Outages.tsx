@@ -8,7 +8,15 @@ import { Time } from '@/components/Time';
 import type { Outage } from '@/types/models';
 
 /** "I am on it", or the way back. While somebody is on it, no second channel is told. */
-export function Reaction({ outage, quiet = false }: { outage: Outage; quiet?: boolean }) {
+export function Reaction({
+    outage,
+    quiet = false,
+    size = 'sm',
+}: {
+    outage: Outage;
+    quiet?: boolean;
+    size?: 'sm' | 'md';
+}) {
     const [busy, setBusy] = useState(false);
     const taken = Boolean(outage.reacted_at);
 
@@ -28,7 +36,7 @@ export function Reaction({ outage, quiet = false }: { outage: Outage; quiet?: bo
 
     return (
         <Button
-            size="sm"
+            size={size}
             variant={taken || quiet ? 'default' : 'primary'}
             loading={busy}
             loadingText="Saving…"

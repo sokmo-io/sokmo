@@ -423,6 +423,7 @@ all() {
     for version in 8.4 8.5; do
         same "$version is installed" "$(job install "$version" | field state)" succeeded
     done
+    "$agent" php terminal 8.5 </dev/null
     same "8.3 is not" "$(job remove 8.3 | field state)" succeeded
     before=$(left_behind)
 
@@ -733,6 +734,7 @@ all() {
     check "removing it again is fine" remove 2
     stop_artifacts
     same "nothing is left" "$(left_behind)" "$before"
+    "$agent" php terminal 8.5 </dev/null
     same "8.4 can go now" "$(job remove 8.4 | field state)" succeeded
     same "and come back" "$(job install 8.4 | field state)" succeeded
     rm -f /var/lib/caddy/phpsites

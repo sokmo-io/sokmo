@@ -14,6 +14,8 @@
 #   services_need_restart=…          services still running replaced libraries (needrestart);
 #                                    -1 when unknown (not root, or needrestart missing)
 #   uptime_seconds=…
+#   os_version=…                     the Ubuntu release, such as 26.04; empty when unknown
+#   region=…                         where the provider says it stands, such as fsn1-dc14; empty when unknown
 #
 # Unattended upgrades never reboot by themselves (provision step 2); the panel
 # shows this report and the owner chooses when to reboot.
@@ -65,6 +67,15 @@ if [[ $EUID -eq 0 ]] && command -v needrestart >/dev/null &&
 fi
 
 read -r uptime _ </proc/uptime
+os_version=$(sed -n 's/^VERSION_ID="\{0,1\}\([0-9.]*\)"\{0,1\}$/\1/p' /etc/os-release 2>/dev/null || true)
+
+# cloud-init wrote this down at the first boot, so nothing is asked over the network. The zone comes
+# first: some providers name a whole continent as the region.
+region=
+for key in availability_zone region; do
+    region=$(sed -n "/^ \"v1\": {/,/^ }/s/^  \"$key\": \"\([A-Za-z0-9-]*\)\",\{0,1\}\$/\1/p" /run/cloud-init/instance-data.json 2>/dev/null || true)
+    [[ -z $region || $region == nova ]] || break
+done
 
 printf 'schema=1\n'
 printf 'reboot_required=%s\n' "$reboot_required"
@@ -75,3 +86,5 @@ printf 'updates_pending=%s\n' "$updates"
 printf 'security_updates_pending=%s\n' "$security"
 printf 'services_need_restart=%s\n' "$services"
 printf 'uptime_seconds=%s\n' "${uptime%.*}"
+printf 'os_version=%s\n' "$os_version"
+printf 'region=%s\n' "$region"

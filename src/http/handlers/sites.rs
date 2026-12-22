@@ -214,7 +214,7 @@ async fn row_details(sites: &[i64]) -> laravel::Result<HashMap<i64, RowDetails>>
          LEFT JOIN site_monitors ON site_monitors.site_id = sites.id AND sites.status = 'down'
          LEFT JOIN LATERAL (
             SELECT created_at FROM deployments
-            WHERE site_id = sites.id AND release_id = sites.current_release_id AND status = 'succeeded'
+            WHERE release_id = sites.current_release_id AND status = 'succeeded'
             ORDER BY id DESC LIMIT 1
          ) AS live ON true
          WHERE sites.id IN ({...sites})"
@@ -509,6 +509,9 @@ pub async fn show(
                 }
             }),
             daemons => inertia::lazy(async move || daemons(site_id).await),
+            live_logs => inertia::lazy(page.callback(async |page| {
+                Ok::<_, laravel::Error>(crate::services::live_logs::supported(&page.with_server().await?.server))
+            })),
             pulse => inertia::lazy(async move || pulse(site_id).await),
             answers_day => inertia::lazy(async move || AnswerTimes::load(site_id, Range::Day).await),
             answers_week => inertia::optional(async move || AnswerTimes::load(site_id, Range::Week).await),
