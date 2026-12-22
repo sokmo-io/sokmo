@@ -1,0 +1,352 @@
+import { Link, router, usePage } from '@inertiajs/react';
+import { useEffect, useState } from 'react';
+
+import { StatusPill } from '@/components/Badge';
+import { Button } from '@/components/Button';
+import { Card, CardHeader } from '@/components/Card';
+import { openPalette } from '@/components/CommandPalette';
+import { previewDeploy } from '@/components/deploy/DeployDialog';
+import { Elapsed } from '@/components/deploy/Elapsed';
+import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
+import { control } from '@/components/Field';
+import { PageHeader } from '@/components/PageHeader';
+import { releaseLook } from '@/components/Release';
+import { Segmented } from '@/components/Segmented';
+import { SiteMark } from '@/components/SiteMark';
+import { Time } from '@/components/Time';
+import { Unknown } from '@/components/Unknown';
+import { useChangedKeys } from '@/hooks/useChanges';
+import { useListNav } from '@/hooks/useHotkeys';
+import { useLivePoll } from '@/hooks/useLivePoll';
+import { useNow } from '@/hooks/useNow';
+import { usePermissions } from '@/hooks/usePermissions';
+import { announce } from '@/lib/announce';
+import { cn } from '@/lib/cn';
+import { formatDuration, formatNumber, plural } from '@/lib/format';
+import { byWhom, deploymentLook } from '@/lib/status';
+import type { ListedDeployment } from '@/types/models';
+import type { DeploymentResult, DeploymentsIndexPageProps } from '@/types/pages';
+import type { PaletteSite } from '@/types/shared';
+
+type Filters = DeploymentsIndexPageProps['filters'];
+
+const results: Array<{ value: DeploymentResult | 'all'; label: string }> = [
+    { value: 'all', label: 'All' },
+    { value: 'running', label: 'Running' },
+    { value: 'failed', label: 'Failed' },
+    { value: 'rolled_back', label: 'Rolled back' },
+    { value: 'succeeded', label: 'Succeeded' },
+];
+
+const noFilters: Filters = { site: null, result: null };
+const listProps = ['active', 'deployments', 'newer_page', 'older_page', 'filters'];
+
+/** Two sites on different servers may share a name; then the domain tells them apart. */
+function siteOption(site: PaletteSite, sites: PaletteSite[]): string {
+    return sites.some((other) => other.id !== site.id && other.name === site.name)
+        ? `${site.name} (${site.domain})`
+        : site.name;
+}
+
+export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
+    const { active, deployments, newer_page, older_page, filters } = props;
+    const { url, props: shared } = usePage();
+    const sites = shared.palette?.sites ?? [];
+    const { manage, deploy } = usePermissions();
+    const [wanted, setWanted] = useState<Filters | null>(null);
+    const [leaving, setLeaving] = useState(false);
+    const shown = wanted ?? filters;
+
+    // A poll that answers after a filter or page change would put the old list back.
+    useEffect(() => {
+        const offStart = router.on('start', ({ detail: { visit } }) => {
+            if (visit.async) return;
+            setLeaving(true);
+            router.cancelAll({ sync: false, prefetch: false });
+        });
+        const offFinish = router.on('finish', ({ detail: { visit } }) => {
+            if (!visit.async) setLeaving(false);
+        });
+        return () => {
+            offStart();
+            offFinish();
+        };
+    }, []);
+    useLivePoll(active.length > 0 && !leaving, 3000, [...listProps, 'fleet'], 'pause');
+
+    function filter(next: Filters) {
+        setWanted(next);
+        router.get(
+            '/deployments',
+            { ...(next.site && { site: next.site }), ...(next.result && { result: next.result }) },
+            {
+                only: listProps,
+                preserveState: true,
+                preserveScroll: true,
+                onFinish: (visit) => {
+                    if (!visit.interrupted) setWanted(null);
+                },
+            },
+        );
+    }
+
+    const filtering = filters.site !== null || filters.result !== null;
+    const count = active.length + deployments.length;
+    const target = sites.length === 1 ? sites[0] : sites.find((site) => site.id === shown.site);
+    const deployButton = deploy && sites.length > 0 && (
+        <Button
+            icon="rocket"
+            aria-haspopup="dialog"
+            onClick={() => (target ? previewDeploy(target.id) : openPalette('deploy '))}
+        >
+            {target ? `Deploy ${target.name}` : 'Deploy a site'}
+        </Button>
+    );
+
+    if (count === 0 && !filtering && !newer_page && !new URLSearchParams(url.split('?')[1]).has('cursor')) {
+        return (
+            <>
+                <PageHeader title="Deploys" />
+                {sites.length === 0 ? (
+                    <EmptyState
+                        art="deploys"
+                        title="No deploys yet"
+                        action={manage && <EmptyStateAction href="/sites/create">Create a site</EmptyStateAction>}
+                    >
+                        {manage
+                            ? 'Create a site first. Each push to its branch then deploys by itself and shows here.'
+                            : 'Ask an owner or admin to add a site. Its deploys will show here.'}
+                    </EmptyState>
+                ) : (
+                    <EmptyState art="deploys" title="No deploys yet" action={deployButton}>
+                        {deploy
+                            ? 'Push to a site’s branch, or deploy its latest build now.'
+                            : 'Ask a team member with deploy access to ship the first build.'}
+                    </EmptyState>
+                )}
+            </>
+        );
+    }
+
+    return (
+        <>
+            <PageHeader
+                title="Deploys"
+                description="Every deploy of this team’s sites, newest first. Pick one to view its steps and log."
+                actions={deployButton}
+            />
+
+            <div role="search" aria-label="Filter deploys" className="flex flex-wrap items-center gap-2">
+                {sites.length > 1 && (
+                    <label className="flex min-w-0 max-sm:w-full">
+                        <span className="sr-only">Site</span>
+                        <select
+                            value={shown.site ?? ''}
+                            onChange={(event) => filter({ ...shown, site: event.target.value || null })}
+                            className={cn(control, 'pr-8 sm:w-auto sm:max-w-64 max-sm:min-h-11')}
+                        >
+                            <option value="">All sites</option>
+                            {sites.map((site) => (
+                                <option key={site.id} value={site.id}>
+                                    {siteOption(site, sites)}
+                                </option>
+                            ))}
+                        </select>
+                    </label>
+                )}
+                <Segmented
+                    label="Result"
+                    options={results}
+                    value={shown.result ?? 'all'}
+                    onChange={(value) => filter({ ...shown, result: value === 'all' ? null : value })}
+                />
+            </div>
+            <p role="status" className="sr-only">
+                {wanted ? 'Loading deploys…' : `${plural(count, 'deploy')} shown.`}
+            </p>
+
+            {count === 0 ? (
+                <EmptyState
+                    art="search"
+                    title={filters.result === 'running' ? 'Nothing is running' : 'Nothing matches'}
+                    action={
+                        <EmptyStateAction onClick={() => filter(noFilters)}>
+                            {filtering ? 'Clear the filters' : 'View the newest'}
+                        </EmptyStateAction>
+                    }
+                >
+                    {filters.result === 'running'
+                        ? 'No deploy is waiting or running right now.'
+                        : filtering
+                          ? 'No deploy matches these filters.'
+                          : 'There are no deploys this far back.'}
+                </EmptyState>
+            ) : (
+                <DeployGroups key={url} active={active} deployments={deployments} />
+            )}
+
+            {(newer_page || older_page) && (
+                <nav aria-label="Pages" className="flex items-center justify-between gap-2">
+                    {newer_page ? (
+                        <Button variant="default" href={newer_page}>
+                            Newer
+                        </Button>
+                    ) : (
+                        <span />
+                    )}
+                    {older_page && (
+                        <Button variant="default" href={older_page}>
+                            Older
+                        </Button>
+                    )}
+                </nav>
+            )}
+        </>
+    );
+}
+
+function DeployGroups({ active, deployments }: Pick<DeploymentsIndexPageProps, 'active' | 'deployments'>) {
+    const all = [...active, ...deployments];
+    const nav = useListNav(all.map((deployment) => `/deployments/${deployment.id}`));
+    const changed = useChangedKeys(
+        Object.fromEntries(all.map((deployment) => [deployment.id, deployment.status])),
+        (id) => {
+            // Last, because a deploy that ended during the request is in both groups.
+            const deployment = all.findLast((entry) => entry.id === id);
+            if (deployment) {
+                announce(
+                    `The deploy of ${deployment.site.name} is now ${deploymentLook(deployment).label.toLowerCase()}.`,
+                );
+            }
+        },
+    );
+    const row = (deployment: ListedDeployment, index: number) => (
+        <DeployRow
+            key={deployment.id}
+            deployment={deployment}
+            changed={changed.has(deployment.id)}
+            {...nav.rowProps(index)}
+        />
+    );
+
+    return (
+        <>
+            {active.length > 0 && (
+                <Card as="section" aria-labelledby="active-title">
+                    <CardHeader
+                        id="active-title"
+                        icon="rocket"
+                        title={
+                            <>
+                                In progress <span className="num text-fg-muted">{formatNumber(active.length)}</span>
+                            </>
+                        }
+                        description="Updates by itself"
+                    />
+                    <ol className="flex flex-col divide-y divide-line-muted border-t border-line">{active.map(row)}</ol>
+                </Card>
+            )}
+            {deployments.length > 0 && (
+                <Card as="section" aria-label="Finished deploys">
+                    <div
+                        aria-hidden="true"
+                        className={cn(columns, 'lbl border-b border-line px-4 py-2.5 tracking-[0.06em] max-lg:hidden')}
+                    >
+                        <span>Site</span>
+                        <span>Commit</span>
+                        <span>Status</span>
+                        <span className="text-right">Took</span>
+                        <span className="text-right">When</span>
+                    </div>
+                    <ol className="flex flex-col divide-y divide-line-muted">
+                        {deployments.map((deployment, index) => row(deployment, active.length + index))}
+                    </ol>
+                </Card>
+            )}
+        </>
+    );
+}
+
+const columns =
+    'grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,2.1fr)_7.5rem_4.5rem_4.5rem]';
+
+interface DeployRowProps {
+    deployment: ListedDeployment;
+    /** Its status changed in the last poll: the row flashes once. */
+    changed: boolean;
+    'data-kbd-active'?: true;
+    ref?: (node: HTMLElement | null) => void;
+}
+
+/** A row on a wide screen; on a phone the same parts stack into a card. */
+function DeployRow({ deployment, changed, ...keys }: DeployRowProps) {
+    const { site } = deployment;
+    const { state, word, tone } = releaseLook(deployment, deployment.serving);
+    const [status, note] = word.split(' · ');
+    return (
+        <li
+            {...keys}
+            className={cn(
+                'kbd-row ui-flash relative transition-colors duration-[120ms] hover:bg-hover',
+                changed && 'ui-changed',
+            )}
+        >
+            <div className={cn(columns, 'items-center gap-y-1.5 px-4 py-3 lg:min-h-14 lg:py-2.5')}>
+                <span className="flex min-w-0 items-center gap-2.5">
+                    <SiteMark site={site} size={18} />
+                    <span className="flex min-w-0 flex-col">
+                        <span className="text-[13px] font-medium text-fg [overflow-wrap:anywhere]">{site.name}</span>
+                        <span className="text-[11.5px] text-fg-muted [overflow-wrap:anywhere] max-lg:hidden">
+                            {site.domain}
+                        </span>
+                    </span>
+                </span>
+                <span className="min-w-0 max-lg:col-span-2 max-lg:row-start-2">
+                    <Link
+                        href={`/deployments/${deployment.id}`}
+                        title={deployment.message}
+                        className={cn(
+                            'stretch-link line-clamp-3 text-[12.5px] leading-snug [overflow-wrap:anywhere]',
+                            state === 'rolled-back' ? 'text-fg-muted line-through' : 'text-fg',
+                        )}
+                    >
+                        {deployment.message || 'Commit message unavailable'}
+                    </Link>
+                    <small className="mt-0.5 block font-mono text-[11px] text-fg-subtle [overflow-wrap:anywhere]">
+                        <span className="text-fg-2">{deployment.sha}</span> · {site.branch} ·{' '}
+                        {byWhom(deployment.trigger, deployment.actor)}
+                    </small>
+                </span>
+                <span className="flex flex-col items-start gap-0.5 max-lg:col-start-2 max-lg:row-start-1 max-lg:items-end">
+                    <StatusPill tone={tone}>{status}</StatusPill>
+                    {note && <span className="px-2 text-[11px] text-danger-fg">{note}</span>}
+                </span>
+                <Took deployment={deployment} />
+                <Time
+                    at={deployment.created_at}
+                    mode="short"
+                    className="num text-right text-[11px] text-fg-subtle max-lg:col-start-2 max-lg:row-start-3"
+                />
+            </div>
+        </li>
+    );
+}
+
+function Took({ deployment }: { deployment: ListedDeployment }) {
+    const { status, started_at, created_at, duration_ms } = deployment;
+    const live = status === 'running' || status === 'queued';
+    const now = useNow(1000, live);
+    const label = status === 'queued' ? 'waiting' : status === 'running' ? 'running' : 'took';
+    return (
+        <span className="num text-[11px] text-fg-muted max-lg:row-start-3 lg:text-right">
+            <span className="lg:sr-only">{label} </span>
+            {live ? (
+                <Elapsed since={Date.parse((status === 'running' && started_at) || created_at)} now={now} />
+            ) : duration_ms === null ? (
+                <Unknown label="unknown" />
+            ) : (
+                formatDuration(duration_ms)
+            )}
+        </span>
+    );
+}

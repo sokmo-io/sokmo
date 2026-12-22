@@ -1,5 +1,5 @@
 import { Link, router, usePage } from '@inertiajs/react';
-import { ChevronRight, Filter, Search } from '@/components/icons';
+import { ChevronRight, Search } from '@/components/icons';
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { Button } from '@/components/Button';
@@ -10,6 +10,7 @@ import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { control } from '@/components/Field';
 import { Ident } from '@/components/Ident';
 import { PageHeader } from '@/components/PageHeader';
+import { Segmented } from '@/components/Segmented';
 import { Time } from '@/components/Time';
 import { Unknown } from '@/components/Unknown';
 import { useNewIds } from '@/hooks/useChanges';
@@ -596,45 +597,6 @@ export default function AuditIndex({ entries, next_page, activity: counts }: Aud
                 </div>
             )}
         </>
-    );
-}
-
-/** E's segmented control: a sunken track, the chosen option raised with a hairline. */
-function Segmented<T extends string>({
-    label,
-    options,
-    value,
-    onChange,
-}: {
-    label: string;
-    options: Array<{ value: T; label: string }>;
-    value: string;
-    onChange: (value: T) => void;
-}) {
-    return (
-        <div
-            role="group"
-            aria-label={label}
-            className="flex max-w-full items-center gap-[3px] flex-wrap rounded-[7px] border border-line bg-sunken p-[3px] [scrollbar-width:none] max-sm:w-full"
-        >
-            <Filter size={14} aria-hidden="true" className="mx-1 shrink-0 text-fg-2 max-sm:hidden" />
-            {options.map((option) => (
-                <button
-                    key={option.value}
-                    type="button"
-                    aria-pressed={value === option.value}
-                    onClick={() => onChange(option.value)}
-                    className={cn(
-                        'tap-compact flex h-6 shrink-0 items-center rounded-[5px] px-2.5 text-[12px] font-medium whitespace-nowrap transition-colors duration-[120ms] focus-inset pointer-coarse:h-8 max-sm:flex-auto max-sm:justify-center',
-                        value === option.value
-                            ? 'bg-raised text-fg shadow-[inset_0_0_0_1px_var(--color-line-strong)] light:bg-panel'
-                            : 'text-fg-muted hover:text-fg',
-                    )}
-                >
-                    {option.label}
-                </button>
-            ))}
-        </div>
     );
 }
 

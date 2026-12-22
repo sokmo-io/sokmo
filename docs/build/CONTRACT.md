@@ -60,6 +60,7 @@ Shared props on every page: `auth.user {id, name, email}`, `team {id, name}`, `f
 | `Sites/Create` | GET /sites/create | `servers[] {id, name}` |
 | `Sites/Show` | GET /sites/{site} | `site`, `deployments[] {id, sha, message, trigger, actor, status, duration_ms?, created_at}`, `daemons[] {kind, unit_name, status}`, `pulse[] {status_code, response_ms, checked_at}` (last 60), `releases_kept` |
 | `Sites/Environment` | GET /sites/{site}/environment | `site`, `keys[] {key, masked}` (values never sent) |
+| `Deployments/Index` | GET /deployments?site=&result=&cursor= | `active[]` (running, then waiting; first page only), `deployments[]` (finished, newest first): `{id, site {id, name, domain, branch, runtime, favicon_url?}, sha, message, trigger, actor, status, restored_healthy?, serving, started_at?, duration_ms?, created_at}`, `newer_page?`, `older_page?`, `filters {site?, result?}` |
 | `Deployments/Show` | GET /deployments/{deployment} | `deployment`, `site`, `steps[]`, `log[] {t, msg, kind: "info"|"warn"|"err"|"ok"}`, `cause?` |
 | `Agents/Index` | GET /agents | `tokens[] {id, name, scope, last_used_at?, created_at}`, `mcp_url`, `tools[] {name, scope, description}` |
 | `Audit/Index` | GET /audit | `entries[] {id, actor_type, actor_name, action, target, result, created_at}` |

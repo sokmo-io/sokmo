@@ -261,6 +261,23 @@ export interface DeploymentRow {
     created_at: Timestamp;
 }
 
+/** A deploy in the list of every site's deploys. */
+export interface ListedDeployment {
+    id: PublicId;
+    site: { id: PublicId; name: string; domain: string; branch: string; runtime: Runtime; favicon_url?: string };
+    sha: string;
+    message: string;
+    trigger: DeploymentTrigger;
+    actor: string;
+    status: DeploymentStatus;
+    restored_healthy: boolean | null;
+    /** The site serves this deploy's release now. */
+    serving: boolean;
+    started_at: Timestamp | null;
+    duration_ms: number | null;
+    created_at: Timestamp;
+}
+
 export interface DeploymentDetail extends DeploymentRow {
     full_sha: string;
     started_at?: Timestamp | null;

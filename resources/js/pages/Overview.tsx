@@ -1170,7 +1170,11 @@ function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days: DeployDay[
         cards.push(
             <MetricCard
                 key="deploys"
-                title="Deploys per day"
+                title={
+                    <Link href="/deployments" className="hover:text-fg hover:underline">
+                        Deploys per day
+                    </Link>
+                }
                 actions={
                     <RangeControl label="Deploy history" options={deployRanges} value={range} onChange={setRange} />
                 }

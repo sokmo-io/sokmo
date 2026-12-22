@@ -1,5 +1,12 @@
 import type { FleetOverall } from '@/types/shared';
-import type { ActorType, DeploymentStatus, ServerStatus, SiteStatus, StepStatus } from '@/types/models';
+import type {
+    ActorType,
+    DeploymentStatus,
+    DeploymentTrigger,
+    ServerStatus,
+    SiteStatus,
+    StepStatus,
+} from '@/types/models';
 
 export type IconName =
     | 'agent'
@@ -158,6 +165,18 @@ export function deploymentLook(deployment: {
         return { label: 'Rolled back · still down', tone: 'bad', icon: 'badge-failed' };
     }
     return lookFor(deploymentStatus, deployment.status);
+}
+
+const triggerLabel: Record<DeploymentTrigger, string> = {
+    push: 'push',
+    manual: 'by hand',
+    mcp: 'over MCP',
+};
+
+/** Who or what started a deploy, in words. */
+export function byWhom(trigger: DeploymentTrigger, actor: string): string {
+    const label = triggerLabel[trigger];
+    return label ? `${actor}, ${label}` : actor;
 }
 
 /** A systemd unit's state, from `systemctl is-active`. */

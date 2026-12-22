@@ -1,16 +1,17 @@
 use laravel::str::Uuid;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use laravel::db;
 use laravel::head::{self, Head};
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::time::{Dates, Timestamp};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::http::resources::SiteDetail;
 use crate::models::{
-    Deployment, DeploymentPolicy, DeploymentStatus, DeploymentStep, Site, SitePolicy, StepStatus, Trigger, User,
+    Deployment, DeploymentPolicy, DeploymentStatus, DeploymentStep, Runtime, Site, SitePolicy, StepStatus, Team,
+    Trigger, User,
 };
 
 #[derive(Serialize)]
@@ -34,6 +35,73 @@ struct DeploymentDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
     previous_sha: Option<String>,
     created_at: Timestamp,
+}
+
+const PER_PAGE: u64 = 25;
+
+/// Deploys that wait or run. They have their own group, so the pages below only hold finished ones.
+const ACTIVE: [DeploymentStatus; 2] = [DeploymentStatus::Running, DeploymentStatus::Queued];
+
+#[laravel::query]
+pub struct Filters {
+    site: Option<Uuid>,
+    result: Option<ResultFilter>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultFilter {
+    Running,
+    Failed,
+    RolledBack,
+    Succeeded,
+}
+
+impl ResultFilter {
+    fn finished_status(self) -> Option<DeploymentStatus> {
+        match self {
+            Self::Running => None,
+            Self::Failed => Some(DeploymentStatus::Failed),
+            Self::RolledBack => Some(DeploymentStatus::RolledBack),
+            Self::Succeeded => Some(DeploymentStatus::Succeeded),
+        }
+    }
+}
+
+/// The filters the list was made with: an unknown site or result is left out, so the page never
+/// names a filter that did nothing.
+#[derive(Serialize)]
+struct AppliedFilters {
+    site: Option<Uuid>,
+    result: Option<ResultFilter>,
+}
+
+#[derive(Serialize)]
+struct ListedDeployment {
+    id: Uuid,
+    site: ListedSite,
+    sha: String,
+    message: String,
+    trigger: Trigger,
+    actor: String,
+    status: DeploymentStatus,
+    restored_healthy: Option<bool>,
+    /// The site serves this deploy's release now.
+    serving: bool,
+    started_at: Option<Timestamp>,
+    duration_ms: Option<i64>,
+    created_at: Timestamp,
+}
+
+#[derive(Serialize)]
+struct ListedSite {
+    id: Uuid,
+    name: String,
+    domain: String,
+    branch: String,
+    runtime: Runtime,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    favicon_url: Option<String>,
 }
 
 /// Why a deploy did not succeed, for the page's "Cause" box...
@@ -91,6 +159,114 @@ enum LogKind {
     Warn,
     Err,
     Ok,
+}
+
+pub async fn index(Authenticated(user): Authenticated<User>, Query(filters): Query<Filters>) -> laravel::Result<Page> {
+    let team = Team::current(&user).await?;
+    let site = match filters.site {
+        Some(id) => {
+            Site::query()
+                .filter(Site::team_id.eq(team.id) & Site::public_id.eq(id))
+                .first()
+                .await?
+        }
+        None => None,
+    };
+    let mut deployments = Deployment::query().filter(Deployment::team_id.eq(team.id));
+    if let Some(site) = &site {
+        deployments = deployments.filter(Deployment::site_id.eq(site.id));
+    }
+
+    // Read before the finished ones: a deploy that ends in between shows twice until the next poll,
+    // instead of not at all.
+    let mut active = Vec::new();
+    if matches!(filters.result, None | Some(ResultFilter::Running)) {
+        active = Box::pin(
+            deployments
+                .clone()
+                .filter(Deployment::status.is_in(ACTIVE))
+                .with((Deployment::site.with(Site::favicon_version), Deployment::release))
+                .order_by(Deployment::created_at.desc())
+                .order_by(Deployment::id.desc())
+                .get(),
+        )
+        .await?;
+        active.sort_by_key(|deployment| deployment.status == DeploymentStatus::Queued);
+    }
+
+    let finished = match filters.result {
+        None => Some(deployments.filter(Deployment::status.is_not_in(ACTIVE))),
+        Some(result) => result
+            .finished_status()
+            .map(|status| deployments.filter(Deployment::status.eq(status))),
+    };
+    let (mut newer_page, mut older_page) = (None, None);
+    let finished = match finished {
+        Some(finished) => {
+            let page = Box::pin(
+                finished
+                    .with((Deployment::site.with(Site::favicon_version), Deployment::release))
+                    .order_by(Deployment::created_at.desc())
+                    .order_by(Deployment::id.desc())
+                    .cursor_paginate(PER_PAGE)
+                    .into_future(),
+            )
+            .await?
+            .with_query_string();
+            (newer_page, older_page) = (page.previous_page_url(), page.next_page_url());
+            page.into_items()
+        }
+        None => Vec::new(),
+    };
+    if newer_page.is_some() {
+        active.clear();
+    }
+
+    let serving = serving_deployments(&finished).await?;
+    let listed = |deployment: &Deployment| ListedDeployment::new(deployment, serving.contains(&deployment.id));
+    let active: Vec<_> = active.iter().map(listed).collect();
+    let finished: Vec<_> = finished.iter().map(listed).collect();
+
+    head::merge(Head::new().title("Deploys"));
+
+    Ok(inertia::render(
+        "Deployments/Index",
+        props! {
+            active,
+            deployments => finished,
+            newer_page,
+            older_page,
+            filters => AppliedFilters {
+                site: site.map(|site| site.public_id),
+                result: filters.result,
+            },
+        },
+    ))
+}
+
+/// Which of these deploys put their site's current release in place. A failed deploy counts: its
+/// release can still be the one `current` points to.
+async fn serving_deployments(deployments: &[Deployment]) -> laravel::Result<HashSet<u64>> {
+    let sites: HashSet<i64> = deployments
+        .iter()
+        .map(|deployment| deployment.site_id.cast_signed())
+        .collect();
+    if sites.is_empty() {
+        return Ok(HashSet::new());
+    }
+
+    let serving: Vec<(i64,)> = db::query!(
+        "SELECT live.id FROM sites
+         CROSS JOIN LATERAL (
+            SELECT id FROM deployments
+            WHERE site_id = sites.id AND release_id = sites.current_release_id AND status IN ('succeeded', 'failed')
+            ORDER BY id DESC LIMIT 1
+         ) AS live
+         WHERE sites.id IN ({...sites})"
+    )
+    .select_as()
+    .await?;
+    Ok(serving.into_iter().map(|(id,)| id.cast_unsigned()).collect())
 }
 
 pub async fn show(Authenticated(user): Authenticated<User>, mut deployment: Deployment) -> laravel::Result<Page> {
@@ -340,6 +516,33 @@ fn cause(deployment: &Deployment, steps: &[DeploymentStep]) -> Option<Cause> {
             .find(|line| !line.is_empty())
             .map(str::to_owned),
     })
+}
+
+impl ListedDeployment {
+    fn new(deployment: &Deployment, serving: bool) -> Self {
+        let site = &deployment.site;
+        Self {
+            id: deployment.public_id,
+            site: ListedSite {
+                id: site.public_id,
+                name: site.name.clone(),
+                domain: site.domain.clone(),
+                branch: site.branch.clone(),
+                runtime: site.runtime,
+                favicon_url: site.favicon_url(),
+            },
+            sha: deployment.release.short_sha().to_owned(),
+            message: deployment.release.message.clone(),
+            trigger: deployment.trigger,
+            actor: deployment.actor.clone(),
+            status: deployment.status,
+            restored_healthy: deployment.restored_healthy,
+            serving,
+            started_at: deployment.started_at,
+            duration_ms: deployment.duration_ms(),
+            created_at: deployment.created_at,
+        }
+    }
 }
 
 impl From<Deployment> for DeploymentDetail {

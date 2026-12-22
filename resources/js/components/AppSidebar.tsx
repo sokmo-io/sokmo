@@ -51,8 +51,6 @@ interface NavGroup {
     links: NavLink[];
 }
 
-// There is no deploys list page yet: Deploys opens the diary filtered to deploys,
-// and a single deploy (/deployments/*) lights it up.
 const groups: NavGroup[] = [
     {
         label: null,
@@ -63,7 +61,14 @@ const groups: NavGroup[] = [
         links: [
             { label: 'Sites', href: '/sites', icon: 'site', match: ['/sites'], hint: 'sites', keys: 'g s' },
             { label: 'Servers', href: '/servers', icon: 'server', match: ['/servers'], hint: 'servers', keys: 'g v' },
-            { label: 'Deploys', href: '/audit?q=deploy', icon: 'deploy', match: ['/deployments'] },
+            {
+                label: 'Deploys',
+                href: '/deployments',
+                icon: 'deploy',
+                match: ['/deployments'],
+                keys: 'g p',
+                keywords: 'deployments releases running failed rolled back',
+            },
         ],
     },
     {
@@ -132,18 +137,9 @@ const groups: NavGroup[] = [
     },
 ];
 
-export function isCurrent(link: NavLink, path: string, query: string): boolean {
+export function isCurrent(link: NavLink, path: string): boolean {
     if (link.href === '/') {
         return path === '/';
-    }
-    // The Deploys link is the diary filtered to deploys: Diary is current only without that filter.
-    if (link.href === '/audit' && new URLSearchParams(query).get('q') === 'deploy') {
-        return false;
-    }
-    if (link.href.startsWith('/audit?')) {
-        if (path === '/audit' && new URLSearchParams(query).get('q') === 'deploy') {
-            return true;
-        }
     }
     return link.match.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
 }
@@ -274,7 +270,7 @@ function useRailTip(enabled: boolean) {
 
 export function AppSidebar({ rail, onToggleRail }: { rail: boolean; onToggleRail: () => void }) {
     const page = usePage();
-    const [path, query = ''] = page.url.split('?');
+    const [path] = page.url.split('?');
     const user = page.props.auth?.user ?? null;
     const team = page.props.team ?? null;
 
@@ -359,7 +355,7 @@ export function AppSidebar({ rail, onToggleRail }: { rail: boolean; onToggleRail
                                 aria-label={group.label && rail ? group.label : undefined}
                             >
                                 {group.links.map((link) => {
-                                    const current = isCurrent(link, path, query);
+                                    const current = isCurrent(link, path);
                                     const hint = link.hint ? hints[link.hint] : null;
                                     const count = link.hint ? counts[link.hint] : null;
                                     return (

@@ -130,6 +130,7 @@ pub fn routes(route: &mut Router) {
         );
         route.post("/sites/{site}/storage", site_storage::store);
 
+        route.get("/deployments", deployments::index);
         route.get("/deployments/{deployment}", deployments::show);
 
         route.middleware(oauth::no_store).group(|route| {
