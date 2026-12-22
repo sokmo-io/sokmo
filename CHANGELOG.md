@@ -7,6 +7,15 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Change a site after you made it, in its Settings. **Domains** is one list: the main domain and the others, which redirect
+to it or show the same site. Each says what a visitor meets now: waiting for DNS, with the record to copy; certificate on
+its way; live; or what is wrong. Make main moves the site to another of its domains. Sokmo changes over only when the new
+one answers, keeps the old one, can change `APP_URL` too, and puts everything back when it fails. For seven days there is
+an Undo. **What it runs** has the branch and the health path. A new branch says what the next push does and which line to
+change in the build workflow; the live release stays. A new health path is tried on the live release first. The Diary
+finds a site by the domains it had. The main domain changes only on servers with the Sokmo agent, and domains that
+redirect need sokmo-agent 0.14.0.
+
 Give a status page your own domain, such as status.example.com, under Details in its editor. The panel shows the one DNS
 record to add, ready to copy, says what it sees now (not found yet, points somewhere else, behind a proxy, ready) and
 looks again by itself or with Check now. HTTPS comes by itself, and the old address then sends visitors to the new one.
@@ -378,6 +387,13 @@ Work towards v0.1. Everything below has been tested end to end on DigitalOcean d
 
 The root program on every managed server. Servers update it from apt.sokmo.io; the panel updates a server that
 is older than the version it needs and records each update in the Diary.
+
+### 0.14.0 — 2026-12-22
+
+- `site apply` takes `redirects`: other domains of a site that send visitors to its main domain with a 301, keeping the
+  path and query. Browsers ask again each time, so a site can go back to its old domain. They count towards the 20 other
+  domains of a site, and no other site can have them.
+- The files of sites without such domains did not change.
 
 ### 0.13.0 — 2026-12-22
 

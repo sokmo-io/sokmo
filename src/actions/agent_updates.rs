@@ -77,18 +77,24 @@ pub async fn keep_current_now(
 }
 
 /// Call this before anything of a site goes to its server. Agents before 0.13.0 cannot set up or
-/// deploy Laravel PHP. Other sites need nothing here, and no command runs for them.
+/// deploy Laravel PHP, and those before 0.14.0 cannot redirect other domains. Other sites need
+/// nothing here, and no command runs for them.
 pub async fn ready_for(connection: &Connection, server: &mut Server, site: &Site) -> Result<(), String> {
-    if site.runtime != Runtime::Php {
+    // A server still on root renders the files with the panel's own templates.
+    let (what, minimum) = if !site.redirects.is_empty() && connection.agent() {
+        ("Domains that redirect", agent::REDIRECTS_AGENT)
+    } else if site.runtime == Runtime::Php {
+        ("Laravel PHP sites", agent::PHP_AGENT)
+    } else {
         return Ok(());
-    }
-    let version = Box::pin(keep_current_now(connection, server, agent::PHP_AGENT)).await;
-    if matches!(version, Ok(Some(version)) if version >= agent::PHP_AGENT) {
+    };
+    let version = Box::pin(keep_current_now(connection, server, minimum)).await;
+    if matches!(version, Ok(Some(version)) if version >= minimum) {
         return Ok(());
     }
     Err(format!(
-        "Laravel PHP sites need a configured sokmo-agent {} or later. Check the server page and retry.",
-        label(agent::PHP_AGENT)
+        "{what} need a configured sokmo-agent {} or later. Check the server page and retry.",
+        label(minimum)
     ))
 }
 

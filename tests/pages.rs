@@ -299,6 +299,7 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
                 .equals("release_sha", "b7e21d0")
                 .has("response_ms")
                 .equals("aliases", json!([]))
+                .equals("redirects", json!([]))
                 .equals("www_redirect", false)
                 .equals("workers", 1)
                 .equals("queues", json!([]))

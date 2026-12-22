@@ -34,6 +34,7 @@ fn site(runtime: Runtime) -> SiteTarget {
         health_path: "/up".into(),
         aliases: Vec::new(),
         www_redirect: false,
+        redirects: Vec::new(),
         workers: crate::target::Workers::default(),
     }
 }

@@ -63,6 +63,9 @@ pub struct SiteSpec {
     /// The version a PHP site runs on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub php: Option<PhpVersion>,
+    /// Other hostnames that redirect to the primary one. Agents before 0.14 refuse this field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub redirects: Vec<String>,
 }
 
 impl SiteSpec {
@@ -90,6 +93,7 @@ impl SiteSpec {
             domain: self.domain.clone(),
             aliases: self.aliases.clone(),
             www_redirect: self.www_redirect,
+            redirects: self.redirects.clone(),
             binary_name: self.binary_name.clone(),
             port: self.port,
             workers: Workers {
@@ -137,6 +141,7 @@ pub fn apply(share_with: Option<String>, owner: String, site: &SiteTarget) -> Re
         queues: site.workers.queues.clone(),
         runtime: (site.runtime == Runtime::Php).then_some(Runtime::Php),
         php: site.php,
+        redirects: site.redirects.clone(),
     };
     let target = spec.target()?;
     if target.user != site.user || target.base_dir != site.base_dir {
@@ -353,6 +358,7 @@ mod version_tests {
             health_path: "/up".into(),
             aliases: vec![],
             www_redirect: false,
+            redirects: Vec::new(),
             workers: Workers::default(),
         };
         let request = |site: &SiteTarget| {
@@ -525,6 +531,9 @@ pub const ENVIRONMENT_AGENT: (u64, u64, u64) = (0, 10, 0);
 
 /// Set up, deploy and change Laravel PHP sites.
 pub const PHP_AGENT: (u64, u64, u64) = (0, 13, 0);
+
+/// Redirect other domains of a site to its main one.
+pub const REDIRECTS_AGENT: (u64, u64, u64) = (0, 14, 0);
 
 /// In place of a release's folder: the one that is live.
 pub const CURRENT: &str = "current";

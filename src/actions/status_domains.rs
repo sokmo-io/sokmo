@@ -71,7 +71,8 @@ pub async fn check_name(page_id: Option<u64>, team_id: u64, domain: &str) -> lar
     let www = sokmo_engine::www_counterpart(domain);
     let used = db::query!(
         "SELECT team_id, name, false AS page FROM sites
-         WHERE domain = {domain} OR aliases @> to_jsonb({domain}::text) OR (www_redirect AND domain = {www})
+         WHERE domain = {domain} OR aliases @> to_jsonb({domain}::text) OR redirects @> to_jsonb({domain}::text)
+            OR (www_redirect AND domain = {www})
          UNION ALL
          SELECT team_id, name, true AS page FROM status_pages WHERE domain = {domain} AND id <> {page_id}"
     )

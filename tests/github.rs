@@ -146,6 +146,7 @@ async fn the_run_job_records_the_release_and_starts_the_deploy(app: Application)
         run_attempt: Some(1),
         installation_id: 77,
         message: "Sokmo #42 on main".to_owned(),
+        branch: Some("main".to_owned()),
     })
     .await
     .assert_succeeded();
@@ -190,6 +191,7 @@ async fn a_run_without_the_sites_artifact_is_not_a_build(app: Application) -> la
         run_attempt: Some(1),
         installation_id: 77,
         message: "Lint #7 on main".to_owned(),
+        branch: Some("main".to_owned()),
     })
     .await
     .assert_succeeded();
@@ -447,6 +449,7 @@ fn deploy_run(site: &Site, run_id: u64) -> DeployWorkflowRun {
         run_attempt: Some(1),
         installation_id: 77,
         message: "Build on main".to_owned(),
+        branch: Some(site.branch.clone()),
     }
 }
 

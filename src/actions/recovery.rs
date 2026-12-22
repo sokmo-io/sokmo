@@ -21,6 +21,7 @@ use crate::models::{
     ActorType, AuditLog, Deployment, DeploymentStatus, ProvisionStep, Server, ServerStatus, SetupStatus, Site,
     SiteStatus, StepStatus,
 };
+use crate::models::{DomainChangeState, SiteDomainChange};
 
 /// A deploy job stops after 40 minutes (`RunDeployment`); a run still marked running 5 minutes
 /// after that is lost.
@@ -233,6 +234,13 @@ async fn lost_setups() -> laravel::Result<usize> {
                 setup_status: SetupStatus::Failed,
                 setup_started_at: None::<laravel::time::Timestamp>,
                 setup_error: Some(LOST),
+            })
+            .await?;
+            update!(SiteDomainChange::query()
+                .filter(SiteDomainChange::site_id.eq(site.id))
+                .filter(SiteDomainChange::state.eq(DomainChangeState::Running)) {
+                state: DomainChangeState::Failed,
+                error: Some(LOST),
             })
             .await?;
             create!(AuditLog {

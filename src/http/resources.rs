@@ -398,6 +398,8 @@ pub struct SiteDetail {
     pub response_ms: Option<i32>,
     /// Other domains that serve the app...
     pub aliases: Vec<String>,
+    /// Other domains that send visitors to `domain`...
+    pub redirects: Vec<String>,
     /// Whether the `www` counterpart redirects to `domain`...
     pub www_redirect: bool,
     /// The host that redirects, such as `www.shop.example.com`, when `www_redirect` is on...
@@ -470,6 +472,7 @@ impl From<&Site> for SiteDetail {
                 .and_then(|release| release.built_with.clone()),
             response_ms: site.latest_check.as_ref().and_then(|check| check.response_ms),
             aliases: site.aliases.0.clone(),
+            redirects: site.redirects.0.clone(),
             www_redirect: site.www_redirect,
             www_redirect_from: site.www_redirect.then(|| sokmo_engine::www_counterpart(&site.domain)),
             workers: site.workers,
@@ -780,7 +783,7 @@ impl AuditTarget {
                 .collect()
         };
         let sites = if wants(&[TargetKind::Site, TargetKind::Environment]) {
-            Names::of("sites", "domain", team_id, true).await?
+            Names::of_sites(team_id).await?
         } else {
             Names::default()
         };
@@ -938,6 +941,24 @@ impl Names {
         Ok(names)
     }
 
+    /// Sites by their domain, and by the ones that were their main domain before.
+    async fn of_sites(team_id: u64) -> laravel::Result<Self> {
+        let mut names = Self::of("sites", "domain", team_id, true).await?;
+        let team = i64::try_from(team_id).unwrap_or(i64::MAX);
+        let earlier: Vec<(i64, String)> = db::query!(
+            "SELECT DISTINCT ON (changes.from_domain) changes.site_id, changes.from_domain
+             FROM site_domain_changes AS changes JOIN sites ON sites.id = changes.site_id
+             WHERE sites.team_id = {team} AND changes.state = 'done'
+             ORDER BY changes.from_domain, changes.id DESC"
+        )
+        .select_as()
+        .await?;
+        for (id, name) in earlier {
+            names.by_name.entry(name).or_insert(id.cast_unsigned());
+        }
+        Ok(names)
+    }
+
     /// The record's public ID (`Some(None)` when its table has none), or `None` when the team has
     /// no such record.
     fn find(&self, key: &TargetKey) -> Option<Option<Uuid>> {
@@ -1053,6 +1074,14 @@ pub struct AuditDetail {
     pub project: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_name: Option<String>,
+    /// The main domain, branch or health path of a site before and after a change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// The domain a site got, lost or uses in another way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restart: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1110,6 +1139,12 @@ impl AuditDetail {
         let over_mcp = entry.actor_type == ActorType::Agent;
 
         let environment = meta.filter(|_| entry.action == "env.update");
+        let moved = meta.filter(|_| {
+            matches!(
+                entry.action.as_str(),
+                "site.main_domain" | "site.branch" | "site.health_path"
+            )
+        });
         let detail = Self {
             email: about_member
                 .filter(|_| may_manage)
@@ -1122,6 +1157,11 @@ impl AuditDetail {
             previous_name: meta
                 .filter(|_| entry.action == "project.renamed")
                 .and_then(|m| text(m.get("from"))),
+            from: moved.and_then(|m| text(m.get("from"))),
+            to: moved.and_then(|m| text(m.get("to"))),
+            domain: meta
+                .filter(|_| entry.action.starts_with("site.domain."))
+                .and_then(|m| text(m.get("domain"))),
             restart: environment.and_then(|m| m["restart"].as_bool()),
             restarted: environment.and_then(|m| m["restarted"].as_bool()),
             database: meta
@@ -1284,6 +1324,32 @@ fn describe(entry: &AuditLog) -> String {
             }
         }
         ("site.rename", _) => format!("renamed the site {target}."),
+        ("site.main_domain" | "site.branch" | "site.health_path", result) => {
+            let word = |key: &str| {
+                let meta = entry.meta.as_ref();
+                meta.and_then(|m| m[key].as_str()).unwrap_or("another one").to_owned()
+            };
+            let (from, to) = (word("from"), word("to"));
+            match (entry.action.as_str(), result) {
+                ("site.main_domain", "queued") => format!("asked to make {to} the main domain instead of {from}."),
+                ("site.main_domain", "succeeded") => format!("changed the main domain from {from} to {to}."),
+                ("site.main_domain", _) => format!("couldn’t make {to} the main domain instead of {from}."),
+                ("site.branch", _) => format!("changed the branch of {target} from {from} to {to}."),
+                _ => format!("changed the health path of {target} from {from} to {to}."),
+            }
+        }
+        (action, _) if action.starts_with("site.domain.") => {
+            let domain = entry
+                .meta
+                .as_ref()
+                .and_then(|m| m["domain"].as_str())
+                .unwrap_or("a domain");
+            match action {
+                "site.domain.add" => format!("added the domain {domain} to {target}."),
+                "site.domain.remove" => format!("removed the domain {domain} from {target}."),
+                _ => format!("changed what the domain {domain} of {target} does."),
+            }
+        }
         ("site.create", _) => format!("created the site {target}."),
         ("environment.reveal" | "get_env", "succeeded") => {
             let key = entry

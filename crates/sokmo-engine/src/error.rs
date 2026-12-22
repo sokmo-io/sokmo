@@ -87,7 +87,7 @@ pub enum ValidationError {
     #[error("{0} is listed twice: a site's domain, aliases and www redirect must all differ")]
     DuplicateDomain(String),
     /// A site has more aliases than allowed.
-    #[error("a site may have at most 20 aliases")]
+    #[error("a site may have at most 20 other domains")]
     TooManyAliases,
     /// The worker count is outside 1 to 8.
     #[error("{0} workers is not allowed: run 1 to 8")]

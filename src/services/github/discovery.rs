@@ -19,6 +19,16 @@ pub struct Detection {
     pub binary: Option<String>,
     pub go_command: Option<String>,
     pub workflow: Option<bool>,
+    /// The file name of that workflow, such as `sokmo.yml`.
+    pub workflow_file: Option<String>,
+    /// Whether a push to the branch starts it. `None` when Sokmo cannot tell.
+    pub builds_branch: Option<bool>,
+}
+
+struct Workflow {
+    file: String,
+    binary: Option<String>,
+    builds_branch: Option<bool>,
 }
 
 fn unavailable(error: sokmo_github::Error) -> laravel::Error {
@@ -123,11 +133,13 @@ impl GitHub {
         );
         let mut detected = detected.unwrap_or_default();
         let workflow = workflow.ok().and_then(Result::ok);
-        detected.workflow = workflow.as_ref().map(|(found, _)| *found);
+        detected.workflow = workflow.as_ref().map(Option::is_some);
         // The build workflow names the file it uploads, so its BINARY_NAME wins over a guess
         // from go.mod or Cargo.toml: a mismatch would fail the first deploy.
-        if let Some((true, Some(name))) = workflow {
-            detected.binary = Some(name);
+        if let Some(workflow) = workflow.flatten() {
+            detected.binary = workflow.binary.or(detected.binary);
+            detected.workflow_file = Some(workflow.file);
+            detected.builds_branch = workflow.builds_branch;
         }
         Ok(detected)
     }
@@ -156,13 +168,13 @@ impl GitHub {
         go_project(&module, &directories)
     }
 
-    /// Whether a workflow uploads a Sokmo release, and the binary name it builds.
+    /// The workflow that uploads a Sokmo release, if there is one.
     async fn workflow(
         &self,
         token: &Secret,
         repo: &RepoName,
         branch: &str,
-    ) -> Result<(bool, Option<String>), sokmo_github::Error> {
+    ) -> Result<Option<Workflow>, sokmo_github::Error> {
         let mut entries = self
             .client
             .directory(token, repo, branch, &[".github", "workflows"])
@@ -177,10 +189,14 @@ impl GitHub {
                 .text_file(token, repo, branch, &[".github", "workflows", &entry.name])
                 .await?;
             if let Some(yaml) = yaml.as_deref().filter(|yaml| uploads_release(yaml)) {
-                return Ok((true, workflow_binary(yaml)));
+                return Ok(Some(Workflow {
+                    binary: workflow_binary(yaml),
+                    builds_branch: builds_branch(yaml, branch),
+                    file: entry.name,
+                }));
             }
         }
-        Ok((false, None))
+        Ok(None)
     }
 }
 
@@ -203,6 +219,80 @@ fn workflow_binary(yaml: &str) -> Option<String> {
         // The template's own placeholder says nothing about this app.
         binary(value).filter(|name| name != "example-app")
     })
+}
+
+/// Whether `on: push` of a workflow covers `branch`. Reads the forms people write by hand, and says
+/// `None` for the rest, such as patterns.
+fn builds_branch(yaml: &str, branch: &str) -> Option<bool> {
+    let lines: Vec<(usize, &str)> = yaml
+        .lines()
+        .map(|line| (line.len() - line.trim_start().len(), uncommented(line)))
+        .filter(|(_, text)| !text.is_empty())
+        .collect();
+    let block = |from: usize| {
+        let depth = lines[from].0;
+        let inside = move |(at, text): &&(usize, &str)| *at > depth || (*at == depth && text.starts_with("- "));
+        lines[from + 1..].iter().take_while(inside)
+    };
+    let value = |text: &str, key: &str| {
+        let (name, value) = text.split_once(':')?;
+        (unquoted(name) == key).then(|| value.trim().to_owned())
+    };
+    let find = |from: usize, key: &str| {
+        let depth = block(from).next()?.0;
+        let within = block(from).count();
+        (from + 1..=from + within)
+            .filter(|index| lines[*index].0 == depth)
+            .find_map(|index| Some((index, value(lines[index].1, key)?)))
+    };
+
+    let (on, inline) = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, (depth, _))| *depth == 0)
+        .find_map(|(index, (_, text))| Some((index, value(text, "on")?)))?;
+    if !inline.is_empty() {
+        return Some(names(&inline).iter().any(|event| event == "push"));
+    }
+    let Some((push, inline)) = find(on, "push") else {
+        return Some(block(on).any(|(_, text)| unquoted(text.trim_start_matches("- ")) == "push"));
+    };
+    if !inline.is_empty() || find(push, "branches-ignore").is_some() {
+        return None;
+    }
+    let Some((branches, inline)) = find(push, "branches") else {
+        return find(push, "tags").is_none().then_some(true);
+    };
+    let wanted: Vec<String> = if inline.is_empty() {
+        block(branches)
+            .filter_map(|(_, text)| Some(unquoted(text.strip_prefix("- ")?).to_owned()))
+            .collect()
+    } else {
+        names(&inline)
+    };
+    let exact = wanted.iter().any(|name| name == branch || name == "**");
+    let pattern = wanted
+        .iter()
+        .any(|name| name != "**" && name.contains(['*', '?', '!', '+', '[', '$']));
+    if pattern { None } else { Some(exact) }
+}
+
+fn uncommented(line: &str) -> &str {
+    let line = line.trim();
+    if line.starts_with('#') {
+        return "";
+    }
+    line.split(" #").next().unwrap_or_default().trim_end()
+}
+
+fn unquoted(text: &str) -> &str {
+    text.trim().trim_matches(['\'', '"'])
+}
+
+/// The items of `[a, b]`, or the one value.
+fn names(value: &str) -> Vec<String> {
+    let list = value.trim().trim_start_matches('[').trim_end_matches(']');
+    list.split(',').map(|name| unquoted(name).to_owned()).collect()
 }
 
 fn rust_binary(contents: &str) -> Option<String> {
@@ -229,7 +319,7 @@ fn go_project(module: &str, dirs: &[String]) -> Detection {
         runtime: Some(Runtime::Go),
         binary: command.clone().or(module),
         go_command: command,
-        workflow: None,
+        ..Default::default()
     }
 }
 
@@ -289,6 +379,57 @@ mod tests {
         assert_eq!(workflow_binary("name: build"), None);
         assert_eq!(workflow_binary("BINARY_NAME: example-app"), None);
     }
+
+    #[test]
+    fn a_push_to_the_branch_starts_the_workflow_or_not() {
+        let block = |branches: &str| {
+            format!("name: Build\non:\n    push:\n{branches}    workflow_dispatch:\njobs:\n    push:\n")
+        };
+        for (yaml, main, staging) in [
+            (
+                include_str!("../../../ops/github-actions/deploy-rust.yml").to_owned(),
+                Some(true),
+                Some(false),
+            ),
+            (
+                block("        branches: [main, \"staging\"] # both\n"),
+                Some(true),
+                Some(true),
+            ),
+            (
+                block("        branches:\n            - main\n            # - staging\n"),
+                Some(true),
+                Some(false),
+            ),
+            (
+                block("        branches:\n        - 'staging'\n"),
+                Some(false),
+                Some(true),
+            ),
+            (block("        branches: ['**']\n"), Some(true), Some(true)),
+            (block(""), Some(true), Some(true)),
+            (block("        branches: ['stag*']\n"), None, None),
+            (block("        branches-ignore: [main]\n"), None, None),
+            (block("        tags: ['v1']\n"), None, None),
+            ("on: push\n".to_owned(), Some(true), Some(true)),
+            (
+                "on: [pull_request, workflow_dispatch]\n".to_owned(),
+                Some(false),
+                Some(false),
+            ),
+            ("\"on\":\n  - push\n".to_owned(), Some(true), Some(true)),
+            (
+                "on:\n  workflow_dispatch:\njobs:\n  push:\n".to_owned(),
+                Some(false),
+                Some(false),
+            ),
+            ("jobs: {}\n".to_owned(), None, None),
+        ] {
+            assert_eq!(builds_branch(&yaml, "main"), main, "{yaml}");
+            assert_eq!(builds_branch(&yaml, "staging"), staging, "{yaml}");
+        }
+    }
+
     #[test]
     fn rust_bin_takes_priority_over_package() {
         let cargo = "[package]\nname = 'shop'\n";

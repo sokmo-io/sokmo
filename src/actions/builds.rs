@@ -33,6 +33,7 @@ pub async fn schedule(delivery: &mut GitHubDelivery) -> laravel::Result<usize> {
             run_attempt: Some(build.run_attempt),
             installation_id: build.installation_id,
             message: build.message.clone(),
+            branch: Some(build.branch.clone()),
         }
         .dispatch()
         .await?;

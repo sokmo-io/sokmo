@@ -285,6 +285,8 @@ export interface SiteDetail {
     setup_error?: string | null;
     /** Other domains that serve the same app. */
     aliases?: string[];
+    /** Other domains that send visitors to `domain`. */
+    redirects?: string[];
     /** Whether the `www` counterpart of the domain redirects to it. */
     www_redirect?: boolean;
     /** The host that redirects, such as `www.shop.example.com`, when `www_redirect` is on. */
@@ -293,6 +295,37 @@ export interface SiteDetail {
     workers?: number;
     /** Queues in priority order; empty means the default queue. */
     queues?: string[];
+}
+
+/** What a domain of a site does besides being the main one. */
+export type DomainRole = 'serve' | 'redirect';
+
+/** The domains of a site, for its Settings tab. */
+export interface SiteDomains {
+    others: Array<{ name: string; role: DomainRole }>;
+    /** Whether `APP_URL` has the main domain, another one, or is not set. */
+    app_url: 'main' | 'other' | 'missing';
+    needs_agent: boolean;
+    /** The last change of the main domain. */
+    change?: {
+        from: string;
+        to: string;
+        state: 'queued' | 'running' | 'done' | 'failed';
+        undo: boolean;
+        can_undo: boolean;
+        app_url: boolean;
+        error?: string;
+        at: Timestamp;
+    };
+}
+
+/** What a visitor of one domain meets now, and the DNS record it needs. */
+export interface DomainCheck {
+    name: string;
+    state: 'waiting' | 'elsewhere' | 'proxied' | 'certificate' | 'refused' | 'live' | 'unknown';
+    addresses: string[];
+    record_type: 'A' | 'AAAA';
+    value: string;
 }
 
 export interface DeploymentRow {
@@ -415,6 +448,11 @@ export interface AuditMeta {
     /** What moved, when it was more than one. */
     names?: string[];
     previous_name?: string;
+    /** A site’s main domain, branch or health path before and after a change. */
+    from?: string;
+    to?: string;
+    /** The domain a site got, lost or uses in another way. */
+    domain?: string;
     restart?: boolean;
     restarted?: boolean;
     database?: 'dropped' | 'kept' | 'left' | 'none';

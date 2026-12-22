@@ -7,7 +7,7 @@ use serde::Serialize;
 use crate::actions::team_members::role_of;
 use crate::http::daily;
 use crate::http::resources::{AuditDetail, AuditTarget};
-use crate::models::{ActorType, AuditLog, Site, Team, User};
+use crate::models::{ActorType, AuditLog, Site, SiteDomainChange, Team, User};
 
 #[laravel::query]
 pub struct Filters {
@@ -54,9 +54,19 @@ pub async fn index(
         let named = Site::query()
             .filter(Site::team_id.eq(team_id) & Site::name.contains(word))
             .select_column(Site::domain);
+        let once_named = SiteDomainChange::query()
+            .filter(
+                SiteDomainChange::site_id.is_in(
+                    Site::query()
+                        .filter(Site::team_id.eq(team_id) & Site::name.contains(word))
+                        .select_column(Site::id),
+                ),
+            )
+            .select_column(SiteDomainChange::from_domain);
         logs = logs.filter(
             AuditLog::actor_name.contains(word)
                 | AuditLog::target.is_in(named)
+                | AuditLog::target.is_in(once_named)
                 | AuditLog::action.contains(word)
                 | AuditLog::target.contains(word)
                 | AuditLog::result.contains(word)

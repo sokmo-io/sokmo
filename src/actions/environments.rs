@@ -81,7 +81,7 @@ pub fn metadata(key: String, config: &[String]) -> EnvKey {
     EnvKey { key, kind }
 }
 
-fn contents(site: &Site) -> &str {
+pub(crate) fn contents(site: &Site) -> &str {
     site.environment.as_deref().map(String::as_str).unwrap_or_default()
 }
 
@@ -437,11 +437,15 @@ pub async fn push(connection: &Connection, site: &mut Site) -> laravel::Result<(
 }
 
 async fn push_inner(connection: &Connection, site: &mut Site) -> laravel::Result<()> {
-    let target = site.target()?;
+    take_app_key(connection, site).await?;
+    write(connection, site, contents(site)).await
+}
+
+pub(crate) async fn take_app_key(connection: &Connection, site: &mut Site) -> laravel::Result<()> {
     if !has_value(contents(site), "APP_KEY") {
         let read = commands::capture(
             &*connection.runner,
-            &commands::read_app_key(&target, connection.agent()),
+            &commands::read_app_key(&site.target()?, connection.agent()),
         )
         .await?;
         if !read.succeeded {
@@ -466,8 +470,12 @@ async fn push_inner(connection: &Connection, site: &mut Site) -> laravel::Result
             .await?;
         }
     }
+    Ok(())
+}
 
-    let command = env_write_command(&connection.target, &target, contents(site))?;
+/// Writes `environment` as it is, so [`take_app_key`] comes first.
+pub(crate) async fn write(connection: &Connection, site: &Site, environment: &str) -> laravel::Result<()> {
+    let command = env_write_command(&connection.target, &site.target()?, environment)?;
     let written = commands::capture(&*connection.runner, &command).await?;
     if !written.succeeded {
         return Err(laravel::Error::msg(format!(
@@ -478,6 +486,44 @@ async fn push_inner(connection: &Connection, site: &mut Site) -> laravel::Result
     }
 
     Ok(())
+}
+
+/// The scheme and what comes before the host, the host, and the rest.
+fn split_host(url: &str) -> Option<(&str, &str, &str)> {
+    let start = url.find("://")? + 3;
+    let end = url[start..]
+        .find(['/', ':', '?', '#'])
+        .map_or(url.len(), |at| start + at);
+    (end > start && !url[start..].contains('@')).then(|| (&url[..start], &url[start..end], &url[end..]))
+}
+
+fn app_url(site: &Site) -> Option<String> {
+    contents(site)
+        .lines()
+        .rev()
+        .find(|line| environment_key(line) == Some("APP_URL"))
+        .and_then(|line| line.split_once('='))
+        .map(|(_, value)| unquote(value.trim()))
+        .filter(|value| !value.is_empty())
+}
+
+/// The host in the saved `APP_URL`.
+pub(crate) fn app_url_host(site: &Site) -> Option<String> {
+    let url = app_url(site)?;
+    Some(
+        split_host(&url)
+            .map_or(url.as_str(), |(_, host, _)| host)
+            .to_ascii_lowercase(),
+    )
+}
+
+/// The site's `.env` with `host` in `APP_URL`. Its path stays.
+pub(crate) fn with_app_url_host(site: &Site, host: &str) -> String {
+    let url = app_url(site).as_deref().and_then(split_host).map_or_else(
+        || format!("https://{host}"),
+        |(before, _, after)| format!("{before}{host}{after}"),
+    );
+    with_key(contents(site), "APP_URL", &url)
 }
 
 fn has_value(environment: &str, key: &str) -> bool {
@@ -617,6 +663,21 @@ mod tests {
     fn config_round_trips_literal_values() {
         for value in [r#"a "quote" and \ slash"#, "one#two", "${APP_KEY}", "a=b", r#"a\\b"#] {
             assert_eq!(unquote(&quote(value)), value);
+        }
+    }
+
+    #[test]
+    fn only_the_host_of_a_url_is_split_off() {
+        assert_eq!(
+            split_host("https://shop.example.com"),
+            Some(("https://", "shop.example.com", ""))
+        );
+        assert_eq!(
+            split_host("http://shop.example.com:8080/app?x=1"),
+            Some(("http://", "shop.example.com", ":8080/app?x=1"))
+        );
+        for odd in ["", "shop.example.com", "https://", "https://me:pass@shop.example.com"] {
+            assert_eq!(split_host(odd), None, "{odd}");
         }
     }
 

@@ -27,6 +27,7 @@
 //!     health_path: "/up".into(),
 //!     aliases: vec!["www.example.com".into()],
 //!     www_redirect: false,
+//!     redirects: Vec::new(),
 //!     workers: Workers { count: 2, queues: vec!["high".into(), "default".into()] },
 //! };
 //! let release = Release { sha: "4f2a9c1e".into(), artifact_url: Some("https://example.net/artifact.zip".into()), build_id: None, artifact_sha256: None };

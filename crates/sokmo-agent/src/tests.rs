@@ -18,6 +18,7 @@ pub(crate) fn spec(id: u64) -> SiteSpec {
         binary_name: "app".into(),
         runtime: None,
         php: None,
+        redirects: vec![],
     }
 }
 
@@ -153,6 +154,10 @@ fn binds_identity_and_reserves_all_hostnames() {
         },
         SiteSpec {
             aliases: vec!["www.app1.example.com".into()],
+            ..spec(2)
+        },
+        SiteSpec {
+            redirects: vec!["app1.example.com".into()],
             ..spec(2)
         },
     ] {
