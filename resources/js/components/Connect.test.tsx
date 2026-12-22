@@ -182,13 +182,16 @@ it.each([
     ['app_database', 'App + database'],
 ] as const)('shows the %s role on cards and server headers', (role, label) => {
     const ready = { ...server, status: 'ready' as const, provision_step: 8, role, postgres_version: 18 };
-    const card = renderToStaticMarkup(<ServerCard server={{ ...ready, sites: [], database_count: 3 }} />);
+    const card = renderToStaticMarkup(
+        <ServerCard server={{ ...ready, sites: [], database_count: 3, hosted: [{ site_id: 'a', network: null }] }} />,
+    );
     const html = view(ready);
     expect(card).toContain(label);
     expect(html).toContain(label);
     if (role === 'database') {
         expect(card).toContain('Databases · 3');
         expect(card).not.toContain('No sites yet');
+        expect(card).toContain('used by 1 site');
     }
     if (role === 'database') expect(html).not.toContain('/sites/create');
     if (role === 'app') expect(html).not.toContain('PostgreSQL 18');

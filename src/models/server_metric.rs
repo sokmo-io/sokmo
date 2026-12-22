@@ -72,6 +72,15 @@ impl ServerMetric {
             (root, home) => root.or(home),
         }
     }
+
+    /// Used and total bytes of the disk that [`Self::disk_used_percent`] describes.
+    pub fn disk_bytes(&self) -> Option<(i64, i64)> {
+        if self.home_used_percent > self.root_used_percent {
+            self.home_used_bytes.zip(self.home_total_bytes)
+        } else {
+            self.root_used_bytes.zip(self.root_total_bytes)
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, laravel::db::Json)]

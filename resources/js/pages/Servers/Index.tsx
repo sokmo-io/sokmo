@@ -4,30 +4,25 @@ import { Card, CardHeader } from '@/components/Card';
 import { SegBar } from '@/components/charts';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { PageHeader } from '@/components/PageHeader';
-import { ServerCard, serverGrid, siteRank } from '@/components/ServerRack';
+import { byUrgency, ServerCard, serverGrid, siteRank } from '@/components/ServerRack';
 import { useListNav } from '@/hooks/useHotkeys';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { plural } from '@/lib/format';
 import type { ServerSummary } from '@/types/models';
 import type { ServersIndexPageProps } from '@/types/pages';
 
-const serverRank = { unreachable: 0, failed: 1, provisioning: 2, waiting: 3, ready: 4 };
-
 function state(server: ServerSummary) {
     return server.unreachable_since ? 'unreachable' : server.status;
 }
 
 /**
- * Every server as a card (direction E): its state, size and address, its
- * sites as cells, and CPU, memory and disk as level bars. Problems first:
- * unreachable hosts, failed setups and servers setting up, then the rest by name.
+ * Every server as a card (direction E): its state, size and address, CPU,
+ * memory and disk as level bars, and its sites. Problems first, then by name.
  */
 export default function ServersIndex({ servers }: ServersIndexPageProps) {
     const { manage } = usePermissions();
     const settingUp = servers.some((server) => server.status === 'provisioning');
-    const ordered = [...servers].sort(
-        (a, b) => serverRank[state(a)] - serverRank[state(b)] || a.name.localeCompare(b.name),
-    );
+    const ordered = byUrgency(servers);
 
     useLivePoll(settingUp, 4000, ['servers', 'fleet']);
     const nav = useListNav(ordered.map((server) => `/servers/${server.id}`));

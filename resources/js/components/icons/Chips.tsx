@@ -78,7 +78,12 @@ export function providerName(provider: string | null | undefined) {
 }
 
 export function ProviderChip({ provider, className }: { provider: string; className?: string }) {
-    return <Chip item={brand(providers, provider, Server)} className={className} />;
+    return (
+        <span className={cn('inline-flex items-center gap-1.5', className)}>
+            <ProviderMark provider={provider} size={16} />
+            {providerName(provider)}
+        </span>
+    );
 }
 
 export function RuntimeChip({ runtime, className }: { runtime: string; className?: string }) {
@@ -140,11 +145,12 @@ export function ProviderMark({
             focusable="false"
             size={size}
             {...(branded ? { color: 'default' } : {})}
-            // OVHcloud's navy disappears on a dark canvas: lift it there only.
+            // OVHcloud's navy and UpCloud's violet disappear on a dark canvas: lift them there only.
             className={cn(
                 'shrink-0',
                 !branded && 'text-fg-2',
                 provider === 'ovh' && 'dark:brightness-[2.2]',
+                provider === 'upcloud' && 'dark:brightness-[1.8]',
                 className,
             )}
         />

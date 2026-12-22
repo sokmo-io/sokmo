@@ -6,7 +6,9 @@ import { useNow } from '@/hooks/useNow';
 import { usePermissions } from '@/hooks/usePermissions';
 import { cn } from '@/lib/cn';
 import {
+    formatDiskUse,
     formatDuration,
+    formatMemoryUse,
     formatLatency,
     formatNumber,
     formatServerSize,
@@ -15,12 +17,13 @@ import {
     shortSha,
 } from '@/lib/format';
 import { handoff, type InstallCommand } from '@/lib/installCommand';
+import { Icon } from '@/components/Icon';
 import { RoleChip } from '@/components/ServerRole';
 import { lookFor, provisionLabels, runtimeLabel, siteStatus, tidyNote, type Tone } from '@/lib/status';
 import type { RecentCheck, ServerSummary, SiteUnit } from '@/types/models';
 
 import { Button } from './Button';
-import { CellGrid, type Cell, type CellState } from './charts';
+import { SegBar, type Cell, type CellState } from './charts';
 import { ProviderChip, providerName } from './icons/Chips';
 import { MiniMeter } from './Meters';
 import { SiteMark } from './SiteMark';
@@ -265,18 +268,104 @@ export function SiteHealthRows({ cells, highlight }: { cells: Cell[]; highlight?
     );
 }
 
-export const serverGrid =
-    'grid grid-cols-[repeat(auto-fit,minmax(min(100%,19rem),1fr))] items-start gap-2.5 px-4 pt-1 pb-4';
+export const serverGrid = 'grid grid-cols-[repeat(auto-fit,minmax(min(100%,19rem),1fr))] gap-2.5 px-4 pt-1 pb-4';
+
+function serverRank(server: ServerSummary): number {
+    if (server.unreachable_since) return 0;
+    if (server.status === 'failed') return 1;
+    if (server.sites?.some((site) => site.status === 'down')) return 2;
+    if (server.open_alerts?.length) return 3;
+    if (server.status === 'provisioning') return 4;
+    return server.status === 'waiting' ? 5 : 6;
+}
+
+/** Servers with a problem first, then the rest by name. */
+export function byUrgency(servers: ServerSummary[]): ServerSummary[] {
+    return [...servers].sort((a, b) => serverRank(a) - serverRank(b) || a.name.localeCompare(b.name));
+}
+
+/** A card names this many sites. With more, it shows a count for each state. */
+const NAMED_SITES = 3;
+
+function SiteLine({ cell }: { cell: Cell }) {
+    return (
+        <li>
+            <Link
+                href={cell.href}
+                title={[cell.name, cell.domain].filter(Boolean).join(' · ')}
+                className="-mx-1.5 flex h-7 items-center gap-2 rounded-md px-1.5 text-[12px] hover:bg-hover max-lg:h-11"
+            >
+                {cell.mark}
+                <span className="min-w-0 flex-1 truncate font-medium text-fg">{cell.name}</span>
+                {cell.state === 'ok' ? (
+                    <span className="num shrink-0 text-fg-muted">
+                        <span className="sr-only">{cell.stateLabel} </span>
+                        {cell.detail}
+                    </span>
+                ) : (
+                    <StateWord tone={cellTone[cell.state]} label={cell.stateLabel} />
+                )}
+            </Link>
+        </li>
+    );
+}
+
+/** The sites of one server in the same height for 3 sites or 300. */
+function ServerSites({ server, cells }: { server: ServerSummary; cells: Cell[] }) {
+    if (cells.length <= NAMED_SITES) {
+        return (
+            <ul>
+                {cells.map((cell) => (
+                    <SiteLine key={cell.id} cell={cell} />
+                ))}
+            </ul>
+        );
+    }
+    const count = (state: CellState) => cells.filter((cell) => cell.state === state).length;
+    const problems = cells.filter((cell) => cell.state === 'bad' || cell.state === 'warn');
+    return (
+        <>
+            <SegBar
+                label={`Sites on ${server.name}`}
+                className="gap-2 pt-1.5 pb-1"
+                segments={[
+                    { key: 'bad', label: 'Down', value: count('bad'), tone: 'bad' },
+                    { key: 'warn', label: 'Slow', value: count('warn'), tone: 'warn' },
+                    { key: 'info', label: 'Deploying', value: count('info'), tone: 'info' },
+                    { key: 'ok', label: 'Healthy', value: count('ok'), tone: 'ok' },
+                    { key: 'off', label: 'No data', value: count('off'), tone: 'off' },
+                ]}
+            />
+            <ul>
+                {problems.slice(0, 1).map((cell) => (
+                    <SiteLine key={cell.id} cell={cell} />
+                ))}
+                <li>
+                    <Link
+                        href={sitesOn(server)}
+                        className="flex h-7 items-center text-[12px] text-fg-muted hover:text-fg hover:underline max-lg:h-11"
+                    >
+                        See all {formatNumber(cells.length)} sites
+                    </Link>
+                </li>
+            </ul>
+        </>
+    );
+}
+
+function sitesOn(server: ServerSummary): string {
+    return `/sites?server=${encodeURIComponent(server.name)}`;
+}
 
 /** A server as ServerCard reads it (the summary carries its provider). */
 export type ServerCardData = ServerSummary;
 
 /**
- * A server as a card (direction E): state dot, mono name and site count;
- * a mono spec line with the provider's chip; its sites as names or cells;
- * CPU, memory and disk as level bars; when it was measured. A failed setup
- * gets a red outline and the step it stopped at; setting up shows the step
- * with a segmented bar.
+ * A server as a card (direction E): state dot, mono name and site count; its
+ * size and address; its role and provider; CPU, memory and disk as level
+ * bars; its sites; when it was measured and its agent. The parts keep their
+ * place on every card, so a row of cards lines up. What stops a server from
+ * being measured (unreachable, setting up, failed) takes the place of the bars.
  */
 export function ServerCard({
     server,
@@ -296,10 +385,11 @@ export function ServerCard({
     );
     const total = provisionLabels.length;
     const done = Math.min(Math.max(server.provision_step, 0), total);
-    const measured = [server.cpu_percent, server.mem_used_percent, server.disk_used_percent].some(
-        (v) => typeof v === 'number',
-    );
+    const readings = [server.cpu_percent, server.mem_used_percent, server.disk_used_percent];
+    const measured = readings.some((v) => typeof v === 'number');
+    const allMeasured = readings.every((v) => typeof v === 'number');
     const cells = own.map((site) => siteCell(site));
+    const users = new Set(server.hosted?.map((link) => link.site_id)).size;
     const dot = waiting
         ? 'bg-fg-subtle'
         : failed || server.unreachable_since
@@ -349,58 +439,30 @@ export function ServerCard({
                 <span className="num ml-auto shrink-0 text-[11px] text-fg-subtle">
                     {server.role === 'database' ? (
                         <>Databases · {formatNumber(server.database_count)}</>
+                    ) : own.length > 0 ? (
+                        <Link
+                            href={sitesOn(server)}
+                            className="tap-compact relative z-10 hover:text-fg hover:underline"
+                        >
+                            {plural(own.length, 'site')}
+                        </Link>
                     ) : (
-                        plural(own.length, 'site')
+                        plural(0, 'site')
                     )}
                 </span>
             </div>
-            <p className="mt-[3px] flex min-w-0 flex-wrap items-center gap-1.5 font-mono text-[11px] text-fg-subtle">
-                <span className="truncate">
-                    {[formatServerSize(server.size_label), server.ip_address].filter(Boolean).join(' · ')}
-                </span>
-                <RoleChip role={server.role} />
-                {server.status === 'ready' && <span className="touch-only">{stateText}</span>}
-                {server.agent_version && (
-                    <span
-                        className={cn('shrink-0', server.agent_needs_attention && 'text-attention-fg')}
-                        title={
-                            server.agent_needs_attention
-                                ? 'sokmo-agent needs attention: open the server to see why.'
-                                : 'sokmo-agent on this server, kept current automatically.'
-                        }
-                    >
-                        agent {server.agent_version}
-                        {server.agent_needs_attention && <span className="sr-only"> needs attention</span>}
-                    </span>
-                )}
-                {provider && (
-                    <span className="ml-auto inline-flex items-center gap-1.5">
-                        <ProviderChip provider={server.provider} />
-                    </span>
-                )}
+            <p className="mt-[3px] truncate font-mono text-[11px] text-fg-subtle">
+                {[formatServerSize(server.size_label), server.ip_address].filter(Boolean).join(' · ')}
             </p>
-            {Boolean(server.open_alerts?.length) && (
-                <p className="mt-2.5 text-xs font-medium text-attention-fg">
-                    Open alerts · {server.open_alerts?.join(' · ')}
-                </p>
-            )}
-            {server.unreachable_since && (
-                <div className="mt-2.5 text-[12px] text-danger-fg">
-                    <strong>
-                        <Time at={server.unreachable_since} mode="date" prefix="Unreachable since " />
-                    </strong>
-                    <p className="[overflow-wrap:anywhere]">{server.metrics_error}</p>
-                </div>
-            )}
-            {failed && (
-                <>
-                    <p className="mt-2.5 mb-2 rounded-md bg-danger-muted px-2.5 py-2 text-[12px] text-danger-fg">
-                        Setup failed at step {Math.min(done + 1, total)}/{total} · {step}
-                    </p>
-                    <SetupBar total={total} done={done} failed className="mb-1" />
-                </>
-            )}
-            {waiting && (
+            <div className="mt-2 flex min-w-0 items-center justify-between gap-2 text-[11px] text-fg-subtle">
+                <RoleChip role={server.role} />
+                {server.status === 'ready' && !server.unreachable_since && (
+                    <span className="touch-only">{stateText}</span>
+                )}
+                {provider && <ProviderChip provider={server.provider} />}
+            </div>
+            {/* A draft has nothing to measure or host yet: its status line is the whole card. */}
+            {waiting ? (
                 <div className="mt-2.5 rounded-md bg-raised px-2.5 py-2 text-[12px] text-fg-2">
                     {server.command_expires_at ? (
                         <DraftStatus id={server.id} expiresAt={server.command_expires_at} />
@@ -408,52 +470,83 @@ export function ServerCard({
                         'Waiting for setup'
                     )}
                 </div>
-            )}
-            {settingUp && (
+            ) : (
                 <>
-                    <p className="mt-2.5 mb-2 rounded-md bg-info-muted px-2.5 py-2 text-[12px] text-info-fg">
-                        Setting up · step {Math.min(done + 1, total)}/{total} · {step}
-                    </p>
-                    <SetupBar total={total} done={done} className="mb-1" />
-                </>
-            )}
-            {/* A draft has nothing to measure or host yet: its status line is the whole card. */}
-            {!waiting && (
-                <>
-                    {server.role !== 'database' && (
-                        <div className="relative z-10 my-3 min-h-8">
-                            {cells.length > 0 && cells.length <= 5 ? (
-                                <SiteHealthRows cells={cells} />
-                            ) : cells.length > 0 ? (
-                                <CellGrid cells={cells} size="small" label={`Sites on ${server.name}`} />
-                            ) : (
-                                <p className="text-[11.5px] text-fg-subtle">
-                                    {server.status === 'ready'
-                                        ? 'No sites yet.'
-                                        : 'Sites can move in once it is set up.'}
+                    <div className="mt-3 flex min-h-[62px] flex-col justify-center gap-[7px]">
+                        {server.unreachable_since ? (
+                            <div className="text-[12px] text-danger-fg">
+                                <strong>
+                                    <Time at={server.unreachable_since} mode="date" prefix="Unreachable since " />
+                                </strong>
+                                <p className="line-clamp-2 [overflow-wrap:anywhere]" title={server.metrics_error}>
+                                    {server.metrics_error}
                                 </p>
-                            )}
-                        </div>
-                    )}
-                    <div className={cn('flex flex-col gap-[7px]', server.role === 'database' && 'mt-3')}>
-                        <MiniMeter href={`/servers/${server.id}`} label="CPU" icon="cpu" percent={server.cpu_percent} />
-                        <MiniMeter
-                            href={`/servers/${server.id}`}
-                            label="MEM"
-                            icon="memory"
-                            percent={server.mem_used_percent}
-                        />
-                        <MiniMeter
-                            href={`/servers/${server.id}`}
-                            label="DISK"
-                            icon="disk"
-                            percent={server.disk_used_percent}
-                        />
-                        <p className="touch-only text-[11px] text-fg-muted">
-                            CPU, memory and disk usage. A dash means no measurement.
-                        </p>
+                            </div>
+                        ) : failed || settingUp ? (
+                            <>
+                                <p
+                                    className={cn(
+                                        'rounded-md px-2.5 py-2 text-[12px]',
+                                        failed ? 'bg-danger-muted text-danger-fg' : 'bg-info-muted text-info-fg',
+                                    )}
+                                >
+                                    {failed ? 'Setup failed at' : 'Setting up ·'} step {Math.min(done + 1, total)}/
+                                    {total} · {step}
+                                </p>
+                                <SetupBar total={total} done={done} failed={failed} />
+                            </>
+                        ) : (
+                            <>
+                                <MiniMeter
+                                    href={`/servers/${server.id}`}
+                                    label="CPU"
+                                    icon="cpu"
+                                    percent={server.cpu_percent}
+                                    amount={server.cpus ? `${formatNumber(server.cpus)} vCPU` : undefined}
+                                />
+                                <MiniMeter
+                                    href={`/servers/${server.id}`}
+                                    label="MEM"
+                                    icon="memory"
+                                    percent={server.mem_used_percent}
+                                    amount={server.mem_bytes ? formatMemoryUse(server.mem_bytes) : undefined}
+                                />
+                                <MiniMeter
+                                    href={`/servers/${server.id}`}
+                                    label="DISK"
+                                    icon="disk"
+                                    percent={server.disk_used_percent}
+                                    amount={server.disk_bytes ? formatDiskUse(server.disk_bytes) : undefined}
+                                />
+                                {!allMeasured && (
+                                    <p className="touch-only text-[11px] text-fg-muted">A dash means no measurement.</p>
+                                )}
+                            </>
+                        )}
                     </div>
-                    <div className="mt-auto flex justify-between gap-2 pt-3 font-mono text-[10.5px] text-fg-subtle">
+                    <div className="relative z-10 mt-3 border-t border-line pt-1.5 text-[12px]">
+                        {Boolean(server.open_alerts?.length) && (
+                            <p className="flex min-h-7 items-center font-medium text-attention-fg">
+                                Open alerts · {server.open_alerts?.join(' · ')}
+                            </p>
+                        )}
+                        {server.role === 'database' ? (
+                            <p className="flex h-7 items-center gap-2 text-fg-muted">
+                                <Icon name="database" size={15} className="text-fg-2" />
+                                <span className="flex-1 font-medium text-fg">
+                                    {plural(server.database_count ?? 0, 'database')}
+                                </span>
+                                {users > 0 && `used by ${plural(users, 'site')}`}
+                            </p>
+                        ) : cells.length > 0 ? (
+                            <ServerSites server={server} cells={cells} />
+                        ) : (
+                            <p className="flex h-7 items-center text-fg-subtle">
+                                {server.status === 'ready' ? 'No sites yet.' : 'Sites can move in once it is set up.'}
+                            </p>
+                        )}
+                    </div>
+                    <div className="mt-auto flex flex-wrap justify-between gap-x-2 pt-2.5 font-mono text-[10.5px] text-fg-subtle">
                         <span>
                             {measured && server.metrics_at ? (
                                 <Time at={server.metrics_at} prefix="measured " />
@@ -464,6 +557,19 @@ export function ServerCard({
                             )}
                         </span>
                         {server.reboot_required && <span className="text-attention-fg">reboot needed</span>}
+                        {server.agent_version && (
+                            <span
+                                className={cn(server.agent_needs_attention && 'text-attention-fg')}
+                                title={
+                                    server.agent_needs_attention
+                                        ? 'sokmo-agent needs attention: open the server to see why.'
+                                        : 'sokmo-agent on this server, kept current automatically.'
+                                }
+                            >
+                                agent {server.agent_version}
+                                {server.agent_needs_attention && <span className="sr-only"> needs attention</span>}
+                            </span>
+                        )}
                     </div>
                 </>
             )}

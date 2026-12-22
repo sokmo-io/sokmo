@@ -129,13 +129,13 @@ it('pairs the sign-in column with what Sokmo does, not a decorative fleet', () =
     expect(html).not.toContain('Example fleet');
     expect(html).toContain('max-w-[380px]');
 });
-it.each([1, 5, 6])('keeps named rows through five sites on the shared server card (%i sites)', (count) => {
+it.each([1, 3, 4, 200])('names up to three sites on a server card and counts the rest (%i sites)', (count) => {
     const sites = Array.from({ length: count }, (_, i) => ({
         id: String(i),
         name: 'Site ' + i,
         domain: 'site' + i + '.test',
         runtime: 'go' as const,
-        status: 'up' as const,
+        status: i === count - 1 && count > 3 ? ('down' as const) : ('up' as const),
         response_ms: 41,
     }));
     const html = render(
@@ -153,6 +153,9 @@ it.each([1, 5, 6])('keeps named rows through five sites on the shared server car
             }}
         />,
     );
-    expect(html.includes('href="/sites/0"')).toBe(count <= 5);
-    expect(html.includes('Sites on web')).toBe(count > 5);
+    expect(html.includes('href="/sites/0"')).toBe(count <= 3);
+    expect(html.includes(`Sites on web: 1 down, ${count - 1} healthy`)).toBe(count > 3);
+    expect(html.includes(`See all ${count} sites`)).toBe(count > 3);
+    expect(html).toContain(`href="/sites/${count - 1}"`);
+    expect(html.match(/href="\/sites\/\d/g)).toHaveLength(count > 3 ? 1 : count);
 });

@@ -17,7 +17,9 @@ import {
     formatElapsed,
     formatLatency,
     formatLoad,
+    formatDiskUse,
     formatMemory,
+    formatMemoryUse,
     formatNumber,
     formatPercent,
     formatServerSize,
@@ -88,6 +90,14 @@ describe('numbers', () => {
             'memory and disk',
             'CPU, memory, and disk',
         ]);
+    });
+
+    it('shows used and total in one unit', () => {
+        const gib = 1024 ** 3;
+        expect(plain(formatDiskUse([10_120_000_000, 25_200_000_000]))).toBe('10.1 / 25.2 GB');
+        expect(plain(formatDiskUse([900_000_000, 640_000_000_000]))).toBe('0.9 / 640 GB');
+        expect(plain(formatMemoryUse([1.44 * gib, 1.9 * gib]))).toBe('1.4 / 1.9 GiB');
+        expect(plain(formatMemoryUse([385 * 1024 ** 2, 961 * 1024 ** 2]))).toBe('385 / 961 MiB');
     });
 
     it('picks the plural by rule', () => {
