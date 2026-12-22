@@ -625,18 +625,25 @@ echo "$desired""#
         let script = include_str!("../../../ops/provision/06-firewall.sh");
         let rules = script.split_once("# Rules first").unwrap().1;
         let rules = &rules[rules.find("for port in").unwrap()..rules.find("ufw --force enable").unwrap()];
-        for role in [ProvisionRole::AppDatabase, ProvisionRole::App, ProvisionRole::Database] {
+        for (role, already_set) in [
+            (ProvisionRole::AppDatabase, false),
+            (ProvisionRole::App, true),
+            (ProvisionRole::Database, false),
+        ] {
             let output = std::process::Command::new("bash")
                 .env("SOKMO_SERVER_ROLE", role.as_str())
                 .args([
                     "-c",
-                    &format!("set -eu\nssh_ports=(22)\nufw() {{ echo \"$*\" >&2; }}\n{rules}"),
+                    &format!(
+                        "set -eu\nssh_ports=(22)\nufw() {{ echo \"$*\" >&2; }}\ngrep() {{ {already_set}; }}\n{rules}"
+                    ),
                 ])
                 .output()
                 .unwrap();
             let log = String::from_utf8_lossy(&output.stderr);
             assert!(output.status.success(), "{log}");
-            assert!(log.contains("allow 22/tcp") && log.contains("default deny incoming"));
+            assert!(log.contains("allow 22/tcp"));
+            assert_eq!(log.contains("default deny incoming"), !already_set);
             assert!(!log.contains("5432"));
             for port in ["80/tcp", "443/tcp", "443/udp"] {
                 assert_eq!(log.contains(port), role != ProvisionRole::Database);
