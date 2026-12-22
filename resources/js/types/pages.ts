@@ -412,6 +412,8 @@ export interface SiteCreatePageProps {
     reserved_slugs: string[];
     reserved_names: string[];
     github_connected: boolean;
+    /** Whether the panel can create Laravel PHP sites. */
+    php_sites?: boolean;
     servers: ServerOption[];
 }
 

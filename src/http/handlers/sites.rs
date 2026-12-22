@@ -416,6 +416,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         "Sites/Create",
         props! {
             servers, has_database_servers, database_servers, github_connected, site_names,
+            php_sites => crate::actions::sites::PHP_SITES,
             reserved_slugs => crate::support::site_name::RESERVED,
             reserved_names => sokmo_engine::target::RESERVED_NAMES
         },

@@ -25,7 +25,7 @@ pub async fn show(
     Ok(Json(match query.branch {
         None => json!({ "branches": github.branches(site.team_id, &site.repository).await? }),
         Some(branch) => {
-            let found = Box::pin(github.inspect(site.team_id, &site.repository, &branch)).await?;
+            let found = github.build_workflow(site.team_id, &site.repository, &branch).await?;
             json!({
                 "workflow": found.workflow, "file": found.workflow_file, "builds_branch": found.builds_branch,
             })

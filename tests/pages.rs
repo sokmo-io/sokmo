@@ -248,6 +248,7 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
         .assert_ok()
         .assert_inertia()
         .component("Sites/Create")
+        .equals("php_sites", false)
         .has_count("servers", 2)
         .first("servers", |server| {
             server

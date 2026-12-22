@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use laravel::{cache, prelude::*};
 use serde::{Deserialize, Serialize};
 use sokmo_github::{AccessibleRepository, AppAuth, RepoName, Secret, TokenRequest};
@@ -7,6 +5,7 @@ use sokmo_github::{AccessibleRepository, AppAuth, RepoName, Secret, TokenRequest
 use super::{GitHub, GitHubApp};
 use crate::actions::failed_builds::FailedRun;
 use crate::models::Runtime;
+use crate::services::recognise::{self, Answer, Entry, Files, Kind, Project, Repository, recognise};
 
 #[derive(Serialize, Deserialize)]
 pub struct Catalog {
@@ -24,6 +23,58 @@ pub struct Detection {
     pub workflow_file: Option<String>,
     /// Whether a push to the branch starts it. `None` when Sokmo cannot tell.
     pub builds_branch: Option<bool>,
+    /// The binary's name again, with the file that says it.
+    pub program: Answer<String>,
+    /// `None` when the repository could not be read.
+    pub project: Option<Project>,
+}
+
+/// One branch of a repository on GitHub.
+struct Branch<'a> {
+    github: &'a GitHub,
+    token: &'a Secret,
+    repo: &'a RepoName,
+    branch: &'a str,
+}
+
+impl Detection {
+    fn with(mut self, workflow: Option<Option<Workflow>>) -> Self {
+        self.workflow = workflow.as_ref().map(Option::is_some);
+        // The build workflow names the file it uploads, so its BINARY_NAME wins over a guess
+        // from go.mod or Cargo.toml: a mismatch would fail the first deploy.
+        if let Some(workflow) = workflow.flatten() {
+            if let Some(binary) = workflow.binary {
+                let file = format!(".github/workflows/{}", workflow.file);
+                self.program = Answer::found(binary, file);
+            }
+            self.workflow_file = Some(workflow.file);
+            self.builds_branch = workflow.builds_branch;
+        }
+        self.binary = self.program.value.clone();
+        self
+    }
+}
+
+impl Repository for Branch<'_> {
+    async fn list(&self, folder: &[&str]) -> laravel::Result<Vec<Entry>> {
+        let client = &self.github.client;
+        let entries = client.directory(self.token, self.repo, self.branch, folder).await;
+        let entries = entries.map_err(unavailable)?.into_iter();
+        Ok(entries
+            .filter(|entry| matches!(entry.kind.as_str(), "file" | "dir"))
+            .map(|entry| Entry {
+                folder: entry.kind == "dir",
+                name: entry.name,
+                size: entry.size,
+            })
+            .collect())
+    }
+
+    async fn text(&self, path: &[&str]) -> laravel::Result<Option<String>> {
+        let client = &self.github.client;
+        let text = client.text_file(self.token, self.repo, self.branch, path).await;
+        text.map_err(unavailable)
+    }
 }
 
 struct Workflow {
@@ -128,21 +179,28 @@ impl GitHub {
 
     pub async fn inspect(&self, team: u64, name: &str, branch: &str) -> laravel::Result<Detection> {
         let (repo, token) = self.source(team, name).await?;
-        let (detected, workflow) = tokio::join!(
-            tokio::time::timeout(Duration::from_secs(8), self.project(&token, &repo, branch)),
-            tokio::time::timeout(Duration::from_secs(8), self.workflow(&token, &repo, branch))
-        );
-        let mut detected = detected.unwrap_or_default();
-        let workflow = workflow.ok().and_then(Result::ok);
-        detected.workflow = workflow.as_ref().map(Option::is_some);
-        // The build workflow names the file it uploads, so its BINARY_NAME wins over a guess
-        // from go.mod or Cargo.toml: a mismatch would fail the first deploy.
-        if let Some(workflow) = workflow.flatten() {
-            detected.binary = workflow.binary.or(detected.binary);
-            detected.workflow_file = Some(workflow.file);
-            detected.builds_branch = workflow.builds_branch;
-        }
-        Ok(detected)
+        let source = Branch {
+            github: self,
+            token: &token,
+            repo: &repo,
+            branch,
+        };
+        let (files, workflow) = tokio::join!(recognise::read(&source), self.workflow_in_time(&token, &repo, branch));
+        let detected = files.map(|files| detect(&files)).unwrap_or_default();
+        Ok(detected.with(workflow))
+    }
+
+    /// Only the build workflow of a branch, for a site that is already there.
+    pub async fn build_workflow(&self, team: u64, name: &str, branch: &str) -> laravel::Result<Detection> {
+        let (repo, token) = self.source(team, name).await?;
+        let workflow = self.workflow_in_time(&token, &repo, branch).await;
+        Ok(Detection::default().with(workflow))
+    }
+
+    /// `None` when GitHub did not answer, `Some(None)` when the branch has no such workflow.
+    async fn workflow_in_time(&self, token: &Secret, repo: &RepoName, branch: &str) -> Option<Option<Workflow>> {
+        let workflow = self.workflow(token, repo, branch);
+        tokio::time::timeout(recognise::TIME, workflow).await.ok()?.ok()
     }
 
     /// Whether the run's workflow, as it was at the commit it ran, uploads a Sokmo release.
@@ -160,30 +218,6 @@ impl GitHub {
         let path = [".github", "workflows", &run.workflow];
         let yaml = self.client.text_file(&token.token, &repo, &run.sha, &path).await?;
         Ok(yaml.is_some_and(|yaml| uploads_release(&yaml)))
-    }
-
-    async fn project(&self, token: &Secret, repo: &RepoName, branch: &str) -> Detection {
-        if let Ok(Some(cargo)) = self.client.text_file(token, repo, branch, &["Cargo.toml"]).await {
-            return Detection {
-                runtime: Some(Runtime::Rust),
-                binary: rust_binary(&cargo),
-                ..Default::default()
-            };
-        }
-        let Ok(Some(module)) = self.client.text_file(token, repo, branch, &["go.mod"]).await else {
-            return Detection::default();
-        };
-        let commands = self
-            .client
-            .directory(token, repo, branch, &["cmd"])
-            .await
-            .unwrap_or_default();
-        let directories = commands
-            .into_iter()
-            .filter(|e| e.kind == "dir")
-            .map(|e| e.name)
-            .collect::<Vec<_>>();
-        go_project(&module, &directories)
     }
 
     /// The workflow that uploads a Sokmo release, if there is one.
@@ -216,6 +250,37 @@ impl GitHub {
         }
         Ok(None)
     }
+}
+
+fn detect(files: &Files) -> Detection {
+    let now = laravel::now().timestamp().in_tz("UTC");
+    let now = now.map(|now| now.date()).unwrap_or_default();
+    let today = (
+        now.year().unsigned_abs(),
+        now.month().unsigned_abs(),
+        now.day().unsigned_abs(),
+    );
+    let project = recognise(files, today);
+    let cargo = files.text("Cargo.toml");
+    let module = files.text("go.mod");
+    // Without Laravel these still help a person to fill in the form.
+    let mut detected = match (project.kind.value, cargo, module) {
+        (Some(Kind::LaravelPhp), ..) => Detection {
+            runtime: Some(Runtime::Php),
+            ..Default::default()
+        },
+        (Some(Kind::LaravelRust) | None, Some(cargo), _) => Detection {
+            runtime: Some(Runtime::Rust),
+            program: rust_binary(cargo)
+                .map(|name| Answer::found(name, "Cargo.toml"))
+                .unwrap_or_default(),
+            ..Default::default()
+        },
+        (_, _, Some(module)) => go_project(module, &files.folders_in("cmd")),
+        _ => Detection::default(),
+    };
+    detected.project = Some(project);
+    detected
 }
 
 fn binary(name: &str) -> Option<String> {
@@ -335,7 +400,12 @@ fn go_project(module: &str, dirs: &[String]) -> Detection {
     };
     Detection {
         runtime: Some(Runtime::Go),
-        binary: command.clone().or(module),
+        // A Go build names its file on the command line, so this is only likely.
+        program: match (&command, module) {
+            (Some(command), _) => Answer::guessed(command.clone(), "cmd"),
+            (None, Some(module)) => Answer::guessed(module, "go.mod"),
+            (None, None) => Answer::default(),
+        },
         go_command: command,
         ..Default::default()
     }
@@ -462,9 +532,12 @@ mod tests {
     #[test]
     fn go_prefers_a_clear_command() {
         let module = "module example.com/team/shop\n";
-        assert_eq!(go_project(module, &[]).binary.as_deref(), Some("shop"));
+        assert_eq!(
+            go_project(module, &[]).program,
+            Answer::guessed("shop".into(), "go.mod")
+        );
         let project = go_project(module, &["server".into()]);
-        assert_eq!(project.binary.as_deref(), Some("server"));
+        assert_eq!(project.program, Answer::guessed("server".into(), "cmd"));
         assert_eq!(project.go_command.as_deref(), Some("server"));
     }
 

@@ -109,6 +109,7 @@ async fn repository_and_branch_pages_are_scoped_cached_and_refreshable(app: Appl
     );
 
     http.respond(201, TOKEN)
+        .respond(200, r#"[{"type":"file","name":"Cargo.toml","size":60}]"#)
         .respond(200, "[package]\nname='shop'\n[[bin]]\nname='release'")
         .respond(200, r#"[{"type":"file","name":"build.yml"}]"#)
         .respond(200, include_str!("../ops/github-actions/deploy-rust.yml"));
@@ -120,7 +121,7 @@ async fn repository_and_branch_pages_are_scoped_cached_and_refreshable(app: Appl
         .assert_ok()
         .assert_json(json!({"runtime":"rust","binary":"release","workflow":true}));
     assert!(
-        http.requests()[9]
+        http.requests()[10]
             .url
             .ends_with("/contents/.github/workflows/build.yml?ref=feature%2Fone")
     );
@@ -143,6 +144,64 @@ async fn repository_and_branch_pages_are_scoped_cached_and_refreshable(app: Appl
             "https://github.com/organizations/acme/settings/installations/77",
         );
     app.get(BRANCHES).acting_as(&user).await.assert_not_found();
+    Ok(())
+}
+
+const SOURCE: &str = "/sites/create/source?repository=acme%2Fshop&branch=trunk";
+
+#[laravel::test]
+async fn a_repository_says_what_the_app_is(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let http = Arc::new(FakeHttpClient::new());
+    app.swap(GitHub::fake(http.clone()));
+    let composer = r#"{"require":{"php":"^8.3 <8.5","laravel/framework":"^13.0","livewire/livewire":"^4.0"}}"#;
+    http.respond(201, TOKEN)
+        .respond(
+            200,
+            json!({"total_count":1,"repositories":[repo("acme/shop")]}).to_string(),
+        )
+        .respond(201, TOKEN)
+        .respond(
+            200,
+            json!([
+                {"type":"file","name":"composer.json","size":90},
+                {"type":"file","name":"composer.lock","size":9_000_000},
+                {"type":"file","name":".env","size":90},
+                {"type":"symlink","name":"go.mod","size":9},
+                {"type":"dir","name":"vendor","size":0},
+            ])
+            .to_string(),
+        )
+        .respond(200, composer)
+        .respond(404, "");
+    app.get(SOURCE).acting_as(&user).await.assert_ok().assert_json(json!({
+        "runtime": "php",
+        "binary": null,
+        "workflow": false,
+        "project": {
+            "kind": {"value": "laravel_php", "certainty": "found", "file": "composer.json"},
+            "laravel": {"value": "^13.0", "certainty": "guessed", "file": "composer.json"},
+            "frontend": {"value": {"pages": "livewire", "library": null}, "certainty": "found"},
+            "php": {"suggested": "8.4", "reason": "app"},
+            "unread": ["composer.lock"],
+        },
+    }));
+    // The names at the top, the one file that matters, and the workflows.
+    let asked: Vec<_> = http.requests()[3..].iter().map(|request| request.url.clone()).collect();
+    assert_eq!(asked.len(), 3);
+    assert!(asked[0].ends_with("/repos/acme/shop/contents?ref=trunk"));
+    assert!(asked[1].ends_with("/contents/composer.json?ref=trunk"));
+
+    // Without an answer, the page still gets one, and a person fills in the form.
+    http.respond(201, TOKEN).respond(500, "").respond(500, "");
+    app.get(SOURCE)
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("runtime", serde_json::Value::Null)
+        .assert_json_path("project", serde_json::Value::Null)
+        .assert_json_path("workflow", serde_json::Value::Null);
     Ok(())
 }
 

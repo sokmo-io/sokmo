@@ -7,6 +7,15 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Choose a repository and **Create a site** says what the app is, under "What we found": Laravel for Rust, Laravel for Go or
+Laravel PHP with its version, the program, the version of the build, Inertia, Livewire or Blade with React, Vue or Svelte,
+the package manager and Node, the database, the queue, scheduler, Horizon, Octane and Reverb, and the names in
+`.env.example` that only you can fill in. Each says which file it comes from, and a guess is called a guess. You can change
+the app and the program there; another branch is read again and keeps what you typed. A repository without Laravel gets a
+clear answer with what is missing, and when GitHub is slow or a file cannot be read you fill in the form yourself. Sokmo
+reads only a short list of files, never an `.env`, and runs nothing. For a Laravel PHP app it also suggests one PHP
+version with the reason, and says that it cannot run such a site yet.
+
 The menu is shorter to read. Sites, servers, projects, deploys and backups stand at the top without a heading, and what you
 set up once is under **Set up**: storage, GitHub, AI clients, notifications and status pages. "Agents" is now called **AI
 clients**, so nobody takes it for the Sokmo agent on a server. All addresses and shortcuts stay the same.
@@ -58,7 +67,7 @@ the keyboard focus goes to the setup. Overview says in words what an app may do,
 The first day is easier. Until the first deploy, a site's page shows a short list of what is left (setup, environment, domain,
 first deploy) instead of empty tiles, and there is no deploy button before the setup is done. The setup card says what it
 really waits for: the queue, the server, or you. A message says "Started" for work that only began, and where to follow it;
-"Done" now means done. Create a site begins with the web address, with the temporary address and the DNS record right below.
+"Done" now means done. Create a site asks for the web address first, with the temporary address and the DNS record right below.
 When the panel has no HTTPS address yet, Add a server says so as soon as it opens, with the setting, the file and the
 commands. In empty lists the next step is a normal button.
 

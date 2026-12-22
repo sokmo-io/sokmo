@@ -40,6 +40,9 @@ pub struct ContentEntry {
     /// GitHub's entry type, e.g. `dir` or `file`.
     #[serde(rename = "type")]
     pub kind: String,
+    /// The size of a file in bytes.
+    #[serde(default)]
+    pub size: Option<u64>,
 }
 
 impl<C: HttpClient> GitHubClient<C> {

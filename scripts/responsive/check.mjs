@@ -265,10 +265,11 @@ async function checkPage(tab, page, view, found) {
         writeFileSync(join(options.shots, `${file}.png`), Buffer.from(data, 'base64'));
     };
 
-    const changed = page.component || page.props || page.flash;
+    const changed = page.component || page.props || page.flash || page.answers;
     tab.page = changed ? page : null;
+    const asked = Object.keys(page.answers ?? {}).map((part) => ({ urlPattern: `*${part}*`, requestStage: 'Request' }));
     await tab.send(changed ? 'Fetch.enable' : 'Fetch.disable', {
-        ...(changed && { patterns: [{ resourceType: 'Document', requestStage: 'Response' }] }),
+        ...(changed && { patterns: [{ resourceType: 'Document', requestStage: 'Response' }, ...asked] }),
     });
     await tab.send('Network.clearBrowserCookies');
     if (!page.guest)
@@ -286,6 +287,11 @@ async function checkPage(tab, page, view, found) {
         add('', [{ kind: 'broken', el: page.path, detail: 'the page did not draw' }]);
         return;
     }
+    if (page.press)
+        await tab.evaluate(`(async () => {
+            [...document.querySelectorAll('main button')].find((button) => button.innerText.includes(${JSON.stringify(page.press)}))?.click();
+            await new Promise((r) => setTimeout(r, 800));
+        })()`);
     await picture('');
     add('', await measured());
 
@@ -337,7 +343,15 @@ const found = [];
 
 async function work(number) {
     const tab = await browser(`${process.env.AGENT_BROWSER_SESSION ?? 'sokmo-responsive'}-${number}`);
-    tab.on('Fetch.requestPaused', async ({ requestId, responseStatusCode, responseHeaders }) => {
+    tab.on('Fetch.requestPaused', async ({ requestId, request, responseStatusCode, responseHeaders }) => {
+        const answer = Object.entries(tab.page?.answers ?? {}).find(([part]) => request.url.includes(part));
+        if (answer && !responseStatusCode)
+            return tab.send('Fetch.fulfillRequest', {
+                requestId,
+                responseCode: 200,
+                responseHeaders: [{ name: 'content-type', value: 'application/json' }],
+                body: Buffer.from(JSON.stringify(answer[1])).toString('base64'),
+            });
         const { body, base64Encoded } = await tab.send('Fetch.getResponseBody', { requestId });
         const html = base64Encoded ? Buffer.from(body, 'base64').toString() : body;
         await tab.send('Fetch.fulfillRequest', {

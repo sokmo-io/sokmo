@@ -1,6 +1,6 @@
 # Rust, Go and PHP versions
 
-Your app is compiled in GitHub Actions, so its repository decides the version. There is no setting for it in the panel, and two sites on one server can use different versions.
+Your app is compiled in GitHub Actions, so its repository decides the version. There is no setting for it in the panel, and two sites on one server can use different versions. **Create a site** shows the version it found in the repository, and the file that says it.
 
 Sokmo shows the version of each release:
 
