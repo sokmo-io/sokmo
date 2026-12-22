@@ -19,7 +19,7 @@ use host::{Host, System, account, private_dir};
 use registry::{Record, check_files, render, validate};
 
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
-const LIMIT: u64 = 64 * 1024;
+const LIMIT: usize = 64 * 1024;
 /// Root-owned authorized_keys files, one per user, outside every home.
 const KEYS_DIR: &str = "/etc/ssh/sokmo/authorized_keys";
 
@@ -29,10 +29,10 @@ struct Credentials {
     password: String,
 }
 
-fn input(reader: impl Read) -> Result<Vec<u8>> {
+fn input(reader: impl Read, limit: usize) -> Result<Vec<u8>> {
     let mut data = Vec::new();
-    reader.take(LIMIT + 1).read_to_end(&mut data)?;
-    ensure!(data.len() <= LIMIT as usize, "Request exceeds 64 KiB");
+    reader.take(limit as u64 + 1).read_to_end(&mut data)?;
+    ensure!(data.len() <= limit, "Request exceeds {} KiB", limit / 1024);
     Ok(data)
 }
 
@@ -49,7 +49,11 @@ fn main() -> Result<()> {
     std::env::set_current_dir("/")?;
     let args: Vec<_> = std::env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
-    let data = input(io::stdin().lock())?;
+    let limit = match args.as_slice() {
+        ["job", "start"] => sokmo_engine::job::START_LIMIT,
+        _ => LIMIT,
+    };
+    let data = input(io::stdin().lock(), limit)?;
     // Bootstrap holds the main lock across apt. Its postinst takes only the configure lock.
     match args.as_slice() {
         ["version"] if data.is_empty() => {

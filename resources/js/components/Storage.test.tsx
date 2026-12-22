@@ -32,6 +32,7 @@ const backups: StorageConnection = {
     prefix: null,
     key_hint: '…WXYZ',
     tested_at: '2026-12-22T01:00:00Z',
+    backups: 0,
     test_error: 'There is no bucket named acme-files at this endpoint.',
 };
 

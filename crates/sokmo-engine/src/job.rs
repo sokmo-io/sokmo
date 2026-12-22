@@ -16,6 +16,15 @@ use crate::{RemoteCommand, ValidationError};
 /// The first sokmo-agent that runs jobs. An older one answers "Unknown operation".
 pub const JOB_AGENT: (u64, u64, u64) = (0, 11, 0);
 
+/// The first sokmo-agent that knows [`JobWork::BackUp`].
+pub const BACKUP_AGENT: (u64, u64, u64) = (0, 12, 0);
+
+/// The most parts one upload can have, by the rules of S3.
+pub const MAX_PARTS: usize = 10_000;
+
+/// How long the request of `job start` may be. A signature takes 67 bytes.
+pub const START_LIMIT: usize = 1024 * 1024;
+
 /// How old an ID may be when its job starts. It is far shorter than the time a status file is
 /// kept, so an ID whose file is gone can never run again.
 pub const JOB_ID_VALID: Duration = Duration::from_secs(24 * 60 * 60);
@@ -41,6 +50,58 @@ pub enum JobWork {
         /// The site's database on this server.
         database: DatabaseIdentity,
     },
+    /// Dump a site's database, encrypt it and send it to storage in parts. The panel finishes the
+    /// upload, so a job that is cut off never leaves a file that looks like a backup.
+    BackUp {
+        /// The site's database on this server.
+        database: DatabaseIdentity,
+        /// Where the backup goes, and who can open it.
+        upload: Upload,
+    },
+}
+
+/// An upload the panel opened. It lets the server write parts of this one object and nothing else.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Upload {
+    /// The age public key to encrypt for.
+    pub recipient: String,
+    /// The signed URL that all parts share, without the part number and the signature.
+    pub url: String,
+    /// The size of every part but the last.
+    pub part_mib: u32,
+    /// One signature per part, in order.
+    pub signatures: Vec<String>,
+}
+
+impl Upload {
+    /// Where to `PUT` a part, counted from 1. `None` when the panel signed fewer.
+    pub fn part_url(&self, number: usize) -> Option<String> {
+        let signature = self.signatures.get(number.checked_sub(1)?)?;
+        Some(format!("{}&partNumber={number}&X-Amz-Signature={signature}", self.url))
+    }
+
+    /// The URL and signatures end up in curl's settings, where a quote or a line break would add one.
+    fn valid(&self) -> bool {
+        let recipient = self
+            .recipient
+            .strip_prefix("age1")
+            .is_some_and(|key| key.len() == 58 && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()));
+        let url = (self.url.starts_with("https://") || self.url.starts_with("http://"))
+            && self.url.len() <= 4096
+            && self.url.contains('?')
+            && self
+                .url
+                .bytes()
+                .all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'\\'));
+        recipient
+            && url
+            && (5..=128).contains(&self.part_mib)
+            && (1..=MAX_PARTS).contains(&self.signatures.len())
+            && self.signatures.iter().all(|signature| {
+                signature.len() == 64 && signature.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            })
+    }
 }
 
 /// The kind of a job, without its settings.
@@ -49,6 +110,8 @@ pub enum JobWork {
 pub enum JobKind {
     /// See [`JobWork::MeasureDump`].
     MeasureDump,
+    /// See [`JobWork::BackUp`].
+    BackUp,
 }
 
 impl JobWork {
@@ -56,6 +119,14 @@ impl JobWork {
     pub fn kind(&self) -> JobKind {
         match self {
             Self::MeasureDump { .. } => JobKind::MeasureDump,
+            Self::BackUp { .. } => JobKind::BackUp,
+        }
+    }
+
+    /// The database it reads.
+    pub fn database(&self) -> &DatabaseIdentity {
+        match self {
+            Self::MeasureDump { database } | Self::BackUp { database, .. } => database,
         }
     }
 }
@@ -89,13 +160,18 @@ impl JobRequest {
             memory_mib,
             file_mib,
         } = self.limits;
-        let JobWork::MeasureDump { database } = &self.work;
+        let database = self.work.database();
+        let upload = match &self.work {
+            JobWork::MeasureDump { .. } => true,
+            JobWork::BackUp { upload, .. } => upload.valid(),
+        };
         let valid = job_id_time(&self.id).is_some()
             && (60..=24 * 60 * 60).contains(&seconds)
             && (64..=4096).contains(&memory_mib)
             && (1..=1024).contains(&file_mib)
             && crate::database::is_identifier(&database.name)
-            && crate::database::valid_owner(&database.owner);
+            && crate::database::valid_owner(&database.owner)
+            && upload;
         if valid { Ok(()) } else { Err(ValidationError::Job) }
     }
 }
@@ -148,6 +224,12 @@ pub enum JobProblem {
     DumpFailed,
     /// Another session held a lock on a table for too long.
     TableLocked,
+    /// Storage said no to a part, and will say it again.
+    UploadRefused,
+    /// Storage could not be reached or had an error, also after several tries.
+    UploadFailed,
+    /// The backup needs more parts than the panel signed.
+    TooLarge,
     /// It reached [`JobLimits::seconds`].
     TimeLimit,
     /// It reached [`JobLimits::memory_mib`].
@@ -163,6 +245,9 @@ impl JobProblem {
             Self::NotStarted => "The server could not start the job.",
             Self::DumpFailed => "pg_dump stopped with an error. Check that PostgreSQL is running.",
             Self::TableLocked => "A table stayed locked by another session, such as a migration.",
+            Self::UploadRefused => "The storage service refused the upload. Test the storage connection.",
+            Self::UploadFailed => "The server could not send the backup to storage, also after several tries.",
+            Self::TooLarge => "The database grew too much during the backup. Try again.",
             Self::TimeLimit => "It took longer than its time limit.",
             Self::MemoryLimit => "It needed more memory than its limit.",
             Self::Interrupted => "It was cut off, for example by a server restart.",
@@ -187,8 +272,11 @@ pub struct JobStatus {
     pub updated_at: u64,
     /// Set once the state is final.
     pub finished_at: Option<u64>,
-    /// The size of the compressed dump so far.
+    /// The size of the compressed dump so far. For a backup, what storage has accepted so far.
     pub bytes: u64,
+    /// The major version of the PostgreSQL that made the dump. It restores into this one or newer.
+    #[serde(default)]
+    pub postgres: Option<u16>,
     /// Set when the job failed.
     pub problem: Option<JobProblem>,
 }
@@ -305,13 +393,73 @@ mod tests {
         assert!(change(|r| r.limits.memory_mib = 0));
         assert!(change(|r| r.limits.file_mib = 1025));
         assert!(change(|r| {
-            let JobWork::MeasureDump { database } = &mut r.work;
-            database.name = "shop host=203.0.113.9".into();
+            r.work = JobWork::MeasureDump {
+                database: DatabaseIdentity {
+                    name: "shop host=203.0.113.9".into(),
+                    owner: "owner-1".into(),
+                },
+            };
         }));
         assert!(change(|r| {
-            let JobWork::MeasureDump { database } = &mut r.work;
-            database.owner = "'".into();
+            r.work = JobWork::MeasureDump {
+                database: DatabaseIdentity {
+                    name: "shop".into(),
+                    owner: "'".into(),
+                },
+            };
         }));
+    }
+
+    #[test]
+    fn an_upload_cannot_add_settings_and_fits_the_agents_limit() {
+        let backup = |edit: fn(&mut Upload)| {
+            let mut upload = Upload {
+                recipient: format!("age1{}", "q".repeat(58)),
+                url: "https://s3.example.com/acme/shop.dump.age?uploadId=u&X-Amz-Expires=86400".into(),
+                part_mib: 16,
+                signatures: vec!["0a".repeat(32); MAX_PARTS],
+            };
+            edit(&mut upload);
+            start(&JobRequest {
+                work: JobWork::BackUp {
+                    database: request().work.database().clone(),
+                    upload,
+                },
+                ..request()
+            })
+        };
+        let largest = backup(|u| u.url += &"a".repeat(4000)).unwrap().stdin.unwrap();
+        assert!(largest.len() < START_LIMIT, "{}", largest.len());
+
+        let bad: [fn(&mut Upload); 12] = [
+            |u| u.url += "\"\nurl = \"file:///etc/shadow",
+            |u| u.url += "\\",
+            |u| u.url += " ",
+            |u| u.url = u.url.replace("https", "file"),
+            |u| u.url = "https://s3.example.com/acme".into(),
+            |u| u.signatures[1] = "\"".repeat(64),
+            |u| u.signatures[1].truncate(63),
+            |u| u.signatures.push("0a".repeat(32)),
+            |u| u.signatures.clear(),
+            |u| u.recipient = "AGE-SECRET-KEY-1".into(),
+            |u| u.part_mib = 4,
+            |u| u.part_mib = 129,
+        ];
+        for (at, edit) in bad.into_iter().enumerate() {
+            assert!(backup(edit).is_err(), "{at}");
+        }
+
+        let upload = Upload {
+            recipient: String::new(),
+            url: "https://s3.example.com/a?uploadId=u".into(),
+            part_mib: 16,
+            signatures: vec!["aa".into(), "bb".into()],
+        };
+        assert_eq!(
+            upload.part_url(2).as_deref(),
+            Some("https://s3.example.com/a?uploadId=u&partNumber=2&X-Amz-Signature=bb")
+        );
+        assert_eq!((upload.part_url(0), upload.part_url(3)), (None, None));
     }
 
     #[test]
@@ -325,6 +473,7 @@ mod tests {
             updated_at: 2,
             finished_at: Some(2),
             bytes: 3,
+            postgres: Some(18),
             problem: Some(JobProblem::TimeLimit),
         };
         for answer in [

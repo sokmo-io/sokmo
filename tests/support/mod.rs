@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod s3;
+
 use std::sync::Arc;
 
 use app::actions::deployments::{self, Actor};

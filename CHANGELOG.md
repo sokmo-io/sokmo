@@ -7,6 +7,13 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Back up a site's database to your own bucket, from the new Backups tab of a site. The server encrypts the backup before it
+leaves and sends it straight to the bucket; storage keys never reach the server. The owner downloads the backup key first,
+because only that key opens the backups. A deploy goes before a backup, and a failed backup leaves nothing behind. The new
+Backups page lists the backups of all sites, also of removed ones, with the commands to restore one by hand. There is no
+schedule and no restore button yet, and the page says "not tested". A storage connection that holds backups cannot be
+removed. Servers need sokmo-agent 0.12.0. See [backups](docs/backups.md).
+
 Choose what each notification channel hears and when. A channel can take only warnings and problems, keep quiet hours in
 its own time zone, and get a daily summary. What waits during quiet hours arrives as one message; a site or server that is
 down is still reported at once, unless you choose otherwise. Press "I am on it" when something is down. If nobody does,
@@ -317,6 +324,13 @@ Work towards v0.1. Everything below has been tested end to end on DigitalOcean d
 
 The root program on every managed server. Servers update it from apt.sokmo.io; the panel updates a server that
 is older than the version it needs and records each update in the Diary.
+
+### 0.12.0 — 2026-12-22
+
+- New kind of job: `back_up` dumps a site's database, encrypts it for the team's public key and sends it to storage in
+  parts, with URLs the panel signed for this one upload. Nothing is written to the disk, and the server gets no storage key.
+- A part that fails is sent again up to four times. When storage refuses a part, the job ends at once.
+- `job start` accepts a request of up to 1 MiB. A job's status also says the PostgreSQL version.
 
 ### 0.11.0 — 2026-12-22
 

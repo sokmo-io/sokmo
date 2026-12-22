@@ -2,12 +2,12 @@ use std::fmt;
 
 use laravel::auth::{Access, policy};
 use laravel::crypt::Encrypted;
-use laravel::model::{BelongsTo, model};
+use laravel::model::{BelongsTo, HasMany, model};
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::models::{Team, TeamRole, User, team_access};
+use crate::models::{Backup, Team, TeamRole, User, team_access};
 
 /// A bucket on S3-compatible storage that the team connected once, for its sites and backups.
 #[model(route_key = "public_id")]
@@ -34,6 +34,8 @@ pub struct StorageConnection {
 
     #[belongs_to]
     pub team: BelongsTo<Team>,
+    #[has_many]
+    pub backups: HasMany<Backup>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, laravel::db::Json)]

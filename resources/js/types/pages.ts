@@ -41,6 +41,8 @@ import type {
     StatusPageImage,
     StatusPageRow,
     StatusSiteOption,
+    Backup,
+    BackupKey,
     StorageConnection,
     StorageOption,
     Timestamp,
@@ -244,6 +246,32 @@ export interface SiteShowPageProps {
     env_keys?: EnvKey[];
     /** The team's buckets, for the Environment tab; empty for people who can't change settings. */
     storage_connections?: StorageOption[];
+    /** The Backups tab, loaded when it opens; null for a site without a database. */
+    backups?: SiteBackups | null;
+}
+
+export interface SiteBackups {
+    rows: Backup[];
+    /** The newest complete backup, also when it is too old for `rows`. */
+    last_good: Backup | null;
+    backup_key: BackupKey | null;
+    can_download_key: boolean;
+    /** The one the site used last comes first. */
+    storage: StorageOption[];
+    can_start: boolean;
+    can_manage: boolean;
+}
+
+export interface BackupsIndexPageProps {
+    backups: Backup[];
+    newer_page: string | null;
+    older_page: string | null;
+    backup_key: BackupKey | null;
+    /** Only the owner gets the key. */
+    can_download_key: boolean;
+    can_stop: boolean;
+    /** Download and delete. */
+    can_manage: boolean;
 }
 
 export interface SiteDatabase {
