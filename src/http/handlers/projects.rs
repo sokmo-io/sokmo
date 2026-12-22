@@ -281,15 +281,14 @@ pub async fn store(
 ) -> laravel::Result<Redirect> {
     user.authorize(ProjectPolicy::create, ()).await?;
     let name = input.name.trim();
-    Box::pin(db::transaction(async |_| {
+    let project = Box::pin(db::transaction(async |_| {
         Team::lock(user.current_team_id).await?;
         check_name(user.current_team_id, name, None).await?;
-        projects::create_project(&user, name).await?;
-        Ok(())
+        projects::create_project(&user, name).await
     }))
     .await?;
     inertia::flash("success", "Project created.")?;
-    Ok(redirect!(index))
+    Ok(redirect!(show, project))
 }
 
 pub async fn update(

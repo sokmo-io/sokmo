@@ -1005,3 +1005,37 @@ async fn a_draft_can_be_saved_and_published_at_once(app: Application) -> laravel
     );
     Ok(())
 }
+
+/// The page a site offers for "Tell visitors".
+async fn offered(app: &Application, user: &User, site: &Site) -> Value {
+    let response = app.get(format!("/sites/{}", site.public_id)).acting_as(user).await;
+    response.assert_ok();
+    response
+        .assert_inertia()
+        .prop("incident_page")
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+#[laravel::test]
+async fn a_site_offers_to_tell_visitors_only_on_a_published_page(app: Application) -> laravel::Result<()> {
+    for role in TeamRole::ALL {
+        let (user, team) = support::member(role).await?;
+        let (shop, _) = support::site_with_releases(&team, 1).await?;
+        let (blog, _) = support::site_with_releases(&team, 1).await?;
+        let mut page = page_for(&team, &[&shop]).await?;
+
+        let expected = if role.can_deploy() {
+            json!(page.public_id)
+        } else {
+            Value::Null
+        };
+        assert_eq!(offered(&app, &user, &shop).await, expected, "{role:?}");
+        assert_eq!(offered(&app, &user, &blog).await, Value::Null);
+
+        update!(page { published: false }).await?;
+        assert_eq!(offered(&app, &user, &shop).await, Value::Null);
+        StatusPage::query().delete().await?;
+    }
+    Ok(())
+}

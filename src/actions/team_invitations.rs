@@ -5,7 +5,6 @@
 //! [`team_members`](super::team_members) does, so a link is used once and never outlives the rights
 //! of the person who sent it.
 
-use laravel::config::mail::{Mail, MailerConfig};
 use laravel::db;
 use laravel::hash::Password;
 use laravel::mail::{self, Mailable, Message};
@@ -17,6 +16,7 @@ use serde_json::json;
 use super::oauth::issuer;
 use super::team_members::{refused, role_of};
 use crate::models::{AuditLog, Membership, Team, TeamInvitation, TeamRole, User};
+use crate::support::mail::mail_is_set_up;
 
 pub struct Issued {
     pub invitation: TeamInvitation,
@@ -234,25 +234,6 @@ pub enum Emailed {
     NotSetUp,
 }
 
-/// Whether email leaves this panel. The log mailer writes the whole email to the log, link included,
-/// so it must never get one, also not as the last mailer of a failover.
-pub fn mail_is_set_up() -> bool {
-    delivers(&laravel::config().mail)
-}
-
-fn delivers(mail: &Mail) -> bool {
-    let real = |name: &str| {
-        !matches!(
-            mail.mailers.get(name),
-            None | Some(MailerConfig::Log | MailerConfig::Failover(_))
-        )
-    };
-    match mail.mailers.get(&mail.default) {
-        Some(MailerConfig::Failover(failover)) => failover.mailers.iter().all(|name| real(name)),
-        _ => real(&mail.default),
-    }
-}
-
 /// Emails the link. Call it after the invitation is committed.
 pub async fn send(issued: &Issued, team: &Team, inviter: &User) -> Emailed {
     if !mail_is_set_up() {
@@ -297,34 +278,5 @@ impl Mailable for InvitationEmail {
                 self.link,
                 TeamInvitation::VALID_DAYS,
             )))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn mail(default: &str) -> Mail {
-        let mut mail = Mail {
-            default: default.into(),
-            ..Mail::default()
-        };
-        mail.add_mailer("real", MailerConfig::custom("smtp"));
-        mail.add_mailer("both", MailerConfig::failover(["real", "log"]));
-        mail.add_mailer("two", MailerConfig::failover(["real", "real"]));
-        mail
-    }
-
-    #[test]
-    fn an_email_never_goes_to_the_log_mailer() {
-        for (name, expected) in [
-            ("log", false),
-            ("both", false),
-            ("missing", false),
-            ("real", true),
-            ("two", true),
-        ] {
-            assert_eq!(delivers(&mail(name)), expected, "{name}");
-        }
     }
 }

@@ -104,7 +104,7 @@ export function stepCopy({ key, state, started, name = '' }: FirstRunStep, run: 
                 detail:
                     state === 'done'
                         ? 'You added a channel.'
-                        : 'Hear by email or chat when a site or server goes down.',
+                        : 'Get a message in your chat when a site or server goes down.',
                 action: 'Add a channel',
             };
         case 'storage':

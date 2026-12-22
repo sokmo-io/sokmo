@@ -141,7 +141,7 @@ const verbs: Record<string, Verb> = {
     'notification_channel.create': verb('added the notification channel', 'add the notification channel'),
     'notification_channel.update': verb('changed the notification channel', 'change the notification channel'),
     'notification_channel.delete': verb('removed the notification channel', 'remove the notification channel'),
-    'notification_channel.test': verb('sent a test message to', 'send a test message to'),
+    'notification_channel.test': verb('asked for a test message to', 'ask for a test message to'),
     'outage.react': verb('said “I am on it” for', 'say “I am on it” for'),
     'outage.withdraw': verb('is no longer on the outage of', 'take back “I am on it” for'),
     'panel.heartbeat.set': verb('set the sign of life to', 'set the sign of life to'),

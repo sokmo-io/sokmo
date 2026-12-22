@@ -328,6 +328,8 @@ export interface SiteShowPageProps {
     uptime_days: Array<{ date: string; percent: number | null }>;
     /** A status page that shows this site. */
     status_page?: string | null;
+    /** A published page with this site, for whoever may write its incidents. */
+    incident_page?: string | null;
     /** The latest deploy's steps, for the step timeline on the site page; empty before the first deploy. */
     latest_steps: DeploymentStep[];
     setup_stage?: string | null;
@@ -682,6 +684,8 @@ export interface NotificationsIndexPageProps {
     outages?: Outage[];
     /** Null for everyone but the panel's owner. */
     heartbeat?: Heartbeat | null;
+    /** Email leaves this panel. Without it, an email channel gets nothing. */
+    mail_ready?: boolean;
 }
 
 export type PanelUpdateStatus = 'waiting' | 'running' | 'succeeded' | 'failed' | 'cancelled';

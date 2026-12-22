@@ -1,6 +1,7 @@
 import { Link, usePage } from '@inertiajs/react';
 import { useState, type ReactNode } from 'react';
 
+import { AddSites } from '@/components/AddSites';
 import { backedUpWords } from '@/components/Backups';
 import { StatusPill } from '@/components/Badge';
 import { Button } from '@/components/Button';
@@ -109,9 +110,10 @@ const row = 'relative flex min-h-12 items-center gap-3 px-4 py-2 text-ui transit
 export default function ProjectShow(props: ProjectShowPageProps) {
     const { project, counts, servers, sites, deployments, status_page, backups, site_problems, site_problems_total } =
         props;
-    const { projects = [] } = usePage().props;
+    const { projects = [], fleet } = usePage().props;
     const { manage } = usePermissions();
     const [renaming, setRenaming] = useState(false);
+    const [adding, setAdding] = useState(false);
     const [removing, setRemoving] = useState(false);
 
     const busy = counts.sites_deploying > 0 || servers.some((server) => server.status === 'provisioning');
@@ -122,6 +124,9 @@ export default function ProjectShow(props: ProjectShowPageProps) {
     const problems = problemsOf(props);
     const unlisted = site_problems_total - site_problems.length;
     const several = projects.length > 1;
+    const team = fleet.counts;
+    const elsewhere = team ? team.sites_up + team.sites_down + team.sites_deploying + team.sites_waiting - total : 0;
+    const canAdd = manage && elsewhere > 0;
     const query = `?project=${project.id}`;
     const failing = problems.some((problem) => problem.tone === 'bad');
 
@@ -227,12 +232,23 @@ export default function ProjectShow(props: ProjectShowPageProps) {
                                     : undefined
                             }
                             actions={
-                                total > sites.length && (
-                                    <Link href={'/sites' + query} className="text-accent-fg hover:underline">
-                                        See all
-                                        <span className="sr-only"> sites of {project.name}</span>
-                                    </Link>
-                                )
+                                <>
+                                    {canAdd && total > 0 && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setAdding(true)}
+                                            className="tap-compact rounded-sm text-accent-fg hover:underline"
+                                        >
+                                            Add sites
+                                        </button>
+                                    )}
+                                    {total > sites.length && (
+                                        <Link href={'/sites' + query} className="text-accent-fg hover:underline">
+                                            See all
+                                            <span className="sr-only"> sites of {project.name}</span>
+                                        </Link>
+                                    )}
+                                </>
                             }
                         />
                         {sites.length === 0 ? (
@@ -242,15 +258,24 @@ export default function ProjectShow(props: ProjectShowPageProps) {
                                 level="h3"
                                 title="No sites yet"
                                 action={
-                                    manage && (
-                                        <EmptyStateAction href={'/sites/create' + query}>
-                                            Create a site
-                                        </EmptyStateAction>
+                                    canAdd ? (
+                                        <span className="flex flex-wrap justify-center gap-2">
+                                            <Button variant="default" href={'/sites/create' + query}>
+                                                Create a site
+                                            </Button>
+                                            <Button onClick={() => setAdding(true)}>Add sites</Button>
+                                        </span>
+                                    ) : (
+                                        manage && (
+                                            <EmptyStateAction href={'/sites/create' + query}>
+                                                Create a site
+                                            </EmptyStateAction>
+                                        )
                                     )
                                 }
                             >
-                                {several
-                                    ? 'Create one here, or select sites on the Sites page and move them.'
+                                {canAdd
+                                    ? 'Add sites you already have, or create a new one here.'
                                     : 'A site is an app from GitHub on a server of yours.'}
                             </EmptyState>
                         ) : (
@@ -409,6 +434,7 @@ export default function ProjectShow(props: ProjectShowPageProps) {
                 </div>
             </div>
 
+            <AddSites open={adding} project={project} close={() => setAdding(false)} />
             <ProjectDialog open={renaming} project={project} close={() => setRenaming(false)} />
             <DeleteProject project={removing ? project : null} close={() => setRemoving(false)} />
         </>

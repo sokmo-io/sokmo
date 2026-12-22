@@ -20,7 +20,7 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
     {
         label: 'Account',
         pages: [
-            { label: 'Profile', href: '/settings/profile', icon: 'user', keywords: 'account email name' },
+            { label: 'Profile', href: '/settings/profile', icon: 'user', keywords: 'account email name user password' },
             {
                 label: 'Security',
                 href: '/settings/security',
@@ -31,15 +31,20 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
                 label: 'SSH keys',
                 href: '/settings/ssh-keys',
                 icon: 'ssh-key',
-                keywords: 'ssh public key developer access login terminal',
+                keywords: 'public developer access login terminal ftp sftp',
             },
         ],
     },
     {
         label: 'Workspace',
         pages: [
-            { label: 'Team', href: '/settings/team', icon: 'team', keywords: 'members roles' },
-            { label: 'About', href: '/settings/about', icon: 'book', keywords: 'panel version credits licenses' },
+            { label: 'Team', href: '/settings/team', icon: 'team', keywords: 'member role user people invite' },
+            {
+                label: 'About',
+                href: '/settings/about',
+                icon: 'book',
+                keywords: 'panel version update credits licenses',
+            },
         ],
     },
 ];

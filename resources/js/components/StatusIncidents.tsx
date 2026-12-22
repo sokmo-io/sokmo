@@ -1,5 +1,5 @@
 import { useForm } from '@inertiajs/react';
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
@@ -18,7 +18,7 @@ import { compact } from '@/lib/validate';
 import type { IncidentNote, IncidentState, SiteIncident, StatusPageDetail } from '@/types/models';
 
 type Task =
-    | { kind: 'open' }
+    | { kind: 'open'; site?: string }
     | { kind: 'note'; incident: SiteIncident }
     | { kind: 'edit-note'; incident: SiteIncident; note: IncidentNote }
     | { kind: 'rename'; incident: SiteIncident }
@@ -36,6 +36,20 @@ export function StatusIncidents({
     canDeploy: boolean;
 }) {
     const [task, setTask] = useState<Task | null>(null);
+
+    // "Tell visitors" on a site that is down hands over here: `?tell=<site>`, dropped once used.
+    useEffect(() => {
+        const url = new URL(window.location.href);
+        const site = url.searchParams.get('tell');
+        if (!site) return;
+        url.searchParams.delete('tell');
+        window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+        if (!canDeploy || !page.sites.some(({ id }) => id === site)) return;
+        // The checks open an incident by themselves, so there is usually one to add words to.
+        const incident = incidents.find(({ site_id, ended_at }) => site_id === site && ended_at === null);
+        setTask(incident ? { kind: 'note', incident } : { kind: 'open', site });
+        // Read once, when the page opens.
+    }, []);
 
     return (
         <Card as="section" aria-labelledby="incidents-title">
@@ -234,7 +248,7 @@ function TaskForm({
             : STATES;
     const last = incident?.state === 'ongoing' ? 'investigating' : incident?.state;
     const form = useForm<TaskFields>({
-        site: page.sites[0]?.id ?? '',
+        site: (task.kind === 'open' && task.site) || (page.sites[0]?.id ?? ''),
         title: task.kind === 'rename' ? task.incident.title : '',
         state: last && states.includes(last) ? last : states[0],
         body: task.kind === 'edit-note' ? task.note.body : '',

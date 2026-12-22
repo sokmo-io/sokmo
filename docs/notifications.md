@@ -8,6 +8,9 @@ Sokmo tells your team when a site or server is down, a deploy fails or a disk fi
 A channel is one place that gets messages: a webhook, Slack, Discord, Telegram or an email address. Each channel has its
 own settings, so a quiet room and a loud one can live side by side. Press **Send test** after a change.
 
+Email needs a mail server for the panel, and a new panel has none. The page says so on every email channel, and nothing
+is sent there until you [set one up](mail.md). The other kinds work at once.
+
 | Setting | What it does | Default |
 |---|---|---|
 | What it hears about | The events that send a message | Problems and what fixes them |
