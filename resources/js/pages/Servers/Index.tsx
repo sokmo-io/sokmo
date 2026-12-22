@@ -3,11 +3,13 @@ import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { SegBar } from '@/components/charts';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
+import { useFirstRun } from '@/components/FirstRun';
 import { PageHeader } from '@/components/PageHeader';
 import { byUrgency, ServerGroups, useServerGroups, siteRank } from '@/components/ServerRack';
 import { useCurrentProject } from '@/components/ProjectSwitcher';
 import { useListNav } from '@/hooks/useHotkeys';
 import { useLivePoll } from '@/hooks/useLivePoll';
+import { whoCan } from '@/lib/firstRun';
 import { plural } from '@/lib/format';
 import type { ServerSummary } from '@/types/models';
 import type { ServersIndexPageProps } from '@/types/pages';
@@ -23,6 +25,7 @@ function state(server: ServerSummary) {
 export default function ServersIndex({ servers }: ServersIndexPageProps) {
     const { manage } = usePermissions();
     const project = useCurrentProject();
+    const run = useFirstRun();
     const settingUp = servers.some((server) => server.status === 'provisioning');
     const groups = useServerGroups(byUrgency(servers));
     const ordered = groups.flatMap((group) => group.servers);
@@ -70,7 +73,7 @@ export default function ServersIndex({ servers }: ServersIndexPageProps) {
                 >
                     {manage
                         ? 'Connect a fresh Ubuntu 24.04 or 26.04 LTS server for sites, PostgreSQL or both.'
-                        : 'Ask an owner or admin to connect a server.'}
+                        : `Ask ${whoCan(run?.managers)} to connect a server.`}
                 </EmptyState>
             ) : (
                 <Card as="section" aria-labelledby="servers-title">

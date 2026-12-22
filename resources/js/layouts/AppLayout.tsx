@@ -133,7 +133,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
             <div className="app-height bg-canvas lg:flex">
                 <a
                     href="#main"
-                    className="fixed top-2 left-2 z-50 -translate-y-24 rounded-md bg-overlay px-3 py-2 text-sm font-medium shadow-overlay focus:translate-y-0"
+                    className="fixed top-2 left-2 z-50 flex -translate-y-24 items-center rounded-md bg-overlay px-3 py-2 text-sm font-medium shadow-overlay focus:translate-y-0"
                 >
                     Skip to content
                 </a>
@@ -363,7 +363,7 @@ function TopBar({ slotRef, title }: { slotRef: (element: HTMLElement | null) => 
                 className="ui-press flex h-8 w-[300px] shrink items-center gap-2 rounded-md border border-line bg-panel pr-1.5 pl-2.5 text-[12.5px] text-fg-muted hover:border-line-strong xl:w-[300px]"
             >
                 <Search size={16} aria-hidden="true" className="text-fg-2" />
-                <span className="truncate">Search sites, servers, deploys…</span>
+                <span className="trim-text truncate py-1">Search sites, servers, deploys…</span>
                 {shortcut && (
                     <kbd className="ml-auto rounded-[4px] border border-line-strong/60 bg-subtle px-[5px] py-0.5 font-mono text-[10.5px] text-fg-muted">
                         {shortcut}
@@ -377,8 +377,8 @@ function TopBar({ slotRef, title }: { slotRef: (element: HTMLElement | null) => 
                     aria-label={`${team.name}: ${state}. Open the overview`}
                 >
                     <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', look.dot, look.ring)} />
-                    <span className="truncate">{team.name}</span>
-                    <span className="num text-[11px] text-fg-muted">{state}</span>
+                    <span className="trim-text truncate py-1">{team.name}</span>
+                    <span className="trim-text num text-[11px] text-fg-muted">{state}</span>
                 </Link>
             )}
             <Tip text="Keyboard shortcuts and help">

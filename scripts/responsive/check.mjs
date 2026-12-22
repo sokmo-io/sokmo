@@ -278,9 +278,13 @@ async function checkPage(tab, page, view, found) {
 
 const started = Date.now();
 const all = pages(await signIn()).filter((page) => !options.page || new RegExp(options.page).test(page.name));
-const queue = views
-    .filter((view) => !options.view || options.view.split(',').includes(view.name))
-    .flatMap((view) => all.map((page) => ({ view, page })));
+const chosen = options.view?.split(',') ?? views.map((view) => view.name);
+const unknown = chosen.filter((name) => !views.some((view) => view.name === name));
+if (unknown.length) {
+    console.error(`No size ${unknown.join(', ')}. Choose from: ${views.map((view) => view.name).join(', ')}`);
+    process.exit(2);
+}
+const queue = views.filter((view) => chosen.includes(view.name)).flatMap((view) => all.map((page) => ({ view, page })));
 const jobs = queue.length;
 if (options.shots) mkdirSync(options.shots, { recursive: true });
 const found = [];

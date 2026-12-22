@@ -200,7 +200,7 @@ export function Editor({ id, published, initial, images: saved, address, options
                                     key === 'preview' && '@min-[54rem]:hidden',
                                 )}
                             >
-                                {label}
+                                <span className="trim-text">{label}</span>
                                 {wrong.has(key) && (
                                     <span className="size-1.5 rounded-full bg-danger-emphasis">
                                         <span className="sr-only">, has a problem</span>

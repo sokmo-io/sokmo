@@ -41,7 +41,7 @@ export function Segmented<T extends string>({
                             : 'text-fg-muted hover:text-fg',
                     )}
                 >
-                    {option.label}
+                    <span className="trim-text">{option.label}</span>
                 </button>
             ))}
         </div>

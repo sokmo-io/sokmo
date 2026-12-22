@@ -113,11 +113,11 @@ function Content({ icon, size, loading, loadingText, children }: ContentProps) {
                         </span>
                     </span>
                 ) : (
-                    <span>{children}</span>
+                    <span className="trim-text">{children}</span>
                 )
             ) : (
                 <span className="grid items-center">
-                    <span className={cn('[grid-area:1/1]', loading && 'invisible')}>{children}</span>
+                    <span className={cn('trim-text [grid-area:1/1]', loading && 'invisible')}>{children}</span>
                     <span
                         aria-hidden={!loading}
                         className={cn(
@@ -126,7 +126,7 @@ function Content({ icon, size, loading, loadingText, children }: ContentProps) {
                         )}
                     >
                         {!icon && <Spinner size={iconSize} />}
-                        {loadingText}
+                        <span className="trim-text">{loadingText}</span>
                     </span>
                 </span>
             )}

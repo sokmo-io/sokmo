@@ -579,6 +579,12 @@
 }
 
 /* The tabular numbers every table and meter uses. */
+/* The box ends at the capitals and the baseline, so what centres it centres the letters. A line box puts
+   small text up to 1.5px too high. Browsers without it keep the line box. */
+@utility trim-text {
+    text-box: trim-both cap alphabetic;
+}
+
 @utility nums {
     font-variant-numeric: tabular-nums lining-nums;
 }

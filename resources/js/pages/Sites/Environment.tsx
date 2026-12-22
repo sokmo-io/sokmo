@@ -604,7 +604,9 @@ export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase, stora
                                                 onChange={() => form.setData('type', option)}
                                             />
                                             {option === 'secret' && <Lock size={12} />}
-                                            {option === 'config' ? 'Config' : 'Secret'}
+                                            <span className="trim-text">
+                                                {option === 'config' ? 'Config' : 'Secret'}
+                                            </span>
                                         </label>
                                     ))}
                                 </div>
