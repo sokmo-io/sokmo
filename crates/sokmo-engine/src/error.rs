@@ -15,6 +15,9 @@ pub enum ValidationError {
     /// Site identity is invalid or reserved by the panel.
     #[error("Invalid site identity or reserved panel name")]
     Registration,
+    /// A job's ID, limits or database is not valid.
+    #[error("Invalid job")]
+    Job,
     /// An SSH public key is not one line of `type base64 [comment]` with a supported type.
     #[error("not a supported SSH public key: use one line such as ssh-ed25519 AAAA... name@laptop")]
     SshKey,

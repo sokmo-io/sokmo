@@ -2,6 +2,7 @@ import { useQueryParam } from '@/hooks/useQueryParam';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { BrandMark, ProviderMark, providerChoices, providerName } from '@/components/icons/Chips';
 import { RoleChoices } from '@/components/ServerRole';
+import { ServerSource } from '@/components/ServerSource';
 import type { ServerRole } from '@/types/models';
 import { Icon } from '@/components/Icon';
 import type { ReactNode } from 'react';
@@ -97,6 +98,7 @@ export default function ServersCreate({ postgres_versions, postgres_default }: S
                     </Context>
                 }
             >
+                <ServerSource current="existing" />
                 <Card>
                     <CardHeader title="Server details" icon="server" description="Connect an existing machine" />
                     <form

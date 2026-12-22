@@ -6,7 +6,9 @@ use laravel::time::Timestamp;
 
 use crate::actions::server_alerts;
 use crate::models::Site;
-use crate::notifications::{NotificationSettings, notify_quietly, site_down, site_recovered};
+use crate::notifications::{
+    NotificationSettings, Subject, notify_quietly, notify_with, outage_ended, outage_failed, site_down, site_recovered,
+};
 
 /// A site's run of failed checks, and whether the team has been told it is down.
 #[model(table = "site_monitors")]
@@ -67,7 +69,8 @@ async fn record(site: &Site, status_code: i32) -> laravel::Result<()> {
                 .failing_since
                 .or(monitor.down_since)
                 .map(|since| laravel::now().timestamp().duration_since(since).unsigned_abs());
-            notify_quietly(site_recovered(site, down_for)).await;
+            let told = outage_ended(Subject::Site(site)).await?;
+            Box::pin(notify_with(site_recovered(site, down_for), &told)).await?;
         }
 
         return Ok(());
@@ -90,10 +93,13 @@ async fn record(site: &Site, status_code: i32) -> laravel::Result<()> {
         }
     };
 
+    if monitor.down_since.is_some() {
+        return outage_failed(Subject::Site(site), failing_since).await;
+    }
     let threshold = NotificationSettings::current().down_after_checks.max(1);
     let threshold = i32::try_from(threshold).unwrap_or(i32::MAX);
     let failures = monitor.consecutive_failures.saturating_add(1);
-    if failures < threshold || monitor.down_since.is_some() || server_alerts::explains(site, failing_since).await? {
+    if failures < threshold || server_alerts::explains(site, failing_since).await? {
         return Ok(());
     }
     let opened = update!(this_site
@@ -104,6 +110,7 @@ async fn record(site: &Site, status_code: i32) -> laravel::Result<()> {
     .await?;
 
     if opened == 1 {
+        outage_failed(Subject::Site(site), failing_since).await?;
         notify_quietly(site_down(
             site,
             u32::try_from(failures).unwrap_or(u32::MAX),

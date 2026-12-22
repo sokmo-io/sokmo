@@ -49,6 +49,11 @@ pub struct Sokmo {
     /// so a team member cannot point the panel at its own network.
     #[env("SOKMO_STORAGE_ALLOW_PRIVATE_ENDPOINTS", default = false)]
     pub allow_private_storage: bool,
+
+    /// A stand-in for the DigitalOcean API (`SOKMO_DIGITALOCEAN_API`), to work on the panel without an
+    /// account. Read only when `APP_ENV` is `local` or `testing`.
+    #[env("SOKMO_DIGITALOCEAN_API")]
+    pub digitalocean_api: Option<String>,
 }
 
 impl Sokmo {

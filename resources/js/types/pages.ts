@@ -16,15 +16,18 @@ import type {
     EventTypeOption,
     FleetCountsProp,
     HealthCheck,
+    Heartbeat,
     ListedDeployment,
     LogLine,
     McpTool,
     NotificationChannel,
     NotificationDelivery,
+    Outage,
     OverviewSummary,
     ProvisionStep,
     PublicId,
     ServerDetail,
+    ServerRole,
     ServerMetrics,
     ServerOption,
     ServerSummary,
@@ -119,7 +122,50 @@ export interface ServersIndexPageProps {
     servers: ServerSummary[];
 }
 
+export interface DropletSize {
+    slug: string;
+    /** DigitalOcean's name for the kind of size, such as "Basic". */
+    family: string;
+    memory_mb: number;
+    vcpus: number;
+    disk_gb: number;
+    /** US dollars, with the digits DigitalOcean gave. */
+    price_monthly: string;
+    /** The regions that have it now. */
+    regions: string[];
+}
+
+export interface CreateDropletPageProps {
+    account: { token_hint: string | null; token_changed_at: string } | null;
+    scopes: string[];
+    /** Names this one order, so it can't create two droplets. */
+    attempt: string;
+    /** The failed droplet that this one takes the place of. */
+    again: {
+        server_id: PublicId;
+        name: string;
+        role: ServerRole;
+        postgres_version: number;
+        region: string;
+        image: string;
+    } | null;
+    postgres_versions: number[];
+    postgres_default: number;
+    /** Loads after the page; missing without an account. */
+    offer?: {
+        catalog: {
+            regions: { slug: string; name: string }[];
+            sizes: DropletSize[];
+            images: { slug: string; name: string }[];
+        } | null;
+        error: string | null;
+        token_problem: boolean;
+    };
+}
+
 export interface ServerShowPageProps {
+    /** Set while the team was told that it is down. */
+    outage?: Outage | null;
     database_sizes?: Record<string, number>;
     databases?: {
         name: string;
@@ -159,6 +205,8 @@ export interface SiteCreatePageProps {
 
 export interface SiteShowPageProps {
     site: SiteDetail;
+    /** Set while the team was told that it is down. */
+    outage?: Outage | null;
     deployments: DeploymentRow[];
     daemons: Daemon[];
     /** The last 60 health checks, oldest first. */
@@ -433,6 +481,10 @@ export interface NotificationsIndexPageProps {
     channel_types: ChannelTypeOption[];
     /** Owners and admins add, change and test channels; everyone else reads. */
     can_manage: boolean;
+    /** What is down now, oldest first. */
+    outages?: Outage[];
+    /** Null for everyone but the panel's owner. */
+    heartbeat?: Heartbeat | null;
 }
 
 export type PanelUpdateStatus = 'waiting' | 'running' | 'succeeded' | 'failed' | 'cancelled';

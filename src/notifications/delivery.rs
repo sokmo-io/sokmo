@@ -46,6 +46,10 @@ pub enum DeliveryStatus {
     /// The last attempt failed and another one is queued.
     Retrying,
     Failed,
+    /// Waits for the end of the channel's quiet hours.
+    Held,
+    /// Waited, and was sent as one line of a message that lists them all.
+    Grouped,
 }
 
 /// The wait before attempt `attempt + 1`: 30 seconds, 2 minutes, 10 minutes, then 30 minutes.
@@ -70,12 +74,23 @@ pub struct DeliverNotification {
 impl DeliverNotification {
     async fn handle(self, attempt: &Attempt, settings: Section<NotificationSettings>) -> laravel::Result<()> {
         let mut delivery = self.delivery;
-        if matches!(delivery.status, DeliveryStatus::Sent | DeliveryStatus::Failed) {
+        if !matches!(delivery.status, DeliveryStatus::Pending | DeliveryStatus::Retrying) {
             return Ok(());
         }
         let Some(channel) = Channel::find(delivery.channel_id).await? else {
             return Ok(());
         };
+        // Asked here, not when the message is written, so a late job or a retry respects it too.
+        if channel.holds(delivery.event, laravel::now().timestamp()) {
+            update!(delivery {
+                status: DeliveryStatus::Held,
+                attempts: 0,
+                response_code: None::<i32>,
+                error: None::<String>,
+            })
+            .await?;
+            return Ok(());
+        }
 
         let number = attempt.number();
         let attempts = i16::try_from(number).unwrap_or(i16::MAX);
@@ -162,6 +177,7 @@ async fn prune(channel_id: u64) -> laravel::Result<()> {
     if let Some(oldest_kept) = oldest_kept {
         Delivery::query()
             .filter(Delivery::channel_id.eq(channel_id) & Delivery::id.lt(oldest_kept))
+            .filter(Delivery::status.ne(DeliveryStatus::Held))
             .delete()
             .await?;
     }

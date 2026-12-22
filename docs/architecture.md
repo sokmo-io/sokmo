@@ -38,6 +38,17 @@ The server owns the reboot policy and PostgreSQL restart state. The panel caches
 
 See [agent enrollment and recovery](../ops/README.md#agent-enrollment-and-recovery) for the bootstrap trust model and upgrade checks.
 
+## Jobs on a server
+
+Agent 0.11.0 runs work that must not depend on the panel's connection ([decision 0025](decisions/0025-backups.md)). So far it only measures a dump of a site's database.
+
+- **Start.** The panel sends an ID (a version 7 UUID), a kind and limits. The agent checks PostgreSQL's ownership mark, writes `/var/lib/sokmo/jobs/<id>.json` and starts `sokmo-job-<id>.service` with `systemd-run`. The request reaches the unit through a named pipe in `/run/sokmo-jobs`, never through arguments or a file.
+- **Once.** Sending the same ID again only returns its status, so the panel can repeat a request after a lost connection. IDs more than a day from the server's clock are refused, and files are kept for 7 days. A second job gets the answer `busy`.
+- **End.** The unit writes its own result. If it cannot, systemd calls `job finish` with the reason: time, memory or cut off. After a power loss, the next status, stop or start marks the job as interrupted.
+- **Limits.** Time, memory and file size come with the request. The unit can write only in the jobs folder and has low CPU and disk priority. PostgreSQL's own work for a dump is outside these limits.
+- **Content.** A status has times, a size and words from fixed lists. It has no text from other programs, because that can hold names, URLs or data. The unit's output is thrown away for the same reason.
+- **Locks.** Jobs use `/run/sokmo-jobs.lock`, only while a command starts, stops or corrects one. They never take the main lock, so deploys go on.
+
 ## Server layout
 
 Sites set up before per-site users were introduced must be set up again.
@@ -86,7 +97,7 @@ The web server stops gracefully on `SIGTERM`. `SERVER_SHUTDOWN_TIMEOUT` defaults
 - **Stay signed in for 30 days** is off by default. It gives this browser its own token, which starts a new session when the old one has ended. It is created only after the second factor is accepted, so a new device always goes through the full sign-in. The 30 days count from the sign-in and are never extended.
 - **The token** is random and stored as a SHA-256 hash. Its cookie is encrypted, `Secure`, `HttpOnly`, `SameSite=Lax` and bound to the exact host (`__Host-`) on HTTPS. It is replaced each time it starts a session. For 60 seconds the previous one still works, for tabs that open together. An older one used after that signs the device out and adds a Diary entry.
 - **Remembered devices** are listed on the Security page and can be signed out one by one, or all together. Signing out, or changing the password or a second factor, forgets them too. Someone who is in no team any more is not let back in by a device.
-- **Sensitive actions** ask for the password, an authenticator code or a passkey again if the last confirmation is older than 15 minutes: showing an environment value, adding SSH keys, changing two-factor sign-in or passkeys, creating a token or connecting an app, inviting someone, changing a member's role or removing them, and deleting a site or server. The `require_confirmation` middleware in `src/routes/web.rs` answers `423` until then; the panel asks once and sends the same request again. A session started by a remembered device does not count as a confirmation.
+- **Sensitive actions** ask for the password, an authenticator code or a passkey again if the last confirmation is older than 15 minutes: showing an environment value, adding SSH keys, changing two-factor sign-in or passkeys, creating a token or connecting an app, saving or removing the DigitalOcean token, creating a droplet, inviting someone, changing a member's role or removing them, and deleting a site or server. The `require_confirmation` middleware in `src/routes/web.rs` answers `423` until then; the panel asks once and sends the same request again. A session started by a remembered device does not count as a confirmation.
 
 ### Teams and invitations
 

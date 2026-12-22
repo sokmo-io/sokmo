@@ -1,0 +1,102 @@
+# 0026: Laravel PHP sites
+
+2026-12-22. Proposed, for [#4](https://github.com/sokmo-io/sokmo/issues/4). Numbers were measured on two test servers (Ubuntu 24.04 and 26.04, 2 CPU, 4 GB) with a bare Laravel 13 app.
+
+**Decision.** A PHP site runs its own PHP-FPM, as its own systemd unit and Linux user, behind Caddy over a Unix socket that systemd holds open. Each site chooses its PHP version and can change it while live. GitHub Actions builds the release with `vendor` and the assets inside. Deploy, health check, rollback, workers, scheduler, environment and logs keep the names and steps they have today. Octane comes later.
+
+## 1. How PHP runs
+
+| | PHP-FPM (first) | Octane with FrankenPHP (later) |
+|---|---|---|
+| Which apps work | Every Laravel app | Apps with `laravel/octane` that keep no state between requests |
+| One request runs out of memory | One process ends | Can stop the whole server ([known issue](https://github.com/php/frankenphp/blob/main/docs/known-issues.md)) |
+| Fit with Sokmo | Needs a socket and a file server | Fits today's port and proxy |
+
+- **One FPM per site,** `<site>-web.service`, in the same sandbox as Rust and Go sites. Status, restart, logs, memory limits and diagnosis then work the same.
+- **The socket has its own unit,** `<site>-web.socket`, open to Caddy only. FastCGI has no login, so a port would let any process run code. FPM takes the open socket over (`FPM_SOCKETS`), so visitors wait during a restart instead of getting an error. Stopping a site must stop both units, or the next visitor starts it again.
+- **Static files.** Caddy serves them, so it must pass through the site's folders. File modes alone are not enough: a file with mode 644 would be open to it. So `releases` and `shared` carry a default ACL that denies Caddy, every new file inherits it, and only `public/` and `storage/app/public` allow reading. Over 15,515 paths Caddy could read only those two, also after the app made its files world-readable. It adds about 0.1 s to a deploy.
+
+## 2. PHP versions
+
+| PHP | Security fixes until | Ubuntu 24.04 | Ubuntu 26.04 | packages.sury.org, both |
+|---|---|---|---|---|
+| 8.3 | 31 Dec 2027 | yes | no | 8.3.38 |
+| 8.4 | 31 Dec 2028 | no | no | 8.4.29 |
+| 8.5 (default) | 31 Dec 2029 | no | yes | 8.5.14 |
+| 8.6 | 31 Dec 2030 | no | no | 8.6.1 |
+
+Dates are from [php.net](https://www.php.net/supported-versions.php), packages from the apt indexes on 22 December. Laravel 13 needs 8.3 or newer.
+
+- **One source: [packages.sury.org](https://deb.sury.org/),** by the maintainer of Debian's PHP packages. Ubuntu alone would give one version per server. The older Launchpad PPA is frozen.
+- **Trust.** The agent carries the public key; it expires in February 2028. An apt pin lets in only `php8.*`, `php-common` and `libpcre2-*`, which PHP needs newer than Ubuntu's.
+- **Only when needed.** The agent installs a version when the first site asks for it, as a job ([#172](https://github.com/sokmo-io/sokmo/issues/172)). It takes 30 to 40 seconds and 30 to 40 MB. The package's own FPM service is masked.
+- **Updates** come through unattended-upgrades. Running sites keep the old PHP until the agent reloads them and restarts their workers. It finds them by the deleted files they still use.
+- **Removal.** The server page offers it when no site's units and no running process use the version. The agent checks again and refuses otherwise. Never by itself, so going back stays quick.
+
+## 3. Build
+
+The workflow runs on GitHub (0005): `composer install --no-dev --prefer-dist --optimize-autoloader`, `npm run build`, one `release.tar.gz`. Private packages use a `COMPOSER_AUTH` secret in GitHub; Sokmo never sees it.
+
+`PHP_VERSION` in the workflow names the version, as `BINARY_NAME` does for Rust and Go. The same lock file gave an identical `vendor` with 8.4 and 8.5, so another version there is a warning, not a stop: "This site runs PHP 8.5, but `.github/workflows/sokmo.yml` builds with 8.4. Change `PHP_VERSION` to 8.5." What does stop a deploy or a rollback, before it migrates, is a release that needs a newer PHP or an extension the server lacks.
+
+## 4. Deploy, and back
+
+1. Download; link `.env` and `storage`; check PHP and its extensions.
+2. `artisan migrate --force`, then `artisan optimize` and `storage:link` in the new release. A failure stops here, and the old release still serves.
+3. Switch `current`. Caddy resolves the link for each request, so no answer mixed two releases.
+4. Restart the workers, `schedule:interrupt`, health check.
+5. Reload FPM, to empty OPcache of old releases.
+
+- **The reload** lost no request, also ten times in 20 seconds; the longest wait was about 1 second. Running requests get 10 seconds. A longer one is cut off with a 502, and others wait up to those 10 seconds.
+- **Why reload at all.** Each release adds about 13 MB to OPcache. When it is full, new code runs uncached: pages took 150 ms instead of 9.
+- **Environment.** Laravel does not read `.env` once its configuration is cached. Saving the environment, and a rollback, run `optimize` again in the release that will serve, then reload.
+- **Compiled views** go in the release, not in shared `storage`: `view:cache` first deletes every compiled view.
+- **What `optimize` misses.** It stops on a bad config file or a double route name. A view with broken PHP, or a package's own step that fails, still ends as "DONE". Only the health check and visitors would find those.
+
+## 5. Changing the version of a live site
+
+1. Install the version. Check the running release: Composer's own `platform_check.php`, then each `ext-*` its packages need.
+2. **Trial:** start a second FPM with the new version on its own socket and ask it for the health page. The live site is not touched.
+3. Write the units with the new version, restart the web unit, check health three times, restart the workers.
+4. If that fails, write the old units back and restart. The version is saved only at the end.
+
+| Under load, 8 clients | Failed requests | Longest wait |
+|---|---|---|
+| Socket in its own unit, 8 changes (chosen) | 0 of 7,321 | 1.6 s |
+| FPM makes its own socket, 8 changes | 24 of 7,460, all POST | 1.2 s |
+| A bad version found by the trial | 0 | 0.1 s |
+| The same found after the change | 86 and 117 | 1.4 s |
+
+A change takes 1 to 2 seconds, after a trial of about 2. OPcache starts empty. The cached configuration stays: 8.4 and 8.5 wrote the same file. A worker finishes its job on the old version and takes the next on the new one. The scheduler follows at its next run. The other site on the server, on another version, was not affected.
+
+## 6. Workers and scheduler
+
+- **Workers:** the same units, with `php8.5 artisan queue:work --max-time=3600`. A restart waited for the job in hand. **Horizon** needs Redis ([#49](https://github.com/sokmo-io/sokmo/issues/49)).
+- **Scheduler:** the same timer, with `KillMode=process`. Without it systemd ended every `runInBackground()` task; with it they finished, also when the next run started meanwhile. Removing a site must end them with `systemctl kill --kill-whom=all`.
+
+## 7. Caddy
+
+In this order, inside one `route`: a path with a dotfile (except `/.well-known`) or any PHP file by name gets 404; an existing file is served; everything else goes to `public/index.php`. So an uploaded PHP file never runs and is never shown. Uploads are limited to 64 MB; a larger one gets 413. The app sees the visitor's address and HTTPS without a trusted-proxy setting.
+
+## 8. Small servers
+
+- **Pool:** `pm = static`: 4 processes on 1 GB, 8 on 2 GB, 16 from 4 GB. With `ondemand` or `dynamic`, 15 slow requests at once left `/up` waiting 5 to 11 seconds with room to spare; with `static` it took 0.03. The role's 31 database connections cover 16, 8 workers and the scheduler.
+- **Memory:** 8 used processes took about 50 MB together, plus what each request holds. Real apps need more; PHP's own limit is 128 MB per request.
+- **When all are busy,** requests wait, and so does `/up`. A second status socket still answers. Its queue length is always 0 on a Unix socket, so the agent reads that from `ss`. The diagnosis can then say "Every PHP process is busy".
+
+## 9. What a person sees
+
+Sokmo finds `composer.json` with `laravel/framework` and fills in **PHP version**: the newest, up to 8.5, that the app allows. There is no binary name and no port. The site's settings show the version, with **Change**. The baseline adds `DB_CONNECTION=pgsql` and `DB_URL`. If `.env.example` names MySQL, the page says: "Sokmo sets up PostgreSQL. To keep MySQL, choose no database and enter your own server." MySQL itself is [#50](https://github.com/sokmo-io/sokmo/issues/50).
+
+## 10. The slices
+
+1. **PHP on a server:** source, pin, install and remove, updates with a reload.
+2. **Site files,** with a version per site: web, socket, pool, Caddy, ACLs, workers, scheduler.
+3. **Deploy, rollback and environment.**
+4. **Change the version** as in section 5, in the agent.
+5. **The panel:** detection, create page, the version setting, workflow, baseline, commands and MCP.
+6. **A sample app and the guide,** run on both Ubuntu versions.
+7. **Diagnosis:** every process busy, wrong PHP version, missing extension.
+8. Later: upload and process limits per site, **Octane,** and **Horizon** after #49.
+
+The first release is slices 1 to 7. Until 6 is done, PHP stays hidden on the create page. [Pitu](https://github.com/sokmo-io/pitu/issues/39) can serve Octane sites first, over HTTP. For FPM it needs a FastCGI client and the rules of section 7.

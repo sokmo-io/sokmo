@@ -197,6 +197,7 @@ setup_needrestart() {
 $nrconf{restart} = 'a';
 $nrconf{override_rc}{qr(^[a-z0-9-]+-(web|worker@\d+|scheduler)\.service$)} = 0;
 $nrconf{override_rc}{qr(^sokmo-(worker|maintenance|background)\.service$)} = 0;
+$nrconf{override_rc}{qr(^sokmo-job-[0-9a-f-]+\.service$)} = 0;
 $nrconf{override_rc}{qr(^postgresql)} = 0;
 # Print kernel and microcode hints without waiting for a key press.
 $nrconf{kernelhints} = -1;

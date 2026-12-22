@@ -1,6 +1,7 @@
+use super::droplets::{self, Reporter};
 use crate::models::{
-    AccessToken, ActorType, AuditLog, ConnectToken, POSTGRES_DEFAULT, Project, Provider, Server, ServerRole,
-    ServerStatus, SshKey, Team, TeamRole, User, parse_public_key,
+    AccessToken, ActorType, AuditLog, ConnectToken, Droplet, DropletState, POSTGRES_DEFAULT, Project, Provider, Server,
+    ServerRole, ServerStatus, SshKey, Team, TeamRole, User, parse_public_key,
 };
 use crate::notifications::is_public_ip;
 use crate::services::ssh_keys;
@@ -16,6 +17,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 #[derive(Serialize)]
 pub struct Command {
     pub id: Uuid,
+    #[serde(skip)]
+    pub url: String,
     pub command: String,
     pub wget_command: String,
     pub expires_at: Timestamp,
@@ -176,6 +179,11 @@ pub async fn renew(user: &User, server: &Server) -> laravel::Result<Command> {
             .first_or_fail()
             .await?;
         let token = ConnectToken::for_server(current.id).await?.or_abort(404)?;
+        if let Some(droplet) = Droplet::for_server(current.id).await?
+            && droplet.state != DropletState::Active
+        {
+            return Err(laravel::abort(409));
+        }
         if current.status != ServerStatus::Waiting
             || token.team_id != user.current_team_id
             || current.team_id != token.team_id
@@ -190,7 +198,12 @@ pub async fn renew(user: &User, server: &Server) -> laravel::Result<Command> {
     .await
 }
 
-async fn issue(user: &User, server: &Server, use_hostname: bool, detect_provider: bool) -> laravel::Result<Command> {
+pub(crate) async fn issue(
+    user: &User,
+    server: &Server,
+    use_hostname: bool,
+    detect_provider: bool,
+) -> laravel::Result<Command> {
     let panel = origin()?;
     let secret = laravel::str::random(48);
     let expires_at = laravel::now().plus(1.hours()).timestamp();
@@ -217,6 +230,7 @@ async fn issue(user: &User, server: &Server, use_hostname: bool, detect_provider
         id: server.public_id,
         command: format!("curl -fsSL {url} | sudo bash"),
         wget_command: format!("wget -qO- {url} | sudo bash"),
+        url,
         expires_at: token.expires_at,
     })
 }
@@ -543,6 +557,12 @@ pub(crate) async fn record(
         return Err(laravel::abort(423));
     }
     report.validate()?;
+    // Neither uses up the command. The droplet's own script tries again after a while.
+    match droplets::reporter(&server, report.ipv4).await? {
+        Reporter::Expected => {}
+        Reporter::TooEarly => return Ok(json!({"proceed":false,"connected":false,"retryable":true})),
+        Reporter::Stranger => return Ok(json!({"proceed":false,"connected":false,"retryable":false})),
+    }
     report.root_public_keys = report
         .plain_keys(server.ssh_public_key.as_deref())
         .into_iter()
