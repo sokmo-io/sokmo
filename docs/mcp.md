@@ -33,7 +33,7 @@ For CI and scripts that cannot open a browser, make an access token on the Agent
 | Tool | Version | Access | What it does |
 |---|---|---|---|
 | `list_servers` | v0.1 | read | Servers with status and role (`app_database`, `app` or `database`) |
-| `list_sites` | v0.1 | read | Sites with domain, server, current release and `/up` status |
+| `list_sites` | v0.1 | read | Sites with domain, project, server, current release and `/up` status |
 | `site_status` | v0.1 | read | Current release, last deploy, unit states, `/up` result, `database_server` name and `database_network` (local, private or public) |
 | `deploy_log` | v0.1 | read | Steps and output of a deployment (latest by default) |
 | `app_log` | v0.1 | read | Last N lines (max 500) of a unit's journal |
@@ -43,7 +43,7 @@ For CI and scripts that cannot open a browser, make an access token on the Agent
 | `list_repositories` | v0.1 | read | Search repositories on the team’s GitHub installation by owner or name |
 | `list_branches` | v0.1 | read | List branches of an accessible repository by owner/name |
 | `dns_status` | v0.1 | read | Compare a domain’s A and AAAA records with a team server and show the record to set |
-| `create_site` | v0.1 | admin | Create a site on a ready `app_database` or `app` server. Choose `database` as `local` (default on combined hosts), `server` (default on app-only hosts, requires a ready `database_server_id`), or `none`. Admin only |
+| `create_site` | v0.1 | admin | Create a site on a ready `app_database` or `app` server. Choose `database` as `local` (default on combined hosts), `server` (default on app-only hosts, requires a ready `database_server_id`), or `none`. `project` is optional and defaults to the server's project. Admin only |
 | `create_connect_command` | v0.1 | admin | Create a draft with PostgreSQL 18 and return `command` (curl), `wget_command` and `expires_at`. Both commands use the same one-time token. |
 | `list_env` | v0.1 | read | List key names and types for a `site_id`. Values are omitted. |
 | `get_env` | v0.1 | admin | Reveal a Config value by `site_id` and `key`. Each reveal is recorded in the Diary and shares the panel’s 30 per minute limit per user. |

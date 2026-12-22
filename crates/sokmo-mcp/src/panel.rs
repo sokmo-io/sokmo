@@ -677,6 +677,8 @@ pub struct HealthCheck {
 /// A site.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct Site {
+    /// The project name. It can differ from the server's.
+    pub project: String,
     /// The site's id.
     pub id: i64,
     /// The site’s display name.
@@ -888,6 +890,8 @@ pub enum DatabaseChoice {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NewSite {
+    /// Project name. Defaults to the server's project.
+    pub project: Option<String>,
     /// local (default for app_database), server (default for app), or none.
     pub database: Option<DatabaseChoice>,
     /// Ready database host in the app server’s project from list_servers, required with server.

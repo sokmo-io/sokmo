@@ -13,8 +13,9 @@ use serde::Serialize;
 use crate::actions::droplets::STALLED_MINUTES;
 use crate::actions::{connect, server_removal};
 use crate::config::sokmo::Sokmo;
+use crate::http::handlers::projects::ProjectFilter;
 use crate::http::outages::OutageRow;
-use crate::http::resources::{ServerCard, ServerMetrics, SiteCard};
+use crate::http::resources::{ProjectRef, ServerCard, ServerMetrics, SiteCard};
 use crate::models::{
     AuditLog, ConnectToken, Droplet, DropletProblem, DropletState, POSTGRES_DEFAULT, POSTGRES_VERSIONS,
     PROVISION_STEPS, Project, Provider, Server, ServerPolicy, ServerRole, ServerStatus, Site, SshKey, StepStatus, Team,
@@ -181,13 +182,21 @@ struct ProvisionStepRow {
     output: String,
 }
 
-pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
+pub async fn index(
+    Authenticated(user): Authenticated<User>,
+    Query(filter): Query<ProjectFilter>,
+) -> laravel::Result<Page> {
     let team = Team::current(&user).await?;
-    let servers = Box::pin(ServerCard::for_team(team.id, user.current_project_id)).await?;
+    let project = Project::chosen(team.id, filter.project).await?;
+    let project_id = project.as_ref().map(|project| project.id);
+    let servers = Box::pin(ServerCard::load(team.id, Server::in_project(team.id, project_id), None)).await?;
 
     head::merge(Head::new().title("Servers"));
 
-    Ok(inertia::render("Servers/Index", props! { servers }))
+    Ok(inertia::render(
+        "Servers/Index",
+        props! { servers, project => project.as_ref().map(ProjectRef::from) },
+    ))
 }
 
 pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {

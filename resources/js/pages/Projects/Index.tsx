@@ -1,51 +1,45 @@
-import { Link, useForm } from '@inertiajs/react';
+import { Link } from '@inertiajs/react';
 import { useState } from 'react';
-import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
-import { Dialog } from '@/components/Dialog';
-import { Field, TextInput } from '@/components/Field';
-import { FormAlert } from '@/components/FormAlert';
 import { Icon } from '@/components/Icon';
 import { PageHeader } from '@/components/PageHeader';
+import { DeleteProject, ProjectDialog } from '@/components/ProjectDialogs';
 import { RoleChip } from '@/components/ServerRole';
-import { plural } from '@/lib/format';
+import { formatNumber, plural } from '@/lib/format';
 import type { ServerRole } from '@/types/models';
 import type { Project } from '@/types/shared';
 
 interface Row extends Project {
     servers: { id: string; name: string; role: ServerRole }[];
     sites: number;
+    sites_down: number;
     databases: number;
     /** The status page about this project. */
     status_page: string | null;
 }
 
 const uses = [
-    { icon: 'server', text: 'Keep the app and database servers of each product together.' },
-    { icon: 'filter', text: 'Filter the overview, sites and deploys to one project.' },
+    { icon: 'site', text: 'Give each product or client its own list of sites, on any server.' },
+    { icon: 'filter', text: 'Filter the overview, sites, servers and deploys to one project.' },
     { icon: 'database', text: 'Stop a site from using another product’s database server.' },
 ] as const;
 
+/** More servers than this are one press away, on the project's page. */
+const SHOWN_SERVERS = 5;
+
 export default function Projects({ rows, can_manage }: { rows: Row[]; can_manage: boolean }) {
-    // Each opening gets a new id, so its form starts fresh while the last one may still be closing.
-    const [edit, setEdit] = useState<{ id: number; open: boolean; project?: Project }>({ id: 0, open: false });
-    const openEdit = (project?: Project) => setEdit(({ id }) => ({ id: id + 1, open: true, project }));
+    const [edit, setEdit] = useState<{ open: boolean; project?: Project }>({ open: false });
     const [remove, setRemove] = useState<Project | null>(null);
-    const deletion = useForm({ project: '' });
-    const close = () => {
-        setRemove(null);
-        deletion.clearErrors();
-    };
     return (
         <>
             <PageHeader
                 icon="folder"
                 title="Projects"
-                description="Keep each product’s servers together. Sites can only use database servers in their own project."
+                description="A project is a product or a client: its sites, and the servers that belong to it."
                 actions={
                     can_manage && (
-                        <Button variant="primary" onClick={() => openEdit()}>
+                        <Button variant="primary" onClick={() => setEdit({ open: true })}>
                             New project
                         </Button>
                     )
@@ -57,9 +51,23 @@ export default function Projects({ rows, can_manage }: { rows: Row[]; can_manage
                         <div className="flex items-start gap-3 border-b border-line-muted px-4 pt-4 pb-3">
                             <Icon name="folder" className="mt-0.5 text-fg-2" />
                             <div className="min-w-0 flex-1">
-                                <h2 className="text-sm font-semibold [overflow-wrap:anywhere]">{project.name}</h2>
+                                <h2 className="text-sm font-semibold [overflow-wrap:anywhere]">
+                                    <Link
+                                        href={`/projects/${project.id}`}
+                                        className="relative hover:underline pointer-coarse:after:absolute pointer-coarse:after:-inset-x-2 pointer-coarse:after:-inset-y-3.5"
+                                    >
+                                        {project.name}
+                                    </Link>
+                                </h2>
                                 <p className="mt-0.5 text-ui text-fg-muted">
-                                    {plural(project.sites, 'site')} · {plural(project.databases, 'database')}
+                                    {plural(project.sites, 'site')}
+                                    {project.sites_down > 0 && (
+                                        <span className="text-danger-fg">
+                                            {' '}
+                                            · {formatNumber(project.sites_down)} down
+                                        </span>
+                                    )}{' '}
+                                    · {plural(project.databases, 'database')}
                                 </p>
                                 {(project.status_page || (can_manage && project.sites > 0)) && (
                                     <Link
@@ -77,10 +85,14 @@ export default function Projects({ rows, can_manage }: { rows: Row[]; can_manage
                             </div>
                             {can_manage && (
                                 <div className="flex shrink-0 gap-2">
-                                    <Button size="sm" variant="default" onClick={() => openEdit(project)}>
+                                    <Button
+                                        size="sm"
+                                        variant="default"
+                                        onClick={() => setEdit({ open: true, project })}
+                                    >
                                         Rename
                                     </Button>
-                                    {rows.length > 1 && !project.servers.length && (
+                                    {rows.length > 1 && !project.servers.length && !project.sites && (
                                         <Button size="sm" variant="danger" onClick={() => setRemove(project)}>
                                             Delete
                                         </Button>
@@ -90,7 +102,7 @@ export default function Projects({ rows, can_manage }: { rows: Row[]; can_manage
                         </div>
                         {project.servers.length > 0 ? (
                             <ul className="divide-y divide-line-muted py-1">
-                                {project.servers.map((server) => (
+                                {project.servers.slice(0, SHOWN_SERVERS).map((server) => (
                                     <li key={server.id}>
                                         <Link
                                             href={`/servers/${server.id}`}
@@ -101,10 +113,21 @@ export default function Projects({ rows, can_manage }: { rows: Row[]; can_manage
                                         </Link>
                                     </li>
                                 ))}
+                                {project.servers.length > SHOWN_SERVERS && (
+                                    <li>
+                                        <Link
+                                            href={`/servers?project=${project.id}`}
+                                            className="flex min-h-11 items-center px-4 text-ui text-accent-fg hover:underline"
+                                        >
+                                            See all {formatNumber(project.servers.length)} servers
+                                            <span className="sr-only"> of {project.name}</span>
+                                        </Link>
+                                    </li>
+                                )}
                             </ul>
                         ) : (
                             <p className="flex min-h-11 flex-wrap items-center gap-x-2 px-4 py-2 text-ui text-fg-muted">
-                                No servers yet.
+                                No servers of its own.
                                 {can_manage && (
                                     <Link
                                         href={`/servers/create?project=${project.id}`}
@@ -134,64 +157,11 @@ export default function Projects({ rows, can_manage }: { rows: Row[]; can_manage
                 )}
             </div>
             <ProjectDialog
-                key={edit.id}
                 open={edit.open}
                 project={edit.project}
                 close={() => setEdit((last) => ({ ...last, open: false }))}
             />
-            <Dialog
-                open={!!remove}
-                title={<span className="[overflow-wrap:anywhere]">Delete {remove?.name}?</span>}
-                onClose={close}
-                locked={deletion.processing}
-            >
-                <FormAlert messages={[deletion.errors.project]} />
-                <ActionBar cancel={close} busy={deletion.processing} focusCancel>
-                    <Button
-                        variant="destructive"
-                        loading={deletion.processing}
-                        onClick={() => deletion.delete(`/projects/${remove?.id}`, { onSuccess: close })}
-                    >
-                        Delete project
-                    </Button>
-                </ActionBar>
-            </Dialog>
+            <DeleteProject project={remove} close={() => setRemove(null)} />
         </>
-    );
-}
-
-function ProjectDialog({ open, project, close }: { open: boolean; project?: Project; close: () => void }) {
-    const form = useForm({ name: project?.name ?? '' });
-    return (
-        <Dialog open={open} title={project ? 'Rename project' : 'New project'} onClose={close} locked={form.processing}>
-            <form
-                className="grid gap-4"
-                onSubmit={(e) => {
-                    e.preventDefault();
-                    if (project) form.put(`/projects/${project.id}`, { onSuccess: close });
-                    else form.post('/projects', { onSuccess: close });
-                }}
-            >
-                <Field label="Project name" error={form.errors.name}>
-                    {({ id, describedBy, invalid }) => (
-                        <TextInput
-                            id={id}
-                            aria-describedby={describedBy}
-                            aria-invalid={invalid}
-                            data-autofocus
-                            required
-                            maxLength={60}
-                            value={form.data.name}
-                            onChange={(e) => form.setData('name', e.target.value)}
-                        />
-                    )}
-                </Field>
-                <ActionBar cancel={close} busy={form.processing}>
-                    <Button type="submit" loading={form.processing}>
-                        {project ? 'Save name' : 'Create project'}
-                    </Button>
-                </ActionBar>
-            </form>
-        </Dialog>
     );
 }

@@ -9,7 +9,7 @@ interface SwitcherMenuProps {
     children: ReactNode;
 }
 
-/** The list under a sidebar switcher (team, project). In the phone's More sheet it opens in place. */
+/** The list under the sidebar's team switcher. In the phone's More sheet it opens in place. */
 export function SwitcherMenu({ id, open, trigger, children }: SwitcherMenuProps) {
     const ref = useRef<HTMLDivElement>(null);
     return useSurface(

@@ -16,7 +16,6 @@ import { openPalette, useShortcutLabel } from './CommandPalette';
 import { Icon } from './Icon';
 import { Logo } from './Logo';
 import { settingsPages } from './SettingsNav';
-import { ProjectSwitcher } from './ProjectSwitcher';
 import { TeamSwitcher } from './TeamSwitcher';
 import { Tooltip } from './Tooltip';
 
@@ -344,7 +343,6 @@ export function AppSidebar({ rail, onToggleRail }: { rail: boolean; onToggleRail
             {team && (
                 <div className="mt-2.5 shrink-0">
                     <TeamSwitcher rail={rail} tip={bind(`Team: ${team.name}`)} />
-                    <ProjectSwitcher rail={rail} tip={bind('Switch project')} />
                 </div>
             )}
 

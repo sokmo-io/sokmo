@@ -1,3 +1,5 @@
+import { useMemo } from 'react';
+import { usePage } from '@inertiajs/react';
 import { usePermissions } from '@/hooks/usePermissions';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
@@ -6,9 +8,11 @@ import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { useFirstRun } from '@/components/FirstRun';
 import { PageHeader } from '@/components/PageHeader';
 import { byUrgency, ServerGroups, useServerGroups, siteRank } from '@/components/ServerRack';
-import { useCurrentProject } from '@/components/ProjectSwitcher';
+import { SelectButton, SelectionBar } from '@/components/MoveToProject';
+import { ProjectFilter } from '@/components/ProjectFilter';
 import { useListNav } from '@/hooks/useHotkeys';
 import { useLivePoll } from '@/hooks/useLivePoll';
+import { useSelection } from '@/hooks/useSelection';
 import { whoCan } from '@/lib/firstRun';
 import { plural } from '@/lib/format';
 import type { ServerSummary } from '@/types/models';
@@ -22,15 +26,18 @@ function state(server: ServerSummary) {
  * Every server as a card (direction E): its state, size and address, CPU,
  * memory and disk as level bars, and its sites. Problems first, then by name.
  */
-export default function ServersIndex({ servers }: ServersIndexPageProps) {
+export default function ServersIndex({ servers, project }: ServersIndexPageProps) {
     const { manage } = usePermissions();
-    const project = useCurrentProject();
+    const { projects = [] } = usePage().props;
     const run = useFirstRun();
     const settingUp = servers.some((server) => server.status === 'provisioning');
-    const groups = useServerGroups(byUrgency(servers));
+    const groups = useServerGroups(byUrgency(servers), !project);
     const ordered = groups.flatMap((group) => group.servers);
 
     useLivePoll(settingUp, 4000, ['servers', 'fleet']);
+    const selection = useSelection(useMemo(() => servers.map((server) => server.id), [servers]));
+    // Projects come up once there is something to sort: a second project or a long list.
+    const canMove = manage && servers.length > 1 && (projects.length > 1 || servers.length > 10);
     const nav = useListNav(ordered.map((server) => `/servers/${server.id}`));
 
     const sites = servers.flatMap((server) => server.sites ?? []);
@@ -52,12 +59,21 @@ export default function ServersIndex({ servers }: ServersIndexPageProps) {
                 actions={
                     manage &&
                     servers.length > 0 && (
-                        <Button href="/servers/create" icon="server" variant="primary">
-                            Add a server
-                        </Button>
+                        <>
+                            {canMove && <SelectButton selection={selection} />}
+                            <Button
+                                href={'/servers/create' + (project ? `?project=${project.id}` : '')}
+                                icon="server"
+                                variant="primary"
+                            >
+                                Add a server
+                            </Button>
+                        </>
                     )
                 }
             />
+
+            <ProjectFilter project={project} />
 
             {servers.length === 0 ? (
                 <EmptyState
@@ -65,7 +81,7 @@ export default function ServersIndex({ servers }: ServersIndexPageProps) {
                     title={project ? `No servers in ${project.name}` : 'No servers yet'}
                     action={
                         manage && (
-                            <EmptyStateAction href="/servers/create">
+                            <EmptyStateAction href={'/servers/create' + (project ? `?project=${project.id}` : '')}>
                                 {project ? 'Add a server' : 'Add your first server'}
                             </EmptyStateAction>
                         )
@@ -79,7 +95,7 @@ export default function ServersIndex({ servers }: ServersIndexPageProps) {
                 <Card as="section" aria-labelledby="servers-title">
                     <CardHeader
                         id="servers-title"
-                        title={project?.name ?? 'All servers'}
+                        title={project ? 'Servers' : 'All servers'}
                         icon="server"
                         description="Problems first"
                         actions={
@@ -109,7 +125,13 @@ export default function ServersIndex({ servers }: ServersIndexPageProps) {
                             )
                         }
                     />
-                    <ServerGroups groups={groups} rowProps={nav.rowProps} offset={0} />
+                    <ServerGroups groups={groups} rowProps={nav.rowProps} offset={0} selection={selection} />
+                    <SelectionBar
+                        selection={selection}
+                        kind="server"
+                        items={servers}
+                        shown={ordered.map((server) => server.id)}
+                    />
                 </Card>
             )}
         </>

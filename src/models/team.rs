@@ -85,6 +85,8 @@ pub struct Membership {
     pub last_active_at: Option<Timestamp>,
     /// When the person put the first-run checklist away.
     pub first_run_hidden_at: Option<Timestamp>,
+    /// When the person closed the hint about projects on the sites page.
+    pub projects_hint_hidden_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

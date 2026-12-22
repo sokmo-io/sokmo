@@ -18,7 +18,7 @@ import { RuntimeChip } from '@/components/icons/Chips';
 import { Kpi, latencyTile } from '@/components/Kpi';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
-import { Field, TextInput } from '@/components/Field';
+import { Field, Select, TextInput } from '@/components/Field';
 import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
 import { Dialog } from '@/components/Dialog';
 import { previewDeploy } from '@/components/deploy/DeployDialog';
@@ -56,7 +56,7 @@ import { byWhom, deploymentLook, lookFor, processStatus, siteStatus, type Status
 import { releaseLook } from '@/components/Release';
 import { SshAccessCard } from '@/components/SshAccessCard';
 import { cn } from '@/lib/cn';
-import type { Daemon, DeploymentRow, HealthCheck, RestartableDaemon, SiteDetail } from '@/types/models';
+import type { Daemon, DeploymentRow, HealthCheck, PublicId, RestartableDaemon, SiteDetail } from '@/types/models';
 import type { SiteShowPageProps } from '@/types/pages';
 
 function daemonLook(daemon: Daemon): StatusLook {
@@ -1119,9 +1119,11 @@ function SiteSettingsCard({
     workerUnit?: string;
     canManage: boolean;
 }) {
-    type Settings = SiteSettingsValue & { name: string; port: number | '' };
+    type Settings = SiteSettingsValue & { name: string; project_id?: PublicId; port: number | '' };
+    const { projects = [] } = usePage().props;
     const initial: Settings = {
         name: site.name,
+        project_id: site.project_id,
         port: site.port ?? '',
         aliases: site.aliases ?? [],
         www_redirect: site.www_redirect ?? false,
@@ -1192,6 +1194,28 @@ function SiteSettingsCard({
                             form.setData('name', value);
                         }}
                     />
+                    {projects.length > 1 && (
+                        <Field label="Project" error={errors.project_id}>
+                            {({ id, describedBy, invalid }) => (
+                                <Select
+                                    id={id}
+                                    aria-describedby={describedBy}
+                                    aria-invalid={invalid}
+                                    value={form.data.project_id}
+                                    onChange={({ target }) => {
+                                        form.clearErrors('project_id');
+                                        form.setData('project_id', target.value);
+                                    }}
+                                >
+                                    {projects.map((project) => (
+                                        <option key={project.id} value={project.id}>
+                                            {project.name}
+                                        </option>
+                                    ))}
+                                </Select>
+                            )}
+                        </Field>
+                    )}
                     <Field label="Port" error={form.errors.port}>
                         {({ id, describedBy, invalid }) => (
                             <TextInput

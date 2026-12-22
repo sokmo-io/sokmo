@@ -4,7 +4,7 @@ use laravel::model::{BelongsTo, model};
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 
-use crate::models::{Server, Team, TeamRole, User, team_access};
+use crate::models::{Team, TeamRole, User, team_access};
 
 #[model(route_key = "public_id")]
 pub struct Project {
@@ -32,6 +32,14 @@ impl Project {
             None => projects.order_by(Self::id).first_or_fail().await,
         }
     }
+
+    /// The project a page is filtered by. An unknown ID, or one of another team, is no filter.
+    pub async fn chosen(team_id: u64, id: Option<Uuid>) -> laravel::Result<Option<Self>> {
+        match id {
+            Some(id) => Self::for_team(team_id).filter(Self::public_id.eq(id)).first().await,
+            None => Ok(None),
+        }
+    }
 }
 
 pub struct ProjectPolicy;
@@ -42,8 +50,8 @@ impl ProjectPolicy {
         team_access(user, user.current_team_id, TeamRole::can_manage).await
     }
 
-    pub async fn move_server(user: &User, server: &Server) -> laravel::Result<Access> {
-        team_access(user, server.team_id, TeamRole::can_manage).await
+    pub async fn view(user: &User, project: &Project) -> laravel::Result<Access> {
+        team_access(user, project.team_id, TeamRole::can_view).await
     }
 
     pub async fn manage(user: &User, project: &Project) -> laravel::Result<Access> {

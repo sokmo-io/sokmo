@@ -241,6 +241,7 @@ export interface ServerOption {
 }
 
 export interface SiteDetail {
+    project_id?: PublicId;
     release_id?: number | null;
     repeated_releases?: number[];
     release_unknown?: boolean;
@@ -399,6 +400,8 @@ export interface AuditMeta {
     role?: string;
     previous_role?: string;
     project?: string;
+    /** What moved, when it was more than one. */
+    names?: string[];
     previous_name?: string;
     restart?: boolean;
     restarted?: boolean;

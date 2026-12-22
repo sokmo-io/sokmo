@@ -3,6 +3,7 @@ use std::net::IpAddr;
 
 use laravel::auth::{Access, policy};
 use laravel::crypt::Encrypted;
+use laravel::db::Builder;
 use laravel::model::{BelongsTo, Faker, HasMany, HasOne, IntoCreate, create, factory, model};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
@@ -149,6 +150,27 @@ impl laravel::model::Hooks for Server {
 }
 
 impl Server {
+    /// The team's servers, or those whose own project is `project_id`.
+    pub fn in_project(team_id: u64, project_id: Option<u64>) -> Builder<Self> {
+        let servers = Self::query().filter(Self::team_id.eq(team_id));
+        match project_id {
+            Some(id) => servers.filter(Self::project_id.eq(id)),
+            None => servers,
+        }
+    }
+
+    /// Like [`Self::in_project`], with the servers that run its sites, whichever project they are in.
+    pub fn serving_project(team_id: u64, project_id: Option<u64>) -> Builder<Self> {
+        let servers = Self::query().filter(Self::team_id.eq(team_id));
+        match project_id {
+            Some(id) => servers.filter(
+                Self::project_id.eq(id)
+                    | Self::id.is_in(Site::in_project(team_id, project_id).select_column(Site::server_id)),
+            ),
+            None => servers,
+        }
+    }
+
     pub fn unreachable_since(&self) -> Option<Timestamp> {
         self.metrics_failed_at
             .filter(|_| self.status == ServerStatus::Ready && self.metrics_failures >= 2)

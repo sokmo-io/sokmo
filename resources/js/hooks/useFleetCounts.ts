@@ -74,12 +74,13 @@ export function useFleetCounts(scope: 'team' | 'overview' = 'team'): FleetCounts
         fleet?: { overall?: FleetOverall; counts?: FleetCountsProp | null };
         counts?: FleetCountsProp | null;
         project_overall?: FleetOverall | null;
+        project?: unknown;
     };
 
     return useMemo(() => {
         let sites: FleetSite[] | null = null;
         let servers: ServerLike[] | null = null;
-        const team = scope === 'team' && !!props.current_project;
+        const team = scope === 'team' && !!props.project;
         if (team) {
             sites = asSites(props.palette?.sites);
             servers = (props.palette?.servers as ServerLike[] | undefined) ?? null;
@@ -133,7 +134,7 @@ export function useFleetCounts(scope: 'team' | 'overview' = 'team'): FleetCounts
         };
     }, [
         scope,
-        props.current_project,
+        props.project,
         props.project_overall,
         page.component,
         props.servers,

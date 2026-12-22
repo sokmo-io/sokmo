@@ -92,6 +92,7 @@ npm install
 cargo run -- key:generate
 cargo run -- migrate
 cargo run -- db:seed          # optional: a demo team with servers, sites and deploys
+cargo run -- db:seed fleet    # optional: a large team too, with 20 servers and 400 sites
 npm run dev                   # the server, three queue workers and Vite together
 ```
 

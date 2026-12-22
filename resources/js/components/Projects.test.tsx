@@ -7,18 +7,22 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import Overview from '@/pages/Overview';
 import Servers from '@/pages/Servers/Index';
 import Create from '@/pages/Servers/Create';
-import type { ServerSummary } from '@/types/models';
+import ProjectShow from '@/pages/Projects/Show';
+import Sites from '@/pages/Sites/Index';
+import type { ServerSummary, SiteRow } from '@/types/models';
+import type { ProjectShowPageProps } from '@/types/pages';
 import { MobileNavigation } from './MobileNavigation';
-import { ProjectSwitcher } from './ProjectSwitcher';
+import { MoveToProject } from './MoveToProject';
+import { ProjectFilter } from './ProjectFilter';
 
 const props = vi.hoisted(() => ({
     team: { id: 'a', name: 'Team' },
-    teams: [{ id: 'a', name: 'Team', role: 'admin' }],
+    teams: [{ id: 'a', name: 'Team', role: 'admin' }] as { id: string; name: string; role: string }[],
     projects: [
         { id: '1', name: 'Shop' },
         { id: '2', name: 'Blog' },
     ],
-    current_project: null as string | null,
+    project: null as { id: string; name: string } | null,
     servers: [],
     counts: {
         sites_down: 0,
@@ -43,7 +47,7 @@ const props = vi.hoisted(() => ({
 vi.mock('@inertiajs/react', async (original) => ({
     ...(await original<typeof import('@inertiajs/react')>()),
     Link: 'a',
-    usePage: () => ({ props, component: 'Overview', url: '/' }),
+    usePage: () => ({ props, component: 'Overview', url: window.location.pathname + window.location.search }),
     usePoll: () => ({ start: vi.fn(), stop: vi.fn() }),
 }));
 
@@ -55,7 +59,9 @@ beforeEach(() => {
 afterEach(() => {
     act(() => root.unmount());
     document.body.replaceChildren();
-    props.current_project = null;
+    props.project = null;
+    props.teams[0].role = 'admin';
+    window.history.replaceState(null, '', '/');
     props.projects = [
         { id: '1', name: 'Shop' },
         { id: '2', name: 'Blog' },
@@ -93,46 +99,66 @@ const overview = (
 );
 const add = <Create postgres_default={18} postgres_versions={[18]} />;
 
-it('switches to a project or all projects and preselects the current project when adding a server', () => {
-    props.current_project = '2';
-    const put = vi.spyOn(router, 'put').mockImplementation(() => {});
-    act(() =>
-        root.render(
-            <>
-                <ProjectSwitcher />
-                {add}
-            </>,
-        ),
-    );
-    const toggle = document.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
-    act(() => toggle.click());
-    const options = Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label="Projects"] button'));
-    expect(options.map((option) => option.textContent)).toEqual(['All projects', 'Shop', 'Blog']);
-    expect(options.map((option) => option.getAttribute('aria-current'))).toEqual([null, null, 'true']);
-    expect(document.querySelector<HTMLSelectElement>('[name="project_id"]')?.value).toBe('2');
-    for (const [option, id] of [
-        [options[1], '1'],
-        [options[0], null],
-    ] as const) {
-        act(() => option.click());
-        expect(put).toHaveBeenLastCalledWith('/project-switch', { project_id: id }, expect.anything());
-    }
+const text = () => document.body.textContent ?? '';
+const button = (label: string) =>
+    Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent === label);
+const click = (label: string) => act(() => button(label)!.click());
+function choose(select: HTMLSelectElement, value: string) {
+    act(() => {
+        select.value = value;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+}
+const site = (id: number, project_id = '1'): SiteRow => ({
+    id: `s${id}`,
+    name: `site-${id}`,
+    domain: `site-${id}.example.com`,
+    runtime: 'rust',
+    server_name: 'web-1',
+    server_id: 'w1',
+    repository: 'acme/shop',
+    status: project_id === '1' ? 'up' : 'down',
 });
-it('hides the switch, project choice and headings with one project', () => {
+const sites = Array.from({ length: 12 }, (_, i) => site(i));
+
+it('filters by a project through the address and keeps the other filters', () => {
+    window.history.replaceState(null, '', '/sites?q=shop&server=web-1');
+    const get = vi.spyOn(router, 'get').mockImplementation(() => {});
+    act(() => root.render(<ProjectFilter />));
+    const select = document.querySelector('select')!;
+    expect(Array.from(select.options, (o) => o.text)).toEqual(['All projects', 'Shop', 'Blog']);
+    choose(select, '2');
+    expect(get.mock.lastCall?.[0]).toBe('/sites?q=shop&project=2');
+
+    window.history.replaceState(null, '', '/sites?q=shop&project=2');
+    act(() => root.render(<ProjectFilter project={{ id: '2', name: 'Blog' }} />));
+    expect(text()).toBe('Project:Blog, remove this filter');
+    act(() => document.querySelector('button')!.click());
+    expect(get.mock.lastCall?.[0]).toBe('/sites?q=shop');
+});
+
+it('starts a new server in the project of the address', () => {
+    window.history.replaceState(null, '', '/servers/create?project=2');
+    act(() => root.render(add));
+    expect(document.querySelector<HTMLSelectElement>('[name="project_id"]')?.value).toBe('2');
+});
+
+it('shows nothing about projects to a small team', () => {
     props.projects = props.projects.slice(0, 1);
     act(() =>
         root.render(
             <>
-                <ProjectSwitcher />
                 {add}
                 <Servers servers={servers} />
+                <Sites sites={sites.slice(0, 3)} />
                 {overview}
             </>,
         ),
     );
-    expect(document.querySelector('button[aria-expanded],[name="project_id"]')).toBeNull();
-    expect(document.body.textContent).not.toContain('Shop');
+    expect(document.querySelector('[name="project_id"], [data-project-filter], [data-select-rows]')).toBeNull();
+    expect(text()).not.toMatch(/Shop|project/i);
 });
+
 it('takes the six most urgent before grouping on the overview and groups all servers on Servers', () => {
     for (const page of [overview, <Servers key="all" servers={servers} />]) {
         act(() => root.render(page));
@@ -145,18 +171,153 @@ it('takes the six most urgent before grouping on the overview and groups all ser
         expect(section.querySelector('[href="/servers/6"]')).not.toBeNull();
         expect(!!section.querySelector('[href="/servers/5"]')).toBe(page !== overview);
     }
-    props.current_project = '1';
-    act(() => root.render(<Servers servers={servers.filter((s) => s.project_id === '1')} />));
+    const shop = { id: '1', name: 'Shop' };
+    act(() => root.render(<Servers project={shop} servers={servers.filter((s) => s.project_id === '1')} />));
     expect(Array.from(document.querySelectorAll('h3'), (h) => h.textContent)).not.toContain('Shop');
-    expect(document.querySelector('#servers-title')?.textContent).toContain('Shop');
+    expect(document.querySelector('[data-project-filter]')?.textContent).toContain('Shop');
 });
 
-it('keeps another project’s warning on the phone and puts the switch in More', () => {
-    props.current_project = '2';
+it('keeps another project’s warning on the phone and has no switch in More', () => {
+    props.project = { id: '2', name: 'Blog' };
     act(() => root.render(<MobileNavigation />));
     expect(document.querySelector('[href="/sites"]')?.getAttribute('aria-label')).toContain('1 site down');
     act(() => document.querySelector<HTMLButtonElement>('nav button')!.click());
-    const toggles = Array.from(document.querySelectorAll('dialog button[aria-expanded]'), (b) => b.textContent);
-    expect(toggles).toContain('Blog, switch project');
+    expect(document.querySelector('dialog')?.textContent).not.toContain('project');
     expect(document.querySelector('dialog [href="/projects"]')).not.toBeNull();
+});
+
+it('selects sites and moves them together', async () => {
+    const put = vi.spyOn(router, 'put').mockImplementation(() => {});
+    act(() => root.render(<Sites sites={sites} />));
+    expect(document.querySelector('input[type="checkbox"]')).toBeNull();
+    click('Select');
+    const boxes = () => Array.from(document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
+    expect(boxes()).toHaveLength(12);
+    expect(button('Move…')?.disabled).toBe(true);
+    act(() => boxes()[0].click());
+    act(() => boxes()[1].click());
+    expect(document.querySelector('.action-bar.sticky')?.textContent).toContain('2 selected');
+    click('Move…');
+    expect(document.querySelector('dialog')?.textContent).toContain('Move 2 sites');
+    expect(button('Move 2 sites')?.disabled).toBe(true);
+    choose(document.querySelector('dialog select')!, '1');
+    click('Move 2 sites');
+    expect(put.mock.lastCall?.[0]).toBe('/site-projects');
+    expect(put.mock.lastCall?.[1]).toEqual({ sites: ['s0', 's1'], project_id: '1' });
+    await act(async () => put.mock.lastCall?.[2]?.onSuccess?.({} as never));
+    expect(boxes()).toHaveLength(0);
+});
+
+it('offers the hint once, and only when the page asks for it', () => {
+    const remove = vi.spyOn(router, 'delete').mockImplementation(() => {});
+    act(() => root.render(<Sites sites={sites} projects_hint />));
+    click('Don’t show again');
+    expect(remove.mock.lastCall?.[0]).toBe('/project-hint');
+    expect(document.querySelector('aside[aria-label="Projects"]')).toBeNull();
+});
+
+it('adds the linked servers a refused move names, for a second press', async () => {
+    const put = vi.spyOn(router, 'put').mockImplementation(() => {});
+    act(() =>
+        root.render(
+            <MoveToProject open onClose={() => {}} kind="server" items={[{ id: 'w1', name: 'web-1' }]} from="1" />,
+        ),
+    );
+    const places = document.querySelector('select')!;
+    expect(Array.from(places.options, (o) => o.text)).toEqual(['Blog', 'New project…']);
+    click('Move server');
+    expect(put.mock.lastCall?.[1]).toEqual({ servers: ['w1'], project_id: '2' });
+    const answer = put.mock.lastCall?.[2];
+    await act(async () => {
+        answer?.onFlash?.({ linked_servers: [{ id: 'd1', name: 'db-1' }] });
+        answer?.onError?.({ servers: 'Sites and their databases stay in one project. Move db-1 too.' });
+        answer?.onFinish?.({} as never);
+    });
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain('Move db-1 too.');
+    click('Move with db-1');
+    expect(put.mock.lastCall?.[1]).toEqual({ servers: ['w1', 'd1'], project_id: '2' });
+});
+
+it('moves to a new project by its name', () => {
+    const put = vi.spyOn(router, 'put').mockImplementation(() => {});
+    props.projects = props.projects.slice(0, 1);
+    act(() => root.render(<MoveToProject open onClose={() => {}} kind="site" items={sites.slice(0, 1)} from="1" />));
+    const input = document.querySelector<HTMLInputElement>('input')!;
+    act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Client');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    click('Move site');
+    expect(put.mock.lastCall?.[1]).toEqual({ sites: ['s0'], project_name: 'Client' });
+});
+
+const project: ProjectShowPageProps = {
+    project: { id: '1', name: 'Shop' },
+    counts: { ...props.counts, sites_up: 1 },
+    servers: [
+        {
+            id: 'w1',
+            name: 'web-1',
+            role: 'app_database',
+            status: 'ready',
+            unreachable_since: null,
+            open_alerts: [],
+            sites: 1,
+        },
+    ],
+    sites: [{ ...site(1), release_message: null }],
+    deployments: [],
+    status_page: null,
+    site_problems: [],
+    site_problems_total: 0,
+};
+
+it('starts a project’s page with what is wrong, servers before sites', () => {
+    act(() => root.render(<ProjectShow {...project} />));
+    expect(text()).toContain('1 of 1 up');
+    expect(document.querySelector('#problems-title')).toBeNull();
+    act(() =>
+        root.render(
+            <ProjectShow
+                {...project}
+                servers={[{ ...project.servers[0], unreachable_since: '2026-01-01T00:00:00Z', project: 'Blog' }]}
+                site_problems={[{ id: 's9', name: 'wiki', server: 'web-2', down: true, since: null }]}
+                site_problems_total={3}
+            />,
+        ),
+    );
+    const problems = document.querySelector('[aria-labelledby="problems-title"]')!;
+    expect(Array.from(problems.querySelectorAll('a'), (a) => a.textContent)).toEqual([
+        'web-1 does not answer',
+        'wiki is down',
+        '2 more sites with a problem',
+    ]);
+    expect(text()).toContain('from Blog');
+    expect(text()).toContain('4 problems');
+});
+
+it('hides what a viewer may not do on a project’s page', () => {
+    props.teams[0].role = 'viewer';
+    act(() => root.render(<ProjectShow {...project} />));
+    expect(button('Rename')).toBeUndefined();
+    expect(text()).not.toMatch(/Create|Add a server/);
+});
+
+it('shows ten servers of a large project until the person asks for all', () => {
+    const servers = Array.from({ length: 14 }, (_, i) => ({ ...project.servers[0], id: 'w' + i, name: 'web-' + i }));
+    act(() => root.render(<ProjectShow {...project} servers={servers} />));
+    const list = document.querySelector('[aria-labelledby="servers-title"]')!;
+    expect(list.querySelectorAll('a[href^="/servers/w"]')).toHaveLength(10);
+    click('Show all 14 servers');
+    expect(list.querySelectorAll('a[href^="/servers/w"]')).toHaveLength(14);
+});
+
+it('keeps the project in the links of a filtered overview', () => {
+    const all = () =>
+        document.querySelector('[aria-labelledby="servers-title"] a[href^="/servers"]:not([href*="/servers/"])');
+    act(() => root.render(overview));
+    expect(all()?.getAttribute('href')).toBe('/servers');
+    props.project = { id: '1', name: 'Shop' };
+    act(() => root.render(<Overview {...overview.props} project={props.project} />));
+    expect(all()?.getAttribute('href')).toBe('/servers?project=1');
 });

@@ -2,8 +2,10 @@ import { Tip } from '@/components/Tip';
 import { Link, router, useHttp, usePage } from '@inertiajs/react';
 import { useState } from 'react';
 
+import { useInProject } from '@/hooks/useInProject';
 import { useNow } from '@/hooks/useNow';
 import { usePermissions } from '@/hooks/usePermissions';
+import type { Selection } from '@/hooks/useSelection';
 import { cn } from '@/lib/cn';
 import {
     formatDiskUse,
@@ -21,9 +23,11 @@ import { Icon } from '@/components/Icon';
 import { RoleChip } from '@/components/ServerRole';
 import { lookFor, provisionLabels, runtimeLabel, siteStatus, tidyNote, type Tone } from '@/lib/status';
 import type { RecentCheck, ServerSummary, SiteUnit } from '@/types/models';
+import type { Project } from '@/types/shared';
 
 import { Button } from './Button';
 import { SegBar, type Cell, type CellState } from './charts';
+import { Checkbox } from './Checkbox';
 import { ProviderChip, providerName } from './icons/Chips';
 import { MiniMeter } from './Meters';
 import { SiteMark } from './SiteMark';
@@ -312,6 +316,7 @@ function SiteLine({ cell }: { cell: Cell }) {
 
 /** The sites of one server in the same height for 3 sites or 300. */
 function ServerSites({ server, cells }: { server: ServerSummary; cells: Cell[] }) {
+    const sitesHref = useSitesOn(server);
     if (cells.length <= NAMED_SITES) {
         return (
             <ul>
@@ -342,7 +347,7 @@ function ServerSites({ server, cells }: { server: ServerSummary; cells: Cell[] }
                 ))}
                 <li>
                     <Link
-                        href={sitesOn(server)}
+                        href={sitesHref}
                         className="flex h-7 items-center text-[12px] text-fg-muted hover:text-fg hover:underline max-lg:h-11"
                     >
                         See all {formatNumber(cells.length)} sites
@@ -353,8 +358,12 @@ function ServerSites({ server, cells }: { server: ServerSummary; cells: Cell[] }
     );
 }
 
-function sitesOn(server: ServerSummary): string {
-    return `/sites?server=${encodeURIComponent(server.name)}`;
+/** Its sites on the Sites page. A filtered Overview counts only the project's sites on it, so the link does too. */
+function useSitesOn(server: ServerSummary): string {
+    const overview = usePage().component === 'Overview';
+    const inProject = useInProject();
+    const path = `/sites?server=${encodeURIComponent(server.name)}`;
+    return overview ? inProject(path) : path;
 }
 
 /** A server as ServerCard reads it (the summary carries its provider). */
@@ -371,12 +380,15 @@ export function ServerCard({
     server,
     as: Component = 'li',
     className,
+    selection,
     ...keys
 }: {
     server: ServerCardData;
+    selection?: Selection;
     as?: 'li' | 'article';
     className?: string;
 } & Record<string, unknown>) {
+    const sitesHref = useSitesOn(server);
     const failed = server.status === 'failed';
     const waiting = server.status === 'waiting';
     const settingUp = server.status === 'provisioning';
@@ -418,10 +430,21 @@ export function ServerCard({
                 failed || server.unreachable_since
                     ? 'border-danger-line bg-danger-muted'
                     : 'border-line hover:border-line-strong',
+                // Ticking takes the whole card, so its links rest.
+                selection?.on &&
+                    'has-checked:border-accent-line has-checked:bg-accent-muted [&_.z-10]:pointer-events-none [&_a]:pointer-events-none',
                 className,
             )}
         >
             <div className="flex min-w-0 items-center gap-2">
+                {selection?.on && (
+                    <Checkbox
+                        id={`pick-${server.id}`}
+                        checked={selection.chosen.has(server.id)}
+                        onCheckedChange={() => selection.toggle(server.id)}
+                        aria-label={server.name}
+                    />
+                )}
                 <Tip text={stateText}>
                     <Link
                         href={`/servers/${server.id}`}
@@ -432,23 +455,29 @@ export function ServerCard({
                         )}
                     />
                 </Tip>
-                <Link
-                    href={`/servers/${server.id}`}
-                    className="stretch-link min-w-0 lg:truncate font-mono text-[12.5px] font-medium text-fg"
-                    title={server.name}
-                >
-                    {server.name}
-                    {/* Kept at the card's left: after a long name it would widen the page. */}
-                    <span className="sr-only left-0">, {stateText}</span>
-                </Link>
+                {selection?.on ? (
+                    <label
+                        htmlFor={`pick-${server.id}`}
+                        className="stretch-link min-w-0 cursor-pointer font-mono text-[12.5px] font-medium text-fg lg:truncate"
+                    >
+                        {server.name}
+                    </label>
+                ) : (
+                    <Link
+                        href={`/servers/${server.id}`}
+                        className="stretch-link min-w-0 lg:truncate font-mono text-[12.5px] font-medium text-fg"
+                        title={server.name}
+                    >
+                        {server.name}
+                        {/* Kept at the card's left: after a long name it would widen the page. */}
+                        <span className="sr-only left-0">, {stateText}</span>
+                    </Link>
+                )}
                 <span className="num ml-auto shrink-0 text-[11px] text-fg-subtle">
                     {server.role === 'database' ? (
                         <>Databases · {formatNumber(server.database_count)}</>
                     ) : own.length > 0 ? (
-                        <Link
-                            href={sitesOn(server)}
-                            className="tap-compact relative z-10 hover:text-fg hover:underline"
-                        >
+                        <Link href={sitesHref} className="tap-compact relative z-10 hover:text-fg hover:underline">
                             {plural(own.length, 'site')}
                         </Link>
                     ) : (
@@ -629,14 +658,15 @@ function RenewCommand({ id }: { id: string }) {
 }
 
 interface ServerGroup {
-    heading?: string;
+    project?: Project;
     servers: ServerSummary[];
     start: number;
 }
 
-export function useServerGroups(servers: ServerSummary[]): ServerGroup[] {
-    const { projects = [], current_project } = usePage().props;
-    if (projects.length < 2 || current_project) return [{ servers, start: 0 }];
+/** The servers under their projects. One list for a team with one project, or when `byProject` is false. */
+export function useServerGroups(servers: ServerSummary[], byProject = true): ServerGroup[] {
+    const { projects = [] } = usePage().props;
+    if (projects.length < 2 || !byProject) return [{ servers, start: 0 }];
     const groups = new Map<string | undefined, ServerSummary[]>();
     for (const server of servers) {
         const group = groups.get(server.project_id) ?? [];
@@ -645,7 +675,7 @@ export function useServerGroups(servers: ServerSummary[]): ServerGroup[] {
     }
     let start = 0;
     return Array.from(groups, ([id, items]) => {
-        const group = { heading: projects.find((project) => project.id === id)?.name, servers: items, start };
+        const group = { project: projects.find((project) => project.id === id), servers: items, start };
         start += items.length;
         return group;
     });
@@ -655,19 +685,31 @@ export function ServerGroups({
     groups,
     rowProps,
     offset,
+    selection,
 }: {
     groups: ServerGroup[];
+    /** The cards can be ticked. */
+    selection?: Selection;
     rowProps: ReturnType<typeof import('@/hooks/useHotkeys').useListNav>['rowProps'];
     offset: number;
 }) {
-    return groups.map(({ heading, servers, start }) => (
+    return groups.map(({ project, servers, start }) => (
         <div key={start}>
-            {heading && (
-                <h3 className="px-4 pt-4 text-ui font-semibold text-fg-2 [overflow-wrap:anywhere]">{heading}</h3>
+            {project && (
+                <h3 className="px-4 pt-4 text-ui font-semibold text-fg-2 [overflow-wrap:anywhere]">
+                    <Link href={`/projects/${project.id}`} className="hover:text-fg hover:underline">
+                        {project.name}
+                    </Link>
+                </h3>
             )}
             <ul className={serverGrid}>
                 {servers.map((server, i) => (
-                    <ServerCard key={server.id} server={server} {...rowProps(offset + start + i)} />
+                    <ServerCard
+                        key={server.id}
+                        server={server}
+                        selection={selection}
+                        {...rowProps(offset + start + i)}
+                    />
                 ))}
             </ul>
         </div>

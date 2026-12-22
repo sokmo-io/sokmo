@@ -1,10 +1,12 @@
+use std::collections::HashMap;
+
 use laravel::inertia::{self, Props, props};
 use laravel::prelude::*;
 use laravel::str::Uuid;
 use serde::Serialize;
 
 use crate::actions::panel_updates;
-use crate::http::resources::release_sha;
+use crate::http::resources::{ProjectRef, release_sha};
 use crate::models::{PanelUpdate, Project, Runtime, Server, ServerStatus, Site, SiteStatus, Team, TeamRole, User};
 use crate::support::first_run::FirstRun;
 use crate::support::status::{FleetCounts, Overall};
@@ -45,18 +47,12 @@ impl inertia::Middleware for HandleInertiaRequests {
         let team_id = team.model.id;
         let member = user.clone();
         let projects = Project::for_team(team_id).order_by(Project::name).get().await?;
-        let current_project = projects
-            .iter()
-            .find(|p| Some(p.id) == user.current_project_id)
-            .map(|p| p.public_id);
-        let projects = projects
-            .into_iter()
-            .map(|p| serde_json::json!({"id":p.public_id,"name":p.name}))
-            .collect::<Vec<_>>();
+        let project_ids: HashMap<_, _> = projects.iter().map(|project| (project.id, project.public_id)).collect();
+        let projects: Vec<_> = projects.iter().map(ProjectRef::from).collect();
 
         Ok(props! {
             request_id => request.id(),
-            projects, current_project,
+            projects,
             panel_version => env!("CARGO_PKG_VERSION"),
             panel_updating => inertia::always(PanelUpdate::active().await?.is_some()),
             panel_release => {
@@ -84,7 +80,7 @@ impl inertia::Middleware for HandleInertiaRequests {
                 Ok::<_, laravel::Error>(Fleet { overall, counts })
             }),
             first_run => inertia::lazy(async move || FirstRun::for_member(&member, &team.join).await),
-            palette => inertia::lazy(async move || Palette::for_team(team_id).await),
+            palette => inertia::lazy(async move || Palette::for_team(team_id, &project_ids).await),
         })
     }
 
@@ -140,7 +136,8 @@ struct Palette {
 
 #[derive(Serialize)]
 struct PaletteSite {
-    project_id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_id: Option<Uuid>,
     id: Uuid,
     name: String,
     domain: String,
@@ -162,20 +159,16 @@ struct PaletteServer {
 }
 
 impl Palette {
-    async fn for_team(team_id: u64) -> laravel::Result<Self> {
+    async fn for_team(team_id: u64, projects: &HashMap<u64, Uuid>) -> laravel::Result<Self> {
         let sites = Site::query()
             .filter(Site::team_id.eq(team_id))
-            .with((
-                Site::server.with(Server::project),
-                Site::favicon_version,
-                Site::current_release,
-            ))
+            .with((Site::server, Site::favicon_version, Site::current_release))
             .order_by(Site::domain)
             .get()
             .await?
             .into_iter()
             .map(|site| PaletteSite {
-                project_id: site.server.project.public_id,
+                project_id: projects.get(&site.project_id).copied(),
                 runtime: site.runtime,
                 favicon_url: site.favicon_url(),
                 id: site.public_id,

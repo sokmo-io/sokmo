@@ -4,7 +4,7 @@ use laravel::str::Uuid;
 use std::collections::HashMap;
 use std::net::IpAddr;
 
-use laravel::db::{self, col};
+use laravel::db::{self, Builder, col};
 use laravel::model::IntoEager;
 use laravel::prelude::*;
 use laravel::time::{Dates, Timestamp};
@@ -18,9 +18,10 @@ use crate::http::handlers::{
 };
 use crate::models::{
     ActorType, AuditLog, Backup, BackupStatus, ConnectToken, Deployment, DeploymentStatus, Droplet, DropletState,
-    GitHubApp, HealthCheck, PULSE_STRIP_LENGTH, Provider, Runtime, Server, ServerMetric, ServerRole, ServerStatus,
-    SetupStatus, Site, SiteStatus, TeamRole, short_sha,
+    GitHubApp, HealthCheck, PULSE_STRIP_LENGTH, Project, Provider, Runtime, Server, ServerMetric, ServerRole,
+    ServerStatus, SetupStatus, Site, SiteStatus, TeamRole, short_sha,
 };
+use crate::support::counted;
 
 /// A backup in a list. It says where the file is, because a person may need it without the panel.
 #[derive(Serialize)]
@@ -67,6 +68,22 @@ impl From<&Backup> for BackupRow {
             created_at: backup.created_at,
             started_at: backup.started_at,
             finished_at: backup.finished_at,
+        }
+    }
+}
+
+/// The project a page is about or filtered by.
+#[derive(Serialize)]
+pub struct ProjectRef {
+    pub id: Uuid,
+    pub name: String,
+}
+
+impl From<&Project> for ProjectRef {
+    fn from(project: &Project) -> Self {
+        Self {
+            id: project.public_id,
+            name: project.name.clone(),
         }
     }
 }
@@ -351,6 +368,9 @@ pub fn pulse_strip(site: &Site) -> Vec<PulseCheck> {
 #[derive(Serialize)]
 pub struct SiteDetail {
     pub id: Uuid,
+    /// Only the site's own page needs it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<Uuid>,
     pub name: String,
     pub domain: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -406,6 +426,10 @@ impl SiteDetail {
     pub async fn load(site: &Site) -> laravel::Result<Self> {
         let mut detail = Self::from(site);
         detail.repeated_releases = crate::actions::releases::repeated(site).await?;
+        detail.project_id = Project::query()
+            .filter(Project::id.eq(site.project_id))
+            .value(Project::public_id)
+            .await?;
         Ok(detail)
     }
 
@@ -425,6 +449,7 @@ impl From<&Site> for SiteDetail {
         Self {
             favicon_url: site.favicon_url(),
             id: site.public_id,
+            project_id: None,
             name: site.name.clone(),
             domain: site.domain.clone(),
             slug: site.slug.clone(),
@@ -463,19 +488,23 @@ impl From<&Site> for SiteDetail {
 }
 
 impl ServerCard {
-    /// The team's servers with their sites, as the overview and the servers page show them...
-    pub async fn for_team(team_id: u64, project_id: Option<u64>) -> laravel::Result<Vec<ServerCard>> {
-        let mut query = Server::query().filter(Server::team_id.eq(team_id));
-        if let Some(id) = project_id {
-            query = query.filter(Server::project_id.eq(id));
-        }
-        let servers = query
+    /// These servers of the team with their sites, as the overview and the servers page show them.
+    /// With `project_id`, only the sites of that project.
+    pub async fn load(
+        team_id: u64,
+        servers: Builder<Server>,
+        project_id: Option<u64>,
+    ) -> laravel::Result<Vec<ServerCard>> {
+        let servers = servers
             .with(Server::project)
             .order_by(Server::name)
             .order_by(Server::id)
             .with(
                 Server::sites
-                    .query(|sites| sites.order_by(Site::domain))
+                    .query(move |sites| match project_id {
+                        Some(id) => sites.filter(Site::project_id.eq(id)).order_by(Site::domain),
+                        None => sites.order_by(Site::domain),
+                    })
                     .with(SiteCard::relations()),
             )
             .with(Server::hosted_databases.query(|sites| sites.filter(Site::team_id.eq(team_id)).order_by(Site::name)))
@@ -1024,6 +1053,9 @@ pub struct AuditDetail {
     /// How many sites went with a server.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sites: Option<u64>,
+    /// What one move took to another project, when it was more than one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1073,7 +1105,7 @@ impl AuditDetail {
             role: about_member.and_then(|meta| text(meta.get("role").or_else(|| meta.get("to")))),
             previous_role: about_member.and_then(|meta| text(meta.get("from"))),
             project: meta
-                .filter(|_| entry.action == "server.moved")
+                .filter(|_| matches!(entry.action.as_str(), "server.moved" | "site.moved"))
                 .and_then(|m| text(m.get("project"))),
             previous_name: meta
                 .filter(|_| entry.action == "project.renamed")
@@ -1085,8 +1117,13 @@ impl AuditDetail {
                 .and_then(|meta| text(meta.get("database"))),
             panel_only: meta.and_then(|meta| meta["panel_only"].as_bool()),
             sites: meta
-                .filter(|_| entry.action == "server.delete")
-                .and_then(|meta| meta["sites"].as_u64()),
+                .filter(|_| matches!(entry.action.as_str(), "server.delete" | "server.moved"))
+                .and_then(|meta| meta["sites"].as_u64())
+                .filter(|sites| *sites > 0),
+            names: meta
+                .and_then(|meta| meta["names"].as_array())
+                .map(|names| names.iter().filter_map(|name| text(Some(name))).collect())
+                .unwrap_or_default(),
             server: meta
                 .filter(|_| entry.action == "database.revoke")
                 .and_then(|meta| text(meta.get("server"))),
@@ -1177,14 +1214,19 @@ fn describe(entry: &AuditLog) -> String {
             entry.meta.as_ref().and_then(|m| m["from"].as_str()).unwrap_or("")
         ),
         ("project.deleted", _) => format!("deleted the project {target}."),
-        ("server.moved", _) => format!(
-            "moved the server {target} to {}.",
-            entry
-                .meta
-                .as_ref()
-                .and_then(|m| m["project"].as_str())
-                .unwrap_or("another project")
-        ),
+        ("server.moved" | "site.moved", _) => {
+            let meta = entry.meta.as_ref();
+            let project = meta.and_then(|m| m["project"].as_str()).unwrap_or("another project");
+            let what = match (meta.is_some_and(|m| m["names"].is_array()), entry.action.as_str()) {
+                (true, _) => target.clone(),
+                (false, "server.moved") => format!("the server {target}"),
+                (false, _) => format!("the site {target}"),
+            };
+            match meta.and_then(|m| m["sites"].as_u64()) {
+                Some(sites) if sites > 0 => format!("moved {what} and {} to {project}.", counted(sites, "site")),
+                _ => format!("moved {what} to {project}."),
+            }
+        }
         ("panel.update", "succeeded") => format!("updated Sokmo to {target}."),
         ("panel.update", "cancelled") => format!("cancelled the update of Sokmo to {target}."),
         ("panel.update", _) => format!("tried to update Sokmo to {target}."),

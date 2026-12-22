@@ -38,6 +38,7 @@ import { Unknown } from '@/components/Unknown';
 import { useNow } from '@/hooks/useNow';
 import { Reaction, Who } from '@/components/notifications/Outages';
 import { usePermissions } from '@/hooks/usePermissions';
+import { MoveToProject } from '@/components/MoveToProject';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { usePersistentChoice } from '@/hooks/usePersistentChoice';
 import { cn } from '@/lib/cn';
@@ -2676,62 +2677,27 @@ function ServerProject({ server, manage }: { server: ServerDetail; manage: boole
     const { projects = [] } = usePage().props;
     const project = projects.find((p) => p.id === server.project_id);
     const [open, setOpen] = useState(false);
-    const form = useForm({ project_id: server.project_id ?? '' });
     if (!project || projects.length < 2) return null;
-    function close() {
-        form.clearErrors();
-        setOpen(false);
-    }
-    const name = <span className="truncate">Project · {project.name}</span>;
+    const name = `Project · ${project.name}`;
     if (!manage) return <span className="max-w-full truncate text-ui text-fg-muted">{name}</span>;
     return (
         <>
             <Button
                 variant="default"
-                className="max-w-full min-w-0 sm:max-w-56"
+                className="max-w-full min-w-0 sm:max-w-56 [&>span]:min-w-0"
                 aria-label={`Move server from ${project.name}`}
-                onClick={() => {
-                    form.setData('project_id', project.id);
-                    setOpen(true);
-                }}
+                onClick={() => setOpen(true)}
             >
-                {name}
+                {/* The padding leaves room below the letters, which `truncate` would cut off. */}
+                <span className="-my-1 block truncate py-1">{name}</span>
             </Button>
-            <Dialog open={open} title="Move server" locked={form.processing} onClose={close}>
-                <form
-                    className="grid gap-4"
-                    onSubmit={(e) => {
-                        e.preventDefault();
-                        form.put(`/servers/${server.id}/project`, { onSuccess: close });
-                    }}
-                >
-                    <Field label="Project" error={form.errors.project_id}>
-                        {({ id, describedBy, invalid }) => (
-                            <Select
-                                id={id}
-                                aria-describedby={describedBy}
-                                aria-invalid={invalid}
-                                value={form.data.project_id}
-                                onChange={(e) => {
-                                    form.clearErrors();
-                                    form.setData('project_id', e.target.value);
-                                }}
-                            >
-                                {projects.map((p) => (
-                                    <option key={p.id} value={p.id}>
-                                        {p.name}
-                                    </option>
-                                ))}
-                            </Select>
-                        )}
-                    </Field>
-                    <ActionBar cancel={close} busy={form.processing}>
-                        <Button type="submit" disabled={form.data.project_id === project.id} loading={form.processing}>
-                            Move server
-                        </Button>
-                    </ActionBar>
-                </form>
-            </Dialog>
+            <MoveToProject
+                open={open}
+                onClose={() => setOpen(false)}
+                kind="server"
+                items={[server]}
+                from={project.id}
+            />
         </>
     );
 }

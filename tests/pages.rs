@@ -52,7 +52,7 @@ async fn the_overview_shows_the_fleet_and_the_diary(app: Application) -> laravel
             })
         })
         .scope("team", |team| team.has("id").equals("name", "Personal"))
-        .equals("current_project", serde_json::Value::Null)
+        .equals("project", serde_json::Value::Null)
         .has_count("projects", 1)
         .equals("projects.0.name", "Default")
         .equals("fleet.overall", "recovered")
@@ -273,6 +273,7 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
         .component("Sites/Show")
         .scope("site", |site| {
             site.equals("id", shop.public_id)
+                .has("project_id")
                 .equals("name", "shop")
                 .equals("slug", "shop")
                 .equals("environment_claimed", false)

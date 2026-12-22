@@ -3,7 +3,9 @@ import { medianTip, medianUpTip, p95Tip, passed } from '@/lib/health';
 import { RuntimeChip } from '@/components/icons/Chips';
 import { PageHeader } from '@/components/PageHeader';
 import { PanelReleaseNotice } from '@/components/PanelUpdate';
+import { ProjectFilter } from '@/components/ProjectFilter';
 import { usePermissions } from '@/hooks/usePermissions';
+import { useInProject } from '@/hooks/useInProject';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { Link } from '@inertiajs/react';
 import { useMemo, useState, type ReactNode } from 'react';
@@ -349,9 +351,20 @@ function median(values: number[]): number | null {
 
 // ---------------------------------------------------------------- page
 
-const liveProps = ['summary', 'servers', 'diary', 'fleet', 'counts', 'project_overall', 'deploys_per_day', 'first_run'];
+const liveProps = [
+    'project',
+    'summary',
+    'servers',
+    'diary',
+    'fleet',
+    'counts',
+    'project_overall',
+    'deploys_per_day',
+    'first_run',
+];
 
-export default function Overview({ summary, servers, diary, deploys_per_day }: OverviewPageProps) {
+export default function Overview({ summary, servers, diary, deploys_per_day, project }: OverviewPageProps) {
+    const inProject = useInProject();
     const fleet = useFleetCounts('overview');
     const look = fleetLooks[fleet.overall] ?? fleetLooks.ok;
     const [hl, setHl] = useState<string | null>(null);
@@ -390,7 +403,7 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
     // J and K run down the "needs a look" rows and the server cards.
     const live = sites.length > 0 && !checklist;
     const lookRows = live ? attention.slice(0, 12) : [];
-    const groups = useServerGroups(byUrgency(servers).slice(0, SHOWN_SERVERS));
+    const groups = useServerGroups(byUrgency(servers).slice(0, SHOWN_SERVERS), !project);
     const cards = groups.flatMap((group) => group.servers);
     const nav = useListNav([...lookRows.map((item) => item.href), ...cards.map((s) => `/servers/${s.id}`)]);
 
@@ -438,11 +451,11 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                         {(!run || (!checklist && summary.sites_total > 0)) &&
                             manage &&
                             (siteServers.length > 0 ? (
-                                <Button href="/sites/create" icon={Plus}>
+                                <Button href={inProject('/sites/create')} icon={Plus}>
                                     New site
                                 </Button>
                             ) : (
-                                <Button href="/servers/create" icon={Plus}>
+                                <Button href={inProject('/servers/create')} icon={Plus}>
                                     Add a server
                                 </Button>
                             ))}
@@ -451,6 +464,7 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
             />
 
             <PanelReleaseNotice />
+            <ProjectFilter project={project} />
 
             {!checklist && head.tone !== 'ok' && head.tone !== 'neutral' && (
                 <Banner
@@ -470,7 +484,7 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                                 Open site
                             </Button>
                         ) : failing && fleet.down > 1 ? (
-                            <Button size="sm" href="/sites?status=down" variant="default">
+                            <Button size="sm" href={inProject('/sites?status=down')} variant="default">
                                 See the {fleet.down} down sites
                             </Button>
                         ) : failing && fleet.serversFailed > 0 && top ? (
@@ -624,7 +638,7 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                         }
                         actions={
                             <>
-                                <Link href="/servers" className="text-accent-fg hover:underline">
+                                <Link href={inProject('/servers')} className="text-accent-fg hover:underline">
                                     {servers.length > cards.length
                                         ? `See all ${formatNumber(servers.length)}`
                                         : 'All servers'}
@@ -768,6 +782,7 @@ function Kpis({
 // ---------------------------------------------------------------- health card parts
 
 function ByServer({ servers }: { servers: ServerSummary[] }) {
+    const inProject = useInProject();
     const most = Math.max(1, ...servers.map((s) => (s.sites ?? []).length));
     const shown = [...servers].sort((a, b) => (b.sites ?? []).length - (a.sites ?? []).length).slice(0, SHOWN_SERVERS);
     const tones: Array<[CellState, string]> = [
@@ -814,7 +829,7 @@ function ByServer({ servers }: { servers: ServerSummary[] }) {
             </ul>
             {servers.length > shown.length && (
                 <Link
-                    href="/servers"
+                    href={inProject('/servers')}
                     className="mt-1 inline-block text-[12px] text-fg-muted hover:text-fg hover:underline"
                 >
                     +{formatNumber(servers.length - shown.length)} more
@@ -876,6 +891,7 @@ function NeedsALook({
     onHover: (id: string | null) => void;
     rowProps: (index: number) => object;
 }) {
+    const inProject = useInProject();
     const all: Array<Attention & { siteId?: string }> = [
         ...items.map((item) => ({
             ...item,
@@ -982,13 +998,13 @@ function NeedsALook({
                         </ul>
                         {group.items.length > PEEK && (
                             <Link
-                                href={
+                                href={inProject(
                                     group.key === 'down'
                                         ? '/sites?status=down'
                                         : group.key === 'deploying'
                                           ? '/sites?status=deploying'
-                                          : '/sites'
-                                }
+                                          : '/sites',
+                                )}
                                 className="mt-1 inline-block text-[12px] text-fg-muted hover:text-fg hover:underline"
                             >
                                 +{group.items.length - PEEK} more
@@ -1060,6 +1076,7 @@ const deployRanges = ['7d', '14d'] as const;
 
 /** Response-time and error sparklines from the fleet's last checks, and deploys per day when sent. */
 function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days: DeployDay[]; summary: OverviewSummary }) {
+    const inProject = useInProject();
     const [range, setRange] = usePersistentChoice('sokmo:overview-range', deployRanges, '14d');
     if (range === '7d') days = days.slice(-7);
     const slots = checkSlots(sites);
@@ -1183,7 +1200,7 @@ function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days: DeployDay[
                 key="deploys"
                 title={
                     <Link
-                        href="/deployments"
+                        href={inProject('/deployments')}
                         className="-my-1 inline-flex min-h-6 items-center hover:text-fg hover:underline"
                     >
                         Deploys per day

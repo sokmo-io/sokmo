@@ -377,6 +377,7 @@ export function CommandPalette() {
     const shared = page.props.palette ?? null;
     const teams = page.props.teams ?? [];
     const team = page.props.team ?? null;
+    const projects = page.props.projects;
 
     useEffect(() => {
         harvest(page.props as Record<string, unknown>);
@@ -553,15 +554,19 @@ export function CommandPalette() {
             },
         );
 
+        // With one project its name says nothing.
+        const projectNames = new Map(
+            projects && projects.length > 1 ? projects.map(({ id, name }) => [id as PublicId | undefined, name]) : [],
+        );
         for (const site of sites.values()) {
             const look = site.status ? lookFor(siteStatus, site.status) : null;
             list.push({
                 id: `site-${site.id}`,
                 group: 'Sites',
                 label: site.name,
-                hint: site.domain,
+                hint: [projectNames.get(site.project_id), site.server_name].filter(Boolean).join(' · ') || site.domain,
                 tone: look?.tone ?? 'neutral',
-                keywords: `open site ${site.server_name ?? ''} ${look?.label ?? ''}`,
+                keywords: `open site ${site.domain} ${projectNames.get(site.project_id) ?? ''} ${site.server_name ?? ''} ${look?.label ?? ''}`,
                 site,
                 run: visit(`/sites/${site.id}`),
             });
@@ -737,7 +742,7 @@ export function CommandPalette() {
             if (/^(deploy|rollback|restart)-/.test(id)) return deploy;
             return true;
         });
-    }, [open, shared, setTheme, theme, recents, teams, team, manage, deploy, menu, seenServers, seenSites]);
+    }, [open, shared, setTheme, theme, recents, teams, team, projects, manage, deploy, menu, seenServers, seenSites]);
 
     const results = useMemo(() => {
         const typed = query.trim();

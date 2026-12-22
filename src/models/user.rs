@@ -1,12 +1,11 @@
 use laravel::auth::{Authenticatable, RememberToken};
 use laravel::crypt::Encrypted;
-use laravel::db::Builder;
 use laravel::hash::PasswordHash;
 use laravel::model::{BelongsTo, BelongsToMany, Faker, IntoCreate, create, factory, joined, model};
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 
-use crate::models::{Deployment, Membership, Server, Site, Team, TeamRole};
+use crate::models::{Membership, Team, TeamRole};
 
 #[model]
 #[derive(Authenticatable)]
@@ -20,7 +19,6 @@ pub struct User {
     #[serde(skip)]
     pub remember_token: Option<RememberToken>,
     pub current_team_id: u64,
-    pub current_project_id: Option<u64>,
     /// Goes up to end every session that started before, on all devices...
     #[default]
     #[serde(skip)]
@@ -49,32 +47,6 @@ pub struct User {
 }
 
 impl User {
-    pub fn visible_servers(&self) -> Builder<Server> {
-        let servers = Server::query().filter(Server::team_id.eq(self.current_team_id));
-        match self.current_project_id {
-            Some(id) => servers.filter(Server::project_id.eq(id)),
-            None => servers,
-        }
-    }
-
-    pub fn visible_sites(&self) -> Builder<Site> {
-        let sites = Site::query().filter(Site::team_id.eq(self.current_team_id));
-        if self.current_project_id.is_some() {
-            sites.filter(Site::server_id.is_in(self.visible_servers().select_column(Server::id)))
-        } else {
-            sites
-        }
-    }
-
-    pub fn visible_deployments(&self) -> Builder<Deployment> {
-        let deployments = Deployment::query().filter(Deployment::team_id.eq(self.current_team_id));
-        if self.current_project_id.is_some() {
-            deployments.filter(Deployment::site_id.is_in(self.visible_sites().select_column(Site::id)))
-        } else {
-            deployments
-        }
-    }
-
     pub fn has_two_factor(&self) -> bool {
         self.has_totp() || self.passkey_handle.is_some()
     }
