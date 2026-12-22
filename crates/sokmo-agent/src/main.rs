@@ -222,11 +222,11 @@ fn main() -> Result<()> {
     ensure!(data.is_empty(), "Unexpected input");
     match args.as_slice() {
         ["unit", _, verb, kind] => {
-            let done = unit(&System, &site, verb, kind);
-            if site.php.is_some() && *verb != "is-active" {
-                let _ = change::after_unit(&System, id, verb, kind);
+            let run = || unit(&System, &site, verb, kind);
+            if site.php.is_none() || *verb == "is-active" {
+                return run();
             }
-            done
+            change::with_unit(&System, id, verb, kind, run)
         }
         ["journal", _, kind, lines, options @ ..] => journal(&System, &site, record.uid, kind, lines.parse()?, options),
         _ => bail!("Unknown operation"),

@@ -112,14 +112,17 @@ fn find(host: &impl Host, wanted: &Wanted) -> Result<(Record, SiteTarget, String
 
 /// Whether a release task runs, or a deploy is between two of its commands.
 fn busy(host: &impl Host, site: &SiteTarget) -> Result<bool> {
+    Ok(deploying(host, site.id)? || release::runs(host, site)?)
+}
+
+fn deploying(host: &impl Host, id: u64) -> Result<bool> {
     let until = host
-        .config(&registry::deploying(site.id))?
+        .config(&registry::deploying(id))?
         .and_then(|text| text.trim().parse().ok())
         .map(Duration::from_secs);
     let now = now();
     // A clock that was set back must not keep the site busy for days.
-    let deploying = until.is_some_and(|until| until > now && until - now < Duration::from_secs(60 * 60));
-    Ok(deploying || release::runs(host, site)?)
+    Ok(until.is_some_and(|until| until > now && until - now < Duration::from_secs(60 * 60)))
 }
 
 /// A deploy is many commands, and its switch does not go through the agent. So each command says how
@@ -133,13 +136,17 @@ pub fn deploy_goes_on(host: &impl Host, id: u64, silent: Duration) -> Result<()>
     host.save(&registry::deploying(id), until.as_secs().to_string().as_bytes())
 }
 
-/// Only a deploy that has begun goes on: a restart alone does not begin one.
-pub fn after_unit(host: &impl Host, id: u64, verb: &str, kind: &str) -> Result<()> {
-    if !host.exists(&registry::deploying(id))? {
-        return Ok(());
+/// Runs a unit command. Only a deploy that goes on when it starts goes on after it: a restart alone
+/// does not begin one, and a slow restart does not end one.
+pub fn with_unit(host: &impl Host, id: u64, verb: &str, kind: &str, run: impl FnOnce() -> Result<()>) -> Result<()> {
+    let goes_on = deploying(host, id)?;
+    let done = run();
+    if goes_on {
+        let last = (verb, kind) == ("reload", "web");
+        // What the command said matters more.
+        let _ = deploy_goes_on(host, id, if last { LAST_COMMAND } else { BETWEEN_COMMANDS });
     }
-    let last = (verb, kind) == ("reload", "web");
-    deploy_goes_on(host, id, if last { LAST_COMMAND } else { BETWEEN_COMMANDS })
+    done
 }
 
 /// The files that a begun change writes. During one, or after a crash, a site can have some of each.

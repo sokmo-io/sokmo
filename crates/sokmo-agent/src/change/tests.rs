@@ -470,21 +470,30 @@ fn a_deploy_keeps_a_change_away_until_it_ends() {
     assert!(ends_in(&server) > 1000);
     busy(&server);
     // A restart belongs to the deploy, and gives its health check time.
-    after_unit(&server, 1, "restart", "workers").unwrap();
+    with_unit(&server, 1, "restart", "workers", || Ok(())).unwrap();
     assert!((100..=120).contains(&ends_in(&server)));
     busy(&server);
+    // Also one that takes longer than the deploy may be silent, or that fails.
+    let slow = || {
+        server.set(&registry::deploying(1), "1");
+        anyhow::bail!("The worker does not stop")
+    };
+    with_unit(&server, 1, "restart", "workers", slow).unwrap_err();
+    busy(&server);
     // A rollback checks the health after its reload, and can still go back.
-    after_unit(&server, 1, "reload", "web").unwrap();
+    with_unit(&server, 1, "reload", "web", || Ok(())).unwrap();
     assert!((31..=40).contains(&ends_in(&server)));
     busy(&server);
-    // Without a deploy, a restart or reload does not begin one.
+    // Without a deploy, after one, after one that lost its connection, and with a clock that was set
+    // back: a restart or reload does not begin one.
     server.files.borrow_mut().remove(&registry::deploying(1));
-    after_unit(&server, 1, "restart", "all").unwrap();
-    after_unit(&server, 1, "reload", "web").unwrap();
-    check(&server, &wanted()).unwrap();
-    // A deploy that lost its connection, and a clock that was set back.
-    for until in ["1", "99999999999", "x"] {
-        server.set(&registry::deploying(1), until);
+    for until in [None, Some("1"), Some("99999999999"), Some("x")] {
+        if let Some(until) = until {
+            server.set(&registry::deploying(1), until);
+        }
+        check(&server, &wanted()).unwrap();
+        with_unit(&server, 1, "restart", "all", || Ok(())).unwrap();
+        with_unit(&server, 1, "reload", "web", || Ok(())).unwrap();
         check(&server, &wanted()).unwrap();
     }
 }
