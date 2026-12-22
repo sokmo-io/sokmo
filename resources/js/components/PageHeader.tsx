@@ -4,18 +4,14 @@ import { createContext, useContext, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 import { cn } from '@/lib/cn';
+import type { TrailStop } from '@/lib/trail';
 
 import { CrumbSwitcher, type Switcher } from './CrumbSwitcher';
 import { Icon, type IconSource } from './Icon';
 import { useTopbarSlot, MobileBackSlot } from './TopbarSlot';
 
-export const ListOrigin = createContext<{
-    path: string;
-    href: string;
-    scroll: number;
-    destination: string;
-    workspace: string | null;
-} | null>(null);
+/** The page that led here, with its filters and scroll position. */
+export const CameFrom = createContext<TrailStop | null>(null);
 
 /** The site, deploy or form that sent you to a page of the main menu, so you can finish there. */
 export const ReturnLink = createContext<{ href: string; label: string; scroll: number } | null>(null);
@@ -43,73 +39,79 @@ interface PageHeaderProps {
     className?: string;
 }
 
-function Crumbs({
-    crumbs,
-    backLink,
-    mobile,
-}: {
-    crumbs: Crumb[];
-    backLink?: PageHeaderProps['backLink'];
-    mobile?: boolean;
-}) {
-    const parent = backLink ?? crumbs.slice(0, -1).findLast((crumb) => crumb.href);
-    const origin = useContext(ListOrigin);
-    const back = backLink ?? (origin?.path === parent?.href ? origin : null);
-    const scroll = back?.scroll;
+/** Says where it goes. On a phone it is an arrow in the top bar, beside the name of the page. */
+function BackButton({ to, mobile }: { to: { href: string; label: string; scroll?: number }; mobile?: boolean }) {
+    const { href, label, scroll } = to;
+    const frame = 'rounded-md border border-line-strong bg-control text-fg';
     return (
-        <nav aria-label="Breadcrumb" className={cn('flex min-w-0 items-center gap-2', !mobile && 'max-lg:hidden')}>
-            {parent?.href && (
-                <Link
-                    href={back?.href ?? parent.href}
-                    onSuccess={
-                        scroll !== undefined
-                            ? () => {
-                                  window.requestAnimationFrame(() => window.scrollTo(0, scroll));
-                              }
-                            : undefined
-                    }
-                    aria-label={`Back to ${parent.label}`}
-                    title={`Back to ${parent.label}`}
-                    className="lg:-ml-2 grid size-11 shrink-0 place-items-center rounded-md text-fg-muted transition-colors duration-[120ms] hover:bg-hover hover:text-fg"
-                >
+        <Link
+            href={href}
+            onSuccess={
+                scroll === undefined
+                    ? undefined
+                    : () => void window.requestAnimationFrame(() => window.scrollTo(0, scroll))
+            }
+            aria-label={`Back to ${label}`}
+            title={`Back to ${label}`}
+            className={
+                mobile
+                    ? 'group grid size-11 shrink-0 place-items-center'
+                    : cn(
+                          frame,
+                          'ui-press mb-2 inline-flex h-8 max-w-[280px] items-center gap-[7px] self-start pr-3 pl-2.5 text-[12.5px] font-medium hover:bg-control-hover max-lg:hidden',
+                      )
+            }
+        >
+            {mobile ? (
+                <span className={cn(frame, 'grid size-9 place-items-center group-active:bg-control-hover')}>
                     <Icon name="arrow-left" size={16} />
-                </Link>
+                </span>
+            ) : (
+                <>
+                    <Icon name="arrow-left" size={16} />
+                    <span className="trim-text truncate py-1">{label}</span>
+                </>
             )}
-            {!mobile && (
-                <ol className="flex min-w-0 items-center gap-x-2 text-[13px] text-fg-muted">
-                    {crumbs.map((crumb, index) => (
-                        <li
-                            key={`${crumb.label}-${index}`}
-                            // Finger-sized links leave no room for the whole path here: ← goes to the parent.
-                            className="flex min-w-0 items-center gap-1 [overflow-wrap:anywhere] pointer-coarse:has-[a]:min-w-11 max-xl:pointer-coarse:not-last:hidden"
-                        >
-                            {index > 0 && (
-                                <span aria-hidden="true" className="mr-1 text-line-strong max-xl:pointer-coarse:hidden">
-                                    /
-                                </span>
-                            )}
-                            {crumb.href ? (
-                                <Link
-                                    href={crumb.href}
-                                    title={crumb.label}
-                                    className="-mx-1 content-center truncate rounded-sm px-1 py-1 hover:text-fg hover:underline hover:decoration-line-strong hover:underline-offset-4"
-                                >
-                                    {crumb.label}
-                                </Link>
-                            ) : (
-                                <span
-                                    title={crumb.label}
-                                    aria-current={index === crumbs.length - 1 ? 'page' : undefined}
-                                    className="truncate aria-[current=page]:font-medium aria-[current=page]:text-fg"
-                                >
-                                    {crumb.label}
-                                </span>
-                            )}
-                            {crumb.switcher && <CrumbSwitcher {...crumb.switcher} />}
-                        </li>
-                    ))}
-                </ol>
-            )}
+        </Link>
+    );
+}
+
+function Crumbs({ crumbs }: { crumbs: Crumb[] }) {
+    return (
+        <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-2 max-lg:hidden">
+            <ol className="flex min-w-0 items-center gap-x-2 text-[13px] text-fg-muted">
+                {crumbs.map((crumb, index) => (
+                    <li
+                        key={`${crumb.label}-${index}`}
+                        // Finger-sized links leave no room for the whole path here: ← goes to the parent.
+                        className="flex min-w-0 items-center gap-1 [overflow-wrap:anywhere] pointer-coarse:has-[a]:min-w-11 max-xl:pointer-coarse:not-last:hidden"
+                    >
+                        {index > 0 && (
+                            <span aria-hidden="true" className="mr-1 text-line-strong max-xl:pointer-coarse:hidden">
+                                /
+                            </span>
+                        )}
+                        {crumb.href ? (
+                            <Link
+                                href={crumb.href}
+                                title={crumb.label}
+                                className="-mx-1 content-center truncate rounded-sm px-1 py-1 hover:text-fg hover:underline hover:decoration-line-strong hover:underline-offset-4"
+                            >
+                                {crumb.label}
+                            </Link>
+                        ) : (
+                            <span
+                                title={crumb.label}
+                                aria-current={index === crumbs.length - 1 ? 'page' : undefined}
+                                className="truncate aria-[current=page]:font-medium aria-[current=page]:text-fg"
+                            >
+                                {crumb.label}
+                            </span>
+                        )}
+                        {crumb.switcher && <CrumbSwitcher {...crumb.switcher} />}
+                    </li>
+                ))}
+            </ol>
         </nav>
     );
 }
@@ -117,8 +119,9 @@ function Crumbs({
 /**
  * The top of every page, as direction E: a 21px title with its state beside
  * it and the page's actions on the right (they drop below on a phone), then
- * one muted line. The breadcrumb goes up into the desktop top bar; on
- * smaller screens only the back link goes into the header.
+ * one muted line. A page below another one has a Back button over its title;
+ * the breadcrumb goes up into the desktop top bar. On smaller screens there is
+ * no breadcrumb, and the Back button goes into the top bar.
  * `icon` is accepted for older call sites and not drawn: the title says it.
  */
 export function PageHeader({
@@ -137,7 +140,10 @@ export function PageHeader({
     const from = useContext(ReturnLink);
     const crumbs: Crumb[] | undefined =
         ownCrumbs ?? (from && typeof title === 'string' ? [from, { label: title }] : undefined);
-    const backLink = ownBackLink ?? (ownCrumbs ? undefined : (from ?? undefined));
+    const cameFrom = useContext(CameFrom);
+    const parent = crumbs?.slice(0, -1).findLast((crumb) => crumb.href);
+    const above = parent?.href ? { href: parent.href, label: parent.label } : null;
+    const back = crumbs ? (ownBackLink ?? (ownCrumbs ? cameFrom : from) ?? above) : null;
     const switcher = crumbs?.at(-1)?.switcher;
     const compact = typeof title === 'string' && !badge;
     const long = typeof title === 'string' && title.length > 32;
@@ -150,9 +156,10 @@ export function PageHeader({
                 className,
             )}
         >
-            {hasCrumbs && !slot && <Crumbs crumbs={crumbs} backLink={backLink} />}
-            {hasCrumbs && mobileSlot && createPortal(<Crumbs mobile crumbs={crumbs} backLink={backLink} />, mobileSlot)}
-            {hasCrumbs && slot && createPortal(<Crumbs crumbs={crumbs} backLink={backLink} />, slot)}
+            {hasCrumbs && !slot && <Crumbs crumbs={crumbs} />}
+            {hasCrumbs && slot && createPortal(<Crumbs crumbs={crumbs} />, slot)}
+            {back && mobileSlot && createPortal(<BackButton mobile to={back} />, mobileSlot)}
+            {back && <BackButton to={back} />}
             <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
                 <div className="flex min-w-0 flex-[1_1_auto] flex-col gap-[5px]">
                     <div

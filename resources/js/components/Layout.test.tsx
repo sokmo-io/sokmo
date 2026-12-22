@@ -5,7 +5,7 @@ import { AccountMenu } from './AccountMenu';
 import { ActionBar } from './ActionBar';
 import { Button } from './Button';
 import { ProviderChip, RuntimeChip } from './icons/Chips';
-import { ListOrigin, PageHeader } from './PageHeader';
+import { CameFrom, PageHeader } from './PageHeader';
 import { ServerCard } from './ServerRack';
 import About from '@/pages/Settings/About';
 import { SettingsBackLink } from '@/layouts/SettingsLayout';
@@ -77,13 +77,17 @@ it.each(['DigitalOcean', 'Hetzner', 'Vultr', 'Akamai', 'Linode', 'Google Cloud',
 
 it('keeps list filters on the back link and the unfiltered breadcrumb available', () => {
     const html = render(
-        <ListOrigin.Provider
-            value={{ path: '/sites', href: '/sites?status=down', scroll: 240, destination: '/sites/1', workspace: 'a' }}
-        >
+        <CameFrom.Provider value={{ href: '/sites?status=down', label: 'Sites', scroll: 240 }}>
             <PageHeader title="Shop" crumbs={[{ label: 'Sites', href: '/sites' }, { label: 'Shop' }]} />
-        </ListOrigin.Provider>,
+        </CameFrom.Provider>,
     );
-    expect(html).toMatch(/href="\/sites\?status=down".*?Back to Sites.*?size-11.*?href="\/sites"/s);
+    expect(html).toMatch(/href="\/sites" title="Sites".*?href="\/sites\?status=down" aria-label="Back to Sites"/s);
+});
+
+it('shows Back on a page below another one, also after a direct visit, and never on a page of the menu', () => {
+    const below = render(<PageHeader title="Shop" crumbs={[{ label: 'Sites', href: '/sites' }, { label: 'Shop' }]} />);
+    expect(below).toMatch(/href="\/sites" aria-label="Back to Sites".*?<h1/s);
+    expect(render(<PageHeader title="Sites" />)).not.toContain('Back to');
 });
 
 it('keeps the settings breadcrumb separate from the filtered app page behind the back arrow', () => {
@@ -93,7 +97,8 @@ it('keeps the settings breadcrumb separate from the filtered app page behind the
         </SettingsBackLink.Provider>,
     );
     const breadcrumb = html.match(/<nav aria-label="Breadcrumb".*?<\/nav>/s)?.[0] ?? '';
-    expect(breadcrumb).toMatch(/href="\/sites\?status=down".*?Back to Sites.*?>Settings<.*?\/<.*?>About</s);
+    expect(html).toMatch(/href="\/sites\?status=down" aria-label="Back to Sites"/);
+    expect(breadcrumb).toMatch(/>Settings<.*?\/<.*?>About</s);
     expect(breadcrumb.match(/aria-current="page"/g)).toHaveLength(1);
     expect(html).toMatch(/<h1[^>]*>About<\/h1>/);
 });

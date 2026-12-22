@@ -147,7 +147,7 @@ export default function ServersCreate({ postgres_versions, postgres_default }: S
                                 aria-label="Server provider"
                                 aria-invalid={form.errors.provider ? true : undefined}
                                 aria-describedby={form.errors.provider ? 'provider-error' : undefined}
-                                className="grid grid-cols-3 gap-2 sm:grid-cols-4 xl:grid-cols-6"
+                                className="grid grid-cols-2 gap-2 min-[22rem]:grid-cols-3 sm:grid-cols-4 xl:grid-cols-6"
                             >
                                 {providerChoices.map((choice) => (
                                     <label

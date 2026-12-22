@@ -353,7 +353,7 @@ impl SitePlan {
             return Err(ValidationError::Registration.into());
         }
         if site.runtime == Runtime::Php {
-            return Err(PlanError::UnsupportedRuntime(Runtime::Php));
+            return Err(PlanError::NeedsAgent(Runtime::Php));
         }
         let root = !server.needs_sudo();
         let timeout = UNIT_RESTART_TIMEOUT;

@@ -84,6 +84,8 @@ async fn the_overview_shows_the_fleet_and_the_diary(app: Application) -> laravel
                 // The demo servers still connect as root: no agent version yet.
                 .missing("agent_version")
                 .equals("agent_needs_attention", false)
+                // Without an agent nobody can say which updates wait.
+                .equals("updates", "unknown")
                 .equals("status", "ready")
                 .equals("provision_step", 8)
         })

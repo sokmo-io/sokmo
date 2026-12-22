@@ -29,6 +29,7 @@ import { SegBar, type Cell, type CellState } from './charts';
 import { Checkbox } from './Checkbox';
 import { ProviderChip, providerName } from './icons/Chips';
 import { MiniMeter } from './Meters';
+import { ServerUpdatesNote } from './ServerUpdates';
 import { SiteMark } from './SiteMark';
 import { Time } from './Time';
 import { Unknown } from './Unknown';
@@ -562,6 +563,7 @@ export function ServerCard({
                             )}
                         </span>
                         {server.reboot_required && <span className="text-attention-fg">reboot needed</span>}
+                        <ServerUpdatesNote note={server.updates} />
                         {server.agent_version && (
                             <span
                                 className={cn(server.agent_needs_attention && 'text-attention-fg')}

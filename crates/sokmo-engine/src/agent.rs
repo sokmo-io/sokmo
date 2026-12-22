@@ -4,6 +4,7 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use serde::{Deserialize, Serialize};
 
+use crate::laravel_php::ReleaseTask;
 use crate::php::PhpVersion;
 use crate::{RemoteCommand, Runtime, SiteTarget, UNIT_RESTART_TIMEOUT, ValidationError, Workers};
 
@@ -521,6 +522,42 @@ pub const DATABASE_TUNNEL_AGENT: (u64, u64, u64) = (0, 8, 1);
 
 /// Restart web, workers and the scheduler timer as one group.
 pub const ENVIRONMENT_AGENT: (u64, u64, u64) = (0, 10, 0);
+
+/// Set up, deploy and change Laravel PHP sites.
+pub const PHP_AGENT: (u64, u64, u64) = (0, 13, 0);
+
+/// In place of a release's folder: the one that is live.
+pub const CURRENT: &str = "current";
+
+/// The shell command that runs a task inside a release of a PHP site, as the site's user and in the
+/// sandbox of its services.
+pub fn release_task(id: u64, folder: &str, task: ReleaseTask) -> String {
+    format!(
+        "{HELPER} site release {id} {} {}",
+        crate::shell::quote(folder),
+        task.as_str()
+    )
+}
+
+/// Makes a site use the `.env` that was just written. Laravel PHP does not read it while its
+/// configuration is cached, so that comes first.
+pub fn restart_environment(site: &SiteTarget) -> RemoteCommand {
+    let restart = format!("{HELPER} unit {} restart environment", site.id);
+    let mut command = RemoteCommand {
+        key: "site.restart".into(),
+        script: restart,
+        display: "Restart web, workers and scheduler timer".into(),
+        stdin: None,
+        timeout: UNIT_RESTART_TIMEOUT,
+    };
+    if site.php.is_some() {
+        let optimize = release_task(site.id, CURRENT, ReleaseTask::Optimize);
+        command.script = format!("set -eu\n{optimize}\n{}\n", command.script);
+        command.display = "Cache the configuration, reload web, restart workers and scheduler timer".into();
+        command.timeout += std::time::Duration::from_secs(120);
+    }
+    command
+}
 
 /// Full site cleanup and optional removal of the local database.
 pub const REMOVE_SITE_AGENT: (u64, u64, u64) = (0, 9, 0);

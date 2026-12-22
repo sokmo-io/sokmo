@@ -44,8 +44,6 @@ interface ConfirmButtonProps {
     shortcut?: string;
     /** Runs at once, without the dialog: for a change that offers Undo in its toast. */
     immediate?: boolean;
-    /** Bump it to open the dialog from elsewhere (a shortcut, a ⌘K action). */
-    openSignal?: number;
     /** Replaces the dialog's buttons row width, e.g. a wider preview. */
     dialogClassName?: string;
 }
@@ -72,17 +70,9 @@ export function ConfirmButton({
     srLabel,
     shortcut,
     immediate = false,
-    openSignal,
     dialogClassName,
 }: ConfirmButtonProps) {
     const [open, setOpen] = useState(false);
-
-    useEffect(() => {
-        if (openSignal && !disabled) {
-            setOpen(true);
-        }
-        // Only a new signal opens it, not a change of `disabled`.
-    }, [openSignal]);
     const confirmed = useRef(false);
     const sawBusy = useRef(false);
 

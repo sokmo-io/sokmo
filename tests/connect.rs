@@ -641,6 +641,8 @@ fn public_routes() -> Application {
 
 #[laravel::test(app=public_routes)]
 async fn public_routes_throttle_by_ip_before_looking_up_tokens(app: Application) -> laravel::Result<()> {
+    // A slow machine must not get an attempt back.
+    app.freeze_time();
     let path = "/connect/unknown";
     let post = "/connect/unknown/report";
     for i in 0..31 {
@@ -1029,6 +1031,8 @@ async fn root_key_validation_and_remote_readback_are_required(app: Application) 
 
 #[laravel::test]
 async fn root_key_pastes_share_the_settings_limit_and_are_throttled(app: Application) -> laravel::Result<()> {
+    // A slow machine must not get an attempt back.
+    app.freeze_time();
     let runner = support::FakeRemote::new().install(&app);
     let (owner, team) = support::owner().await?;
     let server = Server::factory()

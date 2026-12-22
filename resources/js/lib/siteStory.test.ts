@@ -1,0 +1,267 @@
+import { describe, expect, it } from 'vite-plus/test';
+
+import type {
+    Daemon,
+    DeploymentDetail,
+    DeploymentRow,
+    DeploymentStep,
+    FailedBuild,
+    LogLine,
+    SiteDetail,
+} from '@/types/models';
+
+import { deployStory, errorLine, missingEnvKey, siteStory } from './siteStory';
+
+const site: SiteDetail = {
+    id: 'shop',
+    name: 'shop',
+    slug: 'shop',
+    base_dir: '/home/app/shop',
+    domain: 'shop.example.com',
+    runtime: 'rust',
+    status: 'up',
+    server_id: 'sg-1',
+    server_name: 'sg-prod-1',
+    release_id: 1,
+    release_sha: 'b7e21d0',
+};
+const down: SiteDetail = { ...site, status: 'down' };
+const failed: DeploymentRow = {
+    id: 'run',
+    release_id: 2,
+    sha: 'e19c3f4',
+    message: 'Cache the cart',
+    trigger: 'push',
+    actor: 'GitHub',
+    status: 'failed',
+    cause: 'app',
+    findings: null,
+    restored_healthy: null,
+    created_at: '2026-12-21T10:00:00Z',
+};
+const steps: DeploymentStep[] = [
+    { position: 1, key: 'download', label: 'Download the release', status: 'ok' },
+    { position: 2, key: 'health_check', label: 'Check the site is up', status: 'failed' },
+];
+const daemon = (kind: Daemon['kind'], status: string): Daemon => ({
+    kind,
+    unit_name: `shop-${kind}.service`,
+    status,
+    last_run_at: null,
+    last_run_failed: null,
+    checked_at: null,
+    stopped_at: null,
+});
+const build: FailedBuild = {
+    site: { id: 'shop', name: 'shop' },
+    sha: 'a1b2c3d',
+    message: 'Add gift cards',
+    reason: 'failed',
+    url: 'https://github.com/acme/shop/actions/runs/30',
+    failed_at: '2026-12-21T11:00:00Z',
+    live_sha: 'b7e21d0',
+    live_unknown: false,
+};
+
+function story(props: Partial<Parameters<typeof siteStory>[0]> = {}) {
+    return siteStory({
+        site,
+        steps,
+        daemons: [daemon('web', 'active')],
+        canDeploy: true,
+        canRestart: true,
+        ...props,
+    });
+}
+const kinds = (told: ReturnType<typeof story>) => [told?.step?.kind, ...(told?.more ?? []).map((step) => step.kind)];
+
+describe('the banner of a site', () => {
+    it('says nothing while the site is fine or a deploy is on its way', () => {
+        expect(story()).toBeNull();
+        expect(story({ latest: { ...failed, status: 'succeeded' } })).toBeNull();
+        expect(story({ latest: { ...failed, status: 'running' }, failedBuild: build })).toBeNull();
+    });
+
+    it('offers a rollback when the failed deploy is live and there is a way back', () => {
+        const live = { ...down, release_id: 2, release_sha: 'e19c3f4' };
+        const told = story({ site: live, latest: failed, rollbackSha: 'b7e21d0ffffffff' });
+        expect(told?.title).toBe('This site is down.');
+        expect(told?.facts).toEqual(['e19c3f4 went live and failed at “Health check”.']);
+        expect(told?.step).toEqual({ kind: 'rollback', sha: 'b7e21d0' });
+        expect(kinds(told)).toEqual(['rollback', 'deploy-log']);
+
+        // Not for someone who may not, and it says so when there is no release to go back to.
+        expect(kinds(story({ site: live, latest: failed, rollbackSha: 'b7e21d0', canDeploy: false }))).toEqual([
+            'deploy-log',
+        ]);
+        const stuck = story({ site: live, latest: failed });
+        expect(kinds(stuck)).toEqual(['deploy-log']);
+        expect(stuck?.facts.at(-1)).toBe('There is no earlier healthy release to go back to.');
+    });
+
+    it('does not blame a deploy that never went live', () => {
+        const told = story({ site: down, latest: failed, rollbackSha: 'c0ffee0' });
+        expect(told?.facts[0]).toBe('Its health check gets no good answer.');
+        expect(kinds(told)).toEqual(['app-log']);
+    });
+
+    it('points at the server when the server is the cause', () => {
+        expect(kinds(story({ site: { ...down, server_unreachable: true }, latest: failed }))).toEqual(['server']);
+        const both = { ...failed, status: 'rolled_back', restored_healthy: false } as const;
+        const told = story({ site: down, latest: both, rollbackSha: 'c0ffee0' });
+        expect(told?.facts).toEqual([
+            'e19c3f4 failed at “Health check”. Sokmo put b7e21d0 back, but that failed its check too.',
+            'The server may be the problem.',
+        ]);
+        expect(kinds(told)).toEqual(['server', 'deploy-log']);
+        const full = { ...failed, cause: 'server', findings: [{ message: 'The disk is full', action: 'Free space.' }] };
+        expect(story({ site: down, latest: full as DeploymentRow })?.facts[1]).toBe('The disk is full. Free space.');
+    });
+
+    it('offers a restart only when the web process stopped and this person may restart it', () => {
+        const daemons = [daemon('web', 'failed')];
+        const told = story({ site: down, daemons });
+        expect(told?.facts).toEqual(['The web process does not run.']);
+        expect(kinds(told)).toEqual(['restart-web', 'app-log']);
+        expect(kinds(story({ site: down, daemons, canRestart: false }))).toEqual(['app-log']);
+        expect(kinds(story({ site: down, daemons: [daemon('web', 'active'), daemon('worker', 'failed')] }))).toEqual([
+            'app-log',
+        ]);
+    });
+
+    it('stays down while the team was told so, also during the deploy that may fix it', () => {
+        const told = story({
+            site: { ...site, status: 'deploying' },
+            latest: { ...failed, status: 'running' },
+            toldDown: true,
+        });
+        expect(told?.title).toBe('This site is down.');
+        expect(told?.step).toEqual({ kind: 'deploy-log', deployment: 'run', running: true });
+    });
+
+    it('starts with the good news when a rollback worked', () => {
+        const told = story({ latest: { ...failed, status: 'rolled_back', restored_healthy: true } });
+        expect(told).toMatchObject({
+            tone: 'warn',
+            title: 'The site is up on b7e21d0.',
+            facts: ['e19c3f4 failed at “Health check”, so Sokmo put b7e21d0 back.'],
+        });
+        expect(kinds(told)).toEqual(['deploy-log']);
+    });
+
+    it('says which commit is live after a build that failed on GitHub', () => {
+        const told = story({ failedBuild: build });
+        expect(told?.title).toBe('The site is up on b7e21d0.');
+        expect(told?.facts).toEqual(['The build of a1b2c3d failed on GitHub, so it was not deployed.']);
+        expect(told?.step).toEqual({ kind: 'build', url: build.url, sha: 'a1b2c3d' });
+
+        const first = story({
+            site: { ...site, status: 'waiting', release_id: null, release_sha: null },
+            failedBuild: { ...build, reason: 'timed_out' },
+        });
+        expect(first?.title).toBe('Nothing is live yet.');
+        expect(first?.facts[0]).toContain('took too long on GitHub');
+    });
+
+    it('takes the newer of a failed build and a failed deploy first', () => {
+        expect(kinds(story({ latest: failed, failedBuild: build }))).toEqual(['build', 'deploy-log']);
+        const older = { ...build, failed_at: '2026-12-21T09:00:00Z' };
+        expect(kinds(story({ latest: failed, failedBuild: older }))).toEqual(['deploy-log', 'build']);
+    });
+
+    it('does not call a site down when only the release is unknown', () => {
+        const told = story({ site: { ...down, release_unknown: true, release_sha: null }, toldDown: true });
+        expect(told).toMatchObject({ tone: 'warn', title: 'The live release is unknown.' });
+        expect(kinds(told)).toEqual(['server']);
+    });
+});
+
+describe('the banner of a deploy', () => {
+    const deployment: DeploymentDetail = { ...failed, full_sha: 'e19c3f4', previous_sha: 'b7e21d0' };
+    const missing = { summary: 'Run migrations failed', detail: 'APP_KEY isn’t set' };
+    const tell = (props: Partial<Parameters<typeof deployStory>[0]> = {}) =>
+        deployStory({
+            deployment,
+            site,
+            steps,
+            line: 17,
+            newest: true,
+            envKeys: [],
+            canDeploy: true,
+            canManage: true,
+            ...props,
+        });
+    const live = { ...down, release_id: 2, release_sha: 'e19c3f4' };
+
+    it('is only for a deploy that failed', () => {
+        expect(tell({ deployment: { ...deployment, status: 'succeeded' } })).toBeNull();
+        expect(tell({ deployment: { ...deployment, status: 'running' } })).toBeNull();
+    });
+
+    it('says first how the site is now, then links to the line with the error', () => {
+        const told = tell({ cause: { summary: 'Check the site is up failed', detail: 'No 200 from /up' } });
+        expect(told).toMatchObject({
+            tone: 'warn',
+            title: 'The site is up on b7e21d0.',
+            said: 'No 200 from /up',
+            step: { kind: 'log-line', line: 17 },
+            more: [],
+        });
+    });
+
+    it('offers the rollback first while the failed release is live and down', () => {
+        const told = tell({ site: live, cause: missing, rollbackSha: 'b7e21d0' });
+        expect(told?.tone).toBe('bad');
+        expect(kinds(told)).toEqual(['rollback', 'environment', 'log-line']);
+        expect(kinds(tell({ site: live, rollbackSha: 'b7e21d0', canDeploy: false }))).toEqual(['log-line']);
+        expect(tell({ site: live })?.facts.at(-1)).toBe('There is no earlier healthy release to go back to.');
+    });
+
+    it('follows a missing key until it is set, then offers the deploy again', () => {
+        expect(kinds(tell({ cause: missing }))).toEqual(['environment', 'log-line']);
+        expect(kinds(tell({ cause: missing, canManage: false }))).toEqual(['log-line']);
+        expect(kinds(tell({ cause: missing, envKeys: ['APP_KEY'] }))).toEqual(['redeploy', 'log-line']);
+        expect(kinds(tell({ cause: missing, envKeys: ['APP_KEY'], canDeploy: false }))).toEqual(['log-line']);
+    });
+
+    it('sends host key, server and GitHub problems to their own page', () => {
+        const cause = (detail: string) => ({ summary: 'Download the release failed', detail });
+        expect(kinds(tell({ cause: cause('SECURITY: the SSH host key of sg-1 changed') }))[0]).toBe('host-key');
+        expect(kinds(tell({ deployment: { ...deployment, cause: 'server' } }))[0]).toBe('server');
+        const github = { cause: cause('This team has no GitHub App yet.') };
+        expect(kinds(tell(github))[0]).toBe('github');
+        expect(kinds(tell({ ...github, canManage: false }))).toEqual(['log-line']);
+    });
+
+    it('offers nothing to fix on a deploy that a newer one replaced', () => {
+        const told = tell({ newest: false, site: live, cause: missing, rollbackSha: 'b7e21d0' });
+        expect(kinds(told)).toEqual(['log-line']);
+        expect(told?.tone).toBe('warn');
+        expect(told?.facts.at(-1)).toBe('A newer deploy came after this one.');
+    });
+});
+
+describe('the line with the error', () => {
+    const line = (n: number, msg: string, kind: LogLine['kind'] = 'err'): LogLine => ({ n, t: '', msg, kind });
+    const log = [line(4, '$ migrate', 'info'), line(5, 'Running'), line(6, 'APP_KEY isn’t set'), line(7, 'exit 1')];
+
+    it('is the one with the missing key, else the quoted one, else the first error', () => {
+        expect(errorLine(log, { summary: 'Failed', detail: 'APP_KEY isn’t set' })).toBe(6);
+        expect(errorLine(log, { summary: 'Failed', detail: 'exit 1' })).toBe(7);
+        expect(errorLine(log, { summary: 'Failed', detail: 'something else' })).toBe(5);
+        expect(errorLine(log)).toBe(5);
+        expect(errorLine([line(1, 'fine', 'ok')])).toBeNull();
+        const steps = [
+            { ...line(1, 'warned'), step_key: 'migrate' },
+            { ...line(2, 'refused'), step_key: 'health_check' },
+        ];
+        expect(errorLine(steps, null, 'health_check')).toBe(2);
+        expect(errorLine(steps, null, 'restart')).toBe(1);
+    });
+
+    it('names a key only when the text names exactly one', () => {
+        expect(missingEnvKey({ summary: 'APP_KEY is not set' })).toBe('APP_KEY');
+        expect(missingEnvKey({ summary: 'APP_KEY or DB_URL is missing' })).toBeNull();
+        expect(missingEnvKey({ summary: 'APP_KEY was read' })).toBeNull();
+    });
+});

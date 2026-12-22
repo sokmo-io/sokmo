@@ -8,6 +8,7 @@ use laravel::prelude::*;
 use laravel::time::{Dates, Timestamp};
 use serde::{Deserialize, Serialize};
 
+use crate::actions::{deployments::rollback_target, failed_builds};
 use crate::http::resources::{ProjectRef, SiteDetail};
 use crate::models::{
     Deployment, DeploymentPolicy, DeploymentStatus, DeploymentStep, Project, Runtime, Site, SitePolicy, StepStatus,
@@ -251,6 +252,12 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(filters): Que
     if newer_page.is_some() {
         active.clear();
     }
+    let failed_builds = if newer_page.is_none() && matches!(filters.result, None | Some(ResultFilter::Failed)) {
+        let project = project.as_ref().map(|project| project.id);
+        failed_builds::open(team.id, project, site.as_ref().map(|site| site.id)).await?
+    } else {
+        Vec::new()
+    };
 
     let serving = serving_deployments(&finished).await?;
     let listed = |deployment: &Deployment| ListedDeployment::new(deployment, serving.contains(&deployment.id));
@@ -277,6 +284,7 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(filters): Que
         "Deployments/Index",
         props! {
             active,
+            failed_builds,
             deployments => finished,
             newer_page,
             older_page,
@@ -332,6 +340,23 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut deployment: Depl
     let log = log(&deployment, &steps);
     let cause = cause(&deployment, &steps);
     let deploy_site = deployment.site.clone();
+    // What can help now depends on the site, and only its newest deploy still says something about it.
+    let newest = !Deployment::query()
+        .filter(Deployment::site_id.eq(deployment.site_id) & Deployment::id.gt(deployment.id))
+        .exists()
+        .await?;
+    let failed = newest && cause.is_some();
+    let rollback_sha = if failed {
+        let target = rollback_target(&deploy_site).await?;
+        target.map(|release| release.short_sha().to_owned())
+    } else {
+        None
+    };
+    let env_keys = if failed {
+        deploy_site.environment_keys()
+    } else {
+        Vec::new()
+    };
     let site = SiteDetail::load(&deployment.site).await?;
     let steps = step_rows(&deployment, steps.into_iter().map(StepRow::from).collect()).await?;
 
@@ -344,6 +369,9 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut deployment: Depl
             site,
             steps,
             log,
+            newest,
+            rollback_sha,
+            env_keys,
             can_deploy => inertia::lazy(async move || user.can(SitePolicy::deploy, &*deploy_site).await),
             if let Some(cause) = cause {
                 cause,

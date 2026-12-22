@@ -192,8 +192,11 @@ pub fn pending(host: &impl Host) -> Result<bool> {
 
 pub fn restart(host: &impl Host) -> Result<()> {
     let v = version(host)?;
-    ensure!(pending(host)?, "No PostgreSQL restart pending");
-    ensure!(check(host, &v)?, OVERRIDDEN);
+    let old = crate::updates::postgres_is_old(host).unwrap_or(false);
+    ensure!(old || pending(host)?, "No PostgreSQL restart pending");
+    // PostgreSQL would not start again with a mistake in its files, so this is always read.
+    let loaded = check(host, &v)?;
+    ensure!(loaded || old, OVERRIDDEN);
     host.exec("/usr/bin/pg_ctlcluster", &[&v, "main", "restart"])?;
     ensure!(!pending(host)?, "PostgreSQL still requires a restart");
     Ok(())

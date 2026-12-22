@@ -1,4 +1,5 @@
 import type {
+    DeploymentStep,
     BackupStatus,
     ActorType,
     DeploymentStatus,
@@ -249,3 +250,17 @@ export const runtimeLabel: Record<string, string> = {
 export function tidyNote(note: string): string {
     return note.replace(/^(rust|go|php)\b/, (runtime) => runtimeLabel[runtime] ?? runtime);
 }
+
+const stepNames: Record<string, string> = {
+    download: 'Download',
+    link_shared: 'Link',
+    migrate: 'Migrate',
+    switch: 'Switch',
+    restart: 'Restart',
+    schedule_interrupt: 'Scheduler',
+    health_check: 'Health check',
+    rollback: 'Rollback',
+};
+
+/** The short name of a step, the same in the track and in every sentence. */
+export const stepName = (step: Pick<DeploymentStep, 'key' | 'label'>) => stepNames[step.key ?? ''] ?? step.label;

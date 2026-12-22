@@ -3,11 +3,12 @@ use laravel::db;
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use serde_json::{Value, json};
-use sokmo_github::webhook::{DELIVERY_HEADER, EVENT_HEADER, SIGNATURE_HEADER};
+use sokmo_github::webhook::{Conclusion, DELIVERY_HEADER, EVENT_HEADER, SIGNATURE_HEADER, WorkflowRunEvent};
 use sokmo_github::{InstallationAction, WebhookEvent, parse_event, verify_signature};
 
 use crate::actions::builds;
-use crate::models::{GitHubApp, GitHubDelivery, PendingBuild};
+use crate::actions::failed_builds::{self, FailedRun};
+use crate::models::{BuildFailure, GitHubApp, GitHubDelivery, PendingBuild};
 
 type Answer = laravel::Result<(StatusCode, Json<Value>)>;
 
@@ -19,7 +20,8 @@ fn answer(status: StatusCode, body: Value) -> Answer {
 ///
 /// Every delivery must carry a valid `X-Hub-Signature-256` for one of the registered apps; each
 /// `X-GitHub-Delivery` id is handled once. A successful `workflow_run` on a site's repository and
-/// branch queues that site's deploy. If that fails, the recorded build is scheduled later.
+/// branch queues that site's deploy. If that fails, the recorded build is scheduled later. A run
+/// that failed there is noted on the site, for the person who waits for the deploy.
 pub async fn store(request: Request) -> Answer {
     let body = request.content().cloned().unwrap_or_default();
     let signature = request.header(SIGNATURE_HEADER);
@@ -44,7 +46,26 @@ pub async fn store(request: Request) -> Answer {
     match parsed {
         WebhookEvent::WorkflowRun(event) => {
             let Some(run) = event.successful_run() else {
-                return answer(StatusCode::OK, json!({ "status": "ignored" }));
+                let Some(run) = failed_run(&event) else {
+                    return answer(StatusCode::OK, json!({ "status": "ignored" }));
+                };
+                if GitHubDelivery::query()
+                    .filter(GitHubDelivery::delivery_id.eq(delivery_key(delivery)))
+                    .exists()
+                    .await?
+                {
+                    return answer(StatusCode::OK, json!({ "status": "duplicate" }));
+                }
+                // The delivery is recorded last: if the queue is away, GitHub's redelivery is not a duplicate,
+                // and two jobs for one run note it once.
+                let sites = failed_builds::check(app.team_id, &run).await?;
+                if sites == 0 {
+                    return answer(StatusCode::OK, json!({ "status": "ignored" }));
+                }
+                return match record(delivery, "workflow_run", None).await {
+                    Err(error) if !db::is_unique_violation(&error) => Err(error),
+                    _ => answer(StatusCode::ACCEPTED, json!({ "status": "noted", "sites": sites })),
+                };
             };
             let Some(branch) = run.head_branch.as_deref() else {
                 return answer(StatusCode::OK, json!({ "status": "ignored" }));
@@ -107,6 +128,33 @@ pub async fn store(request: Request) -> Answer {
             answer(StatusCode::OK, json!({ "status": "ignored" }))
         }
     }
+}
+
+/// The run, if it may have been a site's build and did not succeed.
+fn failed_run(event: &WorkflowRunEvent) -> Option<FailedRun> {
+    let run = event.failed_run()?;
+    // GitHub can add `@<ref>` to the path.
+    let path = run.path.as_deref()?.split('@').next()?;
+    Some(FailedRun {
+        installation_id: event.installation.as_ref()?.id,
+        repository: event.repository.full_name.to_lowercase(),
+        branch: run.head_branch.clone()?,
+        sha: run.head_sha.to_lowercase(),
+        message: run.head_commit.as_ref().map(|c| c.message.clone()).unwrap_or_default(),
+        workflow: path.strip_prefix(".github/workflows/")?.to_owned(),
+        run_id: run.id,
+        run_attempt: run.run_attempt.unwrap_or(1),
+        reason: match run.conclusion? {
+            Conclusion::TimedOut => BuildFailure::TimedOut,
+            Conclusion::StartupFailure => BuildFailure::NotStarted,
+            _ => BuildFailure::Failed,
+        },
+        failed_at: run
+            .updated_at
+            .as_deref()
+            .and_then(|at| at.parse().ok())
+            .unwrap_or_else(|| laravel::now().timestamp()),
+    })
 }
 
 async fn record(delivery: &str, event: &str, pending_build: Option<PendingBuild>) -> laravel::Result<GitHubDelivery> {

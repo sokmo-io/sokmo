@@ -22,7 +22,7 @@ dropdb sokmo_layout                                       # when you are done
 
 It opens two browsers. With `--browsers 4` it takes about five minutes. For one page or size: `--page sites --view 320,1440`. `--shots folder`
 saves a picture of each state and `--json file` the full list. A new page of the panel needs a line in
-`scripts/responsive/pages.mjs`.
+`scripts/responsive/pages.mjs`, also in `fleetPages` when it grows with the number of sites or servers.
 
 ## Look at it with 1, 10 and 400 sites
 
@@ -37,12 +37,23 @@ cargo run -- db:seed fleet   # signs in as the demo user; the demo team is still
 It only runs with `APP_ENV=local`, and changes no other team. The addresses are examples and nothing answers there, so
 start only `cargo run -- serve`: a queue worker would try to reach them. Remove the data with the database.
 
+Then let the check open the pages that grow with an account, with the large team:
+
+```bash
+node scripts/responsive/check.mjs http://localhost:8020 --fleet
+```
+
+Use a second database for it: the check without `--fleet` counts on the small team alone.
+
 ## What it reports
 
 | Kind | Meaning |
 |---|---|
 | `sideways` | The page scrolls sideways. **Fails the run.** |
 | `past-edge` | A box runs past the edge of the screen. **Fails the run.** |
+| `outside` | Text or a mark ends outside the card it belongs to. **Fails the run.** |
+| `collide` | Two pieces of text lie on each other. **Fails the run.** |
+| `squeezed` | A few words, such as "3 down", have no room and break into two lines. **Fails the run.** |
 | `broken` | The page did not open. **Fails the run.** |
 | `clipped`, `short` | Text is cut off, or ends in an ellipsis with no title to read the rest |
 | `long-line` | Running text has more than about 90 characters on a line |
@@ -61,6 +72,8 @@ six digits of a sign-in code, which share the width of a phone.
 - Below 1024 px, and on any screen that can be touched, controls are 44 px. A small control keeps its look and gets an
   invisible box around it: add `tap-compact`. The rules are at the end of `resources/css/app.css`.
 - `pointer-coarse:` in this project means *any* pointer is a finger, so it also covers a laptop with a touch screen.
+- In a row, the name may shrink and end in an ellipsis, with a title. The state and the numbers never shrink or wrap:
+  `shrink-0 whitespace-nowrap`. When both do not fit beside a chart or marks, put those on their own line.
 - What shows on hover must also be there without a mouse: visible, or in a menu.
 - A card that sits in columns of different widths asks for its own width (`@container`), not the window's.
 - Running text gets `prose-width`, about 75 characters on a line.
