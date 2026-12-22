@@ -62,7 +62,7 @@ Check the file after a change with `caddy adapt --validate --adapter caddyfile -
 
 The agent renders these; the old root setup refuses them. systemd holds the socket, so a request waits during a restart, and `systemctl reload` replaces the processes after they finish what they have, for up to 10 s. The worker and scheduler are the same templates as for other sites. Trusted hosts and proxies need no setting: PHP sees the visitor's address itself.
 
-Caddy serves files, so its user gets ACLs: pass through the home, the site, `releases` and `shared`, and read `shared/storage/app/public`. A default ACL closes everything else, also files the app makes world-readable. `site apply` sets this up. Each release then needs `setfacl -m u:caddy:x <release>` and `setfacl -R -m u:caddy:rX,d:u:caddy:rx <release>/public`, which belongs to the deploy. Keep `shared/.env` at mode 600: the default ACL replaces the umask.
+Caddy serves files, so its user gets ACLs: pass through the home, the site, `releases` and `shared`, and read `shared/storage/app/public`. A default ACL closes everything else, also files the app makes world-readable. `site apply` sets this up. A deploy then opens each release with `setfacl -m u:caddy:x <release>` and `setfacl -R -m u:caddy:rX,d:u:caddy:rx <release>/public`. It refuses a release with a link that leads out of the site, because Caddy would follow it. Keep `shared/.env` at mode 600: the default ACL replaces the umask.
 
 `scripts/test-agent-php-sites.sh` checks all of this on a real server.
 

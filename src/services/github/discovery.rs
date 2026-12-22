@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use sokmo_github::{AccessibleRepository, AppAuth, RepoName, Secret, TokenRequest};
 
 use super::{GitHub, GitHubApp};
+use crate::actions::failed_builds::FailedRun;
 use crate::models::Runtime;
 
 #[derive(Serialize, Deserialize)]
@@ -130,6 +131,23 @@ impl GitHub {
             detected.binary = Some(name);
         }
         Ok(detected)
+    }
+
+    /// Whether the run's workflow, as it was at the commit it ran, uploads a Sokmo release.
+    pub async fn builds_the_site(&self, app: &GitHubApp, run: &FailedRun) -> Result<bool, sokmo_github::Error> {
+        let repo = RepoName::parse(&run.repository)?;
+        let auth = AppAuth::from_pem(app.jwt_issuer(), &Secret::new(app.private_key.as_str()))?;
+        let request = TokenRequest {
+            repositories: vec![repo.name().to_owned()],
+            permissions: [("contents".into(), "read".into())].into(),
+        };
+        let token = self
+            .client
+            .installation_token(&auth, run.installation_id, &request)
+            .await?;
+        let path = [".github", "workflows", &run.workflow];
+        let yaml = self.client.text_file(&token.token, &repo, &run.sha, &path).await?;
+        Ok(yaml.is_some_and(|yaml| uploads_release(&yaml)))
     }
 
     async fn project(&self, token: &Secret, repo: &RepoName, branch: &str) -> Detection {

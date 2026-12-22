@@ -8,6 +8,7 @@ import { openPalette } from '@/components/CommandPalette';
 import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
 import { previewDeploy } from '@/components/deploy/DeployDialog';
 import { Elapsed } from '@/components/deploy/Elapsed';
+import { FailedBuilds } from '@/components/deploy/FailedBuilds';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { control } from '@/components/Field';
 import { FirstRunEmpty, useFirstRun } from '@/components/FirstRun';
@@ -31,7 +32,7 @@ import { buildStep } from '@/lib/firstRun';
 import { formatDuration, formatNumber, plural } from '@/lib/format';
 import { loadsSearchIndex, useSearchIndex } from '@/lib/searchIndex';
 import { byWhom, deploymentLook } from '@/lib/status';
-import type { ListedDeployment } from '@/types/models';
+import type { FailedBuild, ListedDeployment } from '@/types/models';
 import type { DeploymentResult, DeploymentsIndexPageProps, SiteOption } from '@/types/pages';
 
 type Filters = DeploymentsIndexPageProps['filters'];
@@ -48,6 +49,7 @@ const noFilters: Filters = { site: null, result: null };
 const listProps = [
     'project',
     'active',
+    'failed_builds',
     'deployments',
     'newer_page',
     'older_page',
@@ -65,7 +67,17 @@ function siteOption(site: SiteOption, sites: SiteOption[]): string {
 }
 
 export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
-    const { active, deployments, newer_page, older_page, filters, sites, many_sites, project } = props;
+    const {
+        active,
+        failed_builds = [],
+        deployments,
+        newer_page,
+        older_page,
+        filters,
+        sites,
+        many_sites,
+        project,
+    } = props;
     const { url } = usePage();
     const { manage, deploy } = usePermissions();
     const [wanted, setWanted] = useState<Filters | null>(null);
@@ -116,7 +128,8 @@ export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
         </Button>
     );
 
-    if (count === 0 && !filtering && !newer_page && !new URLSearchParams(url.split('?')[1]).has('cursor')) {
+    const nothing = count === 0 && failed_builds.length === 0;
+    if (nothing && !filtering && !newer_page && !new URLSearchParams(url.split('?')[1]).has('cursor')) {
         return (
             <>
                 <PageHeader title="Deploys" />
@@ -192,7 +205,7 @@ export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
                 {wanted ? 'Loading deploys…' : `${plural(count, 'deploy')} shown.`}
             </p>
 
-            {count === 0 ? (
+            {nothing ? (
                 <EmptyState
                     art="search"
                     title={filters.result === 'running' ? 'Nothing is running' : 'Nothing matches'}
@@ -209,7 +222,7 @@ export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
                           : 'There are no deploys this far back.'}
                 </EmptyState>
             ) : (
-                <DeployGroups key={url} active={active} deployments={deployments} />
+                <DeployGroups key={url} active={active} failedBuilds={failed_builds} deployments={deployments} />
             )}
 
             {(newer_page || older_page) && (
@@ -232,7 +245,11 @@ export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
     );
 }
 
-function DeployGroups({ active, deployments }: Pick<DeploymentsIndexPageProps, 'active' | 'deployments'>) {
+function DeployGroups({
+    active,
+    failedBuilds,
+    deployments,
+}: Pick<DeploymentsIndexPageProps, 'active' | 'deployments'> & { failedBuilds: FailedBuild[] }) {
     const all = [...active, ...deployments];
     const nav = useListNav(all.map((deployment) => `/deployments/${deployment.id}`));
     const changed = useChangedKeys(
@@ -275,6 +292,7 @@ function DeployGroups({ active, deployments }: Pick<DeploymentsIndexPageProps, '
                     </DataTable>
                 </Card>
             )}
+            {failedBuilds.length > 0 && <FailedBuilds builds={failedBuilds} />}
             {deployments.length > 0 && (
                 <Card as="section" aria-label="Finished deploys">
                     <DataTable label="Finished deploys" columns={columns} stack="50rem">

@@ -163,6 +163,11 @@ const groups: NavGroup[] = [
     },
 ];
 
+/** A page of its own in the menu, not one below it. */
+export function isMenuPage(path: string): boolean {
+    return groups.some((group) => group.links.some((link) => link.href === path));
+}
+
 export function isCurrent(link: NavLink, path: string): boolean {
     if (link.href === '/') {
         return path === '/';

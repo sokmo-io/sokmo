@@ -272,6 +272,26 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
     ];
 }
 
+/** What changes with the size of an account, for `--fleet`: 20 servers and 400 sites. */
+export function fleetPages({ server, project, site }) {
+    return [
+        { name: 'overview', path: '/' },
+        { name: 'sites', path: '/sites' },
+        { name: 'sites-search', path: '/sites?q=shop' },
+        { name: 'servers', path: '/servers' },
+        { name: 'server', path: `/servers/${server}` },
+        { name: 'projects', path: '/projects' },
+        { name: 'project', path: `/projects/${project}` },
+        { name: 'site', path: `/sites/${site}` },
+        { name: 'site-create', path: '/sites/create' },
+        { name: 'deployments', path: '/deployments' },
+        { name: 'backups', path: '/backups' },
+        { name: 'diary', path: '/audit' },
+        { name: 'notifications', path: '/notifications' },
+        { name: 'status-pages', path: '/status-pages' },
+    ];
+}
+
 /** Width, height, whether fingers are used, and the pixel ratio (a zoomed page is a small page). */
 export const views = [
     { name: '320', width: 320, height: 568, touch: true },

@@ -613,11 +613,25 @@ export function CommandPalette() {
                     run: visit(`/sites/${site.id}?open=latest`),
                 },
                 {
-                    id: `restart-${site.id}`,
+                    id: `restart-web-${site.id}`,
+                    label: `Restart the web server of ${site.name}`,
+                    icon: 'restart',
+                    keywords: 'site app daemon process reboot',
+                    run: visit(`/sites/${site.id}?confirm=restart-web`),
+                },
+                {
+                    id: `restart-worker-${site.id}`,
                     label: `Restart the worker of ${site.name}`,
-                    icon: 'rollback',
-                    keywords: 'queue worker daemon process restart',
+                    icon: 'restart',
+                    keywords: 'queue daemon process',
                     run: visit(`/sites/${site.id}?confirm=restart-worker`),
+                },
+                {
+                    id: `restart-all-${site.id}`,
+                    label: `Restart everything of ${site.name}`,
+                    icon: 'restart',
+                    keywords: 'site web worker daemon processes all',
+                    run: visit(`/sites/${site.id}?confirm=restart-all`),
                 },
                 {
                     id: `env-${site.id}`,

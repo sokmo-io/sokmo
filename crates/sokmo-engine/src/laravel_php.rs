@@ -29,6 +29,77 @@ pub const FOLDERS: &[&str] = &[
 /// The one of [`FOLDERS`] whose files visitors may see, through the `public/storage` link.
 pub const UPLOADS: &str = "storage/app/public";
 
+/// What a deploy runs inside a release. The agent accepts nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleaseTask {
+    /// Whether this server has the PHP version and the extensions the release needs.
+    Check,
+    /// Run the migrations.
+    Migrate,
+    /// Cache the configuration, routes, events and views.
+    Optimize,
+    /// Make `public/storage`, and other links the app configures.
+    Link,
+    /// Tell a running `schedule:run` to stop.
+    Interrupt,
+}
+
+impl ReleaseTask {
+    /// Every task.
+    pub const ALL: [Self; 5] = [Self::Check, Self::Migrate, Self::Optimize, Self::Link, Self::Interrupt];
+
+    /// The task's name in a request to the agent.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Check => "check",
+            Self::Migrate => "migrate",
+            Self::Optimize => "optimize",
+            Self::Link => "link",
+            Self::Interrupt => "interrupt",
+        }
+    }
+
+    /// Reads [`Self::as_str`].
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|task| task.as_str() == name)
+    }
+
+    /// What PHP runs, in the release's own folder.
+    pub fn args(self) -> Vec<&'static str> {
+        let artisan: &[&str] = match self {
+            // With errors displayed, Composer's check does not print its message a second time.
+            Self::Check => return vec!["-d", "display_errors=stderr", "-r", check_code()],
+            Self::Migrate => &["migrate", "--force"],
+            Self::Optimize => &["optimize"],
+            Self::Link => &["storage:link", "--force"],
+            Self::Interrupt => &["schedule:interrupt"],
+        };
+        let mut args = vec!["artisan"];
+        args.extend(artisan);
+        args.push("--no-interaction");
+        args
+    }
+
+    /// What people see, such as `php8.5 artisan optimize`.
+    pub fn display(self, version: PhpVersion) -> String {
+        match self {
+            Self::Check => format!("check PHP {version} and its extensions"),
+            _ => {
+                let args = self.args();
+                format!("php{version} {}", args[..args.len() - 1].join(" "))
+            }
+        }
+    }
+}
+
+fn check_code() -> &'static str {
+    include_str!("laravel_php/check.php").trim_start_matches("<?php")
+}
+
+/// Compiled views, inside a release. In the shared `storage`, `view:cache` of a new release would
+/// first delete the views of the one that serves.
+pub const VIEWS: &str = "bootstrap/cache/views";
+
 /// Runs the app's own commands, such as `queue:work`.
 pub fn command(version: PhpVersion, base_dir: &str) -> String {
     format!("/usr/bin/php{version} {base_dir}/current/artisan")

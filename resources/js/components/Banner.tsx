@@ -40,8 +40,11 @@ export function Banner({
     icon,
     title,
     children,
+    detail,
     meta,
     actions,
+    wide = false,
+    thin = false,
     className,
     role = 'status',
 }: {
@@ -49,8 +52,14 @@ export function Banner({
     icon?: IconName;
     title: ReactNode;
     children?: ReactNode;
+    /** A block of its own under the sentences. */
+    detail?: ReactNode;
     meta?: ReactNode;
     actions?: ReactNode;
+    /** It has much to say: the actions stay below the text until there is room beside it. */
+    wide?: boolean;
+    /** Only a title: the action sits beside it on a phone too, as long as both fit. */
+    thin?: boolean;
     className?: string;
     role?: 'status' | 'alert';
 }) {
@@ -59,7 +68,9 @@ export function Banner({
         <div
             role={role}
             className={cn(
-                'grid grid-cols-[28px_minmax(0,1fr)] items-start gap-x-3.5 gap-y-2.5 rounded-lg border py-[11px] pr-3 pl-3.5 sm:flex sm:items-center',
+                'gap-x-3.5 gap-y-2.5 rounded-lg border py-[11px] pr-3 pl-3.5',
+                thin ? 'flex flex-wrap items-center' : 'grid grid-cols-[28px_minmax(0,1fr)] items-start',
+                !thin && (wide ? 'xl:flex xl:items-center' : 'sm:flex sm:items-center'),
                 look.box,
                 className,
             )}
@@ -67,14 +78,23 @@ export function Banner({
             <span aria-hidden="true" className={cn('grid size-7 shrink-0 place-items-center rounded-md', look.chip)}>
                 <Icon name={icon ?? look.icon} size={16} />
             </span>
-            <div className="min-w-0 flex-1">
+            <div className={cn('min-w-0', thin ? 'flex-auto' : 'flex-1')}>
                 <p className="text-[13px] leading-snug text-fg">
                     <b className="font-semibold">{title}</b> {children}
                 </p>
+                {detail}
                 {meta && <p className="num mt-0.5 text-[11.5px] [overflow-wrap:anywhere] text-fg-muted">{meta}</p>}
             </div>
             {actions && (
-                <div className="col-start-2 flex flex-wrap justify-end gap-2 sm:ml-auto sm:shrink-0">{actions}</div>
+                <div
+                    className={cn(
+                        'col-start-2 flex flex-wrap justify-end gap-2 pointer-coarse:gap-y-3',
+                        thin && 'ml-auto',
+                        wide ? 'xl:ml-auto xl:shrink-0' : 'sm:ml-auto sm:shrink-0',
+                    )}
+                >
+                    {actions}
+                </div>
             )}
         </div>
     );

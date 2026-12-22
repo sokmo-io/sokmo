@@ -168,6 +168,9 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
 
     let target = site.target()?;
     let connection = remote.connect(&server).await?;
+    Box::pin(crate::actions::agent_updates::ready_for(&connection, &mut server, site))
+        .await
+        .map_err(laravel::Error::msg)?;
     // Apply restarts running units. Install trust and push the upgraded URL first.
     let existing_public = site.database_network.as_deref() == Some("public");
     if existing_public {

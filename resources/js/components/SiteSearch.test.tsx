@@ -167,7 +167,7 @@ it.each([
     ['error', 'asks-site-logs'],
     ['database', 'asks-site-database'],
     ['delete', 'asks-site-settings'],
-    ['restart', 'asks-site-restart'],
+    ['restart', 'asks-site-restart-web'],
     ['rollback', 'asks-site-rollback'],
     ['env', 'asks-site-env'],
     ['disk', 'health-web-1'],
@@ -226,7 +226,7 @@ it('asks which site when there are many, and does it for the one that is chosen'
     type('tics-39');
     expect(rows()[0]).toBe('logistics-39');
     key('Enter');
-    expect(visit).toHaveBeenCalledWith('/sites/logistics-39?confirm=restart-worker');
+    expect(visit).toHaveBeenCalledWith('/sites/logistics-39?confirm=restart-web');
 
     act(() => openPalette());
     type('restart');
@@ -235,7 +235,7 @@ it('asks which site when there are many, and does it for the one that is chosen'
     expect(input().value).toBe('restart');
     type('restart logistics-7');
     key('Enter');
-    expect(visit).toHaveBeenLastCalledWith('/sites/logistics-7?confirm=restart-worker');
+    expect(visit).toHaveBeenLastCalledWith('/sites/logistics-7?confirm=restart-web');
 });
 
 it('names each site at once when there are only a few', async () => {

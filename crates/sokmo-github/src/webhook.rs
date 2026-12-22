@@ -256,6 +256,8 @@ pub enum Conclusion {
     ActionRequired,
     /// Stale.
     Stale,
+    /// GitHub could not start the run, such as for a workflow file with a mistake in it.
+    StartupFailure,
     /// A conclusion GitHub added later.
     #[serde(other)]
     Unknown,
@@ -269,6 +271,9 @@ pub struct WorkflowRun {
     pub head_commit: Option<RunCommit>,
     /// The run ID, used to list its artifacts.
     pub id: u64,
+    /// The workflow's file in the repository, such as `.github/workflows/sokmo.yml`.
+    #[serde(default)]
+    pub path: Option<String>,
     /// The workflow name.
     #[serde(default)]
     pub name: Option<String>,
@@ -296,6 +301,9 @@ pub struct WorkflowRun {
     /// The attempt number (re-runs increase it).
     #[serde(default)]
     pub run_attempt: Option<u64>,
+    /// When the run last changed (ISO 8601): for a finished run, when it finished.
+    #[serde(default)]
+    pub updated_at: Option<String>,
 }
 
 /// The commit message as reported by the Actions API.
@@ -343,6 +351,21 @@ impl WorkflowRunEvent {
         let run = &self.workflow_run;
         (self.action == WorkflowRunAction::Completed && run.is_deployable(self.repository.id)).then_some(run)
     }
+
+    /// The run, if it would have deployed but did not succeed: it failed, took too long or could not start. A run
+    /// that someone cancelled, that was skipped or that waits for an approval did not fail.
+    pub fn failed_run(&self) -> Option<&WorkflowRun> {
+        let run = &self.workflow_run;
+        let failed = matches!(
+            run.conclusion,
+            Some(Conclusion::Failure | Conclusion::TimedOut | Conclusion::StartupFailure)
+        );
+        (self.action == WorkflowRunAction::Completed
+            && run.status == "completed"
+            && failed
+            && run.is_trusted(self.repository.id))
+        .then_some(run)
+    }
 }
 
 impl WorkflowRun {
@@ -350,13 +373,16 @@ impl WorkflowRun {
     /// `workflow_dispatch` started it, and it built that repository rather than a fork. Webhooks and deploys that
     /// look a build up through the API both use this check. The caller still checks the branch and the commit.
     pub fn is_deployable(&self, repository_id: u64) -> bool {
-        let finished = self.status == "completed" && self.conclusion == Some(Conclusion::Success);
+        self.status == "completed" && self.conclusion == Some(Conclusion::Success) && self.is_trusted(repository_id)
+    }
+
+    fn is_trusted(&self, repository_id: u64) -> bool {
         let trusted_trigger = DEPLOYABLE_RUN_EVENTS.contains(&self.event.as_str());
         let same_repository = self
             .head_repository
             .as_ref()
             .is_some_and(|head| head.id == repository_id);
-        finished && trusted_trigger && same_repository
+        trusted_trigger && same_repository
     }
 }
 
