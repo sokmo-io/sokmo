@@ -45,6 +45,8 @@ export interface StatusPageFields {
     name: string;
     slug: string;
     indexable: boolean;
+    /** Only on a page that exists. No name for a page without its own domain. */
+    domain?: { name: string | null };
     sites: StatusSiteChoice[];
     look: StatusPageLook;
 }

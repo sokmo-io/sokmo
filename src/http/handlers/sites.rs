@@ -24,11 +24,12 @@ use crate::http::handlers::projects::ProjectFilter;
 use crate::http::handlers::site_backups::SiteBackups;
 use crate::http::handlers::site_ssh_keys::SshAccess;
 use crate::http::outages::OutageRow;
-use crate::http::resources::{ProjectRef, PulseCheck, SiteDetail, release_sha};
+use crate::http::resources::{ProjectRef, PulseCheck, SiteDetail};
 use crate::jobs::SetUpSite;
 use crate::models::{
     AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_LENGTH, Project, Release,
     Runtime, Server, ServerStatus, SetupStatus, Site, SitePolicy, SiteStatus, StorageConnection, Team, Trigger, User,
+    short_sha,
 };
 
 const DEPLOYMENTS_SHOWN: u64 = 20;
@@ -82,12 +83,16 @@ struct SiteRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     favicon_url: Option<String>,
     runtime: Runtime,
+    project_id: Uuid,
     server_name: String,
     server_id: Uuid,
     repository: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     release_message: Option<String>,
     status: SiteStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    down_since: Option<Timestamp>,
+    setup_failed: bool,
     removing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     removal_error: Option<String>,
@@ -100,6 +105,14 @@ struct SiteRow {
     /// Left out before the first health check.
     #[serde(skip_serializing_if = "Option::is_none")]
     pulse: Option<PulseStrip>,
+}
+
+/// A server that does not answer explains what is wrong with all of its sites.
+#[derive(Serialize)]
+struct UnreachableServer {
+    id: Uuid,
+    name: String,
+    since: Timestamp,
 }
 
 #[derive(Serialize)]
@@ -162,23 +175,79 @@ fn watch_removal(session: &Session, site: &Site) {
     }
 }
 
-/// Only show a deploy time for the release the server is using.
-async fn live_since(sites: &[i64]) -> laravel::Result<HashMap<i64, Timestamp>> {
+/// What a row of the list says that is not on the site itself, read together for all rows.
+#[derive(db::FromRow)]
+struct RowDetails {
+    id: i64,
+    project_id: Uuid,
+    favicon_version: Option<String>,
+    release_sha: Option<String>,
+    release_message: Option<String>,
+    /// Only the deploy that made the current release live.
+    last_deploy_at: Option<Timestamp>,
+    down_since: Option<Timestamp>,
+}
+
+async fn row_details(sites: &[i64]) -> laravel::Result<HashMap<i64, RowDetails>> {
     if sites.is_empty() {
         return Ok(HashMap::new());
     }
-    let rows: Vec<(i64, Timestamp)> = db::query!(
-        "SELECT sites.id, live.created_at FROM sites
-         CROSS JOIN LATERAL (
+    let rows: Vec<RowDetails> = db::query!(
+        "SELECT sites.id, projects.public_id AS project_id, site_favicons.version AS favicon_version,
+            releases.sha AS release_sha, releases.message AS release_message,
+            live.created_at AS last_deploy_at, site_monitors.down_since
+         FROM sites
+         JOIN projects ON projects.id = sites.project_id
+         LEFT JOIN site_favicons ON site_favicons.site_id = sites.id
+         LEFT JOIN releases ON releases.id = sites.current_release_id
+         LEFT JOIN site_monitors ON site_monitors.site_id = sites.id AND sites.status = 'down'
+         LEFT JOIN LATERAL (
             SELECT created_at FROM deployments
             WHERE site_id = sites.id AND release_id = sites.current_release_id AND status = 'succeeded'
             ORDER BY id DESC LIMIT 1
-         ) AS live
+         ) AS live ON true
          WHERE sites.id IN ({...sites})"
     )
     .select_as()
     .await?;
-    Ok(rows.into_iter().collect())
+    Ok(rows.into_iter().map(|row| (row.id, row)).collect())
+}
+
+/// The rows of these sites. A list of any length takes the same few queries.
+async fn site_rows(sites: Vec<Site>, servers: &HashMap<u64, Server>) -> laravel::Result<Vec<SiteRow>> {
+    let ids: Vec<i64> = sites.iter().map(|site| site.id.cast_signed()).collect();
+    let mut details = row_details(&ids).await?;
+    let mut strips = checks::strips(&ids).await?;
+    // A site that was deleted since the first query has no details, and no row.
+    Ok(sites
+        .into_iter()
+        .filter_map(|site| {
+            let details = details.remove(&site.id.cast_signed())?;
+            let server = servers.get(&site.server_id)?;
+            let pulse = strips.remove(&site.id.cast_signed());
+            Some(SiteRow {
+                favicon_url: details.favicon_version.map(|version| site.favicon_path(&version)),
+                id: site.public_id,
+                project_id: details.project_id,
+                removing: site.removing(),
+                removal_error: site.removal_error,
+                setup_failed: site.setup_status == SetupStatus::Failed,
+                down_since: details.down_since,
+                response_ms: pulse.as_ref().and_then(PulseStrip::last_response_ms),
+                pulse,
+                release_sha: details.release_sha.map(|sha| short_sha(&sha).to_owned()),
+                release_message: details.release_message,
+                server_id: server.public_id,
+                server_name: server.name.clone(),
+                repository: site.repository,
+                last_deploy_at: details.last_deploy_at,
+                name: site.name,
+                domain: site.domain,
+                runtime: site.runtime,
+                status: site.status,
+            })
+        })
+        .collect())
 }
 
 /// Whether to suggest projects: this many sites in the project every team starts with is a long list.
@@ -213,34 +282,21 @@ pub async fn index(
     let sites = changes
         .of(Site::in_project(team.id, project_id))
         .order_by(Site::domain)
-        .with((Site::server, Site::favicon_version, Site::current_release))
         .get()
         .await?;
-    let ids: Vec<i64> = sites.iter().map(|site| site.id.cast_signed()).collect();
-    let live_since = live_since(&ids).await?;
-    let mut strips = checks::strips(&ids).await?;
-    let sites: Vec<SiteRow> = sites
-        .into_iter()
-        .map(|site| (strips.remove(&site.id.cast_signed()), site))
-        .map(|(pulse, site)| SiteRow {
-            favicon_url: site.favicon_url(),
-            id: site.public_id,
-            removing: site.removing(),
-            removal_error: site.removal_error.clone(),
-            response_ms: pulse.as_ref().and_then(PulseStrip::last_response_ms),
-            pulse,
-            release_sha: release_sha(&site),
-            release_message: site.current_release.as_ref().map(|release| release.message.clone()),
-            server_id: site.server.public_id,
-            repository: site.repository,
-            last_deploy_at: live_since.get(&site.id.cast_signed()).copied(),
-            name: site.name,
-            domain: site.domain,
-            runtime: site.runtime,
-            server_name: site.server.name.clone(),
-            status: site.status,
+    let servers = Server::in_project(team.id, None).order_by(Server::name).get().await?;
+    let unreachable_servers: Vec<_> = servers
+        .iter()
+        .filter_map(|server| {
+            Some(UnreachableServer {
+                since: server.unreachable_since()?,
+                id: server.public_id,
+                name: server.name.clone(),
+            })
         })
         .collect();
+    let servers = servers.into_iter().map(|server| (server.id, server)).collect();
+    let sites = site_rows(sites, &servers).await?;
 
     head::merge(Head::new().title("Sites"));
 
@@ -277,6 +333,7 @@ pub async fn index(
             project => project.as_ref().map(ProjectRef::from),
             sites => changes.prop(sites),
             sites_total,
+            unreachable_servers,
             read_at => changes.read_at,
         },
     );

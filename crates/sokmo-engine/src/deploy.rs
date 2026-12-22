@@ -1282,19 +1282,12 @@ fi
 
     fn migrate(&self, folder: &str) -> String {
         if self.site.php.is_some() {
-            // An exception ends in a stack trace, so the last line says what failed.
-            let run = |task, what: &str| {
-                format!(
-                    "{} || {{ echo {} >&2; exit 1; }}\n",
-                    self.task(folder, task),
-                    quote(&format!("{what} failed. The output above says why.")),
-                )
-            };
+            // Artisan ends with its error, and the last line is what people see first.
             return format!(
-                "set -eu\n{}{}{}",
-                run(ReleaseTask::Migrate, "The migrations"),
-                run(ReleaseTask::Optimize, "artisan optimize"),
-                run(ReleaseTask::Link, "artisan storage:link"),
+                "set -eu\n{}\n{}\n{}\n",
+                self.task(folder, ReleaseTask::Migrate),
+                self.task(folder, ReleaseTask::Optimize),
+                self.task(folder, ReleaseTask::Link),
             );
         }
         self.as_app(format!(
@@ -1374,7 +1367,7 @@ done
             );
             // The app's own output must not pass for the lines the switch prints on standard output.
             command.script = format!(
-                "set -eu\n{}\n{} >&2\n{} >&2 || {{ echo 'artisan optimize failed. The output above says why.' >&2; exit 1; }}\n{}",
+                "set -eu\n{}\n{} >&2\n{} >&2\n{}",
                 self.app_line(&kept),
                 self.task(folder, ReleaseTask::Check),
                 self.task(folder, ReleaseTask::Optimize),

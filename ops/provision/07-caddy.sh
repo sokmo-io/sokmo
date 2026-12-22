@@ -6,6 +6,8 @@
 # rotated once (by Caddy) and not also by logrotate. Safe to rerun.
 #
 # Input:  SOKMO_ACME_EMAIL  optional; the address Let's Encrypt writes to about certificates
+#         SOKMO_TLS_ASK     optional; on the panel's server, the URL that says for which other
+#                           names Caddy may get a certificate. Kept when it is not given
 # Run as root: ssh root@<ip> "SOKMO_ACME_EMAIL=you@example.com bash -s" < 07-caddy.sh
 # Exit codes: 0 ok · 1 unexpected failure · 2 bad input or server not supported
 #             3 check failed (a Caddyfile that was replaced is restored)
@@ -61,6 +63,16 @@ fi
 email_re='^[^[:space:]@{}"`]+@[^[:space:]@{}"`]+\.[^[:space:]@{}"`]+$'
 if [[ -n $email && ! $email =~ $email_re ]]; then
     fail 2 "SOKMO_ACME_EMAIL is not an email address: $email"
+fi
+
+ask=${SOKMO_TLS_ASK:-}
+if [[ -z $ask && -f $caddyfile ]] && grep -qF "$marker" "$caddyfile"; then
+    ask=$(awk '$1 == "ask" { print $2; exit }' "$caddyfile")
+fi
+# Only this machine may decide about certificates.
+ask_re='^http://127\.0\.0\.1:[0-9]{1,5}/[A-Za-z0-9/_-]*$'
+if [[ -n $ask && ! $ask =~ $ask_re ]]; then
+    fail 2 "SOKMO_TLS_ASK is not a URL on this machine: $ask"
 fi
 
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l UCF_FORCE_CONFFOLD=1
@@ -173,6 +185,9 @@ desired=$(
     printf '{\n\tadmin unix/%s\n' "$admin_socket"
     if [[ -n $email ]]; then
         printf '\temail %s\n' "$email"
+    fi
+    if [[ -n $ask ]]; then
+        printf '\ton_demand_tls {\n\t\task %s\n\t}\n' "$ask"
     fi
     printf '\tgrace_period 10s\n\tservers {\n\t\ttimeouts {\n\t\t\tread_header 10s\n\t\t\tidle 2m\n\t\t}\n\t}\n}\n\n'
     printf '# One file per site, written by Sokmo when a site is created.\n'

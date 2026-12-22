@@ -432,6 +432,7 @@ const listedSite = {
     domain: 'shop.test',
     runtime: 'go',
     status: 'up',
+    project_id: 'p',
     server_id: 'web',
     server_name: 'web',
     repository: 'team/shop',
@@ -653,6 +654,7 @@ it('keeps a reachable server while it has sites', () => {
 
 it('says what stays when a site or its database server does not answer', () => {
     page.url = '/sites/shop?tab=settings';
+    history.replaceState(null, '', page.url);
     renderSite('local', { server_unreachable: true });
     click('Delete site');
     let dialog = document.querySelector('dialog[open]')!;
@@ -674,6 +676,7 @@ it('says what stays when a site or its database server does not answer', () => {
 
 it.each(['local', 'server', 'none'] as const)('confirms and retries site deletion with a %s database', (database) => {
     page.url = '/sites/shop?tab=settings';
+    history.replaceState(null, '', page.url);
     const remove = vi.spyOn(router, 'delete').mockImplementation(() => {});
     renderSite(database);
     click('Delete site');

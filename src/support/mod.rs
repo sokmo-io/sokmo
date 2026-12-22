@@ -3,6 +3,7 @@ pub mod fonts;
 pub mod redact;
 pub(crate) mod site_name;
 pub mod status;
+pub mod status_assets;
 pub mod user_agent;
 pub mod version;
 

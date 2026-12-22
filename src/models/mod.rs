@@ -61,8 +61,8 @@ pub use site_favicon::{FaviconVersion, SiteFavicon};
 pub use site_incident::{IncidentNote, IncidentState, SiteIncident, SiteIncidentPolicy};
 pub use ssh_key::{ParsedKey, SiteSshKey, SshKey, SshKeyPolicy, parse_public_key};
 pub use status_page::{
-    ImageKind, ImageVersion, PageLayout, PageLink, PageTheme, StatusPage, StatusPageImage, StatusPagePolicy,
-    StatusPageSite,
+    DomainState, ImageKind, ImageVersion, PageLayout, PageLink, PageTheme, StatusPage, StatusPageImage,
+    StatusPagePolicy, StatusPageSite,
 };
 pub use storage_connection::{StorageConnection, StorageConnectionPolicy, StorageKeys, StorageOption};
 pub use team::{Membership, Team, TeamFactory, TeamPolicy, TeamRole, team_access};

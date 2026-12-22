@@ -121,6 +121,7 @@ const site = (id: number, project_id = '1'): SiteRow => ({
     name: `site-${id}`,
     domain: `site-${id}.example.com`,
     runtime: 'rust',
+    project_id,
     server_name: 'web-1',
     server_id: 'w1',
     repository: 'acme/shop',

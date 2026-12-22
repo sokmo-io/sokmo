@@ -92,6 +92,11 @@ interface DataTableProps<T> {
     onSort?: (next: Sorting) => void;
     /** The page's own order in a few words, such as "problems first". */
     order?: string;
+    /**
+     * The column names stay in place, scroll away with the rows because something above them stays, or are
+     * only read out, because the table above this one shows them.
+     */
+    head?: 'stays' | 'scrolls' | 'read';
     className?: string;
     children: ReactNode;
 }
@@ -104,11 +109,12 @@ export function DataTable<T>({
     sorting = UNSORTED,
     onSort,
     order = 'the usual order',
+    head: headLook = 'stays',
     className,
     children,
 }: DataTableProps<T>) {
     const { mark, head, stuck } = useStuck<HTMLTableSectionElement>();
-    const sortable = Boolean(onSort) && columns.some((column) => column.value);
+    const sortable = Boolean(onSort) && headLook !== 'read' && columns.some((column) => column.value);
     const tracks = columns.map(({ key, width, resize }) =>
         resize ? `minmax(${MIN}px, var(--width-${key}, ${width}))` : width,
     );
@@ -134,10 +140,17 @@ export function DataTable<T>({
                     ref={head}
                     role="rowgroup"
                     className={cn(
-                        'table-head top-[var(--stuck-top)] z-10 block border-b border-line bg-panel transition-shadow duration-150',
-                        stuck && 'shadow-stuck',
-                        // Not on a phone: the sort buttons take two lines, too much to keep on the screen.
-                        stack && !sortable ? stacked[stack].none : '[@media(height>=30rem)]:@min-[30rem]:sticky',
+                        'block border-b border-line bg-panel',
+                        headLook === 'read' && 'sr-only',
+                        headLook === 'stays' &&
+                            cn(
+                                'table-head top-[var(--stuck-top)] z-10 transition-shadow duration-150',
+                                stuck && 'shadow-stuck',
+                                // Not on a phone: the sort buttons take two lines, too much to keep on the screen.
+                                stack && !sortable
+                                    ? stacked[stack].none
+                                    : '[@media(height>=30rem)]:@min-[30rem]:sticky',
+                            ),
                     )}
                 >
                     <tr
@@ -179,7 +192,13 @@ export function DataTable<T>({
                                     ) : (
                                         <span className={cn(column.quiet && 'sr-only')}>{column.label}</span>
                                     )}
-                                    {column.resize && <WidthHandle column={column} storageKey={column.resize} />}
+                                    {column.resize && (
+                                        <WidthHandle
+                                            column={column}
+                                            storageKey={column.resize}
+                                            inert={headLook === 'read'}
+                                        />
+                                    )}
                                 </th>
                             );
                         })}
@@ -255,7 +274,7 @@ const widths = [AUTO, ...Array.from({ length: (MAX - MIN) / STEP + 1 }, (_, i) =
 const allowed = (width: number) => String(Math.min(MAX, Math.max(MIN, Math.ceil(width / STEP) * STEP)));
 
 /** On the column's left edge: the column left of it takes the rest, so that is the edge that moves. */
-function WidthHandle<T>({ column, storageKey }: { column: Column<T>; storageKey: string }) {
+function WidthHandle<T>({ column, storageKey, inert }: { column: Column<T>; storageKey: string; inert: boolean }) {
     const [saved, save] = usePersistentChoice(storageKey, widths, AUTO);
     const [now, setNow] = useState(MIN);
     const drag = useRef<{ x: number; width: number; next: number } | null>(null);
@@ -333,6 +352,7 @@ function WidthHandle<T>({ column, storageKey }: { column: Column<T>; storageKey:
     return (
         <div
             ref={handle}
+            inert={inert}
             title="Drag, or use the arrow keys. Double-click or Enter fits the longest value."
             role="separator"
             aria-orientation="vertical"
