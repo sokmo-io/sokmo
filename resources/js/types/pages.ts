@@ -256,8 +256,15 @@ export interface ProjectShowPageProps {
     site_problems_total: number;
 }
 
+export interface UnreachableServer {
+    id: PublicId;
+    name: string;
+    since: Timestamp;
+}
+
 export interface SitesIndexPageProps {
     sites: SiteRow[];
+    unreachable_servers?: UnreachableServer[];
     project?: Project | null;
     /** Suggest projects: the first project holds many sites, and this person may move them. */
     projects_hint?: boolean;

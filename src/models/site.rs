@@ -215,7 +215,11 @@ impl Site {
 
     pub fn favicon_url(&self) -> Option<String> {
         let version = self.favicon_version.as_ref()?.version.as_ref()?;
-        Some(format!("/sites/{}/favicon?v={version}", self.public_id))
+        Some(self.favicon_path(version))
+    }
+
+    pub fn favicon_path(&self, version: &str) -> String {
+        format!("/sites/{}/favicon?v={version}", self.public_id)
     }
 
     pub fn removing(&self) -> bool {

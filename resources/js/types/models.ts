@@ -217,9 +217,12 @@ export interface SiteRow {
     domain: string;
     favicon_url?: string;
     runtime: Runtime;
+    project_id: PublicId;
     server_name: string;
     server_id: PublicId;
     status: SiteStatus;
+    down_since?: Timestamp | null;
+    setup_failed?: boolean;
     release_sha?: string | null;
     /** The serving release’s commit message. */
     release_message?: string | null;
