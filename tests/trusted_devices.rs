@@ -148,9 +148,15 @@ async fn the_cookie_is_secure_and_for_this_host_only(app: Application) -> larave
         "the value is encrypted"
     );
     let given = attributes(&set);
-    for expected in ["Secure", "HttpOnly", "SameSite=Lax", "Path=/", "Max-Age=2592000"] {
+    for expected in ["Secure", "HttpOnly", "SameSite=Lax", "Path=/"] {
         assert!(given.iter().any(|value| value == expected), "{expected} in {given:?}");
     }
+    // Counted from the moment the device was saved, so a second or two may have passed.
+    let max_age = given.iter().find_map(|value| value.strip_prefix("Max-Age=")).unwrap();
+    assert!(
+        (2_591_940..=2_592_000).contains(&max_age.parse::<i64>().unwrap()),
+        "{given:?}"
+    );
     assert!(!set.contains("example.com"), "no domain: {given:?}");
 
     // A browser ignores a removal without the same flags.
