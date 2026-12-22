@@ -68,20 +68,32 @@ apt_get() {
     apt-get -q -o DPkg::Lock::Timeout=600 \
         -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@"
 }
+# A run killed while dpkg unpacked leaves a package that `dpkg --configure` cannot finish and apt
+# may refuse to repair. Unpacking it again clears that; apt then fixes what depends on it.
+unpack_again() {
+    local packages dir
+    mapfile -t packages < <(dpkg-query -W -f='${db:Status-Eflag} ${binary:Package}\n' | sed -n 's/^reinstreq //p')
+    ((${#packages[@]} > 0)) || return 0
+    info "Reinstalling what was cut off: ${packages[*]}"
+    apt_update
+    dir=$(mktemp -d)
+    (cd "$dir" && apt_get download "${packages[@]}")
+    dpkg --force-confdef --force-confold --force-depends --unpack "$dir"/*.deb
+    rm -rf "$dir"
+}
+
 # A run that was cut off (the engine stops a step after 20 minutes, or the SSH
 # connection dropped) can leave packages half-configured; finish that first.
 # dpkg does not wait for its lock by itself, so retry while another apt holds it.
 recover_dpkg() {
     local i out
     for ((i = 0; i < 30; i++)); do
-        if out=$(dpkg --force-confdef --force-confold --configure -a 2>&1); then
+        # Not just "lock": Ubuntu has packages such as libblockdev3.
+        if out=$(dpkg --force-confdef --force-confold --configure -a 2>&1) || [[ $out != *' lock was locked by '* ]]; then
             if [[ -n $out ]]; then printf '%s\n' "$out"; fi
-            apt_get -y -f install
+            unpack_again
+            apt_get -y -f install || fail 1 "apt could not repair the packages an earlier run left. See: dpkg --audit"
             return 0
-        fi
-        if [[ $out != *lock* ]]; then
-            printf '%s\n' "$out" >&2
-            fail 1 "dpkg --configure -a failed, so the package database needs a look by hand."
         fi
         ((i > 0)) || info "Waiting for another package manager to release the dpkg lock"
         sleep 10
