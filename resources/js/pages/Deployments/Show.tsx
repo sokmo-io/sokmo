@@ -262,6 +262,16 @@ function releasesFor(deployment: DeploymentDetail, site: SiteDetail): RailReleas
     const sha = shortSha(deployment.sha);
     const previous = deployment.previous_sha ? shortSha(deployment.previous_sha) : null;
     const serving = site.release_sha ? shortSha(site.release_sha) : null;
+    if (site.release_unknown) {
+        return [
+            {
+                sha,
+                state: deployment.status === 'succeeded' ? 'shipped' : 'failed',
+                note: 'live release unknown',
+                tone: 'warn',
+            },
+        ];
+    }
     switch (deployment.status) {
         case 'rolled_back':
             if (deployment.restored_healthy === false && previous) {
@@ -272,7 +282,9 @@ function releasesFor(deployment: DeploymentDetail, site: SiteDetail): RailReleas
             }
             return [
                 { sha, state: 'failed', note: 'failed', tone: 'bad' },
-                ...(previous ? [{ sha: previous, state: 'live' as const, note: 'serving', tone: 'ok' as const }] : []),
+                ...(previous && previous === serving
+                    ? [{ sha: previous, state: 'live' as const, note: 'current', tone: 'ok' as const }]
+                    : []),
             ];
         case 'succeeded':
             return [
@@ -284,11 +296,14 @@ function releasesFor(deployment: DeploymentDetail, site: SiteDetail): RailReleas
                     : { sha, state: 'shipped', note: 'since replaced', tone: 'muted' },
             ];
         case 'failed':
+            if (serving === sha) {
+                return [{ sha, state: 'live', note: 'current', tone: 'warn' }];
+            }
             if (deployment.restored_healthy === false) {
                 return [{ sha, state: 'failed', note: 'restored but failing', tone: 'bad' }];
             }
             if (deployment.restored_healthy === true) {
-                return [{ sha, state: 'live', note: 'healthy', tone: 'ok' }];
+                return [{ sha, state: 'shipped', note: 'restored', tone: 'ok' }];
             }
             if (deployment.cause === 'app') {
                 return [{ sha, state: 'failed', note: 'failed', tone: 'bad' }];
@@ -297,9 +312,9 @@ function releasesFor(deployment: DeploymentDetail, site: SiteDetail): RailReleas
                 return [{ sha, state: 'failed', note: 'server problem', tone: 'warn' }];
             }
             return [
-                { sha, state: 'failed', note: 'never served', tone: 'bad' },
-                ...(previous
-                    ? [{ sha: previous, state: 'live' as const, note: 'still serving', tone: 'ok' as const }]
+                { sha, state: 'failed', note: 'failed', tone: 'bad' },
+                ...(previous && serving === previous
+                    ? [{ sha: previous, state: 'live' as const, note: 'current', tone: 'ok' as const }]
                     : []),
             ];
         default:
@@ -528,7 +543,8 @@ export default function DeploymentsShow({ deployment, site, steps, log, cause, c
                                 id="cause-title"
                                 className="text-[13.5px] leading-snug font-semibold [overflow-wrap:anywhere]"
                             >
-                                {outcome}
+                                {outcome}{' '}
+                                {site.release_unknown && 'The live release is unknown. Check current on the server.'}
                             </h2>
                             {deployment.findings?.map(({ message, action }) => (
                                 <p key={message} className="text-ui text-fg-2">

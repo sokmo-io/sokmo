@@ -126,6 +126,7 @@ impl RunDeployment {
             }
             Live::Unknown => {
                 update!(site {
+                    current_release_id: None::<u64>,
                     status: SiteStatus::Down
                 })
                 .await?
@@ -160,6 +161,9 @@ impl RunDeployment {
         })
         .await?;
 
+        if matches!(ending.live, Live::Unknown) {
+            super::CheckLiveRelease::queue_for(deployment.id).await;
+        }
         ending.reason = ending.reason.map(|reason| sink.redactor.redact(&reason));
         record(&deployment, &release, is_rollback, &ending).await?;
         notifications::deploy_finished(

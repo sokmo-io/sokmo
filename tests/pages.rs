@@ -284,6 +284,7 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
                 .equals("server_ip", "203.0.113.10")
                 .equals("removing", false)
                 .equals("setup_status", "ok")
+                .equals("release_unknown", false)
                 .equals("release_sha", "b7e21d0")
                 .has("response_ms")
                 .equals("aliases", json!([]))

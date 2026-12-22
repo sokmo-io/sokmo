@@ -434,7 +434,7 @@ export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase }: Sit
                 >
                     {live
                         ? 'The running site still uses its previous settings.'
-                        : 'The first deploy will use these settings.'}
+                        : 'The next deploy will use these settings.'}
                 </Banner>
             )}
             {failed && (

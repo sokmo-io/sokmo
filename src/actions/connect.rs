@@ -233,10 +233,14 @@ pub async fn owner_keys(server: &Server) -> laravel::Result<Vec<String>> {
 pub async fn start(mut server: Server, console_access: bool) -> laravel::Result<()> {
     update!(server {
         status: ServerStatus::Provisioning,
+        provision_started_at: laravel::now(),
+        maintenance_id: laravel::str::uuid(),
+        maintenance_claimed: false,
+        provision_error: None::<String>,
         console_access
     })
     .await?;
-    crate::jobs::ProvisionServer { server }.dispatch().await?;
+    crate::jobs::ProvisionServer::new(server).dispatch().await?;
     Ok(())
 }
 

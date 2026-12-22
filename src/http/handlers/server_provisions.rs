@@ -31,6 +31,9 @@ pub async fn store(
         if current.status == ServerStatus::Ready {
             invalid!(server => "This server is already provisioned.");
         }
+        if current.status == ServerStatus::Provisioning && current.provision_started_at.is_some() {
+            invalid!(server => "Server setup is already in progress.");
+        }
         if current.ip_address.is_unspecified() {
             invalid!(server => "Connect the server first.");
         }

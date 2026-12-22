@@ -152,14 +152,14 @@ fn watch_removal(session: &Session, site: &Site) {
     }
 }
 
-/// When each site's live release was deployed. A failed or rolled back deploy leaves it alone.
+/// Only show a deploy time for the release the server is using.
 async fn live_since(team_id: u64) -> laravel::Result<HashMap<i64, Timestamp>> {
     let team_id = i64::try_from(team_id)?;
     let rows: Vec<(i64, Timestamp)> = db::query!(
         "SELECT sites.id, live.created_at FROM sites
          CROSS JOIN LATERAL (
             SELECT created_at FROM deployments
-            WHERE site_id = sites.id AND status = 'succeeded'
+            WHERE site_id = sites.id AND release_id = sites.current_release_id AND status = 'succeeded'
             ORDER BY id DESC LIMIT 1
          ) AS live
          WHERE sites.team_id = {team_id}"

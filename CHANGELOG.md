@@ -31,6 +31,10 @@ keeps the running build until the new one is healthy, also when a tag was rebuil
 services if anything fails or the run is stopped. The health check needs status 200 from the new build itself.
 Without `--version`, the installer picks the newest panel release and no longer mistakes an agent release for one.
 
+After a worker stops during a deploy or rollback, Sokmo checks which release is live on the server.
+If it cannot tell, the panel says so and asks the server again every five minutes for a day. Interrupted server setup and agent switches now show how to
+retry, even if setup stopped between steps. Jobs still waiting in the database queue keep their place.
+
 Server setup and agent maintenance now run on a separate worker. Two sites can deploy at once.
 Deploys waiting in the queue keep their place, including builds from GitHub. The panel still
 detects lost deploys. Upgrades let workers finish their current jobs and SSH commands.

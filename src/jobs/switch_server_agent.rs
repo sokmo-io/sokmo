@@ -10,19 +10,43 @@ use crate::services::remote::Remote;
 #[derive(Queueable)]
 pub struct SwitchServerAgent {
     pub server: Server,
+    #[serde(default)]
+    pub maintenance_id: Option<laravel::str::Uuid>,
 }
 
-#[job(name = "servers.agent", queue = "maintenance", tries = 1, timeout = 3.hours(), unique_for = 3.hours())]
 impl SwitchServerAgent {
-    fn unique_id(&self) -> u64 {
-        self.server.id
-    }
-
-    async fn handle(self, remote: Inject<dyn Remote>) -> laravel::Result<()> {
-        let mut server = Server::find_or_fail(self.server.id).await?;
-        if !server.can_switch_agent() {
-            return Ok(());
+    pub fn new(server: Server) -> Self {
+        Self {
+            maintenance_id: server.maintenance_id,
+            server,
         }
+    }
+}
+
+#[job(name = "servers.agent", queue = "maintenance", tries = 1, timeout = 3.hours())]
+impl SwitchServerAgent {
+    async fn handle(self, remote: Inject<dyn Remote>) -> laravel::Result<()> {
+        let Some(mut server) = laravel::db::transaction(async |_| {
+            let mut server = Server::query().lock_for_update().find_or_fail(self.server.id).await?;
+            if !server.switching_agent
+                || !server.can_switch_agent()
+                || server.maintenance_claimed
+                || server.maintenance_id != self.maintenance_id
+            {
+                return Ok(None);
+            }
+            update!(server {
+                maintenance_claimed: true,
+                agent_switch_started_at: laravel::now(),
+            })
+            .await?;
+            Ok(Some(server))
+        })
+        .await?
+        else {
+            return Ok(());
+        };
+
         let (result, meta) = match Box::pin(server_agents::enroll(&*remote, &mut server)).await {
             Ok(()) => {
                 laravel::db::transaction(async |_| server_agents::finish(&mut server).await).await?;
@@ -32,7 +56,10 @@ impl SwitchServerAgent {
                 let reason = error.to_string();
                 update!(server {
                     agent_error: Some(reason.as_str()),
-                    switching_agent: false
+                    switching_agent: false,
+                    agent_switch_started_at: None::<laravel::time::Timestamp>,
+                    maintenance_id: None::<laravel::str::Uuid>,
+                    maintenance_claimed: false,
                 })
                 .await?;
                 ("failed", json!({"reason":reason}))
