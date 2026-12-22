@@ -27,6 +27,7 @@ pub mod server_agents;
 pub mod server_alerts;
 pub mod server_removal;
 pub mod site_data;
+pub mod site_domains;
 pub mod site_keys;
 pub mod site_logs;
 pub mod sites;

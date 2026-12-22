@@ -91,6 +91,9 @@ pub struct Site {
     /// Other domains Caddy serves the app on. The health check stays on `domain`...
     #[default]
     pub aliases: Json<Vec<String>>,
+    /// Other domains that send visitors to `domain`...
+    #[default]
+    pub redirects: Json<Vec<String>>,
     /// Whether `www.<domain>` (or the apex, when `domain` starts with `www.`) redirects to `domain`...
     #[default]
     pub www_redirect: bool,
@@ -282,6 +285,7 @@ impl Site {
             health_path: self.health_path.clone(),
             aliases: self.aliases.0.clone(),
             www_redirect: self.www_redirect,
+            redirects: self.redirects.0.clone(),
             workers: Workers {
                 count: u8::try_from(self.workers).map_err(|_| ValidationError::Workers(0))?,
                 queues: self.queues.0.clone(),
@@ -292,10 +296,10 @@ impl Site {
         Ok(target)
     }
 
-    /// Every host name the site answers on: the domain, the aliases, and the `www` redirect...
+    /// Every host name the site answers on: the domain, the aliases and the redirects...
     pub fn hostnames(&self) -> Vec<String> {
         let mut names = vec![self.domain.clone()];
-        names.extend(self.aliases.iter().cloned());
+        names.extend(self.aliases.iter().chain(self.redirects.iter()).cloned());
         if self.www_redirect {
             names.push(sokmo_engine::www_counterpart(&self.domain));
         }

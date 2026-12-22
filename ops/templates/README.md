@@ -8,8 +8,8 @@ The agent embeds these templates and renders them locally on the server. For ser
 |---|---|---|---|
 | `{{site}}` | all | The site's slug: unit names, the Caddy file name, the timer name, journal tags | `^[a-z0-9][a-z0-9-]{0,62}$` |
 | `{{domain}}` | services and Caddy | The site's domain, such as `app.example.com`. The health check uses it | a lowercase hostname, `^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$` |
-| `{{addresses}}` | `Caddyfile.site` | The domain, then its aliases, joined by `, `: `app.example.com, app.example.net` | each a hostname as for `{{domain}}` (no `*` wildcards), at most 20 aliases, no name twice |
-| `{{redirects}}` | `Caddyfile.site` | Empty, or a second site block that sends the `www` counterpart of the domain (`www.` added, or removed when the domain starts with it) to the domain with a 301, keeping the path and query | the engine builds it from the checked domain; the counterpart must be a valid hostname that is not also an alias |
+| `{{addresses}}` | `Caddyfile.site` | The domain, then its aliases, joined by `, `: `app.example.com, app.example.net` | each a hostname as for `{{domain}}` (no `*` wildcards), at most 20 aliases and redirecting names together, no name twice |
+| `{{redirects}}` | `Caddyfile.site` | Empty, or a second site block that sends the `www` counterpart of the domain (`www.` added, or removed when the domain starts with it) to the domain with a 301, keeping the path and query, and one more for the other names that redirect | the engine builds it from the checked domain; the counterpart must be a valid hostname that is not also an alias |
 | `{{user}}` | services | Managed Unix account, possibly shared | `^[a-z][a-z0-9_-]{2,31}$` with reserved names excluded and legacy `site_<id>` retained |
 | `{{base_dir}}` | services | The site's directory, `/home/{{user}}/{{site}}` | an absolute path of `[A-Za-z0-9/_.-]` characters, no trailing slash |
 | `{{binary}}` | services | The binary's file name inside a release (`sites.binary_name`) | `^[A-Za-z0-9._-]+$`, not `.` or `..` |
@@ -69,6 +69,10 @@ Caddy serves files, so its user gets ACLs: pass through the home, the site, `rel
 ## Aliases and the www redirect
 
 Caddy serves the aliases exactly like the domain and gets a certificate for each. The app itself must accept them: Laravel for Rust and Go answer only the host in `APP_URL` and its subdomains, and reject other hosts with a `400`. Add every alias that is not a subdomain of the domain to the app's trusted hosts (Rust: `middleware.trust_hosts([...])`; Go: replace `TrustHosts`). The `www` redirect never reaches the app, so it needs no change. The health check always uses the domain.
+
+Other names can redirect to the domain too, such as the one the site had before. Their 301 has `Cache-Control: no-cache`: browsers may keep a 301 for good, and would go in circles between the two names once the main domain changes back.
+
+`scripts/test-agent-site-domains.sh` checks a change of the main domain under load on a real server.
 
 ## What the units expect on the server
 

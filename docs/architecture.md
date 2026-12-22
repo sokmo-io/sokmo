@@ -85,6 +85,12 @@ Agent 0.7.0 records the immutable account and database name. Missing names defau
 
 Removal writes `<id>.removing` before making changes. The agent disables the site role, ends its database sessions and drops the peer mapping. The panel revokes remote access separately. Both paths keep the database unless the user explicitly chooses to drop it and its role. The agent deletes the entire site directory as the shared user when siblings remain and rebuilds their SSH grants. For the last site it closes sessions and removes the account, private group and home. Retry `site remove <id>` with the same options to finish an interrupted removal. The panel records the domain and database decision in the Diary when it deletes the site row.
 
+### Changing the main domain
+
+The new main domain is always one the site already has, so its certificate is there before the change. The job `sites.change_main_domain` writes `APP_URL` if the person asked for it, runs `site apply`, and opens the health path on the new domain. If that does not answer, it writes the old values back and applies them again. The panel saves the new domain only after a good answer. For seven days it can be undone, by the same job the other way round.
+
+The slug, folder, units, Unix user, database, port, releases and backups keep their names. `site_domain_changes` remembers the old domains, so the Diary still finds the site by them.
+
 ```
 /home/<user>/<site>/
   releases/<sha>/        binary, public/, resources/views/ (Rust only)

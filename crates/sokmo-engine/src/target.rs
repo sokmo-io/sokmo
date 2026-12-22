@@ -131,11 +131,14 @@ pub struct SiteTarget {
     /// Whether the `www` counterpart of `domain` (`www.` added, or removed when `domain` starts
     /// with it) redirects to `domain` with a 301, keeping the path and query.
     pub www_redirect: bool,
+    /// Other names that redirect to `domain`, such as the site's previous domain. They count
+    /// towards [`MAX_ALIASES`] and the app never sees them.
+    pub redirects: Vec<String>,
     /// The queue workers.
     pub workers: Workers,
 }
 
-/// The most aliases a site may have.
+/// The most other domains a site may have, aliases and redirects together.
 pub const MAX_ALIASES: usize = 20;
 /// The most queue worker processes a site may run.
 pub const MAX_WORKERS: u8 = 8;
@@ -236,7 +239,7 @@ impl SiteTarget {
             return Err(ValidationError::Port(self.port));
         }
         validate_health_path(&self.health_path)?;
-        if self.aliases.len() > MAX_ALIASES {
+        if self.aliases.len() + self.redirects.len() > MAX_ALIASES {
             return Err(ValidationError::TooManyAliases);
         }
         let names = self.hostnames();
@@ -249,12 +252,12 @@ impl SiteTarget {
         self.workers.validate()
     }
 
-    /// Every host name Caddy answers for this site: the domain, the aliases, then the `www`
-    /// counterpart when it redirects.
+    /// Every host name Caddy answers for this site: the domain, the aliases, the names that
+    /// redirect, then the `www` counterpart when it redirects.
     pub fn hostnames(&self) -> Vec<String> {
-        let mut names = Vec::with_capacity(self.aliases.len() + 2);
+        let mut names = Vec::with_capacity(self.aliases.len() + self.redirects.len() + 2);
         names.push(self.domain.clone());
-        names.extend(self.aliases.iter().cloned());
+        names.extend(self.aliases.iter().chain(&self.redirects).cloned());
         names.extend(self.redirect_from());
         names
     }
@@ -613,7 +616,8 @@ fn validate_base_dir(dir: &str) -> Result<(), ValidationError> {
     }
 }
 
-fn validate_health_path(path: &str) -> Result<(), ValidationError> {
+/// Whether `path` can be a site's health path.
+pub fn validate_health_path(path: &str) -> Result<(), ValidationError> {
     let ok = path.starts_with('/')
         && path.len() <= 256
         && !path.split('/').any(|part| part == "..")
@@ -680,6 +684,7 @@ mod tests {
             health_path: "/up".into(),
             aliases: Vec::new(),
             www_redirect: false,
+            redirects: Vec::new(),
             workers: Workers::default(),
         }
     }
@@ -743,6 +748,34 @@ mod tests {
         };
         assert!(matches!(dotted.validate(), Err(ValidationError::Slug(_))));
         assert_eq!(site().health_url(), "https://example.com/up");
+    }
+
+    #[test]
+    fn a_name_that_redirects_counts_like_an_alias() {
+        let with = |aliases: usize, redirects: Vec<String>| SiteTarget {
+            aliases: (0..aliases).map(|n| format!("a{n}.example.net")).collect(),
+            redirects,
+            www_redirect: true,
+            ..site()
+        };
+        let ok = with(1, vec!["old.example.net".into()]);
+        ok.validate().unwrap();
+        let www = ok.redirect_from().unwrap();
+        assert_eq!(
+            ok.hostnames(),
+            [ok.domain.as_str(), "a0.example.net", "old.example.net", www.as_str()]
+        );
+        for bad in [
+            ok.domain.as_str(),
+            www.as_str(),
+            "a0.example.net",
+            "*.example.net",
+            "a b",
+            "x.example.net {",
+        ] {
+            assert!(with(1, vec![bad.into()]).validate().is_err(), "{bad} passed");
+        }
+        assert!(with(MAX_ALIASES, vec!["old.example.net".into()]).validate().is_err());
     }
 
     #[test]

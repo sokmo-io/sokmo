@@ -13,6 +13,15 @@ more than seven choices has a search that also finds a site by its domain and a 
 project now goes from one project to another in one step. Buttons, filters and fields that stand side by side have the
 same height on every page, and on phones the buttons of a dialog are as tall as they were meant to be.
 
+Change a site after you made it, in its Settings. **Domains** is one list: the main domain and the others, which redirect
+to it or show the same site. Each says what a visitor meets now: waiting for DNS, with the record to copy; certificate on
+its way; live; or what is wrong. Make main moves the site to another of its domains. Sokmo changes over only when the new
+one answers, keeps the old one, can change `APP_URL` too, and puts everything back when it fails. For seven days there is
+an Undo. **What it runs** has the branch and the health path. A new branch says what the next push does and which line to
+change in the build workflow; the live release stays. A new health path is tried on the live release first. The Diary
+finds a site by the domains it had. The main domain changes only on servers with the Sokmo agent, and domains that
+redirect need sokmo-agent 0.13.0.
+
 The charts tell the truth about time. A server that did not answer for five hours used to look like a small step in the
 line; now those hours are hatched, as wide as they were long, and say how long. The lines go straight from reading to
 reading, the values and the alert limit stand beside them, and the arrow keys and a table give the same numbers. A
@@ -474,6 +483,10 @@ is older than the version it needs and records each update in the Diary.
 - `unit <id> reload web` gives a PHP site new processes without losing a request. `restart environment` does the same
   for its web server.
 - Installing a PHP version also installs Ubuntu's `acl` package.
+- `site apply` takes `redirects`: other domains of a site that send visitors to its main domain with a 301, keeping the
+  path and query. Browsers ask again each time, so a site can go back to its old domain. They count towards the 20 other
+  domains of a site, and no other site can have them.
+
 - `updates status` says which updates wait, by origin, when each package source was last read without an error, and
   what still runs files that an update replaced. It changes nothing.
 - `sokmo-updates.timer` looks every 3 hours, at a minute that stays the same on one server. A look waits for apt's own

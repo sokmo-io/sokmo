@@ -1,0 +1,117 @@
+import { renderToStaticMarkup as render } from 'react-dom/server';
+import { expect, it, vi } from 'vite-plus/test';
+
+import type { DomainCheck, SiteDetail, SiteDomains } from '@/types/models';
+
+import { domainLook, SiteDomainsCard } from './SiteDomains';
+import { BuildOfBranch, SiteRunsCard } from './SiteRuns';
+
+vi.mock('@inertiajs/react', () => ({
+    Link: 'a',
+    router: {},
+    usePage: () => ({ url: '/sites/one', props: {} }),
+    useForm: (data: object) => ({ data, errors: {} }),
+}));
+
+const site = {
+    id: 'one',
+    name: 'shop',
+    domain: 'shop.example.com',
+    runtime: 'rust',
+    repository: 'acme/shop',
+    branch: 'main',
+    binary_name: 'shop',
+    health_path: '/up',
+} as SiteDetail;
+const plain: SiteDomains = { others: [], app_url: 'main', needs_agent: false };
+const change: NonNullable<SiteDomains['change']> = {
+    from: 'shop.example.com',
+    to: 'shop.example.org',
+    state: 'running',
+    undo: false,
+    can_undo: false,
+    app_url: true,
+    at: new Date().toISOString(),
+};
+const card = (domains: SiteDomains, canManage = true, at = site) =>
+    render(<SiteDomainsCard site={at} domains={domains} canManage={canManage} />);
+
+it('shows a small site its one domain and nothing extra', () => {
+    const html = card(plain);
+    expect(html).toContain('shop.example.com');
+    expect(html).toContain('Add domain');
+    for (const extra of ['Make main', 'Undo', 'More actions', 'Redirects']) expect(html).not.toContain(extra);
+});
+
+it('says what each other domain does', () => {
+    const html = card({
+        ...plain,
+        others: [
+            { name: 'old.example.com', role: 'redirect' },
+            { name: 'shop.example.net', role: 'serve' },
+        ],
+    });
+    expect(html).toContain('Redirects to the main domain');
+    expect(html).toContain('Shows the same site');
+    expect(html).toContain('More actions for old.example.com');
+});
+
+it('gives people who cannot change it only the list', () => {
+    const html = card({ ...plain, others: [{ name: 'old.example.com', role: 'redirect' }] }, false);
+    expect(html).toContain('old.example.com');
+    for (const control of ['Add domain', 'Check again', 'More actions', 'Checking'])
+        expect(html).not.toContain(control);
+    expect(render(<SiteRunsCard site={site} canManage={false} />)).not.toContain('Change');
+});
+
+it('tells how the change of the main domain goes, and offers to take it back', () => {
+    expect(card({ ...plain, change })).toContain('stays the main domain until');
+
+    const error = 'shop.example.org/up answered HTTP 503.';
+    expect(card({ ...plain, change: { ...change, state: 'failed', error } })).toContain(error);
+    const old = new Date(Date.now() - 2 * 24 * 60 * 60_000).toISOString();
+    expect(card({ ...plain, change: { ...change, state: 'failed', error, at: old } })).not.toContain(error);
+
+    const done = { ...change, state: 'done' as const, can_undo: true };
+    const moved = { ...site, domain: 'shop.example.org' };
+    expect(card({ ...plain, change: done }, true, moved)).toContain('Undo');
+    expect(card({ ...plain, change: done }, false, moved)).not.toContain('Undo');
+});
+
+it('has words for every state, and calls only a working domain live', () => {
+    const states: Array<DomainCheck['state']> = [
+        'waiting',
+        'elsewhere',
+        'proxied',
+        'certificate',
+        'refused',
+        'live',
+        'unknown',
+    ];
+    const looks = states.map((state) =>
+        domainLook({
+            name: 'a.example.com',
+            state,
+            addresses: ['198.51.100.7'],
+            record_type: 'A',
+            value: '203.0.113.8',
+        }),
+    );
+    expect(new Set(looks.map(({ label }) => label)).size).toBe(states.length);
+    states.forEach((state, index) => {
+        const works = state === 'live' || state === 'proxied';
+        expect(looks[index].tone === 'ok').toBe(works);
+        expect(Boolean(looks[index].help)).toBe(!works);
+    });
+    expect(looks[1].help).toContain('198.51.100.7');
+});
+
+it('says what the next push to another branch does', () => {
+    const build = (answer?: Parameters<typeof BuildOfBranch>[0]['build']) =>
+        render(<BuildOfBranch site={site} branch="staging" build={answer} />);
+    expect(build({ workflow: true, file: 'sokmo.yml', builds_branch: true })).toContain('and deployed');
+    expect(build({ workflow: true, file: 'sokmo.yml', builds_branch: false })).toContain('branches: [main, staging]');
+    expect(build({ workflow: false, file: null, builds_branch: null })).toContain('has no build workflow');
+    for (const unsure of [undefined, { workflow: true, file: 'sokmo.yml', builds_branch: null }])
+        expect(build(unsure)).toContain('could not see');
+});

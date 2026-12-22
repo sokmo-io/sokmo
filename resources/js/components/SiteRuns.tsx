@@ -1,0 +1,313 @@
+import { useForm } from '@inertiajs/react';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+
+import { ActionBar } from '@/components/ActionBar';
+import { CopyButton } from '@/components/Actions';
+import { Button } from '@/components/Button';
+import { Card, CardHeader } from '@/components/Card';
+import { Dialog } from '@/components/Dialog';
+import { Field, TextInput } from '@/components/Field';
+import { Banner, FormAlert } from '@/components/FormAlert';
+import { Picker } from '@/components/Picker';
+import { workflowFile } from '@/components/SiteSource';
+import { panelJson } from '@/lib/panelHttp';
+import { checkPath } from '@/lib/validate';
+import type { SiteDetail } from '@/types/models';
+
+/** The build workflow of a branch, as `GET /sites/{site}/branch?branch=` finds it. */
+export interface BranchBuild {
+    /** `null` when GitHub did not say. */
+    workflow: boolean | null;
+    file: string | null;
+    /** Whether a push to the branch starts it; `null` when Sokmo cannot tell. */
+    builds_branch: boolean | null;
+}
+
+/** Which branch a site deploys and where Sokmo looks whether it is healthy. */
+export function SiteRunsCard({ site, canManage }: { site: SiteDetail; canManage: boolean }) {
+    const [open, setOpen] = useState<'branch' | 'health' | null>(null);
+    const close = () => setOpen(null);
+    const change = (what: 'branch' | 'health', label: string) =>
+        canManage && (
+            <Button size="sm" variant="default" aria-haspopup="dialog" onClick={() => setOpen(what)}>
+                Change<span className="sr-only"> {label}</span>
+            </Button>
+        );
+    return (
+        <Card as="section" aria-labelledby="site-runs-title">
+            <CardHeader id="site-runs-title" title="What it runs" icon="git-branch" />
+            <dl className="divide-y divide-line-muted border-t border-line-muted">
+                <Row label="Repository" value={site.repository} />
+                <Row label="Branch" value={site.branch} help="A push to it is built and deployed.">
+                    {change('branch', 'the branch')}
+                </Row>
+                <Row
+                    label="Health path"
+                    value={site.health_path}
+                    help="Sokmo opens it every minute and after each deploy."
+                >
+                    {change('health', 'the health path')}
+                </Row>
+            </dl>
+            {open === 'branch' && <ChangeBranch site={site} close={close} />}
+            {open === 'health' && <ChangeHealthPath site={site} close={close} />}
+        </Card>
+    );
+}
+
+function Row({ label, value, help, children }: { label: string; value?: string; help?: string; children?: ReactNode }) {
+    return (
+        <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2 px-4 py-3">
+            <div className="flex min-w-0 flex-[1_1_200px] flex-col gap-0.5">
+                <dt className="text-[12px] text-fg-muted">{label}</dt>
+                <dd className="font-mono text-[12.5px] text-fg [overflow-wrap:anywhere]">{value}</dd>
+                {help && <dd className="text-[11.5px] leading-normal text-fg-muted">{help}</dd>}
+            </div>
+            {children}
+        </div>
+    );
+}
+
+function useBranchAnswer<T>(url: string | null) {
+    const [answer, setAnswer] = useState<{ url: string; data?: T; failed?: boolean }>();
+    useEffect(() => {
+        if (!url) return;
+        const controller = new AbortController();
+        panelJson<T>({ method: 'get', url, signal: controller.signal }).then(
+            (data) => !controller.signal.aborted && setAnswer({ url, data }),
+            () => !controller.signal.aborted && setAnswer({ url, failed: true }),
+        );
+        return () => controller.abort();
+    }, [url]);
+    const current = answer?.url === url ? answer : undefined;
+    return { data: current?.data, failed: current?.failed ?? false, loading: Boolean(url) && !current };
+}
+
+function ChangeBranch({ site, close }: { site: SiteDetail; close: () => void }) {
+    const form = useForm({ branch: site.branch ?? '' });
+    const { data, failed } = useBranchAnswer<{ branches: string[] }>(`/sites/${site.id}/branch`);
+    const chosen = form.data.branch.trim();
+    const changed = chosen !== '' && chosen !== site.branch;
+    // A typed name is not looked up letter by letter.
+    const listed = data?.branches.includes(chosen) ?? false;
+    const build = useBranchAnswer<BranchBuild>(
+        changed && listed ? `/sites/${site.id}/branch?${new URLSearchParams({ branch: chosen })}` : null,
+    );
+    const branches = data && (listed || !chosen ? data.branches : [chosen, ...data.branches]);
+
+    function submit(event: FormEvent) {
+        event.preventDefault();
+        form.put(`/sites/${site.id}/branch`, { preserveScroll: true, onSuccess: close });
+    }
+
+    return (
+        <Dialog
+            open
+            onClose={close}
+            title="Change the branch"
+            description="The live release stays until a build of the new branch is deployed."
+            locked={form.processing}
+        >
+            <form noValidate onSubmit={submit} className="flex flex-col gap-4 text-[12.5px]">
+                <Field
+                    label="Branch"
+                    error={form.errors.branch}
+                    hint={failed ? 'GitHub did not send the list of branches, so type the name.' : undefined}
+                >
+                    {({ id, describedBy, invalid }) =>
+                        failed ? (
+                            <TextInput
+                                id={id}
+                                mono
+                                data-autofocus
+                                aria-describedby={describedBy}
+                                aria-invalid={invalid}
+                                autoCapitalize="none"
+                                autoComplete="off"
+                                spellCheck={false}
+                                value={form.data.branch}
+                                onChange={({ target }) => form.setData('branch', target.value)}
+                            />
+                        ) : (
+                            <Picker
+                                label="Branch"
+                                id={id}
+                                autoFocus
+                                describedBy={describedBy}
+                                invalid={invalid}
+                                value={form.data.branch}
+                                searchPlaceholder="Find a branch"
+                                options={(branches ?? [form.data.branch]).map((name) => ({ value: name, label: name }))}
+                                onChange={(name) => {
+                                    form.clearErrors('branch');
+                                    form.setData('branch', name);
+                                }}
+                            />
+                        )
+                    }
+                </Field>
+                {changed && (
+                    <div aria-live="polite" className="flex flex-col gap-3 leading-relaxed text-fg-muted">
+                        <p className="[overflow-wrap:anywhere]">
+                            A push to <Name>{site.branch}</Name> does not deploy any more.
+                        </p>
+                        {build.loading ? (
+                            <p>Looking for its build workflow…</p>
+                        ) : (
+                            <BuildOfBranch site={site} branch={chosen} build={build.data} />
+                        )}
+                    </div>
+                )}
+                <ActionBar cancel={close} busy={form.processing}>
+                    <Button type="submit" disabled={!changed} loading={form.processing} loadingText="Saving…">
+                        Change branch
+                    </Button>
+                </ActionBar>
+            </form>
+        </Dialog>
+    );
+}
+
+/** What the next push to a branch does, and what to change in the repository when it does nothing. */
+export function BuildOfBranch({ site, branch, build }: { site: SiteDetail; branch: string; build?: BranchBuild }) {
+    const file = build?.file ?? 'the build workflow';
+    if (build?.builds_branch)
+        return (
+            <p className="[overflow-wrap:anywhere]">
+                The next push to <Name>{branch}</Name> is built by <Name>{file}</Name> and deployed.
+            </p>
+        );
+    if (build?.workflow && build.builds_branch === false) {
+        const line = `branches: [${[...new Set([site.branch, branch])].join(', ')}]`;
+        return (
+            <Banner tone="warning" title={`A push to ${branch} is not built yet`}>
+                <p>
+                    Sokmo cannot change your repository. In <Name>.github/workflows/{file}</Name>, on the branch{' '}
+                    <Name>{branch}</Name>, put this line under <Name>push:</Name>
+                </p>
+                <Line value={line} />
+            </Banner>
+        );
+    }
+    if (build?.workflow === false) {
+        const starter =
+            site.runtime === 'php'
+                ? ''
+                : workflowFile({
+                      repository: site.repository ?? '',
+                      branch,
+                      runtime: site.runtime,
+                      binary_name: site.binary_name ?? '',
+                  });
+        return (
+            <Banner
+                tone="warning"
+                title={`${branch} has no build workflow`}
+                actions={starter && <CopyButton size="sm" value={starter} label="Copy the file" />}
+            >
+                Nothing is deployed until the branch has one. Commit it as <Name>.github/workflows/sokmo.yml</Name>.
+            </Banner>
+        );
+    }
+    return (
+        <p className="[overflow-wrap:anywhere]">
+            Sokmo could not see whether a push to <Name>{branch}</Name> is built. Check under <Name>push:</Name> in{' '}
+            <Name>{file}</Name> that it is.
+        </p>
+    );
+}
+
+function Name({ children }: { children: ReactNode }) {
+    return <code className="text-fg [overflow-wrap:anywhere]">{children}</code>;
+}
+
+function Line({ value }: { value: string }) {
+    return (
+        <div className="mt-2 flex flex-wrap items-center gap-3 rounded-md border border-line bg-sunken p-2.5">
+            <code className="min-w-0 text-fg [overflow-wrap:anywhere]">{value}</code>
+            <CopyButton size="sm" className="ml-auto" value={value} />
+        </div>
+    );
+}
+
+function ChangeHealthPath({ site, close }: { site: SiteDetail; close: () => void }) {
+    const form = useForm({ health_path: site.health_path ?? '/up', anyway: false });
+    const errors = form.errors as Record<string, string | undefined>;
+    const live = Boolean(site.release_sha);
+
+    function save(anyway: boolean) {
+        const health_path = form.data.health_path.trim();
+        const problem = checkPath(health_path);
+        if (problem) {
+            form.setError('health_path', problem);
+            return;
+        }
+        form.transform(() => ({ health_path, anyway }));
+        form.put(`/sites/${site.id}/health-path`, { preserveScroll: true, onSuccess: close });
+    }
+
+    return (
+        <Dialog
+            open
+            onClose={close}
+            title="Change the health path"
+            description={
+                live
+                    ? 'Sokmo tries it on the live release before it saves it. Nothing restarts.'
+                    : 'Sokmo uses it from the first deploy.'
+            }
+            locked={form.processing}
+        >
+            <form
+                noValidate
+                onSubmit={(event) => {
+                    event.preventDefault();
+                    save(false);
+                }}
+                className="flex flex-col gap-4 text-[12.5px]"
+            >
+                <Field label="Health path" hint="It has to answer with HTTP 200." error={errors.health_path}>
+                    {({ id, describedBy, invalid }) => (
+                        <TextInput
+                            id={id}
+                            mono
+                            data-autofocus
+                            aria-describedby={describedBy}
+                            aria-invalid={invalid}
+                            autoCapitalize="none"
+                            autoComplete="off"
+                            spellCheck={false}
+                            value={form.data.health_path}
+                            onChange={({ target }) => {
+                                form.clearErrors();
+                                form.setData('health_path', target.value);
+                            }}
+                        />
+                    )}
+                </Field>
+                {errors.unanswered && (
+                    <Banner tone="warning" title={errors.unanswered} role="alert">
+                        Saved like this, the site shows as down until it answers there, and a deploy that does not
+                        answer there is taken back. Save it anyway when your next deploy brings this path.
+                    </Banner>
+                )}
+                <FormAlert messages={[errors.site]} />
+                <ActionBar cancel={close} busy={form.processing}>
+                    {errors.unanswered && (
+                        <Button variant="default" disabled={form.processing} onClick={() => save(true)}>
+                            Save anyway
+                        </Button>
+                    )}
+                    <Button
+                        type="submit"
+                        disabled={form.data.health_path.trim() === site.health_path}
+                        loading={form.processing}
+                        loadingText={live ? 'Trying…' : 'Saving…'}
+                    >
+                        {errors.unanswered ? 'Retry' : live ? 'Try and save' : 'Save'}
+                    </Button>
+                </ActionBar>
+            </form>
+        </Dialog>
+    );
+}

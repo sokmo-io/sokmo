@@ -1,3 +1,4 @@
+mod change_main_domain;
 mod check_live_release;
 mod check_sites;
 mod check_status_domain;
@@ -20,6 +21,7 @@ mod start_panel_update;
 mod switch_server_agent;
 mod sync_site_keys;
 
+pub use change_main_domain::ChangeMainDomain;
 pub use check_live_release::CheckLiveRelease;
 pub use check_sites::CheckSites;
 pub use check_status_domain::CheckStatusDomain;

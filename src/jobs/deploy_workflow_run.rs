@@ -26,6 +26,9 @@ pub struct DeployWorkflowRun {
     pub run_attempt: Option<u64>,
     pub installation_id: u64,
     pub message: String,
+    /// The branch that was built. `None` in a job queued before this field existed.
+    #[serde(default)]
+    pub branch: Option<String>,
 }
 
 #[job(name = "github.deploy_run", queue = "high", tries = 480, max_errors = 3, backoff = [30.seconds()], timeout = 2.minutes())]
@@ -34,6 +37,11 @@ impl DeployWorkflowRun {
         let site = &self.site;
         let build = self.build().await?;
         if actions::deployments::resume_build(site, build).await?.is_some() {
+            return Ok(());
+        }
+        if self.branch.as_ref().is_some_and(|branch| *branch != site.branch) {
+            self.record_once(build, "skipped", "The site deploys another branch now.")
+                .await?;
             return Ok(());
         }
         let Some(app) = GitHubApp::first_where(GitHubApp::team_id.eq(site.team_id)).await? else {

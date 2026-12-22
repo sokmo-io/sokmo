@@ -197,6 +197,7 @@ mod tests {
             binary_name: "app".into(),
             aliases: vec![],
             www_redirect: false,
+            redirects: Vec::new(),
             workers: Default::default(),
         };
         let now = Timestamp::from_second(5000)?;

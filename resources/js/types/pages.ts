@@ -39,6 +39,7 @@ import type {
     ServerSummary,
     ServerUpdates,
     SiteDetail,
+    SiteDomains,
     SiteRow,
     SiteStatus,
     SiteUnit,
@@ -463,6 +464,8 @@ export interface SiteShowPageProps {
     } | null;
     queue_status?: QueueStatus | null;
     worker_states?: string[] | null;
+    /** The domains, for the Settings tab. */
+    domains?: SiteDomains;
     /** The .env keys, for the Environment tab. */
     env_keys?: EnvKey[];
     env_plain?: PlainSettings;

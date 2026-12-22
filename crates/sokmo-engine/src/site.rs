@@ -187,12 +187,21 @@ impl SiteTemplates {
             .map(String::as_str)
             .collect::<Vec<_>>()
             .join(", ");
-        let redirects = site.redirect_from().map_or_else(String::new, |from| {
+        let mut redirects = site.redirect_from().map_or_else(String::new, |from| {
             format!(
                 "\n# {from} redirects to {domain}, keeping the path and query.\n{from} {{\n\tredir https://{domain}{{uri}} permanent\n}}\n",
                 domain = site.domain
             )
         });
+        if !site.redirects.is_empty() {
+            // Browsers may keep a 301 forever. After the main domain changes back, one that did would
+            // go round in circles between the two names.
+            redirects.push_str(&format!(
+                "\n# These redirect to {domain}, keeping the path and query.\n{from} {{\n\theader Cache-Control no-cache\n\tredir https://{domain}{{uri}} permanent\n}}\n",
+                from = site.redirects.join(", "),
+                domain = site.domain
+            ));
+        }
         let mut queue_args = site.workers.queue_args();
         let mut app = format!("{}/current/{}", site.base_dir, site.binary_name);
         if let Some(version) = site.php {
@@ -681,6 +690,7 @@ mod tests {
             health_path: "/up".into(),
             aliases: Vec::new(),
             www_redirect: false,
+            redirects: Vec::new(),
             workers: Workers::default(),
         }
     }
@@ -761,6 +771,24 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn other_domains_redirect_to_the_main_one() {
+        let plain = templates().render(&site(), 150, None).unwrap().caddy.contents;
+        let site = SiteTarget {
+            redirects: vec!["old.example.net".into(), "shop.example.org".into()],
+            www_redirect: true,
+            ..site()
+        };
+        let caddy = templates().render(&site, 150, None).unwrap().caddy.contents;
+        // The block that serves the site never names them.
+        assert!(caddy.starts_with("app.example.com {\n"));
+        assert!(caddy.starts_with(plain.trim_end()));
+        assert!(caddy.contains("\nwww.app.example.com {\n\tredir "));
+        assert!(caddy.ends_with(
+            "\nold.example.net, shop.example.org {\n\theader Cache-Control no-cache\n\tredir https://app.example.com{uri} permanent\n}\n"
+        ));
+    }
+
     /// The real Caddyfile must still parse with aliases and the redirect block. Runs only where
     /// `caddy` is installed.
     #[tokio::test]
@@ -772,6 +800,7 @@ mod tests {
         };
         let site = SiteTarget {
             aliases: vec!["app.example.net".into()],
+            redirects: vec!["old.example.net".into(), "shop.example.org".into()],
             www_redirect: true,
             ..site()
         };

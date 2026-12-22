@@ -466,6 +466,7 @@ mod agent_tests {
             binary_name: "app".into(),
             aliases: vec![],
             www_redirect: false,
+            redirects: Vec::new(),
             workers: Default::default(),
         }
     }

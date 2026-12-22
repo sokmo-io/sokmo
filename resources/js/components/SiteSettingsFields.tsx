@@ -47,12 +47,16 @@ export function SiteNameField({
     );
 }
 
-/** What `PUT /sites/{site}` and the create form take besides the basics. */
-export interface SiteSettingsValue {
-    aliases: string[];
-    www_redirect: boolean;
+/** What both site forms take. */
+export interface WorkerSettingsValue {
     workers: number;
     queues: string[];
+}
+
+/** What the create form takes besides the basics. A site that exists has its own list of domains. */
+export interface SiteSettingsValue extends WorkerSettingsValue {
+    aliases: string[];
+    www_redirect: boolean;
 }
 
 export const MAX_ALIASES = 20;
@@ -102,15 +106,12 @@ interface SiteSettingsFieldsProps {
     workerUnit?: string;
 }
 
-/** Aliases, the www redirect, workers and queues: the controls both site forms share. */
+/** Aliases, the www redirect, workers and queues of a new site. */
 export function SiteSettingsFields({ domain, value, onChange, errors, disabled, workerUnit }: SiteSettingsFieldsProps) {
     const set = <K extends keyof SiteSettingsValue>(key: K, next: SiteSettingsValue[K]) =>
         onChange({ ...value, [key]: next });
     const counterpart = domain ? wwwCounterpart(domain) : '';
     const toApex = domain.startsWith('www.');
-    const instances = workerUnit
-        ? Array.from({ length: value.workers }, (_, i) => workerUnit.replace('@.', `@${i + 1}.`))
-        : [];
 
     return (
         <div className="flex flex-col gap-5">
@@ -164,6 +165,36 @@ export function SiteSettingsFields({ domain, value, onChange, errors, disabled, 
                 disabled={disabled}
             />
 
+            <WorkerFields
+                value={value}
+                onChange={(next) => onChange({ ...value, ...next })}
+                errors={errors}
+                disabled={disabled}
+                workerUnit={workerUnit}
+            />
+        </div>
+    );
+}
+
+/** Workers and queues: the controls both site forms share. */
+export function WorkerFields({
+    value,
+    onChange,
+    errors,
+    disabled,
+    workerUnit,
+}: Omit<SiteSettingsFieldsProps, 'domain' | 'value' | 'onChange'> & {
+    value: WorkerSettingsValue;
+    onChange: (next: WorkerSettingsValue) => void;
+}) {
+    const set = <K extends keyof WorkerSettingsValue>(key: K, next: WorkerSettingsValue[K]) =>
+        onChange({ workers: value.workers, queues: value.queues, [key]: next });
+    const instances = workerUnit
+        ? Array.from({ length: value.workers }, (_, i) => workerUnit.replace('@.', `@${i + 1}.`))
+        : [];
+
+    return (
+        <div className="flex flex-col gap-5">
             <Stepper
                 label="Queue workers"
                 value={value.workers}
