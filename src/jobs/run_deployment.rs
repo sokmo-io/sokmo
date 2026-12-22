@@ -62,7 +62,7 @@ impl RunDeployment {
             .find_or_fail(self.deployment.id)
             .await?;
         let mut site = Site::clone(&deployment.site);
-        let server = Server::clone(&site.server);
+        let mut server = Server::clone(&site.server);
         let mut release = Release::clone(&deployment.release);
         let resting_status = resting_status(&site);
 
@@ -80,8 +80,14 @@ impl RunDeployment {
         };
 
         let connection = remote.connect(&server).await;
-        let result = match &connection {
+        let ready = match &connection {
             Err(error) => Err(error.to_string()),
+            Ok(connection) => Box::pin(actions::agent_updates::ready_for(connection, &mut server, &site))
+                .await
+                .map(|()| connection),
+        };
+        let result = match ready {
+            Err(error) => Err(error),
             Ok(connection) if is_rollback => {
                 Box::pin(rollback(connection, &*remote, &config, &site, &release, &mut sink)).await
             }

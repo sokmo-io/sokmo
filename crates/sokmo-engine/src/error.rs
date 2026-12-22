@@ -109,9 +109,9 @@ pub enum PlanError {
     /// One of the inputs is not valid.
     #[error(transparent)]
     Invalid(#[from] ValidationError),
-    /// The site's runtime cannot be deployed by this version.
-    #[error("{0} sites are not supported in Sokmo v0.1: deploy a Laravel for Rust or Laravel for Go app")]
-    UnsupportedRuntime(Runtime),
+    /// Only the agent sets up and deploys this kind of site.
+    #[error("{0} sites need the Sokmo agent on their server")]
+    NeedsAgent(Runtime),
     /// The provision scripts could not be loaded.
     #[error(transparent)]
     Scripts(#[from] ScriptsError),
