@@ -43,6 +43,13 @@ first and says what is wrong, and what is not connected has a Connect button. Gi
 there and lead back to it. "Agents" is now called **AI clients**, so nobody takes it for the Sokmo agent on a server. All
 addresses and shortcuts stay the same, and search still finds each page by its name.
 
+The **Logs** of a site come as one live stream. A line is on the page a moment after the site writes it, where the page
+used to ask every 3 seconds with a new SSH connection each time. The panel follows a log once, however many people watch
+it, and stops a few seconds after the last one leaves. Pause it to read, and the new lines wait. After a lost connection
+the log goes on where it was; when lines are missing, the page says so. A hidden tab rests, and a tab that nobody
+touched for 30 minutes stops until you press Continue. Secrets are now also hidden when a program writes one in two
+pieces. This needs sokmo-agent 0.15.0 on the server; with an older one the page works as before.
+
 While Sokmo sets up a server, the running step shows what the server prints, at the newest line, and counts its time.
 Scroll up to read and it holds still; one press goes back to the newest line. A finished step folds its output away, and
 a failed one stays open. The output has the colours of the deploy log, and among what apt prints the packages stand out.
@@ -508,6 +515,11 @@ Work towards v0.1. Everything below has been tested end to end on DigitalOcean d
 
 The root program on every managed server. Servers update it from apt.sokmo.io; the panel updates a server that
 is older than the version it needs and records each update in the Diary.
+
+### 0.15.0 — 2026-12-23
+
+- `journal <site> <kind> <lines> follow [cursor]` follows a site's log for the panel. It says when the cursor is no longer
+  in the journal, and ends when its connection ends, when nobody reads it, and after 30 minutes in any case.
 
 ### 0.14.0 — 2026-12-23
 

@@ -1,5 +1,6 @@
 mod change;
 mod fastcgi;
+mod follow;
 mod host;
 mod jobs;
 mod php;
@@ -27,6 +28,7 @@ use php::Php;
 use registry::{Record, check_files, render, validate};
 
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
+const JOURNALCTL: &str = "/usr/bin/journalctl";
 const LIMIT: usize = 64 * 1024;
 /// Root-owned authorized_keys files, one per user, outside every home.
 const KEYS_DIR: &str = "/etc/ssh/sokmo/authorized_keys";
@@ -61,7 +63,11 @@ fn main() -> Result<()> {
         ["job", "start"] => sokmo_engine::job::START_LIMIT,
         _ => LIMIT,
     };
-    let data = input(io::stdin().lock(), limit)?;
+    let data = match args.as_slice() {
+        // Its input stays open for as long as the panel is there.
+        ["journal", _, _, _, "follow", ..] => Vec::new(),
+        _ => input(io::stdin().lock(), limit)?,
+    };
     // Bootstrap holds the main lock across apt. Its postinst takes only the configure lock.
     match args.as_slice() {
         ["version"] if data.is_empty() => {
@@ -145,8 +151,8 @@ fn main() -> Result<()> {
     let id: u64 = match args.as_slice() {
         ["unit", id, _, _]
         | ["journal", id, _, _]
-        | ["journal", id, _, _, "json"]
-        | ["journal", id, _, _, "json", _]
+        | ["journal", id, _, _, "json" | "follow"]
+        | ["journal", id, _, _, "json" | "follow", _]
         | ["site", "remove", id]
         | ["site", "remove", id, "--drop-database"]
         | ["site", "keys", id]
@@ -222,6 +228,13 @@ fn main() -> Result<()> {
     }
     ensure!(data.is_empty(), "Unexpected input");
     match args.as_slice() {
+        ["journal", _, kind, lines, "follow", cursor @ ..] => {
+            let lines = lines.parse()?;
+            // It goes on for as long as someone watches, and nothing may wait for that.
+            drop(locks);
+            let cursor = cursor.first().copied();
+            follow::follow(&System, &mut io::stdout(), &site, record.uid, kind, lines, cursor)
+        }
         ["unit", _, verb, kind] => {
             let run = || unit(&System, &site, verb, kind);
             if site.php.is_none() || *verb == "is-active" {
@@ -1182,7 +1195,8 @@ fn unit(host: &impl Host, site: &SiteTarget, verb: &str, kind: &str) -> Result<(
     }
 }
 
-fn journal(host: &impl Host, site: &SiteTarget, uid: u32, kind: &str, lines: u32, options: &[&str]) -> Result<()> {
+/// What to ask `journalctl` for, and the unit that writes it.
+fn journal_source(site: &SiteTarget, uid: u32, kind: &str) -> Result<(Vec<String>, String)> {
     let mut filters = vec![format!("_UID={uid}")];
     let unit = match kind {
         "web" => {
@@ -1200,6 +1214,11 @@ fn journal(host: &impl Host, site: &SiteTarget, uid: u32, kind: &str, lines: u32
         }
         _ => bail!("Unknown journal"),
     };
+    Ok((filters, unit))
+}
+
+fn journal(host: &impl Host, site: &SiteTarget, uid: u32, kind: &str, lines: u32, options: &[&str]) -> Result<()> {
+    let (filters, unit) = journal_source(site, uid, kind)?;
     let limit = lines.clamp(1, 2000).to_string();
     let format = if options.is_empty() { "short-iso" } else { "json" };
     let mut args = vec!["--no-pager", "-o", format, "-n", &limit];
@@ -1211,7 +1230,7 @@ fn journal(host: &impl Host, site: &SiteTarget, uid: u32, kind: &str, lines: u32
         }
     }
     args.extend(filters.iter().map(String::as_str));
-    let output = host.exec("/usr/bin/journalctl", &args)?;
+    let output = host.exec(JOURNALCTL, &args)?;
     if options == ["json"]
         && output.trim().is_empty()
         && host

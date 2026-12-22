@@ -24,6 +24,25 @@ pub fn valid_journal_cursor(cursor: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'=' | b';'))
 }
 
+/// What the agent says on a line of its own while it follows a log. Entries are JSON objects.
+pub mod follow {
+    use std::time::Duration;
+
+    /// The agent ends by itself after this time, and the panel starts it again if someone still watches.
+    /// Nothing else can be counted on when the panel's machine vanishes without a word.
+    pub const LONGEST: Duration = Duration::from_secs(30 * 60);
+    /// The most entries that it reads from a cursor on. With more it starts at the newest ones.
+    pub const MOST_ENTRIES: u32 = 2000;
+    /// The site has no such unit.
+    pub const NOT_FOUND: &str = "not-found";
+    /// The cursor's entry is not in the journal any more. The newest entries come next.
+    pub const CURSOR_GONE: &str = "cursor-gone";
+    /// More than [`MOST_ENTRIES`] came after the cursor. The newest entries come next.
+    pub const CURSOR_BEHIND: &str = "cursor-behind";
+    /// Everything that was in the journal has been printed. What comes next was just written.
+    pub const FOLLOWING: &str = "following";
+}
+
 /// The site settings the agent needs to render its own templates.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -534,6 +553,9 @@ pub const PHP_AGENT: (u64, u64, u64) = (0, 13, 0);
 
 /// Redirect other domains of a site to its main one.
 pub const REDIRECTS_AGENT: (u64, u64, u64) = (0, 13, 0);
+
+/// Follow a site's log for as long as someone watches it.
+pub const FOLLOW_AGENT: (u64, u64, u64) = (0, 15, 0);
 
 /// In place of a release's folder: the one that is live.
 pub const CURRENT: &str = "current";
