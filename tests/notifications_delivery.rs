@@ -7,12 +7,14 @@ use std::net::IpAddr;
 
 use app::notifications::{
     AlertEmail, Channel, ChannelKind, ChannelSecrets, DeliverNotification, Delivery, DeliveryStatus, EventType, Fact,
-    Message, Severity, is_public_ip,
+    Message, NO_MAIL_SERVER, Severity, is_public_ip,
 };
 use laravel::http::client;
 use laravel::mail;
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
+use laravel::time::civil::Time;
 
 const WEBHOOK_URL: &str = "https://203.0.113.50/hooks/sokmo";
 const SIGNING_SECRET: &str = "whsec_test_signing_secret";
@@ -176,17 +178,49 @@ async fn slack_discord_and_telegram_get_their_own_formats(app: Application) -> l
     Ok(())
 }
 
+fn with_mailer() -> Application {
+    app::testing::configure()
+        .with_envs([("MAIL_MAILER", "resend"), ("RESEND_API_KEY", "re_test")])
+        .create()
+}
+
+async fn email_channel() -> laravel::Result<Channel> {
+    let address = "ops@example.com".to_owned();
+    channel(ChannelKind::Email, ChannelSecrets::Email { address }).await
+}
+
 #[laravel::test]
+async fn email_without_a_mail_server_fails_at_once_and_is_never_held_or_sent(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let mut channel = email_channel().await?;
+    app.travel_to("2026-12-22T23:00:00Z".parse::<Timestamp>()?);
+    update!(channel {
+        quiet_from: Some(Time::strptime("%H:%M", "22:00")?),
+        quiet_until: Some(Time::strptime("%H:%M", "07:00")?),
+        quiet_holds_down: true,
+    })
+    .await?;
+    let delivery = pending(&channel).await?;
+
+    app.job(DeliverNotification {
+        delivery: delivery.clone(),
+    })
+    .await
+    .assert_succeeded();
+
+    mail.assert_nothing_sent();
+    let delivery = Delivery::find_or_fail(delivery.id).await?;
+    assert_eq!(delivery.status, DeliveryStatus::Failed);
+    assert_eq!(delivery.error.as_deref(), Some(NO_MAIL_SERVER));
+    assert_eq!(delivery.sent_at, None);
+    Ok(())
+}
+
+#[laravel::test(app = with_mailer)]
 async fn an_email_channel_sends_plain_text_mail(app: Application) -> laravel::Result<()> {
     let mail = mail::fake();
     let _http = client::fake().with("*", 500);
-    let channel = channel(
-        ChannelKind::Email,
-        ChannelSecrets::Email {
-            address: "ops@example.com".to_owned(),
-        },
-    )
-    .await?;
+    let channel = email_channel().await?;
     let delivery = pending(&channel).await?;
 
     app.job(DeliverNotification {

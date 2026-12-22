@@ -712,6 +712,7 @@ export interface IncidentNote {
 
 export interface SiteIncident {
     id: string;
+    site_id: PublicId | null;
     site: string;
     title: string;
     /** Found by the checks, so its title and times cannot be changed. */

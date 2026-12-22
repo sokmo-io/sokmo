@@ -518,6 +518,13 @@ pub async fn show(
             can_deploy => inertia::lazy(page.callback(async |page| page.user.can(SitePolicy::deploy, &page.site).await)),
             uptime_days => inertia::lazy(async move || daily::uptime_days(site_id).await),
             status_page => inertia::lazy(async move || status_pages::of_site(site_id).await),
+            // The page where this person can tell visitors about the outage.
+            incident_page => inertia::lazy(page.callback(async |page| {
+                if !page.user.can(SitePolicy::deploy, &page.site).await? {
+                    return Ok(None);
+                }
+                status_pages::public_page_of_site(page.site.id).await
+            })),
             setup_stage => inertia::lazy(page.callback(async |page| SetUpSite::stage(&page.site).await)),
             ssh_access => inertia::lazy(page.callback(async |page| {
                 let (site, can_manage) = laravel::task::try_join!(page.with_server(), page.can_manage())?;

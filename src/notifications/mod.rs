@@ -44,7 +44,7 @@ pub use outages::{Outage, OutagePolicy, prune_outages};
 pub(crate) use outages::{Subject, ended as outage_ended, failed as outage_failed};
 pub use rules::{ChannelRules, MinSeverity};
 pub(crate) use transport::is_local_name;
-pub use transport::{AlertEmail, is_public_ip, signature};
+pub use transport::{AlertEmail, NO_MAIL_SERVER, is_public_ip, signature};
 
 /// What a channel can subscribe to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Enum)]

@@ -19,7 +19,7 @@ use laravel::stream::TryStreamExt;
 use tokio::time::timeout;
 use url::Url;
 
-use crate::models::StorageConnection;
+use crate::models::{StorageConnection, StorageKeys};
 use crate::services::public_http::{PublicHost, ResolveError, Resolver};
 
 const TIMEOUT: Duration = Duration::from_secs(8);
@@ -37,6 +37,8 @@ pub struct StorageError {
     message: String,
     /// The object or upload is not there, so removing it is done.
     pub missing: bool,
+    /// The field of the connection's form that most likely needs a change.
+    pub field: Option<&'static str>,
 }
 
 impl StorageError {
@@ -44,6 +46,36 @@ impl StorageError {
         Self {
             message: message.into(),
             missing: false,
+            field: None,
+        }
+    }
+
+    fn about(self, field: &'static str) -> Self {
+        Self {
+            field: Some(field),
+            ..self
+        }
+    }
+}
+
+/// What reaches a bucket: a saved connection, or one that somebody is still typing.
+#[derive(Clone, Copy)]
+pub struct Place<'a> {
+    pub endpoint: &'a str,
+    pub region: &'a str,
+    pub bucket: &'a str,
+    pub prefix: Option<&'a str>,
+    pub keys: &'a StorageKeys,
+}
+
+impl<'a> From<&'a StorageConnection> for Place<'a> {
+    fn from(connection: &'a StorageConnection) -> Self {
+        Self {
+            endpoint: &connection.endpoint,
+            region: &connection.region,
+            bucket: &connection.bucket,
+            prefix: connection.prefix.as_deref(),
+            keys: &connection.keys,
         }
     }
 }
@@ -98,19 +130,16 @@ enum Signed<'a> {
 }
 
 pub struct Bucket<'a> {
-    connection: &'a StorageConnection,
+    place: Place<'a>,
     /// The address that was checked, or `None` when private endpoints are allowed.
     host: Option<PublicHost>,
 }
 
 /// Writes, reads and deletes one small object under `sokmo/` in the connection's folder.
-pub async fn test(
-    connection: &StorageConnection,
-    resolver: &Resolver,
-    allow_private: bool,
-) -> Result<(), StorageError> {
-    let bucket = Bucket::open(connection, resolver, allow_private).await?;
-    let key = connection.object_key(&format!("connection-test-{}.txt", laravel::str::uuid()));
+pub async fn test(place: Place<'_>, resolver: &Resolver, allow_private: bool) -> Result<(), StorageError> {
+    let bucket = Bucket::open(place, resolver, allow_private).await?;
+    let name = format!("connection-test-{}.txt", laravel::str::uuid());
+    let key = StorageConnection::key_in(place.prefix, &name);
     let body = format!("Sokmo wrote this to test {key}. It is safe to delete.\n");
 
     bucket.send(Operation::Write, &key, "", body.as_bytes()).await?;
@@ -119,47 +148,49 @@ pub async fn test(
 
     if read? != body {
         return Err(StorageError::new(
-            "The file Sokmo read back was not the one it wrote. Check that the endpoint is an S3 API.".to_owned(),
-        ));
+            "The file Sokmo read back was not the one it wrote. Check that the endpoint is an S3 API.",
+        )
+        .about("endpoint"));
     }
     match deleted {
         Ok(_) => Ok(()),
-        Err(error) => Err(StorageError::new(format!(
-            "{error} The test file {key} is still there."
-        ))),
+        Err(error) => {
+            Err(StorageError::new(format!("{error} The test file {key} is still there.")).about("access_key"))
+        }
     }
 }
 
 impl<'a> Bucket<'a> {
     pub async fn open(
-        connection: &'a StorageConnection,
+        place: impl Into<Place<'a>>,
         resolver: &Resolver,
         allow_private: bool,
     ) -> Result<Self, StorageError> {
+        let place = place.into();
         if allow_private {
-            return Ok(Self { connection, host: None });
+            return Ok(Self { place, host: None });
         }
-        let url =
-            Url::parse(&connection.endpoint).map_err(|_| StorageError::new("The endpoint is not valid.".to_owned()))?;
+        let refused = |message: String| StorageError::new(message).about("endpoint");
+        let url = Url::parse(place.endpoint).map_err(|_| refused("The endpoint is not valid.".to_owned()))?;
         if url.scheme() != "https" {
-            return Err(StorageError::new("The endpoint must start with https://.".to_owned()));
+            return Err(refused("The endpoint must start with https://.".to_owned()));
         }
         let host = match timeout(TIMEOUT, resolver.resolve(&url)).await {
             Ok(Ok(host)) => host,
             Ok(Err(ResolveError::Blocked)) => {
-                return Err(StorageError::new(
+                return Err(refused(
                     "The endpoint leads to a private or local address, which this panel doesn't allow.".to_owned(),
                 ));
             }
             Ok(Err(ResolveError::Lookup | ResolveError::Unresolved(_))) | Err(_) => {
-                return Err(StorageError::new(format!(
+                return Err(refused(format!(
                     "Could not find {}. Check the endpoint for a typing mistake.",
                     url.host_str().unwrap_or_default()
                 )));
             }
         };
         Ok(Self {
-            connection,
+            place,
             host: Some(host),
         })
     }
@@ -291,7 +322,7 @@ impl<'a> Bucket<'a> {
     }
 
     fn url(&self, key: &str, query: &str) -> String {
-        let StorageConnection { endpoint, bucket, .. } = self.connection;
+        let Place { endpoint, bucket, .. } = self.place;
         let slash = if key.is_empty() { "" } else { "/" };
         let mark = if query.is_empty() { "" } else { "?" };
         format!("{endpoint}/{bucket}{slash}{key}{mark}{query}")
@@ -354,11 +385,12 @@ impl<'a> Bucket<'a> {
             Ok(Err(error)) if !error.is_timeout() => Err(StorageError::new(format!(
                 "Could not connect to {}. Check the endpoint and its HTTPS certificate.",
                 self.host_name()
-            ))),
-            _ => Err(StorageError::new(format!(
-                "{} took too long to answer. Try again.",
-                self.host_name()
-            ))),
+            ))
+            .about("endpoint")),
+            _ => Err(
+                StorageError::new(format!("{} took too long to answer. Try again.", self.host_name()))
+                    .about("endpoint"),
+            ),
         }
     }
 
@@ -370,7 +402,7 @@ impl<'a> Bucket<'a> {
         signed: Signed<'_>,
         now: SystemTime,
     ) -> Result<Vec<(String, String)>, StorageError> {
-        let keys = &*self.connection.keys;
+        let keys = self.place.keys;
         let identity = Credentials::new(&*keys.access_key, &*keys.secret_key, None, None, "storage-connection").into();
         // S3 signs the path exactly as sent, and needs the body's hash in a header.
         let mut settings = SigningSettings::default();
@@ -389,7 +421,7 @@ impl<'a> Bucket<'a> {
         };
         let params = v4::SigningParams::builder()
             .identity(&identity)
-            .region(&self.connection.region)
+            .region(self.place.region)
             .name("s3")
             .time(now)
             .settings(settings)
@@ -410,7 +442,7 @@ impl<'a> Bucket<'a> {
     }
 
     fn explain(&self, operation: Operation, status: u16, code: Option<&str>) -> StorageError {
-        let StorageConnection { bucket, region, .. } = self.connection;
+        let Place { bucket, region, .. } = self.place;
         let verb = operation.verb();
         let missing = matches!(code, Some("NoSuchUpload" | "NoSuchKey"))
             || (status == 404 && code.is_none() && operation == Operation::Size);
@@ -447,11 +479,25 @@ impl<'a> Bucket<'a> {
             (_, Some(code)) => format!("Could not {verb} {bucket}: the storage service answered HTTP {status} ({code})."),
             (_, None) => format!("Could not {verb} {bucket}: the storage service answered HTTP {status}."),
         };
-        StorageError { message, missing }
+        let field = match (status, code) {
+            (_, Some("SignatureDoesNotMatch")) => Some("secret_key"),
+            (_, Some("RequestTimeTooSkewed")) => None,
+            (_, Some("NoSuchBucket")) => Some("bucket"),
+            (_, Some("AuthorizationHeaderMalformed" | "InvalidRegion" | "PermanentRedirect" | "TemporaryRedirect"))
+            | (300..=399, _) => Some("region"),
+            (401 | 403, _) => Some("access_key"),
+            (404, _) if operation != Operation::Read => Some("bucket"),
+            _ => None,
+        };
+        StorageError {
+            message,
+            missing,
+            field,
+        }
     }
 
     fn host_name(&self) -> String {
-        Url::parse(&self.connection.endpoint)
+        Url::parse(self.place.endpoint)
             .ok()
             .and_then(|url| url.host_str().map(str::to_owned))
             .unwrap_or_default()

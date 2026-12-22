@@ -16,6 +16,24 @@ change in the build workflow; the live release stays. A new health path is tried
 finds a site by the domains it had. The main domain changes only on servers with the Sokmo agent, and domains that
 redirect need sokmo-agent 0.13.0.
 
+A message that cannot leave the panel is never called "sent". Without a mail server, an email channel says "needs a mail
+server" in the list, the form and the alert settings, a test says that nothing was sent, and the history shows the
+message as failed with the reason. The panel suggests a channel that works at once, such as Slack or Telegram. The update
+also corrects old emails in the history that were marked as sent. See [send email from the panel](docs/mail.md).
+
+Search (`⌘K`) knows everyday words. "ssl", "cron", "logs" or "disk" lead to the right part of a site or server, and
+"password" or "invite" to the right page. With more than five sites, an action such as "restart" first asks which site,
+or you type "restart shop". Where Sokmo has no such thing, such as billing or FTP, one line says so. Words match exactly
+now, so "user" no longer finds a theme; only names of sites and servers forgive missing letters.
+
+A status page for a project or server with more than 50 sites starts with none ticked and says why, with a count while
+you choose. On a site that is down, "Tell visitors" in the Uptime card opens the incident on its published status page.
+
+Storage is tested before it is saved. When the test fails, the form stays open with the reason at the field it is about,
+and "Save anyway" keeps the connection as it is. A new project opens at once, with "Add sites" to move sites into it.
+When an app asks for access, you see only what it asked for and how to allow more. After "Set up an authenticator app",
+the keyboard focus goes to the setup. Overview says in words what an app may do, without ids.
+
 The first day is easier. Until the first deploy, a site's page shows a short list of what is left (setup, environment, domain,
 first deploy) instead of empty tiles, and there is no deploy button before the setup is done. The setup card says what it
 really waits for: the queue, the server, or you. A message says "Started" for work that only began, and where to follow it;

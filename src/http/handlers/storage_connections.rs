@@ -78,9 +78,12 @@ pub struct NewConnection {
     pub access_key: String,
     #[validate(required, max_length(256))]
     pub secret_key: String,
+    /// Keep it although the test fails, with the reason in the list.
+    #[serde(default)]
+    pub save_anyway: bool,
 }
 
-/// Saves the connection, then tests it. One that fails stays, so nobody types the keys again.
+/// Tests the connection, then saves it. When the test fails, the form stays open with the reason.
 pub async fn store(
     Authenticated(user): Authenticated<User>,
     resolver: Inject<Resolver>,
@@ -95,6 +98,9 @@ pub async fn store(
         secret_key: Some(input.secret_key),
     }
     .check(None)?;
+    if !input.save_anyway {
+        Box::pin(storage::try_out(&checked, &resolver)).await?;
+    }
 
     let connection = create!(StorageConnection {
         team_id: user.current_team_id,
@@ -104,6 +110,7 @@ pub async fn store(
         bucket: checked.bucket,
         prefix: checked.prefix,
         keys: checked.keys,
+        tested_at: (!input.save_anyway).then(|| laravel::now().timestamp()),
     })
     .await?;
     AuditLog::user(
@@ -115,7 +122,11 @@ pub async fn store(
     )
     .await?;
 
-    flash_test(&user, &connection, &resolver, "Added").await?;
+    if input.save_anyway {
+        flash_test(&user, &connection, &resolver, "Added").await?;
+    } else {
+        flash_works(&user, &connection, "Added").await?;
+    }
 
     Ok(redirect!(index))
 }
@@ -138,6 +149,8 @@ pub struct ConnectionChanges {
     pub access_key: Option<String>,
     #[validate(max_length(256))]
     pub secret_key: Option<String>,
+    #[serde(default)]
+    pub save_anyway: bool,
 }
 
 pub async fn update(
@@ -161,22 +174,29 @@ pub async fn update(
         != (&before.endpoint, &before.region, &before.bucket)
         || checked.prefix != before.prefix
         || checked.keys != *before.keys;
+    let moved = (&checked.endpoint, &checked.bucket) != (&before.endpoint, &before.bucket);
+    let tried = changed && !input.save_anyway;
+    if tried {
+        if moved {
+            stays_while_it_holds_backups(&before).await?;
+        }
+        Box::pin(storage::try_out(&checked, &resolver)).await?;
+    }
     // A result about the old settings says nothing about the new ones.
-    let (tested_at, test_error) = if changed {
-        (None, None)
-    } else {
-        (before.tested_at, before.test_error.clone())
+    let (tested_at, test_error) = match (tried, changed) {
+        (true, _) => (Some(laravel::now().timestamp()), None),
+        (_, true) => (None, None),
+        _ => (before.tested_at, before.test_error.clone()),
     };
 
-    let moved = (&checked.endpoint, &checked.bucket) != (&before.endpoint, &before.bucket);
     let connection = db::transaction(async |_| {
         let mut connection = StorageConnection::query()
             .filter(StorageConnection::id.eq(before.id))
             .lock_for_update()
             .first_or_fail()
             .await?;
-        if moved && let Some(held) = held(&connection).await? {
-            invalid!(bucket => format!("{held} in this bucket. Add another connection for the new place."));
+        if moved {
+            stays_while_it_holds_backups(&connection).await?;
         }
         update!(connection {
             name: input.name.trim(),
@@ -204,7 +224,9 @@ pub async fn update(
     )
     .await?;
 
-    if changed {
+    if tried {
+        flash_works(&user, &connection, "Saved").await?;
+    } else if changed {
         flash_test(&user, &connection, &resolver, "Saved").await?;
     } else {
         inertia::flash("success", format!("Saved {}.", connection.name))?;
@@ -226,6 +248,13 @@ async fn held(connection: &StorageConnection) -> laravel::Result<Option<String>>
         1 => Some("There is 1 backup".to_owned()),
         count => Some(format!("There are {count} backups")),
     })
+}
+
+async fn stays_while_it_holds_backups(connection: &StorageConnection) -> laravel::Result<()> {
+    if let Some(held) = held(connection).await? {
+        invalid!(bucket => format!("{held} in this bucket. Add another connection for the new place."));
+    }
+    Ok(())
 }
 
 /// Sites keep the keys they were given: those live in each site's own `.env`.
@@ -259,6 +288,16 @@ pub async fn destroy(
     inertia::flash("success", format!("Removed {name}."))?;
 
     Ok(redirect!(index))
+}
+
+/// For a connection whose test passed before it was saved.
+async fn flash_works(user: &User, connection: &StorageConnection, done: &str) -> laravel::Result<()> {
+    let name = &connection.name;
+    AuditLog::user(user, "storage.test", name, "succeeded", None).await?;
+    inertia::flash(
+        "success",
+        format!("{done} {name}. Sokmo can write, read and delete there."),
+    )
 }
 
 async fn flash_test(
