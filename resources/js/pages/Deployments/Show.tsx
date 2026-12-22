@@ -470,6 +470,7 @@ export default function DeploymentsShow({ deployment, site, steps, log, cause, c
         by,
         times.requested && !live ? `started ${times.requested}` : null,
         deployment.duration_ms && !live ? `took ${formatDuration(deployment.duration_ms)}` : null,
+        deployment.built_with ? `built with ${deployment.built_with}` : null,
     ].filter((part): part is string => Boolean(part));
 
     return (

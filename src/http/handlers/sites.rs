@@ -443,7 +443,8 @@ pub async fn show(
             rollback_target => inertia::lazy(page.callback(async |page| {
                 let target = crate::actions::deployments::rollback_target(&page.site).await?;
                 Ok::<_, laravel::Error>(target.map(|r| json!({
-                    "release_id": r.id, "sha": r.sha, "message": r.message, "live_id": page.site.current_release_id
+                    "release_id": r.id, "sha": r.sha, "message": r.message, "built_with": r.built_with,
+                    "live_id": page.site.current_release_id
                 })))
             })),
             can_manage => inertia::lazy(page.callback(async |page| page.can_manage().await)),

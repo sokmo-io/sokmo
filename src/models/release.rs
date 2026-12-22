@@ -20,6 +20,8 @@ pub struct Release {
     pub github_artifact_id: Option<u64>,
     /// The artifact zip's SHA-256 in lowercase hex, as GitHub recorded it. See [`artifact_digest`].
     pub artifact_digest: Option<String>,
+    /// What compiled it, such as `Go 1.27.1`, once a deploy has read it from the build.
+    pub built_with: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

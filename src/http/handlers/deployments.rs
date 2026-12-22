@@ -36,6 +36,8 @@ struct DeploymentDetail {
     duration_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     previous_sha: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    built_with: Option<String>,
     created_at: Timestamp,
 }
 
@@ -602,6 +604,7 @@ impl From<Deployment> for DeploymentDetail {
                 .previous_release
                 .as_ref()
                 .map(|release| release.short_sha().to_owned()),
+            built_with: deployment.release.built_with.clone(),
             full_sha: deployment.release.sha.clone(),
             sha: deployment.release.short_sha().to_owned(),
             message: deployment.release.message.clone(),

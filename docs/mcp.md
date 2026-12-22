@@ -34,8 +34,8 @@ For CI and scripts that cannot open a browser, make an access token on the Agent
 |---|---|---|---|
 | `list_servers` | v0.1 | read | Servers with status and role (`app_database`, `app` or `database`) |
 | `list_sites` | v0.1 | read | Sites with domain, project, server, current release and `/up` status |
-| `site_status` | v0.1 | read | Current release, last deploy, unit states, `/up` result, `database_server` name and `database_network` (local, private or public) |
-| `deploy_log` | v0.1 | read | Steps and output of a deployment (latest by default) |
+| `site_status` | v0.1 | read | Current release, last deploy, what built them (`built_with`, when known), unit states, `/up` result, `database_server` name and `database_network` (local, private or public) |
+| `deploy_log` | v0.1 | read | Steps and output of a deployment (latest by default), and what built its release |
 | `app_log` | v0.1 | read | Last N lines (max 500) of a unit's journal |
 | `deploy_site` | v0.1 | deploy | Deploy a recorded release by its full SHA; returns the deployment ID |
 | `rollback_site` | v0.1 | deploy | Roll back to a kept release |

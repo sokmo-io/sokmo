@@ -135,6 +135,7 @@ Every planned feature is an issue on the public [roadmap board](https://github.c
 | Document | What it covers |
 |---|---|
 | [Architecture](docs/architecture.md) | The panel, the agent, the servers and a deploy |
+| [Rust, Go and PHP versions](docs/build-versions.md) | Pinning and raising the version that builds an app |
 | [Backups](docs/backups.md) | Backing up a database, the key that opens it, and restoring by hand |
 | [Status pages](docs/status-pages.md) | Public pages with uptime and incidents, and what they never show |
 | [MCP](docs/mcp.md) | Connecting agents and the tools they can use |

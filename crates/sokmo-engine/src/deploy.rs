@@ -32,9 +32,9 @@ use crate::error::{PlanError, ValidationError};
 use crate::health::HealthChecker;
 use crate::runner::{RemoteCommand, Runner};
 use crate::shell::quote;
-use crate::step::{self, Observer, PlannedStep, run_command_step};
+use crate::step::{self, Observer, PlannedStep, StepEvent, run_command_step};
 use crate::target::{
-    Release, Runtime, ServerTarget, SiteTarget, parse_release_folder, redact_url, release_folder,
+    Release, Runtime, ServerTarget, SiteTarget, parse_built_with, parse_release_folder, redact_url, release_folder,
     validate_artifact_url, validate_sha, validate_sha256,
 };
 
@@ -331,10 +331,13 @@ where
 
     // Steps 1-3: before the switch, a failure leaves `current` alone.
     for index in 0..3 {
-        if let Err(reason) = run_command_step(runner, observer, &steps[index], &commands[index])
-            .await
-            .result
+        let run = run_command_step(runner, observer, &steps[index], &commands[index]).await;
+        if steps[index].key == keys::DOWNLOAD
+            && let Some(built_with) = built_with(&run.control)
         {
+            observer.on_event(StepEvent::BuiltWith(built_with));
+        }
+        if let Err(reason) = run.result {
             skip_from(observer, steps, index + 1, "An earlier step failed.");
             return DeployOutcome::Failed {
                 step: steps[index].key,
@@ -700,6 +703,15 @@ fn previous_release(control: &[String], new_folder: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Reads `built_with=<language> <version>` from the download step.
+fn built_with(control: &[String]) -> Option<String> {
+    control
+        .iter()
+        .find_map(|line| line.strip_prefix("built_with="))
+        .and_then(parse_built_with)
+        .map(str::to_owned)
+}
+
 struct HealthReport {
     result: Result<(), String>,
     last_status: Option<u16>,
@@ -844,6 +856,16 @@ kept() {
       name=${marker#releases/}
       echo "${name%/.sokmo-release}"
     done
+  fi
+}
+"#;
+
+/// The build workflow writes one line, such as `Go 1.27.1`, next to the binary. Older builds have no such file.
+const BUILT_WITH: &str = r#"
+built_with() {
+  file="releases/$folder/.sokmo-built-with"
+  if [ -f "$file" ] && [ ! -L "$file" ]; then
+    echo "sokmo:built_with=$(head -c 64 "$file" | head -n 1)"
   fi
 }
 "#;
@@ -994,8 +1016,9 @@ impl Scripts {
         let folder = release_folder(&release.sha, release.build_id);
         let Some(url) = &release.artifact_url else {
             return self.as_app(format!(
-                r#"{}complete "$folder" || fail "Release $folder is no longer complete."
+                r#"{}{BUILT_WITH}complete "$folder" || fail "Release $folder is no longer complete."
 echo "Release $folder is already on the server."
+built_with
 "#,
                 self.header(&folder)
             ));
@@ -1008,12 +1031,13 @@ echo "Release $folder is already on the server."
             ""
         };
         self.as_app(format!(
-            r#"{header}mkdir -p releases shared/storage
+            r#"{header}{BUILT_WITH}mkdir -p releases shared/storage
 # Partial downloads that a killed deploy left behind.
 find releases -maxdepth 1 -name '.partial-*' -mmin +1440 -exec rm -rf {{}} + 2>/dev/null || true
 if [ -f "$rel/.sokmo-release" ]; then
   if complete "$folder"; then
     echo "Release $folder is already on the server; using it as it is."
+    built_with
     exit 0
   fi
   echo "Release $folder is on the server but incomplete; downloading it again."
@@ -1099,6 +1123,7 @@ rm -rf -- "$rel"
 mv -T -- "$tmp" "$rel"
 trap - EXIT HUP INT TERM
 echo "Release $folder is ready in $rel"
+built_with
 "#,
             header = self.header(&folder),
             scheme = quote(scheme),

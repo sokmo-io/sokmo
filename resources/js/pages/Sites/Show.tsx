@@ -380,7 +380,7 @@ export default function SitesShow({
                             <span className="sr-only"> (opens in a new tab)</span>
                         </a>
                         <span className="flex flex-wrap items-center gap-x-3.5 gap-y-1 font-mono text-[11.5px] text-fg-muted pointer-coarse:gap-y-2 pointer-coarse:[&>span]:min-w-0 pointer-coarse:[&>span]:inline-flex pointer-coarse:[&>span]:min-h-9 pointer-coarse:[&>span]:items-center">
-                            <RuntimeChip runtime={site.runtime} className="text-[11.5px]" />
+                            <RuntimeChip runtime={site.runtime} builtWith={site.built_with} className="text-[11.5px]" />
                             {site.server_name && (
                                 <span className="inline-flex max-w-full min-w-0 max-lg:flex-wrap items-center gap-1.5">
                                     {site.server_id ? (
@@ -945,6 +945,7 @@ export default function SitesShow({
                             site.repeated_releases?.includes(rollback.release_id) &&
                             ` #${rollback.release_id}`}
                     </code>
+                    {rollback?.built_with && <p className="text-fg-muted">Built with {rollback.built_with}</p>}
                     <p>Processes restart. Database migrations stay in place.</p>
                 </div>
                 <ActionBar cancel={() => setRollback(null)} busy={busy} focusCancel>
