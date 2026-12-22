@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ValidationError;
 use crate::php::PhpVersion;
+use crate::web_server::WebServer;
 
 /// The server Sokmo connects to over SSH.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +26,8 @@ pub struct ServerTarget {
     pub user: String,
     /// The private key file the panel decrypted for this connection.
     pub key_path: PathBuf,
+    /// What serves its sites. A database server has none, and this says nothing there.
+    pub web_server: WebServer,
 }
 
 impl ServerTarget {
@@ -118,14 +121,14 @@ pub struct SiteTarget {
     pub user: String,
     /// The site's directory on the server, `/home/<user>/<slug>`, such as
     /// `/home/site_12/app-example-com`. Its last part is the site's slug, which names the systemd
-    /// units, the Caddy file and the timer (see `ops/templates/README.md`), so it may only
+    /// units, the web server's file and the timer (see `ops/templates/README.md`), so it may only
     /// hold lowercase letters, digits and hyphens.
     pub base_dir: String,
     /// The port the app listens on, on `127.0.0.1`.
     pub port: u16,
     /// The health check path, `/up` by default. It is checked on `domain`, never on an alias.
     pub health_path: String,
-    /// Other domains Caddy serves the same app on, such as `shop.example.net`. At most
+    /// Other domains the web server serves the same app on, such as `shop.example.net`. At most
     /// [`MAX_ALIASES`]. The app must trust them as hosts (`ops/templates/README.md`).
     pub aliases: Vec<String>,
     /// Whether the `www` counterpart of `domain` (`www.` added, or removed when `domain` starts
@@ -252,7 +255,7 @@ impl SiteTarget {
         self.workers.validate()
     }
 
-    /// Every host name Caddy answers for this site: the domain, the aliases, the names that
+    /// Every host name the web server answers for this site: the domain, the aliases, the names that
     /// redirect, then the `www` counterpart when it redirects.
     pub fn hostnames(&self) -> Vec<String> {
         let mut names = Vec::with_capacity(self.aliases.len() + self.redirects.len() + 2);
@@ -980,6 +983,7 @@ mod tests {
             port: 22,
             user: "root".into(),
             key_path: "/tmp/key".into(),
+            web_server: WebServer::Caddy,
         };
         assert_eq!(server.validate(), Ok(()));
         for host in ["-oProxyCommand=id", "a b", "host;id", ""] {

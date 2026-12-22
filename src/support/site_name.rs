@@ -109,6 +109,7 @@ mod tests {
                 runtime: None,
                 php: None,
                 redirects: vec![],
+                web_server: Default::default(),
             };
             assert!(valid_format(name));
             assert_eq!(spec.target().is_ok(), !RESERVED.contains(&name), "{name}");

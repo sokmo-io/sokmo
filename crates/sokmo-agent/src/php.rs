@@ -57,7 +57,7 @@ const ALTERNATIVES: &str = "/usr/bin/update-alternatives";
 /// Debian gives PHP 8.5 the priority 85, and the highest one wins.
 const PRIORITY: &str = "1000";
 
-/// Closes a PHP site's folders to Caddy. From Ubuntu; it is not always there.
+/// Closes a PHP site's folders to the web server. From Ubuntu; it is not always there.
 pub const SETFACL: &str = "/usr/bin/setfacl";
 
 pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
@@ -81,7 +81,7 @@ pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
 
 /// Whether this server can have PHP at all.
 pub fn supported(host: &impl Host) -> Result<()> {
-    ensure!(role(host)?.needs("caddy"), "This server does not host sites");
+    ensure!(role(host)?.has_sites(), "This server does not host sites");
     codename(host)?;
     Ok(())
 }

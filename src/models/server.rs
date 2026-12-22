@@ -50,6 +50,9 @@ pub struct Server {
     pub postgres_ca_pem: Option<String>,
     #[default]
     pub role: ServerRole,
+    /// What serves its sites. Says nothing on a database server.
+    #[default]
+    pub web_server: WebServer,
     #[default]
     pub ssh_port: i32,
     pub provider: Provider,
@@ -332,6 +335,21 @@ impl ServerRole {
 
     pub fn can_create_site(self) -> bool {
         self != Self::Database
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum WebServer {
+    #[default]
+    Caddy,
+}
+
+impl WebServer {
+    pub fn engine(self) -> sokmo_engine::WebServer {
+        match self {
+            Self::Caddy => sokmo_engine::WebServer::Caddy,
+        }
     }
 }
 

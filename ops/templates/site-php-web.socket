@@ -9,7 +9,7 @@ ConditionPathExists={{base_dir}}/current
 [Socket]
 ListenStream=/run/{{site}}-web.sock
 # FastCGI has no login: who can connect can run code as the site.
-SocketUser=caddy
+SocketUser={{web_server_user}}
 SocketMode=0600
 RemoveOnStop=yes
 

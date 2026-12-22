@@ -185,6 +185,7 @@ impl Remote for SshRemote {
             port: u16::try_from(server.ssh_port).map_err(|_| laravel::Error::msg("The SSH port is not valid."))?,
             user: server.ssh_user.clone(),
             key_path: key.path().to_owned(),
+            web_server: server.web_server.engine(),
         };
         target.validate()?;
 
@@ -312,6 +313,7 @@ mod tests {
             port: 2222,
             user: "root".into(),
             key_path: "/tmp/key".into(),
+            web_server: Default::default(),
         };
         assert_eq!(
             known_hosts_line(&target, required_host_key(Some(&key)).unwrap()),

@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use sokmo_engine::{SiteFile, SiteFiles, SiteTarget, SiteTemplates, WORKER_STOP_SECS, agent::SiteSpec};
+use sokmo_engine::{SiteFile, SiteFiles, SiteTarget, SiteTemplates, WORKER_STOP_SECS, WebServer, agent::SiteSpec};
 
 use crate::host::{Host, read};
-use crate::system::Tuning;
+use crate::system::{Tuning, web_server};
 
 pub const DIR: &str = "/var/lib/sokmo/sites";
 const UNFINISHED: Duration = Duration::from_secs(60);
@@ -197,7 +197,7 @@ pub fn render(host: &impl Host, site: &SiteTarget) -> Result<SiteFiles> {
         Some(_) => Some(php_processes(Tuning::memory(host)?)),
         None => None,
     };
-    Ok(templates().render(site, WORKER_STOP_SECS, processes)?)
+    Ok(templates(web_server(host)?).render(site, WORKER_STOP_SECS, processes)?)
 }
 
 /// How many requests a PHP site answers at once, by the server's memory in MiB.
@@ -210,17 +210,24 @@ pub fn php_processes(memory: u64) -> u8 {
     }
 }
 
-fn templates() -> SiteTemplates {
+fn templates(web_server: WebServer) -> SiteTemplates {
+    let [site, php_site] = match web_server {
+        WebServer::Caddy => [
+            include_str!("../../../ops/templates/Caddyfile.site"),
+            include_str!("../../../ops/templates/Caddyfile.php"),
+        ],
+    };
     SiteTemplates {
+        web_server,
         web: include_str!("../../../ops/templates/site-web.service").into(),
         worker: include_str!("../../../ops/templates/site-worker.service").into(),
         scheduler: include_str!("../../../ops/templates/site-scheduler.service").into(),
         timer: include_str!("../../../ops/templates/site-scheduler.timer").into(),
-        caddy: include_str!("../../../ops/templates/Caddyfile.site").into(),
+        site: site.into(),
         php_web: include_str!("../../../ops/templates/site-php-web.service").into(),
         php_socket: include_str!("../../../ops/templates/site-php-web.socket").into(),
         php_pool: include_str!("../../../ops/templates/site-php-web.conf").into(),
-        php_caddy: include_str!("../../../ops/templates/Caddyfile.php").into(),
+        php_site: php_site.into(),
     }
 }
 
@@ -232,21 +239,17 @@ pub fn import_allowed(spec: &SiteSpec) -> Result<bool> {
 }
 
 pub fn check_parents() -> Result<()> {
-    for dir in [
-        "/home",
-        "/etc/systemd/system",
-        "/etc/caddy",
-        "/etc/caddy/sites",
-        "/etc/cron.d",
-    ] {
-        crate::host::System.check_directory(dir)?;
+    let host = crate::host::System;
+    let [config, sites] = web_server(&host)?.folders();
+    for dir in ["/home", "/etc/systemd/system", config, sites, "/etc/cron.d"] {
+        host.check_directory(dir)?;
     }
     Ok(())
 }
 
 pub fn all(files: &SiteFiles) -> Vec<&SiteFile> {
     let mut all = units(files);
-    all.push(&files.caddy);
+    all.push(&files.site);
     all
 }
 
@@ -259,12 +262,12 @@ pub fn units(files: &SiteFiles) -> Vec<&SiteFile> {
     units
 }
 
-// 0.4.0 did not store its renderings. Keep its two units frozen for in-place upgrades.
+// 0.4.0 did not store its renderings, and knew only Caddy. Keep its two units frozen for in-place upgrades.
 pub fn previous(site: &SiteTarget) -> Result<SiteFiles> {
     Ok(SiteTemplates {
         web: include_str!("legacy/site-web.service").into(),
         worker: include_str!("legacy/site-worker.service").into(),
-        ..templates()
+        ..templates(WebServer::Caddy)
     }
     .render(site, WORKER_STOP_SECS, None)?)
 }

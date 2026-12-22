@@ -192,7 +192,7 @@ pub async fn provision_finished(server: &Server, outcome: &ProvisionOutcome) {
                 server
                     .role
                     .provisioning()
-                    .steps()
+                    .steps(server.web_server.engine())
                     .into_iter()
                     .find(|(key, _)| key == step)
                     .map_or(*step, |(_, label)| label),

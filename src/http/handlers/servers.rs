@@ -679,7 +679,7 @@ fn provision_steps(server: &Server) -> Vec<ProvisionStepRow> {
         PROVISION_STEPS.len()
     };
     let role = server.role.provisioning();
-    let steps = role.steps();
+    let steps = role.steps(server.web_server.engine());
     let next = i16::from(role.progress(server.provision_step.clamp(0, 8) as u8)) + 1;
     steps[..count]
         .iter()

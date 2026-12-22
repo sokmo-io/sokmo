@@ -193,6 +193,7 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
             site.shared_with.map(|id| id.to_string()),
             site.public_id.to_string(),
             &target,
+            connection.target.web_server,
         )?;
         // The 0.7.5 helper on app-only hosts refuses site operations until upgraded.
         let result = commands::require(&connection, &apply).await;
@@ -242,8 +243,11 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     if existing_public {
         Box::pin(environments::push(&connection, site)).await?;
     }
-    let templates = SiteTemplates::from_dir(&laravel::config().app.base_path.join("ops/templates"))
-        .map_err(|error| laravel::Error::msg(format!("Sokmo could not read its site templates: {error}")))?;
+    let templates = SiteTemplates::from_dir(
+        &laravel::config().app.base_path.join("ops/templates"),
+        connection.target.web_server,
+    )
+    .map_err(|error| laravel::Error::msg(format!("Sokmo could not read its site templates: {error}")))?;
     let files = templates.render(&target, sokmo_engine::WORKER_STOP_SECS, None)?;
     let plan = SitePlan::new(&connection.target, &target, &files, Some(environment))?;
 

@@ -14,6 +14,7 @@ fn connect(user: &str, runner: &FakeRunner) -> Connection {
         port: 22,
         user: user.into(),
         key_path: "/keys/server".into(),
+        web_server: Default::default(),
     };
     Connection::new(target, Arc::new(runner.clone()))
 }

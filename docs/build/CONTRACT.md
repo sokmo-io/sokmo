@@ -34,7 +34,7 @@ Every row belongs to a team (decision 0010).
 - `teams`: id, name, created_at
 - `users`: as the starter, plus `current_team_id`
 - `team_user`: team_id, user_id, role (`owner` | `admin` | `deployer` | `viewer`)
-- `servers`: id, team_id, name, ip_address, ssh_port, provider (`digitalocean` | `custom`), size_label, status (`provisioning` | `ready` | `failed`), provision_step (0–7), ssh_private_key (encrypted), created_at
+- `servers`: id, team_id, name, ip_address, ssh_port, provider (`digitalocean` | `custom`), size_label, status (`provisioning` | `ready` | `failed`), provision_step (0–7), web_server (`caddy`), ssh_private_key (encrypted), created_at
 - `sites`: id, team_id, server_id, domain, repository (`owner/name`), branch, runtime (`rust` | `go` | `php`), binary_name, port, current_release_id (nullable), health_path (default `/up`), status (`up` | `down` | `deploying` | `waiting`), created_at
 - `releases`: id, site_id, sha, message, artifact_size_bytes, path, created_at
 - `deployments`: id, team_id, site_id, release_id, trigger (`push` | `manual` | `mcp`), actor (text: user name, `GitHub`, or agent name), status (`queued` | `running` | `succeeded` | `failed` | `rolled_back`), started_at, finished_at
@@ -83,6 +83,7 @@ Form posts: `POST /login`, `POST /logout`, `POST /servers`, `POST /sites`, `POST
 
 - **sokmo-engine** exposes:
   - `ProvisionPlan` (7 steps: connect, packages, sokmo user, SSH keys only, PostgreSQL (17, 18 or 19), firewall, Caddy) and `DeployPlan` (8 steps: download, link shared, migrate, switch current, restart, schedule:interrupt, health check, rollback-if-failed). Both are built from plain structs: `ServerTarget {host, port, user, key_path}` and `SiteTarget {domain, runtime, binary_name, base_dir, port, health_path}`.
+  - `WebServer`: the one web server of a server (`caddy` today), with its paths, templates, check, reload unit and tuning. `ServerTarget`, `SiteTemplates`, `ProvisionScripts` and the agent's `SiteSpec` carry it. A `SiteSpec` names it only when it is not Caddy. See [decision 0028](../decisions/0028-web-servers.md).
   - A `Runner` trait: run a remote command over SSH and stream its output lines. `follow` starts a command that goes on; its input stays open and ends with the panel.
   - `run_deploy(plan, runner, observer) -> DeployOutcome`, where the `observer` callback receives step updates.
 - **sokmo-mcp** exposes an `rmcp` server built over a `PanelApi` trait (async methods: list_servers, list_sites, site_status, deploy_log, app_log, deploy_site, rollback_site, restart_daemon), plus `authorize(token_scope, tool) -> bool`. It ships an in-memory `PanelApi` for tests and returns a hyper/tower service that can be mounted at `/mcp`.

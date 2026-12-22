@@ -14,6 +14,7 @@
 //!     port: 22,
 //!     user: "sokmo".into(),
 //!     key_path: "/var/lib/sokmo/keys/server-1".into(),
+//!     web_server: WebServer::Caddy,
 //! };
 //! let site = SiteTarget {
 //!     id: 1, database: "site_1".into(),
@@ -64,6 +65,7 @@ pub mod site;
 pub mod step;
 pub mod target;
 pub mod updates;
+pub mod web_server;
 
 pub use deploy::{
     DeployOptions, DeployOutcome, DeployPlan, LiveRelease, RollbackOutcome, RollbackPlan, run_deploy, run_rollback,
@@ -87,3 +89,4 @@ pub use target::{
     MAX_ALIASES, MAX_QUEUES, MAX_WORKERS, Release, Runtime, ServerTarget, SiteTarget, UnknownRuntime, Workers,
     is_queue_name, www_counterpart,
 };
+pub use web_server::{Tuned, UnknownWebServer, WebServer};

@@ -281,6 +281,7 @@ async fn put(connection: &Connection, version: &Version, app_url: bool) -> Resul
         site.shared_with.map(|id| id.to_string()),
         site.public_id.to_string(),
         &target,
+        connection.target.web_server,
     )
     .map_err(|error| error.to_string())?;
     commands::require(connection, &apply).await.map_err(clean)?;

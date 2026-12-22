@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::laravel_php::ReleaseTask;
 use crate::php::PhpVersion;
-use crate::{RemoteCommand, Runtime, SiteTarget, UNIT_RESTART_TIMEOUT, ValidationError, Workers};
+use crate::{RemoteCommand, Runtime, SiteTarget, UNIT_RESTART_TIMEOUT, ValidationError, WebServer, Workers};
 
 /// Login used after enrollment.
 pub const USER: &str = "sokmo";
@@ -85,6 +85,9 @@ pub struct SiteSpec {
     /// Other hostnames that redirect to the primary one. Agents before 0.14 refuse this field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub redirects: Vec<String>,
+    /// The server's web server. Absent for Caddy, because agents before 0.15 refuse this field.
+    #[serde(default, skip_serializing_if = "WebServer::is_default")]
+    pub web_server: WebServer,
 }
 
 impl SiteSpec {
@@ -142,7 +145,12 @@ pub fn validate_port(port: u16) -> Result<(), ValidationError> {
 }
 
 /// Register the site before database creation or any command as the site's user.
-pub fn apply(share_with: Option<String>, owner: String, site: &SiteTarget) -> Result<RemoteCommand, ValidationError> {
+pub fn apply(
+    share_with: Option<String>,
+    owner: String,
+    site: &SiteTarget,
+    web_server: WebServer,
+) -> Result<RemoteCommand, ValidationError> {
     let id = site.id;
     let spec = SiteSpec {
         id,
@@ -161,6 +169,7 @@ pub fn apply(share_with: Option<String>, owner: String, site: &SiteTarget) -> Re
         runtime: (site.runtime == Runtime::Php).then_some(Runtime::Php),
         php: site.php,
         redirects: site.redirects.clone(),
+        web_server,
     };
     let target = spec.target()?;
     if target.user != site.user || target.base_dir != site.base_dir {
@@ -381,7 +390,7 @@ mod version_tests {
             workers: Workers::default(),
         };
         let request = |site: &SiteTarget| {
-            let command = apply(None, "owner-1".into(), site).unwrap();
+            let command = apply(None, "owner-1".into(), site, WebServer::Caddy).unwrap();
             String::from_utf8(command.stdin.unwrap()).unwrap()
         };
         assert_eq!(
@@ -389,7 +398,7 @@ mod version_tests {
             r#"{"id":1,"user":"shop","database":"shop","owner":"owner-1","slug":"shop","domain":"shop.example.com","aliases":[],"www_redirect":false,"port":8001,"binary_name":"shop","workers":1,"queues":[]}"#
         );
         site.runtime = Runtime::Php;
-        assert!(apply(None, "owner-1".into(), &site).is_err());
+        assert!(apply(None, "owner-1".into(), &site, WebServer::Caddy).is_err());
         site.php = Some(PhpVersion::V8_5);
         let text = request(&site);
         assert!(text.ends_with(r#","runtime":"php","php":"8.5"}"#));
@@ -398,6 +407,22 @@ mod version_tests {
         for wrong in [r#""php":"8.2""#, r#""php":"8.5; id""#, r#""php":null"#] {
             let text = text.replace(r#""php":"8.5""#, wrong);
             assert!(serde_json::from_str::<SiteSpec>(&text).map_or(true, |spec| spec.target().is_err()));
+        }
+    }
+
+    #[test]
+    fn a_request_without_a_web_server_means_caddy_and_an_unknown_one_is_refused() {
+        // What panels before this field send, and what agents before it accept.
+        let plain = r#"{"id":1,"owner":"owner-1","slug":"shop","domain":"shop.example.com","aliases":[],"www_redirect":false,"port":8001,"binary_name":"shop","workers":1,"queues":[]}"#;
+        let read = |web_server: &str| {
+            serde_json::from_str::<SiteSpec>(&plain.replace('}', &format!(r#","web_server":{web_server}}}"#)))
+        };
+        let spec: SiteSpec = serde_json::from_str(plain).unwrap();
+        assert_eq!(spec.web_server, WebServer::Caddy);
+        assert_eq!(read(r#""caddy""#).unwrap(), spec);
+        assert_eq!(serde_json::to_string(&spec).unwrap(), plain);
+        for unknown in [r#""nginx""#, r#""Caddy""#, r#""""#, r#""../caddy""#, "null", "0"] {
+            assert!(read(unknown).is_err(), "{unknown}");
         }
     }
 

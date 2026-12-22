@@ -31,6 +31,7 @@ async fn main() -> Result<ExitCode, Failure> {
         port: 22,
         user: agent::USER.into(),
         key_path: "/dev/null".into(),
+        web_server: spec.web_server,
     };
     let runner = LocalRunner::new();
     let health = HttpHealthChecker::new(Duration::from_secs(10))?;

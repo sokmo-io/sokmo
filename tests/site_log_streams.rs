@@ -76,6 +76,7 @@ impl Remote for FakeServer {
             port: 22,
             user: server.ssh_user.clone(),
             key_path: "/tmp/sokmo-fake-key".into(),
+            web_server: server.web_server.engine(),
         };
         Ok(Connection::new(target, Arc::new(self.clone())))
     }

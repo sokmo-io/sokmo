@@ -189,6 +189,7 @@ mod tests {
             port: 2222,
             user: user.into(),
             key_path: "/var/sokmo/keys/1".into(),
+            web_server: Default::default(),
         };
         SshRunner::new(server, SshOptions::new("/var/sokmo/known_hosts")).unwrap()
     }
@@ -302,6 +303,7 @@ mod tests {
             port: 22,
             user: "root".into(),
             key_path: "/k".into(),
+            web_server: Default::default(),
         };
         assert!(SshRunner::new(server, SshOptions::new("/kh")).is_err());
     }

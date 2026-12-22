@@ -387,6 +387,7 @@ fn demo_plan(site: &Site, release: &Release) -> laravel::Result<DeployPlan> {
         port: 22,
         user: "root".to_owned(),
         key_path: "/var/lib/sokmo/demo-key".into(),
+        web_server: Default::default(),
     };
     let release = EngineRelease {
         sha: release.sha.clone(),
