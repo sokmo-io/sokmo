@@ -368,8 +368,8 @@ const targetPaths: Record<string, string> = {
     status_page: '/status-pages/',
 };
 
-/** Where a row leads: the backend's URL, else its target type and id, else a site of that domain. */
-function linkFor(entry: AuditEntry, domains: Map<string, string>): string | null {
+/** Where a row leads: the backend's URL, else its target type and id. */
+function linkFor(entry: AuditEntry): string | null {
     if (entry.target_url) {
         return entry.target_url;
     }
@@ -382,8 +382,7 @@ function linkFor(entry: AuditEntry, domains: Map<string, string>): string | null
             return `${base}${entry.target_id}`;
         }
     }
-    const site = entry.target ? domains.get(entry.target) : undefined;
-    return site !== undefined ? `/sites/${site}` : null;
+    return null;
 }
 
 const actorWord: Record<string, string> = {
@@ -454,10 +453,7 @@ function useSpokenArrivals(view: string, entries: AuditEntry[]) {
 }
 
 export default function AuditIndex({ entries: page, next_page, activity: counts }: AuditIndexPageProps) {
-    const {
-        url,
-        props: { palette },
-    } = usePage();
+    const { url } = usePage();
     const { entries: known, next } = useDiary(url, { entries: page, next: next_page });
     useSpokenArrivals(url, known);
     const run = useFirstRun();
@@ -525,11 +521,6 @@ export default function AuditIndex({ entries: page, next_page, activity: counts 
         group: 'This page',
     });
 
-    const domains = useMemo(
-        () => new Map((palette?.sites ?? []).map((site) => [site.domain, site.id] as const)),
-        [palette],
-    );
-
     const activity = useMemo(() => activityDays(counts), [counts]);
     const leaving = useLeaving();
     useLivePoll(!loading && !leaving, 15_000, ['entries', 'next_page', 'activity'], 'pause', ['entries']);
@@ -558,7 +549,7 @@ export default function AuditIndex({ entries: page, next_page, activity: counts 
     }, [entries]);
     const waiting = lost ? known.length : Math.max(from, 0);
 
-    const links = entries.map((entry) => linkFor(entry, domains));
+    const links = entries.map((entry) => linkFor(entry));
     const nav = useListNav(links);
     picked.current = nav.active;
     useEffect(check, [nav.active, check]);

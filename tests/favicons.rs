@@ -398,7 +398,7 @@ async fn pages_load_only_versions_in_a_fixed_number_of_queries(app: Application)
     });
     for (path, key) in [
         ("/sites".to_owned(), "sites.0.favicon_url"),
-        ("/".to_owned(), "servers.0.sites.0.favicon_url"),
+        ("/".to_owned(), "sites.0.favicon_url"),
         (format!("/sites/{}", site.public_id), "site.favicon_url"),
     ] {
         app.get(&path)
@@ -406,11 +406,15 @@ async fn pages_load_only_versions_in_a_fixed_number_of_queries(app: Application)
             .await
             .assert_ok()
             .assert_inertia()
-            .equals(key, &url)
-            .equals("palette.sites.0.runtime", site.runtime)
-            .equals("palette.sites.0.favicon_url", &url);
-        assert_eq!(count.swap(0, Ordering::SeqCst), 2);
+            .equals(key, &url);
+        assert_eq!(count.swap(0, Ordering::SeqCst), 1);
     }
+    app.get("/search")
+        .acting_as(&user)
+        .await
+        .assert_json_path("sites.0.runtime", site.runtime)
+        .assert_json_path("sites.0.favicon_url", &url);
+    assert_eq!(count.swap(0, Ordering::SeqCst), 1);
     let team = app::models::Team::find_or_fail(site.team_id).await?;
     for _ in 0..5 {
         support::site_with_releases(&team, 1).await?;
@@ -420,7 +424,7 @@ async fn pages_load_only_versions_in_a_fixed_number_of_queries(app: Application)
     page.has_count("sites", 6);
     let sites = page.prop("sites").unwrap().as_array().unwrap();
     assert_eq!(sites.iter().filter(|site| site.get("favicon_url").is_some()).count(), 1);
-    assert_eq!(count.load(Ordering::SeqCst), 2);
+    assert_eq!(count.load(Ordering::SeqCst), 1);
     http.assert_sent_count(2);
     Ok(())
 }

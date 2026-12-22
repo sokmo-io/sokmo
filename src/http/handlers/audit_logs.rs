@@ -7,7 +7,7 @@ use serde::Serialize;
 use crate::actions::team_members::role_of;
 use crate::http::daily;
 use crate::http::resources::{AuditDetail, AuditTarget};
-use crate::models::{ActorType, AuditLog, Team, User};
+use crate::models::{ActorType, AuditLog, Site, Team, User};
 
 #[laravel::query]
 pub struct Filters {
@@ -50,8 +50,13 @@ pub async fn index(
         _ => logs,
     };
     for word in filters.q.as_deref().unwrap_or_default().split_whitespace() {
+        // An entry keeps the domain of its site, and people search for the name.
+        let named = Site::query()
+            .filter(Site::team_id.eq(team_id) & Site::name.contains(word))
+            .select_column(Site::domain);
         logs = logs.filter(
             AuditLog::actor_name.contains(word)
+                | AuditLog::target.is_in(named)
                 | AuditLog::action.contains(word)
                 | AuditLog::target.contains(word)
                 | AuditLog::result.contains(word)

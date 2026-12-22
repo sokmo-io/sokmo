@@ -512,7 +512,6 @@ async fn someone_in_no_team_sees_one_page_and_can_start_a_team(app: Application)
         .component("Auth/NoTeam")
         .equals("team", json!(null))
         .equals("teams", json!([]))
-        .missing("palette")
         .missing("projects");
 
     app.post("/teams")

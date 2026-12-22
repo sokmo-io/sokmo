@@ -29,11 +29,16 @@ export type RestartableDaemon = Extract<DaemonKind, 'web' | 'worker'>;
 /** Whether the site's units, Caddy block, timer and database are on the server yet. */
 export type SetupStatus = 'pending' | 'running' | 'ok' | 'failed';
 
-/** One recent health check in a list row (up to 24, oldest first). */
-export interface RecentCheck {
-    status_code: number;
-    response_ms?: number | null;
-    checked_at: Timestamp;
+/** A site's last 24 health checks in a list. It says only what differs from a 200 every minute. */
+export interface PulseStrip {
+    /** The minute of the newest check, counted from 1970. */
+    at: number;
+    /** Response times, oldest first; null when there was no answer. */
+    ms: Array<number | null>;
+    /** The status codes other than 200, by their place in `ms`. */
+    codes?: Record<number, number>;
+    /** Minutes between one check and the next, when not each is 1. */
+    gaps?: number[];
 }
 
 /** What links a diary or audit row to the thing it touched; null when unknown. */
@@ -47,6 +52,7 @@ export interface TargetRef {
 /** A site as one unit in a server rack. */
 export interface SiteUnit {
     id: PublicId;
+    server_id?: PublicId;
     name: string;
     domain: string;
     favicon_url?: string;
@@ -57,8 +63,8 @@ export interface SiteUnit {
     note?: string | null;
     /** When the deploy in `note` shipped. */
     deployed_at?: string | null;
-    /** The last 24 health checks, oldest first. */
-    pulse?: RecentCheck[] | null;
+    /** When it was last checked. */
+    checked_at?: Timestamp;
 }
 
 export interface ServerSummary {
@@ -96,7 +102,6 @@ export interface ServerSummary {
     agent_needs_attention?: boolean;
     /** Where the server runs; `custom` is the owner's own machine. */
     provider: ServerProvider;
-    sites: SiteUnit[];
 }
 
 export interface FoundRootKey {
@@ -222,8 +227,8 @@ export interface SiteRow {
     repository: string;
     last_deploy_at?: Timestamp | null;
     response_ms?: number | null;
-    /** The last 24 health checks, oldest first; the row's strip is hidden without it. */
-    pulse?: RecentCheck[] | null;
+    /** Missing before the first check. */
+    pulse?: PulseStrip;
 }
 
 export interface ServerOption {
@@ -442,8 +447,11 @@ export interface FleetCountsProp {
     sites_down: number;
     sites_deploying: number;
     sites_waiting: number;
+    servers_total: number;
+    servers_waiting: number;
     servers_failed: number;
     servers_provisioning: number;
+    servers_unreachable: number;
 }
 
 export interface StorageConnection {

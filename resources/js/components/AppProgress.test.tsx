@@ -13,8 +13,8 @@ vi.mock('@inertiajs/react', async (original) => ({
     ...(await original<typeof import('@inertiajs/react')>()),
     Link: 'a',
     usePage: () => page,
-    usePoll: (interval: number, request: { only: string[] }) => ({
-        start: () => polls.set(interval, request.only.join() === 'grants'),
+    usePoll: (interval: number, request: () => { only: string[] }) => ({
+        start: () => polls.set(interval, request().only.join() === 'grants'),
         stop: () => polls.set(interval, false),
     }),
 }));

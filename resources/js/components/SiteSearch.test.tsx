@@ -1,0 +1,248 @@
+// @vitest-environment happy-dom
+import { router } from '@inertiajs/react';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+
+import { useSitesPoll } from '@/hooks/useSitesPoll';
+import { useSiteSwitcher } from '@/hooks/useSiteSwitcher';
+import { loadSearchIndex, startSearchIndex } from '@/lib/searchIndex';
+import type { PaletteIndex, PaletteSite } from '@/types/shared';
+
+import { CommandPalette, openPalette } from './CommandPalette';
+import { CrumbSwitcher } from './CrumbSwitcher';
+import { Pulse } from './Pulse';
+import { SitePicker } from './SitePicker';
+
+const search = vi.hoisted(() => vi.fn());
+const poll = vi.hoisted(() => ({ ask: null as null | (() => { only: string[]; headers?: object }) }));
+const page = vi.hoisted(() => ({
+    url: '/projects',
+    component: 'Projects/Index',
+    props: {} as Record<string, unknown>,
+}));
+vi.mock('@/lib/panelHttp', async (original) => ({
+    ...(await original<typeof import('@/lib/panelHttp')>()),
+    panelJson: search,
+}));
+vi.mock('@inertiajs/react', async (original) => ({
+    ...(await original<typeof import('@inertiajs/react')>()),
+    usePage: () => page,
+    usePoll: (_interval: number, ask: () => { only: string[] }) => {
+        poll.ask = ask;
+        return { start: () => {}, stop: () => {} };
+    },
+}));
+
+const site = (id: string, more: Partial<PaletteSite> = {}): PaletteSite => ({
+    id,
+    name: id,
+    domain: `${id}.example.com`,
+    runtime: 'rust',
+    status: 'up',
+    server_id: 'web-1',
+    ...more,
+});
+const answer: PaletteIndex = {
+    team: 'acme',
+    sites: [
+        site('blog'),
+        site('news', { status: 'deploying', server_id: 'web-2' }),
+        site('shop', { status: 'down', server_id: 'web-2' }),
+    ],
+    servers: [
+        { id: 'web-1', name: 'web-1', status: 'ready' },
+        { id: 'web-2', name: 'web-2', status: 'ready', unreachable: true },
+    ],
+};
+
+let root: Root;
+let visit: ReturnType<typeof vi.spyOn>;
+beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    search.mockReset().mockResolvedValue(answer);
+    visit = vi.spyOn(router, 'visit').mockImplementation(() => {});
+    page.props = {
+        auth: { user: { name: 'Ada', email: 'ada@example.com' } },
+        team: { id: 'acme', name: 'Acme' },
+        teams: [{ id: 'acme', name: 'Acme', role: 'owner' }],
+        fleet: {
+            overall: 'failing',
+            counts: {
+                sites_up: 1,
+                sites_down: 1,
+                sites_deploying: 1,
+                sites_waiting: 0,
+                servers_total: 2,
+                servers_waiting: 0,
+                servers_failed: 0,
+                servers_provisioning: 0,
+                servers_unreachable: 1,
+            },
+        },
+    };
+    root = createRoot(document.body.appendChild(document.createElement('div')));
+});
+afterEach(() => {
+    act(() => root.unmount());
+    startSearchIndex(null);
+    document.body.replaceChildren();
+    localStorage.clear();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+});
+
+const text = () => document.body.textContent;
+const input = () => document.querySelector('input')!;
+const settle = () => act(async () => {});
+function type(value: string) {
+    act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input(), value);
+        input().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+}
+const key = (name: string) =>
+    act(() => void input().dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true })));
+const rows = (group = document.body as Element) =>
+    Array.from(group.querySelectorAll('[role=option]'), (row) => row.querySelector('[title]')?.textContent);
+function openSearch() {
+    act(() => root.render(<CommandPalette />));
+    act(() => openPalette());
+}
+
+it('loads the sites when search opens, once, and lists what is down before unreachable servers and deploys', async () => {
+    act(() => root.render(<CommandPalette />));
+    expect(search).not.toHaveBeenCalled();
+    act(() => openPalette());
+    await settle();
+    expect(search).toHaveBeenCalledTimes(1);
+    const look = document.querySelector('[role=group][aria-labelledby$="Needs a look"]')!;
+    const ids = Array.from(look.querySelectorAll('[role=option]'), (row) => row.getAttribute('data-command'));
+    expect(ids).toEqual(['look-site-shop', 'look-server-web-2', 'look-site-news']);
+    expect(look.textContent).toContain('down · web-2');
+
+    await act(() => loadSearchIndex());
+    expect(search).toHaveBeenCalledTimes(1);
+});
+
+it('keeps an Enter that came before the sites did, and opens the best match then', async () => {
+    let arrive: (index: PaletteIndex) => void = () => {};
+    search.mockReturnValue(new Promise((resolve) => (arrive = resolve)));
+    openSearch();
+    expect(text()).toContain('Loading sites and servers');
+    expect(document.querySelector('[data-command="go-/sites"]')).not.toBeNull();
+    type('shop');
+    key('Enter');
+    expect(visit).not.toHaveBeenCalled();
+    await act(async () => arrive(answer));
+    expect(visit).toHaveBeenCalledWith('/sites/shop');
+});
+
+it('says when the sites did not load, keeps the pages usable, and tries again', async () => {
+    search.mockRejectedValueOnce(new Error('offline'));
+    openSearch();
+    await settle();
+    expect(document.querySelector('[role=alert]')?.textContent).toContain('Couldn’t load your sites.');
+    expect(document.querySelector('[data-command="go-/sites"]')).not.toBeNull();
+    await act(async () => document.querySelector<HTMLButtonElement>('[role=alert] button')!.click());
+    expect(document.querySelector('[role=alert]')).toBeNull();
+    expect(document.querySelector('[data-command="site-blog"]')).not.toBeNull();
+});
+
+it('shows nothing of another team when that answers', async () => {
+    search.mockResolvedValue({ ...answer, team: 'other' });
+    openSearch();
+    await settle();
+    expect(text()).toContain('You switched to another team in another tab.');
+    expect(document.querySelector('[data-command^="site-"]')).toBeNull();
+});
+
+it('stays open while the page under it polls, and closes when a visit starts', async () => {
+    openSearch();
+    await settle();
+    const start = (async: boolean) =>
+        act(
+            () =>
+                void document.dispatchEvent(
+                    new CustomEvent('inertia:start', { detail: { visit: { async, url: new URL('http://x/') } } }),
+                ),
+        );
+    start(true);
+    expect(document.querySelector('dialog[open]')).not.toBeNull();
+    start(false);
+    expect(document.querySelector('dialog[open]')).toBeNull();
+});
+
+function Crumb({ id, server }: { id: string; server: string }) {
+    const switcher = useSiteSwitcher({ id, server_id: server });
+    return switcher ? <CrumbSwitcher {...switcher} /> : null;
+}
+
+it('lists the sites of the same server first and always the current one', async () => {
+    const many = Array.from({ length: 80 }, (_, at) =>
+        site(`a${String(at).padStart(2, '0')}`, { server_id: at < 70 ? 'web-1' : 'web-2' }),
+    );
+    search.mockResolvedValue({ ...answer, sites: many });
+    (page.props.fleet as { counts: { sites_up: number } }).counts.sites_up = 78;
+    startSearchIndex('acme');
+    act(() => root.render(<Crumb id="a75" server="web-2" />));
+    act(() => document.querySelector('button')!.click());
+    expect(document.querySelector('[role=status]')?.textContent).toContain('Loading sites');
+    await settle();
+    expect(rows().slice(0, 3)).toEqual(['a70', 'a71', 'a72']);
+    expect(text()).toContain('On this server');
+    expect(text()).toContain('30 more, type to find one');
+    expect(document.querySelector('[aria-current]')?.textContent).toContain('a75');
+
+    act(() => root.render(<Crumb id="a65" server="web-1" />));
+    expect(rows()).toHaveLength(50);
+    expect(document.querySelector('[aria-current]')?.textContent).toContain('a65');
+});
+
+it('picks a site for a filter by typing, and all sites again', async () => {
+    const pick = vi.fn();
+    startSearchIndex('acme');
+    const show = (chosen: PaletteSite | null) =>
+        act(() => root.render(<SitePicker site={chosen} among={(one) => one.id !== 'news'} onPick={pick} />));
+    show(null);
+    act(() => input().click());
+    await settle();
+    expect(rows()).toEqual(['All sites', 'blog', 'shop']);
+    type('sho');
+    key('Enter');
+    expect(pick).toHaveBeenLastCalledWith('shop');
+
+    show(answer.sites[2]);
+    expect(input().value).toBe('shop');
+    act(() => document.querySelector<HTMLButtonElement>('[aria-label="Show all sites"]')!.click());
+    expect(pick).toHaveBeenLastCalledWith(null);
+});
+
+it('draws a strip with one line per colour and says in words what it shows', () => {
+    const at = Math.floor(Date.parse('2026-12-22T10:00:00Z') / 60_000);
+    act(() => root.render(<Pulse strip={{ at, ms: [40, 60, null], codes: { 2: 502 } }} />));
+    const strip = document.querySelector('svg')!;
+    expect(strip.querySelectorAll('*')).toHaveLength(3);
+    expect(strip.getAttribute('aria-label')).toBe(
+        '2 of 3 recent health checks passed, 1 failed, typical response 50\u00a0ms, last answer 502.',
+    );
+});
+
+function Poll() {
+    useSitesPoll(true, 4000, ['fleet']);
+    return null;
+}
+
+it('asks for what changed since the last answer, and for all sites when one is gone', () => {
+    const reload = vi.spyOn(router, 'reload').mockImplementation(() => {});
+    page.props = { sites: [{}, {}], sites_total: 2, read_at: '2026-12-22T10:00:00Z' };
+    act(() => root.render(<Poll />));
+    expect(poll.ask!()).toMatchObject({
+        only: ['sites', 'sites_total', 'read_at', 'fleet'],
+        headers: { 'X-Sokmo-Since': '2026-12-22T10:00:00Z' },
+    });
+    expect(reload).not.toHaveBeenCalled();
+    page.props = { sites: [{}, {}], sites_total: 1, read_at: '2026-12-22T10:00:04Z' };
+    act(() => root.render(<Poll />));
+    expect(reload).toHaveBeenCalledWith({ only: ['sites', 'sites_total', 'read_at', 'fleet'] });
+});

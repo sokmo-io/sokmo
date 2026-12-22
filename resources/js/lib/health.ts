@@ -10,6 +10,23 @@ export function passed(check: Pick<HealthCheck, 'status_code'>) {
     return check.status_code === 200;
 }
 
+/** The value at `share` (0 to 1) of an ascending list, between two of them when it falls there. */
+export function quantile(sorted: number[], share: number): number {
+    if (sorted.length === 0) return NaN;
+    const at = (sorted.length - 1) * share;
+    const [low, high] = [sorted[Math.floor(at)], sorted[Math.ceil(at)]];
+    return low + (high - low) * (at % 1);
+}
+
+export function median(values: number[]): number | null {
+    return values.length
+        ? quantile(
+              [...values].sort((a, b) => a - b),
+              0.5,
+          )
+        : null;
+}
+
 export type ChartCheck = HealthCheck & { deploy?: string };
 
 // Mark the first observation after each deploy request, including multiple deploys between checks.

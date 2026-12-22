@@ -7,6 +7,14 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+The panel is lighter for a large team. With 400 sites, Sites, Overview and Servers are less than a quarter of the size they
+were, and every other page no longer carries the list of all sites. Search (`⌘K`) loads that list when you reach for it and keeps it while you
+move between pages; you can type at once, and it says so when the list did not load. While something deploys, a page asks
+only for the sites that changed. Search on Sites looks at names and domains, not at commit messages, and puts names that
+start with your words first. The menu next to a site's name lists the sites of the same server first and says how many
+more there are. With more than ten sites, the site filter on Deploys is a field you type in. Search in the Diary also
+finds a site by its name.
+
 See which Rust or Go version built a release: on the deploy page, on the site page for the live release, before a rollback
 and over MCP. The build workflow now writes it into the release. Workflows you already use keep working and show no
 version until you add one line. See [Rust, Go and PHP versions](docs/build-versions.md), which also says how to pin and

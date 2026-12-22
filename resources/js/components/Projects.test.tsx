@@ -74,11 +74,12 @@ const servers: ServerSummary[] = Array.from({ length: 7 }, (_, i) => ({
     provider: 'custom',
     role: 'app_database',
     provision_step: 0,
-    sites: [],
 }));
 const overview = (
     <Overview
         servers={servers}
+        sites={[]}
+        check_rounds={[]}
         diary={[]}
         deploys_per_day={[]}
         summary={{
@@ -125,7 +126,7 @@ it('hides the switch, project choice and headings with one project', () => {
             <>
                 <ProjectSwitcher />
                 {add}
-                <Servers servers={servers} />
+                <Servers servers={servers} sites={[]} />
                 {overview}
             </>,
         ),
@@ -134,7 +135,7 @@ it('hides the switch, project choice and headings with one project', () => {
     expect(document.body.textContent).not.toContain('Shop');
 });
 it('takes the six most urgent before grouping on the overview and groups all servers on Servers', () => {
-    for (const page of [overview, <Servers key="all" servers={servers} />]) {
+    for (const page of [overview, <Servers key="all" servers={servers} sites={[]} />]) {
         act(() => root.render(page));
         const section = document.querySelector('[aria-labelledby="servers-title"]')!;
         expect(
@@ -146,7 +147,7 @@ it('takes the six most urgent before grouping on the overview and groups all ser
         expect(!!section.querySelector('[href="/servers/5"]')).toBe(page !== overview);
     }
     props.current_project = '1';
-    act(() => root.render(<Servers servers={servers.filter((s) => s.project_id === '1')} />));
+    act(() => root.render(<Servers servers={servers.filter((s) => s.project_id === '1')} sites={[]} />));
     expect(Array.from(document.querySelectorAll('h3'), (h) => h.textContent)).not.toContain('Shop');
     expect(document.querySelector('#servers-title')?.textContent).toContain('Shop');
 });
