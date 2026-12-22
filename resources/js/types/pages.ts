@@ -81,6 +81,7 @@ export interface ServerShowPageProps {
     sites: SiteUnit[];
     /** Missing until the server has been measured once. */
     metrics?: ServerMetrics | null;
+    metric_limits?: { cpu: number; memory: number; disk: number };
     /** SOKMO_PANEL_IP is not set, so fail2ban on the server may ban the panel itself. */
     panel_ip_missing?: boolean;
     /** Owners and admins change settings; when false, owner/admin-only actions are hidden. */

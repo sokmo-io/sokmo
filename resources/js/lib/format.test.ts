@@ -23,6 +23,7 @@ import {
     formatServerSize,
     formatTime,
     latencyFigure,
+    formatList,
     plural,
     pluralWord,
     shortAgo,
@@ -79,6 +80,14 @@ describe('numbers', () => {
             expect(format(undefined)).toBe(UNKNOWN);
         }
         expect(formatNumber(NaN)).toBe(UNKNOWN);
+    });
+
+    it('joins names into a sentence', () => {
+        expect([['disk'], ['memory', 'disk'], ['CPU', 'memory', 'disk']].map(formatList)).toEqual([
+            'disk',
+            'memory and disk',
+            'CPU, memory, and disk',
+        ]);
     });
 
     it('picks the plural by rule', () => {

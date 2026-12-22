@@ -38,7 +38,8 @@ pub use server::{
     AgentPhase, POSTGRES_DEFAULT, POSTGRES_VERSIONS, PROVISION_STEPS, Provider, ProvisionStep, Server, ServerFactory,
     ServerPolicy, ServerRole, ServerStatus,
 };
-pub use server_metric::{METRICS_KEPT_DAYS, ServerMetric};
+pub(crate) use server_metric::MetricAlert;
+pub use server_metric::{METRICS_KEPT_DAYS, MetricAlerts, MetricLimits, ServerMetric};
 pub use site::{Runtime, SetupStatus, Site, SiteFactory, SitePolicy, SiteStatus, environment_key};
 pub use site_database::SiteDatabase;
 pub use site_favicon::{FaviconVersion, SiteFavicon};

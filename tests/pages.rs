@@ -68,6 +68,7 @@ async fn the_overview_shows_the_fleet_and_the_diary(app: Application) -> laravel
         .has_count("servers", 2)
         .first("servers", |server| {
             server
+                .equals("open_alerts", json!([]))
                 .has("id")
                 .equals("name", "sg-prod-1")
                 .equals("ip_address", "203.0.113.10")
@@ -151,6 +152,7 @@ async fn a_provisioning_server_shows_its_steps(app: Application) -> laravel::Res
         .component("Servers/Show")
         .scope("server", |server| {
             server
+                .equals("open_alerts", json!([]))
                 .has("id")
                 .equals("name", "sg-prod-2")
                 .equals("ip_address", "203.0.113.24")

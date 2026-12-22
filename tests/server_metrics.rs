@@ -278,6 +278,16 @@ fn unknown_keys_are_ignored() {
     assert_eq!(Memory::parse(&output), Memory::parse(MEMORY));
 }
 
+async fn poll_twice(app: &Application, server: Server, channel: &Channel) -> laravel::Result<()> {
+    app.job(CollectServerMetrics { server: server.clone() })
+        .await
+        .assert_succeeded();
+    assert!(deliveries(channel).await?.is_empty());
+    app.travel(5.minutes());
+    app.job(CollectServerMetrics { server }).await.assert_succeeded();
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_full_disk_alerts_the_team(app: Application) -> laravel::Result<()> {
     let _http = slack_fake();
@@ -287,7 +297,7 @@ async fn a_full_disk_alerts_the_team(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);
     healthy(&runner, &disk(91, 4 * GB, None));
 
-    app.job(CollectServerMetrics { server }).await.assert_succeeded();
+    poll_twice(&app, server, &channel).await?;
 
     let sent = deliveries(&channel).await?;
     assert_eq!(sent.len(), 1);
@@ -306,7 +316,7 @@ async fn little_free_space_alerts_whatever_the_percent(app: Application) -> lara
     let runner = support::FakeRemote::new().install(&app);
     healthy(&runner, &disk(60, GB * 3 / 2, None));
 
-    app.job(CollectServerMetrics { server }).await.assert_succeeded();
+    poll_twice(&app, server, &channel).await?;
 
     let sent = deliveries(&channel).await?;
     assert_eq!(sent.len(), 1);
@@ -324,7 +334,7 @@ async fn a_separate_home_is_checked_too(app: Application) -> laravel::Result<()>
     let runner = support::FakeRemote::new().install(&app);
     healthy(&runner, &disk(40, 30 * GB, Some((88, 6 * GB))));
 
-    app.job(CollectServerMetrics { server }).await.assert_succeeded();
+    poll_twice(&app, server, &channel).await?;
 
     let sent = deliveries(&channel).await?;
     assert_eq!(sent.len(), 1);
@@ -342,7 +352,7 @@ async fn a_healthy_disk_stays_quiet(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);
     healthy(&runner, &disk(84, 8 * GB, None));
 
-    app.job(CollectServerMetrics { server }).await.assert_succeeded();
+    poll_twice(&app, server, &channel).await?;
 
     assert!(deliveries(&channel).await?.is_empty());
 
@@ -364,7 +374,7 @@ async fn the_alert_threshold_comes_from_config(app: Application) -> laravel::Res
     let runner = support::FakeRemote::new().install(&app);
     healthy(&runner, &disk(91, 4 * GB, None));
 
-    app.job(CollectServerMetrics { server }).await.assert_succeeded();
+    poll_twice(&app, server, &channel).await?;
 
     assert!(deliveries(&channel).await?.is_empty());
 
@@ -1023,5 +1033,59 @@ async fn upkeep_rechecks_the_agent_for_pending_keys_and_continues_after_a_failed
     assert_eq!(first.ssh_keys_synced_version, 0);
     assert!(first.ssh_keys_error.unwrap().contains("write failed"));
     assert_eq!(Site::find_or_fail(second.id).await?.ssh_keys_synced_version, 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_managers_on_this_team_can_save_valid_limits(app: Application) -> laravel::Result<()> {
+    use app::models::TeamRole;
+    let (owner, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    let url = format!("/servers/{}/metric-limits", server.public_id);
+    let valid = json!({"cpu": 80, "memory": 0, "disk": 100});
+    app.put(&url).await.assert_redirect_to("/login");
+    let (other, _) = support::owner().await?;
+    app.put(&url)
+        .acting_as(&other)
+        .json(valid.clone())
+        .await
+        .assert_not_found();
+    for role in [TeamRole::Viewer, TeamRole::Deployer] {
+        let (user, team) = support::member(role).await?;
+        let theirs = Server::factory().recycle(&team).create().await?;
+        app.put(format!("/servers/{}/metric-limits", theirs.public_id))
+            .acting_as(&user)
+            .json(valid.clone())
+            .await
+            .assert_forbidden();
+    }
+    for (body, field) in [
+        (json!({"cpu":101,"memory":90,"disk":85}), "cpu"),
+        (json!({"cpu":90,"memory":-1,"disk":85}), "memory"),
+        (json!({"cpu":90,"memory":90,"disk":10.5}), "disk"),
+        (json!({"cpu":90,"disk":85}), "memory"),
+        (json!({"cpu":90,"memory":90,"disk":9}), "disk"),
+    ] {
+        app.put(&url)
+            .acting_as(&owner)
+            .json(body)
+            .await
+            .assert_invalid(&[field]);
+    }
+    app.get(format!("/servers/{}", server.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("metric_limits", json!({"cpu":90,"memory":90,"disk":85}));
+    app.put(&url)
+        .acting_as(&owner)
+        .json(valid.clone())
+        .await
+        .assert_redirect();
+    app.get(format!("/servers/{}", server.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("metric_limits", valid);
     Ok(())
 }

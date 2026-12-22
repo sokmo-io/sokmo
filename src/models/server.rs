@@ -8,7 +8,9 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::models::{ConnectToken, ServerMetric, Site, SiteSshKey, StepStatus, Team, TeamRole, User, team_access};
+use crate::models::{
+    ConnectToken, MetricAlerts, ServerMetric, Site, SiteSshKey, StepStatus, Team, TeamRole, User, team_access,
+};
 
 /// The provisioning steps as `(key, label)`, in order: the engine's own list. `provision_step` counts
 /// how many of them have finished...
@@ -46,6 +48,9 @@ pub struct Server {
     pub status: ServerStatus,
     #[default]
     pub metrics_failures: i32,
+    #[default]
+    #[serde(skip)]
+    pub metric_alerts: MetricAlerts,
     pub metrics_failed_at: Option<Timestamp>,
     pub metrics_error: Option<String>,
     pub next_metrics_at: Option<Timestamp>,

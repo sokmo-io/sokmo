@@ -6,6 +6,7 @@ pub mod deployments;
 pub mod environments;
 pub mod favicons;
 pub mod health;
+pub mod metric_alerts;
 pub mod metrics;
 pub mod oauth;
 pub mod recovery;

@@ -1,5 +1,6 @@
 use laravel::model::{BelongsTo, model};
 use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
 
 use crate::models::Server;
 
@@ -70,5 +71,63 @@ impl ServerMetric {
             (Some(root), Some(home)) => Some(root.max(home)),
             (root, home) => root.or(home),
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, laravel::db::Json)]
+#[serde(default)]
+pub struct MetricAlerts {
+    pub(crate) cpu: MetricAlert,
+    pub(crate) memory: MetricAlert,
+    pub(crate) disk: MetricAlert,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct MetricAlert {
+    // None inherits the panel default. Zero explicitly turns the alert off.
+    limit: Option<u8>,
+    pub last: Option<Timestamp>,
+    pub since: Option<Timestamp>,
+    pub open: bool,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct MetricLimits {
+    pub cpu: u8,
+    pub memory: u8,
+    pub disk: u8,
+}
+
+impl MetricAlerts {
+    pub fn limits(&self, disk_default: u8) -> MetricLimits {
+        MetricLimits {
+            cpu: self.cpu.limit.unwrap_or(90),
+            memory: self.memory.limit.unwrap_or(90),
+            disk: self.disk.limit.unwrap_or(disk_default.clamp(1, 100)),
+        }
+    }
+
+    pub fn configure(&mut self, limits: MetricLimits, disk_default: u8, now: Timestamp) {
+        let old = self.limits(disk_default);
+        for (alert, before, after) in [
+            (&mut self.cpu, old.cpu, limits.cpu),
+            (&mut self.memory, old.memory, limits.memory),
+            (&mut self.disk, old.disk, limits.disk),
+        ] {
+            if before != after {
+                *alert = MetricAlert {
+                    limit: Some(after),
+                    last: Some(now),
+                    ..Default::default()
+                };
+            }
+        }
+    }
+
+    pub fn open(&self) -> Vec<&'static str> {
+        [(self.cpu, "CPU load"), (self.memory, "Memory"), (self.disk, "Disk")]
+            .into_iter()
+            .filter_map(|(alert, label)| alert.open.then_some(label))
+            .collect()
     }
 }

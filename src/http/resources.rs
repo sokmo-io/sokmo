@@ -38,6 +38,7 @@ pub struct ServerCard {
     pub unreachable_since: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metrics_error: Option<String>,
+    pub open_alerts: Vec<&'static str>,
     pub provision_step: i16,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command_expires_at: Option<Timestamp>,
@@ -452,6 +453,7 @@ impl ServerCard {
         });
 
         Self {
+            open_alerts: server.metric_alerts.open(),
             unreachable_since: server.unreachable_since(),
             metrics_error: server.unreachable_since().and(server.metrics_error),
             id: server.public_id,

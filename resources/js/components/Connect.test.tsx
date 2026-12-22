@@ -222,10 +222,20 @@ it('remembers the metrics range across servers', () => {
     const ready = { ...server, status: 'ready' as const };
     const series = ['09:00', '11:30', '12:00'].map((time) => ({ captured_at: `2026-12-21T${time}:00Z` }));
     const health = (id: string) => (
-        <Show server={{ ...ready, id }} sites={[]} steps={[]} metrics={{ latest: series[2], series }} can_manage />
+        <Show
+            server={{ ...ready, id }}
+            sites={[]}
+            steps={[]}
+            metric_limits={{ cpu: 80, disk: 0, memory: 94 }}
+            metrics={{ latest: series[2], series }}
+            can_manage
+        />
     );
     try {
         act(() => root.render(health('one')));
+        expect(document.body.textContent).toContain('Alert at 80%');
+        expect(document.body.textContent).toContain('Alert at 94%');
+        expect(document.body.textContent).not.toContain('Alert at 0%');
         act(() => document.querySelector<HTMLButtonElement>('[aria-label="Server history"] button')!.click());
         expect(localStorage.getItem('sokmo:server-range')).toBe('1h');
         act(() => root.render(null));
@@ -583,4 +593,43 @@ it('shows when SSH failed and links to removal on an unreachable server', () => 
     expect(page).not.toContain('Ready for your first site');
     expect(page).toContain('href="#remove-server"');
     expect(page).toContain('id="remove-server"');
+});
+
+it.each([390, 1440])('shows open alerts without fresh readings and lets only managers set limits at %i px', (width) => {
+    const previous = window.innerWidth;
+    window.innerWidth = width;
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const put = vi.spyOn(router, 'put').mockImplementation(() => {});
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    const props = {
+        server: { ...server, status: 'ready' as const, open_alerts: ['CPU load', 'Disk'] },
+        metric_limits: { cpu: 90, memory: 90, disk: 85 },
+        sites: [],
+        steps: [],
+    };
+    try {
+        act(() => root.render(<Show {...props} can_manage={false} />));
+        expect(document.body.textContent).toContain('CPU load and disk need a look');
+        expect(document.body.textContent).not.toContain('Alert limits');
+        act(() => root.render(<Show {...props} can_manage />));
+        const disk = document.querySelector<HTMLInputElement>('input[name="disk"]')!;
+        expect(disk.value).toBe('85');
+        act(() => {
+            disk.closest('details')!.open = true;
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(disk, '0');
+            disk.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        act(() => disk.form!.requestSubmit());
+        expect(put).toHaveBeenCalledWith(
+            '/servers/one/metric-limits',
+            { cpu: '90', memory: '90', disk: '0' },
+            expect.anything(),
+        );
+    } finally {
+        act(() => root.unmount());
+        document.body.replaceChildren();
+        window.innerWidth = previous;
+        put.mockRestore();
+        vi.unstubAllGlobals();
+    }
 });

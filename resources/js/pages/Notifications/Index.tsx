@@ -221,7 +221,7 @@ export default function NotificationsIndex({
         <>
             <PageHeader
                 title="Notifications"
-                description="Choose where the team receives alerts for site and deployment events."
+                description="Choose where the team receives alerts about servers, sites and deploys."
             />
             <FormLayout
                 aside={
@@ -628,7 +628,7 @@ function EventPicker({ eventTypes, value, onChange, error, legend }: EventPicker
                 : value.filter((v) => v !== event),
         );
     const defaults = eventTypes.filter((event) => event.default).map((event) => event.value);
-    const linkClass = 'h-7 rounded-md px-2 text-xs font-medium text-accent-fg hover:bg-hover pointer-coarse:h-9';
+    const linkClass = 'min-h-11 rounded-md px-2 text-xs font-medium text-accent-fg hover:bg-hover';
 
     return (
         <fieldset className="flex flex-col gap-2" aria-describedby={error ? `${id}-error` : undefined}>
@@ -651,7 +651,7 @@ function EventPicker({ eventTypes, value, onChange, error, legend }: EventPicker
                 {eventTypes.map((event) => (
                     <label
                         key={event.value}
-                        className="flex min-h-10 cursor-pointer items-start gap-2.5 rounded-md border border-transparent px-2 py-2 transition-colors duration-[120ms] hover:bg-hover has-checked:border-line has-checked:bg-subtle has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-(--color-ring)"
+                        className="flex min-h-11 cursor-pointer items-start gap-2.5 rounded-md border border-transparent px-2 py-2 transition-colors motion-reduce:transition-none duration-[120ms] hover:bg-hover has-checked:border-line has-checked:bg-subtle has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-(--color-ring)"
                     >
                         <Checkbox
                             checked={value.includes(event.value)}

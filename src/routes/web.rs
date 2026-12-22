@@ -6,10 +6,10 @@ use laravel::rate_limit::Limit;
 use crate::http::handlers::{
     access_tokens, agents, audit_logs, confirmations, connections, deployments, github_settings, oauth, overview,
     owner_setup, passkey_sessions, passkeys, remembered_devices, server_agents, server_host_keys, server_maintenance,
-    server_provisions, server_root_keys, servers, sessions, settings, site_deployments, site_environments,
-    site_favicons, site_logs, site_queue, site_restarts, site_rollbacks, site_setups, site_sources, site_ssh_keys,
-    site_storage, sites, ssh_keys, storage_connection_tests, storage_connections, team_switches, teams, two_factor,
-    two_factor_challenges,
+    server_metric_limits, server_provisions, server_root_keys, servers, sessions, settings, site_deployments,
+    site_environments, site_favicons, site_logs, site_queue, site_restarts, site_rollbacks, site_setups, site_sources,
+    site_ssh_keys, site_storage, sites, ssh_keys, storage_connection_tests, storage_connections, team_switches, teams,
+    two_factor, two_factor_challenges,
 };
 use crate::http::handlers::{notification_channel_tests, notification_channels, notification_settings};
 use crate::http::middleware::require_confirmation;
@@ -92,6 +92,7 @@ pub fn routes(route: &mut Router) {
         route.post("/servers", servers::store);
         route.get("/servers/{server}", servers::show);
         route.put("/servers/{server}", servers::update);
+        route.put("/servers/{server}/metric-limits", server_metric_limits::update);
         route.post("/servers/{server}/agent", server_agents::store);
         route.post("/servers/{server}/maintenance", server_maintenance::store);
         route.post("/servers/{server}/provision", server_provisions::store);

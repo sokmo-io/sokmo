@@ -16,7 +16,6 @@ import { FittedDiaryList } from '@/components/DiaryList';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { Check, Plus } from '@/components/icons';
 import { Kpi, latencyTile } from '@/components/Kpi';
-import { meterTone } from '@/components/Meters';
 import {
     siteRank,
     siteCell,
@@ -267,11 +266,8 @@ function attentionItems(sites: Located[], servers: ServerSummary[]): Attention[]
             continue;
         }
         const notes: string[] = [];
-        if (meterTone(server.disk_used_percent) === 'bad') {
-            notes.push(`Disk ${formatPercent(server.disk_used_percent)} used`);
-        }
-        if (meterTone(server.mem_used_percent) === 'bad') {
-            notes.push(`memory ${formatPercent(server.mem_used_percent)} used`);
+        if (server.open_alerts?.length) {
+            notes.push(`Open alerts · ${server.open_alerts.join(' · ')}`);
         }
         if (server.reboot_required) {
             notes.push('a reboot is needed for updates');

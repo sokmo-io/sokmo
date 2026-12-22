@@ -85,6 +85,12 @@ export function formatChange(value: Maybe<number>, unit: string, decimals = 0): 
 // ---------------------------------------------------------------- plurals
 
 const pluralRules = new Intl.PluralRules('en');
+const listFormat = new Intl.ListFormat('en');
+
+/** "memory", "memory and disk", "CPU load, memory, and disk". */
+export function formatList(names: string[]): string {
+    return listFormat.format(names);
+}
 
 /** The word that goes with a count: "site" or "sites", "is" or "are". */
 export function pluralWord(count: number, one: string, many = `${one}s`): string {
