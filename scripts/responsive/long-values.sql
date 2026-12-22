@@ -65,6 +65,17 @@ select sites.id, case when sites.status = 'down' and n < 6 then 503 else 200 end
     now() at time zone 'utc' - n * interval '1 minute'
 from sites, generate_series(1, 60) n where not exists (select from health_checks h where h.site_id = sites.id);
 
+-- 30 days of answer times: up to 32.8 s, a day and a half without checks and an afternoon that failed.
+insert into site_answer_hours (site_id, hour, checks, times)
+select sites.id, date_trunc('hour', now() at time zone 'utc') - n * interval '1 hour', 60,
+    case when n between 100 and 105 then '{}' else (
+        select array_agg((case when m % 15 = 0 then 32767 else 900 + (sites.id * m + n * 37) % 9000 end)::smallint)
+        from generate_series(1, 60) m
+    ) end
+from sites, generate_series(0, 719) n
+where n not between 9 and 13 and n not between 300 and 335
+on conflict (site_id, hour) do update set checks = excluded.checks, times = excluded.times;
+
 insert into site_uptime_days (site_id, day, checks, passed)
 select sites.id, current_date - n, 1440, case when n % 11 = 0 then 1302 else 1440 end
 from sites, generate_series(0, 89) n on conflict do nothing;

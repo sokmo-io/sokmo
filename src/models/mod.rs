@@ -42,7 +42,7 @@ pub use deployment::{
 pub use digitalocean_account::{ApiToken, DigitaloceanAccount, DigitaloceanAccountPolicy};
 pub use droplet::{Droplet, DropletProblem, DropletState};
 pub use github_app::{GitHubApp, GitHubAppPolicy, GitHubDelivery, PendingBuild};
-pub use health_check::{HealthCheck, PULSE_LENGTH, PULSE_STRIP_LENGTH, UPTIME_DAYS};
+pub use health_check::{ANSWER_DAYS, HealthCheck, PULSE_LENGTH, PULSE_STRIP_LENGTH, UPTIME_DAYS};
 pub use oauth::{OAuthClient, OAuthCode, OAuthGrant, OAuthToken};
 pub use passkey::Passkey;
 pub use release::{Release, ReleaseFactory, artifact_digest, short_sha};

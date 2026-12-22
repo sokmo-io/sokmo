@@ -770,4 +770,39 @@ export interface ServerMetrics {
     latest: MetricsSnapshot;
     /** The last 24 hours, oldest first. */
     series: MetricsPoint[];
+    /** When the series ends. It is later than the last reading while the server does not answer. */
+    at: Timestamp;
+    /** The oldest reading that is kept. */
+    since: Timestamp;
+}
+
+/** The average and the highest value of an hour. */
+type HourOf = [average: number, highest: number] | null;
+
+/** The 7 days of readings that are kept, by the hour. */
+export interface MetricsWeek {
+    from: Timestamp;
+    at: Timestamp;
+    since: Timestamp | null;
+    /** `null` when the server gave no reading in that hour. */
+    hours: Array<{
+        cpu_percent: HourOf;
+        load_1m: HourOf;
+        disk_used_percent: HourOf;
+        mem_used_percent: HourOf;
+    } | null>;
+}
+
+/** How fast a site answered its health checks, in equal steps of time. */
+export interface SiteAnswerTimes {
+    from: Timestamp;
+    at: Timestamp;
+    /** Seconds in one step. */
+    every: number;
+    /** The first hour with checks. */
+    since: Timestamp | null;
+    /** Oldest first. The times are in ms, of the checks that passed; `slowest` needs enough of them. */
+    steps: Array<{ checks: number; failed: number; typical?: number; slowest?: number }>;
+    /** The deploys of one step together: the newest, how many, and whether one went back. */
+    deploys: Array<{ at: Timestamp; sha: string | null; count: number; went_back: boolean }>;
 }

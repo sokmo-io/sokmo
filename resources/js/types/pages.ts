@@ -33,6 +33,8 @@ import type {
     ServerRole,
     ServerStatus,
     ServerMetrics,
+    MetricsWeek,
+    SiteAnswerTimes,
     ServerOption,
     ServerSummary,
     SiteDetail,
@@ -207,6 +209,8 @@ export interface ServerShowPageProps {
     sites: SiteUnit[];
     /** Missing until the server has been measured once. */
     metrics?: ServerMetrics | null;
+    /** Sent only when asked for. */
+    metrics_week?: MetricsWeek;
     metric_limits?: { cpu: number; memory: number; disk: number };
     /** SOKMO_PANEL_IP is not set, so fail2ban on the server may ban the panel itself. */
     panel_ip_missing?: boolean;
@@ -290,6 +294,10 @@ export interface SiteShowPageProps {
     daemons: Daemon[];
     /** The last 60 health checks, oldest first. */
     pulse: HealthCheck[];
+    answers_day: SiteAnswerTimes;
+    /** Sent only when asked for. */
+    answers_week?: SiteAnswerTimes;
+    answers_month?: SiteAnswerTimes;
     releases_kept: number;
     rollback_target: {
         release_id: number;

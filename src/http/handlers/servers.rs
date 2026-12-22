@@ -16,7 +16,7 @@ use crate::config::sokmo::Sokmo;
 use crate::http::changes::Changes;
 use crate::http::handlers::projects::ProjectFilter;
 use crate::http::outages::OutageRow;
-use crate::http::resources::{ProjectRef, ServerCard, ServerMetrics, SiteCard};
+use crate::http::resources::{MetricsWeek, ProjectRef, ServerCard, ServerMetrics, SiteCard};
 use crate::models::{
     AuditLog, ConnectToken, Droplet, DropletProblem, DropletState, POSTGRES_DEFAULT, POSTGRES_VERSIONS,
     PROVISION_STEPS, Project, Provider, Server, ServerPolicy, ServerRole, ServerStatus, Site, SshKey, StepStatus, Team,
@@ -372,7 +372,8 @@ pub async fn show(
         provision_steps(&server)
     };
 
-    let metrics = ServerMetrics::for_server(server.id).await?;
+    let server_id = server.id;
+    let metrics = ServerMetrics::for_server(server_id).await?;
     let panel_ip_missing = config.panel_ip().is_none();
     let can_manage = user.can(ServerPolicy::provision, &server).await?;
 
@@ -491,6 +492,7 @@ pub async fn show(
             }
             if let Some(metrics) = &metrics {
                 metrics,
+                metrics_week => inertia::optional(async move || MetricsWeek::load(server_id).await),
             }
             panel_ip_missing,
             can_manage,

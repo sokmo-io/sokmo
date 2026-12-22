@@ -44,6 +44,7 @@ Every row belongs to a team (decision 0010).
 - `access_tokens`: id, team_id, user_id, name, scope (`read` | `deploy` | `admin`), token_hash, last_used_at, created_at
 - `audit_logs`: id, team_id, actor_type (`user` | `agent` | `github` | `sokmo`), actor_name, action, target, result, meta (json), created_at
 - `health_checks`: id, site_id, status_code, response_ms, checked_at (the last 60 per site drive the pulse)
+- `site_answer_hours`: site_id, hour (UTC), checks, times (the answer times in ms of the checks that passed). Kept 30 days; `checks` minus the number of times is how many failed
 
 ## Inertia pages and props (backend sends, frontend renders)
 

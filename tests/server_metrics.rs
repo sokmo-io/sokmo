@@ -485,6 +485,41 @@ async fn the_server_page_shows_the_latest_snapshot_and_a_day_of_history(app: App
 }
 
 #[laravel::test]
+async fn the_seven_days_are_sent_by_the_hour_when_asked_for(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    let at = |time: &str| time.parse::<laravel::time::Timestamp>();
+    app.travel_to(at("2026-12-20T09:05:00Z")?);
+    snapshot(&server, 30).await?;
+    app.travel_to(at("2026-12-20T09:59:00Z")?);
+    snapshot(&server, 60).await?;
+    app.travel_to(at("2026-12-20T15:00:00Z")?);
+    snapshot(&server, 40).await?;
+    app.travel_to(at("2026-12-20T17:30:00Z")?);
+
+    let response = app.get(format!("/servers/{}", server.public_id)).acting_as(&user).await;
+    let page = response.assert_ok().assert_inertia();
+    page.missing("metrics_week")
+        .equals("metrics.since", "2026-12-20T09:05:00Z")
+        .equals("metrics.at", "2026-12-20T17:30:00Z");
+
+    page.reload_only(&["metrics_week"])
+        .await
+        .equals("metrics_week.from", "2026-12-13T18:00:00Z")
+        .equals("metrics_week.since", "2026-12-20T09:05:00Z")
+        .has_count("metrics_week.hours", 168)
+        // The average and the highest of the hour.
+        .equals("metrics_week.hours.159.disk_used_percent", json!([45.0, 60.0]))
+        .equals("metrics_week.hours.159.cpu_percent", json!([25.0, 25.0]))
+        // The server did not answer from 10:00 to 15:00.
+        .equals("metrics_week.hours.160", json!(null))
+        .equals("metrics_week.hours.164", json!(null))
+        .equals("metrics_week.hours.165.disk_used_percent", json!([40.0, 40.0]))
+        .equals("metrics_week.hours.167", json!(null));
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_server_without_snapshots_has_no_metrics_prop(app: Application) -> laravel::Result<()> {
     let (user, team) = support::owner().await?;
     let server = Server::factory().recycle(&team).create().await?;

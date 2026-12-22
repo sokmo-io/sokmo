@@ -7,6 +7,13 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+The charts tell the truth about time. A server that did not answer for five hours used to look like a small step in the
+line; now those hours are hatched, as wide as they were long, and say how long. The lines go straight from reading to
+reading, the values and the alert limit stand beside them, and the arrow keys and a table give the same numbers. A
+server's page shows the 7 days that Sokmo keeps, next to the last hour and 24 hours. A site's page shows its answer time
+for an hour, 24 hours, 7 and 30 days: the typical time, a band up to the slowest 5%, and a mark for each deploy, red
+when it went back. Sokmo keeps these times from this update on, from the checks it already makes, for 30 days.
+
 Give a status page your own domain, such as status.example.com, under Details in its editor. The panel shows the one DNS
 record to add, ready to copy, says what it sees now (not found yet, points somewhere else, behind a proxy, ready) and
 looks again by itself or with Check now. HTTPS comes by itself, and the old address then sends visitors to the new one.
