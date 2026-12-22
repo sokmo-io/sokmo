@@ -1,4 +1,4 @@
-import type { FleetCountsProp, Id, PublicId, Runtime } from './models';
+import type { FleetCountsProp, Id, PublicId, Runtime, ServerMarks, ServerRole, ServerStatus } from './models';
 
 /** The fleet's overall state: ok = every site up, deploying = a deploy is running,
  * failing = a site is down or a server failed, recovered = rolled back in the last 30 min. */
@@ -63,7 +63,10 @@ export interface PaletteServer {
     project_id?: PublicId;
     id: PublicId;
     name: string;
-    status?: string;
+    role?: ServerRole;
+    status?: ServerStatus;
+    open_alerts?: string[];
+    marks?: ServerMarks;
     /** It is set up, but the last checks could not reach it. */
     unreachable?: boolean;
     /** For "Copy the IP of …" and the SSH command. */

@@ -2,8 +2,8 @@
  * How the panel writes numbers, sizes, durations, plurals and dates. Screens use these helpers and
  * nothing else. Logs, exports, copied text and form values keep their raw values.
  *
- * Sizes: GB always means 1000³ bytes, as on a disk's label. Memory and swap come in powers of two,
- * so they are shown in GiB (1024³): a 64 GB server reads 62.7 GiB, not a puzzling 67.4 GB.
+ * Sizes are in GB. A disk counts in 1000s, as on its label, and memory in 1024s, as it is sold: a server
+ * bought with 64 GB reads 62.7 GB, not a puzzling 67.4 GB.
  */
 
 type Maybe<T> = T | null | undefined;
@@ -98,7 +98,6 @@ export function plural(count: number, one: string, many?: string): string {
 // ---------------------------------------------------------------- sizes
 
 const byteUnits = ['B', 'kB', 'MB', 'GB', 'TB', 'PB'];
-const memoryUnits = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
 
 /** The unit that leaves at most three digits before the point. */
 function unitIndex(value: number, base: number): number {
@@ -110,42 +109,42 @@ function unitIndex(value: number, base: number): number {
     return index;
 }
 
-function size(value: Maybe<number>, base: number, units: string[]): string {
+function size(value: Maybe<number>, base: number): string {
     if (!known(value)) {
         return UNKNOWN;
     }
     const index = unitIndex(value, base);
     const scaled = value / base ** index;
-    return `${digits(scaled, { maximumFractionDigits: index === 0 || scaled >= 99.95 ? 0 : 1 })}${NBSP}${units[index]}`;
+    return `${digits(scaled, { maximumFractionDigits: index === 0 || scaled >= 99.95 ? 0 : 1 })}${NBSP}${byteUnits[index]}`;
 }
 
 /** Disks, databases and files: "512 MB", "41.9 GB". */
 export function formatBytes(bytes: Maybe<number>): string {
-    return size(bytes, 1000, byteUnits);
+    return size(bytes, 1000);
 }
 
-/** Memory and swap: "985 MiB", "3.8 GiB". */
+/** Memory and swap: "985 MB", "3.8 GB". */
 export function formatMemory(bytes: Maybe<number>): string {
-    return size(bytes, 1024, memoryUnits);
+    return size(bytes, 1024);
 }
 
-function sizeOf([used, total]: [number, number], base: number, units: string[]): string {
+function sizeOf([used, total]: [number, number], base: number): string {
     const index = unitIndex(total, base);
     const figure = (value: number) => {
         const scaled = value / base ** index;
         return digits(scaled, { maximumFractionDigits: index === 0 || scaled >= 99.95 ? 0 : 1 });
     };
-    return `${figure(used)}${NBSP}/${NBSP}${figure(total)}${NBSP}${units[index]}`;
+    return `${figure(used)}${NBSP}/${NBSP}${figure(total)}${NBSP}${byteUnits[index]}`;
 }
 
 /** Used of total in the unit of the total: "10.1 / 25.2 GB". */
 export function formatDiskUse(bytes: [number, number]): string {
-    return sizeOf(bytes, 1000, byteUnits);
+    return sizeOf(bytes, 1000);
 }
 
-/** "1.4 / 1.9 GiB". */
+/** "1.4 / 1.9 GB". */
 export function formatMemoryUse(bytes: [number, number]): string {
-    return sizeOf(bytes, 1024, memoryUnits);
+    return sizeOf(bytes, 1024);
 }
 
 /** "41,943,040 bytes", for a title. */

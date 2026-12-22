@@ -214,7 +214,7 @@ async fn row_details(sites: &[i64]) -> laravel::Result<HashMap<i64, RowDetails>>
          LEFT JOIN site_monitors ON site_monitors.site_id = sites.id AND sites.status = 'down'
          LEFT JOIN LATERAL (
             SELECT created_at FROM deployments
-            WHERE site_id = sites.id AND release_id = sites.current_release_id AND status = 'succeeded'
+            WHERE release_id = sites.current_release_id AND status = 'succeeded'
             ORDER BY id DESC LIMIT 1
          ) AS live ON true
          WHERE sites.id IN ({...sites})"

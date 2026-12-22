@@ -92,6 +92,7 @@ const states = { down: 0, slow: 0, deploying: 0, waiting: 0, up: 0 };
 const overview = (
     <Overview
         servers={[]}
+        usage={[]}
         sites={[]}
         diary={[]}
         deploys_per_day={[]}

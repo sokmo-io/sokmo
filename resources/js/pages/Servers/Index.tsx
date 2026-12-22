@@ -7,7 +7,7 @@ import { SegBar } from '@/components/charts';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { useFirstRun } from '@/components/FirstRun';
 import { PageHeader } from '@/components/PageHeader';
-import { byUrgency, ServerGroups, useRack, useServerGroups, siteRank } from '@/components/ServerRack';
+import { byUrgency, ServerGroups, useRack, useServerGroups } from '@/components/ServerRack';
 import { SelectButton, SelectionBar } from '@/components/MoveToProject';
 import { ProjectFilter } from '@/components/ProjectFilter';
 import { useListNav } from '@/hooks/useHotkeys';
@@ -16,7 +16,7 @@ import { useSitesPoll } from '@/hooks/useSitesPoll';
 import { useUrlState } from '@/hooks/useUrlState';
 import { whoCan } from '@/lib/firstRun';
 import { formatNumber, plural } from '@/lib/format';
-import type { ServerState } from '@/lib/troubles';
+import { listedLooks, listedOf } from '@/lib/serverState';
 import type { ServerSummary, SiteUnit } from '@/types/models';
 import type { ServersIndexPageProps } from '@/types/pages';
 import type { Project } from '@/types/shared';
@@ -40,7 +40,7 @@ export default function ServersIndex({ servers, sites, site_counts: counts, proj
         : (sites?.length ?? 0);
     const down = counts
         ? servers.reduce((sum, server) => sum + (counts[server.id]?.down ?? 0), 0)
-        : (sites ?? []).filter((site) => siteRank(site) === 0).length;
+        : (sites ?? []).filter((site) => site.status === 'down').length;
 
     return (
         <>
@@ -112,11 +112,11 @@ function ServerCards({
 }) {
     const [status, setStatus] = useUrlState('status', 'all');
     const state = chosenState(status);
-    const rack = useRack(state ? inState(servers, state.value) : servers, sites);
+    const all = useRack(servers, sites);
+    const rack = state ? inState(all, state.value) : all;
     const groups = useServerGroups(byUrgency(rack), !project);
     const ordered = groups.flatMap((group) => group.servers);
     const nav = useListNav(ordered.map((server) => `/servers/${server.id}`));
-    const count = (value: ServerState) => inState(servers, value).length;
 
     return (
         <Card as="section" aria-labelledby="servers-title">
@@ -131,13 +131,12 @@ function ServerCards({
                             label="Servers by state"
                             className="w-56 max-sm:hidden"
                             height={5}
-                            segments={[
-                                { key: 'ready', label: 'Ready', value: count('ready') + count('alerts'), tone: 'ok' },
-                                { key: 'waiting', label: 'Waiting for setup', value: count('waiting'), tone: 'off' },
-                                { key: 'setup', label: 'Setting up', value: count('provisioning'), tone: 'info' },
-                                { key: 'failed', label: 'Failed', value: count('failed'), tone: 'bad' },
-                                { key: 'unreachable', label: 'Unreachable', value: count('unreachable'), tone: 'bad' },
-                            ]}
+                            segments={listedLooks.toReversed().map(({ value, label, tone }) => ({
+                                key: value,
+                                label,
+                                value: all.filter((server) => listedOf(server) === value).length,
+                                tone: tone === 'neutral' || tone === 'done' ? 'off' : tone,
+                            }))}
                         />
                     )
                 }

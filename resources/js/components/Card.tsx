@@ -66,6 +66,7 @@ export function CardHeader({
     icon,
     level = 'h2',
     description,
+    beside = false,
     actions,
     className,
     children,
@@ -76,6 +77,8 @@ export function CardHeader({
     icon?: IconSource;
     level?: 'h2' | 'h3';
     description?: ReactNode;
+    /** The subtitle is a few words: it stays on the title's line on a phone too. */
+    beside?: boolean;
     actions?: ReactNode;
     className?: string;
     children?: ReactNode;
@@ -102,14 +105,19 @@ export function CardHeader({
             {/* Wide screens: the subtitle sits on the right as quiet meta, before any actions.
                 Phones: actions stay on the title's line and the subtitle takes its own line below. */}
             {description && (
-                <p className="min-w-0 text-[12px] leading-4 text-fg-muted max-sm:order-last max-sm:basis-full sm:ml-auto sm:text-right">
+                <p
+                    className={cn(
+                        'min-w-0 text-[12px] leading-4 text-fg-muted sm:ml-auto sm:text-right',
+                        beside ? 'max-sm:ml-auto' : 'max-sm:order-last max-sm:basis-full',
+                    )}
+                >
                     {description}
                 </p>
             )}
             {actions && (
                 <div
                     className={cn(
-                        'flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2 text-[12px] [&>a]:inline-flex [&>a]:min-h-6 [&>a]:items-center',
+                        'flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2 text-[12px] [&>a]:inline-flex [&>a]:min-h-6 [&>a]:items-center [&>a]:leading-4',
                         description ? 'max-sm:ml-auto' : 'ml-auto',
                     )}
                 >

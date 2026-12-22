@@ -120,10 +120,12 @@ struct AnswerGroup {
 }
 
 impl AnswerTimes {
-    pub async fn of(team_id: u64, project_id: Option<u64>) -> laravel::Result<Self> {
+    /// Of the whole team, or only of a project or a server.
+    pub async fn of(team_id: u64, project_id: Option<u64>, server_id: Option<u64>) -> laravel::Result<Self> {
         let now = laravel::now().timestamp();
         let since = now.minus(i64::from(POINTS * POINT_SECONDS).seconds());
         let (team_id, project) = (i64::try_from(team_id)?, project_id.map(i64::try_from).transpose()?);
+        let server = server_id.map(i64::try_from).transpose()?;
         let groups: Vec<AnswerGroup> = db::query!(
             "SELECT slot,
                 percentile_cont(0.5) WITHIN GROUP (ORDER BY response_ms) FILTER (WHERE status_code = 200) AS typical,
@@ -136,6 +138,7 @@ impl AnswerTimes {
                 FROM health_checks
                 JOIN sites ON sites.id = health_checks.site_id
                 WHERE sites.team_id = {team_id} AND ({project}::bigint IS NULL OR sites.project_id = {project})
+                    AND ({server}::bigint IS NULL OR sites.server_id = {server})
                     AND checked_at > {since} AND checked_at <= {now}
             ) AS recent
             GROUP BY GROUPING SETS ((slot), ())"

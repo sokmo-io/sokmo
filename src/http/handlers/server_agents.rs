@@ -36,5 +36,5 @@ pub async fn store(Authenticated(user): Authenticated<User>, server: Server) -> 
         "started",
         "Switching to the Sokmo agent. SSH will use keys only. This page shows when it is done.",
     )?;
-    Ok(redirect!(servers::show, server.public_id))
+    Ok(redirect!(servers::show, server.public_id, "access"))
 }

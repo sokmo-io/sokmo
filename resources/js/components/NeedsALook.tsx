@@ -26,7 +26,7 @@ type Filtered = (page: '/sites' | '/servers', filters: Record<string, string>) =
 const affected = (sites: number) => (sites > 0 ? `${plural(sites, 'site')} affected` : null);
 
 const manyServers = {
-    unreachable: (servers: number) => `${formatNumber(servers)} servers are unreachable`,
+    unreachable: (servers: number) => `${formatNumber(servers)} servers do not answer`,
     failed: (servers: number) => `Setup of ${formatNumber(servers)} servers failed`,
     alerts: (servers: number) => `${formatNumber(servers)} servers have open alerts`,
 };
@@ -63,7 +63,7 @@ function lineOf(trouble: Trouble, filtered: Filtered): LookLine {
             const sites = affected(server.sites);
             return {
                 ...line,
-                title: `${server.name} is unreachable`,
+                title: `${server.name} does not answer`,
                 detail: (
                     <>
                         {sites && `${sites} · `}

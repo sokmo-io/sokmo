@@ -75,7 +75,7 @@ it('says the real sizes and links to the sites that are down', () => {
     show(many(13));
     const row = all('tbody tr').find((line) => line.textContent?.includes('web-01'))!;
     const text = row.textContent!.replace(/\s/g, ' ');
-    expect(text).toContain('2 / 4 GiB');
+    expect(text).toContain('2 / 4 GB');
     expect(text).toContain('10 / 40 GB');
     expect([...row.querySelectorAll('a')].some((link) => link.textContent?.includes('2 down'))).toBe(true);
 });

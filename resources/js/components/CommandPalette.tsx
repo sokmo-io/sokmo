@@ -49,7 +49,8 @@ import {
     type Vocabulary,
 } from '@/lib/paletteWords';
 import { loadSearchIndex, startSearchIndex, useSearchIndex } from '@/lib/searchIndex';
-import { lookFor, serverStatus, siteStatus, type StatusLook, type Tone } from '@/lib/status';
+import { listedLook } from '@/lib/serverState';
+import { lookFor, serverStatus, siteStatus, type Tone } from '@/lib/status';
 import type { PublicId, SiteStatus } from '@/types/models';
 import type { PaletteServer, PaletteSite } from '@/types/shared';
 
@@ -309,8 +310,6 @@ interface Modifiers {
     shift: boolean;
 }
 
-const unreachable: StatusLook = { label: 'Unreachable', tone: 'bad', icon: 'badge-failed' };
-
 const groupOrder: Group[] = ['Recent', 'Needs a look', 'Go to', 'Sites', 'Servers', 'Actions'];
 /** With nothing typed, a long list of sites would bury the rest. */
 const IDLE_LIMIT = 5;
@@ -473,7 +472,7 @@ export function CommandPalette() {
         };
         lookAt('down');
         for (const [hint, wanted] of [
-            ['unreachable', (server: PaletteServer) => server.unreachable],
+            ['does not answer', (server: PaletteServer) => server.unreachable],
             ['setup failed', (server: PaletteServer) => server.status === 'failed'],
         ] as const) {
             for (const server of servers.values()) {
@@ -682,7 +681,7 @@ export function CommandPalette() {
         }
 
         for (const server of servers.values()) {
-            const look = server.unreachable ? unreachable : server.status ? lookFor(serverStatus, server.status) : null;
+            const look = server.unreachable || server.status ? listedLook(server) : null;
             list.push({
                 id: `server-${server.id}`,
                 group: 'Servers',

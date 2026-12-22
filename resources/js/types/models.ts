@@ -65,6 +65,40 @@ export interface SiteUnit {
     deployed_at?: string | null;
     /** When it was last checked. */
     checked_at?: Timestamp;
+    /** The last deploy failed or went back. */
+    deploy_failed?: boolean;
+}
+
+/** The fuller of a server's `/` and `/home`. */
+export interface DiskOutlook {
+    used_percent: number;
+    /** 90 % full, or full within 30 days. */
+    almost_full: boolean;
+    /** Over the readings that are kept, which are at least a day apart. */
+    grew_bytes?: number;
+    over_days?: number;
+    /** Only while it fills steadily and soon. */
+    full_at?: Timestamp;
+}
+
+/** What a list needs to say the same about a server as its page. See `serverTrouble`. */
+export interface ServerMarks {
+    /** Sites, each counted once, by its worst. */
+    down: number;
+    slow: number;
+    /** The last deploy failed or went back. */
+    failed: number;
+    disk_almost_full: boolean;
+    /** The last reading, however old. Missing until the first one. */
+    measured_at?: Timestamp;
+}
+
+/** Of the last reading, what every tab of a server says. */
+export interface ServerReading {
+    at: Timestamp;
+    reboot_required?: boolean | null;
+    services_need_restart?: number | null;
+    uptime_seconds?: number | null;
 }
 
 export interface ServerSummary {
@@ -81,6 +115,8 @@ export interface ServerSummary {
     unreachable_since?: Timestamp;
     metrics_error?: string;
     open_alerts?: string[];
+    /** On the servers page. */
+    marks?: ServerMarks;
     command_expires_at?: Timestamp;
     /** While the server's droplet is made at DigitalOcean. */
     droplet_state?: DropletState | null;
@@ -210,6 +246,8 @@ export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
     agent_error: string | null;
     /** The sokmo-agent version the server last reported; null until the first check. */
     agent_version?: string | null;
+    /** The Ubuntu release, such as 26.04. */
+    os_version?: string;
     /** Why the last automatic agent update failed. */
     agent_update_error?: string | null;
     /** The oldest sokmo-agent this panel works with. */

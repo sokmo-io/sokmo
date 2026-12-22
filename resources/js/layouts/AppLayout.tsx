@@ -23,8 +23,10 @@ import { MobileNavigation } from '@/components/MobileNavigation';
 import { ariaKeys, dispatchHotkey, setHotkeysOn } from '@/lib/hotkeys';
 import { useFleetCounts } from '@/hooks/useFleetCounts';
 import { useShortcutLabel } from '@/components/CommandPalette';
+import { ServerPlace } from '@/components/server/ServerPlace';
 import { TopbarSlot, MobileBackSlot } from '@/components/TopbarSlot';
 import type { ServerDetail } from '@/types/models';
+import type { ServerShowPageProps } from '@/types/pages';
 import { loadsSearchIndex } from '@/lib/searchIndex';
 import type { Tone } from '@/lib/status';
 import { follow, type Trail } from '@/lib/trail';
@@ -53,11 +55,10 @@ function PageFrame({ component, children }: { component: string; children: React
 
 export default function AppLayout({ children }: { children: ReactNode }) {
     const [crumbSlot, setCrumbSlot] = useState<HTMLElement | null>(null);
-    const {
-        url,
-        component,
-        props: { auth, team, panel_updating },
-    } = usePage();
+    const { url, component, props } = usePage();
+    const { auth, team, panel_updating } = props;
+    /** A place has a menu of its own. The main menu is a rail beside it, whatever this person chose elsewhere. */
+    const place = component === 'Servers/Show' && (props as unknown as ServerShowPageProps).tab;
     const workspace = auth?.user && team ? `${auth.user.id}:${team.id}` : null;
     const title = usePageTitle();
     const [settingsOrigin, setSettingsOrigin] = useState<ContextType<typeof SettingsBackLink>>(null);
@@ -93,11 +94,13 @@ export default function AppLayout({ children }: { children: ReactNode }) {
         [title, workspace],
     );
     const [collapsed, setCollapsed] = useSidebarCollapsed();
+    const rail = collapsed || Boolean(place);
+    const cameFrom = trail?.workspace === workspace && trail.to === path ? (trail.stops.at(-1) ?? null) : null;
     const [backSlot, setBackSlot] = useState<HTMLElement | null>(null);
     const toggleRail = useCallback(() => {
-        if (window.matchMedia(DESKTOP).matches) setCollapsed(!collapsed);
-    }, [collapsed, setCollapsed]);
-    useHotkey('[', toggleRail, { description: 'Fold the sidebar', group: 'General' });
+        if (window.matchMedia(DESKTOP).matches && !place) setCollapsed(!collapsed);
+    }, [collapsed, setCollapsed, place]);
+    useHotkey('[', toggleRail, { description: 'Fold the sidebar', group: 'General', enabled: !place });
     useEffect(() => {
         function shortcut(event: KeyboardEvent) {
             if (
@@ -137,11 +140,12 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                         // Pinned to the viewport at full height: the rule runs top to bottom and the
                         // account menu stays at the bottom while the page scrolls.
                         'sticky top-0 z-20 hidden h-screen supports-[height:100dvh]:h-dvh shrink-0 self-start overflow-y-auto overscroll-contain border-r border-line bg-sunken lg:block',
-                        collapsed ? 'w-[52px]' : 'w-[232px]',
+                        rail ? 'w-[52px]' : 'w-[232px]',
                     )}
                 >
-                    <AppSidebar rail={collapsed} onToggleRail={() => setCollapsed(!collapsed)} />
+                    <AppSidebar rail={rail} onToggleRail={place ? undefined : () => setCollapsed(!collapsed)} />
                 </aside>
+                {place && <ServerPlace page={props as unknown as ServerShowPageProps} back={cameFrom} />}
 
                 <div className="flex min-w-0 flex-1 flex-col">
                     <TopBar slotRef={setCrumbSlot} title={title} />
@@ -163,13 +167,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                     >
                         <MobileBackSlot.Provider value={backSlot}>
                             <PageFrame key={`${workspace}-${component}`} component={component}>
-                                <CameFrom.Provider
-                                    value={
-                                        trail?.workspace === workspace && trail.to === path
-                                            ? (trail.stops.at(-1) ?? null)
-                                            : null
-                                    }
-                                >
+                                <CameFrom.Provider value={cameFrom}>
                                     <SettingsBackLink.Provider
                                         value={settingsOrigin?.workspace === workspace ? settingsOrigin : null}
                                     >

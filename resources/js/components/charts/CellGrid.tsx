@@ -3,19 +3,20 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type 
 
 import { useChangedKeys } from '@/hooks/useChanges';
 import { cn } from '@/lib/cn';
+import type { SiteCellState } from '@/lib/siteState';
 
 import { usePointTip } from './usePointTip';
 
 /*
  * The site health grid: one square per site, coloured by its state
- * (healthy a quiet green, slow amber with a bar, deploying blue with a half
+ * (healthy a quiet green, slow amber with a bar, a failed deploy amber with a cross, deploying blue with a half
  * disc, down red with a diamond, no data hollow). On a page's first visit
  * the cells fade in row by row; a ring leaves a cell once when its state
  * changes. Hover or focus shows the site; the arrow keys move
  * (one tab stop for the whole grid), Enter opens the site.
  */
 
-export type CellState = 'ok' | 'warn' | 'bad' | 'info' | 'off';
+export type CellState = SiteCellState;
 
 export interface Cell {
     id: number | string;
@@ -31,7 +32,18 @@ export interface Cell {
     mark?: ReactNode;
 }
 
-export function CellGrid({ cells, label, className }: { cells: Cell[]; label: string; className?: string }) {
+export function CellGrid({
+    cells,
+    label,
+    fill = false,
+    className,
+}: {
+    cells: Cell[];
+    label: string;
+    /** One row of them takes the whole width: no empty half beside a few. */
+    fill?: boolean;
+    className?: string;
+}) {
     const gridRef = useRef<HTMLDivElement>(null);
     const [active, setActive] = useState(0);
     const { show, hide, tip } = usePointTip();
@@ -94,7 +106,13 @@ export function CellGrid({ cells, label, className }: { cells: Cell[]; label: st
                 ref={gridRef}
                 role="group"
                 aria-label={label}
-                className={cn('grid grid-cols-[repeat(auto-fill,14px)] gap-1', entering && 'ui-cells-in')}
+                className={cn(
+                    'grid gap-1',
+                    fill
+                        ? 'ui-cells-fill grid-cols-[repeat(auto-fit,minmax(14px,1fr))]'
+                        : 'grid-cols-[repeat(auto-fill,14px)]',
+                    entering && 'ui-cells-in',
+                )}
                 onPointerLeave={hide}
             >
                 {cells.map((cell, index) => (

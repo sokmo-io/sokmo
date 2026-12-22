@@ -132,7 +132,7 @@ export function ListToolbar({
                     {...statusRow.row}
                     role="toolbar"
                     aria-label="Filter by status"
-                    className="flex max-w-full flex-wrap items-center gap-0.5 rounded-md border border-line bg-sunken p-0.5 max-lg:gap-y-3 max-sm:w-full"
+                    className="flex max-w-full flex-wrap items-center gap-0.5 rounded-md border border-line bg-sunken p-0.5 max-lg:gap-y-3.5 max-sm:w-full"
                 >
                     <Filter size={14} aria-hidden="true" className="mx-1.5 shrink-0 text-fg-2 max-lg:hidden" />
                     {statuses.map(({ value, label, count, dot }) => (

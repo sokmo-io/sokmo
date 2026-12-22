@@ -447,7 +447,7 @@ async fn provider_corrections_survive_another_report(app: Application) -> larave
         status: ServerStatus::Ready
     })
     .await?;
-    edit("upcloud").await.assert_redirect_to(&path);
+    edit("upcloud").await.assert_redirect_to(format!("{path}/settings"));
     assert_eq!(Server::find_or_fail(server.id).await?.provider, Provider::Upcloud);
     app.put(&path)
         .acting_as(&user)
