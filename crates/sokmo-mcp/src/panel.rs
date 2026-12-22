@@ -659,6 +659,9 @@ pub struct Release {
     pub sha: String,
     /// The commit message's first line.
     pub message: String,
+    /// What compiled it, such as `Go 1.27.1`. Absent when its build did not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub built_with: Option<String>,
     /// When the release was created, RFC 3339.
     pub created_at: String,
 }
@@ -717,6 +720,9 @@ pub struct Deployment {
     pub sha: Option<String>,
     /// The commit message's first line, when known.
     pub message: Option<String>,
+    /// What compiled the release being deployed, such as `Go 1.27.1`. Absent when its build did not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub built_with: Option<String>,
     /// What started it.
     pub trigger: Trigger,
     /// Who started it: a person, `GitHub`, or an agent's token name.

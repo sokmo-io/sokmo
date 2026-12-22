@@ -229,7 +229,13 @@ export interface SiteShowPageProps {
     /** The last 60 health checks, oldest first. */
     pulse: HealthCheck[];
     releases_kept: number;
-    rollback_target: { release_id: number; live_id: number; sha: string; message: string } | null;
+    rollback_target: {
+        release_id: number;
+        live_id: number;
+        sha: string;
+        message: string;
+        built_with?: string | null;
+    } | null;
     /** Owners and admins change settings; when false, owner/admin-only actions are hidden. */
     can_manage: boolean;
     /** Deploy, roll back and restart are allowed; when false they are hidden. */

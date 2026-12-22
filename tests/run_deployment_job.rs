@@ -7,7 +7,7 @@ use app::actions::deployments::Actor;
 use app::jobs::{FetchFavicon, RunDeployment};
 use app::models::{
     AuditLog, DaemonKind, DaemonStatus, Deployment, DeploymentStatus, DeploymentStep, Release, Site, SiteStatus,
-    StepStatus, Trigger,
+    StepStatus, Trigger, User,
 };
 use app::services::github::GitHub;
 use laravel::queue;
@@ -691,5 +691,83 @@ async fn an_automatic_restore_uses_the_exact_folder_reported_by_the_server(app: 
         Some(restored.id)
     );
     assert_eq!(Release::find_or_fail(releases[0].id).await?.kept_position, None);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_deploy_shows_what_built_its_release_also_after_a_rollback(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let _queue = queue::fake();
+    let (site, releases, deployment, _) = queued_deploy(&app).await?;
+    let user = User::query().first_or_fail().await?;
+    switch_from(&runner, &releases[0].sha);
+    runner.on_key(
+        "deploy.download",
+        FakeResponse::ok().stdout("sokmo:built_with=Go 1.27.1"),
+    );
+    let page = async |path: String| app.get(&path).acting_as(&user).await;
+
+    // Before the build is read, and for builds that do not say, nothing is shown.
+    page(format!("/deployments/{}", deployment.public_id))
+        .await
+        .assert_inertia()
+        .missing("deployment.built_with");
+
+    app.job(RunDeployment {
+        deployment: deployment.clone(),
+    })
+    .await
+    .assert_succeeded();
+    page(format!("/deployments/{}", deployment.public_id))
+        .await
+        .assert_inertia()
+        .equals("deployment.built_with", "Go 1.27.1")
+        .equals("site.built_with", "Go 1.27.1");
+    let steps = steps(&deployment).await?;
+    assert!(!steps[0].output.contains("built_with"), "{}", steps[0].output);
+
+    // The rollback names the version of the release it goes back to.
+    let mut older = Release::find_or_fail(releases[0].id).await?;
+    laravel::model::update!(older {
+        built_with: "Go 1.26.9"
+    })
+    .await?;
+    let site = Site::find_or_fail(site.id).await?;
+    let back = actions::deployments::rollback(&site, &older, Actor::Agent("Test")).await?;
+    page(format!("/deployments/{}", back.public_id))
+        .await
+        .assert_inertia()
+        .equals("deployment.built_with", "Go 1.26.9")
+        .equals("site.built_with", "Go 1.27.1");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_failed_deploy_still_shows_its_version_but_not_text_that_is_no_version(
+    app: Application,
+) -> laravel::Result<()> {
+    for (said, stored) in [
+        ("Rust 1.100.1", Some("Rust 1.100.1")),
+        ("<img src=x onerror=alert(1)>", None),
+    ] {
+        let runner = support::FakeRemote::new().install(&app);
+        let (_, _, deployment, _) = queued_deploy(&app).await?;
+        runner.on_key(
+            "deploy.download",
+            FakeResponse::ok().stdout(format!("sokmo:built_with={said}")),
+        );
+        runner.on_key("deploy.migrate", FakeResponse::exit(1));
+        app.job(RunDeployment {
+            deployment: deployment.clone(),
+        })
+        .await
+        .assert_succeeded();
+
+        let deployment = Deployment::find_or_fail(deployment.id).await?;
+        assert_eq!(deployment.status, DeploymentStatus::Failed);
+        let release = Release::find_or_fail(deployment.release_id).await?;
+        assert_eq!(release.built_with.as_deref(), stored);
+    }
     Ok(())
 }

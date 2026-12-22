@@ -398,11 +398,14 @@ async fn rollback_skips_failures_and_rejects_a_stale_preview(app: Application) -
         status: DeploymentStatus::RolledBack
     })
     .await?;
+    laravel::model::update!(Release::query().filter(Release::id.eq(releases[0].id)) { built_with: "Go 1.26.9" })
+        .await?;
     app.get(&url)
         .acting_as(&user)
         .await
         .assert_inertia()
-        .equals("rollback_target.sha", &releases[0].sha);
+        .equals("rollback_target.sha", &releases[0].sha)
+        .equals("rollback_target.built_with", "Go 1.26.9");
     succeeded(&site, &releases[1]).await?;
     app.post(format!("{url}/rollback"))
         .acting_as(&user)

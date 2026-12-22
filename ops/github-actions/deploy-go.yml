@@ -10,6 +10,7 @@
 #   <BINARY_NAME>        the binary, with migrations and views built in
 #   public/              with the Vite build in public/build/
 #   bootstrap/ssr/       only when the app builds for server-side rendering
+#   .sokmo-built-with    the version that built it, for the deploy page in Sokmo
 #
 # Before the first deploy, make the app trust Caddy, the proxy in front of it on the
 # server, so it keeps https:// in redirects and sees visitors' IPs:
@@ -51,6 +52,7 @@ jobs:
                   node-version: 24
                   cache: npm
 
+            # The version go.mod names: its toolchain line, else its go line.
             - uses: actions/setup-go@v7
               with:
                   go-version-file: go.mod
@@ -85,6 +87,7 @@ jobs:
                       mkdir -p "$release/bootstrap"
                       cp -a bootstrap/ssr "$release/bootstrap/ssr"
                   fi
+                  go version "$BINARY_NAME" | sed -nE 's/.*: go([^ ]+).*/Go \1/p' > "$release/.sokmo-built-with"
                   tar -C "$release" -czf dist/release.tar.gz .
                   ls -lh dist/release.tar.gz
 

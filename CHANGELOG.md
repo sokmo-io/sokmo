@@ -15,6 +15,11 @@ start with your words first. The menu next to a site's name lists the sites of t
 more there are. With more than ten sites, the site filter on Deploys is a field you type in. Search in the Diary also
 finds a site by its name.
 
+See which Rust or Go version built a release: on the deploy page, on the site page for the live release, before a rollback
+and over MCP. The build workflow now writes it into the release. Workflows you already use keep working and show no
+version until you add one line. See [Rust, Go and PHP versions](docs/build-versions.md), which also says how to pin and
+raise a version.
+
 Live pages stay still while you read. Scroll up in a log or down in the Diary and nothing moves; a button counts what is
 new and takes you there. At the live end, new lines and entries glide in. The Diary, the server charts and a site's
 health now keep themselves up to date. Charts change shape instead of jumping when you pick another range or a new
