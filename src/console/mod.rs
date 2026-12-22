@@ -5,7 +5,7 @@ use laravel::schedule::{self, Schedule};
 use laravel::time::ToSpan;
 
 use crate::actions::{
-    backups, builds, connect, droplets, favicons, health, metrics, panel_updates, recovery, retention,
+    backups, builds, connect, droplets, favicons, health, metrics, panel_updates, recovery, retention, status_domains,
 };
 use crate::jobs::CheckSites;
 use crate::notifications;
@@ -49,6 +49,12 @@ fn schedule(schedule: &mut Schedule) {
     schedule
         .call(check_sites)
         .name("sites.health-checks")
+        .every_minute()
+        .without_overlapping_for(5.minutes());
+
+    schedule
+        .call(status_domains::check_due)
+        .name("status-pages.check-domains")
         .every_minute()
         .without_overlapping_for(5.minutes());
 

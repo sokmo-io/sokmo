@@ -1,5 +1,5 @@
 import { Link, router } from '@inertiajs/react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { ConfirmButton, CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
@@ -7,13 +7,14 @@ import { Card, CardHeader } from '@/components/Card';
 import { FormAlert } from '@/components/FormAlert';
 import { PageHeader } from '@/components/PageHeader';
 import { StatusChip } from '@/components/SettingsNav';
+import { DomainStatus, DomainSteps } from '@/components/status-page/OwnDomain';
 import { StatusIncidents } from '@/components/StatusIncidents';
 import { StatusMark } from '@/components/StatusLed';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { FormLayout } from '@/layouts/FormLayout';
 import { plural } from '@/lib/format';
 import { publicLabel, publicTone } from '@/lib/statusPages';
-import type { StatusPageDetail } from '@/types/models';
+import type { DnsTarget, StatusPageDetail, StatusPageDomain } from '@/types/models';
 import type { StatusPagesShowPageProps } from '@/types/pages';
 
 export default function ShowStatusPage({
@@ -22,6 +23,7 @@ export default function ShowStatusPage({
     new_sites,
     can_manage,
     can_deploy,
+    record,
 }: StatusPagesShowPageProps) {
     const [busy, setBusy] = useState<'publish' | 'delete' | null>(null);
     const [error, setError] = useState<string | null>(null);
@@ -102,7 +104,17 @@ export default function ShowStatusPage({
                     </Button>
                 </Card>
             )}
-            <FormLayout asideFirst aside={<LinkCard page={page} />}>
+            <FormLayout
+                asideFirst
+                aside={
+                    <>
+                        <LinkCard page={page} />
+                        {page.domain && !page.domain.live && (
+                            <DomainCard page={page} domain={page.domain} record={record} canManage={can_manage} />
+                        )}
+                    </>
+                }
+            >
                 <Card as="section" aria-labelledby="sites-title">
                     <CardHeader id="sites-title" title="Sites" description="As visitors see them" />
                     {page.sites.length === 0 ? (
@@ -173,6 +185,11 @@ function LinkCard({ page }: { page: StatusPageDetail }) {
             <CardHeader id="link-title" title="Public link" />
             <div className="flex flex-col gap-3 px-4 pt-1 pb-4">
                 <p className="font-mono text-[12px] leading-normal text-fg [overflow-wrap:anywhere]">{page.url}</p>
+                {page.domain?.live && (
+                    <p className="text-[12.5px] leading-relaxed text-fg-muted">
+                        This is the page’s own domain. The address on the panel sends visitors here.
+                    </p>
+                )}
                 {page.published ? (
                     <>
                         <div className="flex flex-wrap gap-2">
@@ -188,10 +205,10 @@ function LinkCard({ page }: { page: StatusPageDetail }) {
                             <div className="flex flex-wrap items-center gap-2">
                                 <CopyButton
                                     size="sm"
-                                    value={`[![Status](${page.url}/badge.svg)](${page.url})`}
+                                    value={`[![Status](${page.badge_url})](${page.url})`}
                                     label="Copy badge"
                                 />
-                                <CopyButton size="sm" value={`${page.url}.json`} label="Copy JSON link" />
+                                <CopyButton size="sm" value={page.json_url} label="Copy JSON link" />
                             </div>
                         </div>
                     </>
@@ -199,6 +216,76 @@ function LinkCard({ page }: { page: StatusPageDetail }) {
                     <p className="text-[12.5px] leading-relaxed text-fg-muted">
                         Visitors get “not found” here until you publish the page.
                     </p>
+                )}
+            </div>
+        </Card>
+    );
+}
+
+/** How long an answer to "Check now" is worth waiting for. */
+const CHECK_TAKES = 60_000;
+
+/** Until visitors can use the page's own domain: what the panel sees, and how to set it up. */
+function DomainCard({
+    page,
+    domain,
+    record,
+    canManage,
+}: {
+    page: StatusPageDetail;
+    domain: StatusPageDomain;
+    record: DnsTarget | null | undefined;
+    canManage: boolean;
+}) {
+    /** The time of the look before the one that somebody asked for. */
+    const [asked, setAsked] = useState<{ before: string | null } | null>(null);
+    const [limited, setLimited] = useState(false);
+    const checking = asked !== null && asked.before === domain.checked_at;
+    useLivePoll(checking || domain.checked_at === null, 3_000, ['page'], 'pause');
+
+    useEffect(() => {
+        if (!checking) return;
+        const timer = window.setTimeout(() => setAsked(null), CHECK_TAKES);
+        return () => window.clearTimeout(timer);
+    }, [checking]);
+
+    const check = () =>
+        router.post(
+            `/status-pages/${page.id}/domain/checks`,
+            {},
+            {
+                preserveScroll: true,
+                onSuccess: () => {
+                    setLimited(false);
+                    setAsked({ before: domain.checked_at });
+                },
+                onHttpException: ({ status }) => {
+                    if (status !== 429) return;
+                    setLimited(true);
+                    return false;
+                },
+            },
+        );
+
+    return (
+        <Card as="section" aria-labelledby="domain-title">
+            <CardHeader id="domain-title" title="Own domain" description={domain.name} />
+            <div className="flex flex-col gap-4 px-4 pt-1 pb-4">
+                <DomainStatus domain={domain} published={page.published}>
+                    {canManage && (
+                        <Button variant="default" size="sm" onClick={check} loading={checking} loadingText="Checking…">
+                            Check now
+                        </Button>
+                    )}
+                    {limited && !checking && <span role="alert">Too many checks. Wait a minute, then try again.</span>}
+                </DomainStatus>
+                {canManage && domain.state !== 'ready' && (
+                    <div className="border-t border-line-muted pt-4">
+                        <DomainSteps domain={domain.name} record={record}>
+                            Wait a few minutes. The panel finds the record by itself, sets up HTTPS and then sends
+                            visitors to the new address. After a change of an old record it can take a day.
+                        </DomainSteps>
+                    </div>
                 )}
             </div>
         </Card>

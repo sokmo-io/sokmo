@@ -244,7 +244,8 @@ run_provision_steps() {
         [[ -f $steps/$step.sh ]] || fail 3 "The release is missing ops/provision/$step.sh."
         info "Provision step $step"
         # A daemon started by a step must not hold the installer's lock.
-        SOKMO_ACME_EMAIL=$email bash "$steps/$step.sh" 9>&-
+        SOKMO_ACME_EMAIL=$email SOKMO_TLS_ASK=http://127.0.0.1:$port/internal/certificates \
+            bash "$steps/$step.sh" 9>&-
     done
     info "SSH login is left as it is. To allow keys only, run ops/provision/04-ssh-keys-only.sh from the release."
 }
@@ -805,14 +806,44 @@ $domain {
 		-Server
 	}
 }
+
+# Names that no other file here has: the own domains of status pages. Caddy asks the panel before it
+# gets a certificate (on_demand_tls in the main Caddyfile), and the panel shows nothing but the page.
+https:// {
+	tls {
+		on_demand
+	}
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:$port {
+		transport http {
+			keepalive 60s
+		}
+	}
+	header -Server
+}
+http:// {
+	# The panel looks here to tell a proxy in front of a domain from a wrong DNS record.
+	handle /.well-known/sokmo-status-page {
+		reverse_proxy 127.0.0.1:$port
+	}
+	handle {
+		redir https://{host}{uri} 308
+	}
+	header -Server
+}
 EOF
     chmod 644 "$file"
-    local check
+    local check problem_with=
     if ! check=$(caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1); then
-        if [[ -n $previous ]]; then printf '%s\n' "$previous" >"$file"; else rm -f "$file"; fi
-        fail 3 "Caddy rejected the panel's site block, so the previous one is back: ${check##*$'\n'}"
+        problem_with="Caddy rejected the panel's site block: ${check##*$'\n'}"
+    elif ! systemctl reload caddy.service; then
+        # Caddy goes on with what it had. The file must match that for the next start.
+        problem_with="Caddy could not load the panel's site block. See: journalctl -u caddy -n 50"
     fi
-    systemctl reload caddy.service
+    if [[ -n $problem_with ]]; then
+        if [[ -n $previous ]]; then printf '%s\n' "$previous" >"$file"; else rm -f "$file"; fi
+        fail 3 "The previous Caddy configuration is back. $problem_with"
+    fi
     ok "Caddy serves https://$domain"
 }
 

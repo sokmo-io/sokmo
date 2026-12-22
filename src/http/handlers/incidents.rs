@@ -86,7 +86,7 @@ pub(super) async fn forget_pages(incident: &SiteIncident) -> laravel::Result<()>
         .pluck(StatusPage::slug)
         .await?
     {
-        status_page::forget(&slug).await?;
+        status_page::forget(&slug, None).await?;
     }
     Ok(())
 }
