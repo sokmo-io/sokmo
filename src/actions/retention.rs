@@ -14,7 +14,7 @@ pub const DEPLOYMENTS_KEPT_YEARS: i64 = 1;
 /// A site that is rarely deployed still shows its last deployments, whatever their age.
 pub const DEPLOYMENTS_KEPT_PER_SITE: i64 = 50;
 
-/// Deliveries are only recorded to ignore repeats, and GitHub can repeat one for just a few days.
+/// Deliveries are recorded to ignore repeats, and GitHub can repeat one for just a few days.
 pub const GITHUB_DELIVERIES_KEPT_DAYS: i64 = 30;
 
 /// Each batch is its own statement, so a large first run does not hold its locks for long.

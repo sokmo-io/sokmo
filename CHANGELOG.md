@@ -17,6 +17,10 @@ Three new MCP tools are available. Read tokens can check saved measurements with
 Deploy tokens can run `queue:restart` on Rust and Go sites and `migrate:status` on Rust sites with `run_command`.
 Admin tokens can use `create_database` to queue setup for a site's missing database without seeing its password.
 
+One GitHub build of a site is deployed once, even when a job is retried or GitHub sends the webhook again. If Sokmo
+cannot queue a deploy when the webhook arrives, it tries again every minute. Running the workflow again on GitHub, or
+pressing Deploy now, still deploys.
+
 The Overview shows why a site or server needs a look without cutting the text off, and the Diary beside it fills the
 space it has. Every Diary entry reads as a sentence; some showed an internal name such as `server.update`.
 

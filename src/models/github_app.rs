@@ -1,6 +1,8 @@
 use laravel::crypt::Encrypted;
+use laravel::db;
 use laravel::model::{BelongsTo, model};
 use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
 
 use crate::models::Team;
 
@@ -50,14 +52,30 @@ impl GitHubApp {
     }
 }
 
-/// A webhook delivery that was handled, by its `X-GitHub-Delivery` id, so a redelivery is skipped...
+/// A webhook delivery by its `X-GitHub-Delivery` id, so a redelivery is skipped once it was handled...
 #[model(table = "github_deliveries")]
 pub struct GitHubDelivery {
     pub id: u64,
     pub delivery_id: String,
     pub event: String,
+    /// The build to deploy, until the jobs of all its sites are queued. See [`crate::actions::builds`].
+    pub pending_build: Option<PendingBuild>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+/// A successful workflow run whose deploys are not all scheduled yet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, db::Json)]
+pub struct PendingBuild {
+    pub team_id: u64,
+    pub installation_id: u64,
+    /// `owner/name` in lowercase.
+    pub repository: String,
+    pub branch: String,
+    pub sha: String,
+    pub run_id: u64,
+    pub run_attempt: u64,
+    pub message: String,
 }
 
 pub struct GitHubAppPolicy;

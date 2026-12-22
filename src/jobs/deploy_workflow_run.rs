@@ -6,8 +6,8 @@ use laravel::time::ToSpan;
 use serde_json::json;
 
 use crate::actions;
-use crate::actions::deployments::Actor;
-use crate::models::{ActorType, AuditLog, GitHubApp, Release, Site, Trigger, short_sha};
+use crate::actions::deployments::Build;
+use crate::models::{ActorType, AuditLog, GitHubApp, GitHubDelivery, Release, Site, short_sha};
 use crate::notifications;
 use crate::services::github::GitHub;
 
@@ -15,12 +15,15 @@ use crate::services::github::GitHub;
 ///
 /// The run must have uploaded `sokmo-<sha>`: a successful run of another workflow in the
 /// repository has no such artifact and is not a build to deploy. While another deploy of the site
-/// is running, the job waits and tries again.
+/// is running, the job waits and tries again. However often it runs, a build is deployed once.
 #[derive(Queueable)]
 pub struct DeployWorkflowRun {
     pub site: Site,
     pub sha: String,
     pub run_id: u64,
+    /// `None` in a job queued before this field existed.
+    #[serde(default)]
+    pub run_attempt: Option<u64>,
     pub installation_id: u64,
     pub message: String,
 }
@@ -29,6 +32,10 @@ pub struct DeployWorkflowRun {
 impl DeployWorkflowRun {
     async fn handle(self, github: Inject<GitHub>, attempt: &Attempt) -> laravel::Result<()> {
         let site = &self.site;
+        let build = self.build().await?;
+        if actions::deployments::resume_build(site, build).await?.is_some() {
+            return Ok(());
+        }
         let Some(app) = GitHubApp::first_where(GitHubApp::team_id.eq(site.team_id)).await? else {
             return Ok(());
         };
@@ -70,10 +77,10 @@ impl DeployWorkflowRun {
         })
         .await?;
 
-        match actions::deployments::deploy(site, &release, Trigger::Push, Actor::GitHub).await {
+        match actions::deployments::deploy_build(site, &release, build).await {
             Ok(_) => Ok(()),
             Err(error) if error.is::<actions::deployments::SiteBusy>() => {
-                self.record_once("waiting", "The site is busy.").await?;
+                self.record_once(build, "waiting", "The site is busy.").await?;
                 attempt.release(30.seconds());
                 Ok(())
             }
@@ -82,13 +89,18 @@ impl DeployWorkflowRun {
     }
 
     pub async fn failed(self, error: &laravel::Error) -> laravel::Result<()> {
+        let build = self.build().await?;
+        // The deployment reports its own result, also when this job stopped right after starting it.
+        if actions::deployments::resume_build(&self.site, build).await?.is_some() {
+            return Ok(());
+        }
         // Laravel 0.4 reports an expired window as a message, including after a release.
         let reason = if error.to_string().contains("`retry_for`") {
             "The 30-minute wait ended before the deploy could start."
         } else {
             "Sokmo couldn’t start the deploy after repeated errors. Check the GitHub build and try again."
         };
-        if self.record_once("failed", reason).await? {
+        if self.record_once(build, "failed", reason).await? {
             notifications::deploy_start_failed(&self.site, short_sha(&self.sha), reason).await;
         }
         Ok(())
@@ -96,7 +108,28 @@ impl DeployWorkflowRun {
 }
 
 impl DeployWorkflowRun {
-    async fn record_once(&self, result: &str, reason: &str) -> laravel::Result<bool> {
+    async fn build(&self) -> laravel::Result<Build> {
+        let run_attempt = match self.run_attempt {
+            Some(run_attempt) => run_attempt,
+            // The version that queued this job recorded the build as `workflow_run:<run>:<attempt>`.
+            None => {
+                let prefix = format!("workflow_run:{}:", self.run_id);
+                GitHubDelivery::query()
+                    .filter(GitHubDelivery::delivery_id.starts_with(&prefix))
+                    .order_by(GitHubDelivery::id.desc())
+                    .first()
+                    .await?
+                    .and_then(|recorded| recorded.delivery_id.strip_prefix(&prefix)?.parse().ok())
+                    .unwrap_or(1)
+            }
+        };
+        Ok(Build {
+            run_id: self.run_id,
+            run_attempt,
+        })
+    }
+
+    async fn record_once(&self, build: Build, result: &str, reason: &str) -> laravel::Result<bool> {
         let site = &self.site;
         db::transaction(async |_| {
             Site::query()
@@ -107,7 +140,8 @@ impl DeployWorkflowRun {
             if AuditLog::query()
                 .filter(AuditLog::team_id.eq(site.team_id) & AuditLog::actor_type.eq(ActorType::Github))
                 .filter(AuditLog::action.eq("deploy") & AuditLog::result.eq(result))
-                .filter(db::col("meta->site_id").eq(site.id) & db::col("meta->run_id").eq(self.run_id))
+                .filter(db::col("meta->site_id").eq(site.id) & db::col("meta->run_id").eq(build.run_id))
+                .filter(db::col("meta->run_attempt").eq(build.run_attempt))
                 .exists()
                 .await?
             {
@@ -122,7 +156,7 @@ impl DeployWorkflowRun {
                 target: &site.domain,
                 result,
                 meta: json!({
-                    "site_id": site.id, "run_id": self.run_id,
+                    "site_id": site.id, "run_id": build.run_id, "run_attempt": build.run_attempt,
                     "sha": short_sha(&self.sha), "reason": reason,
                 }),
             })

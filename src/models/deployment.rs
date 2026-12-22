@@ -19,6 +19,9 @@ pub struct Deployment {
     /// The release the site served before; a failed deploy rolls back to it...
     pub previous_release_id: Option<u64>,
     pub trigger: Trigger,
+    /// The GitHub build that started it, unique per site; empty for a manual or MCP deploy.
+    pub github_run_id: Option<u64>,
+    pub github_run_attempt: Option<u64>,
     pub actor: String,
     #[default]
     pub status: DeploymentStatus,

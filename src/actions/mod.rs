@@ -1,4 +1,5 @@
 pub mod agent_updates;
+pub mod builds;
 pub mod connect;
 pub mod databases;
 pub mod deployments;

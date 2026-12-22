@@ -3,7 +3,7 @@ mod install;
 use laravel::schedule::{self, Schedule};
 use laravel::time::ToSpan;
 
-use crate::actions::{connect, favicons, health, metrics, recovery, retention};
+use crate::actions::{builds, connect, favicons, health, metrics, recovery, retention};
 use crate::jobs::CheckSites;
 
 #[schedule::tasks]
@@ -37,6 +37,12 @@ fn schedule(schedule: &mut Schedule) {
     schedule
         .call(recover_lost_runs)
         .name("panel.recover-lost-runs")
+        .every_minute()
+        .without_overlapping_for(5.minutes());
+
+    schedule
+        .call(builds::finish_pending)
+        .name("github.finish-pending-builds")
         .every_minute()
         .without_overlapping_for(5.minutes());
 

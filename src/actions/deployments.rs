@@ -116,22 +116,76 @@ pub async fn rollback_target(site: &Site) -> laravel::Result<Option<Release>> {
     Ok(candidates.into_iter().find(|release| healthy.contains(&release.id)))
 }
 
+/// One attempt of a GitHub Actions run. A re-run by the user is a new attempt, so a new build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Build {
+    pub run_id: u64,
+    pub run_attempt: u64,
+}
+
+#[derive(Clone, Copy)]
 enum Operation {
-    Deploy,
+    Deploy(Option<Build>),
     Rollback,
 }
 
 /// Queues a deploy of the release. Fails with [`SiteBusy`] while another deploy of the site is queued or running...
 pub async fn deploy(site: &Site, release: &Release, trigger: Trigger, actor: Actor<'_>) -> laravel::Result<Deployment> {
-    let previous = match site.current_release_id {
-        Some(id) if id != release.id => Release::find(id).await?,
-        _ => None,
-    };
+    let previous = replaced_release(site, release).await?;
 
-    let deployment = start(site, release, previous.as_ref(), trigger, actor, Operation::Deploy).await?;
-    record_queued(site, release, &deployment, actor, "deploy").await?;
+    start(
+        site,
+        release,
+        previous.as_ref(),
+        trigger,
+        actor,
+        Operation::Deploy(None),
+    )
+    .await
+}
 
-    Ok(deployment)
+/// Like [`deploy`], for a GitHub build. A build the site already deployed returns that deployment.
+pub async fn deploy_build(site: &Site, release: &Release, build: Build) -> laravel::Result<Deployment> {
+    let previous = replaced_release(site, release).await?;
+    let operation = Operation::Deploy(Some(build));
+
+    start(
+        site,
+        release,
+        previous.as_ref(),
+        Trigger::Push,
+        Actor::GitHub,
+        operation,
+    )
+    .await
+}
+
+/// The deployment the build already started on the site. While it is still queued its job is sent
+/// again, in case it never reached the queue; `RunDeployment` ignores a second copy.
+pub async fn resume_build(site: &Site, build: Build) -> laravel::Result<Option<Deployment>> {
+    let started = site
+        .deployments()
+        .filter(Deployment::github_run_id.eq(build.run_id) & Deployment::github_run_attempt.eq(build.run_attempt))
+        .first()
+        .await?;
+    if let Some(deployment) = &started
+        && deployment.status == DeploymentStatus::Queued
+    {
+        RunDeployment {
+            deployment: deployment.clone(),
+        }
+        .dispatch()
+        .await?;
+    }
+
+    Ok(started)
+}
+
+async fn replaced_release(site: &Site, release: &Release) -> laravel::Result<Option<Release>> {
+    match site.current_release_id {
+        Some(id) if id != release.id => Release::find(id).await,
+        _ => Ok(None),
+    }
 }
 
 /// Queues a switch back to a kept release. Migrations are not reversed...
@@ -145,10 +199,7 @@ pub async fn rollback(site: &Site, release: &Release, actor: Actor<'_>) -> larav
         Actor::User(_) | Actor::GitHub => Trigger::Manual,
     };
 
-    let deployment = start(site, release, previous.as_ref(), trigger, actor, Operation::Rollback).await?;
-    record_queued(site, release, &deployment, actor, "rollback").await?;
-
-    Ok(deployment)
+    start(site, release, previous.as_ref(), trigger, actor, Operation::Rollback).await
 }
 
 async fn record_queued(
@@ -231,6 +282,12 @@ async fn enqueue(
             .first_or_fail()
             .await?;
 
+        if let Operation::Deploy(Some(build)) = operation
+            && let Some(started) = resume_build(&locked, build).await?
+        {
+            return Ok(started);
+        }
+
         // Site setup shares the lock: it writes the units and `.env` a deploy relies on.
         let busy = server.switching_agent
             || locked.environment_pending_at.is_some()
@@ -252,19 +309,25 @@ async fn enqueue(
             return Err(ReleaseChanged.into());
         }
 
+        let build = match operation {
+            Operation::Deploy(build) => build,
+            Operation::Rollback => None,
+        };
         let deployment = create!(Deployment {
             team_id: site.team_id,
             site,
             release,
             previous_release_id: previous.map(|previous| previous.id),
             trigger,
+            github_run_id: build.map(|build| build.run_id),
+            github_run_attempt: build.map(|build| build.run_attempt),
             actor: actor.name(),
         })
         .await?;
 
-        let steps: &[(&str, &str)] = match operation {
-            Operation::Deploy => &DEPLOY_STEPS,
-            Operation::Rollback => &ROLLBACK_STEPS,
+        let (action, steps): (&str, &[(&str, &str)]) = match operation {
+            Operation::Deploy(_) => ("deploy", &DEPLOY_STEPS),
+            Operation::Rollback => ("rollback", &ROLLBACK_STEPS),
         };
         // The commands are filled in when the job builds the engine's plan...
         for (position, (key, label)) in (1..).zip(steps) {
@@ -276,6 +339,7 @@ async fn enqueue(
             })
             .await?;
         }
+        record_queued(site, release, &deployment, actor, action).await?;
 
         RunDeployment {
             deployment: deployment.clone(),
