@@ -1,10 +1,10 @@
 use laravel::rate_limit::{self, Limit};
 use laravel::{cache, prelude::*};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use sokmo_engine::{OutputStream, SiteTarget};
-use sokmo_mcp::{QueueState, QueueStatus};
+use sokmo_engine::{OutputStream, RunningCommand, SiteTarget};
+use sokmo_mcp::{AppCommand, CommandResult, QueueState, QueueStatus};
 
-use crate::models::{DaemonStatus, Site};
+use crate::models::{DaemonStatus, Runtime, ServerStatus, SetupStatus, Site, SiteStatus};
 use crate::services::remote::Remote;
 use crate::services::site_data::{JobId, QueueAction, Report};
 use crate::support::redact::Redactor;
@@ -152,11 +152,82 @@ async fn query<T: DeserializeOwned>(site: &Site, target: &SiteTarget, report: Re
     serde_json::from_str(&output).map_err(|_| laravel::abort(502))
 }
 
+async fn limit_actions(site: &Site) -> laravel::Result<()> {
+    rate_limit::attempt(&format!("site:queue:actions:{}", site.public_id), Limit::per_minute(15)).await??;
+    Ok(())
+}
+
+pub async fn run_command(site: &Site, command: AppCommand) -> laravel::Result<CommandResult> {
+    super::deployments::release_lock(site)?
+        .get(async || {
+            let site = Site::query()
+                .filter(Site::id.eq(site.id) & Site::team_id.eq(site.team_id))
+                .with(Site::server)
+                .first_or_fail()
+                .await?;
+            if site.server.team_id != site.team_id
+                || site.current_release_id.is_none()
+                || site.status == SiteStatus::Deploying
+                || site.server.status != ServerStatus::Ready
+                || site.server.switching_agent
+                || site.removing()
+                || site.environment_pending_at.is_some()
+                || site.setup_status == SetupStatus::Running
+                || super::deployments::active(&site).await?
+            {
+                return Err(super::deployments::SiteBusy.into());
+            }
+            if !matches!(
+                (site.runtime, command),
+                (Runtime::Rust, AppCommand::MigrateStatus) | (Runtime::Rust | Runtime::Go, AppCommand::QueueRestart)
+            ) {
+                return Err(laravel::abort(422));
+            }
+            limit_actions(&site).await?;
+            let target = site.target()?;
+            let remote = laravel::resolve::<dyn Remote>().await?;
+            let connection = remote.connect_for_poll(&site.server).await?;
+            let request = crate::services::site_data::app_command(&target, connection.agent(), command);
+            let running = connection.runner.run(&request).await?;
+            let (output, truncated) = command_output(running, &Redactor::for_site(&site)).await?;
+            Ok(CommandResult {
+                site_id: i64::try_from(site.id)?,
+                command,
+                output,
+                truncated,
+            })
+        })
+        .await?
+        .ok_or_else(|| super::deployments::SiteBusy.into())
+}
+
+async fn command_output(mut running: RunningCommand, redactor: &Redactor) -> laravel::Result<(String, bool)> {
+    const LIMIT: usize = 8192;
+    let mut output = String::new();
+    let mut truncated = false;
+    while let Some(line) = running.next_line().await {
+        if !output.is_empty() {
+            output.push('\n');
+        }
+        output.push_str(&redactor.redact(&line.text));
+        if output.len() > LIMIT {
+            output.truncate(output.floor_char_boundary(LIMIT));
+            truncated = true;
+            break;
+        }
+    }
+    // wait drains any remaining output before checking the exit status.
+    if !running.wait().await?.success() {
+        return Err(laravel::abort(502));
+    }
+    Ok((output, truncated))
+}
+
 pub async fn run(site: &Site, action: &QueueAction) -> laravel::Result<()> {
     if !super::environments::database_queue(site) || site.current_release_id.is_none() {
         return Err(laravel::abort(409));
     }
-    rate_limit::attempt(&format!("site:queue:actions:{}", site.public_id), Limit::per_minute(15)).await??;
+    limit_actions(site).await?;
     let target = site.target()?;
     let remote = laravel::resolve::<dyn Remote>().await?;
     let connection = remote.connect(&site.server).await?;
@@ -175,6 +246,26 @@ pub async fn run(site: &Site, action: &QueueAction) -> laravel::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn commands_hide_secrets_on_both_streams_before_cutting_output() {
+        use sokmo_engine::{CommandExit, OutputLine};
+
+        let redactor = Redactor::for_environment("TOKEN=example-value");
+        let running = RunningCommand::finished(
+            vec![
+                OutputLine::stdout("example-value"),
+                OutputLine::stderr(format!("{}example-value", "x".repeat(8176))),
+                OutputLine::stdout("omitted"),
+            ],
+            CommandExit { code: Some(0) },
+        );
+        let (output, truncated) = command_output(running, &redactor).await.unwrap();
+        assert!(truncated);
+        assert_eq!(output.len(), 8192);
+        assert!(output.starts_with("[redacted]\n"));
+        assert!(output.ends_with("[reda"));
+    }
 
     #[test]
     fn the_cached_report_has_no_payload_secrets_or_partial_utf8() {

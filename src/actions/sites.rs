@@ -10,7 +10,10 @@ use laravel::validation::{Rule, Rules, invalid};
 use sokmo_engine::www_counterpart;
 
 use crate::jobs::{RemoveSite, SetUpSite};
-use crate::models::{Daemon, DaemonKind, DaemonStatus, Runtime, Server, ServerStatus, Site, SitePolicy, Team, User};
+use crate::models::{
+    AuditLog, Daemon, DaemonKind, DaemonStatus, Runtime, Server, ServerStatus, SetupStatus, Site, SitePolicy, Team,
+    User,
+};
 use crate::services::commands;
 use crate::services::remote::Connection;
 use crate::services::remote::Remote;
@@ -253,6 +256,21 @@ pub(crate) fn reserved_on_server(sites: &[Site]) -> Vec<String> {
 }
 
 const FIRST_PORT: i32 = 8001;
+
+pub async fn retry_setup(user: &User, site: Site) -> laravel::Result<()> {
+    if site.environment_pending_at.is_some() {
+        invalid!(setup => "Wait for the environment update to finish.");
+    }
+    if site.setup_status == SetupStatus::Running {
+        invalid!(setup => "The setup is already running.");
+    }
+
+    let domain = site.domain.clone();
+    SetUpSite { site }.dispatch().await?;
+    AuditLog::user(user, "site.setup", &domain, "queued", None).await?;
+
+    Ok(())
+}
 
 pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Server)> {
     db::transaction(async |_| {

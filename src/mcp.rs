@@ -22,8 +22,8 @@ use crate::actions;
 use crate::actions::deployments::{Actor, SiteBusy};
 use crate::models::{
     AccessToken, ActorType, AuditLog, Daemon, DaemonKind as Kind, Deployment, DeploymentStatus as Status,
-    DeploymentStep, HealthCheck, OAuthGrant, RELEASES_KEPT, Release, Runtime, Server, ServerStatus, Site, SiteStatus,
-    StepStatus, TokenScope, Trigger, User,
+    DeploymentStep, HealthCheck, OAuthGrant, RELEASES_KEPT, Release, Runtime, Server, ServerMetric, ServerRole,
+    ServerStatus, Site, SiteStatus, StepStatus, TokenScope, Trigger, User,
 };
 use crate::services::remote::Remote;
 use crate::services::site_data::{JobId, QueueAction};
@@ -255,8 +255,7 @@ fn started(deployment: &Deployment) -> DeploymentStarted {
 fn queue_error(error: laravel::Error) -> PanelError {
     if error.is::<SiteBusy>() {
         PanelError::Conflict(
-            "This site already has a deploy queued or running; follow it with deploy_log and try again after."
-                .to_owned(),
+            "Wait for the active deploy, setup or command to finish. Follow deploys with deploy_log.".to_owned(),
         )
     } else {
         internal(error)
@@ -370,7 +369,173 @@ async fn authorized_site(call: &Call, caller: &Caller, site_id: i64, deploy: boo
     Ok(site)
 }
 
+fn metric_point(metric: &ServerMetric) -> sokmo_mcp::MetricPoint {
+    sokmo_mcp::MetricPoint {
+        captured_at: time(metric.captured_at),
+        cpu_percent: metric.cpu_percent(),
+        mem_used_percent: metric.mem_used_percent,
+        disk_used_percent: metric.disk_used_percent(),
+        load_1m: metric.load_1m,
+        uptime_seconds: metric.uptime_seconds,
+    }
+}
+
+async fn measurements(server: &Server, window: sokmo_mcp::MetricsWindow) -> Result<sokmo_mcp::ServerMetrics> {
+    use laravel::time::{Dates, ToSpan};
+    use sokmo_mcp::{MeasurementStatus, MetricsWindow};
+
+    let now = laravel::now();
+    let hours = match window {
+        MetricsWindow::Hour => 1,
+        MetricsWindow::Day => 24,
+    };
+    // Five-minute measurements, including both endpoints. Keep the latest even after a long gap.
+    let rows = server
+        .metrics()
+        .order_by(ServerMetric::captured_at.desc())
+        .order_by(ServerMetric::id.desc())
+        .limit(12 * hours + 1)
+        .get()
+        .await
+        .map_err(internal)?;
+    let status = match rows.first() {
+        None => MeasurementStatus::Missing,
+        Some(row)
+            if server.unreachable_since().is_some()
+                || row.captured_at.diff_in_seconds(&now.timestamp())
+                    > crate::http::resources::METRICS_FRESH_SECONDS =>
+        {
+            MeasurementStatus::Stale
+        }
+        Some(_) => MeasurementStatus::Fresh,
+    };
+    let latest = rows.first().map(|row| sokmo_mcp::MetricsSnapshot {
+        point: metric_point(row),
+        cpus: row.cpus,
+        load_5m: row.load_5m,
+        load_15m: row.load_15m,
+        mem_total_bytes: row.mem_total_bytes,
+        mem_used_bytes: row.mem_used_bytes,
+        mem_available_bytes: row.mem_available_bytes,
+        root_total_bytes: row.root_total_bytes,
+        root_used_bytes: row.root_used_bytes,
+        root_free_bytes: row.root_free_bytes,
+        home_total_bytes: row.home_total_bytes,
+        home_used_bytes: row.home_used_bytes,
+        home_free_bytes: row.home_free_bytes,
+        home_same_fs: row.home_same_fs,
+    });
+    let since = now.minus((hours as i64).hours()).timestamp();
+    let recent = &rows[..rows.partition_point(|row| row.captured_at >= since)];
+    let mut history: Vec<_> = recent
+        .iter()
+        .step_by(recent.len().div_ceil(49).max(1))
+        .map(metric_point)
+        .collect();
+    history.reverse();
+    Ok(sokmo_mcp::ServerMetrics {
+        server_id: signed(server.id),
+        window,
+        status,
+        latest,
+        history,
+    })
+}
+
 impl PanelApi for Panel {
+    async fn server_metrics(
+        &self,
+        caller: &Caller,
+        server_id: i64,
+        window: sokmo_mcp::MetricsWindow,
+    ) -> Result<sokmo_mcp::ServerMetrics> {
+        self.context
+            .clone()
+            .scope(async {
+                let server = team_server(caller, server_id).await?;
+                if let Some(sites) = allowed_sites(caller)
+                    && !server
+                        .sites()
+                        .filter(Site::team_id.eq(team(caller)) & Site::id.is_in(sites))
+                        .exists()
+                        .await
+                        .map_err(internal)?
+                {
+                    return Err(PanelError::NotFound("Server not found in this team.".into()));
+                }
+                measurements(&server, window).await
+            })
+            .await
+    }
+
+    async fn run_command(
+        &self,
+        caller: &Caller,
+        site_id: i64,
+        command: sokmo_mcp::AppCommand,
+    ) -> Result<sokmo_mcp::CommandResult> {
+        self.context.clone().scope(async {
+            let site = authorized_site(&self.call, caller, site_id, true).await?;
+            Box::pin(actions::site_data::run_command(&site, command)).await.map_err(|error| {
+                if error.is::<SiteBusy>() {
+                    return PanelError::Conflict(
+                        "A current release is required. Wait for any queued or running deploy, setup or command to finish.".into()
+                    );
+                }
+                match error.status().as_u16() {
+                    422 => PanelError::InvalidInput(
+                        "Allowed commands are migrate:status (Rust) and queue:restart (Rust and Go).".into()
+                    ),
+                    429 => PanelError::Conflict("Too many site actions. Try again in a minute.".into()),
+                    _ => PanelError::Conflict("The command failed or timed out. Check the site and its logs.".into()),
+                }
+            })
+        }).await
+    }
+
+    async fn create_database(&self, caller: &Caller, site_id: i64) -> Result<sokmo_mcp::DatabaseQueued> {
+        self.context.clone().scope(async {
+            let (user, site) = managed_site(&self.call, caller, site_id).await?;
+            if site.server.team_id != site.team_id || site.server.status != ServerStatus::Ready
+                || site.server.switching_agent || site.removing() || site.revoking_database()
+                || actions::deployments::active(&site).await.map_err(internal)?
+            {
+                return Err(PanelError::Conflict("Wait for the site and server to be ready.".into()));
+            }
+            match (site.database.as_str(), site.database_server_id) {
+                ("local", None) if site.server.role == ServerRole::AppDatabase => {}
+                ("server", Some(_)) => {
+                    let host = actions::databases::host(&site).await.map_err(|error| {
+                        if error.status().as_u16() == 404 {
+                            PanelError::NotFound("Database server not found in this team.".into())
+                        } else {
+                            internal(error)
+                        }
+                    })?;
+                    if host.status != ServerStatus::Ready || host.switching_agent {
+                        return Err(PanelError::Conflict("Wait for the database server to be ready.".into()));
+                    }
+                }
+                _ => return Err(PanelError::InvalidInput("This site has no managed database placement.".into())),
+            }
+            if site.databases().exists().await.map_err(internal)? {
+                return Err(PanelError::Conflict("This site already has a database. See its Database tab.".into()));
+            }
+            let database = site.database_name();
+            Box::pin(actions::sites::retry_setup(&user, site)).await.map_err(|error| {
+                if error.is::<laravel::validation::InvalidInput>() {
+                    PanelError::Conflict("Wait for site setup or the environment update to finish.".into())
+                } else {
+                    internal(error)
+                }
+            })?;
+            Ok(sokmo_mcp::DatabaseQueued {
+                site_id, database,
+                connection_details: "Site setup queued. After setup, see the site's Database tab. The app uses DATABASE_URL in .env.".into(),
+            })
+        }).await
+    }
+
     async fn queue_status(&self, caller: &Caller, site_id: i64) -> Result<sokmo_mcp::QueueStatus> {
         self.context
             .clone()
@@ -1026,6 +1191,16 @@ impl AuditSink for Audit {
                             .or(entry.target.clone()),
                         Err(_) => entry.target.clone(),
                     },
+                    None if entry.tool == "server_metrics" && entry.outcome == AuditOutcome::Succeeded => {
+                        match entry.target.as_deref().and_then(|value| value.strip_prefix("server:")?.parse::<u64>().ok()) {
+                            Some(server_id) => Server::query()
+                                .filter(Server::id.eq(server_id) & Server::team_id.eq(team_id))
+                                .value(Server::name)
+                                .await?
+                                .or(entry.target.clone()),
+                            None => entry.target.clone(),
+                        }
+                    }
                     None => entry.target.clone(),
                 };
                 let reason = match entry.outcome {
@@ -1043,6 +1218,7 @@ impl AuditSink for Audit {
                     meta: json!({
                         "via": "mcp",
                         "key": entry.environment_key,
+                        "command": entry.command,
                         "reason": reason,
                         "target": entry.target,
                         // Nested, so the diary line (which shows the top-level values) stays short.

@@ -9,7 +9,7 @@
 //!
 //! and mounts [`McpService`] at `/mcp`.
 //!
-//! The tools are the v0.1 set of `docs/mcp.md`. A token's [`Scope`] decides which it may call
+//! The tools are listed in `docs/mcp.md`. A token's [`Scope`] decides which it may call
 //! ([`authorize`]): `read` tokens call the read tools, `deploy` tokens also deploy, roll back
 //! and restart. A denied call gets a JSON-RPC error with code [`FORBIDDEN`] and changes nothing.
 //!
@@ -41,11 +41,12 @@ pub use audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
 pub use auth::{TokenVerifier, VerifyError};
 pub use http::{McpBody, McpConfig, McpService};
 pub use panel::{
-    AppLog, BranchList, Caller, ConnectCommand, Daemon, DaemonKind, DaemonRestarted, DatabaseChoice, DeployLog,
-    Deployment, DeploymentStarted, DeploymentStatus, DeploymentStep, DnsStatus, EnvKey, EnvList, EnvType, EnvValue,
-    FailedJob, FailureKind, HealthCheck, JobRetried, MAX_APP_LOG_LINES, NewSite, PanelApi, PanelError, Provider,
+    AppCommand, AppLog, BranchList, Caller, CommandResult, ConnectCommand, Daemon, DaemonKind, DaemonRestarted,
+    DatabaseChoice, DatabaseQueued, DeployLog, Deployment, DeploymentStarted, DeploymentStatus, DeploymentStep,
+    DnsStatus, EnvKey, EnvList, EnvType, EnvValue, FailedJob, FailureKind, HealthCheck, JobRetried, MAX_APP_LOG_LINES,
+    MeasurementStatus, MetricPoint, MetricsSnapshot, MetricsWindow, NewSite, PanelApi, PanelError, Provider,
     QueueCounts, QueueState, QueueStatus, Release, Repository, RepositoryList, Runtime, Server, ServerList,
-    ServerStatus, SetEnv, Site, SiteCreated, SiteList, SiteState, SiteStatus, StepStatus, Trigger,
+    ServerMetrics, ServerStatus, SetEnv, Site, SiteCreated, SiteList, SiteState, SiteStatus, StepStatus, Trigger,
 };
 pub use scope::{ParseScopeError, Scope, authorize};
 pub use server::{FORBIDDEN, SokmoMcp};

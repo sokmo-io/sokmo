@@ -1,8 +1,8 @@
 mod support;
 
 use app::models::{
-    AccessToken, AuditLog, DaemonKind, Deployment, DeploymentStep, Membership, Provider, Server, ServerRole, Site,
-    StepStatus, TeamRole, TokenScope, Trigger,
+    AccessToken, AuditLog, DaemonKind, Deployment, DeploymentStatus, DeploymentStep, Membership, Provider, Runtime,
+    Server, ServerMetric, ServerRole, SetupStatus, Site, SiteDatabase, StepStatus, TeamRole, TokenScope, Trigger,
 };
 use laravel::model::{create, joined, update};
 use laravel::queue;
@@ -690,6 +690,8 @@ async fn every_site_tool_refuses_another_teams_site(app: Application) -> laravel
         ("set_env", json!({"site_id":site.id,"key":"REGION","value":"changed"})),
         ("queue_status", json!({"site_id":site.id})),
         ("retry_failed_job", json!({"site_id":site.id,"job_id":"42"})),
+        ("run_command", json!({"site_id":site.id,"command":"migrate:status"})),
+        ("create_database", json!({"site_id":site.id})),
         ("deploy_site", json!({"site_id":site.id,"sha":releases[0].sha})),
         ("rollback_site", json!({"site_id":site.id,"release_id":releases[0].id})),
         ("restart_daemon", json!({"site_id":site.id,"daemon":"web"})),
@@ -922,12 +924,19 @@ async fn a_site_limited_token_reaches_only_its_sites(app: Application) -> larave
         .unwrap();
     assert_eq!(servers.len(), 1);
     assert_eq!(servers[0]["id"], allowed.server_id);
+    let metrics = send("server_metrics", json!({"server_id": allowed.server_id}))
+        .await
+        .json();
+    assert_eq!(metrics["result"]["structuredContent"]["server_id"], allowed.server_id);
 
     let status = send("site_status", json!({ "site_id": allowed.id })).await.json();
     assert_ne!(status["result"]["isError"], true);
 
     let sha = "a".repeat(40);
     for (tool, arguments) in [
+        ("server_metrics", json!({"server_id": hidden.server_id})),
+        ("run_command", json!({"site_id":hidden.id,"command":"queue:restart"})),
+        ("create_database", json!({"site_id":hidden.id})),
         ("site_status", json!({ "site_id": hidden.id })),
         ("deploy_log", json!({ "site_id": hidden.id })),
         ("app_log", json!({ "site_id": hidden.id })),
@@ -991,5 +1000,279 @@ async fn each_token_has_its_own_request_limit(app: Application) -> laravel::Resu
         .await
         .assert_ok();
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn server_metrics_uses_only_stored_team_measurements(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (user, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    let other = Server::factory().create().await?;
+    let token = AccessToken::issue(&user, "metrics", TokenScope::Read).await?;
+    let send = |args| mcp(&app, Some(&token.plain_text), call("server_metrics", args));
+    let latest = || send(json!({"server_id":server.id}));
+
+    let hidden = send(json!({"server_id":other.id})).await.json();
+    let missing = send(json!({"server_id":0})).await.json();
+    assert_eq!(hidden["result"]["isError"], true);
+    assert_eq!(hidden["result"], missing["result"]);
+    let empty = latest().await.json();
+    assert_eq!(empty["result"]["structuredContent"]["status"], "missing");
+    assert!(empty["result"]["structuredContent"]["latest"].is_null());
+    let invalid = send(json!({"server_id":server.id,"window":"7d"})).await.json();
+    assert_eq!(invalid["result"]["isError"], true);
+
+    app.freeze_second();
+    for i in 0..60 {
+        create!(ServerMetric {
+            server_id: server.id,
+            captured_at: laravel::now().minus((i * 5).minutes()),
+            cpus: Some(4),
+            load_1m: Some(2.0),
+            load_5m: Some(1.5),
+            root_used_percent: Some(20i16),
+            home_used_percent: Some(60i16),
+            mem_used_percent: Some(40i16),
+            uptime_seconds: Some(90000i64 - i * 300),
+            errors: Some(support::SECRET),
+        })
+        .await?;
+    }
+    let body = latest().await.json();
+    support::assert_no_secrets(&body);
+    let data = &body["result"]["structuredContent"];
+    assert_eq!(data["status"], "fresh");
+    assert_eq!(data["window"], "1h");
+    assert_eq!(data["latest"]["captured_at"], laravel::now().timestamp().to_string());
+    assert_eq!(data["latest"]["cpu_percent"], 50.0);
+    assert_eq!(data["latest"]["load_5m"], 1.5);
+    assert_eq!(data["latest"]["disk_used_percent"], 60);
+    assert_eq!(data["latest"]["mem_used_percent"], 40);
+    assert_eq!(data["latest"]["uptime_seconds"], 90000);
+    assert_eq!(data["history"].as_array().unwrap().len(), 13);
+    assert_eq!(data["history"][0]["uptime_seconds"], 86400);
+
+    let day = send(json!({"server_id":server.id,"window":"24h"})).await.json();
+    let history = day["result"]["structuredContent"]["history"].as_array().unwrap();
+    assert!((14..=49).contains(&history.len()));
+    assert_eq!(history.last().unwrap()["uptime_seconds"], 90000);
+    app.travel(2.hours());
+    let stale = latest().await.json();
+    let stale = &stale["result"]["structuredContent"];
+    assert_eq!(stale["status"], "stale");
+    assert_eq!(stale["latest"], data["latest"]);
+    assert_eq!(stale["history"], json!([]));
+    assert!(runner.keys().is_empty());
+    Ok(())
+}
+
+#[laravel::test]
+async fn commands_require_deploy_and_redact_before_truncating(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (user, team) = support::owner().await?;
+    let (mut site, _) = support::site_with_releases(&team, 1).await?;
+    support::seed_secrets(&mut site).await?;
+    let read = AccessToken::issue(&user, "read", TokenScope::Read).await?;
+    let deploy = AccessToken::issue(&user, "deploy", TokenScope::Deploy).await?;
+    let run = |command: &str| call("run_command", json!({"site_id":site.id,"command":command}));
+    let denied = mcp(&app, Some(&read.plain_text), run("migrate:status")).await.json();
+    assert_eq!(denied["error"]["code"], -32003);
+    for command in ["migrate --force", "queue:flush", "queue:restart; id", support::SECRET] {
+        let body = mcp(&app, Some(&deploy.plain_text), run(command)).await.json();
+        assert_eq!(body["result"]["isError"], true);
+        assert!(body.to_string().contains("migrate:status"));
+        assert!(body.to_string().contains("queue:restart"));
+        support::assert_no_secrets(&body);
+    }
+    assert!(runner.keys().is_empty());
+    runner.on_script(
+        "migrate:status",
+        sokmo_engine::FakeResponse::ok()
+            .stdout(support::DATABASE_URL)
+            .stderr(support::SECRET)
+            .stdout("🛠".repeat(3000)),
+    );
+    let body = mcp(&app, Some(&deploy.plain_text), run("migrate:status")).await.json();
+    support::assert_no_secrets(&body);
+    let data = &body["result"]["structuredContent"];
+    assert_eq!(data["truncated"], true);
+    let output = data["output"].as_str().unwrap();
+    assert!(output.starts_with("[redacted]\n[redacted]\n"));
+    assert!((8189..=8192).contains(&output.len()));
+    let command = &runner.history()[0];
+    assert!(
+        command
+            .script
+            .starts_with(&format!("exec runuser -u {} -- sh -c ", site.unix_user()))
+    );
+    assert!(command.script.contains(&site.base_dir()));
+    assert!(command.script.contains("/current"));
+    assert_eq!(command.timeout.as_secs(), 20);
+    app.assert_database_has(
+        "audit_logs",
+        json!({"action":"run_command","result":"succeeded","target":site.domain}),
+    )
+    .await;
+    runner.on_script(
+        "queue:restart",
+        sokmo_engine::FakeResponse::exit(1).stderr(support::SECRET),
+    );
+    let failed = mcp(&app, Some(&deploy.plain_text), run("queue:restart")).await.json();
+    assert_eq!(failed["result"]["isError"], true);
+    support::assert_no_secrets(&failed);
+    let entries = AuditLog::query()
+        .filter(AuditLog::action.eq("run_command"))
+        .get()
+        .await?;
+    let success = entries.iter().find(|entry| entry.result == "succeeded").unwrap();
+    assert_eq!(success.meta.as_ref().unwrap()["command"], "migrate:status");
+    support::assert_no_secrets(&json!(entries));
+    Ok(())
+}
+
+#[laravel::test]
+async fn commands_check_the_runtime_release_and_active_deployments(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (user, team) = support::owner().await?;
+    let (mut site, releases) = support::site_with_releases(&team, 1).await?;
+    update!(site { runtime: Runtime::Go }).await?;
+    let empty = Site::factory().recycle(&team).create().await?;
+    let token = AccessToken::issue(&user, "deploy", TokenScope::Deploy).await?;
+    let run = |site_id, command: &str| {
+        mcp(
+            &app,
+            Some(&token.plain_text),
+            call("run_command", json!({"site_id":site_id,"command":command})),
+        )
+    };
+    assert_eq!(run(empty.id, "queue:restart").await.json()["result"]["isError"], true);
+    let refused = run(site.id, "migrate:status").await.json();
+    assert_eq!(refused["result"]["isError"], true);
+    assert!(refused.to_string().contains("queue:restart"));
+
+    let mut deployment = create!(Deployment {
+        team: &team,
+        site: &site,
+        release: &releases[0],
+        trigger: Trigger::Manual,
+        actor: "Acme",
+    })
+    .await?;
+    for status in [DeploymentStatus::Queued, DeploymentStatus::Running] {
+        update!(deployment { status }).await?;
+        let busy = run(site.id, "queue:restart").await.json();
+        assert_eq!(busy["result"]["isError"], true);
+        assert!(busy.to_string().contains("deploy"));
+    }
+    assert!(runner.keys().is_empty());
+    update!(deployment {
+        status: DeploymentStatus::Succeeded
+    })
+    .await?;
+    let ok = run(site.id, "queue:restart").await.json();
+    assert_eq!(ok["result"]["structuredContent"]["command"], "queue:restart");
+    assert_eq!(runner.keys(), ["site.command"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn create_database_queues_panel_setup_only_for_an_admin_and_never_returns_credentials(
+    app: Application,
+) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    let mut site = Site::factory().recycle(&team).create().await?;
+    let admin = AccessToken::issue(&user, "admin", TokenScope::Admin).await?;
+    let site_id = site.id;
+    let setup = || call("create_database", json!({"site_id":site_id}));
+    for (name, scope) in [("read", TokenScope::Read), ("deploy", TokenScope::Deploy)] {
+        let token = AccessToken::issue(&user, name, scope).await?;
+        let denied = mcp(&app, Some(&token.plain_text), setup()).await.json();
+        assert_eq!(denied["error"]["code"], -32003);
+    }
+    let bad = call("create_database", json!({"site_id":site.id,"password":support::SECRET}));
+    let refused = mcp(&app, Some(&admin.plain_text), bad).await.json();
+    assert_eq!(refused["result"]["isError"], true);
+    support::assert_no_secrets(&refused);
+    update!(site { database: "none" }).await?;
+    let none = mcp(&app, Some(&admin.plain_text), setup()).await.json();
+    assert_eq!(none["result"]["isError"], true);
+    update!(site {
+        database: "local",
+        setup_status: SetupStatus::Running
+    })
+    .await?;
+    let busy = mcp(&app, Some(&admin.plain_text), setup()).await.json();
+    assert_eq!(busy["result"]["isError"], true);
+    queue.assert_nothing_pushed();
+    update!(site {
+        setup_status: SetupStatus::Failed,
+        environment: format!("API_KEY={}", support::SECRET)
+    })
+    .await?;
+    let body = mcp(&app, Some(&admin.plain_text), setup()).await.json();
+    support::assert_no_secrets(&body);
+    assert!(!body.to_string().contains("password"));
+    let data = &body["result"]["structuredContent"];
+    assert_eq!(data["database"], site.database_name());
+    assert!(data["connection_details"].as_str().unwrap().contains("Database tab"));
+    queue.assert_pushed_where::<app::jobs::SetUpSite>(|job| job.site.id == site.id);
+    app.assert_database_has(
+        "audit_logs",
+        json!({"action":"site.setup","target":site.domain,"result":"queued"}),
+    )
+    .await;
+    app.assert_database_has(
+        "audit_logs",
+        json!({"action":"create_database","target":site.domain,"result":"succeeded"}),
+    )
+    .await;
+    let name = site.database_name();
+    create!(SiteDatabase {
+        site: &site,
+        name: &name,
+        username: &name
+    })
+    .await?;
+    let duplicate = mcp(&app, Some(&admin.plain_text), setup()).await.json();
+    assert_eq!(duplicate["result"]["isError"], true);
+    queue.assert_pushed_times::<app::jobs::SetUpSite>(1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_deploy_waits_for_a_command_to_finish(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 1).await?;
+    let token = AccessToken::issue(&user, "deploy", TokenScope::Deploy).await?;
+    let mut remote = support::FakeRemote::new();
+    let pause = remote.pause("site.command");
+    remote.install(&app);
+    let command = mcp(
+        &app,
+        Some(&token.plain_text),
+        call("run_command", json!({"site_id":site.id,"command":"migrate:status"})),
+    );
+    tokio::pin!(command);
+    tokio::select! {
+        _ = &mut command => panic!("command did not pause"),
+        () = pause.started.notified() => {}
+    }
+
+    let deploy = || {
+        mcp(
+            &app,
+            Some(&token.plain_text),
+            call("deploy_site", json!({"site_id":site.id,"sha":releases[0].sha})),
+        )
+    };
+    assert_eq!(deploy().await.json()["result"]["isError"], true);
+    queue.assert_nothing_pushed();
+    pause.resume.notify_one();
+    assert_eq!(command.await.json()["result"]["isError"], false);
+    assert_eq!(deploy().await.json()["result"]["isError"], false);
+    queue.assert_pushed_times::<app::jobs::RunDeployment>(1);
     Ok(())
 }
