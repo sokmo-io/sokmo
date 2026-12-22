@@ -7,9 +7,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use app::models::{
-    AccessToken, ActorType, AuditLog, Deployment, DeploymentStatus, DeploymentStep, HealthCheck, Server, ServerStatus,
-    Site, SiteStatus, StepStatus, Team, TokenScope, User,
+    AccessToken, ActorType, AuditLog, Deployment, DeploymentStatus, DeploymentStep, HealthCheck, Project, Server,
+    ServerStatus, SetupStatus, Site, SiteStatus, StepStatus, Team, TokenScope, User,
 };
+use app::notifications::SiteMonitor;
 use laravel::db;
 use laravel::model::{create, update};
 use laravel::queue;
@@ -165,6 +166,85 @@ async fn poll(app: &Application, user: &User, path: &str, props: &str, since: &s
         .await;
     response.assert_ok();
     response.json()
+}
+
+/// What the page needs to group the rows and to say what is wrong.
+#[laravel::test]
+async fn the_sites_list_says_what_is_wrong(app: Application) -> laravel::Result<()> {
+    app.travel_to("2026-12-19T12:00:00Z".parse::<Timestamp>()?);
+    let since: Timestamp = "2026-12-19T11:20:00Z".parse()?;
+    let (user, team) = support::owner().await?;
+    let (_, other_team) = support::owner().await?;
+    let shop = create!(Project {
+        team: &team,
+        name: "Shop"
+    })
+    .await?;
+    let server = Server::factory().recycle(&team).create().name("web-1").await?;
+    let silent = async |team: &Team, name: &str, failures: i32| {
+        Server::factory()
+            .recycle(team)
+            .create()
+            .name(name)
+            .metrics_failures(failures)
+            .metrics_failed_at(since)
+            .await
+    };
+    let unreachable = silent(&team, "web-2", 2).await?;
+    silent(&team, "web-3", 1).await?;
+    silent(&other_team, "web-4", 2).await?;
+    let site = |domain: &'static str, port: i32| {
+        Site::factory()
+            .recycle(&team)
+            .recycle(&server)
+            .create()
+            .domain(domain)
+            .port(port)
+    };
+    let down = site("a.example.com", 9001)
+        .status(SiteStatus::Down)
+        .project_id(shop.id)
+        .await?;
+    let up = site("b.example.com", 9002).status(SiteStatus::Up).await?;
+    site("c.example.com", 9003)
+        .status(SiteStatus::Waiting)
+        .setup_status(SetupStatus::Failed)
+        .await?;
+    for site in [&down, &up] {
+        create!(SiteMonitor {
+            site_id: site.id,
+            down_since: Some(since),
+        })
+        .await?;
+    }
+
+    let servers = json!([{ "id": unreachable.public_id, "name": "web-2", "since": "2026-12-19T11:20:00Z" }]);
+    app.get("/sites")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .has_count("sites", 3)
+        .equals("sites.0.project_id", shop.public_id)
+        .equals("sites.0.down_since", "2026-12-19T11:20:00Z")
+        .equals("sites.0.setup_failed", false)
+        // An outage that ended is not one.
+        .missing("sites.1.down_since")
+        .equals("sites.2.setup_failed", true)
+        .equals("unreachable_servers", servers.clone());
+
+    // The page's poll asks for the servers too, because sites do not change when a server goes silent.
+    let page = poll(
+        &app,
+        &user,
+        "/sites",
+        "sites,unreachable_servers",
+        "2026-12-19T12:00:00Z",
+    )
+    .await;
+    assert_eq!(page["props"]["unreachable_servers"], servers);
+
+    Ok(())
 }
 
 #[laravel::test]

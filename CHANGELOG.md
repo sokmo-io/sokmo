@@ -34,6 +34,13 @@ start with your words first. The menu next to a site's name lists the sites of t
 more there are. With more than ten sites, the site filter on Deploys is a field you type in. Search in the Diary also
 finds a site by its name.
 
+The Sites page stays tidy with hundreds of sites. From 11 sites it has groups, by project or by server, and with more than
+50 they start closed: one line with the name, the number of sites and how many are down. Pick another grouping, or none;
+your choice and the groups you open stay on your device, and the grouping is in the address. "Needs a look" above the
+groups names what is wrong, and an unreachable server is one line, not one for each of its sites. Search and filters look
+inside closed groups too, and Select can take a whole group. When you go back to the page from a site, your search and
+filters are still there. With 10 sites or fewer nothing changes.
+
 See which Rust or Go version built a release: on the deploy page, on the site page for the live release, before a rollback
 and over MCP. The build workflow now writes it into the release. Workflows you already use keep working and show no
 version until you add one line. See [Rust, Go and PHP versions](docs/build-versions.md), which also says how to pin and
