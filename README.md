@@ -40,6 +40,7 @@
 
 **Servers**
 - Connect a server with one install command. Sokmo detects the provider, checks the machine, and confirms you can still log in before it turns password login off.
+- Or let Sokmo create a droplet in your own DigitalOcean account. You pick the region and size and see the monthly price first; the droplet then connects itself.
 - Eight repeatable setup steps: packages, a locked-down login account, key-only SSH, PostgreSQL 17, 18 or 19 with automatic minor updates, a firewall with fail2ban, Caddy with automatic HTTPS, and the Sokmo agent.
 - Server roles: **App + database** on one machine, or separate **App** and **Database** servers on a private network.
 - Per-server alerts for sustained high CPU load, high memory use and low disk space, with a message on recovery.

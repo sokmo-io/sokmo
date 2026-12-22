@@ -7,6 +7,13 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Create a server without leaving the panel. Connect your DigitalOcean account once with a token that has only the scopes
+the panel lists, then pick a region, a size and an Ubuntu version under Servers > Add a server > Create a droplet. The
+panel shows the monthly price before anything is created. The new droplet connects itself. Setup then starts right away
+if you own the team and saved an SSH key; otherwise Sokmo first asks how you can get back in. Pressing twice, or a lost
+answer, never makes a second droplet. DigitalOcean bills you for it, and removing a server from Sokmo does not delete the
+droplet.
+
 Menus, lists and tooltips grow out of the button that opened them, open upwards when there is no room below, and leave as
 smoothly as they came. A dialog keeps its text until it is gone, and you can already click the page or open the next one
 while it closes. Search and anything opened with a key still appear at once.
