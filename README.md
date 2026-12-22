@@ -38,10 +38,6 @@
 
 ## Features
 
-<p align="center">
-  <img src="docs/images/overview.png" alt="Fleet overview: one site is down and named at the top, with counts of sites up and deploys today, site health by server and runtime, the Diary, and charts of response time, failed checks and deploys per day" width="900">
-</p>
-
 **Servers**
 - Connect a server with one install command. Sokmo detects the provider, checks the machine, and confirms you can still log in before it turns password login off.
 - Eight repeatable setup steps: packages, a locked-down login account, key-only SSH, PostgreSQL 17, 18 or 19 with automatic minor updates, a firewall with fail2ban, Caddy with automatic HTTPS, and the Sokmo agent.
@@ -77,10 +73,6 @@ git push ─▶ GitHub Actions builds the release ─▶ Sokmo downloads and ver
                                                            ├─ healthy: the release is live
                                                            └─ failing: roll back to the last good release
 ```
-
-<p align="center">
-  <img src="docs/images/deploy.png" alt="A deploy that failed its health check: the steps from download to rollback, the release that is serving again, and the log with the failing answers" width="900">
-</p>
 
 The build workflows for Laravel for Rust and Go apps are in [`ops/github-actions/`](ops/github-actions/). Every script and template Sokmo runs on a server is in [`ops/`](ops/README.md), readable and runnable by hand. [`docs/architecture.md`](docs/architecture.md) explains how the panel, the agent and the servers fit together.
 
