@@ -42,6 +42,7 @@ import {
     exactBytes,
     formatBytes,
     formatDuration,
+    formatList,
     formatLoad,
     formatMemory,
     formatPercent,
@@ -1248,10 +1249,7 @@ function OpenAlerts({ alerts }: { alerts: string[] }) {
     const names = alerts.map((name, i) => (i ? name.replace(/^(Memory|Disk)/, (word) => word.toLowerCase()) : name));
     const several = names.length > 1;
     return (
-        <Banner
-            tone="warning"
-            title={`${new Intl.ListFormat('en').format(names)} ${several ? 'need' : 'needs'} a look`}
-        >
+        <Banner tone="warning" title={`${formatList(names)} ${several ? 'need' : 'needs'} a look`}>
             {several ? 'They went past the limits' : 'It went past the limit'} set for this server. Health below shows
             the latest readings.
         </Banner>
