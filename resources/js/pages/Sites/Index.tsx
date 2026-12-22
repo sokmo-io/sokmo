@@ -12,7 +12,7 @@ import { RuntimeMark, runtimeName } from '@/components/icons/Chips';
 import { SiteMark } from '@/components/SiteMark';
 import { control } from '@/components/Field';
 import { Ident } from '@/components/Ident';
-import { Kbd } from '@/components/Kbd';
+import { Keys } from '@/components/Kbd';
 import { PageHeader } from '@/components/PageHeader';
 import { useCurrentProject } from '@/components/ProjectSwitcher';
 import { Pulse } from '@/components/Pulse';
@@ -24,10 +24,12 @@ import { useChangedKeys } from '@/hooks/useChanges';
 import { useHotkey, useListNav } from '@/hooks/useHotkeys';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { usePersistentChoice } from '@/hooks/usePersistentChoice';
+import { useRovingFocus } from '@/hooks/useRovingFocus';
 import { useUrlState } from '@/hooks/useUrlState';
 import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
 import { formatNumber, plural } from '@/lib/format';
+import { ariaKeys } from '@/lib/hotkeys';
 import { lookFor, siteStatus } from '@/lib/status';
 import type { SiteRow, SiteStatus } from '@/types/models';
 import type { SitesIndexPageProps } from '@/types/pages';
@@ -121,6 +123,7 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
     }, [sites, server]);
 
     const statusFilter = (filters.some((f) => f.value === status) ? status : 'all') as StatusFilter;
+    const statusRow = useRovingFocus(statusFilter);
     const sortKey = urlSort ? (sortKeys.find((key) => key === urlSort) ?? 'problems') : savedSort;
 
     function setSort(next: SortKey) {
@@ -207,18 +210,20 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
                                         }
                                     }}
                                     placeholder="Search by name, domain, server or SHA"
-                                    aria-keyshortcuts="/"
+                                    aria-keyshortcuts={ariaKeys('/')}
                                     autoComplete="off"
                                     autoCapitalize="none"
                                     spellCheck={false}
                                     className={cn(control, 'pr-8 pl-8 text-ellipsis max-sm:pr-2.5')}
                                 />
-                                <Kbd className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 pointer-coarse:hidden max-sm:hidden">
-                                    /
-                                </Kbd>
+                                <Keys
+                                    keys="/"
+                                    className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 pointer-coarse:hidden max-sm:hidden"
+                                />
                             </label>
                             <div
-                                role="group"
+                                {...statusRow.row}
+                                role="toolbar"
                                 aria-label="Filter by status"
                                 className="flex max-w-full items-center gap-0.5 flex-wrap rounded-md border border-line bg-sunken p-0.5 max-sm:w-full"
                             >
@@ -232,6 +237,7 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
                                     .map((filter) => (
                                         <button
                                             key={filter.value}
+                                            {...statusRow.item(filter.value)}
                                             type="button"
                                             aria-pressed={statusFilter === filter.value}
                                             onClick={() => setStatusRaw(filter.value)}
@@ -399,7 +405,7 @@ function SortHead({ value, label, align = 'left', sortKey, onSort }: SortHeadPro
             aria-label={response ? name : undefined}
             title={response ? undefined : hint}
             className={cn(
-                'group/sort inline-flex items-center gap-1 rounded-sm tracking-[inherit] whitespace-nowrap uppercase hover:text-fg',
+                'group/sort inline-flex items-center gap-1 -my-1.5 min-h-6 rounded-sm pointer-coarse:-my-2.5 pointer-coarse:py-2.5 tracking-[inherit] whitespace-nowrap uppercase hover:text-fg',
                 // The hidden arrow goes before the label, so the label lines up with its numbers.
                 align === 'right' && 'flex-row-reverse justify-self-end',
                 on && 'font-medium text-fg',
@@ -540,7 +546,8 @@ function SiteLine({ site, columns, hasPulse, canDeploy, changed, onDeploy, ...ke
                                     kind="sha"
                                     value={site.release_sha}
                                     repo={site.repository}
-                                    className="shrink-0"
+                                    // No room for the icons on a tablet; the site's page has them.
+                                    className="shrink-0 pointer-coarse:max-xl:[&>:is(a,button)]:hidden"
                                 />
                             </span>
                         </>

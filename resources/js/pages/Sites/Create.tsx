@@ -464,12 +464,17 @@ export default function SitesCreate({
                             />
                             <div className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
                                 <span className="font-mono text-fg [overflow-wrap:anywhere]">{repository}</span>
-                                <Button variant="default" size="sm" onClick={() => set('repository', '')}>
+                                <Button
+                                    variant="default"
+                                    size="sm"
+                                    aria-describedby={errors.repository ? 'repository-error' : undefined}
+                                    onClick={() => set('repository', '')}
+                                >
                                     Change repository
                                 </Button>
                             </div>
                             {errors.repository && (
-                                <p role="alert" className="text-xs text-danger-fg">
+                                <p id="repository-error" role="alert" className="text-xs text-danger-fg">
                                     {errors.repository}
                                 </p>
                             )}
@@ -659,7 +664,12 @@ export default function SitesCreate({
                             </Field>
 
                             {server && (
-                                <fieldset className="grid min-w-0 gap-2">
+                                <fieldset
+                                    className="grid min-w-0 gap-2"
+                                    aria-describedby={
+                                        errors.database || errors.database_server_id ? 'database-error' : undefined
+                                    }
+                                >
                                     <legend className="mb-2 text-[12.5px] font-medium text-fg">Database</legend>
                                     <div className="flex flex-col gap-2 sm:flex-row">
                                         {(
@@ -723,7 +733,7 @@ export default function SitesCreate({
                                         </>
                                     )}
                                     {(errors.database || errors.database_server_id) && (
-                                        <p role="alert" className="text-ui text-danger-fg">
+                                        <p id="database-error" role="alert" className="text-ui text-danger-fg">
                                             {errors.database ?? errors.database_server_id}
                                         </p>
                                     )}

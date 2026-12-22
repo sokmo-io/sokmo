@@ -1,12 +1,12 @@
 import { useEffect, type RefObject } from 'react';
 
-/** Closes a menu that opens in place: on Escape, which returns focus to its button, or a click anywhere else. */
+/** Closes a menu that opens in place: on Escape, which returns focus to its button, or when a click or Tab leaves it. */
 export function useDismiss(ref: RefObject<HTMLElement | null>, open: boolean, close: () => void) {
     useEffect(() => {
         if (!open) {
             return;
         }
-        const onPointer = (event: PointerEvent) => {
+        const onLeave = (event: Event) => {
             if (!ref.current?.contains(event.target as Node)) {
                 close();
             }
@@ -18,10 +18,12 @@ export function useDismiss(ref: RefObject<HTMLElement | null>, open: boolean, cl
                 ref.current?.querySelector<HTMLElement>('button')?.focus();
             }
         };
-        document.addEventListener('pointerdown', onPointer);
+        document.addEventListener('pointerdown', onLeave);
+        document.addEventListener('focusin', onLeave);
         document.addEventListener('keydown', onKey);
         return () => {
-            document.removeEventListener('pointerdown', onPointer);
+            document.removeEventListener('pointerdown', onLeave);
+            document.removeEventListener('focusin', onLeave);
             document.removeEventListener('keydown', onKey);
         };
     }, [ref, open, close]);

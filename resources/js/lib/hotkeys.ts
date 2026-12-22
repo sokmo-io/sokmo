@@ -3,7 +3,8 @@
  * and two-key sequences ("g s"). Pages register what they offer while they
  * are shown; the `?` sheet lists whatever is registered, so it never shows a
  * shortcut that does nothing here. Keys are ignored while typing in a field,
- * with a modifier held (except Shift for "?"), or while a dialog is open.
+ * with a modifier held (except Shift for "?"), or while a dialog or menu is
+ * open. People who use speech control can turn them all off.
  */
 
 export type HotkeyGroup = 'General' | 'Go to' | 'Lists' | 'This site' | 'This page';
@@ -21,12 +22,24 @@ export interface Hotkey {
 
 const registry = new Map<number, Hotkey>();
 const listeners = new Set<() => void>();
+let on = true;
 let nextId = 1;
 let snapshot: Hotkey[] = [];
 
 function changed(): void {
     snapshot = [...registry.values()];
     listeners.forEach((listener) => listener());
+}
+
+/** Turns the keys on or off. Off, they do nothing and nothing offers them; ⌘K and ⌘B stay. */
+export function setHotkeysOn(next: boolean): void {
+    on = next;
+    pending = null;
+    changed();
+}
+
+export function hotkeysOnSnapshot(): boolean {
+    return on;
 }
 
 export function registerHotkey(hotkey: Omit<Hotkey, 'id'>): () => void {
@@ -71,10 +84,10 @@ const SEQUENCE_MS = 1200;
 
 /** The one keydown handler. Installed once by the layout. */
 export function dispatchHotkey(event: KeyboardEvent): void {
-    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.isComposing) {
+    if (!on || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.isComposing) {
         return;
     }
-    if (isTyping(event.target) || document.querySelector('dialog[open]')) {
+    if (isTyping(event.target) || document.querySelector('dialog[open], [role="menu"]')) {
         pending = null;
         return;
     }
@@ -136,10 +149,10 @@ export function keyCaps(keys: string): string[] {
 
 /** "Deploy now · D", for a button's title. */
 export function withShortcut(label: string, keys: string): string {
-    return `${label} · ${keyCaps(keys).join(' then ')}`;
+    return on ? `${label} · ${keyCaps(keys).join(' then ')}` : label;
 }
 
 /** The aria-keyshortcuts value: "g s" → "G S" is not valid, so sequences are left out. */
 export function ariaKeys(keys: string): string | undefined {
-    return keys.includes(' ') ? undefined : keyCaps(keys)[0];
+    return !on || keys.includes(' ') ? undefined : keyCaps(keys)[0];
 }

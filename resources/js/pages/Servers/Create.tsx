@@ -11,7 +11,7 @@ import { router, useHttp, usePage } from '@inertiajs/react';
 import { useRef, useState } from 'react';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
-import { Field, Select, TextInput } from '@/components/Field';
+import { Field, Select, TextInput, ValidationMessage } from '@/components/Field';
 import { PageHeader } from '@/components/PageHeader';
 import { handoff, type InstallCommand } from '@/lib/installCommand';
 
@@ -143,6 +143,8 @@ export default function ServersCreate({ postgres_versions, postgres_default }: S
                             <div
                                 role="radiogroup"
                                 aria-label="Server provider"
+                                aria-invalid={form.errors.provider ? true : undefined}
+                                aria-describedby={form.errors.provider ? 'provider-error' : undefined}
                                 className="grid grid-cols-3 gap-2 sm:grid-cols-4 xl:grid-cols-6"
                             >
                                 {providerChoices.map((choice) => (
@@ -164,7 +166,9 @@ export default function ServersCreate({ postgres_versions, postgres_default }: S
                                 ))}
                             </div>
                             {form.errors.provider && (
-                                <p className="mt-1.5 text-ui text-danger-fg">{form.errors.provider}</p>
+                                <div className="mt-1.5">
+                                    <ValidationMessage id="provider-error">{form.errors.provider}</ValidationMessage>
+                                </div>
                             )}
                         </fieldset>
                         <Field label="Name (optional)" error={form.errors.name}>
@@ -182,7 +186,7 @@ export default function ServersCreate({ postgres_versions, postgres_default }: S
                         </Field>
                         {form.data.role !== 'app' && (
                             <details open={form.errors.postgres_version ? true : undefined}>
-                                <summary className="cursor-pointer text-ui text-fg-2">Advanced</summary>
+                                <summary className="cursor-pointer py-1 text-ui text-fg-2">Advanced</summary>
                                 <Field className="mt-3" label="PostgreSQL version" error={form.errors.postgres_version}>
                                     {({ id, invalid, describedBy }) => (
                                         <Select

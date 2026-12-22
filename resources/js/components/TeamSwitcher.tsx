@@ -6,6 +6,7 @@ import { useCallback, useId, useRef, useState, type FormEvent } from 'react';
 import { Check, ChevronsUpDown, Plus } from '@/components/icons';
 
 import { useDismiss } from '@/hooks/useDismiss';
+import { useRovingFocus } from '@/hooks/useRovingFocus';
 import { cn } from '@/lib/cn';
 import { initials } from '@/lib/format';
 import type { PublicId } from '@/types/models';
@@ -46,6 +47,7 @@ export function TeamSwitcher({ rail, tip }: TeamSwitcherProps) {
     const rootRef = useRef<HTMLDivElement>(null);
 
     const close = useCallback(() => setOpen(false), []);
+    const { row, item } = useRovingFocus(team?.id ?? '');
     useDismiss(rootRef, open && !rail, close);
 
     if (!team) {
@@ -81,6 +83,7 @@ export function TeamSwitcher({ rail, tip }: TeamSwitcherProps) {
                         <li key={option.id}>
                             <button
                                 type="button"
+                                {...item(option.id)}
                                 onClick={() => switchTo(option.id)}
                                 aria-current={current ? 'true' : undefined}
                                 disabled={switching !== null}
@@ -107,6 +110,7 @@ export function TeamSwitcher({ rail, tip }: TeamSwitcherProps) {
             <FormAlert messages={[error]} />
             <Link
                 href="/settings/team"
+                {...item('members')}
                 onClick={() => setOpen(false)}
                 className="flex min-h-9 items-center rounded-md px-2 text-ui text-fg-2 hover:bg-hover"
             >
@@ -114,6 +118,7 @@ export function TeamSwitcher({ rail, tip }: TeamSwitcherProps) {
             </Link>
             <button
                 type="button"
+                {...item('new')}
                 onClick={() => {
                     setOpen(false);
                     setCreating(true);
@@ -145,9 +150,10 @@ export function TeamSwitcher({ rail, tip }: TeamSwitcherProps) {
                     </Dialog>
                 </div>
             ) : (
-                <div ref={rootRef} className="relative mx-2 flex flex-col">
+                <div ref={rootRef} {...row} className="relative mx-2 flex flex-col">
                     <button
                         type="button"
+                        data-roving=""
                         onClick={() => setOpen((value) => !value)}
                         aria-expanded={open}
                         aria-controls={menuId}

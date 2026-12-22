@@ -1,4 +1,5 @@
 use laravel::db;
+use laravel::head::{self, Head};
 use laravel::inertia::{self, Page, props};
 use laravel::model::{create, joined, update};
 use laravel::prelude::*;
@@ -18,6 +19,7 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
         .into_iter()
         .map(|member| serde_json::json!({"name":member.model.name,"role":member.join.role}))
         .collect();
+    head::merge(Head::new().title("Team"));
     Ok(inertia::render("Settings/Team", props! {members}))
 }
 

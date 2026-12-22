@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 
 import { cn } from '@/lib/cn';
-import { trapTab } from '@/lib/focus';
+import { returnFocus, trapTab } from '@/lib/focus';
 import type { IconSource } from './Icon';
 import { X } from './icons';
 
@@ -27,7 +27,7 @@ interface DialogProps {
 /**
  * A modal on the native <dialog> element. showModal() makes the rest of the
  * page inert, so focus stays inside; Escape closes it; focus goes back to
- * whatever opened it. The first element marked data-autofocus gets focus.
+ * whatever opened it, or near it when that is gone. The first element marked data-autofocus gets focus.
  */
 export function Dialog({
     open,
@@ -62,13 +62,23 @@ export function Dialog({
             dialog.querySelector<HTMLElement>('[data-autofocus]')?.focus({ preventScroll: true });
         } else if (!open && dialog.open) {
             dialog.close();
-            returnTo.current?.focus({ preventScroll: true });
+            returnFocus(returnTo.current);
         }
         if (!open) {
             const timer = window.setTimeout(() => setShown(false), EXIT_MS);
             return () => window.clearTimeout(timer);
         }
     }, [open]);
+
+    // A dialog that is removed while open never closes, so the browser does not give focus back.
+    const wasOpen = useRef(open);
+    wasOpen.current = open;
+    useEffect(
+        () => () => {
+            if (wasOpen.current) returnFocus(returnTo.current);
+        },
+        [],
+    );
 
     return (
         <dialog

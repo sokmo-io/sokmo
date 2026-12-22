@@ -1,3 +1,4 @@
+import { useHotkeysOn } from '@/hooks/useHotkeys';
 import { cn } from '@/lib/cn';
 import { keyCaps } from '@/lib/hotkeys';
 
@@ -15,8 +16,9 @@ export function Kbd({ children, className }: { children: string; className?: str
     );
 }
 
-/** A key or sequence as caps: "g s" → [G] [S]. */
+/** A key or sequence as caps: "g s" → [G] [S]. Nothing while the shortcuts are off. */
 export function Keys({ keys, className }: { keys: string; className?: string }) {
+    if (!useHotkeysOn()) return null;
     return (
         <span className={cn('inline-flex shrink-0 items-center gap-1', className)} aria-hidden="true">
             {keyCaps(keys).map((cap, index) => (

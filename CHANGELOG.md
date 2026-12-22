@@ -7,6 +7,11 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+The keyboard never loses its place. A new page starts at its title, a closed dialog goes back to the button that opened
+it, and after a delete focus moves to the next row. Tabs, filters and log tools are one Tab stop: use the arrow keys, Home
+and End inside them. Charts show a focus ring. Single-key shortcuts can be turned off in the shortcut list (`?`). A busy
+button keeps its width and shows a spinner only when the work takes a moment, and small controls are easier to hit.
+
 Group servers by project and switch between products on the overview, Sites, Servers and Deploys.
 Sites can only use database servers in their own project. Existing servers start in Default.
 

@@ -1187,7 +1187,10 @@ function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days: DeployDay[
             <MetricCard
                 key="deploys"
                 title={
-                    <Link href="/deployments" className="hover:text-fg hover:underline">
+                    <Link
+                        href="/deployments"
+                        className="-my-1 inline-flex min-h-6 items-center hover:text-fg hover:underline"
+                    >
                         Deploys per day
                     </Link>
                 }

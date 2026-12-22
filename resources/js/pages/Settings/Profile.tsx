@@ -24,7 +24,7 @@ export default function Profile({ two_factor, ssh_key_count, activity }: Profile
     const passwordRef = useRef<HTMLFormElement>(null);
     const focusName = useFocusFirstError(nameRef, profile.errors);
     const focusPassword = useFocusFirstError(passwordRef, password.errors);
-    const row = 'flex items-center justify-between gap-3 text-fg hover:underline';
+    const row = 'flex min-h-6 items-center justify-between gap-3 text-fg hover:underline';
     return (
         <SettingsLayout title="Profile">
             <FormLayout

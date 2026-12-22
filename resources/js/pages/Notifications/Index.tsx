@@ -769,7 +769,12 @@ function AddChannel({ types, eventTypes, signal, onClose }: AddChannelProps) {
                 noValidate
                 className="flex max-w-3xl flex-col gap-5 px-4 pt-1 pb-4"
             >
-                <fieldset className="flex flex-col gap-1.5">
+                <fieldset
+                    role="radiogroup"
+                    className="flex flex-col gap-1.5"
+                    aria-invalid={errors.type ? true : undefined}
+                    aria-describedby={errors.type ? 'channel-type-error' : undefined}
+                >
                     <legend className="mb-1.5 text-[12.5px] font-medium">Where to</legend>
                     <div className="flex flex-wrap gap-1.5">
                         {types.map((type) => (
@@ -793,7 +798,7 @@ function AddChannel({ types, eventTypes, signal, onClose }: AddChannelProps) {
                             </label>
                         ))}
                     </div>
-                    {errors.type && <ValidationMessage>{errors.type}</ValidationMessage>}
+                    {errors.type && <ValidationMessage id="channel-type-error">{errors.type}</ValidationMessage>}
                 </fieldset>
 
                 <Field label="Name" hint="So you can tell channels apart." error={errors.name}>

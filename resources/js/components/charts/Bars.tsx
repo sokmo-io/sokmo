@@ -64,7 +64,7 @@ export function Bars({
                     );
                     setHover(Math.max(0, Math.min(index, data.length - 1)));
                 }}
-                className="relative flex touch-pan-y items-end rounded-sm outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--color-ring)"
+                className="relative flex touch-pan-y items-end rounded-sm"
                 style={{ height, gap, maxWidth: barMax && (barMax + gap) * data.length - gap }}
             >
                 {data.map((d, i) => {

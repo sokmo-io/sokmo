@@ -1,12 +1,21 @@
 import { ActionBar } from '@/components/ActionBar';
 import { useSyncExternalStore } from 'react';
 
-import { useRegisteredHotkeys } from '@/hooks/useHotkeys';
+import { useHotkeysOn, useRegisteredHotkeys } from '@/hooks/useHotkeys';
+import { usePersistentChoice } from '@/hooks/usePersistentChoice';
 import type { Hotkey, HotkeyGroup } from '@/lib/hotkeys';
 
+import { CheckboxCard } from './Checkbox';
 import { useShortcutLabel } from './CommandPalette';
 import { Dialog } from './Dialog';
 import { Kbd, Keys } from './Kbd';
+
+const choices = ['on', 'off'] as const;
+
+/** Whether this browser runs the single-key shortcuts. */
+export function useShortcutsChoice() {
+    return usePersistentChoice('sokmo:shortcuts', choices, 'on');
+}
 
 let open = false;
 const listeners = new Set<() => void>();
@@ -34,6 +43,8 @@ export function ShortcutSheet() {
     const isOpen = useSheetOpen();
     const hotkeys = useRegisteredHotkeys();
     const palette = useShortcutLabel();
+    const on = useHotkeysOn();
+    const [, setChoice] = useShortcutsChoice();
 
     // One row per key: a page's key hides a global one with the same keys.
     const seen = new Set<string>();
@@ -48,16 +59,20 @@ export function ShortcutSheet() {
     const groups = order
         .map((group) => ({
             group,
-            rows: shown.filter((hotkey) => hotkey.group === group).sort((a, b) => a.id - b.id),
+            rows: (on ? shown : []).filter((hotkey) => hotkey.group === group).sort((a, b) => a.id - b.id),
         }))
-        .filter((section) => section.rows.length > 0);
+        .filter(({ group, rows }) => rows.length > 0 || (group === 'General' && palette));
 
     return (
         <Dialog
             open={isOpen}
             onClose={() => setShortcutSheet(false)}
             title="Keyboard shortcuts"
-            description="Single keys work anywhere outside a text field. For “G then S”, press G, let go, then S."
+            description={
+                on
+                    ? 'Single keys work anywhere outside a text field. For “G then S”, press G, let go, then S.'
+                    : 'Single-key shortcuts are off in this browser.'
+            }
             className="w-[min(560px,calc(100vw-2rem))]"
         >
             <div className="grid grid-cols-1 gap-x-8 gap-y-5 sm:grid-cols-2">
@@ -93,6 +108,13 @@ export function ShortcutSheet() {
                     </section>
                 ))}
             </div>
+            <CheckboxCard
+                checked={on}
+                onCheckedChange={(checked) => setChoice(checked ? 'on' : 'off')}
+                label="Use single-key shortcuts"
+                description="Turn this off if you use speech control or press keys by accident."
+                className="text-[12.5px]"
+            />
             <ActionBar>
                 <button
                     type="button"

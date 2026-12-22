@@ -132,3 +132,21 @@ async fn settings_opens_the_profile(app: Application) -> laravel::Result<()> {
         .assert_redirect_to("/settings/profile");
     Ok(())
 }
+
+#[laravel::test]
+async fn every_settings_page_has_its_own_title(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_role(TeamRole::Owner).create().await?;
+    for (path, title) in [
+        ("/settings/profile", "Profile"),
+        ("/settings/team", "Team"),
+        ("/settings/about", "About"),
+        ("/audit", "Diary"),
+    ] {
+        app.get(path)
+            .acting_as(&user)
+            .await
+            .assert_ok()
+            .assert_see(&format!("<title data-inertia=\"title\">{title}"));
+    }
+    Ok(())
+}
