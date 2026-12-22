@@ -151,13 +151,13 @@ async fn the_three_scripts_run_on_stdin_and_fill_one_snapshot(app: Application) 
 }
 
 #[laravel::test]
-async fn a_measurement_tells_which_ubuntu_a_server_runs(app: Application) -> laravel::Result<()> {
+async fn a_measurement_tells_which_ubuntu_a_server_runs_and_where_it_stands(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
     let runner = support::FakeRemote::new().install(&app);
     answer(
         &runner,
         "health.reboot_required",
-        &format!("{REBOOT}os_version=26.04\n"),
+        &format!("{REBOOT}os_version=26.04\nregion=FSN1-dc14\n"),
     );
     healthy(&runner, &disk(42, 29 * GB, None));
     let server = Server::factory().create().await?;
@@ -166,10 +166,20 @@ async fn a_measurement_tells_which_ubuntu_a_server_runs(app: Application) -> lar
         .await
         .assert_succeeded();
 
-    assert_eq!(
-        Server::find_or_fail(server.id).await?.os_version.as_deref(),
-        Some("26.04")
-    );
+    let server = Server::find_or_fail(server.id).await?;
+    assert_eq!(server.os_version.as_deref(), Some("26.04"));
+    assert_eq!(server.region.as_deref(), Some("fsn1-dc14"));
+
+    // Both stay when a later report does not say them, and a cloud's empty word is no place.
+    let runner = support::FakeRemote::new().install(&app);
+    answer(&runner, "health.reboot_required", &format!("{REBOOT}region=nova\n"));
+    healthy(&runner, &disk(42, 29 * GB, None));
+    app.job(CollectServerMetrics { server: server.clone() })
+        .await
+        .assert_succeeded();
+    let server = Server::find_or_fail(server.id).await?;
+    assert_eq!(server.os_version.as_deref(), Some("26.04"));
+    assert_eq!(server.region.as_deref(), Some("fsn1-dc14"));
     Ok(())
 }
 

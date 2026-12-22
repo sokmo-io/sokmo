@@ -13,10 +13,12 @@ server, with a number only where something needs a look; the main menu folds to 
 other pages if you had it open. On a phone or tablet they are tabs.
 
 The overview starts with one sentence about the server and the one thing to do: which site is down, slow or failed its
-last deploy, that no reading came for a while, or that all is well. Under it stands what the server is: Ubuntu, web
-server, agent, cores, memory and disk, provider, uptime, and its price where Sokmo made it. Load, CPU, memory and disk
-are four lines on one time: point at one and the others show the same moment. Beside them stands what the server
-carries: sites by language, databases, how many are backed up, and queue workers. Then every site as a mark, with the
+last deploy, that no reading came for a while, or that all is well. Under it load, CPU,
+memory and disk are four lines on one time: point at one and the others show the same moment. Beside them, from the top
+of the page, stands what the server carries: sites by language, databases, how many are backed up, and queue workers. The
+same card says what the server is: Ubuntu, web server, agent, cores, memory and disk, provider, the city it stands in
+with the flag of its country, its price where Sokmo made it, and uptime. The server knows its place from its provider;
+you type nothing. Then every site as a mark, with the
 names of those that need a look, how fast they answer, and the deploys of the last 14 days. The overview of the team
 also shows the use of its servers, answer times and deploys. When the disk fills steadily, the page says around which day it is full; without at least
 three days of steady growth it does not guess. The words beside the name, such as "Works, 1 site is slow", are the same on every page, and the

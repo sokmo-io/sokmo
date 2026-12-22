@@ -9,7 +9,7 @@ import { Reaction, Who } from '@/components/notifications/Outages';
 import { waitingName } from '@/components/ServerUpdates';
 import { Time } from '@/components/Time';
 import { usePermissions } from '@/hooks/usePermissions';
-import { cn } from '@/lib/cn';
+import { StatusMark } from '@/components/StatusLed';
 import { formatBytes, formatLatency, formatList, formatNumber, formatPercent, plural, pluralWord } from '@/lib/format';
 import { tabHref } from '@/lib/serverParts';
 import { restartsNeeded } from '@/lib/serverRestarts';
@@ -232,20 +232,18 @@ export function Answer({
         <Card
             as="section"
             aria-labelledby="answer-title"
-            className={cn(
-                'flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-4 sm:px-5',
-                answer.look.tone === 'bad' && 'border-danger-line',
-                answer.look.tone === 'warn' && 'border-attention-line',
-            )}
+            tone={answer.look.tone === 'bad' ? 'danger' : answer.look.tone === 'warn' ? 'attention' : 'default'}
+            className="flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-4 sm:px-5"
         >
             <div className="min-w-0 flex-[1_1_20rem]">
                 <h2
                     id="answer-title"
-                    className="text-[17px] leading-6 font-semibold tracking-[-0.01em] text-balance text-fg [overflow-wrap:anywhere]"
+                    className="flex items-start gap-2.5 text-[17px] leading-6 font-semibold tracking-[-0.01em] text-balance text-fg [overflow-wrap:anywhere]"
                 >
-                    {answer.sentence}
+                    <StatusMark tone={answer.look.tone} size={14} className="mt-[5px]" />
+                    <span className="min-w-0">{answer.sentence}</span>
                 </h2>
-                <p className="mt-1 max-w-[80ch] text-ui leading-relaxed text-pretty text-fg-muted empty:hidden [overflow-wrap:anywhere]">
+                <p className="mt-1 max-w-[80ch] pl-6 text-ui leading-relaxed text-pretty text-fg-muted empty:hidden [overflow-wrap:anywhere]">
                     {detail}
                     {trouble && trouble !== 'silent' && restart.server && (
                         <span className="mt-1 block">{restartLine('It also needs a')}</span>

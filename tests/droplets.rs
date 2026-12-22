@@ -314,6 +314,7 @@ async fn a_new_droplet_connects_itself_and_setup_starts(app: Application) -> lar
     let page = format!("/servers/{}", server.public_id);
     assert_eq!(server.status, ServerStatus::Waiting);
     assert_eq!(server.size_label, "1024 MB · 1 vCPU · 25 GB");
+    assert!(server.region.is_some());
     assert_eq!(cloud.asked(), 0, "the job asks, not the request");
     queue.assert_pushed_times::<CreateDroplet>(1);
 

@@ -149,6 +149,7 @@ struct ServerDetail {
     status: ServerStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     os_version: Option<String>,
+    region: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     unreachable_since: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -718,6 +719,7 @@ impl ServerDetail {
             agent_error: server.agent_error,
             agent_version: server.agent_version,
             os_version: server.os_version,
+            region: server.region,
             agent_update_error: server.agent_update_error,
             tuning_error: server.tuning_error,
             reboot_window: server.reboot_window,
