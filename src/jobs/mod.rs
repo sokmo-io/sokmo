@@ -28,21 +28,33 @@ mod tests {
     use laravel::queue::Job;
 
     #[test]
-    fn user_actions_and_scheduled_polls_have_dedicated_queues() {
+    fn github_retries_outlast_server_setup_without_expiring_in_the_queue() {
+        let options = DeployWorkflowRun::options();
+        assert!(options.retry_for.is_none());
+        assert!(options.tries.is_some_and(|tries| tries > 360));
+        assert_eq!(options.max_errors, Some(3));
+    }
+
+    #[test]
+    fn site_actions_server_maintenance_and_polling_have_dedicated_queues() {
         for job in [
             DeployWorkflowRun::options(),
-            ProvisionServer::options(),
             PushEnvironment::options(),
             RemoveSite::options(),
             RunDeployment::options(),
             SetUpSite::options(),
-            SwitchServerAgent::options(),
         ] {
             assert_eq!(job.queue, Some("high"));
         }
         for job in [
-            CollectServerMetrics::options(),
+            ProvisionServer::options(),
+            SwitchServerAgent::options(),
             ServerUpkeep::options(),
+        ] {
+            assert_eq!(job.queue, Some("maintenance"));
+        }
+        for job in [
+            CollectServerMetrics::options(),
             CheckSites::options(),
             FetchFavicon::options(),
         ] {

@@ -29,7 +29,7 @@ async fn only_managers_can_queue_the_switch(app: Application) -> laravel::Result
         .await
         .assert_redirect_to(format!("/servers/{}", server.public_id));
     queue.assert_pushed_times::<SwitchServerAgent>(1);
-    queue.assert_pushed_where::<SwitchServerAgent>(|job| job.queue() == "high" && job.server.id == server.id);
+    queue.assert_pushed_where::<SwitchServerAgent>(|job| job.queue() == "maintenance" && job.server.id == server.id);
     app.assert_database_has(
         "audit_logs",
         json!({"action":"server.agent","result":"queued","target":server.name}),
@@ -553,5 +553,57 @@ async fn restarting_the_database_for_a_failed_site_retries_only_after_success(ap
         .assert_status(422)
         .assert_invalid(&["operation"]);
     assert_eq!(runner.keys(), ["agent.postgres_restart", "agent.postgres_restart"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn deploys_wait_for_server_setup_and_switching_and_upkeep_skips_the_switch(
+    app: Application,
+) -> laravel::Result<()> {
+    use app::actions::deployments::{Actor, SiteBusy, deploy};
+    use app::jobs::ServerUpkeep;
+    use app::models::{Release, ServerStatus, Trigger};
+
+    let _queue = laravel::queue::fake();
+    let remote = support::FakeRemote::new();
+    let connections = remote.connections.clone();
+    remote.install(&app);
+    let (mut server, site) = existing().await?;
+    let release = Release::factory().for_(Release::site, &site).create().await?;
+    let start = || deploy(&site, &release, Trigger::Push, Actor::GitHub);
+    assert!(start().await.is_err_and(|error| error.is::<SiteBusy>()));
+    app.job(ServerUpkeep { server_id: server.id }).await.assert_succeeded();
+    assert_eq!(connections.load(std::sync::atomic::Ordering::Relaxed), 0);
+
+    update!(server {
+        switching_agent: false,
+        status: ServerStatus::Provisioning
+    })
+    .await?;
+    assert!(start().await.is_err_and(|error| error.is::<SiteBusy>()));
+    update!(server {
+        status: ServerStatus::Ready
+    })
+    .await?;
+    start().await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_agent_switch_cannot_overtake_an_environment_write(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (server, mut site) = existing().await?;
+    update!(site {
+        environment_pending_at: laravel::now(),
+        environment_claimed: true
+    })
+    .await?;
+    app.job(SwitchServerAgent { server: server.clone() })
+        .await
+        .assert_succeeded();
+    assert!(runner.keys().is_empty());
+    let saved = Server::find_or_fail(server.id).await?;
+    assert!(!saved.switching_agent);
+    assert!(saved.agent_error.unwrap().contains("site changes"));
     Ok(())
 }

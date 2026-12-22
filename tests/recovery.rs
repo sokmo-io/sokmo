@@ -187,8 +187,70 @@ async fn health_checks_cannot_keep_a_lost_setup_alive(app: Application) -> larav
     Ok(())
 }
 
+#[laravel::test(app = support::database_queue)]
+async fn a_waiting_or_reserved_deploy_survives_until_its_own_message_is_gone(app: Application) -> laravel::Result<()> {
+    use laravel::db;
+
+    let (_, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 1).await?;
+    let queued = actions::deployments::deploy(&site, &releases[0], Trigger::Push, Actor::GitHub).await?;
+    let (other, releases) = support::site_with_releases(&team, 1).await?;
+    let other_run = actions::deployments::deploy(&other, &releases[0], Trigger::Push, Actor::GitHub).await?;
+    app.assert_database_count("jobs", 2).await;
+
+    app.travel(4.hours());
+    assert_eq!(recovery::recover_lost_runs().await?, Recovered::default());
+    db::query!("UPDATE jobs SET reserved_at = NOW(), attempts = 1 WHERE id = (SELECT MIN(id) FROM jobs)")
+        .update()
+        .await?;
+    assert_eq!(recovery::recover_lost_runs().await?, Recovered::default());
+    assert_eq!(
+        Deployment::find_or_fail(queued.id).await?.status,
+        DeploymentStatus::Queued
+    );
+    assert!(
+        queued
+            .steps()
+            .get()
+            .await?
+            .iter()
+            .all(|step| step.status == StepStatus::Pending)
+    );
+
+    db::query!("DELETE FROM jobs WHERE reserved_at IS NOT NULL")
+        .delete()
+        .await?;
+    assert_eq!(recovery::recover_lost_runs().await?.deployments, 1);
+    assert_eq!(
+        Deployment::find_or_fail(queued.id).await?.status,
+        DeploymentStatus::Failed
+    );
+    assert_eq!(
+        Deployment::find_or_fail(other_run.id).await?.status,
+        DeploymentStatus::Queued
+    );
+    assert_eq!(recovery::recover_lost_runs().await?, Recovered::default());
+
+    let mut claimed = other_run;
+    update!(claimed {
+        status: DeploymentStatus::Running,
+        started_at: laravel::now()
+    })
+    .await?;
+    assert_eq!(recovery::recover_lost_runs().await?, Recovered::default());
+    app.travel((recovery::DEPLOY_LOST_AFTER_MINUTES + 1).minutes());
+    assert_eq!(recovery::recover_lost_runs().await?.deployments, 1);
+    assert_eq!(
+        Deployment::find_or_fail(claimed.id).await?.status,
+        DeploymentStatus::Failed
+    );
+    Ok(())
+}
+
 #[laravel::test]
-async fn only_stale_queued_deploys_are_failed_and_the_site_can_deploy_again(app: Application) -> laravel::Result<()> {
+async fn a_missing_message_is_recovered_after_the_grace_period_and_the_site_can_deploy_again(
+    app: Application,
+) -> laravel::Result<()> {
     let _queue = queue::fake();
     let (_, team) = support::owner().await?;
     let (site, releases) = support::site_with_releases(&team, 1).await?;

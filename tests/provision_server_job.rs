@@ -246,7 +246,7 @@ async fn owners_start_provisioning_from_the_server_page(app: Application) -> lar
         .await
         .assert_redirect_to(format!("/servers/{}", server.public_id));
 
-    queue.assert_pushed_where::<ProvisionServer>(|job| job.queue() == "high" && job.server.id == server.id);
+    queue.assert_pushed_where::<ProvisionServer>(|job| job.queue() == "maintenance" && job.server.id == server.id);
 
     Ok(())
 }
@@ -373,7 +373,7 @@ async fn retry_finishes_provisioning_with_only_the_enrolled_agent(app: Applicati
             .acting_as(&owner)
             .await
             .assert_redirect_to(format!("/servers/{}", server.public_id));
-        queue.assert_pushed_where::<ProvisionServer>(|job| job.queue() == "high" && job.server.id == server.id);
+        queue.assert_pushed_where::<ProvisionServer>(|job| job.queue() == "maintenance" && job.server.id == server.id);
         let runner = support::FakeRemote::new().install(&app);
         runner.on_key(
             "agent.version",
@@ -432,5 +432,49 @@ async fn the_panel_key_is_not_an_owner_key_even_on_retry(app: Application) -> la
     retry.on_key("provision.ssh_keys_only", FakeResponse::exit(2));
     app.job(ProvisionServer { server: stopped }).await.assert_succeeded();
     assert_eq!(retry.keys(), ["provision.connect", "provision.ssh_keys_only"]);
+    Ok(())
+}
+
+#[path = "../database/migrations/2026_12_22_000130_move_waiting_server_jobs.rs"]
+mod move_server_jobs;
+
+#[laravel::test(app = support::database_queue)]
+async fn an_upgrade_moves_only_waiting_server_jobs_and_keeps_their_payloads(_app: Application) -> laravel::Result<()> {
+    use app::jobs::{CheckSites, ServerUpkeep, SwitchServerAgent};
+    use laravel::db;
+
+    let server = new_server().await?;
+    ProvisionServer { server: server.clone() }
+        .dispatch()
+        .on_queue("high")
+        .await?;
+    SwitchServerAgent { server: server.clone() }
+        .dispatch()
+        .on_queue("high")
+        .await?;
+    ServerUpkeep { server_id: server.id }
+        .dispatch()
+        .on_queue("background")
+        .await?;
+    CheckSites.dispatch().await?;
+    ProvisionServer {
+        server: new_server().await?,
+    }
+    .dispatch()
+    .on_queue("high")
+    .await?;
+    db::query!("UPDATE jobs SET reserved_at = NOW(), attempts = 1 WHERE id = (SELECT MAX(id) FROM jobs)")
+        .update()
+        .await?;
+    let jobs = db::table("jobs").order_by("id");
+    let payloads: Vec<String> = jobs.pluck("payload").await?;
+
+    db::transaction(async |tx| move_server_jobs::migrate(tx).await).await?;
+
+    assert_eq!(
+        jobs.pluck::<String>("queue").await?,
+        ["maintenance", "maintenance", "maintenance", "background", "high"]
+    );
+    assert_eq!(jobs.pluck::<String>("payload").await?, payloads);
     Ok(())
 }

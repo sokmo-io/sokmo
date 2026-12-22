@@ -90,7 +90,7 @@ npm install
 cargo run -- key:generate
 cargo run -- migrate
 cargo run -- db:seed          # optional: a demo team with servers, sites and deploys
-npm run dev                   # the server, the queue worker and Vite together
+npm run dev                   # the server, three queue workers and Vite together
 ```
 
 Open <http://localhost:8000>. With the demo data, sign in as `asyraf@example.com` with the password `password`. Sokmo's own settings are the `SOKMO_*` keys in [`.env.example`](.env.example), each with a comment.

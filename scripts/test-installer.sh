@@ -1,15 +1,33 @@
 #!/usr/bin/env bash
-# Exercise the installer's release choice, verification and extraction without root or a network.
+# Exercise the installer's release choice, verification, extraction and services without root or a network.
 # The installer calls the curl stubs, which ShellCheck cannot see.
 # shellcheck disable=SC2317,SC2329
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-sed '/^main "\$@"$/d' ops/install.sh > "$work/installer"
+sed -e '/^main "\$@"$/d' -e "s|/etc/systemd/system|$work/units|g" -e "s|/etc/cron.d|$work/cron|g" ops/install.sh > "$work/installer"
 # shellcheck source=/dev/null
 source "$work/installer"
 : "${asset:?Installer must name the release archive}"
+
+mkdir "$work/units" "$work/cron"
+systemctl() { echo "$*" >> "$work/systemctl"; }
+install_services
+grep -Fxq 'daemon-reload' "$work/systemctl"
+grep -Fxq 'enable sokmo-web.service sokmo-worker.service sokmo-maintenance.service sokmo-background.service' "$work/systemctl"
+grep -Fxq 'restart sokmo-web.service' "$work/systemctl"
+grep -Fxq -- '--no-block restart sokmo-worker.service sokmo-maintenance.service sokmo-background.service' "$work/systemctl"
+check_worker() {
+    local file="$work/units/sokmo-$1.service"
+    grep -Fq "queue:work --queue=$2 --sleep=1" "$file"
+    grep -Fxq 'KillSignal=SIGTERM' "$file"
+    grep -Fxq 'KillMode=mixed' "$file"
+    grep -Fxq "TimeoutStopSec=$3" "$file"
+}
+check_worker worker 'high --concurrency=2' 21900
+check_worker maintenance maintenance 21900
+check_worker background 'default,background --concurrency=8' 6900
 
 export GNUPGHOME="$work/gnupg"
 mkdir -m 700 "$GNUPGHOME"

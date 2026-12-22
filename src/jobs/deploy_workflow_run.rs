@@ -28,7 +28,7 @@ pub struct DeployWorkflowRun {
     pub message: String,
 }
 
-#[job(name = "github.deploy_run", queue = "high", retry_for = 30.minutes(), max_errors = 3, backoff = [30.seconds()], timeout = 2.minutes())]
+#[job(name = "github.deploy_run", queue = "high", tries = 480, max_errors = 3, backoff = [30.seconds()], timeout = 2.minutes())]
 impl DeployWorkflowRun {
     async fn handle(self, github: Inject<GitHub>, attempt: &Attempt) -> laravel::Result<()> {
         let site = &self.site;
@@ -94,9 +94,9 @@ impl DeployWorkflowRun {
         if actions::deployments::resume_build(&self.site, build).await?.is_some() {
             return Ok(());
         }
-        // Laravel 0.4 reports an expired window as a message, including after a release.
-        let reason = if error.to_string().contains("`retry_for`") {
-            "The 30-minute wait ended before the deploy could start."
+        // Laravel 0.4 reports exhausted attempts after a release as a message.
+        let reason = if error.to_string().contains("`tries`") {
+            "The site stayed busy through all deploy attempts."
         } else {
             "Sokmo couldn’t start the deploy after repeated errors. Check the GitHub build and try again."
         };

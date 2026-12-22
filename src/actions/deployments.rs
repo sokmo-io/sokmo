@@ -4,7 +4,7 @@ use serde_json::json;
 
 use crate::jobs::RunDeployment;
 use crate::models::{
-    ActorType, AuditLog, Deployment, DeploymentStatus, Release, Server, SetupStatus, Site, Trigger, User,
+    ActorType, AuditLog, Deployment, DeploymentStatus, Release, Server, ServerStatus, SetupStatus, Site, Trigger, User,
 };
 
 /// The 8 steps of a deploy as `(key, label)`, in the engine's order (`sokmo_engine::DeployPlan`)...
@@ -289,7 +289,8 @@ async fn enqueue(
         }
 
         // Site setup shares the lock: it writes the units and `.env` a deploy relies on.
-        let busy = server.switching_agent
+        let busy = server.status != ServerStatus::Ready
+            || server.switching_agent
             || locked.environment_pending_at.is_some()
             || locked.removing()
             || locked.setup_status == SetupStatus::Running

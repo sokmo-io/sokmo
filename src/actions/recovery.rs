@@ -4,9 +4,14 @@
 //! the same kind. Every minute, such runs are marked failed with a reason, so the site or server
 //! can be deployed, set up or provisioned again.
 
+use std::collections::HashSet;
+
+use laravel::config::queue::ConnectionConfig;
 use laravel::db;
 use laravel::model::{create, update};
 use laravel::prelude::*;
+use laravel::queue::Job;
+use laravel::stream::TryStreamExt;
 use laravel::time::ToSpan;
 use serde_json::json;
 
@@ -54,6 +59,47 @@ pub async fn recover_lost_runs() -> laravel::Result<Recovered> {
     })
 }
 
+async fn missing_deploy_messages(deployments: &[Deployment]) -> laravel::Result<HashSet<u64>> {
+    let mut missing: HashSet<_> = deployments
+        .iter()
+        .filter(|run| run.status == DeploymentStatus::Queued)
+        .map(|run| run.id)
+        .collect();
+    if missing.is_empty() {
+        return Ok(missing);
+    }
+
+    let queue = &laravel::config().queue;
+    let database = match queue.connections.get(&queue.default) {
+        Some(ConnectionConfig::Database(database)) => database,
+        Some(ConnectionConfig::Sync | ConnectionConfig::Discard) => return Ok(missing),
+        // An empty local jobs table says nothing about a remote queue.
+        _ => return Ok(HashSet::new()),
+    };
+    let jobs = match &database.connection {
+        Some(name) => db::connection(name)?.table(database.table.as_str()),
+        None => db::table(database.table.as_str()),
+    };
+    // Laravel 0.4 keeps delayed and reserved jobs here too. Model fields hold their primary key.
+    let mut messages = jobs.use_write_connection().select(["payload"]).cursor::<(String,)>();
+    while let Some((payload,)) = messages.try_next().await? {
+        let Ok(message) = serde_json::from_str::<serde_json::Value>(&payload) else {
+            continue;
+        };
+        if message["job"] != crate::jobs::RunDeployment::NAME {
+            continue;
+        }
+        let deployment = &message["data"]["deployment"];
+        if let Some(id) = deployment.as_u64().or_else(|| deployment["key"].as_u64()) {
+            missing.remove(&id);
+        }
+        if missing.is_empty() {
+            break;
+        }
+    }
+    Ok(missing)
+}
+
 async fn lost_deployments() -> laravel::Result<usize> {
     let cutoff = laravel::now().minus(DEPLOY_LOST_AFTER_MINUTES.minutes());
     let lost = Deployment::query()
@@ -65,8 +111,12 @@ async fn lost_deployments() -> laravel::Result<usize> {
         .get()
         .await?;
 
+    let missing = missing_deploy_messages(&lost).await?;
     let mut recovered = 0;
     for mut deployment in lost {
+        if deployment.status == DeploymentStatus::Queued && !missing.contains(&deployment.id) {
+            continue;
+        }
         let ended = db::transaction(async |_| {
             let mut site = Site::query().lock_for_update().find_or_fail(deployment.site_id).await?;
             // A worker may have claimed a queued deploy or finished a running one since the scan.

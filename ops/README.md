@@ -286,32 +286,42 @@ curl -fsSL "https://raw.githubusercontent.com/sokmo-io/sokmo/$tag/ops/install.sh
 4. Unpacks the release into `releases/<tag>-<first 12 digits of its checksum>/`, links `shared/storage`. A rebuilt archive of the same tag gets its own directory, so the running build is never replaced in place.
 5. On the first install: gets `APP_KEY` from `./sokmo key:generate --show`, writes `shared/.env.installing` (mode 600, through `mktemp`) with `APP_ENV=production`, `APP_DEBUG=false` and `APP_URL=https://<domain>`, then creates the `sokmo` PostgreSQL role (random password, sent to `psql` on standard input, never on its command line) and database, and only then renames the file to `.env`. If the install stops in between, run it again: it finds `.env.installing` and continues with the same key and password. It refuses to continue if the database already exists without either file, or holds tables without its `.env`, because another key cannot decrypt the stored secrets.
 6. Runs `./sokmo migrate --force` from the new release, records the serving release and its units in `/var/lib/sokmo-installer/previous` (root only), then switches `current`.
-7. Writes `sokmo-web.service`, `sokmo-worker.service`, `sokmo-background.service` and `/etc/cron.d/sokmo-panel`, and restarts the units. Within 30 s, `sokmo-web` must be active, run the binary of the new release, be the only program listening on `127.0.0.1:8000`, and answer `/up` with exactly `200`. If anything fails before that, or the run is stopped, it puts back the release that was live before (when there is one) with its units and restarts them; migrations are not reversed. If the run was killed outright or the server lost power, the record stays, and the next run that fails goes back to that release.
+7. Writes `sokmo-web.service`, `sokmo-worker.service`, `sokmo-maintenance.service`, `sokmo-background.service` and `/etc/cron.d/sokmo-panel`, and restarts the units. Within 30 s, `sokmo-web` must be active, run the binary of the new release, be the only program listening on `127.0.0.1:8000`, and answer `/up` with exactly `200`. If anything fails before that, or the run is stopped, it puts back the release that was live before (when there is one) with its units and restarts them; migrations are not reversed. If the run was killed outright or the server lost power, the record stays, and the next run that fails goes back to that release.
 8. Once the panel is healthy, deletes the record, writes the Caddy site for the domain and keeps the last five releases, plus the one it replaced.
 
 Rerunning it upgrades the panel: `.env`, the database and storage are kept. Only one run can be active at a time.
 
 ### Panel queue workers
 
-Use `QUEUE_CONNECTION=database` and run both workers continuously from the panel release. The scheduler still runs `./sokmo schedule:run` every minute.
+Use `QUEUE_CONNECTION=database` and `CACHE_STORE=database`. Run all three workers continuously. The scheduler runs `./sokmo schedule:run` every minute. Restart `npm run dev` to pick up the same workers locally.
 
 | Unit | Command | Work |
 | --- | --- | --- |
-| `sokmo-worker.service` | `./sokmo queue:work --queue=high --sleep=1` | Deploys, rollbacks, environment updates, setup, server enrollment and removals |
-| `sokmo-background.service` | `./sokmo queue:work --queue=default,background --concurrency=8 --sleep=1` | Notifications and outstanding jobs on `default`, then metrics, server upkeep and site uptime on `background` |
+| `sokmo-worker.service` | `./sokmo queue:work --queue=high --concurrency=2 --sleep=1` | GitHub builds, deploys, rollbacks, environment updates, site setup and removal |
+| `sokmo-maintenance.service` | `./sokmo queue:work --queue=maintenance --sleep=1` | Server setup, agent switches, agent updates and SSH key upkeep, one job at a time |
+| `sokmo-background.service` | `./sokmo queue:work --queue=default,background --concurrency=8 --sleep=1` | Notifications and older jobs on `default`, then metrics, uptime and favicons on `background` |
 
-The background worker runs eight jobs at once, so a server that takes minutes to update its agent does not hold up health checks. Keep the high queue on its own worker so even a running poll cannot delay an action. In development, restart `npm run dev` to launch both workers.
+Two site jobs share one process and one database pool. Different sites can deploy together. The panel locks the server and site while it checks for conflicts and queues a deploy. The queued or running record protects the site during SSH. A server must be ready and cannot switch agents during a deploy.
 
-**Upgrading an existing panel** requires the new server polling migration and both unit definitions. Run the updated installer for the release, or run `./sokmo migrate --force`, update the panel units from `install_services` in `ops/install.sh`, then run:
+On a 1 GB panel, keep the two deploy slots and one maintenance slot. The managed server downloads and unpacks the build. The panel keeps up to 128 KiB of log text per step, about 1 MiB for eight steps per deploy, plus the models, temporary buffers and SSH processes. Check `free -h` and `systemctl show -p MemoryCurrent -p MemoryPeak sokmo-worker sokmo-maintenance sokmo-background` during two deploys and a provision before increasing concurrency. Include the web service, PostgreSQL and the OS in the budget.
+
+Every minute, recovery checks deployments older than 45 minutes. A queued run fails only if its `deployments.run` message is gone from the database queue. Reserved and delayed messages count. A running deploy has its own 45 minutes from claim. GitHub jobs can wait in the queue without using up attempts. A busy site retries every 30 seconds for up to 480 attempts (about four hours), with a separate limit of three errors.
+
+**Upgrades.** Use the updated installer. The migration moves waiting server jobs in the panel's `jobs` table to `maintenance`. It keeps their payloads and leaves reserved jobs alone. Keep all three workers enabled. Older jobs on `high`, `default` and `background` can still run.
+
+The installer reloads the units before restarting them. `KillMode=mixed` sends SIGTERM to the worker so its SSH children can finish. The worker stops taking jobs and exits when its active jobs finish. The stop limits include failure handling and older jobs on their original queues. Both `high` and `maintenance` get 21,900 seconds (twice three hours plus five minutes). The background worker gets 6,900 seconds (twice 55 minutes plus five minutes). The installer waits for the web service and requests worker restarts asynchronously. A busy worker can show `deactivating` until its jobs finish. Check again after it drains.
+
+For a manual upgrade, run `./sokmo migrate --force`, switch releases, install the units from `ops/install.sh` and run
 
 ```sh
 sudo systemctl daemon-reload
-sudo systemctl enable sokmo-worker sokmo-background
-sudo systemctl restart sokmo-web sokmo-worker sokmo-background
-systemctl is-active sokmo-web sokmo-worker sokmo-background
+sudo systemctl enable sokmo-worker sokmo-maintenance sokmo-background
+sudo systemctl restart sokmo-web
+sudo systemctl --no-block restart sokmo-worker sokmo-maintenance sokmo-background
+systemctl is-active sokmo-web sokmo-worker sokmo-maintenance sokmo-background
 ```
 
-Leave existing jobs on `default` to drain. Managed sites keep their own worker settings. Ready servers normally report every five minutes. After SSH failures the panel retries at intervals of 1, 2, 5, 15 and then 30 minutes. Two consecutive failures show **Unreachable** with the first failure time and latest error. Successful SSH polling clears the warning. HTTPS uptime checks continue independently every minute.
+Managed sites keep their own worker settings. Ready servers normally report every five minutes. After SSH failures the panel retries at intervals of 1, 2, 5, 15 and then 30 minutes. Two consecutive failures show **Unreachable** with the first failure time and latest error. Successful SSH polling clears the warning. HTTPS uptime checks continue independently every minute.
 
 ### Release asset contract
 
@@ -419,7 +429,7 @@ Use a disposable x86-64 droplet with at least 1 GB RAM and 2 GB free. Choose an 
    runuser -u sokmo -- sudo -n -u postgres /usr/bin/dash -c 'id -un'
    ```
 
-5. **Exercise recovery**. Save an environment change in the panel, restart the worker, read its journal and check that a scheduled job runs. Deploy a second build, roll back and verify the previous release and `/up`. Reboot the disposable host, reconnect and repeat the service, guard, agent and HTTP checks. Check that both site UIDs appear in the guard set. For panel installation, use a separate fresh host and the [panel installer](#panel-installer) with a release containing the updated steps. Verify `/up` and `systemctl is-active sokmo-web sokmo-worker sokmo-background` there.
+5. **Exercise recovery**. Save an environment change in the panel, restart the worker, read its journal and check that a scheduled job runs. Deploy a second build, roll back and verify the previous release and `/up`. Reboot the disposable host, reconnect and repeat the service, guard, agent and HTTP checks. Check that both site UIDs appear in the guard set. For panel installation, use a separate fresh host and the [panel installer](#panel-installer) with a release containing the updated steps. Verify `/up` and `systemctl is-active sokmo-web sokmo-worker sokmo-maintenance sokmo-background` there.
 
 ## Checks run on these files
 

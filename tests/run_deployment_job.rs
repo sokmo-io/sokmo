@@ -499,3 +499,85 @@ async fn a_manual_rollback_that_switches_but_fails_health_keeps_the_target_down(
     assert_eq!(saved.current_release_id, Some(releases[0].id));
     Ok(())
 }
+
+#[laravel::test]
+async fn a_running_deploy_blocks_its_site_and_agent_switch_but_not_another_site(
+    app: Application,
+) -> laravel::Result<()> {
+    use app::actions::deployments::SiteBusy;
+    use app::jobs::SwitchServerAgent;
+    use app::models::{Server, Team};
+    use laravel::model::update;
+
+    let mut remote = support::FakeRemote::new();
+    let pause = remote.pause("deploy.migrate");
+    let runner = remote.install(&app);
+    let (site, releases, deployment, _) = queued_deploy(&app).await?;
+    let _queue = queue::fake();
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    let team = Team::find_or_fail(site.team_id).await?;
+    let other = Site::factory()
+        .recycle(&team)
+        .recycle(&server)
+        .create()
+        .port(site.port + 1)
+        .await?;
+    assert_eq!(other.server_id, site.server_id);
+    let target = Release::factory().for_(Release::site, &other).create().await?;
+    let first = app
+        .job(RunDeployment {
+            deployment: deployment.clone(),
+        })
+        .into_future();
+    // Both keep running: a deploy that is not polled can hold the test's only connection.
+    let meanwhile = Box::pin(async {
+        pause.started.notified().await;
+        let duplicate = actions::deployments::deploy(&site, &releases[1], Trigger::Push, Actor::GitHub).await;
+        assert!(duplicate.is_err_and(|error| error.is::<SiteBusy>()));
+        app.job(RunDeployment {
+            deployment: deployment.clone(),
+        })
+        .await
+        .assert_succeeded();
+        update!(server {
+            switching_agent: true,
+            ssh_public_key: Some("ssh-ed25519 example")
+        })
+        .await?;
+        app.job(SwitchServerAgent { server: server.clone() })
+            .await
+            .assert_succeeded();
+        let saved = Server::find_or_fail(server.id).await?;
+        assert!(saved.agent_error.unwrap().contains("deployments"));
+        assert!(!runner.keys().contains(&"provision.agent".to_owned()));
+
+        switch_from(&runner, &releases[0].sha);
+        let second = actions::deployments::rollback(&other, &target, Actor::Agent("example")).await?;
+        app.job(RunDeployment {
+            deployment: second.clone(),
+        })
+        .await
+        .assert_succeeded();
+        assert_eq!(
+            Deployment::find_or_fail(second.id).await?.status,
+            DeploymentStatus::Succeeded
+        );
+        assert_eq!(
+            Deployment::find_or_fail(deployment.id).await?.status,
+            DeploymentStatus::Running
+        );
+        pause.resume.notify_one();
+        Ok::<_, laravel::Error>(())
+    });
+    let (first, meanwhile) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::join!(first, meanwhile)
+    })
+    .await?;
+    meanwhile?;
+    first.assert_succeeded();
+    assert_eq!(
+        Deployment::find_or_fail(deployment.id).await?.status,
+        DeploymentStatus::Succeeded
+    );
+    Ok(())
+}

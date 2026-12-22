@@ -508,7 +508,8 @@ async fn busy_runs_wait_once_per_site_even_after_a_github_error(app: Application
     .await?;
     http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
     http.respond(200, support::artifacts_json(SHA));
-    app.job(deploy_run(&first, 555)).attempt(41).await.assert_succeeded();
+    app.travel(3.hours());
+    app.job(deploy_run(&first, 555)).attempt(361).await.assert_succeeded();
     queue.assert_pushed_times::<RunDeployment>(1);
     Ok(())
 }
@@ -537,7 +538,11 @@ async fn giving_up_on_a_run_records_and_notifies_once_without_the_raw_error(app:
     }
 
     for (run_id, error, reason) in [
-        (555, "`github.deploy_run` has run past its `retry_for`", "30-minute"),
+        (
+            555,
+            "`github.deploy_run` has been attempted more than its 480 `tries` allow",
+            "stayed busy",
+        ),
         (556, "GitHub: {\"token\":\"ghs_private\"}", "repeated errors"),
     ] {
         let error = laravel::Error::msg(error);

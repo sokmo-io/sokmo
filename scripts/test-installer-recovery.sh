@@ -61,15 +61,18 @@ if [[ ${1:-} == run ]]; then
     # A restarted service runs what `current` points at. The web server gets process 4242.
     systemctl() {
         local unit
+        [[ $1 != --no-block ]] || shift
         case $1 in
             restart)
-                rm -f "$root"/running/* "$root/proc/4242/exe"
                 for unit in "${@:2}"; do
+                    rm -f "$root/running/$unit"
+                    [[ $unit != sokmo-web.service ]] || rm -f "$root/proc/4242/exe"
                     [[ -f $root/etc/systemd/system/$unit ]] || return 1
                     [[ ! -f $app_dir/current/no-start ]] || return 1
                     basename "$(readlink "$app_dir/current")" >"$root/running/$unit"
+                    [[ $unit != sokmo-web.service ]] ||
+                        ln -s "$(readlink -f "$app_dir/current/sokmo")" "$root/proc/4242/exe"
                 done
-                ln -s "$(readlink -f "$app_dir/current/sokmo")" "$root/proc/4242/exe"
                 ;;
             is-active) [[ -f $root/running/sokmo-web.service ]] ;;
             show) echo 4242 ;;
@@ -163,7 +166,9 @@ name() { printf 'v1.0.0-%s' "$(printf '%s' "$1" | sha256sum | cut -c1-12)"; }
 serves() {
     local unit
     [[ $(readlink "$(panel)/current") == "releases/$(name "$1")" ]] || die "current is not $1 ($2)"
-    for unit in web worker background; do
+    for unit in web worker maintenance background; do
+        # Releases before the maintenance worker do not have its unit.
+        [[ $1 != good || $unit != maintenance || -f $root/etc/systemd/system/sokmo-maintenance.service ]] || continue
         [[ $(cat "$root/running/sokmo-$unit.service" 2>/dev/null) == "$(name "$1")" ]] || die "sokmo-$unit does not run $1 ($2)"
     done
 }
@@ -186,6 +191,8 @@ sweep() {
         # Units of the old release, which a rollback has to bring back.
         echo '# old' >>"$root/etc/systemd/system/sokmo-worker.service"
         echo '# old' >>"$root/etc/cron.d/sokmo-panel"
+        # It is from before the maintenance worker.
+        rm "$root/etc/systemd/system/sokmo-maintenance.service" "$root/running/sokmo-maintenance.service"
     fi
     while :; do
         root=$work/$scenario-$signal

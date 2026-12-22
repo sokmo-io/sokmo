@@ -2,9 +2,10 @@
     "private": true,
     "type": "module",
     "scripts": {
-        "dev": "concurrently --kill-others --names server,high,background,vite --prefix-colors blue,green,cyan,magenta \"npm run dev:server\" \"npm run dev:queue\" \"npm run dev:background\" \"npm run dev:vite\"",
+        "dev": "concurrently --kill-others --names server,high,maintenance,background,vite --prefix-colors blue,green,yellow,cyan,magenta \"npm run dev:server\" \"npm run dev:queue\" \"npm run dev:maintenance\" \"npm run dev:background\" \"npm run dev:vite\"",
         "dev:server": "nodemon --watch src --watch database/migrations --watch database/schema --watch Cargo.toml --watch Cargo.lock --watch .env --ext rs,sql,toml,lock,env --delay 300ms --signal SIGTERM --exec \"cargo run\"",
-        "dev:queue": "nodemon --watch src --watch database/migrations --watch database/schema --watch Cargo.toml --watch Cargo.lock --watch .env --ext rs,sql,toml,lock,env --delay 300ms --signal SIGTERM --exec \"cargo run --quiet -- queue:work --queue=high --sleep=1\"",
+        "dev:queue": "nodemon --watch src --watch database/migrations --watch database/schema --watch Cargo.toml --watch Cargo.lock --watch .env --ext rs,sql,toml,lock,env --delay 300ms --signal SIGTERM --exec \"cargo run --quiet -- queue:work --queue=high --concurrency=2 --sleep=1\"",
+        "dev:maintenance": "nodemon --watch src --watch database/migrations --watch database/schema --watch Cargo.toml --watch Cargo.lock --watch .env --ext rs,sql,toml,lock,env --delay 300ms --signal SIGTERM --exec \"cargo run --quiet -- queue:work --queue=maintenance --sleep=1\"",
         "dev:background": "nodemon --watch src --watch database/migrations --watch database/schema --watch Cargo.toml --watch Cargo.lock --watch .env --ext rs,sql,toml,lock,env --delay 300ms --signal SIGTERM --exec \"cargo run --quiet -- queue:work --queue=default,background --concurrency=8 --sleep=1\"",
         "dev:vite": "vp dev",
         "build": "vp build",
