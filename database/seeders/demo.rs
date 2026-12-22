@@ -281,6 +281,7 @@ async fn release(site: &Site, sha: &str, message: &str, now: &ZonedDateTime, ago
         site,
         sha,
         message,
+        kept_position: 1i32,
         artifact_size_bytes: 18_400_000,
         path: format!("{}/releases/{sha}", site.base_dir()),
         created_at: now.minus(ago),
@@ -380,10 +381,11 @@ fn demo_plan(site: &Site, release: &Release) -> laravel::Result<DeployPlan> {
     };
     let release = EngineRelease {
         sha: release.sha.clone(),
-        artifact_url: format!(
+        artifact_url: Some(format!(
             "https://api.github.com/repos/{}/actions/artifacts/1/zip",
             site.repository
-        ),
+        )),
+        build_id: release.build_id,
         artifact_sha256: None,
     };
 

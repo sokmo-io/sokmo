@@ -87,19 +87,17 @@ pub async fn deploy_target(site: &Site) -> laravel::Result<Option<Release>> {
     newest.first().await
 }
 
-/// Only a kept, previously healthy release older than the live one is a rollback target.
+/// Only a kept, previously healthy release other than the live one is a rollback target, and never
+/// one that a rollback just left: rolling back twice must not bring the bad release back.
 pub async fn rollback_target(site: &Site) -> laravel::Result<Option<Release>> {
     let Some(current) = site.current_release_id else {
         return Ok(None);
     };
-    let kept = site
-        .releases()
-        .order_by(Release::created_at.desc())
-        .order_by(Release::id.desc())
-        .limit(crate::models::RELEASES_KEPT)
-        .get()
-        .await?;
-    let candidates: Vec<_> = kept.into_iter().skip_while(|r| r.id != current).skip(1).collect();
+    let candidates: Vec<_> = super::releases::kept(site)
+        .await?
+        .into_iter()
+        .filter(|r| r.id != current)
+        .collect();
     if candidates.is_empty() {
         return Ok(None);
     }
@@ -113,7 +111,30 @@ pub async fn rollback_target(site: &Site) -> laravel::Result<Option<Release>> {
         .filter(Deployment::id.is_in(last_attempts) & Deployment::status.eq(DeploymentStatus::Succeeded))
         .pluck(Deployment::release_id)
         .await?;
-    Ok(candidates.into_iter().find(|release| healthy.contains(&release.id)))
+    let left = left_by_rollback(site).await?;
+    Ok(candidates
+        .into_iter()
+        .find(|release| healthy.contains(&release.id) && !left.contains(&release.id)))
+}
+
+/// The releases a rollback replaced, until a deploy puts them live again.
+async fn left_by_rollback(site: &Site) -> laravel::Result<Vec<u64>> {
+    let site_id = i64::try_from(site.id)?;
+    let download = DEPLOY_STEPS[0].0;
+    let rows: Vec<(i64,)> = db::query!(
+        "SELECT DISTINCT away.previous_release_id FROM deployments away
+         WHERE away.site_id = {site_id} AND away.status = 'succeeded' AND away.previous_release_id IS NOT NULL
+           AND EXISTS (SELECT 1 FROM deployment_steps WHERE deployment_id = away.id)
+           AND NOT EXISTS (SELECT 1 FROM deployment_steps WHERE deployment_id = away.id AND key = {download})
+           AND NOT EXISTS (
+               SELECT 1 FROM deployments back
+               WHERE back.site_id = away.site_id AND back.release_id = away.previous_release_id
+                 AND back.status = 'succeeded' AND back.id > away.id
+           )"
+    )
+    .select_as()
+    .await?;
+    Ok(rows.into_iter().map(|(id,)| id.cast_unsigned()).collect())
 }
 
 /// One attempt of a GitHub Actions run. A re-run by the user is a new attempt, so a new build.
@@ -301,6 +322,13 @@ async fn enqueue(
         }
 
         if locked.current_release_id != site.current_release_id
+            || (matches!(operation, Operation::Rollback)
+                && (locked.current_release_id == Some(release.id)
+                    || !locked
+                        .releases()
+                        .filter(Release::id.eq(release.id) & Release::kept_position.is_not_null())
+                        .exists()
+                        .await?))
             || (matches!(actor, Actor::User(_))
                 && matches!(operation, Operation::Rollback)
                 && rollback_target(&locked)

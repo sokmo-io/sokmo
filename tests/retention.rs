@@ -268,3 +268,85 @@ async fn a_table_that_fails_does_not_stop_the_others(app: Application) -> larave
     app.assert_database_count("github_deliveries", 0).await;
     Ok(())
 }
+
+#[laravel::test]
+async fn history_keeps_the_last_result_for_old_folders_and_active_targets(_app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let (site, mut releases) = support::site_with_releases(&team, 8).await?;
+    let old = laravel::now().minus(3.years()).timestamp();
+    let mut restored = releases.remove(0);
+    update!(restored { kept_position: 2i32 }).await?;
+    let kept = deployments(&site, &restored, 1, old).await?[0];
+    let pending = deployments(&site, &releases[0], 1, old).await?[0];
+    let previous = deployments(&site, &releases[1], 1, old).await?[0];
+    let mut pruned = releases.remove(2);
+    update!(pruned {
+        kept_position: None::<i32>
+    })
+    .await?;
+    let gone = deployments(&site, &pruned, 1, old).await?[0];
+    let active = deployments(&site, &releases[0], 1, old).await?[0];
+    update!(Deployment::query().filter(Deployment::id.eq(active)) {
+        status: DeploymentStatus::Running,
+        previous_release_id: Some(releases[1].id),
+    })
+    .await?;
+    deployments(&site, &releases[5], 50, laravel::now().timestamp()).await?;
+    delete_old_history().await?;
+    let ids = left(&site).await?;
+    assert!(!ids.contains(&gone));
+    for id in [kept, pending, previous, active] {
+        assert!(ids.contains(&id));
+    }
+    assert_eq!(rollback_target(&site).await?.unwrap().id, restored.id);
+    Ok(())
+}
+
+#[allow(dead_code)]
+#[path = "../database/migrations/2026_12_22_000132_identify_release_builds.rs"]
+mod release_builds;
+
+#[laravel::test]
+async fn an_upgrade_keeps_old_paths_and_a_poll_corrects_the_initial_list(_app: Application) -> laravel::Result<()> {
+    use app::actions::releases;
+    use app::services::remote::Remote;
+    use sokmo_engine::FakeResponse;
+
+    let (_, team) = support::owner().await?;
+    let (mut site, rows) = support::site_with_releases(&team, 7).await?;
+    update!(site {
+        current_release: &rows[0]
+    })
+    .await?;
+    update!(Release::query().filter(Release::site_id.eq(site.id)) { kept_position: None::<i32> }).await?;
+    deployments(&site, &rows[1], 1, laravel::now().timestamp()).await?;
+    db::transaction(async |tx| release_builds::backfill(tx).await).await?;
+    let kept = releases::kept(&site).await?;
+    assert_eq!(kept[0].folder(), rows[0].sha);
+    assert_eq!(kept[0].path, rows[0].path);
+    assert_eq!(rollback_target(&site).await?.unwrap().id, rows[1].id);
+
+    let server = app::models::Server::find_or_fail(site.server_id).await?;
+    let remote = support::FakeRemote::new();
+    remote
+        .runner
+        .on_key("site.releases", FakeResponse::ok().stdout(rows[0].folder()));
+    let connection = remote.connect(&server).await?;
+    assert!(Box::pin(releases::poll(&connection, &site)).await.is_err());
+    assert_eq!(releases::kept(&site).await?.len(), 5);
+
+    let remote = support::FakeRemote::new();
+    remote.runner.on_key(
+        "site.releases",
+        FakeResponse::ok()
+            .stdout(rows[0].folder())
+            .stdout(rows[2].folder())
+            .stdout("end"),
+    );
+    let connection = remote.connect(&server).await?;
+    Box::pin(releases::poll(&connection, &site)).await?;
+    let kept = releases::kept(&site).await?;
+    assert_eq!(kept.iter().map(|r| r.id).collect::<Vec<_>>(), [rows[0].id, rows[2].id]);
+    assert!(rollback_target(&site).await?.is_none());
+    Ok(())
+}

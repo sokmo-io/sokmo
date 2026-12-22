@@ -397,3 +397,43 @@ async fn a_repeated_installation_delivery_changes_nothing(app: Application) -> l
     }
     Ok(())
 }
+
+#[laravel::test]
+async fn rebuilding_a_commit_records_a_separate_artifact_without_changing_the_first(
+    app: Application,
+) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let site = Site::factory().recycle(&team).create().await?;
+    let http = Arc::new(FakeHttpClient::new());
+    for id in [9001, 9002, 9002] {
+        http.respond(201, r#"{"token":"example","expires_at":"2026-12-19T12:00:00Z"}"#);
+        http.respond(200, support::artifacts_json(SHA).replace("9001", &id.to_string()));
+    }
+    app.swap(GitHub::fake(http));
+    for attempt in 1..=3 {
+        let mut job = deploy_run(&site, Some(attempt));
+        job.message = format!("Build {attempt}");
+        app.job(job).await.assert_succeeded();
+        finish_deployments().await?;
+    }
+    let releases = site.releases().order_by(Release::id).get().await?;
+    assert_eq!(releases.len(), 2);
+    for (index, release) in releases.iter().enumerate() {
+        let id = 9001 + index as u64;
+        assert_eq!(release.build_id, Some(id));
+        assert_eq!(release.github_artifact_id, Some(id));
+        assert_eq!(release.message, format!("Build {}", index + 1));
+        assert_eq!(release.path, format!("{}/releases/{SHA}-{id}", site.base_dir()));
+        assert_eq!(release.kept_position, None);
+    }
+    assert_eq!(
+        site.deployments()
+            .order_by(Deployment::id)
+            .pluck(Deployment::release_id)
+            .await?,
+        [releases[0].id, releases[1].id, releases[1].id]
+    );
+    Ok(())
+}

@@ -79,8 +79,21 @@ impl RunDeployment {
         let connection = remote.connect(&server).await;
         let result = match &connection {
             Err(error) => Err(error.to_string()),
-            Ok(connection) if is_rollback => rollback(connection, &*remote, &config, &site, &release, &mut sink).await,
-            Ok(connection) => deploy(connection, &*remote, &github, &config, &site, &mut release, &mut sink).await,
+            Ok(connection) if is_rollback => {
+                Box::pin(rollback(connection, &*remote, &config, &site, &release, &mut sink)).await
+            }
+            Ok(connection) => {
+                Box::pin(deploy(
+                    connection,
+                    &*remote,
+                    &github,
+                    &config,
+                    &site,
+                    &mut release,
+                    &mut sink,
+                ))
+                .await
+            }
         };
         // When the run got as far as restarting the units, read what they are now, so the site
         // page is not stale. A run that stopped earlier left them as they were.
@@ -94,6 +107,12 @@ impl RunDeployment {
         {
             tracing::warn!(site_id = site.id, %error, "could not read unit states after the deploy");
         }
+        if result.is_ok()
+            && let Ok(connection) = &connection
+            && let Err(error) = Box::pin(actions::releases::refresh(connection, &site)).await
+        {
+            tracing::warn!(site_id = site.id, %error, "could not read kept releases");
+        }
         drop(connection);
 
         let (mut ending, stored) = match result {
@@ -104,6 +123,13 @@ impl RunDeployment {
             }
         };
 
+        let mut previous_release_id = deployment.previous_release_id;
+        if let Live::Restored(folder) = &ending.live {
+            previous_release_id = actions::releases::id_for_folder(&site, folder).await?;
+            if previous_release_id.is_none() {
+                ending.live = Live::Unknown;
+            }
+        }
         match ending.live {
             Live::New => {
                 update!(site {
@@ -116,12 +142,19 @@ impl RunDeployment {
                 })
                 .await?
             }
+            Live::Restored(_) => {
+                update!(site {
+                    current_release_id: previous_release_id,
+                    status: if ending.restored_healthy == Some(true) {
+                        SiteStatus::Up
+                    } else {
+                        SiteStatus::Down
+                    },
+                })
+                .await?
+            }
             Live::Previous => {
-                let status = match ending.restored_healthy {
-                    Some(true) => SiteStatus::Up,
-                    Some(false) => SiteStatus::Down,
-                    None => resting_status,
-                };
+                let status = resting_status;
                 update!(site { status }).await?
             }
             Live::Unknown => {
@@ -153,6 +186,7 @@ impl RunDeployment {
         };
         let findings = cause.as_ref().map(|_| ending.cause.findings().to_vec());
         update!(deployment {
+            previous_release_id,
             status: ending.status,
             cause,
             findings,
@@ -200,8 +234,9 @@ struct Ending {
 enum Live {
     /// `current` points at this deployment's release.
     New,
-    /// `current` still, or again, points at the release that was live before.
+    /// The engine left `current` untouched.
     Previous,
+    Restored(String),
     /// The rollback itself failed: `current` may point at either release.
     Unknown,
 }
@@ -252,14 +287,32 @@ async fn deploy(
     sink: &mut DeploymentSteps,
 ) -> Run {
     let target = site.target().map_err(|error| error.to_string())?;
-    // GitHub's signed URL lasts about a minute, so it is fetched right before the download.
-    let artifact_url = github
-        .artifact_url(site, release)
-        .await
-        .map_err(|error| error.to_string())?;
+    let cached = if release.kept_position.is_some() || release.build_id.is_none() {
+        let check = sokmo_engine::deploy::check_release(&connection.target, target.clone(), &release.folder())
+            .map_err(|error| error.to_string())?;
+        let output = crate::services::commands::capture_data(&*connection.runner, &check)
+            .await
+            .map_err(|error| error.to_string())?;
+        if !output.succeeded {
+            return Err("Could not check the release on the server.".to_owned());
+        }
+        output.lines == ["cached"]
+    } else {
+        false
+    };
+    let artifact_url = if cached {
+        None
+    } else {
+        let url = github
+            .artifact_url(site, release)
+            .await
+            .map_err(|error| error.to_string())?;
+        Some(url.expose().to_owned())
+    };
     let engine_release = EngineRelease {
         sha: release.sha.clone(),
-        artifact_url: artifact_url.expose().to_owned(),
+        build_id: release.build_id,
+        artifact_url,
         artifact_sha256: release.artifact_digest.clone(),
     };
     let plan = DeployPlan::new(&connection.target, target, engine_release, config.deploy_options())
@@ -281,10 +334,10 @@ async fn deploy(
             reason,
             cause,
             restored_healthy,
-            ..
+            restored,
         } => Ending {
             status: DeploymentStatus::RolledBack,
-            live: Live::Previous,
+            live: Live::Restored(restored),
             failed_step: Some(step.to_owned()),
             reason: Some(reason),
             cause,
@@ -324,7 +377,7 @@ async fn rollback(
     sink: &mut DeploymentSteps,
 ) -> Run {
     let target = site.target().map_err(|error| error.to_string())?;
-    let plan = RollbackPlan::new(&connection.target, target, &release.sha, config.deploy_options())
+    let plan = RollbackPlan::new(&connection.target, target, &release.folder(), config.deploy_options())
         .map_err(|error| error.to_string())?;
     let synced = sink.plan(plan.steps()).await;
 
@@ -342,13 +395,20 @@ async fn rollback(
             step,
             reason,
             switched,
+            interrupted,
             cause,
             restored_healthy,
-        } => Ending {
-            cause,
-            restored_healthy,
-            ..Ending::failed(switched, &reason, step)
-        },
+        } => {
+            let mut ending = Ending::failed(switched, &reason, step);
+            if interrupted {
+                ending.live = Live::Unknown;
+            }
+            Ending {
+                cause,
+                restored_healthy,
+                ..ending
+            }
+        }
     };
 
     Ok((ending, synced.and(stored)))

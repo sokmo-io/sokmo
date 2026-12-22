@@ -16,6 +16,13 @@ Deploys has its own page with every deploy of the team's sites, newest first. Wa
 and update by themselves. Filter by site or result, and share the address to show the same list. Open it from the
 menu, the search, or with `G` then `P`.
 
+Building the same commit twice now keeps each build in its own folder. You can roll back to the first build
+and get its files back. A small release number tells matching commits apart.
+
+Rollback now follows the releases kept on the server, including older releases brought back into service.
+Existing commit folders keep working without another download.
+A second rollback goes further back instead of returning to the release you just left.
+
 Messages in the corner now stack: at most three at a time, the newest in front, and a fourth waits its turn. Longer
 messages and errors stay longer, the time stops while you point at, tap or tab into them or look at another tab, and a
 repeated message shows a count. Swipe one away on a phone; press `G` then `N` to reach them from the keyboard.

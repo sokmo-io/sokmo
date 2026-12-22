@@ -75,12 +75,13 @@ async fn a_passing_deploy_switches_the_site_to_the_release(app: Application) -> 
             .all(|step| !step.command.contains("very-secret") && !step.output.contains("very-secret"))
     );
     let history = runner.history();
-    let download_input = String::from_utf8(history[0].stdin.clone().unwrap_or_default()).unwrap_or_default();
+    let download_input = String::from_utf8(history[1].stdin.clone().unwrap_or_default()).unwrap_or_default();
     assert!(download_input.contains("very-secret"));
-    assert!(!history[0].script.contains("very-secret"));
+    assert!(!history[1].script.contains("very-secret"));
     assert_eq!(
         runner.keys(),
         [
+            "deploy.cached",
             "deploy.download",
             "deploy.link_shared",
             "deploy.migrate",
@@ -88,10 +89,11 @@ async fn a_passing_deploy_switches_the_site_to_the_release(app: Application) -> 
             "deploy.restart",
             "deploy.schedule_interrupt",
             "site.status",
+            "site.releases",
         ]
     );
     assert!(
-        history[0]
+        history[1]
             .script
             .contains(&format!("/home/site_{}/{}", site.id, site.slug))
     );
@@ -200,7 +202,7 @@ async fn a_failed_migration_leaves_the_live_release_alone(app: Application) -> l
 }
 
 #[laravel::test]
-async fn a_release_without_a_build_fails_before_touching_the_server(app: Application) -> laravel::Result<()> {
+async fn a_release_without_a_build_or_local_copy_fails_before_switching(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);
     let _queue = queue::fake();
     let (user, team) = support::owner().await?;
@@ -228,7 +230,7 @@ async fn a_release_without_a_build_fails_before_touching_the_server(app: Applica
         steps[0].output
     );
     assert!(steps[1..].iter().all(|step| step.status == StepStatus::Skipped));
-    assert!(runner.keys().is_empty());
+    assert_eq!(runner.keys(), ["deploy.cached"]);
 
     let after = Site::find_or_fail(site.id).await?;
     assert_eq!(after.current_release_id, Some(releases[1].id));
@@ -311,7 +313,8 @@ async fn rolling_back_runs_the_engines_rollback_plan(app: Application) -> larave
             "deploy.switch",
             "deploy.restart",
             "deploy.schedule_interrupt",
-            "site.status"
+            "site.status",
+            "site.releases"
         ]
     );
     assert!(
@@ -345,7 +348,7 @@ async fn a_deployment_runs_only_once(app: Application) -> laravel::Result<()> {
     .await
     .assert_succeeded();
 
-    assert_eq!(runner.keys().len(), 7);
+    assert_eq!(runner.keys().len(), 9);
 
     queue.assert_pushed_times::<FetchFavicon>(1);
     Ok(())
@@ -523,7 +526,11 @@ async fn a_running_deploy_blocks_its_site_and_agent_switch_but_not_another_site(
         .port(site.port + 1)
         .await?;
     assert_eq!(other.server_id, site.server_id);
-    let target = Release::factory().for_(Release::site, &other).create().await?;
+    let target = Release::factory()
+        .for_(Release::site, &other)
+        .create()
+        .kept_position(1i32)
+        .await?;
     let first = app
         .job(RunDeployment {
             deployment: deployment.clone(),
@@ -577,5 +584,112 @@ async fn a_running_deploy_blocks_its_site_and_agent_switch_but_not_another_site(
         Deployment::find_or_fail(deployment.id).await?.status,
         DeploymentStatus::Succeeded
     );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_deploy_and_rollback_record_the_servers_exact_folders_in_marker_order(
+    app: Application,
+) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 7).await?;
+    let legacy = &releases[0];
+    let mut first = support::rebuild(&site, legacy, 41).await?;
+    laravel::model::update!(first { kept_position: 2i32 }).await?;
+    for release in [legacy, &first, &releases[5]] {
+        laravel::model::create!(Deployment {
+            team_id: team.id,
+            site: &site,
+            release,
+            trigger: Trigger::Manual,
+            actor: "Test",
+            status: DeploymentStatus::Succeeded
+        })
+        .await?;
+    }
+
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key("deploy.cached", FakeResponse::ok().stdout("cached"));
+    runner.on_key(
+        "site.releases",
+        FakeResponse::ok()
+            .stdout(legacy.folder())
+            .stdout(first.folder())
+            .stdout(releases[6].folder())
+            .stdout("end"),
+    );
+    let deployment = actions::deployments::deploy(&site, legacy, Trigger::Manual, Actor::User(&owner)).await?;
+    app.job(RunDeployment { deployment }).await.assert_succeeded();
+    let site = Site::find_or_fail(site.id).await?;
+    assert_eq!(site.current_release_id, Some(legacy.id));
+    assert!(
+        runner
+            .history()
+            .iter()
+            .any(|cmd| cmd.key == "deploy.download" && cmd.stdin.is_none())
+    );
+    assert_eq!(Release::find_or_fail(legacy.id).await?.github_artifact_id, None);
+    assert_eq!(Release::find_or_fail(releases[5].id).await?.kept_position, None);
+    app.get(format!("/sites/{}", site.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("releases_kept", 3)
+        .equals("rollback_target.release_id", first.id);
+
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key(
+        "site.releases",
+        FakeResponse::ok()
+            .stdout(first.folder())
+            .stdout(legacy.folder())
+            .stdout("end"),
+    );
+    let deployment = actions::deployments::rollback(&site, &first, Actor::User(&owner)).await?;
+    app.job(RunDeployment { deployment }).await.assert_succeeded();
+    let site = Site::find_or_fail(site.id).await?;
+    assert_eq!(site.current_release_id, Some(first.id));
+    assert!(runner.history()[0].script.contains(&first.folder()));
+    assert_eq!(actions::releases::kept(&site).await?.len(), 2);
+    // A second rollback must not return to the release the first one left.
+    assert!(actions::deployments::rollback_target(&site).await?.is_none());
+
+    let deployment = actions::deployments::deploy(&site, legacy, Trigger::Manual, Actor::User(&owner)).await?;
+    runner.on_key("deploy.cached", FakeResponse::ok().stdout("cached"));
+    app.job(RunDeployment { deployment }).await.assert_succeeded();
+    let site = Site::find_or_fail(site.id).await?;
+    let deployment = actions::deployments::deploy(&site, &first, Trigger::Manual, Actor::User(&owner)).await?;
+    app.job(RunDeployment { deployment }).await.assert_succeeded();
+    let site = Site::find_or_fail(site.id).await?;
+    assert_eq!(
+        actions::deployments::rollback_target(&site).await?.map(|r| r.id),
+        Some(legacy.id)
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_automatic_restore_uses_the_exact_folder_reported_by_the_server(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (site, releases, deployment, _) = queued_deploy(&app).await?;
+    let restored = support::rebuild(&site, &releases[0], 42).await?;
+    switch_from(&runner, &restored.folder());
+    runner.on_key("deploy.restart", FakeResponse::exit(1));
+    runner.on_key(
+        "site.releases",
+        FakeResponse::ok()
+            .stdout(restored.folder())
+            .stdout(releases[1].folder())
+            .stdout("end"),
+    );
+    let id = deployment.id;
+    app.job(RunDeployment { deployment }).await.assert_succeeded();
+    assert_eq!(Site::find_or_fail(site.id).await?.current_release_id, Some(restored.id));
+    assert_eq!(
+        Deployment::find_or_fail(id).await?.previous_release_id,
+        Some(restored.id)
+    );
+    assert_eq!(Release::find_or_fail(releases[0].id).await?.kept_position, None);
     Ok(())
 }

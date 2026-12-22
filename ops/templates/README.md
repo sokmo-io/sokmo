@@ -57,10 +57,11 @@ Caddy serves the aliases exactly like the domain and gets a certificate for each
 
 ```
 {{base_dir}}/
-  releases/<sha>/{{binary}}       plus public/ (and resources/views/ for Rust)
-  releases/<sha>/storage -> {{base_dir}}/shared/storage
-  releases/<sha>/.env    -> {{base_dir}}/shared/.env
-  current -> releases/<sha>
+  releases/<folder>/.sokmo-release  contains <sha>-<artifact-id> or the legacy <sha>
+  releases/<folder>/{{binary}}       plus public/ (and resources/views/ for Rust)
+  releases/<folder>/storage -> {{base_dir}}/shared/storage
+  releases/<folder>/.env    -> {{base_dir}}/shared/.env
+  current -> releases/<folder>
   shared/.env                     owner {{user}}, mode 600
   shared/storage/                 owner {{user}}; app/ and logs/ inside
 ```

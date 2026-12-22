@@ -22,8 +22,8 @@ use crate::http::handlers::site_ssh_keys::SshAccess;
 use crate::http::resources::{PulseCheck, SiteDetail, pulse_strip, recent_checks, release_sha};
 use crate::jobs::SetUpSite;
 use crate::models::{
-    AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_LENGTH, RELEASES_KEPT,
-    Runtime, Server, ServerStatus, SetupStatus, Site, SitePolicy, SiteStatus, StorageConnection, Team, Trigger, User,
+    AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_LENGTH, Release, Runtime,
+    Server, ServerStatus, SetupStatus, Site, SitePolicy, SiteStatus, StorageConnection, Team, Trigger, User,
 };
 
 const DEPLOYMENTS_SHOWN: u64 = 20;
@@ -118,6 +118,7 @@ struct ServerOption {
 
 #[derive(Serialize)]
 struct DeploymentRow {
+    release_id: u64,
     id: Uuid,
     sha: String,
     message: String,
@@ -352,7 +353,7 @@ pub async fn show(
             site => inertia::lazy(page.callback(async |page| {
                 let mut site = page.with_server().await?.clone();
                 site.load_missing(SiteDetail::relations()).await?;
-                Ok::<_, laravel::Error>(SiteDetail::from(&site))
+                SiteDetail::load(&site).await
             })),
             deployments => inertia::lazy(async move || {
                 let recent = recent_deployments(site_id).await?;
@@ -367,7 +368,7 @@ pub async fn show(
             daemons => inertia::lazy(async move || daemons(site_id).await),
             pulse => inertia::lazy(async move || pulse(site_id).await),
             releases_kept => inertia::lazy(page.callback(async |page| {
-                page.site.releases().count().await.map(|count| count.min(RELEASES_KEPT))
+                page.site.releases().filter(Release::kept_position.is_not_null()).count().await
             })),
             rollback_target => inertia::lazy(page.callback(async |page| {
                 let target = crate::actions::deployments::rollback_target(&page.site).await?;
@@ -610,6 +611,7 @@ pub async fn update(
 impl From<&Deployment> for DeploymentRow {
     fn from(deployment: &Deployment) -> Self {
         Self {
+            release_id: deployment.release_id,
             id: deployment.public_id,
             duration_ms: deployment.duration_ms(),
             sha: deployment.release.short_sha().to_owned(),

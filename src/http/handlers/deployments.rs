@@ -16,6 +16,8 @@ use crate::models::{
 
 #[derive(Serialize)]
 struct DeploymentDetail {
+    release_id: u64,
+    previous_release_id: Option<u64>,
     id: Uuid,
     status: DeploymentStatus,
     cause: Option<String>,
@@ -284,7 +286,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut deployment: Depl
     let log = log(&deployment, &steps);
     let cause = cause(&deployment, &steps);
     let deploy_site = deployment.site.clone();
-    let site = SiteDetail::from(&*deployment.site);
+    let site = SiteDetail::load(&deployment.site).await?;
     let steps = step_rows(&deployment, steps.into_iter().map(StepRow::from).collect()).await?;
 
     head::merge(Head::new().title(format!("Deploy {} · {}", deployment.release.short_sha(), site.name)));
@@ -548,6 +550,8 @@ impl ListedDeployment {
 impl From<Deployment> for DeploymentDetail {
     fn from(deployment: Deployment) -> Self {
         Self {
+            release_id: deployment.release_id,
+            previous_release_id: deployment.previous_release_id,
             id: deployment.public_id,
             duration_ms: deployment.duration_ms(),
             previous_sha: deployment

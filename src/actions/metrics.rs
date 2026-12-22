@@ -81,6 +81,9 @@ pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> la
         .get()
         .await?;
     for site in &sites {
+        if let Err(error) = Box::pin(actions::releases::poll(&connection, site)).await {
+            tracing::warn!(site_id = site.id, %error, "could not read kept releases");
+        }
         if let Err(error) = Box::pin(actions::sites::refresh_units(&connection, site)).await {
             tracing::warn!(site_id = site.id, %error, "could not read unit states");
         }

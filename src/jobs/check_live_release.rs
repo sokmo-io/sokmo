@@ -7,7 +7,7 @@ use laravel::prelude::*;
 use laravel::queue::{Queueable, job};
 use laravel::time::ToSpan;
 
-use crate::models::{Deployment, DeploymentStatus, Release, Server, Site, SiteStatus};
+use crate::models::{Deployment, DeploymentStatus, Server, Site, SiteStatus};
 use crate::services::{commands, remote::Remote};
 
 #[derive(Queueable)]
@@ -30,7 +30,10 @@ impl CheckLiveRelease {
             return Ok(());
         }
         let runs = Deployment::query()
-            .filter(Deployment::site_id.is_in(sites) & Deployment::status.eq(DeploymentStatus::Failed))
+            .filter(
+                Deployment::site_id.is_in(sites)
+                    & Deployment::status.is_in([DeploymentStatus::Failed, DeploymentStatus::RolledBack]),
+            )
             .filter(Deployment::finished_at.gt(laravel::now().minus(Self::GIVE_UP_AFTER_HOURS.hours())))
             .filter(Deployment::release_check_started_at.lt(laravel::now().minus(Self::RETRY_AFTER_MINUTES.minutes())))
             .pluck(Deployment::id)
@@ -68,7 +71,7 @@ impl CheckLiveRelease {
 
     async fn handle(self, remote: Inject<dyn Remote>) -> laravel::Result<()> {
         let claimed = update!(Deployment::query()
-            .filter(Deployment::id.eq(self.deployment_id) & Deployment::status.eq(DeploymentStatus::Failed))
+            .filter(Deployment::id.eq(self.deployment_id) & Deployment::status.is_in([DeploymentStatus::Failed, DeploymentStatus::RolledBack]))
             .filter(
                 Deployment::release_check_started_at.is_null()
                     | Deployment::release_check_started_at.lt(laravel::now().minus(Self::RETRY_AFTER_MINUTES.minutes())),
@@ -146,15 +149,12 @@ async fn read_current(remote: &dyn Remote, site: &Site) -> laravel::Result<Optio
         return Ok(Some(Current::Absent));
     }
     let absolute = format!("{}/releases/", site.base_dir());
-    let Some(sha) = target
+    let Some(folder) = target
         .strip_prefix("releases/")
         .or_else(|| target.strip_prefix(&absolute))
     else {
         return Ok(None);
     };
-    if sokmo_engine::target::validate_sha(sha).is_err() {
-        return Ok(None);
-    }
-    let id = site.releases().filter(Release::sha.eq(sha)).value(Release::id).await?;
+    let id = crate::actions::releases::id_for_folder(site, folder).await?;
     Ok(id.map(Current::Release))
 }

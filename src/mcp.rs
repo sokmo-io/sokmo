@@ -22,8 +22,8 @@ use crate::actions;
 use crate::actions::deployments::{Actor, SiteBusy};
 use crate::models::{
     AccessToken, ActorType, AuditLog, Daemon, DaemonKind as Kind, Deployment, DeploymentStatus as Status,
-    DeploymentStep, HealthCheck, OAuthGrant, RELEASES_KEPT, Release, Runtime, Server, ServerMetric, ServerRole,
-    ServerStatus, Site, SiteStatus, StepStatus, TokenScope, Trigger, User,
+    DeploymentStep, HealthCheck, OAuthGrant, Release, Runtime, Server, ServerMetric, ServerRole, ServerStatus, Site,
+    SiteStatus, StepStatus, TokenScope, Trigger, User,
 };
 use crate::services::remote::Remote;
 use crate::services::site_data::{JobId, QueueAction};
@@ -264,13 +264,7 @@ fn queue_error(error: laravel::Error) -> PanelError {
 
 /// The kept releases of a site, newest first.
 async fn kept_releases(site: &Site) -> Result<Vec<Release>> {
-    site.releases()
-        .order_by(Release::created_at.desc())
-        .order_by(Release::id.desc())
-        .limit(RELEASES_KEPT)
-        .get()
-        .await
-        .map_err(internal)
+    actions::releases::kept(site).await.map_err(internal)
 }
 
 fn lookup_error(error: laravel::Error) -> PanelError {
@@ -1031,6 +1025,7 @@ impl PanelApi for Panel {
                 let release = site
                     .releases()
                     .filter(Release::sha.eq(&sha))
+                    .order_by(Release::id.desc())
                     .first()
                     .await
                     .map_err(internal)?
@@ -1056,14 +1051,22 @@ impl PanelApi for Panel {
                 let site = authorized_site(&self.call, &caller, site_id, true).await?;
                 let kept = kept_releases(&site).await?;
 
+                let count = kept.len();
                 let target = match release_id {
-                    Some(release_id) => kept.into_iter().find(|release| release.id == id(release_id)).ok_or_else(|| {
-                        PanelError::InvalidInput(format!(
-                            "release {release_id} is not one of the {RELEASES_KEPT} releases kept for site {site_id}"
-                        ))
-                    })?,
-                    None => actions::deployments::rollback_target(&site).await.map_err(internal)?
-                            .ok_or_else(||PanelError::InvalidInput("No previous healthy release is available.".to_owned()))?,
+                    Some(release_id) => kept
+                        .into_iter()
+                        .find(|release| release.id == id(release_id))
+                        .ok_or_else(|| {
+                            PanelError::InvalidInput(format!(
+                                "release {release_id} is not one of the {count} releases kept for site {site_id}"
+                            ))
+                        })?,
+                    None => actions::deployments::rollback_target(&site)
+                        .await
+                        .map_err(internal)?
+                        .ok_or_else(|| {
+                            PanelError::InvalidInput("No previous healthy release is available.".to_owned())
+                        })?,
                 };
                 if site.current_release_id == Some(target.id) {
                     return Err(PanelError::InvalidInput(

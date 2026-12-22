@@ -9,6 +9,7 @@ pub mod health;
 pub mod metrics;
 pub mod oauth;
 pub mod recovery;
+pub mod releases;
 pub mod retention;
 pub mod schedulers;
 pub mod server_agents;

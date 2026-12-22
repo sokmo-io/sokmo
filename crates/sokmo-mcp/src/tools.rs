@@ -201,7 +201,7 @@ impl ToolName {
                  check fails or a unit keeps restarting. Read-only."
             }
             Self::DeploySite => {
-                "Deploy a recorded release by its full SHA. Check site_status and confirm the SHA first. \
+                "Deploy the newest recorded build of a full SHA. Check site_status and confirm the SHA first. \
                  Returns the deployment_id at once while the deploy runs in the background: \
                  poll deploy_log until its status is succeeded, failed or rolled_back. A deploy \
                  rolls back after a failed health check unless diagnosis finds a server problem. Needs a token with the deploy \
