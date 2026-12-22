@@ -232,6 +232,8 @@ async fn unknown_bearer_challenges(app: Application) {
 
 #[laravel::test(app = public_endpoints)]
 async fn public_registration_rejects_unsafe_redirects_and_confidential_clients(app: Application) {
+    // A slow machine must not get an attempt back.
+    app.freeze_time();
     for uris in [
         vec!["file:///tmp/cb"],
         vec!["http://example.org"],
@@ -263,6 +265,8 @@ async fn public_registration_rejects_unsafe_redirects_and_confidential_clients(a
 
 #[laravel::test(app = public_endpoints)]
 async fn public_token_endpoint_rejects_bad_input_and_throttles_per_ip(app: Application) {
+    // A slow machine must not get an attempt back.
+    app.freeze_time();
     for _ in 0..30 {
         app.post("/oauth/token")
             .form([("client_id", "client")])

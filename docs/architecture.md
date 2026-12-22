@@ -58,10 +58,22 @@ Agent 0.12.0 installs PHP 8.3 to 8.6 beside each other from packages.sury.org ([
 - **Install.** A job, sent once per version. It first finishes what an interrupted run left, masks the package's own FPM service, downloads, then installs, and checks that PHP and PHP-FPM start. Nothing happens when the version is complete. It refuses if the package's own service already runs. It never removes a package.
 - **Waiting.** While another program holds a lock of apt or dpkg, the job tries again for up to 10 minutes and then ends with "Another program is installing packages".
 - **Cut off.** Only the agent's process hears of a stop or the time limit. During a download it ends at once. While dpkg works it lets dpkg finish, because a killed dpkg leaves apt broken. If the kernel ends apt because memory runs out, the job repairs apt before it reports. If everything is killed, systemd's call to `job finish` does.
-- **Updates.** `/etc/apt/apt.conf.d/54sokmo-php` allows the origin `deb.sury.org` in unattended-upgrades. Its hook starts `php refresh` as a separate unit after each run of dpkg, so a failure there never reaches apt. The refresh waits until dpkg's lock is free and looks in `/proc/<pid>/maps` for replaced files of PHP. In `sokmo-sites.slice` it reloads `<site>-web` and restarts `<site>-worker@N` if their main process is such a PHP.
+- **Updates.** `/etc/apt/apt.conf.d/54sokmo-php` allows the origin `deb.sury.org` in unattended-upgrades. How a running site gets the new files is below.
 - **Sites.** The request of a PHP site carries `runtime` and `php`; older agents refuse both, and Rust and Go sites send neither. It gets the files of any site plus `<site>-web.socket` and the PHP-FPM settings `<site>-web.conf`. What is Laravel's own is in `crates/sokmo-engine/src/laravel_php.rs`; the rest fits any PHP app. `crates/sokmo-agent/src/folders.sh` closes the folders to Caddy, as the site's user.
 - **Apply and removal.** Both hold `/run/sokmo-php-use.lock`. An apply does not wait for it: it says that a version is being removed. A removal waits, and then finds the new site.
 - **Removal.** A job. It refuses while a unit file in `/etc/systemd/system` or a registered site names the version, or any process runs it, and simulates first: if apt would remove any other package, it stops. The source stays, because `libpcre2` still gets its updates there.
+
+## Updates on a server
+
+Agent 0.13.0 says which updates wait and what still runs replaced files ([decision 0027](decisions/0027-server-updates.md)). It installs nothing itself: unattended-upgrades does. The code is in `crates/sokmo-agent/src/updates.rs` and `src/actions/updates.rs`.
+
+- **Look.** `sokmo-updates.timer` runs `updates look` every 3 hours, at a random minute that stays the same on one server. It reads each file with package sources by itself, so a broken one cannot hide behind the others, and writes the result to `/var/lib/sokmo/updates.json`.
+- **Beside apt.** A look holds the lock of apt's own daily work, and waits up to 10 minutes for it and for the other locks of apt. After that the source is "busy", and its last good time stays.
+- **What waits.** Counted from apt's simulated upgrade, by origin: PHP, PostgreSQL, Ubuntu security, kernel, other. Every line must be understood and the numbers must add up. Otherwise the answer is "unknown", never "nothing". Held packages count too. Packages that Ubuntu still gives to only a part of all servers do not.
+- **Old files.** A process whose main program or library under `/usr` was replaced, from `/proc/<pid>/maps`. An apt hook starts `updates refresh` as a separate unit after each run of dpkg, so a failure there never reaches apt. It reloads `<site>-web` and restarts `<site>-worker@N` of PHP sites, for PHP itself and for libraries such as OpenSSL. Rust and Go sites and PostgreSQL are only named, because their restart is noticed. So are services that go only with a restart of the server, such as D-Bus.
+- **Restart.** `updates restart` does the same and also restarts other services. It answers with the new state.
+- **Panel.** `ServerUpkeep` asks `updates status` every 5 minutes and keeps the answer in `server_updates` as it came. The pages say "up to date" only if every source was read in the last 48 hours; without an answer, that time goes on. Entries a panel does not know are skipped and counted, and the server is then "unknown".
+- **Older agents.** They are not asked. The page then shows Ubuntu's own count from the health script and says that PHP and PostgreSQL are not in it.
 
 ## Server layout
 

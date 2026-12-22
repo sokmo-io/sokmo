@@ -672,6 +672,8 @@ async fn secrets_require_a_replacement_to_become_config(app: Application) -> lar
 
 #[laravel::test]
 async fn reveal_limit_is_shared_across_sites_for_the_user(app: Application) -> laravel::Result<()> {
+    // A slow machine must not get an attempt back.
+    app.freeze_time();
     let (user, team) = support::owner().await?;
     let site = Site::factory().recycle(&team).create().await?;
     let second = Site::factory().recycle(&team).create().await?;

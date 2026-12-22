@@ -1,0 +1,202 @@
+use super::*;
+
+// Real lines from servers with Ubuntu 24.04 and 26.04, 2026-12-21.
+const PHP_24: &str = "Inst php8.5-redis [1.0-1] (6.3.0-5+debsuryorg24.04.1+1 noble [amd64])";
+const PCRE_24: &str = "Inst libpcre2-8-0 [10.42-4ubuntu2.2] (10.49-1+debsuryorg24.04.1+1 noble [amd64])";
+const COMMON_26: &str = "Inst php8.5-common (8.5.14-1+debsuryorg26.04.1+1 resolute [amd64])";
+const SHARED_26: &str = "Inst php-common (2:108+debsuryorg26.04.1+1 resolute [all])";
+const UBUNTU_24: &str =
+    "Inst libpq5 (16.16-0ubuntu0.24.04.1 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [amd64])";
+const UBUNTU_26: &str =
+    "Inst libaom3 (3.13.1-2ubuntu0.1 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [amd64])";
+const ORDINARY_24: &str = "Inst libzip4t64 (1.7.3-1.1ubuntu2 Ubuntu:24.04/noble [amd64])";
+
+// Not from a server: written after apt's source code (`pkgSimulate::Describe` and
+// `VerIterator::RelStr`) and the real Release files of both archives.
+const POSTGRESQL: &str = "Inst postgresql-18 [18.7-1.pgdg24.04+1] (18.8-1.pgdg24.04+1 PostgreSQL for Debian/Ubuntu repository:noble-pgdg [amd64])";
+const KERNEL: &str =
+    "Inst linux-image-6.8.0-91-generic (6.8.0-91.92 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [amd64])";
+const TAIL: &str = "Inst libc6 [2.39-0ubuntu8.5] (2.39-0ubuntu8.6 Ubuntu:24.04/noble-security [amd64]) [libc-bin:amd64 on libc6:amd64] [libc-bin:amd64 ]";
+
+fn output(lines: &[&str], summary: &str) -> String {
+    let mut text =
+        String::from("Reading package lists...\nBuilding dependency tree...\nReading state information...\n");
+    text += "Calculating upgrade...\nThe following packages will be upgraded:\n  some names\n";
+    text += summary;
+    for line in lines {
+        text += &format!("\n{line}");
+    }
+    text + "\nConf libzip4t64 (1.7.3-1.1ubuntu2 Ubuntu:24.04/noble [amd64])\n"
+}
+
+fn kinds(lines: &[&str]) -> Vec<WaitingKind> {
+    let summary = format!(
+        "{} upgraded, 0 newly installed, 0 to remove and 0 not upgraded.",
+        lines.len()
+    );
+    let plan = plan(&output(lines, &summary)).unwrap();
+    plan.packages.into_iter().map(|package| package.kind).collect()
+}
+
+fn waits(kind: WaitingKind, program: Option<&str>, release: Option<&str>, packages: u32) -> WaitingUpdate {
+    WaitingUpdate {
+        kind,
+        program: program.map(String::from),
+        release: release.map(String::from),
+        packages,
+    }
+}
+
+#[test]
+fn each_origin_has_its_kind() {
+    use WaitingKind::{Kernel, Other, Php, Postgresql, UbuntuSecurity};
+    assert_eq!(kinds(&[PHP_24, PCRE_24, COMMON_26, SHARED_26]), [Php; 4]);
+    assert_eq!(kinds(&[UBUNTU_24, UBUNTU_26, TAIL]), [UbuntuSecurity; 3]);
+    assert_eq!(kinds(&[ORDINARY_24, POSTGRESQL, KERNEL]), [Other, Postgresql, Kernel]);
+    // The mark alone is not enough, and a package from nowhere known still waits.
+    assert_eq!(
+        kinds(&[
+            "Inst tool [1] (2+debsuryorg24.04.1+1 Example:1/stable [amd64])",
+            "Inst tool [1] (2 packages.example.com [amd64])",
+            "Inst linux-libc-dev [1] (2 Ubuntu:24.04/noble-security [amd64])",
+        ]),
+        [Other, Other, UbuntuSecurity]
+    );
+}
+
+#[test]
+fn a_line_or_a_number_that_does_not_add_up_is_an_error() {
+    let one = "1 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.";
+    assert!(plan(&output(&[PHP_24], one)).is_ok());
+    for bad in [
+        output(&[], one),
+        output(&[PHP_24, PCRE_24], one),
+        output(&[PHP_24], "Upgrading: 1, Installing: 0, Removing: 0, Not Upgrading: 0"),
+        output(&[PHP_24], "1 upgraded, 0 set aside, 0 to remove and 0 not upgraded."),
+        output(
+            &[PHP_24],
+            "1 upgraded, 0 newly installed, 0 to remove and 2 not upgraded.",
+        ),
+        output(&["Inst php8.5-redis 1.0-1 => 6.3.0-5"], one),
+        output(&["Inst php8.5-redis [1.0-1] (6.3.0-5)"], one),
+        String::new(),
+        "Reading package lists...\n".into(),
+    ] {
+        assert!(plan(&bad).is_err(), "{bad}");
+    }
+    let nothing = plan("0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n").unwrap();
+    assert!(nothing.packages.is_empty() && nothing.kept_back.is_empty());
+}
+
+#[test]
+fn a_phased_update_does_not_wait_and_a_kept_back_one_does() {
+    let text = "The following upgrades have been deferred due to phasing:
+  python3-pkg-resources python3-setuptools
+  perl-base
+The following packages have been kept back:
+  php8.5-redis linux-generic
+The following packages will be upgraded:
+  php8.5-common
+1 upgraded, 0 newly installed, 0 to remove and 5 not upgraded.
+";
+    let plan = plan(&format!("{text}{COMMON_26}\n")).unwrap();
+    assert_eq!(plan.kept_back, ["php8.5-redis", "linux-generic"]);
+    assert_eq!(plan.packages.len(), 1);
+}
+
+#[test]
+fn a_kept_back_package_gets_its_origin_from_the_policy() {
+    // Real output of `apt-cache policy` on Ubuntu 26.04.
+    let policy = "php8.5-redis:
+  Installed: 1.0-1
+  Candidate: 6.3.0-5+debsuryorg26.04.1+1
+  Version table:
+     6.3.0-5+debsuryorg26.04.1+1 600
+         -1 https://packages.sury.org/php resolute/main amd64 Packages
+     6.2.0-1ubuntu1 500
+        500 http://sgp1.clouds.archive.ubuntu.com/ubuntu resolute/universe amd64 Packages
+ *** 1.0-1 100
+        100 /var/lib/dpkg/status
+php8.5-cli:
+  Installed: 8.5.4-0ubuntu1
+  Candidate: 8.5.4-0ubuntu1.9
+  Version table:
+     8.5.4-0ubuntu1.9 500
+        500 http://sgp1.clouds.archive.ubuntu.com/ubuntu resolute-updates/main amd64 Packages
+        500 http://security.ubuntu.com/ubuntu resolute-security/main amd64 Packages
+ *** 8.5.4-0ubuntu1 500
+        500 http://sgp1.clouds.archive.ubuntu.com/ubuntu resolute/main amd64 Packages
+        100 /var/lib/dpkg/status
+";
+    let redis = candidate(policy, "php8.5-redis").unwrap();
+    assert_eq!((redis.kind, redis.release.as_str()), (WaitingKind::Php, "6.3.0"));
+    let cli = candidate(policy, "php8.5-cli").unwrap();
+    assert_eq!((cli.kind, cli.release.as_str()), (WaitingKind::UbuntuSecurity, "8.5.4"));
+    assert!(candidate(policy, "linux-generic").is_err());
+}
+
+#[test]
+fn a_security_fix_behind_a_newer_ordinary_version_still_counts() {
+    // Real output on Ubuntu 24.04, where the security archive has nothing above the installed version.
+    let current = "linux-image-virtual:
+  Installed: 6.8.0-155.155
+  Candidate: 6.8.0-163.163
+  Version table:
+     6.8.0-163.163 500
+        500 http://mirrors.digitalocean.com/ubuntu noble-updates/main amd64 Packages
+ *** 6.8.0-155.155 500
+        500 http://security.ubuntu.com/ubuntu noble-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     6.8.0-31.31 500
+        500 http://mirrors.digitalocean.com/ubuntu noble/main amd64 Packages
+";
+    assert!(!security_waits(current, "linux-image-virtual"));
+    let ordinary = candidate(current, "linux-image-virtual").unwrap();
+    assert_eq!(ordinary.kind, WaitingKind::Other);
+    // The same server, one security fix later.
+    let behind = current.replace(
+        " *** 6.8.0-155.155 500\n",
+        "     6.8.0-160.160 500\n        500 http://security.ubuntu.com/ubuntu noble-security/main amd64 Packages\n *** 6.8.0-155.155 500\n",
+    );
+    assert!(security_waits(&behind, "linux-image-virtual"));
+    assert_eq!(
+        candidate(&behind, "linux-image-virtual").unwrap().kind,
+        WaitingKind::Kernel
+    );
+    // A new package has no installed version, so its archive decides.
+    assert!(!security_waits(
+        &behind.replace(" *** ", "     "),
+        "linux-image-virtual"
+    ));
+    assert!(!security_waits(&behind, "bc"));
+}
+
+#[test]
+fn packages_of_one_program_are_one_update() {
+    let text = [
+        SHARED_26,
+        PCRE_24,
+        "Inst php8.4-redis [6.2.0-1+debsuryorg24.04.1+1] (6.3.0-5+debsuryorg24.04.1+1 noble [amd64])",
+        "Inst php8.4-cli [8.4.28-1+debsuryorg24.04.1+1] (8.4.29-1+debsuryorg24.04.1+1 noble [amd64])",
+        "Inst php8.5-common [8.5.13-1+debsuryorg24.04.1+1] (8.5.14-1+debsuryorg24.04.1+1 noble [amd64])",
+        POSTGRESQL,
+        "Inst postgresql-client-18 [18.7-1.pgdg24.04+1] (18.8-1.pgdg24.04+1 PostgreSQL for Debian/Ubuntu repository:noble-pgdg [amd64])",
+        UBUNTU_24,
+        ORDINARY_24,
+    ];
+    let plan = plan(&output(
+        &text,
+        "7 upgraded, 2 newly installed, 0 to remove and 0 not upgraded.",
+    ))
+    .unwrap();
+    assert_eq!(
+        group(plan.packages),
+        [
+            waits(WaitingKind::Php, Some("8.4"), Some("8.4.29"), 4),
+            waits(WaitingKind::Php, Some("8.5"), Some("8.5.14"), 1),
+            waits(WaitingKind::Postgresql, Some("18"), Some("18.8"), 2),
+            waits(WaitingKind::UbuntuSecurity, None, None, 1),
+            waits(WaitingKind::Other, None, None, 1),
+        ]
+    );
+}

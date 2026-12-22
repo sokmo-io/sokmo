@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sokmo_mcp::ToolName;
 
+use crate::actions::updates::{self, UpdatesNote};
 use crate::http::handlers::{
     agents, deployments, github_settings, notification_settings, servers, site_environments, sites, status_pages,
     storage_connections,
@@ -140,6 +141,8 @@ pub struct ServerCard {
     pub agent_version: Option<String>,
     /// The agent is out of date or its settings are not applied (the server page says why).
     pub agent_needs_attention: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updates: Option<UpdatesNote>,
 }
 
 /// A site whose database lives on another server.
@@ -493,6 +496,7 @@ impl ServerCard {
             .get()
             .await?;
 
+        let mut notes = Box::pin(updates::notes(&servers)).await?;
         let mut expiries = HashMap::new();
         let mut droplets = HashMap::new();
         if servers.iter().any(|server| server.status == ServerStatus::Waiting) {
@@ -518,12 +522,18 @@ impl ServerCard {
             .map(|server| {
                 let expires_at = expiries.remove(&server.id);
                 let droplet_state = droplets.remove(&server.id);
-                Self::new(server, expires_at, droplet_state)
+                let updates = notes.remove(&server.id);
+                Self::new(server, expires_at, droplet_state, updates)
             })
             .collect())
     }
 
-    fn new(server: Server, command_expires_at: Option<Timestamp>, droplet_state: Option<DropletState>) -> Self {
+    fn new(
+        server: Server,
+        command_expires_at: Option<Timestamp>,
+        droplet_state: Option<DropletState>,
+        updates: Option<UpdatesNote>,
+    ) -> Self {
         let hosted: Option<Vec<_>> = (server.role == ServerRole::Database).then(|| {
             server
                 .hosted_databases
@@ -572,6 +582,7 @@ impl ServerCard {
                 .then(|| server.agent_version.clone())
                 .flatten(),
             agent_needs_attention: server.ssh_user == sokmo_engine::agent::USER && server.agent_update_error.is_some(),
+            updates,
         }
     }
 }

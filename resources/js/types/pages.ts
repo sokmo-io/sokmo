@@ -36,6 +36,7 @@ import type {
     ServerMetrics,
     ServerOption,
     ServerSummary,
+    ServerUpdates,
     SiteDetail,
     SiteRow,
     SiteStatus,
@@ -218,6 +219,8 @@ export interface ServerShowPageProps {
     sites: SiteUnit[];
     /** Missing until the server has been measured once. */
     metrics?: ServerMetrics | null;
+    /** What waits and what uses old files. Missing until the server is set up. */
+    updates?: ServerUpdates | null;
     metric_limits?: { cpu: number; memory: number; disk: number };
     /** SOKMO_PANEL_IP is not set, so fail2ban on the server may ban the panel itself. */
     panel_ip_missing?: boolean;

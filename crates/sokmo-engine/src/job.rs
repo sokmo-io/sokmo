@@ -127,6 +127,9 @@ pub enum JobKind {
     InstallPhp,
     /// See [`JobWork::RemovePhp`].
     RemovePhp,
+    /// A word from a newer agent.
+    #[serde(other)]
+    Unknown,
 }
 
 impl JobKind {
@@ -233,6 +236,9 @@ pub enum JobState {
     Failed,
     /// Someone asked it to stop.
     Stopped,
+    /// A word from a newer agent. [`JobStatus::finished_at`] still tells whether it ended.
+    #[serde(other)]
+    Unknown,
 }
 
 /// The part of the work a job reached last.
@@ -247,6 +253,9 @@ pub enum JobStep {
     Installing,
     /// Removing packages, or waiting for another program that uses apt.
     Removing,
+    /// A word from a newer agent.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Why a job failed. A fixed list: error text from other programs can hold names and data.
@@ -283,6 +292,9 @@ pub enum JobProblem {
     MemoryLimit,
     /// It ended without a result, as when the server restarts.
     Interrupted,
+    /// A word from a newer agent.
+    #[serde(other)]
+    Unknown,
 }
 
 impl JobProblem {
@@ -309,6 +321,7 @@ impl JobProblem {
             Self::TimeLimit => "It took longer than its time limit.",
             Self::MemoryLimit => "It needed more memory than its limit.",
             Self::Interrupted => "It was cut off, for example by a server restart.",
+            Self::Unknown => "It failed for a reason this version of Sokmo does not know. Update Sokmo to see it.",
         }
     }
 }
@@ -423,6 +436,22 @@ mod tests {
             work: JobWork::MeasureDump { database: database() },
             limits: JobLimits::STREAMED_DUMP,
         }
+    }
+
+    #[test]
+    fn words_from_a_newer_agent_do_not_hide_the_rest() {
+        let answer = format!(
+            r#"{{"answer":"job","id":"{ID}","kind":"move_site","state":"paused","step":"packing","started_at":1,
+            "updated_at":2,"finished_at":3,"bytes":4,"problem":"moon_phase","mood":"good"}}"#
+        );
+        let Some(JobAnswer::Job(status)) = JobAnswer::parse(&answer) else {
+            panic!("the answer was not readable");
+        };
+        assert_eq!(status.kind, JobKind::Unknown);
+        assert_eq!(status.state, JobState::Unknown);
+        assert_eq!(status.step, JobStep::Unknown);
+        assert_eq!(status.problem, Some(JobProblem::Unknown));
+        assert_eq!((status.finished_at, status.bytes), (Some(3), 4));
     }
 
     #[test]
