@@ -24,6 +24,8 @@ storage_port=9177
 failures=0
 
 [[ $EUID == 0 ]] || { echo "Run as root." >&2; exit 1; }
+# The agent reads its input to the end, and an SSH session may leave it open.
+exec </dev/null
 if compgen -G '/var/lib/sokmo/sites/*.json' >/dev/null; then
     echo "This server has sites. Use one you can throw away." >&2
     exit 1
@@ -147,7 +149,7 @@ all() {
     check "it lives in its own unit, not in this session" grep -q "/system.slice/$(unit "$id")" "/proc/$pid/cgroup"
     props=$(systemctl show "$(unit "$id")")
     for want in RuntimeMaxUSec=1h MemoryMax=536870912 MemorySwapMax=0 LimitFSIZE=1048576 LimitCORE=0 TasksMax=32 \
-        ProtectSystem=strict ProtectHome=yes OOMPolicy=kill CPUWeight=20 IOWeight=20 Nice=10; do
+        ProtectSystem=strict ProtectHome=yes OOMPolicy=continue CPUWeight=20 IOWeight=20 Nice=10; do
         check "limit $want" grep -qx "$want" <<<"$props"
     done
     for other in /var/lib/sokmo/x /tmp/x /root/x /home/x; do
@@ -252,7 +254,10 @@ all() {
     check "a new job still works" is "$(ended "$id" 120 | field state)" succeeded
     check "no state file holds the request or data" fails grep -rqE "planted|http|$db" "$jobs"
     check "nor does the journal" lacks "$(journalctl -u 'sokmo-job-*' -o cat --no-pager)" planted
-    check "needrestart leaves jobs alone" grep -q 'sokmo-job-' /etc/needrestart/conf.d/50-sokmo.conf
+    # Only a server that Sokmo set up has this file.
+    if [[ -e /etc/needrestart/conf.d/50-sokmo.conf ]]; then
+        check "needrestart leaves jobs alone" grep -q 'sokmo-job-' /etc/needrestart/conf.d/50-sokmo.conf
+    fi
     clean
     echo
     if ((failures)); then

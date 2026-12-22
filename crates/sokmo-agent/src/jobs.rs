@@ -201,10 +201,19 @@ impl<H: Host> Jobs<'_, H> {
             &mut status,
             match result {
                 "timeout" => JobProblem::TimeLimit,
-                "oom-kill" => JobProblem::MemoryLimit,
+                _ if self.out_of_memory(id)? => JobProblem::MemoryLimit,
                 _ => JobProblem::Interrupted,
             },
         )
+    }
+
+    /// Whether the kernel ended a process of this unit because the unit reached its limit.
+    fn out_of_memory(&self, id: &str) -> Result<bool> {
+        let path = format!("/sys/fs/cgroup/system.slice/{}/memory.events", unit(id));
+        let events = self.host.config(&path)?.unwrap_or_default();
+        Ok(events
+            .lines()
+            .any(|line| line.strip_prefix("oom_kill ").is_some_and(|count| count != "0")))
     }
 
     /// Only the job's own unit has its limits, and only it may write a result.
@@ -379,8 +388,9 @@ fn unit_args(request: &JobRequest, dir: &Path) -> Vec<String> {
             "TimeoutStopSec=20".into(),
             format!("MemoryMax={}M", limits.memory_mib),
             "MemorySwapMax=0".into(),
-            // All at once, so nothing is left to report the wrong reason.
-            "OOMPolicy=kill".into(),
+            // The kernel ends the largest process and the job then ends by itself. If systemd ended
+            // the rest at once, `job finish` could start before that memory is free, and be killed too.
+            "OOMPolicy=continue".into(),
             format!("LimitFSIZE={}M", limits.file_mib),
             // A core file would hold the request and data.
             "LimitCORE=0".into(),

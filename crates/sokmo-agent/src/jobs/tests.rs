@@ -13,14 +13,22 @@ struct Server {
     owned: Cell<bool>,
     starts: Cell<bool>,
     cgroup: RefCell<String>,
+    memory_events: Cell<&'static str>,
     pipes: PathBuf,
     received: RefCell<Option<Receiver<Vec<u8>>>>,
 }
 
 impl Host for Server {
     fn config(&self, path: &str) -> Result<Option<String>> {
-        assert_eq!(path, "/proc/self/cgroup");
-        Ok(Some(self.cgroup.borrow().clone()))
+        Ok(match path {
+            "/proc/self/cgroup" => Some(self.cgroup.borrow().clone()),
+            _ if path.starts_with("/sys/fs/cgroup/system.slice/sokmo-job-")
+                && path.ends_with(".service/memory.events") =>
+            {
+                Some(self.memory_events.get().to_owned())
+            }
+            _ => bail!("unexpected {path}"),
+        })
     }
 
     fn run(&self, program: &str, args: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
@@ -66,6 +74,7 @@ impl Fixture {
             owned: Cell::new(true),
             starts: Cell::new(true),
             cgroup: RefCell::default(),
+            memory_events: Cell::new("oom 0\noom_kill 0\noom_group_kill 0\n"),
             pipes,
             received: RefCell::default(),
         };
@@ -213,13 +222,20 @@ fn a_stop_is_told_apart_from_other_ends_and_keeps_an_earlier_result() {
 
 #[test]
 fn systemd_words_become_reasons_and_never_replace_a_result() {
-    for (word, problem) in [
-        ("timeout", JobProblem::TimeLimit),
-        ("oom-kill", JobProblem::MemoryLimit),
-        ("success", JobProblem::Interrupted),
-        ("${SERVICE_RESULT}", JobProblem::Interrupted),
+    let (none, killed) = (
+        "oom 3\noom_kill 0\noom_group_kill 0\n",
+        "oom 1\noom_kill 1\noom_group_kill 0\n",
+    );
+    for (word, events, problem) in [
+        ("timeout", none, JobProblem::TimeLimit),
+        ("exit-code", killed, JobProblem::MemoryLimit),
+        ("signal", killed, JobProblem::MemoryLimit),
+        ("exit-code", none, JobProblem::Interrupted),
+        ("success", "", JobProblem::Interrupted),
+        ("${SERVICE_RESULT}", none, JobProblem::Interrupted),
     ] {
         let fixture = Fixture::new();
+        fixture.server.memory_events.set(events);
         let jobs = fixture.jobs();
         let id = id(NEW, 1);
         fixture.start(&id).unwrap();
