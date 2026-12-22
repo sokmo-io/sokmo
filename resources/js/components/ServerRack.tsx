@@ -703,7 +703,10 @@ export function ServerGroups({
         <div key={start}>
             {project && (
                 <h3 className="px-4 pt-4 text-ui font-semibold text-fg-2 [overflow-wrap:anywhere]">
-                    <Link href={`/projects/${project.id}`} className="hover:text-fg hover:underline">
+                    <Link
+                        href={`/projects/${project.id}`}
+                        className="tap-compact relative z-10 hover:text-fg hover:underline"
+                    >
                         {project.name}
                     </Link>
                 </h3>
