@@ -626,7 +626,7 @@ impl PanelApi for Panel {
                         "Use an uppercase key and a single-line value of at most 4096 characters.".into(),
                     )
                 })?;
-                let site = Box::pin(actions::environments::save(&user, &site, Some(&change))).await.map_err(|error| {
+                let site = Box::pin(actions::environments::save(&user, &site, std::slice::from_ref(&change))).await.map_err(|error| {
                     if error.is::<laravel::validation::InvalidInput>() {
                         PanelError::InvalidInput("Check the value and site status. Wait for active operations to finish before retrying.".into())
                     } else {

@@ -28,7 +28,7 @@ pub async fn update(
     site: Site,
     Valid(input): Valid<UpdateEnvironment>,
 ) -> laravel::Result<Redirect> {
-    let saved = Box::pin(environments::save(&user, &site, Some(&input))).await?;
+    let saved = Box::pin(environments::save(&user, &site, std::slice::from_ref(&input))).await?;
     let mut message = if saved.environment_pending_at.is_some() {
         format!("Queued an update for {}.", input.key)
     } else if input.remove {
@@ -56,7 +56,7 @@ pub mod applications {
 
     pub async fn store(Authenticated(user): Authenticated<User>, site: Site) -> laravel::Result<Redirect> {
         user.authorize(SitePolicy::deploy, &site).await?;
-        Box::pin(environments::save(&user, &site, None)).await?;
+        Box::pin(environments::save(&user, &site, &[])).await?;
         Ok(Redirect::back())
     }
 }

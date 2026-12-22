@@ -13,7 +13,7 @@ use serde_json::Value;
 use sokmo_mcp::ToolName;
 
 use crate::http::handlers::{
-    agents, deployments, github_settings, notification_settings, servers, site_environments, sites,
+    agents, deployments, github_settings, notification_settings, servers, site_environments, sites, storage_connections,
 };
 use crate::models::{
     ActorType, AuditLog, ConnectToken, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_STRIP_LENGTH,
@@ -603,6 +603,7 @@ enum TargetKind {
     Server,
     Token,
     Channel,
+    Storage,
     GitHubApp,
     Team,
     User,
@@ -623,6 +624,7 @@ impl TargetKind {
             Self::Server => "server",
             Self::Token => "token",
             Self::Channel => "notification_channel",
+            Self::Storage => "storage_connection",
             Self::GitHubApp => "github_app",
             Self::Team => "team",
             Self::User => "user",
@@ -681,6 +683,11 @@ impl AuditTarget {
         } else {
             Names::default()
         };
+        let storage = if wants(&[TargetKind::Storage]) {
+            Names::of("storage_connections", "name", team_id, false).await?
+        } else {
+            Names::default()
+        };
         let github_app: Option<u64> = if wanted.iter().flatten().any(|(kind, _)| *kind == TargetKind::GitHubApp) {
             GitHubApp::query()
                 .filter(GitHubApp::team_id.eq(team_id))
@@ -708,6 +715,7 @@ impl AuditTarget {
                 TargetKind::Server => servers.find(&key),
                 TargetKind::Token => tokens.find(&key),
                 TargetKind::Channel => channels.find(&key),
+                TargetKind::Storage => storage.find(&key),
                 TargetKind::GitHubApp => github_app.map(|_| None),
                 TargetKind::Team | TargetKind::User => None,
             };
@@ -833,6 +841,7 @@ fn target_of(entry: &AuditLog) -> Option<(TargetKind, TargetKey)> {
         "server.connect.expire" => return Some((TargetKind::Server, TargetKey::Unnamed)),
         _ if action.starts_with("server.") => TargetKind::Server,
         _ if action.starts_with("notification_channel.") => TargetKind::Channel,
+        _ if action.starts_with("storage.") => TargetKind::Storage,
         _ if action.starts_with("github.") => return Some((TargetKind::GitHubApp, TargetKey::Unnamed)),
         _ => return None,
     };
@@ -850,6 +859,7 @@ fn url_for(kind: TargetKind, public_id: Option<Uuid>) -> laravel::Result<Option<
         (TargetKind::Server, Some(id)) => route!(servers::show, id)?,
         (TargetKind::Token, _) => route!(agents::index)?,
         (TargetKind::Channel, _) => route!(notification_settings::show)?,
+        (TargetKind::Storage, _) => route!(storage_connections::index)?,
         (TargetKind::GitHubApp, _) => route!(github_settings::show)?,
         _ => return Ok(None),
     };
@@ -886,6 +896,9 @@ pub struct AuditDetail {
     pub grant_scope: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// The site a storage connection was attached to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token_name: Option<String>,
     /// The scope the MCP tool needs: `read`, `deploy` or `admin`.
@@ -927,6 +940,9 @@ impl AuditDetail {
                 .then(|| text(meta.and_then(|meta| meta.get("scope"))))
                 .flatten(),
             key: text(meta.and_then(|meta| meta.get("key"))),
+            site: meta
+                .filter(|_| entry.action == "storage.attach")
+                .and_then(|meta| text(meta.get("site"))),
             token_name: from_call("token_name").or_else(|| over_mcp.then(|| entry.actor_name.clone())),
             required_scope: from_call("required_scope").or_else(|| {
                 over_mcp
@@ -1005,6 +1021,13 @@ fn describe(entry: &AuditLog) -> String {
         }
         ("set_env", "succeeded") => format!("changed the environment of {target}{over_mcp}."),
         ("list_env", "succeeded") => format!("listed the environment keys on {target}{over_mcp}."),
+        ("storage.attach", "succeeded") => {
+            let site = entry.meta.as_ref().and_then(|meta| meta["site"].as_str());
+            format!(
+                "attached the storage connection {target} to {}.",
+                site.unwrap_or("a site")
+            )
+        }
         ("env.update", "queued") => format!("queued an environment update for {target}."),
         ("env.update", "failed") => format!("couldn’t apply the environment for {target}."),
         ("env.update", _) if entry.meta.as_ref().is_some_and(|m| m["restarted"] == true) => {
@@ -1119,6 +1142,10 @@ fn phrase(action: &str) -> Option<(&'static str, &'static str)> {
         "site.queue.forget" => ("deleted a failed job on", "delete a failed job on"),
         "site.update" => ("changed the settings of", "change the settings of"),
         "site_status" => ("checked", "check"),
+        "storage.create" => ("added the storage connection", "add the storage connection"),
+        "storage.delete" => ("removed the storage connection", "remove the storage connection"),
+        "storage.test" => ("tested the storage connection", "use the storage connection"),
+        "storage.update" => ("changed the storage connection", "change the storage connection"),
         "ssh_access.grant" => ("granted SSH access to", "grant SSH access to"),
         "ssh_access.revoke" => ("revoked SSH access to", "revoke SSH access to"),
         "ssh_key.claim" => ("saved an SSH key found on", "save an SSH key found on"),

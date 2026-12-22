@@ -31,6 +31,8 @@ import type {
     SiteRow,
     SiteStatus,
     SiteUnit,
+    StorageConnection,
+    StorageOption,
     Timestamp,
     TokenScope,
 } from './models';
@@ -130,6 +132,8 @@ export interface SiteShowPageProps {
     worker_states?: string[] | null;
     /** The .env keys, for the Environment tab. */
     env_keys?: EnvKey[];
+    /** The team's buckets, for the Environment tab; empty for people who can't change settings. */
+    storage_connections?: StorageOption[];
 }
 
 export interface SiteDatabase {
@@ -199,6 +203,7 @@ export interface SiteEnvironmentPageProps {
     remoteDatabase?: boolean;
     site: SiteDetail;
     keys: EnvKey[];
+    storage?: StorageOption[];
     /** Owners and admins change settings; when false, owner/admin-only actions are hidden. */
     can_manage: boolean;
 }
@@ -316,6 +321,12 @@ export interface ErrorPageProps {
     error: { status: number; message: string };
     /** The failed request's id, for a 5xx, so a report can point at the log line. */
     request_id?: string | null;
+}
+
+export interface SettingsStoragePageProps {
+    connections: StorageConnection[];
+    /** Owners and admins add, change, test and remove connections; everyone else reads. */
+    can_manage: boolean;
 }
 
 export interface SettingsNotificationsPageProps {

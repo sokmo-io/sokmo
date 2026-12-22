@@ -178,7 +178,7 @@ it.each(['viewer', 'deployer', 'admin', 'owner'])(
             ]),
         ).toEqual([
             ['Account', ['/settings/profile', '/settings/security', '/settings/ssh-keys']],
-            ['Workspace', ['/settings/team', '/settings/notifications', ...github, '/agents']],
+            ['Workspace', ['/settings/team', '/settings/notifications', '/settings/storage', ...github, '/agents']],
             ['Panel', ['/settings/about']],
         ]);
         const current = sheet.querySelectorAll('[aria-current="page"]');

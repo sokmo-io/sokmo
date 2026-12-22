@@ -47,6 +47,11 @@ Sensitive actions ask for your password, a code or a passkey again if you last c
 showing an environment value, adding SSH keys, changing two-factor sign-in or passkeys, creating tokens, connecting an
 app, and deleting sites or servers.
 
+Settings has a Storage page. Connect any S3-compatible bucket once per team: Sokmo writes, reads and deletes one small
+file to test it, and says in plain words what to fix. “Use storage” on a site's Environment tab writes the bucket's
+keys to its `.env` and can restart the app. For storage on a private address or without HTTPS, set
+`SOKMO_STORAGE_ALLOW_PRIVATE_ENDPOINTS=true`.
+
 The Overview shows why a site or server needs a look without cutting the text off, and the Diary beside it fills the
 space it has. Every Diary entry reads as a sentence; some showed an internal name such as `server.update`.
 

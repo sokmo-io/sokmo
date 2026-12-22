@@ -4933,6 +4933,8 @@ name = "sokmo"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "aws-credential-types",
+ "aws-sigv4",
  "base64ct",
  "bytes",
  "getrandom 0.4.4",

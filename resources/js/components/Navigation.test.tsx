@@ -8,6 +8,7 @@ import Notifications from '@/pages/Settings/Notifications';
 import Profile from '@/pages/Settings/Profile';
 import Security from '@/pages/Settings/Security';
 import SshKeys from '@/pages/Settings/SshKeys';
+import Storage from '@/pages/Settings/Storage';
 import Team from '@/pages/Settings/Team';
 import { SettingsNav } from './SettingsNav';
 import { ServerCard } from './ServerRack';
@@ -38,7 +39,7 @@ it.each(['viewer', 'deployer', 'admin', 'owner'])(
         const github = role === 'admin' || role === 'owner' ? ['/settings/github'] : [];
         const groups = [
             ['Account', ['/settings/profile', '/settings/security', '/settings/ssh-keys']],
-            ['Workspace', ['/settings/team', '/settings/notifications', ...github, '/agents']],
+            ['Workspace', ['/settings/team', '/settings/notifications', '/settings/storage', ...github, '/agents']],
             ['Panel', ['/settings/about']],
         ];
         expect(html).toContain('<nav aria-label="Settings"');
@@ -64,6 +65,7 @@ it.each([
         'Notifications',
         <Notifications channels={[]} event_types={[]} deliveries={[]} channel_types={[]} can_manage />,
     ],
+    ['/settings/storage', 'Storage', <Storage connections={[]} can_manage />],
     [
         '/settings/github',
         'GitHub',

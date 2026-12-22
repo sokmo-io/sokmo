@@ -23,7 +23,7 @@ use crate::http::resources::{PulseCheck, SiteDetail, pulse_strip, recent_checks,
 use crate::jobs::SetUpSite;
 use crate::models::{
     AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_LENGTH, RELEASES_KEPT,
-    Runtime, Server, ServerStatus, SetupStatus, Site, SitePolicy, SiteStatus, Team, Trigger, User,
+    Runtime, Server, ServerStatus, SetupStatus, Site, SitePolicy, SiteStatus, StorageConnection, Team, Trigger, User,
 };
 
 const DEPLOYMENTS_SHOWN: u64 = 20;
@@ -385,6 +385,13 @@ pub async fn show(
             })),
             database_host => inertia::lazy(page.callback(async |page| database_host(&page.site).await)),
             database_choice => &page.site.database,
+            storage_connections => inertia::lazy(page.callback(async |page| {
+                if page.can_manage().await? {
+                    StorageConnection::options(page.site.team_id).await
+                } else {
+                    Ok(Vec::new())
+                }
+            })),
             env_keys => inertia::lazy(page.callback(async |page| crate::actions::environments::keys(&page.site))),
             database => inertia::optional(page.callback(async move |page| {
                 Ok::<_, laravel::Error>(site_data::database(page.with_server().await?, refresh).await.ok())

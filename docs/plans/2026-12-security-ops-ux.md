@@ -118,6 +118,8 @@ Later (P2): point-in-time recovery with WAL archiving through WAL-G or pgBackRes
 
 One place to connect S3-compatible object storage, used for backups and by apps.
 
+**Done (#34):** connect, test, edit and remove on Settings → Storage, and attach from a site's Environment tab. The form takes any endpoint instead of a provider. Not done: creating buckets, the warning about keys that reach every bucket, and the agent tools.
+
 - **Connect once per team**: DigitalOcean Spaces, Cloudflare R2, Backblaze B2, AWS S3, Wasabi or MinIO. The form asks for the provider, region, keys and bucket. "Test connection" writes, reads and deletes a small file, and says plainly what failed (wrong key, no bucket, no permission).
 - **Create the bucket** from the panel where the provider's API allows it, private by default.
 - **Attach to a site** in one step. Sokmo writes the right `.env` keys (`FILESYSTEM_DISK=s3`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION`, `AWS_BUCKET`, `AWS_ENDPOINT`, `AWS_USE_PATH_STYLE_ENDPOINT`) and offers to restart.

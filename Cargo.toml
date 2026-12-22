@@ -11,6 +11,8 @@ name = "app"
 
 [dependencies]
 async-trait = "0.1"
+aws-credential-types = "1.4"
+aws-sigv4 = "1.7"
 base64ct = { version = "1.8", features = ["alloc"] }
 bytes = "1"
 getrandom = "0.4"
