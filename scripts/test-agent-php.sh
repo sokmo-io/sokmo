@@ -319,12 +319,20 @@ EOF
     done
 
     echo "== Automatic updates"
-    # A copy of dpkg's list in which one package is old. The real list is not touched.
-    sed '/^Package: php8.5-redis$/,/^$/s/^Version: .*/Version: 1.0-1/' /var/lib/dpkg/status >"$work/status"
-    echo "Dir::State::status \"$work/status\";" >"$work/apt.conf"
-    answer=$(APT_CONFIG=$work/apt.conf unattended-upgrade --dry-run --debug 2>&1 || true)
+    # unattended-upgrade always reads the real dpkg list, so one package has to be old for real.
+    mkdir -p "$work/old"
+    (cd "$work/old" && apt-get download php8.5-redis >/dev/null 2>&1 && dpkg-deb -R php8.5-redis_*.deb files)
+    sed -i 's/^Version: .*/Version: 1.0-1/' "$work/old/files/DEBIAN/control"
+    dpkg-deb --build "$work/old/files" "$work/old/old.deb" >/dev/null
+    dpkg -i "$work/old/old.deb" >/dev/null 2>&1
+    check "an old extension is installed" is "$(dpkg-query -W -f '${Version}' php8.5-redis)" 1.0-1
+    answer=$(unattended-upgrade --dry-run --debug 2>&1 || true)
     check "the origin is allowed" has "$answer" "origin=deb.sury.org,codename=$codename"
-    check "and its update is picked" grep -qE 'Packages that (will|may) be upgraded:.* php8\.5-redis( |$)' <<<"$answer"
+    # Ubuntu 26.04 has a package of the same name.
+    check "and its version is taken" grep -qE "^Checking: php8\.5-redis.*origin:'deb\.sury\.org'" <<<"$answer"
+    check "and the update is picked" grep -qE 'Packages that (will|may) be upgraded:.* php8\.5-redis( |$)' <<<"$answer"
+    apt-get install -y --only-upgrade php8.5-redis >/dev/null 2>&1
+    check "apt brings it back" fails is "$(dpkg-query -W -f '${Version}' php8.5-redis)" 1.0-1
 
     echo "== Removal"
     check "a version with a running site stays" is "$(job remove 8.5 | field problem)" php_in_use
