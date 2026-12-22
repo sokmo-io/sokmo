@@ -426,6 +426,7 @@ after() {
     remove 1
     remove 2
     stop_artifacts
+    same "8.5 can go now" "$(job remove 8.5 | field state)" succeeded
     same "nothing is left" "$(left_behind)" "$before"
     clean
     rm -f /root/sokmo-proof.before

@@ -737,6 +737,22 @@ fn a_cron_site_can_be_removed_after_a_failed_upgrade() -> Result<()> {
 }
 
 #[test]
+fn a_removed_site_leaves_no_failed_unit() -> Result<()> {
+    let (host, record) = upgrade();
+    record.save(&host)?;
+    configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![record.clone()], None)));
+    host.save("/var/lib/sokmo/site_1", b"owner-1:1234")?;
+    host.calls.borrow_mut().clear();
+    crate::unregister(&host, std::slice::from_ref(&record), 1, false)?;
+    let calls = host.calls.borrow();
+    let first = |part: &str| calls.iter().position(|call| call.contains(part));
+    let reset = first("reset-failed").expect("the failed state is cleared");
+    assert!(calls[reset].contains("app-1-scheduler.service") && calls[reset].contains("app-1-web.service"));
+    assert!(first("daemon-reload").is_some_and(|reload| reload < reset));
+    Ok(())
+}
+
+#[test]
 fn registered_access_requires_a_complete_known_rendering() -> Result<()> {
     let (host, mut record) = upgrade();
     let site = record.site.target()?;

@@ -493,6 +493,7 @@ is older than the version it needs and records each update in the Diary.
 - Purging the package also removes `sokmo-php-repair.service`.
 - A command that is killed while it writes a site's record leaves a copy behind. The agent now removes such copies, and one
   no longer keeps an unused PHP version from being removed.
+- Removing a site while its scheduler runs no longer leaves a failed unit in `systemctl list-units`.
 
 ### 0.13.0 — 2026-12-22
 

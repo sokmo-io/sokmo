@@ -1038,10 +1038,29 @@ fn remove_services(
         // A previous process could have stopped between unlink and reload.
         reload_caddy(host)?;
     }
+    let mut units = Vec::new();
+    for (file, names) in [
+        (&files.web, vec![site.web_unit()]),
+        (&files.worker, site.worker_units()),
+        (&files.scheduler, vec![site.scheduler_unit()]),
+    ] {
+        if host.exists(&file.path)? {
+            units.extend(names);
+        }
+    }
     for file in registry::units(files) {
         host.install(&file.path, None)?;
     }
     host.exec(SYSTEMCTL, &["daemon-reload"])?;
+    if !units.is_empty() {
+        // systemd remembers a unit that was stopped in the middle of its work as failed, also without its file.
+        // Exit 1: it knows none of them any more.
+        let args: Vec<&str> = ["reset-failed"]
+            .into_iter()
+            .chain(units.iter().map(String::as_str))
+            .collect();
+        host.run(SYSTEMCTL, &args, &[], &[0, 1])?;
+    }
     Ok(())
 }
 
