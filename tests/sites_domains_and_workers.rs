@@ -252,7 +252,11 @@ async fn saving_the_settings_sets_the_site_up_again(app: Application) -> laravel
 async fn a_site_not_set_up_yet_is_only_saved(app: Application) -> laravel::Result<()> {
     let queue = laravel::queue::fake();
     let (user, team) = support::owner().await?;
-    let site = Site::factory().recycle(&team).create().await?;
+    let site = Site::factory()
+        .recycle(&team)
+        .create()
+        .setup_status(SetupStatus::Pending)
+        .await?;
 
     app.put(format!("/sites/{}", site.public_id))
         .acting_as(&user)
