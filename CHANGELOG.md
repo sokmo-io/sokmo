@@ -7,6 +7,8 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Whole numbers stay whole while the figures on the overview count up. Server cards no longer start a line with a dot.
+
 Automatic security updates no longer restart the panel's own workers in the middle of a deploy or server setup.
 
 Storage, GitHub, Agents and Notifications are now in the main menu, under Connect and Activity, and Settings keeps your
