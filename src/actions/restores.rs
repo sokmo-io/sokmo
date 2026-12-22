@@ -163,14 +163,14 @@ fn lost() -> Timestamp {
 pub async fn switch(user: &User, restore: &BackupRestore, confirmation: &str) -> laravel::Result<()> {
     let id = restore.id;
     db::transaction(async |_| {
-        let (server, site, mut restore) = locked(id).await?.or_abort(404)?;
+        let (server, site, mut restore) = Box::pin(locked(id)).await?.or_abort(404)?;
         if confirmation != site.name {
             invalid!(confirmation => "Enter the site name to confirm.");
         }
         if restore.status != RestoreStatus::Ready {
             invalid!(restore => "This restore has moved on. Look at the page again.");
         }
-        refuse_when_busy(&server, &site, &restore).await?;
+        Box::pin(refuse_when_busy(&server, &site, &restore)).await?;
         let kept = copy_name(&restore.database_name, Copy::Before, &stamp(laravel::now().timestamp()));
         let line = step(
             format!("{} asked to switch the site to the restored database.", user.name),
@@ -193,11 +193,11 @@ pub async fn switch(user: &User, restore: &BackupRestore, confirmation: &str) ->
 pub async fn go_back(user: &User, restore: &BackupRestore) -> laravel::Result<()> {
     let id = restore.id;
     db::transaction(async |_| {
-        let (server, site, mut restore) = locked(id).await?.or_abort(404)?;
+        let (server, site, mut restore) = Box::pin(locked(id)).await?.or_abort(404)?;
         if restore.status != RestoreStatus::Live {
             invalid!(restore => "The site does not use the restored database now. Look at the page again.");
         }
-        refuse_when_busy(&server, &site, &restore).await?;
+        Box::pin(refuse_when_busy(&server, &site, &restore)).await?;
         let line = step(
             format!("{} asked to go back to the database from before.", user.name),
             None,
@@ -218,7 +218,7 @@ pub async fn go_back(user: &User, restore: &BackupRestore) -> laravel::Result<()
 pub async fn remove_copy(user: &User, restore: &BackupRestore) -> laravel::Result<()> {
     let id = restore.id;
     db::transaction(async |_| {
-        let (_, _, mut restore) = locked(id).await?.or_abort(404)?;
+        let (_, _, mut restore) = Box::pin(locked(id)).await?.or_abort(404)?;
         if !matches!(restore.status, RestoreStatus::Ready | RestoreStatus::Live) {
             invalid!(restore => "This restore has moved on. Look at the page again.");
         }
@@ -233,7 +233,7 @@ pub async fn remove_copy(user: &User, restore: &BackupRestore) -> laravel::Resul
 /// Stops a restore that has no database yet. The server removes what it had.
 pub async fn stop(user: &User, remote: &dyn Remote, restore: &BackupRestore) -> laravel::Result<()> {
     let reason = format!("{} stopped it. Nothing was changed.", user.name);
-    if halt(remote, restore, &reason).await? {
+    if Box::pin(halt(remote, restore, &reason)).await? {
         audit(user, restore, "restore.stop").await?;
     }
     Ok(())
@@ -394,19 +394,19 @@ pub async fn advance(remote: &dyn Remote, resolver: &Resolver, id: u64) -> larav
             let old = laravel::now().minus(GIVE_UP_HOURS.hours()).timestamp();
             if restore.updated_at <= old {
                 let reason = "It could not start for a day. Check the server and its other jobs.";
-                settle(&restore, End::Failed(reason.to_owned())).await?;
+                Box::pin(settle(&restore, End::Failed(reason.to_owned()))).await?;
             }
             return Ok(false);
         }
         Claim::Refused(reason) => {
-            settle(&restore, End::Failed(reason.to_owned())).await?;
+            Box::pin(settle(&restore, End::Failed(reason.to_owned()))).await?;
             return Ok(false);
         }
     };
     match Box::pin(send(remote, resolver, &restore)).await {
         Ok(sent) => Ok(sent),
         Err(reason) => {
-            settle(&restore, End::Failed(reason)).await?;
+            Box::pin(settle(&restore, End::Failed(reason))).await?;
             Ok(false)
         }
     }
@@ -421,7 +421,7 @@ enum Claim {
 
 async fn claim(id: u64) -> laravel::Result<Claim> {
     db::transaction(async |_| {
-        let Some((server, site, mut restore)) = locked(id).await? else {
+        let Some((server, site, mut restore)) = Box::pin(locked(id)).await? else {
             return Ok(Claim::Waits);
         };
         let taken = restore.claimed_at.is_some_and(|at| at > lost());

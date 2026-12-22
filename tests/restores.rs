@@ -46,12 +46,13 @@ impl Restores {
 
     async fn ask(&self, user: &User) -> laravel::testing::TestResponse {
         self.world.app.travel(1.minute());
-        self.world
+        let request = self
+            .world
             .app
             .post(format!("/backups/{}/restore", self.backup.public_id))
             .acting_as(user)
-            .json(json!({}))
-            .await
+            .json(json!({}));
+        Box::pin(request.into_future()).await
     }
 
     async fn requested(&self) -> laravel::Result<BackupRestore> {
@@ -77,7 +78,7 @@ impl Restores {
     async fn sent(&self) -> laravel::Result<JobRequest> {
         let runner = server(AGENT);
         runner.on_key("job.start", answer("running", "preparing", r#","problem":null"#));
-        let (restore, more) = self.advance(&runner).await?;
+        let (restore, more) = Box::pin(self.advance(&runner)).await?;
         assert!(more && restore.job_id.is_some(), "{:?}", restore.error);
         Ok(sent_request(&runner))
     }
@@ -85,21 +86,21 @@ impl Restores {
     async fn told(&self, answer: FakeResponse) -> laravel::Result<(BackupRestore, bool)> {
         let runner = FakeRunner::new();
         runner.on_key("job.status", answer);
-        self.advance(&runner).await
+        Box::pin(self.advance(&runner)).await
     }
 
     async fn ready(&self) -> laravel::Result<BackupRestore> {
-        self.requested().await?;
-        self.sent().await?;
+        Box::pin(self.requested()).await?;
+        Box::pin(self.sent()).await?;
         let (restore, _) = self.told(answer("succeeded", "counting_rows", RESTORED)).await?;
         assert_eq!(restore.status, RestoreStatus::Ready);
         Ok(restore)
     }
 
     async fn live(&self) -> laravel::Result<BackupRestore> {
-        let restore = self.ready().await?;
+        let restore = Box::pin(self.ready()).await?;
         self.switch(&restore, &self.world.site.name).await.assert_redirect();
-        self.sent().await?;
+        Box::pin(self.sent()).await?;
         let done = answer("succeeded", "switching_database", r#","problem":null"#);
         let (restore, _) = self.told(done).await?;
         assert_eq!(restore.status, RestoreStatus::Live);
@@ -107,23 +108,25 @@ impl Restores {
     }
 
     async fn switch(&self, restore: &BackupRestore, name: &str) -> laravel::testing::TestResponse {
-        self.world
+        let request = self
+            .world
             .app
             .post(format!("/restores/{}/switch", restore.public_id))
             .acting_as(&self.world.owner)
             .with_session(confirmed())
-            .json(json!({ "confirmation": name }))
-            .await
+            .json(json!({ "confirmation": name }));
+        Box::pin(request.into_future()).await
     }
 
     async fn delete(&self, restore: &BackupRestore, what: &str) -> laravel::testing::TestResponse {
-        self.world
+        let request = self
+            .world
             .app
             .delete(format!("/restores/{}{what}", restore.public_id))
             .acting_as(&self.world.owner)
             .with_session(confirmed())
-            .json(json!({}))
-            .await
+            .json(json!({}));
+        Box::pin(request.into_future()).await
     }
 }
 
@@ -141,11 +144,11 @@ fn download(request: &JobRequest) -> (&Download, &str) {
 #[laravel::test(app = local_storage)]
 async fn a_restore_makes_a_second_database_and_a_person_switches(app: Application) -> laravel::Result<()> {
     let it = Box::pin(Restores::new(app)).await?;
-    let restore = it.requested().await?;
+    let restore = Box::pin(it.requested()).await?;
     assert_eq!(restore.status, RestoreStatus::Queued);
     it.world.queue.assert_pushed_times::<MoveRestore>(1);
 
-    let request = it.sent().await?;
+    let request = Box::pin(it.sent()).await?;
     let (from, name) = download(&request);
     let database = it.world.site.database_name();
     assert!(is_copy_name(name, &database) && name != database);
@@ -158,17 +161,13 @@ async fn a_restore_makes_a_second_database_and_a_person_switches(app: Applicatio
         .unwrap();
     assert!(!serde_json::to_string(&request)?.contains(&**key.private_key));
 
-    let (running, more) = it
-        .told(answer("running", "restoring_data", r#","problem":null"#))
-        .await?;
+    let (running, more) = Box::pin(it.told(answer("running", "restoring_data", r#","problem":null"#))).await?;
     assert!(more && running.status == RestoreStatus::Restoring && running.bytes == Some(4096));
     // The same answer again is not a second line.
-    let (running, _) = it
-        .told(answer("running", "restoring_data", r#","problem":null"#))
-        .await?;
+    let (running, _) = Box::pin(it.told(answer("running", "restoring_data", r#","problem":null"#))).await?;
     assert_eq!(running.log.0.len(), 1);
 
-    let (ready, more) = it.told(answer("succeeded", "counting_rows", RESTORED)).await?;
+    let (ready, more) = Box::pin(it.told(answer("succeeded", "counting_rows", RESTORED))).await?;
     assert!(!more && ready.status == RestoreStatus::Ready);
     assert_eq!(
         (ready.tables, ready.rows, ready.live_tables),
@@ -179,34 +178,32 @@ async fn a_restore_makes_a_second_database_and_a_person_switches(app: Applicatio
     assert!(Backup::find_or_fail(it.backup.id).await?.restore_tested_at.is_some());
 
     // Nothing was switched: that needs the site's name.
-    it.switch(&ready, "another")
+    Box::pin(it.switch(&ready, "another"))
         .await
         .assert_status(422)
         .assert_invalid(&["confirmation"]);
     assert_eq!(it.latest().await?.status, RestoreStatus::Ready);
-    it.switch(&ready, &it.world.site.name).await.assert_redirect();
+    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
     let kept = it.latest().await?.kept_name.unwrap();
     assert!(is_copy_name(&kept, &database));
-    let request = it.sent().await?;
+    let request = Box::pin(it.sent()).await?;
     assert!(matches!(&request.work, JobWork::SwitchDatabase { copy, keep_as, .. }
         if *copy == ready.restored_name && *keep_as == kept));
     let done = || answer("succeeded", "switching_database", r#","problem":null"#);
-    let (live, _) = it.told(done()).await?;
+    let (live, _) = Box::pin(it.told(done())).await?;
     assert!(live.status == RestoreStatus::Live && live.switched_at.is_some());
 
-    it.delete(&live, "/switch").await.assert_redirect();
-    let request = it.sent().await?;
+    Box::pin(it.delete(&live, "/switch")).await.assert_redirect();
+    let request = Box::pin(it.sent()).await?;
     assert!(matches!(&request.work, JobWork::SwitchDatabase { copy, keep_as, .. }
         if *copy == kept && *keep_as == ready.restored_name));
-    let (back, _) = it.told(done()).await?;
+    let (back, _) = Box::pin(it.told(done())).await?;
     assert_eq!((back.status, &back.kept_name), (RestoreStatus::Ready, &None));
 
-    it.delete(&back, "").await.assert_redirect();
-    let request = it.sent().await?;
+    Box::pin(it.delete(&back, "")).await.assert_redirect();
+    let request = Box::pin(it.sent()).await?;
     assert!(matches!(&request.work, JobWork::RemoveCopy { copy, .. } if *copy == ready.restored_name));
-    let (gone, _) = it
-        .told(answer("succeeded", "removing_database", r#","problem":null"#))
-        .await?;
+    let (gone, _) = Box::pin(it.told(answer("succeeded", "removing_database", r#","problem":null"#))).await?;
     assert!(gone.status == RestoreStatus::Removed && gone.finished_at.is_some());
     let entries = diary().await?;
     assert_eq!(
@@ -237,9 +234,9 @@ async fn a_file_that_cannot_be_restored_never_reaches_the_server(app: Applicatio
         };
     };
     let refused = async |says: &str| -> laravel::Result<()> {
-        it.requested().await?;
+        Box::pin(it.requested()).await?;
         let runner = server(AGENT);
-        let (restore, more) = it.advance(&runner).await?;
+        let (restore, more) = Box::pin(it.advance(&runner)).await?;
         let error = restore.error.unwrap_or_default();
         assert!(!more && error.contains(says), "{says}: {error}");
         assert_eq!(restore.status, RestoreStatus::Failed);
@@ -290,11 +287,10 @@ async fn what_goes_wrong_on_the_server_is_told_in_a_sentence(app: Application) -
         ),
         (r#""interrupted""#, "restart"),
     ] {
-        it.requested().await?;
-        it.sent().await?;
-        let (restore, more) = it
-            .told(answer("failed", "restoring_data", &format!(r#","problem":{problem}"#)))
-            .await?;
+        Box::pin(it.requested()).await?;
+        Box::pin(it.sent()).await?;
+        let (restore, more) =
+            Box::pin(it.told(answer("failed", "restoring_data", &format!(r#","problem":{problem}"#)))).await?;
         let error = restore.error.unwrap();
         assert!(!more && error.contains(says), "{error}");
         assert_eq!(restore.status, RestoreStatus::Failed);
@@ -302,21 +298,20 @@ async fn what_goes_wrong_on_the_server_is_told_in_a_sentence(app: Application) -
     }
 
     // A switch that fails leaves the choice as it was, and so does a way back.
-    let ready = it.ready().await?;
-    it.switch(&ready, &it.world.site.name).await.assert_redirect();
-    it.sent().await?;
+    let ready = Box::pin(it.ready()).await?;
+    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.sent()).await?;
     let failed = || answer("failed", "switching_database", r#","problem":"switch_failed""#);
-    let (restore, _) = it.told(failed()).await?;
+    let (restore, _) = Box::pin(it.told(failed())).await?;
     assert_eq!((restore.status, &restore.kept_name), (RestoreStatus::Ready, &None));
     assert!(restore.error.is_some());
 
-    it.switch(&ready, &it.world.site.name).await.assert_redirect();
-    it.sent().await?;
-    it.told(answer("succeeded", "switching_database", r#","problem":null"#))
-        .await?;
-    it.delete(&ready, "/switch").await.assert_redirect();
-    it.sent().await?;
-    let (restore, _) = it.told(failed()).await?;
+    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.sent()).await?;
+    Box::pin(it.told(answer("succeeded", "switching_database", r#","problem":null"#))).await?;
+    Box::pin(it.delete(&ready, "/switch")).await.assert_redirect();
+    Box::pin(it.sent()).await?;
+    let (restore, _) = Box::pin(it.told(failed())).await?;
     assert!(restore.status == RestoreStatus::Live && restore.kept_name.is_some());
     Ok(())
 }
@@ -324,20 +319,18 @@ async fn what_goes_wrong_on_the_server_is_told_in_a_sentence(app: Application) -
 #[laravel::test(app = local_storage)]
 async fn a_server_that_is_away_does_not_end_a_restore(app: Application) -> laravel::Result<()> {
     let it = Box::pin(Restores::new(app)).await?;
-    it.requested().await?;
-    it.sent().await?;
+    Box::pin(it.requested()).await?;
+    Box::pin(it.sent()).await?;
     let silent = FakeResponse::exit(255);
-    let (restore, more) = it.told(silent).await?;
+    let (restore, more) = Box::pin(it.told(silent)).await?;
     assert!(more && restore.status == RestoreStatus::Restoring && restore.error.is_some());
-    let (restore, _) = it
-        .told(answer("running", "building_indexes", r#","problem":null"#))
-        .await?;
+    let (restore, _) = Box::pin(it.told(answer("running", "building_indexes", r#","problem":null"#))).await?;
     assert_eq!(restore.error, None);
 
     // A job that just left may still be on its way. Later it never came.
-    assert!(it.told(unknown()).await?.1);
+    assert!(Box::pin(it.told(unknown())).await?.1);
     it.world.app.travel(4.minutes());
-    let (restore, more) = it.told(unknown()).await?;
+    let (restore, more) = Box::pin(it.told(unknown())).await?;
     assert!(!more && restore.status == RestoreStatus::Failed);
     Ok(())
 }
@@ -345,20 +338,18 @@ async fn a_server_that_is_away_does_not_end_a_restore(app: Application) -> larav
 #[laravel::test(app = local_storage)]
 async fn a_server_does_one_thing_at_a_time(app: Application) -> laravel::Result<()> {
     let it = Box::pin(Restores::new(app)).await?;
-    let backup = it.world.request().await?;
-    it.world.start(&backup).await?;
-    it.requested().await?;
-    let (restore, more) = it.advance(&server(AGENT)).await?;
+    let backup = Box::pin(it.world.request()).await?;
+    Box::pin(it.world.start(&backup)).await?;
+    Box::pin(it.requested()).await?;
+    let (restore, more) = Box::pin(it.advance(&server(AGENT))).await?;
     assert!(!more && restore.status == RestoreStatus::Queued && restore.job_id.is_none());
 
-    it.world
-        .follow(&backup, job(&backup, "failed", 0, r#""dump_failed""#))
-        .await?;
-    it.sent().await?;
+    Box::pin(it.world.follow(&backup, job(&backup, "failed", 0, r#""dump_failed""#))).await?;
+    Box::pin(it.sent()).await?;
     // And a backup waits for the restore.
-    let next = it.world.request().await?;
+    let next = Box::pin(it.world.request()).await?;
     let runner = server(AGENT);
-    assert!(!it.world.start_on(&runner, &next).await?);
+    assert!(!Box::pin(it.world.start_on(&runner, &next)).await?);
     assert_eq!(Backup::find_or_fail(next.id).await?.status, BackupStatus::Queued);
     it.world
         .app
@@ -377,9 +368,14 @@ async fn a_server_does_one_thing_at_a_time(app: Application) -> laravel::Result<
         .await
         .assert_invalid(&["backup"]);
     // One second database at a time.
-    it.ask(&it.world.owner).await.assert_invalid(&["restore"]);
+    Box::pin(it.ask(&it.world.owner)).await.assert_invalid(&["restore"]);
+    Ok(())
+}
 
-    let (ready, _) = it.told(answer("succeeded", "counting_rows", RESTORED)).await?;
+#[laravel::test(app = local_storage)]
+async fn a_switch_waits_for_nothing(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    let ready = Box::pin(it.ready()).await?;
     let release = Release::factory().for_(Release::site, &it.world.site).create().await?;
     let deploy = create!(Deployment {
         team: &it.world.team,
@@ -390,7 +386,7 @@ async fn a_server_does_one_thing_at_a_time(app: Application) -> laravel::Result<
         actor: "Mei Tan",
     })
     .await?;
-    it.switch(&ready, &it.world.site.name)
+    Box::pin(it.switch(&ready, &it.world.site.name))
         .await
         .assert_invalid(&["restore"]);
     update!(Deployment::query().filter(Deployment::id.eq(deploy.id)) {
@@ -399,12 +395,12 @@ async fn a_server_does_one_thing_at_a_time(app: Application) -> laravel::Result<
     })
     .await?;
     assert_eq!(restores::deploys_since(&ready).await?.len(), 1);
-    it.switch(&ready, &it.world.site.name).await.assert_redirect();
+    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
 
     // A switch that finds something in the way does not come later as a surprise.
     let mut server_row = Server::find_or_fail(it.world.site.server_id).await?;
     update!(server_row { switching_agent: true }).await?;
-    let (restore, _) = it.advance(&server(AGENT)).await?;
+    let (restore, _) = Box::pin(it.advance(&server(AGENT))).await?;
     assert!(restore.status == RestoreStatus::Ready && restore.error.is_some());
     Ok(())
 }
@@ -412,24 +408,24 @@ async fn a_server_does_one_thing_at_a_time(app: Application) -> laravel::Result<
 #[laravel::test(app = local_storage)]
 async fn a_person_can_stop_it_and_an_old_agent_says_so(app: Application) -> laravel::Result<()> {
     let it = Box::pin(Restores::new(app)).await?;
-    let restore = it.requested().await?;
-    it.delete(&restore, "/run").await.assert_redirect();
+    let restore = Box::pin(it.requested()).await?;
+    Box::pin(it.delete(&restore, "/run")).await.assert_redirect();
     let stopped = it.latest().await?;
     assert_eq!(stopped.status, RestoreStatus::Stopped);
-    assert!(!it.advance(&server(AGENT)).await?.1);
+    assert!(!Box::pin(it.advance(&server(AGENT))).await?.1);
 
-    it.requested().await?;
-    let (restore, _) = it.advance(&server("0.14.0")).await?;
+    Box::pin(it.requested()).await?;
+    let (restore, _) = Box::pin(it.advance(&server("0.14.0"))).await?;
     assert_eq!(restore.status, RestoreStatus::Failed);
     assert!(restore.error.unwrap().contains("0.15.0"));
 
     // What finished before the stop arrived is kept.
-    let restore = it.requested().await?;
-    it.sent().await?;
+    let restore = Box::pin(it.requested()).await?;
+    Box::pin(it.sent()).await?;
     let runner = FakeRunner::new();
     runner.on_key("job.stop", answer("succeeded", "counting_rows", RESTORED));
     let restore = BackupRestore::find_or_fail(restore.id).await?;
-    restores::stop(&it.world.owner, &remote(&runner), &restore).await?;
+    Box::pin(restores::stop(&it.world.owner, &remote(&runner), &restore)).await?;
     assert_eq!(it.latest().await?.status, RestoreStatus::Restoring);
     Ok(())
 }
@@ -437,7 +433,7 @@ async fn a_person_can_stop_it_and_an_old_agent_says_so(app: Application) -> lara
 #[laravel::test(app = local_storage)]
 async fn a_removed_site_takes_its_restore_along(app: Application) -> laravel::Result<()> {
     let it = Box::pin(Restores::new(app)).await?;
-    let live = it.live().await?;
+    let live = Box::pin(it.live()).await?;
     Site::query().filter(Site::id.eq(it.world.site.id)).delete().await?;
     restores::move_along().await?;
     let gone = BackupRestore::find_or_fail(live.id).await?;
@@ -452,10 +448,10 @@ async fn only_owners_and_admins_restore_and_the_page_says_where_it_stands(app: A
     let member = async |role| User::factory().recycle(&it.world.team).with_role(role).create().await;
     let deployer = member(TeamRole::Deployer).await?;
     let (stranger, _) = support::owner().await?;
-    it.ask(&deployer).await.assert_forbidden();
-    it.ask(&stranger).await.assert_not_found();
+    Box::pin(it.ask(&deployer)).await.assert_forbidden();
+    Box::pin(it.ask(&stranger)).await.assert_not_found();
 
-    let live = it.live().await?;
+    let live = Box::pin(it.live()).await?;
     for (user, status) in [(&deployer, 403), (&stranger, 404)] {
         let path = format!("/restores/{}", live.public_id);
         let as_user = |request: laravel::testing::TestRequest| {

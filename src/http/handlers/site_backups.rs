@@ -102,10 +102,15 @@ impl SiteBackups {
                 .order_by(Backup::id.desc())
         };
         let recent = of_site().limit(SHOWN).get().await?;
-        let good = of_site()
-            .filter(Backup::status.eq(BackupStatus::Succeeded))
-            .first()
-            .await?;
+        let good = match recent.iter().find(|backup| backup.status == BackupStatus::Succeeded) {
+            Some(backup) => Some(backup.clone()),
+            None => {
+                of_site()
+                    .filter(Backup::status.eq(BackupStatus::Succeeded))
+                    .first()
+                    .await?
+            }
+        };
         let plan = BackupPlan::query()
             .filter(BackupPlan::site_id.eq(site.id))
             .with(BackupPlan::storage_connection)
