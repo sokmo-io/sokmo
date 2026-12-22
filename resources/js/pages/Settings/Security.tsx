@@ -115,11 +115,11 @@ function Password() {
     return (
         <Card as="section" aria-labelledby="password-title">
             <CardHeader id="password-title" title="Password" icon="https" />
-            <div className="grid gap-2 px-4 pb-4 text-ui text-accent-fg">
-                <Link className="hover:underline" href="/settings/profile#password">
+            <div className="grid gap-0.5 px-4 pb-4 text-ui text-accent-fg">
+                <Link className="min-h-6 content-center hover:underline" href="/settings/profile#password">
                     Change password
                 </Link>
-                <Link className="hover:underline" href="/settings/profile">
+                <Link className="min-h-6 content-center hover:underline" href="/settings/profile">
                     View profile and session activity
                 </Link>
             </div>

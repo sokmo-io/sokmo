@@ -81,7 +81,7 @@ const kindLabel: Record<IdentKind, string> = {
 };
 
 const iconButton =
-    'tap-compact relative z-[1] inline-grid size-4 shrink-0 place-items-center rounded-sm text-fg-subtle transition-[opacity,color] duration-100 hover:bg-hover hover:text-fg pointer-coarse:size-7';
+    'tap-compact relative z-[1] inline-grid size-4 shrink-0 place-items-center rounded-sm text-fg-subtle transition-[opacity,color] duration-100 hover:bg-hover hover:text-fg pointer-coarse:size-7 pointer-coarse:after:-inset-y-2!';
 
 /**
  * A machine identifier (SHA, IP, unit, domain) in mono that does something:
@@ -119,7 +119,7 @@ export function Ident({
     const text = href ? (
         <Link
             href={href}
-            className="tap-compact relative z-[1] inline-flex items-center rounded-sm underline-offset-4 hover:text-accent-fg hover:underline"
+            className="tap-compact relative z-[1] inline-flex items-center rounded-sm underline-offset-4 pointer-coarse:-my-1.5 pointer-coarse:py-1.5 hover:text-accent-fg hover:underline"
             title={kind === 'sha' ? value : undefined}
         >
             {shown}

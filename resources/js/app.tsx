@@ -3,6 +3,7 @@ import { createInertiaApp, http, router } from '@inertiajs/react';
 
 import AppLayout from './layouts/AppLayout';
 import { confirmingClient } from './lib/confirmIdentity';
+import { watchFocus } from './lib/focus';
 import { trackInputModality } from './lib/motion';
 
 import { watchPanelConnection } from './lib/panelConnection';
@@ -11,6 +12,7 @@ import { watchWorkspace } from './lib/workspace';
 
 trackInputModality();
 if (typeof window !== 'undefined') {
+    watchFocus();
     watchTimeZone();
     watchWorkspace();
     watchPanelConnection();

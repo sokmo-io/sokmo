@@ -105,7 +105,12 @@ interface ChoiceProps<T extends string> {
 export function Choice<T extends string>({ legend, name, value, options, onChange, error }: ChoiceProps<T>) {
     const id = useId();
     return (
-        <fieldset className="flex flex-col gap-1.5" aria-describedby={error ? `${id}-error` : undefined}>
+        <fieldset
+            role="radiogroup"
+            className="flex flex-col gap-1.5"
+            aria-invalid={error ? true : undefined}
+            aria-describedby={error ? `${id}-error` : undefined}
+        >
             <legend className="mb-1.5 text-[12.5px] font-medium text-fg">{legend}</legend>
             <div className="-mx-2 grid grid-cols-1 gap-1 sm:grid-cols-[repeat(auto-fit,minmax(190px,1fr))]">
                 {options.map((option) => (

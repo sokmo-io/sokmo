@@ -1,5 +1,7 @@
 import { useState, type KeyboardEvent } from 'react';
 
+import { useRovingFocus } from '@/hooks/useRovingFocus';
+
 export function scrubIndex(key: string, current: number, length: number) {
     switch (key) {
         case 'Home':
@@ -57,15 +59,22 @@ export function RangeControl<T extends string>({
     onChange: (next: T) => void;
     label: string;
 }) {
+    const { row, item } = useRovingFocus(value);
     return (
-        <span role="group" aria-label={label} className="nums inline-flex rounded-md border border-line p-0.5 text-xs">
+        <span
+            {...row}
+            role="toolbar"
+            aria-label={label}
+            className="nums inline-flex rounded-md border border-line p-0.5 text-xs"
+        >
             {options.map((option) => (
                 <button
                     type="button"
                     key={option}
+                    {...item(option)}
                     aria-pressed={option === value}
                     onClick={() => onChange(option)}
-                    className="min-h-6 rounded px-2 text-fg-muted hover:text-fg aria-pressed:bg-hover aria-pressed:font-medium aria-pressed:text-fg pointer-coarse:min-h-9"
+                    className="min-h-6 rounded px-2 text-fg-muted hover:text-fg aria-pressed:bg-hover aria-pressed:font-medium aria-pressed:text-fg pointer-coarse:h-8"
                 >
                     {option}
                 </button>

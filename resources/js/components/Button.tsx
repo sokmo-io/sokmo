@@ -1,5 +1,5 @@
 import { Link } from '@inertiajs/react';
-import { useState, type ButtonHTMLAttributes, type ReactNode, type Ref } from 'react';
+import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode, type Ref } from 'react';
 
 import { cn } from '@/lib/cn';
 
@@ -39,7 +39,7 @@ interface CommonProps {
     icon?: IconSource;
     children: ReactNode;
     className?: string;
-    /** Shows a spinner, marks the button busy and blocks double submits. */
+    /** Marks the button busy and blocks double submits; a spinner shows if it takes more than a moment. */
     loading?: boolean;
     /**
      * The label while loading, e.g. "Deploying…". Both labels share one grid
@@ -88,9 +88,26 @@ export function Button(props: ButtonProps) {
     return props.href !== undefined ? <LinkButton {...props} /> : <NativeButton {...props} />;
 }
 
+/** Whether to show the work: only after 100 ms, so quick work does not flicker, and then for at least 500 ms. */
+function useShownBusy(loading: boolean): boolean {
+    const [shown, setShown] = useState(loading);
+    const since = useRef(0);
+    useEffect(() => {
+        since.current = Date.now();
+    }, [shown]);
+    useEffect(() => {
+        if (loading === shown) return;
+        const wait = loading ? 100 : Math.max(0, since.current + 500 - Date.now());
+        const timer = window.setTimeout(() => setShown(loading), wait);
+        return () => window.clearTimeout(timer);
+    }, [loading, shown]);
+    return shown;
+}
+
 interface ContentProps {
     icon?: IconSource;
     size: ButtonSize;
+    /** The width is the same either way. */
     loading: boolean;
     loadingText?: ReactNode;
     children: ReactNode;
@@ -101,13 +118,29 @@ function Content({ icon, size, loading, loadingText, children }: ContentProps) {
     const iconSize = size === 'sm' ? 14 : 16;
     return (
         <>
-            {loading ? <Spinner size={iconSize} /> : icon && <Icon name={icon} size={iconSize} />}
+            {icon && (loading ? <Spinner size={iconSize} /> : <Icon name={icon} size={iconSize} />)}
             {loadingText === undefined ? (
-                <span>{children}</span>
+                loading && !icon ? (
+                    <span className="relative">
+                        <span className="opacity-0">{children}</span>
+                        <span className="absolute inset-0 grid place-items-center">
+                            <Spinner size={iconSize} />
+                        </span>
+                    </span>
+                ) : (
+                    <span>{children}</span>
+                )
             ) : (
                 <span className="grid">
                     <span className={cn('[grid-area:1/1]', loading && 'invisible')}>{children}</span>
-                    <span aria-hidden={!loading} className={cn('[grid-area:1/1]', !loading && 'invisible')}>
+                    <span
+                        aria-hidden={!loading}
+                        className={cn(
+                            'inline-flex items-center justify-center gap-1.5 [grid-area:1/1]',
+                            !loading && 'invisible',
+                        )}
+                    >
+                        {!icon && <Spinner size={iconSize} />}
                         {loadingText}
                     </span>
                 </span>
@@ -133,7 +166,9 @@ function LinkButton({
 }: LinkButtonProps) {
     icon = shownIcon(icon);
     const [pending, setPending] = useState(false);
-    const busy = loading || pending;
+    const working = loading || pending;
+    const shown = useShownBusy(working);
+    const busy = working || shown;
     const posts = method !== 'get';
 
     if (external) {
@@ -158,13 +193,15 @@ function LinkButton({
             method={method}
             as={posts ? 'button' : 'a'}
             preserveScroll={preserveScroll}
-            disabled={disabled || (posts && busy)}
+            disabled={disabled}
+            aria-disabled={(posts && busy) || undefined}
             aria-busy={busy || undefined}
+            onClick={posts && busy ? (event) => event.preventDefault() : undefined}
             onStart={posts ? () => setPending(true) : undefined}
             onFinish={posts ? () => setPending(false) : undefined}
-            className={classesFor(variant, size, Boolean(icon) || busy, className, busy)}
+            className={classesFor(variant, size, Boolean(icon), className, busy)}
         >
-            <Content icon={icon} size={size} loading={busy} loadingText={loadingText}>
+            <Content icon={icon} size={size} loading={shown} loadingText={loadingText}>
                 {children}
             </Content>
         </Link>
@@ -187,13 +224,15 @@ function NativeButton({
     icon = shownIcon(icon);
     // A busy button stays focusable (aria-disabled, not disabled): a disabled one
     // drops focus to <body>, and the next Tab lands on "Skip to content".
-    const busy = loading && !disabled;
+    const shown = useShownBusy(loading);
+    const working = loading || shown;
+    const busy = working && !disabled;
     return (
         <button
             type={type}
             disabled={disabled}
             aria-disabled={busy || undefined}
-            aria-busy={loading || undefined}
+            aria-busy={working || undefined}
             onClick={(event) => {
                 if (busy) {
                     event.preventDefault();
@@ -201,10 +240,10 @@ function NativeButton({
                 }
                 onClick?.(event);
             }}
-            className={classesFor(variant, size, Boolean(icon) || loading, className, loading)}
+            className={classesFor(variant, size, Boolean(icon), className, working)}
             {...rest}
         >
-            <Content icon={icon} size={size} loading={loading} loadingText={loadingText}>
+            <Content icon={icon} size={size} loading={shown} loadingText={loadingText}>
                 {children}
             </Content>
         </button>

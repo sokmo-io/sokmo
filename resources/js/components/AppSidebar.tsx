@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState, type FocusEvent, type Pointe
 import { PanelLeftClose, PanelLeftOpen, Search } from '@/components/icons';
 import { AccountMenu } from './AccountMenu';
 import { useFleetCounts } from '@/hooks/useFleetCounts';
+import { useHotkeysOn } from '@/hooks/useHotkeys';
 import { usePermissions } from '@/hooks/usePermissions';
 import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
@@ -280,6 +281,7 @@ export function AppSidebar({ rail, onToggleRail }: { rail: boolean; onToggleRail
     const team = page.props.team ?? null;
 
     const shortcut = useShortcutLabel();
+    const hotkeysOn = useHotkeysOn();
     const menu = useMainMenu();
     const { hints, counts } = useHints();
     const { bind, node: tipNode } = useRailTip(rail);
@@ -309,7 +311,7 @@ export function AppSidebar({ rail, onToggleRail }: { rail: boolean; onToggleRail
                     onClick={onToggleRail}
                     aria-label={rail ? 'Expand sidebar' : 'Collapse sidebar'}
                     aria-expanded={!rail}
-                    aria-keyshortcuts="Meta+B Control+B ["
+                    aria-keyshortcuts={hotkeysOn ? 'Meta+B Control+B [' : 'Meta+B Control+B'}
                     title={rail ? undefined : 'Collapse sidebar (⌘B)'}
                     {...bind('Expand sidebar  ⌘B')}
                 >
@@ -385,7 +387,7 @@ export function AppSidebar({ rail, onToggleRail }: { rail: boolean; onToggleRail
                                                     [
                                                         link.label,
                                                         hint?.spoken,
-                                                        link.keys && keyCaps(link.keys).join(' '),
+                                                        hotkeysOn && link.keys && keyCaps(link.keys).join(' '),
                                                     ]
                                                         .filter(Boolean)
                                                         .join(' · '),

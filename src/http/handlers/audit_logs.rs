@@ -83,7 +83,7 @@ pub async fn index(
         })
         .collect();
 
-    head::merge(Head::new().title("Audit log"));
+    head::merge(Head::new().title("Diary"));
 
     Ok(inertia::render(
         "Audit/Index",

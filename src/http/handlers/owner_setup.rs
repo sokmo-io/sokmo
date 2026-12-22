@@ -1,4 +1,5 @@
 use laravel::hash::Password;
+use laravel::head::{self, Head};
 use laravel::inertia::{self, Page};
 use laravel::prelude::*;
 
@@ -31,6 +32,7 @@ fn grant(session: &Session) -> laravel::Result<String> {
 
 pub async fn create(session: Session) -> laravel::Result<Page> {
     OwnerSetup::verify(&grant(&session)?).await?;
+    head::merge(Head::new().title("Create the owner account"));
     Ok(inertia::render("Auth/Owner", ()))
 }
 

@@ -31,6 +31,7 @@ import { StatusMark } from '@/components/StatusLed';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useHotkey } from '@/hooks/useHotkeys';
 import { useLivePoll } from '@/hooks/useLivePoll';
+import { useRovingFocus } from '@/hooks/useRovingFocus';
 import { useUrlState } from '@/hooks/useUrlState';
 import {
     formatDuration,
@@ -221,6 +222,7 @@ export default function SitesShow({
     const actionMessages = actionErrorKeys.map((key) => actionErrors[key] ?? pageErrors?.[key]);
 
     const [tab, setTab] = useUrlState('tab', 'overview');
+    const openTab = siteTabs.find((value) => value === tab) ?? 'overview';
     const [logSource, setLogSource] = useUrlState('source', 'web');
     const [restartSignal, setRestartSignal] = useState(0);
     const emptyDeploys = (
@@ -359,7 +361,7 @@ export default function SitesShow({
                             target="_blank"
                             rel="noopener noreferrer"
                             title={`Open ${site.domain} in a new tab`}
-                            className="tap-compact inline-flex max-w-full items-center gap-1.5 self-start text-fg-muted underline-offset-4 hover:text-fg hover:underline pointer-coarse:min-h-7"
+                            className="tap-compact inline-flex max-w-full items-center gap-1.5 self-start pointer-coarse:-my-1 pointer-coarse:py-1.5 text-fg-muted underline-offset-4 hover:text-fg hover:underline pointer-coarse:min-h-7"
                         >
                             <span className="truncate">{site.domain}</span>
                             <ExternalLink size={13} aria-hidden="true" className="shrink-0" />
@@ -372,7 +374,7 @@ export default function SitesShow({
                                     {site.server_id ? (
                                         <Link
                                             href={`/servers/${site.server_id}`}
-                                            className="tap-compact inline-flex items-center text-fg-2 hover:text-accent-fg hover:underline"
+                                            className="tap-compact inline-flex items-center text-fg-2 pointer-coarse:-my-1.5 pointer-coarse:py-1.5 hover:text-accent-fg hover:underline"
                                         >
                                             {site.server_name}
                                         </Link>
@@ -426,7 +428,7 @@ export default function SitesShow({
                                         variant="default"
                                         icon="rollback"
                                         disabled={!rollback_target || deploying || environmentPending || busy}
-                                        aria-keyshortcuts="r"
+                                        aria-keyshortcuts={ariaKeys('r')}
                                         title={
                                             rollback_target
                                                 ? withShortcut('Roll back', 'r')
@@ -545,337 +547,353 @@ export default function SitesShow({
                 />
             )}
 
-            <SiteTabs tab={tab} onTab={setTab} releases={deployments.length} />
+            <SiteTabs tab={openTab} onTab={setTab} releases={deployments.length} />
 
-            {tab === 'deployments' ? (
-                <section aria-labelledby="deploys-title" className="flex flex-col">
-                    <h2 id="deploys-title" className="sr-only">
-                        Deployments
-                    </h2>
-                    {deployments.length === 0 ? (
-                        emptyDeploys
-                    ) : (
-                        <ReleaseLineage
-                            deployments={deployments}
-                            liveRelease={site.release_id}
-                            repeated={site.repeated_releases}
-                            repo={site.repository}
-                        />
-                    )}
-                </section>
-            ) : tab === 'logs' ? (
-                <LogsPanel
-                    key={site.id}
-                    siteId={site.id}
-                    name={site.name}
-                    source={logSource}
-                    onSourceChange={setLogSource}
-                />
-            ) : tab === 'environment' ? (
-                <EnvironmentPanel
-                    remoteDatabase={database_choice === 'server'}
-                    site={site}
-                    keys={env_keys}
-                    storage={storage_connections}
-                    can_manage={can_manage}
-                />
-            ) : tab === 'database' ? (
-                database_choice === 'none' ? (
-                    <Card>
-                        <CardHeader title="No database" description="This site has no managed database." />
-                    </Card>
-                ) : (
-                    <DatabasePanel siteId={site.id} database={database} access={ssh_access} host={database_host} />
-                )
-            ) : tab === 'queue' ? (
-                <QueuePanel
-                    site={site}
-                    status={queue_status}
-                    canDeploy={canDeploy}
-                    worker={daemons.find((daemon) => daemon.kind === 'worker')}
-                    states={worker_states}
-                />
-            ) : tab === 'settings' ? (
-                <FormLayout
-                    aside={
-                        <Context icon="settings" title="Current configuration">
-                            <p>
-                                {site.domain} · {site.server_name}
-                            </p>
-                            <p>
-                                {site.repository} · {site.branch}
-                            </p>
-                            <p>Changing domains, the port or workers updates the server configuration.</p>
-                        </Context>
-                    }
-                >
-                    <SiteSettingsCard
-                        onDirty={setDirty}
-                        site={site}
-                        canManage={canManage}
-                        workerUnit={daemons.find((daemon) => daemon.kind === 'worker')?.unit_name}
-                    />
-                    {ssh_access && <SshAccessCard siteId={site.id} access={ssh_access} canManage={canManage} />}
-                    {!site.removal_error && canManage && canRemove && (
-                        <Card as="section" className="p-4 text-ui">
-                            <RemoveSite
-                                site={site}
-                                database={database_choice}
-                                databaseHost={database_host}
-                                access={ssh_access}
+            <div
+                role="tabpanel"
+                id="site-panel"
+                aria-labelledby={`site-tab-${openTab}`}
+                className="flex min-w-0 flex-col gap-3.5"
+            >
+                {tab === 'deployments' ? (
+                    <section aria-labelledby="deploys-title" className="flex flex-col">
+                        <h2 id="deploys-title" className="sr-only">
+                            Deployments
+                        </h2>
+                        {deployments.length === 0 ? (
+                            emptyDeploys
+                        ) : (
+                            <ReleaseLineage
+                                deployments={deployments}
+                                liveRelease={site.release_id}
+                                repeated={site.repeated_releases}
+                                repo={site.repository}
                             />
+                        )}
+                    </section>
+                ) : tab === 'logs' ? (
+                    <LogsPanel
+                        key={site.id}
+                        siteId={site.id}
+                        name={site.name}
+                        source={logSource}
+                        onSourceChange={setLogSource}
+                    />
+                ) : tab === 'environment' ? (
+                    <EnvironmentPanel
+                        remoteDatabase={database_choice === 'server'}
+                        site={site}
+                        keys={env_keys}
+                        storage={storage_connections}
+                        can_manage={can_manage}
+                    />
+                ) : tab === 'database' ? (
+                    database_choice === 'none' ? (
+                        <Card>
+                            <CardHeader title="No database" description="This site has no managed database." />
                         </Card>
-                    )}
-                </FormLayout>
-            ) : (
-                <>
-                    <div className="grid grid-cols-1 items-stretch gap-3.5 lg:grid-cols-[minmax(0,1fr)_auto]">
-                        <HealthStrip pulse={checks} path={site.health_path ?? '/up'} tall={uptime_days.length > 0} />
-                        {uptime_days.length > 0 && (
-                            <Card as="section" aria-labelledby="uptime-title" className="px-4 pt-3.5 pb-3.5">
-                                <div className="mb-3 flex flex-wrap items-baseline gap-x-2.5">
-                                    <h2 id="uptime-title" className="text-title">
-                                        Uptime
-                                    </h2>
-                                    <span className="text-[12px] text-fg-muted">
-                                        {plural(uptime_days.length, 'day')} (UTC)
-                                    </span>
-                                </div>
-                                <Heatmap
-                                    days={uptime_days}
-                                    label={`Daily uptime for the last ${plural(uptime_days.length, 'day')} (UTC)`}
+                    ) : (
+                        <DatabasePanel siteId={site.id} database={database} access={ssh_access} host={database_host} />
+                    )
+                ) : tab === 'queue' ? (
+                    <QueuePanel
+                        site={site}
+                        status={queue_status}
+                        canDeploy={canDeploy}
+                        worker={daemons.find((daemon) => daemon.kind === 'worker')}
+                        states={worker_states}
+                    />
+                ) : tab === 'settings' ? (
+                    <FormLayout
+                        aside={
+                            <Context icon="settings" title="Current configuration">
+                                <p>
+                                    {site.domain} · {site.server_name}
+                                </p>
+                                <p>
+                                    {site.repository} · {site.branch}
+                                </p>
+                                <p>Changing domains, the port or workers updates the server configuration.</p>
+                            </Context>
+                        }
+                    >
+                        <SiteSettingsCard
+                            onDirty={setDirty}
+                            site={site}
+                            canManage={canManage}
+                            workerUnit={daemons.find((daemon) => daemon.kind === 'worker')?.unit_name}
+                        />
+                        {ssh_access && <SshAccessCard siteId={site.id} access={ssh_access} canManage={canManage} />}
+                        {!site.removal_error && canManage && canRemove && (
+                            <Card as="section" className="p-4 text-ui">
+                                <RemoveSite
+                                    site={site}
+                                    database={database_choice}
+                                    databaseHost={database_host}
+                                    access={ssh_access}
                                 />
                             </Card>
                         )}
-                    </div>
-
-                    <SiteKpis
-                        pulse={pulse}
-                        latest={latest}
-                        liveDeploy={liveDeploy}
-                        sha={site.release_sha}
-                        unknown={site.release_unknown}
-                    />
-
-                    <div className="grid grid-cols-1 items-start gap-3.5 xl:grid-cols-[minmax(0,1fr)_400px]">
-                        <div className="flex min-w-0 flex-col gap-3.5">
-                            {latest_steps.length > 0 && latest && (
-                                <Card as="section" aria-labelledby="last-deploy-title">
-                                    <CardHeader
-                                        id="last-deploy-title"
-                                        title="Last deploy"
-                                        icon="deploy"
-                                        description={
-                                            <span className="font-mono text-[11.5px]">
-                                                {shortSha(latest.sha)} · {byWhom(latest.trigger, latest.actor)}
-                                            </span>
-                                        }
-                                        actions={
-                                            <StatusPill tone={deploymentLook(latest).tone}>
-                                                {deploymentLook(latest).label}
-                                            </StatusPill>
-                                        }
-                                    />
-                                    {/* Inset from the card's edges, with room above and below. */}
-                                    <div className="px-4 pt-3 pb-2 empty:hidden">
-                                        <DeploymentDiagnosis deployment={latest} serverId={site.server_id} showLog />
+                    </FormLayout>
+                ) : (
+                    <>
+                        <div className="grid grid-cols-1 items-stretch gap-3.5 lg:grid-cols-[minmax(0,1fr)_auto]">
+                            <HealthStrip
+                                pulse={checks}
+                                path={site.health_path ?? '/up'}
+                                tall={uptime_days.length > 0}
+                            />
+                            {uptime_days.length > 0 && (
+                                <Card as="section" aria-labelledby="uptime-title" className="px-4 pt-3.5 pb-3.5">
+                                    <div className="mb-3 flex flex-wrap items-baseline gap-x-2.5">
+                                        <h2 id="uptime-title" className="text-title">
+                                            Uptime
+                                        </h2>
+                                        <span className="text-[12px] text-fg-muted">
+                                            {plural(uptime_days.length, 'day')} (UTC)
+                                        </span>
                                     </div>
-                                    <StepTimeline steps={latest_steps} deploymentId={latest.id} />
+                                    <Heatmap
+                                        days={uptime_days}
+                                        label={`Daily uptime for the last ${plural(uptime_days.length, 'day')} (UTC)`}
+                                    />
                                 </Card>
                             )}
-                            <section aria-labelledby="deploys-title">
-                                {deployments.length === 0 ? (
-                                    <>
-                                        <h2 id="deploys-title" className="sr-only">
-                                            Releases
-                                        </h2>
-                                        {emptyDeploys}
-                                    </>
-                                ) : (
-                                    <Card>
-                                        <CardHeader
-                                            id="deploys-title"
-                                            title="Releases"
-                                            icon="release"
-                                            description={
-                                                typeof releases_kept === 'number' && releases_kept > 0
-                                                    ? `keeps ${releases_kept}`
-                                                    : undefined
-                                            }
-                                            actions={
-                                                deployments.length > 5 ? (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setTab('deployments')}
-                                                        className="rounded-sm text-accent-fg hover:underline"
-                                                    >
-                                                        All {plural(deployments.length, 'deploy')}
-                                                    </button>
-                                                ) : undefined
-                                            }
-                                        />
-                                        <DeployDurations deployments={deployments} />
-                                        <ReleaseLineage
-                                            deployments={deployments.slice(0, 5)}
-                                            liveRelease={site.release_id}
-                                            repeated={site.repeated_releases}
-                                            repo={site.repository}
-                                        />
-                                    </Card>
-                                )}
-                            </section>
                         </div>
 
-                        <div className="flex min-w-0 flex-col gap-3.5">
-                            <Card as="section" aria-labelledby="daemons-title" className="flex flex-col">
-                                <CardHeader
-                                    id="daemons-title"
-                                    title="Processes"
-                                    icon="worker"
-                                    description={
-                                        daemons.length > 0
-                                            ? `${daemons.filter((d) => daemonLook(d).tone === 'ok').length} running`
-                                            : undefined
-                                    }
-                                />
-                                {daemons.length === 0 ? (
-                                    <p className="mx-4 mb-4 rounded-md border border-dashed border-line-strong/70 px-3 py-3 text-[12px] text-fg-subtle">
-                                        The processes start on the first deploy.
-                                    </p>
-                                ) : (
-                                    <ul className="flex flex-col px-2 pb-2">
-                                        {daemons.map((daemon) => (
-                                            <li
-                                                key={daemon.unit_name}
-                                                className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 rounded-md px-2 py-[9px] transition-colors duration-[120ms] hover:bg-hover"
-                                            >
-                                                <div className="col-start-1 flex min-w-0 items-center gap-2.5">
-                                                    <StatusMark
-                                                        tone={daemonLook(daemon).tone}
-                                                        label={daemonLook(daemon).label}
-                                                    />
-                                                    <span className="flex min-w-0 flex-auto flex-col gap-0.5">
-                                                        <span className="font-mono text-[12.5px] font-medium">
-                                                            {daemon.kind}
-                                                            <span className="ml-1.5 font-sans text-[11.5px] font-normal text-fg-subtle">
-                                                                {daemonLabel[daemon.kind] ?? ''}
-                                                            </span>
-                                                            {daemon.kind === 'worker' && (site.workers ?? 1) > 1 && (
-                                                                <span className="num ml-1.5 text-[11px] font-normal text-fg-muted">
-                                                                    ×{site.workers}
-                                                                </span>
-                                                            )}
-                                                        </span>
-                                                        <Ident
-                                                            kind="unit"
-                                                            value={daemon.unit_name}
-                                                            className="font-mono text-[10.5px] text-fg-subtle"
+                        <SiteKpis
+                            pulse={pulse}
+                            latest={latest}
+                            liveDeploy={liveDeploy}
+                            sha={site.release_sha}
+                            unknown={site.release_unknown}
+                        />
+
+                        <div className="grid grid-cols-1 items-start gap-3.5 xl:grid-cols-[minmax(0,1fr)_400px]">
+                            <div className="flex min-w-0 flex-col gap-3.5">
+                                {latest_steps.length > 0 && latest && (
+                                    <Card as="section" aria-labelledby="last-deploy-title">
+                                        <CardHeader
+                                            id="last-deploy-title"
+                                            title="Last deploy"
+                                            icon="deploy"
+                                            description={
+                                                <span className="font-mono text-[11.5px]">
+                                                    {shortSha(latest.sha)} · {byWhom(latest.trigger, latest.actor)}
+                                                </span>
+                                            }
+                                            actions={
+                                                <StatusPill tone={deploymentLook(latest).tone}>
+                                                    {deploymentLook(latest).label}
+                                                </StatusPill>
+                                            }
+                                        />
+                                        {/* Inset from the card's edges, with room above and below. */}
+                                        <div className="px-4 pt-3 pb-2 empty:hidden">
+                                            <DeploymentDiagnosis
+                                                deployment={latest}
+                                                serverId={site.server_id}
+                                                showLog
+                                            />
+                                        </div>
+                                        <StepTimeline steps={latest_steps} deploymentId={latest.id} />
+                                    </Card>
+                                )}
+                                <section aria-labelledby="deploys-title">
+                                    {deployments.length === 0 ? (
+                                        <>
+                                            <h2 id="deploys-title" className="sr-only">
+                                                Releases
+                                            </h2>
+                                            {emptyDeploys}
+                                        </>
+                                    ) : (
+                                        <Card>
+                                            <CardHeader
+                                                id="deploys-title"
+                                                title="Releases"
+                                                icon="release"
+                                                description={
+                                                    typeof releases_kept === 'number' && releases_kept > 0
+                                                        ? `keeps ${releases_kept}`
+                                                        : undefined
+                                                }
+                                                actions={
+                                                    deployments.length > 5 ? (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setTab('deployments')}
+                                                            className="rounded-sm text-accent-fg hover:underline"
+                                                        >
+                                                            All {plural(deployments.length, 'deploy')}
+                                                        </button>
+                                                    ) : undefined
+                                                }
+                                            />
+                                            <DeployDurations deployments={deployments} />
+                                            <ReleaseLineage
+                                                deployments={deployments.slice(0, 5)}
+                                                liveRelease={site.release_id}
+                                                repeated={site.repeated_releases}
+                                                repo={site.repository}
+                                            />
+                                        </Card>
+                                    )}
+                                </section>
+                            </div>
+
+                            <div className="flex min-w-0 flex-col gap-3.5">
+                                <Card as="section" aria-labelledby="daemons-title" className="flex flex-col">
+                                    <CardHeader
+                                        id="daemons-title"
+                                        title="Processes"
+                                        icon="worker"
+                                        description={
+                                            daemons.length > 0
+                                                ? `${daemons.filter((d) => daemonLook(d).tone === 'ok').length} running`
+                                                : undefined
+                                        }
+                                    />
+                                    {daemons.length === 0 ? (
+                                        <p className="mx-4 mb-4 rounded-md border border-dashed border-line-strong/70 px-3 py-3 text-[12px] text-fg-subtle">
+                                            The processes start on the first deploy.
+                                        </p>
+                                    ) : (
+                                        <ul className="flex flex-col px-2 pb-2">
+                                            {daemons.map((daemon) => (
+                                                <li
+                                                    key={daemon.unit_name}
+                                                    className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 rounded-md px-2 py-[9px] transition-colors duration-[120ms] hover:bg-hover"
+                                                >
+                                                    <div className="col-start-1 flex min-w-0 items-center gap-2.5">
+                                                        <StatusMark
+                                                            tone={daemonLook(daemon).tone}
+                                                            label={daemonLook(daemon).label}
                                                         />
-                                                    </span>
-                                                    <span
-                                                        className={cn(
-                                                            'shrink-0 font-mono text-[11px]',
-                                                            daemonLook(daemon).tone === 'bad'
-                                                                ? 'font-medium text-danger-fg'
-                                                                : 'text-fg-muted',
-                                                        )}
-                                                    >
-                                                        {daemonLook(daemon).label}
-                                                    </span>
-                                                </div>
-                                                {daemon.kind === 'worker' && (
-                                                    <div className="col-start-1">
-                                                        <WorkerDetail daemon={daemon} site={site} />
-                                                    </div>
-                                                )}
-                                                {daemon.kind === 'scheduler' &&
-                                                    (daemon.checked_at || daemon.stopped_at) && (
-                                                        <div className="col-span-2">
-                                                            <SchedulerDetail
-                                                                daemon={daemon}
-                                                                onOpenLog={() => {
-                                                                    setLogSource('scheduler');
-                                                                    setTab('logs');
-                                                                }}
+                                                        <span className="flex min-w-0 flex-auto flex-col gap-0.5">
+                                                            <span className="font-mono text-[12.5px] font-medium">
+                                                                {daemon.kind}
+                                                                <span className="ml-1.5 font-sans text-[11.5px] font-normal text-fg-subtle">
+                                                                    {daemonLabel[daemon.kind] ?? ''}
+                                                                </span>
+                                                                {daemon.kind === 'worker' &&
+                                                                    (site.workers ?? 1) > 1 && (
+                                                                        <span className="num ml-1.5 text-[11px] font-normal text-fg-muted">
+                                                                            ×{site.workers}
+                                                                        </span>
+                                                                    )}
+                                                            </span>
+                                                            <Ident
+                                                                kind="unit"
+                                                                value={daemon.unit_name}
+                                                                className="font-mono text-[10.5px] text-fg-subtle"
                                                             />
+                                                        </span>
+                                                        <span
+                                                            className={cn(
+                                                                'shrink-0 font-mono text-[11px]',
+                                                                daemonLook(daemon).tone === 'bad'
+                                                                    ? 'font-medium text-danger-fg'
+                                                                    : 'text-fg-muted',
+                                                            )}
+                                                        >
+                                                            {daemonLook(daemon).label}
+                                                        </span>
+                                                    </div>
+                                                    {daemon.kind === 'worker' && (
+                                                        <div className="col-start-1">
+                                                            <WorkerDetail daemon={daemon} site={site} />
                                                         </div>
                                                     )}
-                                                {canDeploy && restartable(daemon.kind) && (
-                                                    <ConfirmButton
-                                                        question={`Restart the ${(daemonLabel[daemon.kind] ?? daemon.kind).toLowerCase()}?`}
-                                                        description={
-                                                            <>
-                                                                Sokmo restarts{' '}
-                                                                <code className={code}>{daemon.unit_name}</code>, so it
-                                                                reads the shared .env again.{' '}
-                                                                {daemon.kind === 'web'
-                                                                    ? 'Requests that arrive in the second it takes may fail.'
-                                                                    : 'A job that is running now stops and goes back on the queue.'}
-                                                            </>
-                                                        }
-                                                        confirmLabel="Restart"
-                                                        busyLabel="Restarting…"
-                                                        icon="restart"
-                                                        onConfirm={() => restart(daemon.kind as RestartableDaemon)}
-                                                        busy={restarting === daemon.kind}
-                                                        disabled={
-                                                            environmentPending ||
-                                                            setupStatus !== 'ok' ||
-                                                            (restarting !== null && restarting !== daemon.kind)
-                                                        }
-                                                        srLabel={daemon.unit_name}
-                                                        openSignal={
-                                                            daemon.kind === 'worker' ? restartSignal : undefined
-                                                        }
-                                                        className="col-start-2 row-start-1 h-[26px] px-2 text-[12px] pointer-coarse:h-9"
-                                                    >
-                                                        Restart
-                                                    </ConfirmButton>
-                                                )}
-                                            </li>
-                                        ))}
-                                    </ul>
-                                )}
-                                {(setupStatus !== 'ok' && daemons.length > 0 && canDeploy) ||
-                                restartError ||
-                                pageErrors?.daemon ? (
-                                    <div className="flex flex-col gap-2 border-t border-line-muted px-4 py-3">
-                                        {setupStatus !== 'ok' && daemons.length > 0 && canDeploy && (
-                                            <p className="text-xs text-fg-muted">
-                                                Restart works once the site setup is done.
+                                                    {daemon.kind === 'scheduler' &&
+                                                        (daemon.checked_at || daemon.stopped_at) && (
+                                                            <div className="col-span-2">
+                                                                <SchedulerDetail
+                                                                    daemon={daemon}
+                                                                    onOpenLog={() => {
+                                                                        setLogSource('scheduler');
+                                                                        setTab('logs');
+                                                                    }}
+                                                                />
+                                                            </div>
+                                                        )}
+                                                    {canDeploy && restartable(daemon.kind) && (
+                                                        <ConfirmButton
+                                                            question={`Restart the ${(daemonLabel[daemon.kind] ?? daemon.kind).toLowerCase()}?`}
+                                                            description={
+                                                                <>
+                                                                    Sokmo restarts{' '}
+                                                                    <code className={code}>{daemon.unit_name}</code>, so
+                                                                    it reads the shared .env again.{' '}
+                                                                    {daemon.kind === 'web'
+                                                                        ? 'Requests that arrive in the second it takes may fail.'
+                                                                        : 'A job that is running now stops and goes back on the queue.'}
+                                                                </>
+                                                            }
+                                                            confirmLabel="Restart"
+                                                            busyLabel="Restarting…"
+                                                            icon="restart"
+                                                            onConfirm={() => restart(daemon.kind as RestartableDaemon)}
+                                                            busy={restarting === daemon.kind}
+                                                            disabled={
+                                                                environmentPending ||
+                                                                setupStatus !== 'ok' ||
+                                                                (restarting !== null && restarting !== daemon.kind)
+                                                            }
+                                                            srLabel={daemon.unit_name}
+                                                            openSignal={
+                                                                daemon.kind === 'worker' ? restartSignal : undefined
+                                                            }
+                                                            className="col-start-2 row-start-1 h-[26px] px-2 text-[12px] pointer-coarse:h-9"
+                                                        >
+                                                            Restart
+                                                        </ConfirmButton>
+                                                    )}
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    )}
+                                    {(setupStatus !== 'ok' && daemons.length > 0 && canDeploy) ||
+                                    restartError ||
+                                    pageErrors?.daemon ? (
+                                        <div className="flex flex-col gap-2 border-t border-line-muted px-4 py-3">
+                                            {setupStatus !== 'ok' && daemons.length > 0 && canDeploy && (
+                                                <p className="text-xs text-fg-muted">
+                                                    Restart works once the site setup is done.
+                                                </p>
+                                            )}
+                                            <FormAlert
+                                                title="Restart failed"
+                                                messages={[restartError, pageErrors?.daemon]}
+                                            />
+                                        </div>
+                                    ) : null}
+                                    {setupStatus === 'ok' && canManage && (
+                                        <div className="flex flex-col gap-2 border-t border-line-muted px-4 py-3">
+                                            <p className="text-xs leading-normal text-fg-muted">
+                                                Reapply the current service units and Caddy configuration.
                                             </p>
-                                        )}
-                                        <FormAlert
-                                            title="Restart failed"
-                                            messages={[restartError, pageErrors?.daemon]}
-                                        />
-                                    </div>
-                                ) : null}
-                                {setupStatus === 'ok' && canManage && (
-                                    <div className="flex flex-col gap-2 border-t border-line-muted px-4 py-3">
-                                        <p className="text-xs leading-normal text-fg-muted">
-                                            Reapply the current service units and Caddy configuration.
-                                        </p>
-                                        <FormAlert messages={[setupError, pageErrors?.setup]} />
-                                        <Button
-                                            variant="default"
-                                            size="sm"
-                                            icon="settings"
-                                            onClick={() => runSetup()}
-                                            loading={settingUp}
-                                            loadingText="Starting…"
-                                            className="self-end"
-                                        >
-                                            Run setup again
-                                        </Button>
-                                    </div>
-                                )}
-                            </Card>
-                            <ResponseCard pulse={checks} path={site.health_path ?? '/up'} />
+                                            <FormAlert messages={[setupError, pageErrors?.setup]} />
+                                            <Button
+                                                variant="default"
+                                                size="sm"
+                                                icon="settings"
+                                                onClick={() => runSetup()}
+                                                loading={settingUp}
+                                                loadingText="Starting…"
+                                                className="self-end"
+                                            >
+                                                Run setup again
+                                            </Button>
+                                        </div>
+                                    )}
+                                </Card>
+                                <ResponseCard pulse={checks} path={site.health_path ?? '/up'} />
+                            </div>
                         </div>
-                    </div>
-                </>
-            )}
+                    </>
+                )}
+            </div>
 
             <Dialog
                 open={Boolean(rollback)}
@@ -906,10 +924,11 @@ export default function SitesShow({
     );
 }
 
-type SiteTab = 'overview' | 'deployments' | 'logs' | 'environment' | 'database' | 'queue' | 'settings';
+const siteTabs = ['overview', 'deployments', 'logs', 'environment', 'database', 'queue', 'settings'] as const;
+type SiteTab = (typeof siteTabs)[number];
 
 /** The active tab is kept in the URL (?tab=). */
-function SiteTabs({ tab, onTab, releases }: { tab: string; onTab: (tab: SiteTab) => void; releases: number }) {
+function SiteTabs({ tab, onTab, releases }: { tab: SiteTab; onTab: (tab: SiteTab) => void; releases: number }) {
     const tabs: Array<{ value: SiteTab; label: string; count?: number; keys?: string }> = [
         { value: 'overview', label: 'Overview' },
         { value: 'deployments', label: 'Deployments', count: releases },
@@ -919,13 +938,13 @@ function SiteTabs({ tab, onTab, releases }: { tab: string; onTab: (tab: SiteTab)
         { value: 'queue', label: 'Queue' },
         { value: 'settings', label: 'Settings' },
     ];
-    const current = tabs.some((t) => t.value === tab) ? tab : 'overview';
     const base =
-        'tap-compact relative -mb-px flex h-10 shrink-0 items-center justify-center gap-1.5 border-b-2 px-1 text-[12.5px] whitespace-nowrap transition-colors duration-[120ms]';
-    const row = useRef<HTMLElement>(null);
+        'tap-compact focus-inset relative -mb-px flex h-10 shrink-0 items-center justify-center gap-1.5 border-b-2 px-1 text-[12.5px] whitespace-nowrap transition-colors duration-[120ms]';
+    const row = useRef<HTMLDivElement>(null);
+    const roving = useRovingFocus(tab);
     // On a phone the row scrolls sideways: keep the open tab in view, also when the page opens on it.
     useEffect(() => {
-        const active = row.current?.querySelector<HTMLElement>('[aria-current="page"]');
+        const active = row.current?.querySelector<HTMLElement>('[aria-selected="true"]');
         if (!active || !row.current) return;
         const { left, right } = active.getBoundingClientRect();
         const box = row.current.getBoundingClientRect();
@@ -935,23 +954,29 @@ function SiteTabs({ tab, onTab, releases }: { tab: string; onTab: (tab: SiteTab)
                 behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
             });
         }
-    }, [current]);
+    }, [tab]);
     return (
         // On narrow screens the tabs scroll sideways.
-        <nav
+        <div
             ref={row}
+            {...roving.row}
+            role="tablist"
             aria-label="Site sections"
             className="-mx-3.5 flex gap-5 overflow-x-auto border-b border-line px-3.5 [scrollbar-width:none] sm:mx-0 sm:px-0"
         >
             {tabs.map((t) => (
                 <button
                     key={t.value}
+                    {...roving.item(t.value)}
                     type="button"
-                    aria-current={current === t.value ? 'page' : undefined}
-                    onClick={() => onTab(t.value as SiteTab)}
+                    role="tab"
+                    id={`site-tab-${t.value}`}
+                    aria-selected={tab === t.value}
+                    aria-controls="site-panel"
+                    onClick={() => onTab(t.value)}
                     className={cn(
                         base,
-                        current === t.value
+                        tab === t.value
                             ? 'border-accent-fg font-medium text-fg'
                             : 'border-transparent text-fg-muted hover:text-fg',
                     )}
@@ -962,7 +987,7 @@ function SiteTabs({ tab, onTab, releases }: { tab: string; onTab: (tab: SiteTab)
                     )}
                 </button>
             ))}
-        </nav>
+        </div>
     );
 }
 

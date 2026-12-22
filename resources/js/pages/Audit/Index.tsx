@@ -18,6 +18,7 @@ import { useHotkey, useListNav } from '@/hooks/useHotkeys';
 import { useQueryParam } from '@/hooks/useQueryParam';
 import { cn } from '@/lib/cn';
 import { calendarDay, dayHeading, dayKey, formatNumber, plural, pluralWord } from '@/lib/format';
+import { ariaKeys } from '@/lib/hotkeys';
 import { type Tone } from '@/lib/status';
 import type { AuditEntry } from '@/types/models';
 import type { AuditIndexPageProps } from '@/types/pages';
@@ -547,7 +548,7 @@ export default function AuditIndex({ entries, next_page, activity: counts }: Aud
                                     value={query}
                                     onChange={(event) => filter(actor, result, event.target.value, 250)}
                                     placeholder="Search by site, server, token or action"
-                                    aria-keyshortcuts="/"
+                                    aria-keyshortcuts={ariaKeys('/')}
                                     autoComplete="off"
                                     spellCheck={false}
                                     className={cn(control, 'pl-8')}

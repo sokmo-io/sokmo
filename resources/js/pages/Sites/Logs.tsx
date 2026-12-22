@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Button } from '@/components/Button';
 import { LogViewer, parseLineHash } from '@/components/deploy/LogViewer';
+import { useRovingFocus } from '@/hooks/useRovingFocus';
 import { plural } from '@/lib/format';
 import type { LogKind, LogLine } from '@/types/models';
 
@@ -50,17 +51,20 @@ export function LogsPanel({
 }: LogsProps & { source: string; onSourceChange: (next: Source) => void }) {
     const source = requested === 'worker' || requested === 'scheduler' ? requested : 'web';
     const [live, setLive] = useState(false);
+    const { row, item } = useRovingFocus(source);
     return (
         <section aria-label="Application logs" className="flex w-full min-w-0 flex-col gap-3">
             <div className="flex items-center justify-between gap-2">
                 <div
-                    role="group"
+                    {...row}
+                    role="toolbar"
                     aria-label="Log source"
                     className="flex min-w-0 gap-0.5 rounded-lg border border-line bg-sunken p-0.5 max-sm:flex-1"
                 >
                     {(Object.keys(sources) as Source[]).map((key) => (
                         <button
                             key={key}
+                            {...item(key)}
                             type="button"
                             aria-pressed={source === key}
                             className="tap-compact focus-inset h-7 rounded-md px-3 text-xs font-medium text-fg-muted hover:text-fg aria-pressed:bg-raised aria-pressed:text-fg aria-pressed:shadow-sm max-sm:flex-auto pointer-coarse:h-9"

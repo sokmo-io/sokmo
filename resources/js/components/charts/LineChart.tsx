@@ -189,7 +189,7 @@ export function LineChart({
                     viewBox={width ? `0 0 ${width} ${height}` : undefined}
                     {...controls}
                     onPointerMove={(e: PointerEvent) => pick(e.clientX)}
-                    className="block touch-pan-y overflow-visible rounded-sm outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--color-ring)"
+                    className="block touch-pan-y overflow-visible rounded-sm"
                 >
                     {grid &&
                         [1, 2, 3].map((k) => {

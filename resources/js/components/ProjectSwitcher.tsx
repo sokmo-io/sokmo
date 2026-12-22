@@ -3,6 +3,7 @@ import { useCallback, useId, useRef, useState } from 'react';
 
 import { Check, ChevronsUpDown } from '@/components/icons';
 import { useDismiss } from '@/hooks/useDismiss';
+import { useRovingFocus } from '@/hooks/useRovingFocus';
 import { cn } from '@/lib/cn';
 import type { PublicId } from '@/types/models';
 import type { Project } from '@/types/shared';
@@ -33,6 +34,7 @@ export function ProjectSwitcher({ rail = false, tip }: ProjectSwitcherProps) {
     const menuId = useId();
     const rootRef = useRef<HTMLDivElement>(null);
     const close = useCallback(() => setOpen(false), []);
+    const { row, item } = useRovingFocus(current?.id ?? 'all');
     useDismiss(rootRef, open && !rail, close);
 
     if (projects.length < 2) return null;
@@ -63,6 +65,7 @@ export function ProjectSwitcher({ rail = false, tip }: ProjectSwitcherProps) {
                     <li key={option.id ?? 'all'}>
                         <button
                             type="button"
+                            {...item(option.id ?? 'all')}
                             onClick={() => switchTo(option.id)}
                             aria-current={selected ? 'true' : undefined}
                             disabled={switching !== undefined}
@@ -103,9 +106,10 @@ export function ProjectSwitcher({ rail = false, tip }: ProjectSwitcherProps) {
         );
 
     return (
-        <div ref={rootRef} className="relative mx-2 mt-1.5 flex flex-col">
+        <div ref={rootRef} {...row} className="relative mx-2 mt-1.5 flex flex-col">
             <button
                 type="button"
+                data-roving=""
                 onClick={() => setOpen((value) => !value)}
                 aria-expanded={open}
                 aria-controls={menuId}

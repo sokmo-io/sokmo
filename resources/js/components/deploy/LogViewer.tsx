@@ -15,7 +15,10 @@ import {
 
 import { usePersistentChoice } from '@/hooks/usePersistentChoice';
 import { cn } from '@/lib/cn';
+import { useHotkeysOn } from '@/hooks/useHotkeys';
+import { useRovingFocus } from '@/hooks/useRovingFocus';
 import { formatClock, formatNumber, pluralWord } from '@/lib/format';
+import { ariaKeys } from '@/lib/hotkeys';
 import type { LogKind, LogLine } from '@/types/models';
 
 /*
@@ -434,6 +437,7 @@ export function LogViewer({
     );
     const [query, setQuery] = useState('');
     const [level, setLevel] = useState<Level>('all');
+    const tools = useRovingFocus(level);
     const [wrap, setWrap] = usePersistentChoice('sokmo:log-wrap', toggleChoices, 'on');
     const [times, setTimes] = usePersistentChoice('sokmo:log-times', toggleChoices, 'on');
     const showTime = times === 'on';
@@ -660,12 +664,14 @@ export function LogViewer({
     }, []);
 
     // "/" focuses the search, as on GitHub; never while typing or with a dialog open.
+    const hotkeysOn = useHotkeysOn();
     useEffect(() => {
+        if (!hotkeysOn) return;
         const onKey = (event: KeyboardEvent) => {
             if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) {
                 return;
             }
-            if (isTyping(event.target) || document.querySelector('[role="dialog"]')) {
+            if (isTyping(event.target) || document.querySelector('dialog[open], [role="menu"]')) {
                 return;
             }
             event.preventDefault();
@@ -674,7 +680,7 @@ export function LogViewer({
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
-    }, []);
+    }, [hotkeysOn]);
 
     useEffect(() => {
         const onSelection = () => {
@@ -859,7 +865,8 @@ export function LogViewer({
             )}
         >
             <div
-                role="group"
+                {...tools.row}
+                role="toolbar"
                 aria-label="Log tools"
                 className="flex flex-wrap items-center gap-x-1.5 gap-y-2 border-b border-code-line p-2 font-sans text-xs text-code-muted"
             >
@@ -878,14 +885,14 @@ export function LogViewer({
                         onKeyDown={onSearchKey}
                         placeholder="Search"
                         aria-describedby="log-search-count"
-                        aria-keyshortcuts="/"
-                        className="h-full w-full min-w-0 rounded-md border border-code-line bg-transparent pr-[5.5rem] pl-7 text-[13px] text-code-fg outline-none placeholder:text-code-muted focus:border-(--color-ring) [&::-webkit-search-cancel-button]:hidden"
+                        aria-keyshortcuts={ariaKeys('/')}
+                        className="h-full w-full min-w-0 rounded-md border border-code-line bg-transparent pr-[5.5rem] pl-7 text-[13px] text-code-fg outline-none placeholder:text-code-muted focus:border-(--color-ring) focus:shadow-[0_0_0_1px_var(--color-ring)] [&::-webkit-search-cancel-button]:hidden"
                     />
                     <span className="pointer-events-none absolute right-2 flex items-center gap-1">
                         <span id="log-search-count" role="status" className="nums whitespace-nowrap">
                             {matchText}
                         </span>
-                        {!q && (
+                        {!q && hotkeysOn && (
                             <kbd
                                 aria-hidden="true"
                                 className="rounded-sm px-1 font-mono text-[11px] leading-4 ring-1 ring-code-line ring-inset max-sm:hidden"
@@ -897,6 +904,7 @@ export function LogViewer({
                 </label>
                 <button
                     type="button"
+                    {...tools.item('previous')}
                     onClick={() => step(-1)}
                     disabled={matches.length === 0}
                     aria-label="Previous match"
@@ -907,6 +915,7 @@ export function LogViewer({
                 </button>
                 <button
                     type="button"
+                    {...tools.item('next')}
                     onClick={() => step(1)}
                     disabled={matches.length === 0}
                     aria-label="Next match"
@@ -924,10 +933,11 @@ export function LogViewer({
                     {levels.map((item) => (
                         <button
                             key={item.key}
+                            {...tools.item(item.key)}
                             type="button"
                             aria-pressed={level === item.key}
                             onClick={() => setLevel(item.key)}
-                            disabled={item.key !== 'all' && item.count === 0}
+                            disabled={item.key !== 'all' && item.key !== level && item.count === 0}
                             className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 font-medium transition-colors duration-100 hover:bg-code-line hover:text-code-fg disabled:pointer-events-none disabled:opacity-45 aria-pressed:bg-code-line aria-pressed:text-code-fg pointer-coarse:h-9"
                         >
                             {item.label}
@@ -948,6 +958,7 @@ export function LogViewer({
                     {firstError >= 0 && (
                         <button
                             type="button"
+                            {...tools.item('first-error')}
                             onClick={() =>
                                 goToLines({ from: lineNumber(lines, firstError), to: lineNumber(lines, firstError) })
                             }
@@ -959,6 +970,7 @@ export function LogViewer({
                     )}
                     <button
                         type="button"
+                        {...tools.item('wrap')}
                         aria-pressed={wrapped}
                         disabled={virtual}
                         onClick={() => setWrap(wrapped ? 'off' : 'on')}
@@ -970,6 +982,7 @@ export function LogViewer({
                     </button>
                     <button
                         type="button"
+                        {...tools.item('times')}
                         aria-pressed={showTime}
                         onClick={() => setTimes(showTime ? 'off' : 'on')}
                         aria-label="Show times"
@@ -980,6 +993,7 @@ export function LogViewer({
                     </button>
                     <button
                         type="button"
+                        {...tools.item('copy')}
                         onClick={copy}
                         aria-label={hasSelection ? 'Copy the selected text' : 'Copy the whole log'}
                         title={hasSelection ? 'Copy selection' : 'Copy all'}
@@ -993,6 +1007,7 @@ export function LogViewer({
                     </button>
                     <button
                         type="button"
+                        {...tools.item('download')}
                         onClick={() => download(fileName, asText(lines))}
                         aria-label={`Download ${fileName}`}
                         title={`Download ${fileName}`}
