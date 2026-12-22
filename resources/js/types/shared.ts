@@ -58,6 +58,7 @@ export interface PaletteSite {
 }
 
 export interface PaletteServer {
+    project_id?: PublicId;
     id: PublicId;
     name: string;
     status?: string;

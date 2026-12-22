@@ -4,23 +4,22 @@ import type { PublicId } from '@/types/models';
 
 type Choices = Readonly<Record<PublicId, boolean>>;
 
-const KEY = 'sokmo:sites-groups';
 /** Groups that are gone leave their choice behind, so only the newest are kept. */
 const KEPT = 200;
 
-function saved(): Choices {
+function saved(key: string): Choices {
     if (typeof window === 'undefined') return {};
     try {
-        const value: unknown = JSON.parse(window.localStorage.getItem(KEY) ?? '{}');
+        const value: unknown = JSON.parse(window.localStorage.getItem(key) ?? '{}');
         return value && typeof value === 'object' ? (value as Choices) : {};
     } catch {
         return {};
     }
 }
 
-function save(choices: Choices) {
+function save(key: string, choices: Choices) {
     try {
-        window.localStorage.setItem(KEY, JSON.stringify(choices));
+        window.localStorage.setItem(key, JSON.stringify(choices));
     } catch {
         // Then the choice lasts as long as the page.
     }
@@ -35,11 +34,11 @@ function withChoice(choices: Choices, ids: PublicId[], open: boolean): Choices {
 const whole = new Set<string>();
 
 /**
- * Which groups of the list are open. A person's choice wins over `startOpen` and stays on this device.
+ * Which groups of the list are open. A person's choice wins over `startOpen` and stays on this device under `key`.
  * While the list is filtered every group is open, and closing one lasts until `filter` changes.
  */
-export function useOpenGroups(startOpen: boolean, filter: string | null) {
-    const [choices, setChoices] = useState(saved);
+export function useOpenGroups(key: string, startOpen: boolean, filter: string | null) {
+    const [choices, setChoices] = useState(() => saved(key));
     const [filtered, setFiltered] = useState<{ filter: string | null; choices: Choices }>({ filter, choices: {} });
     const [, setWhole] = useState(0);
     const now = filter === null ? choices : filtered.filter === filter ? filtered.choices : {};
@@ -53,11 +52,11 @@ export function useOpenGroups(startOpen: boolean, filter: string | null) {
                 return;
             }
             setChoices(next);
-            save(next);
+            save(key, next);
         },
-        isWhole: (id: PublicId) => whole.has(`${id} ${filter}`),
+        isWhole: (id: PublicId) => whole.has(`${key} ${id} ${filter}`),
         showWhole(id: PublicId) {
-            whole.add(`${id} ${filter}`);
+            whole.add(`${key} ${id} ${filter}`);
             setWhole(whole.size);
         },
     };

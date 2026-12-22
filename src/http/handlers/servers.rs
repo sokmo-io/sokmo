@@ -1,7 +1,9 @@
 use laravel::str::Uuid;
+use std::collections::HashMap;
 use std::net::IpAddr;
 
 use laravel::config::Section;
+use laravel::db;
 use laravel::head::{self, Head};
 use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};
@@ -183,6 +185,31 @@ struct ProvisionStepRow {
     output: String,
 }
 
+/// The sites on one server of a long list.
+#[derive(Serialize)]
+struct SitesOnServer {
+    total: i64,
+    down: i64,
+}
+
+/// How many sites each server of the team has, by its public ID. A server without any is left out.
+async fn sites_by_server(team_id: u64) -> laravel::Result<HashMap<Uuid, SitesOnServer>> {
+    let team_id = i64::try_from(team_id)?;
+    let rows: Vec<(Uuid, i64, i64)> = db::query!(
+        "SELECT h.public_id, count(*), count(*) FILTER (WHERE s.status = 'down')
+         FROM sites s JOIN servers h ON h.id = s.server_id WHERE s.team_id = {team_id} GROUP BY h.public_id"
+    )
+    .select_as()
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, total, down)| (id, SitesOnServer { total, down }))
+        .collect())
+}
+
+/// Up to this many servers are cards that show their sites. More are a table that counts them.
+const CARDS_TO: usize = 12;
+
 pub async fn index(
     Authenticated(user): Authenticated<User>,
     Query(filter): Query<ProjectFilter>,
@@ -192,7 +219,21 @@ pub async fn index(
     let project = Project::chosen(team.id, filter.project).await?;
     let project_id = project.as_ref().map(|project| project.id);
     let changes = Changes::asked_by(&request);
-    let servers = Box::pin(ServerCard::load(team.id, Server::in_project(team.id, project_id))).await?;
+    let mut servers = Box::pin(ServerCard::load(team.id, Server::in_project(team.id, project_id))).await?;
+    head::merge(Head::new().title("Servers"));
+    if servers.len() > CARDS_TO {
+        for server in &mut servers {
+            server.hosted = None;
+        }
+        return Ok(inertia::render(
+            "Servers/Index",
+            props! {
+                project => project.as_ref().map(ProjectRef::from),
+                servers,
+                site_counts => sites_by_server(team.id).await?,
+            },
+        ));
+    }
     // Every site on these servers, whichever project it is in.
     let on_servers = Site::in_project(team.id, None)
         .filter(Site::server_id.is_in(Server::in_project(team.id, project_id).select_column(Server::id)));
@@ -203,13 +244,12 @@ pub async fn index(
         sites.len() as u64
     };
 
-    head::merge(Head::new().title("Servers"));
-
     Ok(inertia::render(
         "Servers/Index",
         props! {
             project => project.as_ref().map(ProjectRef::from),
             servers, sites_total,
+            site_counts => None::<()>,
             sites => changes.prop(sites),
             read_at => changes.read_at,
         },

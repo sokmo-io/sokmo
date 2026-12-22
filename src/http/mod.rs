@@ -1,6 +1,7 @@
 pub mod changes;
 pub mod checks;
 pub mod daily;
+pub mod fleet_map;
 pub mod handlers;
 pub mod middleware;
 pub mod outages;

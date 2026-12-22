@@ -1,4 +1,3 @@
-import type { FleetOverall } from '@/types/shared';
 import type {
     BackupStatus,
     ActorType,
@@ -213,22 +212,6 @@ export const actorIcon: Record<ActorType, IconName> = {
     agent: 'agent',
     github: 'github',
     sokmo: 'system',
-};
-
-export interface FleetLook {
-    /** The short state label, as Primer's StateLabel. */
-    label: string;
-    tone: Tone;
-    icon: IconName;
-    /** The overview headline. */
-    title: string;
-}
-
-export const fleetLooks: Record<FleetOverall, FleetLook> = {
-    ok: { label: 'Operational', tone: 'ok', icon: 'badge-up', title: 'All systems operational' },
-    deploying: { label: 'Deploying', tone: 'info', icon: 'badge-deploying', title: 'Deploy in progress' },
-    failing: { label: 'Degraded', tone: 'bad', icon: 'badge-failed', title: 'Needs attention' },
-    recovered: { label: 'Rolled back', tone: 'warn', icon: 'badge-rolledback', title: 'Recovered by a rollback' },
 };
 
 export const provisionLabels = [

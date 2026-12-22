@@ -592,22 +592,21 @@ async fn the_address_filters_pages_by_the_sites_own_project(app: Application) ->
         .await
         .assert_inertia()
         .equals("project.name", "Shop")
-        .equals("summary.servers_total", 1)
-        .equals("summary.sites_total", 1)
-        .equals("summary.deploys_today", 1)
+        .equals("summary.servers.total", 1)
+        .equals("summary.sites.up", 1)
         .equals("deploys_per_day.13.succeeded", 1)
-        .equals("counts.sites_down", 0)
+        .equals("summary.sites.down", 0)
         .equals("fleet.counts.sites_down", 1)
         .has_count("servers", 1)
-        .equals("sites_total", 1)
         .has_count("sites", 1);
     // Default's own server, and the one that also runs a site of it.
     get(format!("/?project={}", default.public_id))
         .await
         .assert_inertia()
-        .equals("summary.servers_total", 2)
-        .equals("summary.sites_total", 2)
-        .equals("summary.deploys_today", 2);
+        .equals("summary.servers.total", 2)
+        .equals("summary.sites.up", 1)
+        .equals("summary.sites.down", 1)
+        .equals("deploys_per_day.13.succeeded", 2);
     get(format!("/servers?project={shop_id}"))
         .await
         .assert_inertia()

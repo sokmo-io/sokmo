@@ -349,7 +349,8 @@ function TopBar({ slotRef, title }: { slotRef: (element: HTMLElement | null) => 
     const shortcut = useShortcutLabel();
     useHotkeysOn();
     const page = usePage();
-    const team = page.props.team ?? null;
+    // The overview says all of this itself.
+    const team = page.component === 'Overview' ? null : (page.props.team ?? null);
     const fleet = useFleetCounts();
     const look = scopeLook[fleet.tone] ?? scopeLook.ok;
     const state = look.word(fleet);

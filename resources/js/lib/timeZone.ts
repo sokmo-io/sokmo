@@ -1,7 +1,7 @@
 import { router } from '@inertiajs/react';
 
 const dailyProps: Record<string, string[]> = {
-    Overview: ['summary', 'deploys_per_day'],
+    Overview: ['deploys_per_day'],
     'Audit/Index': ['activity'],
     'Agents/Index': ['tokens'],
 };

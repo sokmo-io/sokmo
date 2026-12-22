@@ -1,9 +1,8 @@
 import { Tip } from '@/components/Tip';
 import { usePermissions } from '@/hooks/usePermissions';
-import { Link, router, usePage } from '@inertiajs/react';
-import { ChevronsUpDown, Filter, Logs, Rocket, Search } from '@/components/icons';
-import { memo, useDeferredValue, useMemo, useRef, useState } from 'react';
-import { flushSync } from 'react-dom';
+import { Link, usePage } from '@inertiajs/react';
+import { Logs, Rocket } from '@/components/icons';
+import { memo, useDeferredValue, useMemo, type ComponentProps } from 'react';
 
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
@@ -15,11 +14,13 @@ import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/Dat
 import type { CellState } from '@/components/charts';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { SitesEmpty } from '@/components/FirstRun';
+import { GroupSection } from '@/components/GroupSection';
 import { RuntimeMark, runtimeName } from '@/components/icons/Chips';
 import { SiteMark } from '@/components/SiteMark';
 import { control } from '@/components/Field';
 import { Ident } from '@/components/Ident';
-import { Keys } from '@/components/Kbd';
+import { ListToolbar } from '@/components/ListToolbar';
+import { lookLines, NeedsALook } from '@/components/NeedsALook';
 import { PageHeader } from '@/components/PageHeader';
 import { Pulse } from '@/components/Pulse';
 import { siteCellState } from '@/components/ServerRack';
@@ -27,10 +28,9 @@ import { Time } from '@/components/Time';
 import { Unknown } from '@/components/Unknown';
 import { previewDeploy } from '@/components/deploy/DeployDialog';
 import { useChangedKeys } from '@/hooks/useChanges';
-import { useHotkey, useListNav } from '@/hooks/useHotkeys';
+import { useGroupedList } from '@/hooks/useGroupedList';
 import { useOpenGroups } from '@/hooks/useOpenGroups';
 import { usePersistentChoice } from '@/hooks/usePersistentChoice';
-import { useRovingFocus } from '@/hooks/useRovingFocus';
 import { useSelection } from '@/hooks/useSelection';
 import { useSitesPoll } from '@/hooks/useSitesPoll';
 import { useTableSort } from '@/hooks/useTableSort';
@@ -38,26 +38,50 @@ import { useUrlState } from '@/hooks/useUrlState';
 import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
 import { compareText, formatNumber, plural } from '@/lib/format';
-import { ariaKeys } from '@/lib/hotkeys';
-import { groupingsOf, groupSites, startsOpen, troubles, type Grouping } from '@/lib/siteGroups';
+import { groupingChoices, type Grouping } from '@/lib/groups';
+import { groupingsOf, groupSites, startsOpen } from '@/lib/siteGroups';
 import { searchSites } from '@/lib/siteSearch';
 import { sortRows, timeValue, UNSORTED, type Sorting } from '@/lib/sort';
 import { lookFor, siteStatus } from '@/lib/status';
+import { failing, troubles } from '@/lib/troubles';
 import type { PublicId, SiteRow, SiteStatus } from '@/types/models';
 import type { SitesIndexPageProps, UnreachableServer } from '@/types/pages';
 
-import { groupHeading, GroupSection } from './GroupSection';
-import { lookLines, NeedsALook } from './NeedsALook';
+/** Links from other lists lead to these; they are no choices of their own. */
+type LinkedFilter = 'problem' | 'after-deploy' | `answer-${number}`;
+type SiteState = SiteStatus | 'slow';
+type StateFilter = 'all' | SiteState;
+type StatusFilter = StateFilter | LinkedFilter;
 
-type StatusFilter = 'all' | SiteStatus;
-
-const statusFilters: Array<{ value: StatusFilter; label: string }> = [
+const stateFilters: Array<{ value: StateFilter; label: string }> = [
     { value: 'all', label: 'All' },
     { value: 'down', label: 'Down' },
+    { value: 'slow', label: 'Slow' },
     { value: 'deploying', label: 'Deploying' },
     { value: 'up', label: 'Up' },
     { value: 'waiting', label: 'Waiting' },
 ];
+
+/** The answer of a site that is down; 0 when there was none. */
+const failedAnswer = ({ status, pulse }: SiteRow) =>
+    status === 'down' && pulse ? (pulse.codes?.[pulse.ms.length - 1] ?? 200) : null;
+
+/** What a link to `?status=` shows, or null when it is one of the choices. */
+function linkedFilter(status: string): { label: string; matches: (site: SiteRow) => boolean } | null {
+    if (status === 'problem') return { label: 'With a problem', matches: failing };
+    if (status === 'after-deploy') {
+        return { label: 'Down after a deploy', matches: (site) => Boolean(site.after_deploy) };
+    }
+    const code = /^answer-(\d{1,3})$/.exec(status)?.[1];
+    if (code === undefined) return null;
+    return {
+        label: code === '0' ? 'Down without an answer' : `Down with ${Number(code) >= 400 ? 'error ' : ''}${code}`,
+        matches: (site) => failedAnswer(site) === Number(code),
+    };
+}
+
+/** A slow site is up, but its row says Slow, so the filters keep the two apart. */
+const stateOf = (site: SiteRow): SiteState => (siteCellState(site) === 'warn' ? 'slow' : site.status);
 
 /** Problems first: down, then deploying, then waiting, then up. */
 const statusRank: Record<string, number> = { down: 0, deploying: 1, waiting: 2, up: 3 };
@@ -73,13 +97,6 @@ function byProblem(a: SiteRow, b: SiteRow): number {
 /** A group shows this many rows first, and a filter that finds more than this many the best few of each group. */
 const FIRST_ROWS = 50;
 const BEST_ROWS = 5;
-
-const groupingLabels: Record<Grouping, string> = {
-    project: 'Group by project',
-    server: 'Group by server',
-    none: 'No groups',
-};
-const groupingChoices = ['auto', 'project', 'server', 'none'] as const;
 
 function byName(a: SiteRow, b: SiteRow): number {
     return compareText(a.name, b.name) || compareText(a.domain, b.domain);
@@ -117,6 +134,14 @@ const sortable = [...columns, { ...projectColumn, value: true }];
 
 const noServers: UnreachableServer[] = [];
 
+/** This page or the servers page with these filters, in the same project and grouping. */
+function filtered(page: string, filters: Record<string, string>): string {
+    const query = new URLSearchParams(typeof window === 'undefined' ? '' : window.location.search);
+    if (page !== '/sites') query.delete('group');
+    Object.entries(filters).forEach(([name, value]) => query.set(name, value));
+    return `${page}?${query}`;
+}
+
 export default function SitesIndex({
     sites,
     unreachable_servers: unreachable = noServers,
@@ -132,40 +157,29 @@ export default function SitesIndex({
     const [urlSort, setUrlSort] = useUrlState('sort', '');
     const [savedSort, saveSort] = useTableSort('sokmo:sites-sort', sortable);
     const deferredQuery = useDeferredValue(query);
-    const searchRef = useRef<HTMLInputElement>(null);
 
     useSitesPoll(busy, 4000, ['fleet', 'unreachable_servers']);
 
-    useHotkey(
-        '/',
-        () => {
-            searchRef.current?.focus();
-            searchRef.current?.select();
-        },
-        { description: 'Search the sites', group: 'This page', enabled: sites.length >= SEARCH_FROM },
-    );
-
     const servers = useMemo(() => [...new Set(sites.map((site) => site.server_name))].sort(), [sites]);
 
+    const linked = linkedFilter(status);
     const counts = useMemo(() => {
-        const result: Record<StatusFilter, number> = { all: 0, up: 0, down: 0, deploying: 0, waiting: 0 };
+        const result = Object.fromEntries(stateFilters.map(({ value }) => [value, 0])) as Record<StateFilter, number>;
         sites.forEach((site) => {
             if (server && site.server_name !== server) {
                 return;
             }
             result.all += 1;
-            if (site.status in result) {
-                result[site.status] += 1;
+            const state = stateOf(site);
+            if (state in result) {
+                result[state] += 1;
             }
         });
         return result;
     }, [sites, server]);
 
-    const statusFilter = (statusFilters.some((f) => f.value === status) ? status : 'all') as StatusFilter;
-    const statusRow = useRovingFocus(statusFilter);
+    const statusFilter = (linked || stateFilters.some((f) => f.value === status) ? status : 'all') as StatusFilter;
     const filters = Number(statusFilter !== 'all') + Number(server !== '');
-    // On a phone they wait behind a button that counts them.
-    const [filtersOpen, setFiltersOpen] = useState(false);
     const sorting = urlSort || savedSort;
 
     function sort(next: Sorting) {
@@ -206,7 +220,7 @@ export default function SitesIndex({
         const matching = sites
             .filter(
                 (site) =>
-                    (statusFilter === 'all' || site.status === statusFilter) &&
+                    (linked ? linked.matches(site) : statusFilter === 'all' || stateOf(site) === statusFilter) &&
                     (!server || site.server_name === server),
             )
             .sort(grouped ? byGroup : byProblem);
@@ -215,44 +229,38 @@ export default function SitesIndex({
 
     const words = deferredQuery.trim();
     const filter = words || server || statusFilter !== 'all' ? [words, server, statusFilter].join('\n') : null;
-    const openGroups = useOpenGroups(startsOpen(sites.length), filter);
-    const groups = useMemo(() => {
-        const first = filter !== null && shown.length > FIRST_ROWS ? BEST_ROWS : FIRST_ROWS;
-        return grouped ? groupSites(shown, grouping, projects).map((group) => ({ ...group, first })) : [];
-    }, [shown, grouped, grouping, projects, filter]);
-    const look = useMemo(
-        () =>
-            grouped && filter === null
-                ? lookLines(troubles(sites, unreachable), sites.filter((site) => site.status === 'down').length)
-                : [],
-        [grouped, filter, sites, unreachable],
+    const openGroups = useOpenGroups('sokmo:sites-groups', startsOpen(sites.length), filter);
+    const groups = useMemo(
+        () => (grouped ? groupSites(shown, grouping, projects) : null),
+        [shown, grouped, grouping, projects],
     );
-
-    // What J and K go through, from top to bottom.
-    const stops: Array<{ href: string } | { group: PublicId }> = look.map(({ href }) => ({ href }));
-    const toRow = (site: SiteRow) => ({ href: `/sites/${site.id}` });
-    const sections = groups.map((group) => {
-        const open = openGroups.isOpen(group.id);
-        const rows = !open ? [] : openGroups.isWhole(group.id) ? group.sites : group.sites.slice(0, group.first);
-        const at = stops.length;
-        stops.push({ group: group.id }, ...rows.map(toRow));
-        return { group, open, rows, at };
+    const look = useMemo(() => {
+        if (!grouped || filter !== null) return [];
+        const silent = unreachable.map(({ id, name, since }) => ({
+            id,
+            name,
+            status: 'ready' as const,
+            unreachable_since: since,
+            open_alerts: [],
+            sites: sites.filter((site) => site.server_id === id).length,
+        }));
+        const here = silent.filter((server) => server.sites > 0);
+        // One line for them all counts what the servers page then lists.
+        const listed = !project && here.length === silent.length;
+        const all = {
+            down: sites.filter((site) => site.status === 'down').length,
+            failing: sites.filter(failing).length,
+        };
+        return lookLines(troubles(sites, here, listed), all, filtered);
+    }, [grouped, filter, sites, unreachable, project]);
+    const { sections, firstOpen, nav, toggle, all } = useGroupedList({
+        above: look,
+        groups,
+        rows: shown,
+        first: filter !== null && shown.length > FIRST_ROWS ? BEST_ROWS : FIRST_ROWS,
+        openGroups,
+        hrefOf: (site) => `/sites/${site.id}`,
     });
-    if (!grouped) stops.push(...shown.map(toRow));
-    const nav = useListNav(
-        stops.map((stop) => ('href' in stop ? stop.href : null)),
-        (index) => {
-            const stop = stops[index];
-            if (stop && 'group' in stop) toggle(stop.group);
-            else if (stop) router.visit(stop.href);
-        },
-    );
-
-    function toggle(id: PublicId) {
-        flushSync(() => openGroups.setOpen([id], !openGroups.isOpen(id)));
-        // Closed from far down, the line would be left above the screen.
-        document.getElementById(groupHeading(id))?.scrollIntoView({ block: 'nearest' });
-    }
 
     const changed = useChangedKeys(
         Object.fromEntries(sites.map((site) => [String(site.id), site.status])),
@@ -294,7 +302,6 @@ export default function SitesIndex({
                 ? 'server, then name'
                 : 'name',
     } as const;
-    const firstOpen = sections.find(({ open }) => open)?.group;
 
     return (
         <>
@@ -330,166 +337,69 @@ export default function SitesIndex({
             ) : (
                 <Card as="section" aria-label={project ? `Sites in ${project.name}` : 'All sites'}>
                     {sites.length >= SEARCH_FROM && (
-                        <div role="search" className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
-                            <label
-                                className={cn(
-                                    'relative flex min-w-0 flex-[1_1_240px]',
-                                    groupings.length > 0 && 'max-sm:basis-32',
-                                )}
-                            >
-                                <span className="sr-only">Search sites</span>
-                                <Search
-                                    size={14}
-                                    aria-hidden="true"
-                                    className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-fg-2"
-                                />
-                                <input
-                                    ref={searchRef}
-                                    type="search"
-                                    value={query}
-                                    onChange={(event) => setQuery(event.target.value)}
-                                    onKeyDown={(event) => {
-                                        if (event.key === 'Escape' && query === '') {
-                                            event.currentTarget.blur();
-                                        }
-                                    }}
-                                    placeholder="Search by name or domain"
-                                    aria-keyshortcuts={ariaKeys('/')}
-                                    autoComplete="off"
-                                    autoCapitalize="none"
-                                    spellCheck={false}
-                                    className={cn(control, 'pr-8 pl-8 text-ellipsis max-sm:pr-2.5')}
-                                />
-                                <Keys
-                                    keys="/"
-                                    className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 pointer-coarse:hidden max-sm:hidden"
-                                />
-                            </label>
-                            {groupings.length > 0 && (
-                                <Button
-                                    variant="default"
-                                    icon={Filter}
-                                    aria-expanded={filtersOpen}
-                                    aria-controls="site-filters"
-                                    className="h-11 sm:hidden"
-                                    onClick={() => setFiltersOpen(!filtersOpen)}
-                                >
-                                    Filter
-                                    {filters > 0 && (
-                                        <span className="num ml-1.5 text-accent-fg">
-                                            {filters}
-                                            <span className="sr-only"> on</span>
-                                        </span>
-                                    )}
-                                </Button>
-                            )}
-                            <div
-                                id="site-filters"
-                                className={cn('contents', groupings.length > 0 && !filtersOpen && 'max-sm:hidden')}
-                            >
-                                <div
-                                    {...statusRow.row}
-                                    role="toolbar"
-                                    aria-label="Filter by status"
-                                    className="flex max-w-full items-center gap-0.5 flex-wrap rounded-md border border-line bg-sunken p-0.5 max-lg:gap-y-3 max-sm:w-full"
-                                >
-                                    <Filter
-                                        size={14}
-                                        aria-hidden="true"
-                                        className="mx-1.5 shrink-0 text-fg-2 max-lg:hidden"
-                                    />
-                                    {statusFilters
-                                        .filter((filter) => filter.value === 'all' || counts[filter.value] > 0)
-                                        .map((filter) => (
-                                            <button
-                                                key={filter.value}
-                                                {...statusRow.item(filter.value)}
-                                                type="button"
-                                                aria-pressed={statusFilter === filter.value}
-                                                onClick={() => setStatusRaw(filter.value)}
-                                                className={cn(
-                                                    'flex h-[26px] shrink-0 max-lg:grow max-lg:justify-center items-center gap-1.5 rounded-[5px] px-2.5 text-[12px] whitespace-nowrap transition-colors duration-100 max-lg:min-w-11! pointer-coarse:h-8',
-                                                    statusFilter === filter.value
-                                                        ? 'bg-raised font-medium text-fg shadow-[0_0_0_1px_var(--color-line-strong)]'
-                                                        : 'text-fg-muted hover:bg-hover hover:text-fg',
-                                                )}
-                                            >
-                                                {filter.value !== 'all' && (
-                                                    <i
-                                                        aria-hidden="true"
-                                                        className={cn(
-                                                            'size-1.5 rounded-full',
-                                                            statusDot[filter.value as SiteStatus],
-                                                        )}
-                                                    />
-                                                )}
-                                                <span className="trim-text">{filter.label}</span>
-                                                <span className="trim-text num text-[11px] text-fg-subtle">
-                                                    {counts[filter.value]}
-                                                </span>
-                                            </button>
-                                        ))}
-                                </div>
-                                {servers.length > 1 && (
-                                    <label className="flex shrink-0 items-center">
-                                        <span className="sr-only">Server</span>
-                                        <select
-                                            value={server}
-                                            onChange={(event) => setServer(event.target.value)}
-                                            className={cn(
-                                                control,
-                                                'w-auto max-w-56 pr-8 text-[12px]',
-                                                server && 'font-mono',
-                                            )}
-                                        >
-                                            <option value="">All servers</option>
-                                            {servers.map((name) => (
-                                                <option key={name} value={name}>
-                                                    {name}
-                                                </option>
-                                            ))}
-                                        </select>
-                                    </label>
-                                )}
-                                {groupings.length > 0 && (
-                                    <div className="flex shrink-0 items-center gap-2 max-sm:w-full">
-                                        <label className="flex min-w-0 max-sm:flex-1">
-                                            <span className="sr-only">Groups</span>
-                                            <select
-                                                value={grouping}
-                                                onChange={(event) => groupBy(event.target.value as Grouping)}
-                                                className={cn(control, 'pr-8 text-[12px] sm:w-auto')}
-                                            >
-                                                {groupings.map((way) => (
-                                                    <option key={way} value={way}>
-                                                        {groupingLabels[way]}
-                                                    </option>
-                                                ))}
-                                            </select>
-                                        </label>
-                                        {sections.length > 0 && (
-                                            <Tip text={firstOpen ? 'Close all groups' : 'Open all groups'}>
-                                                <button
-                                                    type="button"
-                                                    aria-label={firstOpen ? 'Close all groups' : 'Open all groups'}
-                                                    onClick={() =>
-                                                        openGroups.setOpen(
-                                                            groups.map((group) => group.id),
-                                                            !firstOpen,
-                                                        )
-                                                    }
-                                                    className="tap-compact ui-press inline-flex size-8 shrink-0 items-center justify-center rounded-md border border-line-strong text-fg-2 hover:bg-hover hover:text-fg"
-                                                >
-                                                    <ChevronsUpDown size={15} aria-hidden="true" />
-                                                </button>
-                                            </Tip>
+                        <ListToolbar
+                            noun="sites"
+                            placeholder="Search by name or domain"
+                            query={query}
+                            onQuery={setQuery}
+                            status={statusFilter}
+                            statuses={[
+                                ...stateFilters
+                                    .filter(({ value }) => value === 'all' || counts[value] > 0)
+                                    .map(({ value, label }) => ({
+                                        value: value as StatusFilter,
+                                        label,
+                                        count: counts[value],
+                                        dot: value === 'all' ? undefined : statusDot[value],
+                                    })),
+                                ...(linked
+                                    ? [
+                                          {
+                                              value: statusFilter,
+                                              label: linked.label,
+                                              count: sites.filter(
+                                                  (site) =>
+                                                      linked.matches(site) && (!server || site.server_name === server),
+                                              ).length,
+                                              dot: 'bg-danger-fg',
+                                          },
+                                      ]
+                                    : []),
+                            ]}
+                            onStatus={setStatusRaw}
+                            folds={groupings.length > 0}
+                            filters={filters}
+                            grouping={grouping}
+                            groupings={groupings}
+                            onGrouping={groupBy}
+                            groups={all}
+                        >
+                            {servers.length > 1 && (
+                                <label className="flex shrink-0 items-center">
+                                    <span className="sr-only">Server</span>
+                                    <select
+                                        value={server}
+                                        onChange={(event) => setServer(event.target.value)}
+                                        className={cn(
+                                            control,
+                                            'w-auto max-w-56 pr-8 text-[12px]',
+                                            server && 'font-mono',
                                         )}
-                                    </div>
-                                )}
-                            </div>
-                        </div>
+                                    >
+                                        <option value="">All servers</option>
+                                        {servers.map((name) => (
+                                            <option key={name} value={name}>
+                                                {name}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </label>
+                            )}
+                        </ListToolbar>
                     )}
-                    {look.length > 0 && <NeedsALook lines={look} rowProps={nav.rowProps} />}
+                    {look.length > 0 && (
+                        <NeedsALook lines={look} rowProps={nav.rowProps} className="border-b border-line" />
+                    )}
                     <p role="status" className="sr-only">
                         {shown.length === sites.length
                             ? `Showing all ${plural(sites.length, 'site')}.`
@@ -524,12 +434,16 @@ export default function SitesIndex({
                                 <GroupSection
                                     key={group.id}
                                     group={group}
+                                    noun="site"
                                     open={open}
                                     onToggle={() => toggle(group.id)}
-                                    unreachable={unreachable.some(({ id }) => id === group.id)}
+                                    {...marksOf(
+                                        group.items,
+                                        unreachable.some(({ id }) => id === group.id),
+                                    )}
                                     selection={selection}
                                     nav={nav.rowProps(at)}
-                                    left={group.sites.length - rows.length}
+                                    left={group.items.length - rows.length}
                                     onShowAll={() => openGroups.showWhole(group.id)}
                                 >
                                     <DataTable
@@ -555,9 +469,29 @@ export default function SitesIndex({
     );
 }
 
-const statusDot: Record<SiteStatus, string> = {
+/** What the line of a group says about its sites. */
+function marksOf(sites: SiteRow[], unreachable: boolean): Pick<ComponentProps<typeof GroupSection>, 'notes' | 'bar'> {
+    const count = (state: SiteState) => sites.filter((site) => stateOf(site) === state).length;
+    const down = count('down');
+    return {
+        notes: [
+            down > 0 && { text: `${formatNumber(down)} down`, tone: 'bad' },
+            unreachable && { text: 'unreachable', tone: 'bad' },
+        ],
+        bar: [
+            ['bg-cell-bad', down],
+            ['bg-cell-warn', count('slow')],
+            ['bg-cell-info', count('deploying')],
+            ['cell-hollow', count('waiting')],
+            ['bg-cell-quiet', count('up')],
+        ],
+    };
+}
+
+const statusDot: Record<SiteState, string> = {
     up: 'bg-success-fg',
     down: 'bg-danger-fg',
+    slow: 'bg-attention-fg',
     deploying: 'bg-info-fg',
     waiting: 'bg-fg-subtle',
 };

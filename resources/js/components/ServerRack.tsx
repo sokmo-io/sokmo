@@ -2,7 +2,6 @@ import { Tip } from '@/components/Tip';
 import { Link, router, useHttp, usePage } from '@inertiajs/react';
 import { useMemo, useState } from 'react';
 
-import { useInProject } from '@/hooks/useInProject';
 import { useNow } from '@/hooks/useNow';
 import { usePermissions } from '@/hooks/usePermissions';
 import type { Selection } from '@/hooks/useSelection';
@@ -98,7 +97,7 @@ function unitNote(site: SiteUnit): string {
 }
 
 /** One site as a cell for a CellGrid. */
-export function siteCell(site: SiteUnit, place?: string): Cell {
+export function siteCell(site: SiteUnit): Cell {
     const state = siteCellState(site);
     const detail =
         site.status === 'down' || site.status === 'deploying'
@@ -115,10 +114,8 @@ export function siteCell(site: SiteUnit, place?: string): Cell {
         state,
         stateLabel: cellLabel[state],
         detail,
-        place,
         href: `/sites/${site.id}`,
         mark: <SiteMark site={site} />,
-        stamp: site.checked_at ?? null,
     };
 }
 
@@ -249,38 +246,6 @@ export function SetupBar({
     );
 }
 
-export function SiteHealthRows({ cells, highlight }: { cells: Cell[]; highlight?: string | null }) {
-    return (
-        <ul className="divide-y divide-line-muted border-t border-line">
-            {cells.map((cell) => (
-                <li key={cell.id}>
-                    <Link
-                        href={cell.href}
-                        className={cn(
-                            'flex min-h-11 items-center gap-3 rounded-sm py-2 text-[12px] hover:bg-hover',
-                            highlight === cell.id && 'bg-hover',
-                        )}
-                    >
-                        {cell.mark}
-                        <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                            <span className="block truncate font-medium" title={cell.name}>
-                                {cell.name}
-                            </span>
-                            <p className="truncate text-fg-muted" title={cell.domain}>
-                                {[cell.domain, cell.place].filter(Boolean).join(' · ')}
-                            </p>
-                        </div>
-                        <div className="flex shrink-0 flex-col-reverse items-end text-right">
-                            <span className="num text-fg-muted">{cell.detail}</span>
-                            <span className={cn('font-medium', toneText[cellTone[cell.state]])}>{cell.stateLabel}</span>
-                        </div>
-                    </Link>
-                </li>
-            ))}
-        </ul>
-    );
-}
-
 export const serverGrid = 'grid grid-cols-[repeat(auto-fit,minmax(min(100%,19rem),1fr))] gap-2.5 px-4 pt-1 pb-4';
 
 function serverRank(server: RackServer): number {
@@ -325,7 +290,7 @@ function SiteLine({ cell }: { cell: Cell }) {
 
 /** The sites of one server in the same height for 3 sites or 300. */
 function ServerSites({ server, cells }: { server: ServerSummary; cells: Cell[] }) {
-    const sitesHref = useSitesOn(server);
+    const sitesHref = sitesOn(server);
     if (cells.length <= NAMED_SITES) {
         return (
             <ul>
@@ -367,13 +332,7 @@ function ServerSites({ server, cells }: { server: ServerSummary; cells: Cell[] }
     );
 }
 
-/** Its sites on the Sites page. A filtered Overview counts only the project's sites on it, so the link does too. */
-function useSitesOn(server: ServerSummary): string {
-    const overview = usePage().component === 'Overview';
-    const inProject = useInProject();
-    const path = `/sites?server=${encodeURIComponent(server.name)}`;
-    return overview ? inProject(path) : path;
-}
+const sitesOn = (server: ServerSummary) => `/sites?server=${encodeURIComponent(server.name)}`;
 
 /**
  * A server as a card (direction E): state dot, mono name and site count; its
@@ -394,7 +353,7 @@ export function ServerCard({
     as?: 'li' | 'article';
     className?: string;
 } & Record<string, unknown>) {
-    const sitesHref = useSitesOn(server);
+    const sitesHref = sitesOn(server);
     const failed = server.status === 'failed';
     const waiting = server.status === 'waiting';
     const settingUp = server.status === 'provisioning';

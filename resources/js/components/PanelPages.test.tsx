@@ -8,7 +8,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import DeploymentShow from '@/pages/Deployments/Show';
 import ServerShow from '@/pages/Servers/Show';
 import SiteShow from '@/pages/Sites/Show';
-import Overview from '@/pages/Overview';
 import SitesIndex from '@/pages/Sites/Index';
 import AgentsIndex from '@/pages/Agents/Index';
 import Audit from '@/pages/Audit/Index';
@@ -438,51 +437,6 @@ const listedSite = {
     repository: 'team/shop',
 } as const;
 
-it('restores the selected deploy history on Overview', () => {
-    page.url = '/';
-    const overview = (
-        <Overview
-            servers={[
-                {
-                    id: 'web',
-                    name: 'web',
-                    role: 'app_database',
-                    status: 'ready',
-                    provider: 'custom',
-                    ip_address: '192.0.2.1',
-                    size_label: null,
-                    provision_step: 8,
-                },
-            ]}
-            sites={[{ ...listedSite, server_id: 'web' }]}
-            check_rounds={[]}
-            diary={[]}
-            summary={{
-                sites_up: 1,
-                sites_total: 1,
-                servers_total: 1,
-                servers_provisioning: 0,
-                deploys_today: 1,
-                rollbacks_today: 0,
-            }}
-            deploys_per_day={Array.from({ length: 14 }, (_, i) => ({
-                date: `2026-12-${10 + i}`,
-                succeeded: 1,
-                failed: 0,
-            }))}
-        />
-    );
-    act(() => root.render(overview));
-    expect(document.querySelector('[aria-label^="Deploys per day"]')?.getAttribute('aria-valuetext')).toContain(
-        'Wed 23 Dec',
-    );
-    click('7d');
-    expect(localStorage.getItem('sokmo:overview-range')).toBe('7d');
-    act(() => root.render(null));
-    act(() => root.render(overview));
-    expect(document.body.textContent).toContain('7 in 7 days');
-});
-
 function sortButton(label: string) {
     return Array.from(document.querySelectorAll<HTMLButtonElement>('thead button')).find(
         (button) => button.textContent === label,
@@ -806,43 +760,4 @@ it('shows a waiting GitHub deploy and the reason it gave up in the Diary', () =>
     expect(document.body.textContent).toContain('tried to deploy shop.test');
     act(() => document.querySelector<HTMLButtonElement>('[aria-controls="diary-2-details"]')!.click());
     expect(document.body.textContent).toContain('The site stayed busy.');
-});
-
-it('shows saved server alerts in Needs a look and on the server card', () => {
-    page.url = '/';
-    const server = {
-        id: 'web',
-        name: 'web',
-        role: 'app_database' as const,
-        status: 'ready' as const,
-        provider: 'custom' as const,
-        ip_address: '',
-        size_label: null,
-        provision_step: 8,
-        open_alerts: ['Memory', 'Disk'],
-    };
-    act(() =>
-        root.render(
-            <Overview
-                servers={[server]}
-                sites={[{ ...listedSite, server_id: 'web' }]}
-                check_rounds={[]}
-                diary={[]}
-                summary={{
-                    sites_up: 1,
-                    sites_total: 1,
-                    servers_total: 1,
-                    servers_provisioning: 0,
-                    deploys_today: 0,
-                    rollbacks_today: 0,
-                }}
-                deploys_per_day={[]}
-            />,
-        ),
-    );
-    for (const id of ['look-title', 'servers-title']) {
-        const section = document.querySelector(`[aria-labelledby="${id}"]`)!;
-        expect(section.textContent).toContain('Open alerts · Memory · Disk');
-        expect(section.querySelector('a[href="/servers/web"]')).not.toBeNull();
-    }
 });

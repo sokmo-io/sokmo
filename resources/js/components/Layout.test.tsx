@@ -6,7 +6,7 @@ import { ActionBar } from './ActionBar';
 import { Button } from './Button';
 import { ProviderChip, RuntimeChip } from './icons/Chips';
 import { ListOrigin, PageHeader } from './PageHeader';
-import { ServerCard, SiteHealthRows } from './ServerRack';
+import { ServerCard } from './ServerRack';
 import About from '@/pages/Settings/About';
 import { SettingsBackLink } from '@/layouts/SettingsLayout';
 import { AuthFrame } from './AuthFrame';
@@ -84,26 +84,6 @@ it('keeps list filters on the back link and the unfiltered breadcrumb available'
         </ListOrigin.Provider>,
     );
     expect(html).toMatch(/href="\/sites\?status=down".*?Back to Sites.*?size-11.*?href="\/sites"/s);
-});
-
-it('links a small fleet by name and domain with its host, latency and state', () => {
-    const html = render(
-        <SiteHealthRows
-            cells={[
-                {
-                    id: 1,
-                    href: '/sites/1',
-                    name: 'Store',
-                    domain: 'shop.test',
-                    place: 'web-01',
-                    state: 'ok',
-                    stateLabel: 'Healthy',
-                    detail: '41 ms',
-                },
-            ]}
-        />,
-    );
-    expect(html).toMatch(/href="\/sites\/1".*?Store.*?shop.test.*?web-01.*?41 ms.*?Healthy/s);
 });
 
 it('keeps the settings breadcrumb separate from the filtered app page behind the back arrow', () => {

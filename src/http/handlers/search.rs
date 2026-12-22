@@ -37,6 +37,8 @@ struct FoundSite {
 
 #[derive(Serialize)]
 struct FoundServer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_id: Option<Uuid>,
     id: Uuid,
     name: String,
     status: ServerStatus,
@@ -71,11 +73,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
             favicon_url: site.favicon_url(),
             release_sha: release_sha(&site),
             server_id: site.server.public_id,
-            status: if site.status != SiteStatus::Down && deploying.contains(&site.id) {
-                SiteStatus::Deploying
-            } else {
-                site.status
-            },
+            status: site.status.with_deploy(deploying.contains(&site.id)),
             id: site.public_id,
             name: site.name,
             domain: site.domain,
@@ -89,6 +87,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         .await?
         .into_iter()
         .map(|server| FoundServer {
+            project_id: projects.get(&server.project_id).copied(),
             unreachable: server.unreachable_since().is_some(),
             id: server.public_id,
             name: server.name,

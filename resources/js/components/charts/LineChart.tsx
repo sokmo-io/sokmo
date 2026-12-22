@@ -54,6 +54,8 @@ interface LineChartProps {
     axis?: ReactNode[];
     className?: string;
     padTop?: number;
+    /** What the top of the band is called. */
+    high?: string;
 }
 
 /** A point in a path, to a tenth of a pixel. */
@@ -138,6 +140,7 @@ export function LineChart({
     axis,
     className,
     padTop = 8,
+    high,
 }: LineChartProps) {
     const [box, width] = useWidth<HTMLDivElement>();
     const svgRef = useRef<SVGSVGElement>(null);
@@ -147,7 +150,7 @@ export function LineChart({
             readoutTime(p.t),
             typeof p.v === 'number' ? format(p.v) : (p.missing ?? 'no reading'),
             p.status,
-            typeof p.hi === 'number' && p.hi !== p.v && 'p95 ' + format(p.hi),
+            typeof p.hi === 'number' && p.hi !== p.v && `${high ?? 'p95'} ${format(p.hi)}`,
             p.deploy,
         ]
             .filter(Boolean)
@@ -324,7 +327,10 @@ export function LineChart({
                         </span>
                         {hp.status && <span> · {hp.status}</span>}
                         {typeof hp.hi === 'number' && hp.hi !== hv && (
-                            <span className="num text-fg-muted"> · p95 {format(hp.hi)}</span>
+                            <span className="num text-fg-muted">
+                                {' · '}
+                                {high ?? 'p95'} {format(hp.hi)}
+                            </span>
                         )}
                         {hp.t && (
                             <span className="mt-0.5 block font-mono text-[10.5px] text-fg-muted">

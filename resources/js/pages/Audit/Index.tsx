@@ -410,14 +410,14 @@ function metaLine(entry: AuditEntry): string {
 
 const DAYS = 14;
 
-/** Entries per day for the last 14 days, ending today: ok in the cell green, failed or denied in red. */
+/** Entries per day for the last 14 days, ending today, failed or denied in red. */
 function activityDays(days: AuditIndexPageProps['activity']) {
     const data: BarDatum[] = days.map(({ date, total, bad }) => ({
         id: date,
         label: calendarDay(date),
         detail: dayHeading(`${date}T12:00:00`),
         parts: [
-            { value: total - bad, tone: 'ok', name: 'done' },
+            { value: total - bad, tone: 'neutral', name: 'done' },
             { value: bad, tone: 'bad', name: 'failed or denied' },
         ],
     }));
