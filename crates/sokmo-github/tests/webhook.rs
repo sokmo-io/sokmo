@@ -151,6 +151,39 @@ fn a_failed_or_unfinished_run_does_not_deploy() {
 }
 
 #[test]
+fn only_a_run_that_went_wrong_by_itself_is_a_failed_run() {
+    let failed = |conclusion: &str, event: &str| {
+        let mut json: serde_json::Value = serde_json::from_slice(WORKFLOW_RUN).unwrap();
+        json["workflow_run"]["conclusion"] = conclusion.into();
+        json["workflow_run"]["event"] = event.into();
+        let WebhookEvent::WorkflowRun(event) =
+            parse_event("workflow_run", &serde_json::to_vec(&json).unwrap()).unwrap()
+        else {
+            panic!("expected a workflow_run event");
+        };
+        event.failed_run().cloned()
+    };
+
+    for conclusion in ["failure", "timed_out", "startup_failure"] {
+        let run = failed(conclusion, "push").unwrap();
+        assert_eq!(run.path.as_deref(), Some(".github/workflows/sokmo.yml"));
+        assert_eq!(run.updated_at.as_deref(), Some("2026-12-19T02:04:00Z"));
+        assert!(failed(conclusion, "pull_request").is_none());
+    }
+    for conclusion in [
+        "success",
+        "cancelled",
+        "skipped",
+        "neutral",
+        "stale",
+        "action_required",
+        "new",
+    ] {
+        assert!(failed(conclusion, "push").is_none(), "{conclusion}");
+    }
+}
+
+#[test]
 fn parses_an_installation() {
     let WebhookEvent::Installation(event) = parse_event("installation", INSTALLATION).unwrap() else {
         panic!("expected an installation event");

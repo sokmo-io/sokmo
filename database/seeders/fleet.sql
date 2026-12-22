@@ -166,6 +166,12 @@ INSERT INTO outages(team_id, site_id, started_at, last_failed_at, created_at, up
 INSERT INTO outages(team_id, server_id, started_at, last_failed_at, created_at, updated_at) SELECT team, id, n - interval '31 minutes', n, n, n FROM my_servers, t0 WHERE metrics_failures >= 2;
 INSERT INTO outages(team_id, site_id, started_at, last_failed_at, ended_at, created_at, updated_at) SELECT team, id, n - (id % 20 || ' days')::interval - interval '9 minutes', n - (id % 20 || ' days')::interval, n - (id % 20 || ' days')::interval, n, n FROM my_sites, t0 WHERE id % 11 = 0 AND status = 'up';
 
+-- Builds that failed on GitHub, so nothing was deployed: 9 sites
+INSERT INTO failed_builds(site_id, github_run_id, github_run_attempt, repository, branch, sha, message, reason, failed_at, created_at, updated_at)
+SELECT id, 9000000 + id, 1, lower(repository), branch, md5(name || 'build') || left(md5(name), 8), (ARRAY['Show the delivery date at checkout','Update dependencies','Move the opening hours to the footer of every page, also on the pages for large groups'])[1 + r % 3],
+  (ARRAY['failed','failed','timed_out','failed','not_started'])[1 + r % 5], n - (r * 47 || ' minutes')::interval, n, n
+FROM (SELECT s.*, row_number() OVER (ORDER BY md5(name)) AS r FROM my_sites s WHERE status = 'up' AND repository IS NOT NULL) s, t0 WHERE r <= 9;
+
 -- Diary: 14 days, about 45 lines a day
 INSERT INTO audit_logs(team_id, actor_type, actor_name, action, target, result, meta, created_at, updated_at)
 SELECT team, x.t, x.who, x.act, s.domain, CASE WHEN g % 19 = 0 THEN 'failed' ELSE 'succeeded' END, CASE WHEN x.act = 'deploy' THEN jsonb_build_object('sha', left(md5(g::text), 7), 'deployment_id', (SELECT max(id) FROM deployments WHERE site_id = s.id)) END, n - (g * 32 || ' minutes')::interval, n

@@ -16,6 +16,7 @@ import type {
     DiaryEntry,
     EnvKey,
     EventTypeOption,
+    FailedBuild,
     FleetCountsProp,
     HealthCheck,
     Heartbeat,
@@ -286,6 +287,8 @@ export interface SiteShowPageProps {
     site: SiteDetail;
     /** Set while the team was told that it is down. */
     outage?: Outage | null;
+    /** The newest build that failed on GitHub, until a good one comes after it. */
+    failed_build?: FailedBuild | null;
     deployments: DeploymentRow[];
     daemons: Daemon[];
     /** The last 60 health checks, oldest first. */
@@ -439,6 +442,8 @@ export interface DeploymentsIndexPageProps {
     project?: Project | null;
     /** Running deploys, then waiting ones; only on the first page. */
     active: ListedDeployment[];
+    /** Builds that failed on GitHub and no good one replaced, one a site; only on the first page. */
+    failed_builds?: FailedBuild[];
     /** Finished deploys, newest first. */
     deployments: ListedDeployment[];
     newer_page: string | null;
@@ -458,6 +463,12 @@ export interface DeploymentShowPageProps {
     steps: DeploymentStep[];
     log: LogLine[];
     cause?: DeploymentCause;
+    /** No deploy of this site came after it. */
+    newest?: boolean;
+    /** For the newest deploy, when it failed: the healthy release a rollback would restore. */
+    rollback_sha?: string | null;
+    /** For the newest deploy, when it failed: the names in the site’s environment. */
+    env_keys?: string[];
     /** Deploy, roll back and restart are allowed; when false they are hidden. */
     can_deploy: boolean;
 }
