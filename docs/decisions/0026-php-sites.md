@@ -59,10 +59,11 @@ The workflow runs on GitHub (0005): `composer install --no-dev --prefer-dist --o
 
 ## 5. Changing the version of a live site
 
-1. Install the version. Check the running release: Composer's own `platform_check.php`, then each `ext-*` its packages need.
+1. Install the version. Ask the live site for its health page: a site that is already broken is refused, or the new version would get the blame. Check the running release: Composer's own `platform_check.php`, then each `ext-*` its packages need.
 2. **Trial:** start a second FPM with the new version on its own socket and ask it for the health page. The live site is not touched.
 3. Write the units with the new version, restart the web unit, check health three times, restart the workers.
 4. If that fails, write the old units back and restart. The version is saved only at the end.
+5. Count what still runs on the old version: web, workers, scheduler, and commands in a login session.
 
 | Under load, 8 clients | Failed requests | Longest wait |
 |---|---|---|
@@ -72,6 +73,13 @@ The workflow runs on GitHub (0005): `composer install --no-dev --prefer-dist --o
 | The same found after the change | 86 and 117 | 1.4 s |
 
 A change takes 1 to 2 seconds, after a trial of about 2. OPcache starts empty. The cached configuration stays: 8.4 and 8.5 wrote the same file. A worker finishes its job on the old version and takes the next on the new one. The scheduler follows at its next run. The other site on the server, on another version, was not affected.
+
+- **Health** is asked on PHP-FPM's own socket, with the values Caddy would send. This needs no DNS and no certificate, and the trial has no other door. Only the answer 200 counts, as in a deploy.
+- **The trial** runs as the site's user, in the sandbox of its web unit, with one process. It is bound to the job's unit, so it ends with the job, also when the job is killed.
+- **Cut off in the middle.** Before the first unit file changes, a marker beside the site's record names the new version. Whoever comes next puts the old units back: systemd's call at the end of the job, the next command for the site, a new agent, or `sokmo-php-repair.service` at the next start of the server. If only the end was cut off, after the record was saved, the site stays on the new version.
+- **Nothing overlaps.** A change holds a lock of its own for the site. Deploy, rollback, restart, settings and removal refuse meanwhile and say why; other sites do not wait. The other way round, a change refuses while a deploy or rollback of the site runs. Those are many commands, so each one leaves a time until which the next may come: 2 minutes, and 40 seconds after the last one.
+- **A rollback after a change** stays on the new version. The kept release is checked and cached again with it before the switch. If it cannot run there, the rollback stops and says what is missing, and the live release keeps serving. To go back to such a release, change the version back first.
+- **A site without a live release** cannot change its version, because there is nothing to try.
 
 ## 6. Workers and scheduler
 

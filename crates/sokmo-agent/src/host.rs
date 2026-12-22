@@ -3,9 +3,13 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use tempfile::NamedTempFile;
+
+use crate::fastcgi::{self, Page};
+use crate::registry::{self, Record};
 
 pub trait Host {
     fn run(&self, program: &str, args: &[&str], input: &[u8], allowed: &[i32]) -> Result<String>;
@@ -38,14 +42,37 @@ pub trait Host {
         replace(path, data, 0o600)
     }
 
+    fn proc(&self) -> PathBuf {
+        "/proc".into()
+    }
+
+    /// Where the locks for sites are.
+    fn lock_dir(&self) -> PathBuf {
+        "/run".into()
+    }
+
+    /// Every registered site.
+    fn records(&self) -> Result<Vec<Record>> {
+        if self.exists(registry::DIR)? {
+            registry::load()
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    /// The HTTP status that a site's PHP-FPM gives. See [`fastcgi::status`].
+    fn page(&self, socket: &str, owner: Option<u32>, page: &Page, limit: Duration) -> Result<u16> {
+        fastcgi::status(socket, owner, page, limit)
+    }
+
     /// Held while a PHP site is applied and while a version is removed. Otherwise the removal could
     /// look for sites just before one is written.
     fn php_lock(&self) -> PathBuf {
         "/run/sokmo-php-use.lock".into()
     }
 
-    fn session_poll_interval(&self) -> std::time::Duration {
-        std::time::Duration::from_millis(100)
+    fn session_poll_interval(&self) -> Duration {
+        Duration::from_millis(100)
     }
 
     /// Kills every process in the user's login slice (`user-<uid>.slice`: SSH sessions, what
@@ -116,23 +143,34 @@ pub trait Host {
 
     /// Runs apt or dpkg without questions. Returns whether it ended well, and its errors in English.
     fn packages(&self, program: &str, args: &[&str]) -> Result<(bool, String)> {
-        let output = Command::new(program)
-            .args(args)
-            .env("LC_ALL", "C.UTF-8")
-            .env("DEBIAN_FRONTEND", "noninteractive")
-            .env("UCF_FORCE_CONFFOLD", "1")
-            // Only list services that use old libraries. The next automatic update restarts them.
-            .env("NEEDRESTART_MODE", "l")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output()
-            .with_context(|| format!("starting {program}"))?;
-        Ok((
-            output.status.success(),
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        ))
+        outcome(
+            Command::new(program)
+                .args(args)
+                .env("LC_ALL", "C.UTF-8")
+                .env("DEBIAN_FRONTEND", "noninteractive")
+                .env("UCF_FORCE_CONFFOLD", "1")
+                // Only list services that use old libraries. The next automatic update restarts them.
+                .env("NEEDRESTART_MODE", "l"),
+        )
     }
+
+    /// Whether a program ended well, and its errors.
+    fn outcome(&self, program: &str, args: &[&str]) -> Result<(bool, String)> {
+        outcome(Command::new(program).args(args))
+    }
+}
+
+fn outcome(command: &mut Command) -> Result<(bool, String)> {
+    let output = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .with_context(|| format!("starting {}", command.get_program().display()))?;
+    Ok((
+        output.status.success(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    ))
 }
 
 pub struct System;
@@ -215,6 +253,17 @@ impl Drop for Lock {
     fn drop(&mut self) {
         let _ = self.0.unlock();
     }
+}
+
+/// Every command that changes a site takes both. `configure` takes only the second, because the
+/// bootstrap holds the first across apt and its postinst.
+pub fn site_locks(host: &impl Host) -> Result<(Lock, Lock)> {
+    let dir = host.lock_dir();
+    Ok((lock(dir.join("sokmo-agent.lock"))?, configure_lock(host)?))
+}
+
+pub fn configure_lock(host: &impl Host) -> Result<Lock> {
+    lock(host.lock_dir().join("sokmo-configure.lock"))
 }
 
 /// Waits for the lock.

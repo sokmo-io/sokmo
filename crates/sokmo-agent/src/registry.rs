@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -10,6 +12,7 @@ use crate::host::{Host, read};
 use crate::system::Tuning;
 
 pub const DIR: &str = "/var/lib/sokmo/sites";
+const UNFINISHED: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,6 +63,16 @@ pub fn removing(id: u64) -> String {
     format!("{DIR}/{id}.removing")
 }
 
+/// A change of PHP version that has begun. See [`crate::change`].
+pub fn changing(id: u64) -> String {
+    format!("{DIR}/{id}.changing")
+}
+
+/// Until when a deploy may be between two of its commands, in seconds since 1970.
+pub fn deploying(id: u64) -> String {
+    format!("{DIR}/{id}.deploying")
+}
+
 pub fn account_marker(user: &str) -> String {
     if user.starts_with("site_") {
         format!("/var/lib/sokmo/{user}")
@@ -71,6 +84,24 @@ pub fn account_marker(user: &str) -> String {
 /// The panel version of the site's SSH key list the helper applied last.
 pub fn keys_version_path(id: u64) -> String {
     format!("{DIR}/{id}.keys-version")
+}
+
+/// Takes away what a command left when it was killed while it wrote a file here.
+pub fn tidy(dir: &Path) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let old = |meta: fs::Metadata| {
+            // A younger one may be in use: writing takes no lock.
+            meta.is_file()
+                && meta
+                    .modified()
+                    .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > UNFINISHED))
+        };
+        if entry.file_name().to_string_lossy().starts_with(".tmp") && entry.metadata().is_ok_and(old) {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 pub fn load() -> Result<Vec<Record>> {
@@ -126,8 +157,12 @@ pub fn validate(spec: &SiteSpec, records: &[Record], panel_port: Option<u16>) ->
                 "Site identity changed"
             );
             ensure!(
+                site.php.is_some() == bound.php.is_some(),
+                "The kind of a site cannot change"
+            );
+            ensure!(
                 site.php == bound.php,
-                "Changing the PHP version or the kind of a site is not supported yet"
+                "The PHP version of a site changes only with a job, which tries the new one first"
             );
         } else {
             ensure!(
@@ -323,4 +358,33 @@ pub fn check_files(
         }
     }
     Ok(legacy.map(|_| cron.path))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::SystemTime;
+
+    use super::*;
+
+    #[test]
+    fn only_old_unfinished_files_are_taken_away() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, age) in [
+            (".tmpOld123", 61),
+            (".tmpNew123", 5),
+            ("1.json", 900),
+            ("1.changing", 900),
+        ] {
+            let file = fs::File::create(dir.path().join(name)).unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs(age)).unwrap();
+        }
+        fs::create_dir(dir.path().join(".tmpFolder")).unwrap();
+        tidy(dir.path()).unwrap();
+        let mut left: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, [".tmpFolder", ".tmpNew123", "1.changing", "1.json"]);
+    }
 }
