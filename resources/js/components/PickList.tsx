@@ -31,14 +31,34 @@ const WORD_MS = 600;
 /** The first items, with the current one always among them. */
 function cut(items: PickItem[]): PickItem[] {
     const at = items.findIndex((item) => item.current);
-    return at < MOST ? items.slice(0, MOST) : [items[at], ...items.slice(0, MOST - 1)];
+    return at < MOST ? items.slice(0, MOST) : [...items.slice(0, MOST - 1), items[at]];
+}
+
+/** The best matches can be of several groups. Each group still stands together, the best one first. */
+function grouped(items: PickItem[]): PickItem[] {
+    const groups = new Map<string | undefined, PickItem[]>();
+    for (const item of items) {
+        const group = groups.get(item.group);
+        if (group) group.push(item);
+        else groups.set(item.group, [item]);
+    }
+    return [...groups.values()].flat();
+}
+
+/** Scrolls only the list, never the sheet or the page around it, and leaves a row free on both sides. */
+function reveal(list: HTMLElement, row: HTMLElement, middle: boolean): void {
+    const top = row.offsetTop;
+    const spare = list.clientHeight - row.offsetHeight;
+    if (middle) list.scrollTop = top - spare / 2;
+    else if (top - row.offsetHeight < list.scrollTop) list.scrollTop = top - row.offsetHeight;
+    else if (top + row.offsetHeight > list.scrollTop + spare) list.scrollTop = top + row.offsetHeight - spare;
 }
 
 interface PickListProps {
     label: string;
     placeholder: string;
     searchable: boolean;
-    /** In the sheet of a phone: rows for a finger, and the search stays at the top. */
+    /** In the sheet of a phone: rows for a finger. */
     sheet: boolean;
     /** What the list shows for what was typed, best first. */
     find: (query: string) => PickItem[];
@@ -57,10 +77,12 @@ export function PickList({ label, placeholder, searchable, sheet, find, status, 
     const searchRef = useRef<HTMLInputElement>(null);
     const listRef = useRef<HTMLDivElement>(null);
     const word = useRef({ text: '', at: 0 });
+    /** The pointer chooses a row where it is. Only keys and a search move the list. */
+    const follow = useRef<'open' | 'keys' | 'pointer'>('open');
     const id = useId();
 
     const typed = query.trim() !== '';
-    const found = find(query);
+    const found = grouped(find(query));
     const shown = cut(found);
     const more = found.length - shown.length;
     const free = shown.filter((item) => !item.disabled);
@@ -75,9 +97,9 @@ export function PickList({ label, placeholder, searchable, sheet, find, status, 
 
     useEffect(() => {
         const row = at < 0 ? null : document.getElementById(`${id}-${at}`);
-        // The dialog scrolls to its top as it opens, so this waits for it.
-        const frame = window.requestAnimationFrame(() => row?.scrollIntoView({ block: 'nearest' }));
-        return () => window.cancelAnimationFrame(frame);
+        if (!row || !listRef.current || follow.current === 'pointer') return;
+        reveal(listRef.current, row, follow.current === 'open');
+        follow.current = 'keys';
     }, [at, id]);
 
     // The keyboard of a phone lies over the sheet. The last rows can still be scrolled above it.
@@ -99,13 +121,15 @@ export function PickList({ label, placeholder, searchable, sheet, find, status, 
     }
 
     function onKeyDown(event: KeyboardEvent) {
+        follow.current = 'keys';
+        const spelling = word.current.text !== '' && event.timeStamp - word.current.at < WORD_MS;
         const inSearch = event.target === searchRef.current;
         const letter = event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey;
         if (event.key === 'ArrowDown') move(1);
         else if (event.key === 'ArrowUp') move(-1);
         else if (event.key === 'Home' && !inSearch) setPicked(free[0]?.value ?? null);
         else if (event.key === 'End' && !inSearch) setPicked(free.at(-1)?.value ?? null);
-        else if (event.key === 'Enter' || (event.key === ' ' && !inSearch && !word.current.text)) {
+        else if (event.key === 'Enter' || (event.key === ' ' && !inSearch && !spelling)) {
             // Never sends the form around it.
             if (active) onPick(active);
         } else if (event.key === 'Escape' && !sheet) {
@@ -116,8 +140,7 @@ export function PickList({ label, placeholder, searchable, sheet, find, status, 
                 setQuery(query + event.key);
                 searchRef.current?.focus();
             } else {
-                const last = word.current;
-                const text = (event.timeStamp - last.at < WORD_MS ? last.text : '') + event.key.toLowerCase();
+                const text = (spelling ? word.current.text : '') + event.key.toLowerCase();
                 word.current = { text, at: event.timeStamp };
                 const next = free.find((item) => item.label.toLowerCase().startsWith(text));
                 if (next) setPicked(next.value);
@@ -133,18 +156,13 @@ export function PickList({ label, placeholder, searchable, sheet, find, status, 
     return (
         <div ref={boxRef} onKeyDown={onKeyDown} className="flex min-h-0 flex-col">
             {searchable && (
-                <div
-                    className={cn(
-                        'relative',
-                        sheet ? 'sticky top-0 z-1 -mx-4 bg-overlay px-4 pb-3' : 'shrink-0 border-b border-line p-1.5',
-                    )}
-                >
+                <div className={cn('relative shrink-0', sheet ? 'pb-3' : 'border-b border-line p-1.5')}>
                     <Search
                         size={14}
                         aria-hidden="true"
                         className={cn(
                             'pointer-events-none absolute text-fg-2',
-                            sheet ? 'top-[15px] left-7' : 'top-[15px] left-4',
+                            sheet ? 'top-[15px] left-3' : 'top-[15px] left-4',
                         )}
                     />
                     <input
@@ -162,6 +180,7 @@ export function PickList({ label, placeholder, searchable, sheet, find, status, 
                         spellCheck={false}
                         enterKeyHint="done"
                         onChange={(event) => {
+                            follow.current = 'keys';
                             setQuery(event.target.value);
                             setPicked(null);
                         }}
@@ -178,10 +197,8 @@ export function PickList({ label, placeholder, searchable, sheet, find, status, 
                 aria-activedescendant={at < 0 ? undefined : `${id}-${at}`}
                 data-autofocus={sheet ? '' : undefined}
                 className={cn(
-                    'outline-none',
-                    sheet
-                        ? '-mx-2 pb-[var(--keyboard,0px)]'
-                        : 'max-h-72 min-h-0 overflow-y-auto overscroll-contain p-1',
+                    'relative min-h-0 overflow-y-auto overscroll-contain outline-none',
+                    sheet ? '-mx-2 pb-[max(0.5rem,var(--keyboard,0px),env(safe-area-inset-bottom))]' : 'max-h-72 p-1',
                 )}
             >
                 {status ??
@@ -201,13 +218,14 @@ export function PickList({ label, placeholder, searchable, sheet, find, status, 
                                 role="option"
                                 aria-selected={Boolean(item.current)}
                                 aria-disabled={item.disabled || undefined}
-                                onMouseMove={() => !item.disabled && setPicked(item.value)}
+                                onMouseMove={() => {
+                                    follow.current = 'pointer';
+                                    if (!item.disabled) setPicked(item.value);
+                                }}
                                 onClick={() => !item.disabled && onPick(item)}
                                 className={cn(
                                     'flex items-center gap-2 rounded-md px-2.5',
-                                    sheet
-                                        ? 'min-h-12 scroll-mt-20 gap-3 py-2 text-[14px]'
-                                        : 'min-h-8 py-1 text-[12.5px]',
+                                    sheet ? 'min-h-12 gap-3 py-2 text-[14px]' : 'min-h-8 py-1 text-[12.5px]',
                                     item.disabled ? 'cursor-not-allowed text-fg-subtle' : 'cursor-pointer text-fg',
                                     index === at && 'bg-selected',
                                 )}
@@ -224,8 +242,7 @@ export function PickList({ label, placeholder, searchable, sheet, find, status, 
                                     <span
                                         title={item.label}
                                         className={cn(
-                                            sheet ? '[overflow-wrap:anywhere]' : 'truncate',
-                                            !sheet && item.hint && 'max-w-[70%] shrink-0',
+                                            sheet ? '[overflow-wrap:anywhere]' : 'min-w-0 truncate',
                                             item.current && 'font-medium',
                                         )}
                                     >
@@ -235,8 +252,11 @@ export function PickList({ label, placeholder, searchable, sheet, find, status, 
                                         <span
                                             title={item.hint}
                                             className={cn(
-                                                'min-w-0 truncate text-fg-muted',
-                                                sheet ? 'text-[12.5px]' : 'flex-1 text-right text-[11.5px]',
+                                                'text-fg-muted',
+                                                sheet
+                                                    ? 'text-[12.5px] [overflow-wrap:anywhere]'
+                                                    : // The name is what people read: this gives way first.
+                                                      'min-w-12 flex-[1_9999_auto] truncate text-right text-[11.5px]',
                                             )}
                                         >
                                             {item.hint}

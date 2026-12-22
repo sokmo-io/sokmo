@@ -15,7 +15,7 @@ const GAP = 4;
 const EDGE = 8;
 const WIDTH = { min: 220, max: 420 };
 
-/** Under the button, or over it when there is more room. It keeps that side while the list gets shorter. */
+/** Under the button, or over it when there is more room. */
 function place(menu: HTMLElement, trigger: HTMLElement): void {
     const box = trigger.getBoundingClientRect();
     // As wide as a field in a form; a small button gets a menu with room for names.
@@ -28,9 +28,17 @@ function place(menu: HTMLElement, trigger: HTMLElement): void {
     menu.style.maxHeight = `${up ? above : below}px`;
     menu.style.top = up ? 'auto' : `${box.bottom + GAP}px`;
     menu.style.bottom = up ? `${window.innerHeight - box.top + GAP}px` : 'auto';
-    const left = Math.max(EDGE, Math.min(box.left, window.innerWidth - menu.offsetWidth - EDGE));
-    menu.style.left = `${left}px`;
+    const left = keep(menu, box.left, up);
     growFrom(menu, box, left, up ? box.top - GAP - menu.offsetHeight : box.bottom + GAP);
+}
+
+/** A search makes the list shorter. The menu keeps its size, so nothing moves while someone types. */
+function keep(menu: HTMLElement, start: number, up: boolean): number {
+    menu.style.minWidth = `${menu.offsetWidth}px`;
+    if (up) menu.style.minHeight = `${menu.offsetHeight}px`;
+    const left = Math.max(EDGE, Math.min(start, window.innerWidth - menu.offsetWidth - EDGE));
+    menu.style.left = `${left}px`;
+    return left;
 }
 
 interface PickSurfaceProps {
@@ -59,8 +67,14 @@ export function PickSurface({ open, title, tall, trigger, onClose, children }: P
 
     useLayoutEffect(() => {
         if (!menu || !menuRef.current || !trigger.current) return;
-        menuRef.current.showPopover?.();
-        place(menuRef.current, trigger.current);
+        const element = menuRef.current;
+        const start = trigger.current.getBoundingClientRect().left;
+        element.showPopover?.();
+        place(element, trigger.current);
+        // The choices can come after it opened.
+        const observer = new ResizeObserver(() => keep(element, start, element.style.top === 'auto'));
+        observer.observe(element);
+        return () => observer.disconnect();
     }, [menu, trigger]);
 
     const close = useRef(onClose);
@@ -105,7 +119,7 @@ export function PickSurface({ open, title, tall, trigger, onClose, children }: P
                     onClose={onClose}
                     title={title}
                     closeButton
-                    className={cn(tall && 'max-lg:h-[85dvh]')}
+                    className={cn('pick-sheet', tall && 'max-lg:h-[85dvh]')}
                 >
                     {list}
                 </Dialog>

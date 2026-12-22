@@ -3,6 +3,7 @@ import { useSyncExternalStore } from 'react';
 import type { PublicId } from '@/types/models';
 import type { PaletteIndex } from '@/types/shared';
 
+import { compareText } from './format';
 import { panelJson } from './panelHttp';
 
 /*
@@ -57,6 +58,7 @@ export async function loadSearchIndex(): Promise<void> {
         }
         if (index.team === team) {
             loadedAt = Date.now();
+            index.sites.sort((a, b) => compareText(a.name, b.name) || compareText(a.domain, b.domain));
             set({ index, problem: null });
         } else {
             set({ index: null, problem: 'moved' });

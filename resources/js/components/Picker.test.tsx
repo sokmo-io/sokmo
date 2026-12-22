@@ -123,6 +123,21 @@ it('finds one of 400 by its name, address or group', () => {
     expect(chosen).toHaveBeenCalledOnce();
 });
 
+it('keeps each group together, also when the best matches are of two groups', () => {
+    show([
+        { value: '1', label: 'api', group: 'Shops' },
+        { value: '2', label: 'old-api', group: 'Shops' },
+        { value: '3', label: 'api-docs', group: 'Blogs' },
+        ...many,
+    ]);
+    open();
+    type('api');
+    const rows = Array.from(list()!.children).map(
+        (row) => row.querySelector('[title]')?.textContent ?? row.textContent,
+    );
+    expect(rows).toEqual(['Shops', 'api', 'old-api', 'Blogs', 'api-docs']);
+});
+
 it('closes with Escape, Tab, a scroll of the page and a press outside', () => {
     show(few);
     const ways = [

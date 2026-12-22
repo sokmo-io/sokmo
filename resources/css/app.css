@@ -664,6 +664,16 @@
 }
 
 @layer base {
+    /* The browser's own cross is blue. */
+    input[type='search']::-webkit-search-cancel-button {
+        appearance: none;
+        width: 14px;
+        height: 14px;
+        cursor: pointer;
+        background:
+            linear-gradient(45deg, transparent 46%, var(--color-fg-2) 46% 54%, transparent 54%),
+            linear-gradient(-45deg, transparent 46%, var(--color-fg-2) 46% 54%, transparent 54%);
+    }
     html {
         -webkit-text-size-adjust: 100%;
         background: var(--color-canvas);
@@ -1602,6 +1612,21 @@ html[data-input='keyboard'] .ui-press:active {
         padding-block: 0.5rem;
         background: var(--color-overlay);
     }
+    /* The title and the search of a picker stay; only its list scrolls. */
+    .pick-sheet[open] {
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        padding-bottom: 0;
+        > div {
+            flex: 1;
+            min-height: 0;
+            padding-bottom: 0;
+            > :not(:last-child) {
+                flex-shrink: 0;
+            }
+        }
+    }
     .mobile-sheet h2 {
         font-size: 1rem;
     }
@@ -1764,6 +1789,8 @@ html:has(.table-head) {
        wider screens: no half-screen slabs. A label too long for the row wraps inside its button. */
     .action-bar > :is(a, button) {
         flex: 0 1 auto;
+        /* When one label wraps, its neighbours grow with it. */
+        align-self: stretch;
         min-width: 0;
         height: auto;
         min-height: 32px;
