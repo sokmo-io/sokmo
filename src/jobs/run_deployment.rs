@@ -74,6 +74,7 @@ impl RunDeployment {
         let steps = deployment.steps().order_by(DeploymentStep::position).get().await?;
         let is_rollback = !steps.iter().any(|step| step.key == DEPLOY_STEPS[0].0);
         let mut sink = DeploymentSteps {
+            release_id: release.id,
             steps,
             redactor: Redactor::for_site(&site),
         };
@@ -459,6 +460,7 @@ async fn record(deployment: &Deployment, release: &Release, is_rollback: bool, e
 
 /// The deployment's step rows, updated as the engine reports.
 struct DeploymentSteps {
+    release_id: u64,
     steps: Vec<DeploymentStep>,
     redactor: Redactor,
 }
@@ -549,6 +551,11 @@ impl StepSink for DeploymentSteps {
             .await?;
         }
 
+        Ok(())
+    }
+
+    async fn built_with(&mut self, version: &str) -> laravel::Result<()> {
+        update!(Release::query().filter(Release::id.eq(self.release_id)) { built_with: version }).await?;
         Ok(())
     }
 }

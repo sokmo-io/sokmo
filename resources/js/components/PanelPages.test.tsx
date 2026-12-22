@@ -280,6 +280,7 @@ function renderSite(
         removal_error?: string;
         environment_status?: 'pending' | 'applied';
         server_unreachable?: boolean;
+        built_with?: string;
     } = {},
     databaseHost?: SiteShowPageProps['database_host'],
 ) {
@@ -329,7 +330,7 @@ it('shows an unknown release until a failed deploy has a confirmed target', () =
     expect(document.body.textContent).toContain('/home/app/shop/current');
 
     page.url = '/deployments/run';
-    function show(release?: string, repeated = false) {
+    function show(release?: string, repeated = false, built_with?: string) {
         act(() =>
             root.render(
                 <DeploymentShow
@@ -361,6 +362,7 @@ it('shows an unknown release until a failed deploy has a confirmed target', () =
                         findings: null,
                         restored_healthy: null,
                         created_at: '2026-12-21T10:00:00Z',
+                        built_with,
                     }}
                     steps={[]}
                     log={[]}
@@ -375,6 +377,22 @@ it('shows an unknown release until a failed deploy has a confirmed target', () =
     expect(show('abc1234')).toContain('abc1234current');
     expect(show('def4567')).toContain('def4567current');
     expect(show('abc1234', true)).toContain('abc1234 #42current');
+    expect(document.body.textContent).not.toMatch(/built with/i);
+    show('abc1234', false, 'Go 1.27.1');
+    expect(document.body.textContent).toContain('built with Go 1.27.1');
+});
+
+it('names the version of the live release beside the runtime, and only the runtime without one', () => {
+    page.url = '/sites/shop';
+    renderSite('local', { built_with: 'Go 1.27.1' });
+    const chip = document.querySelector('[title="The live release was built with Go 1.27.1"]');
+    expect(chip?.lastChild?.textContent).toBe('Go 1.27.1');
+    // A version of another language never replaces the site's own.
+    for (const built_with of [undefined, 'PHP 8.5.14']) {
+        renderSite('local', { built_with });
+        expect(document.querySelector('[title^="The live release was built"]')).toBeNull();
+        expect(document.body.textContent).not.toContain('8.5.14');
+    }
 });
 
 it('labels uptime in UTC and keeps the recorded calendar date', () => {

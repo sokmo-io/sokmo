@@ -63,10 +63,20 @@ const runtimeTints: Record<string, string> = {
     go: 'text-[#007d9c] dark:text-[#00add8]',
 };
 
-function Chip({ item, className, markClassName }: { item: Brand; className?: string; markClassName?: string }) {
+function Chip({
+    item,
+    title,
+    className,
+    markClassName,
+}: {
+    item: Brand;
+    title?: string;
+    className?: string;
+    markClassName?: string;
+}) {
     const Mark = item.mark;
     return (
-        <span className={cn('inline-flex items-center gap-1.5', className)}>
+        <span title={title} className={cn('inline-flex items-center gap-1.5', className)}>
             <Mark aria-hidden="true" focusable="false" size={16} className={cn('shrink-0', markClassName)} />
             {item.name}
         </span>
@@ -86,10 +96,22 @@ export function ProviderChip({ provider, className }: { provider: string; classN
     );
 }
 
-export function RuntimeChip({ runtime, className }: { runtime: string; className?: string }) {
+export function RuntimeChip({
+    runtime,
+    builtWith,
+    className,
+}: {
+    runtime: string;
+    /** What compiled the live release, such as `Go 1.27.1`: it takes the name's place. */
+    builtWith?: string | null;
+    className?: string;
+}) {
+    const item = brand(software, runtime, Terminal);
+    const versioned = builtWith?.startsWith(`${item.name} `) ? builtWith : null;
     return (
         <Chip
-            item={brand(software, runtime, Terminal)}
+            item={versioned ? { ...item, name: versioned } : item}
+            title={versioned ? `The live release was built with ${versioned}` : undefined}
             markClassName={runtimeTints[runtime.toLowerCase()]}
             className={cn('font-mono text-[11px] leading-none whitespace-nowrap text-fg-2', className)}
         />
