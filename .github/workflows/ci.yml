@@ -124,6 +124,10 @@ jobs:
             - name: Verify signed installer downloads
               run: bash scripts/test-installer.sh
 
+            - name: Stop and resume the installer
+              # Every 5th command keeps this short; without STEP it stops at every one.
+              run: STEP=5 bash scripts/test-installer-recovery.sh
+
             - name: bash -n
               run: |
                   for script in ops/install.sh ops/provision/*.sh ops/provision/health/*.sh; do

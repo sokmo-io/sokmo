@@ -26,6 +26,11 @@ in 1024s and says so (GiB). Slow response times show in seconds, dates have a mo
 know yet shows as a dash instead of zero. "3 min ago" labels keep counting while the page is open, and point to the
 exact time.
 
+A panel install that stopped halfway continues with its own key and password when you run it again. An upgrade
+keeps the running build until the new one is healthy, also when a tag was rebuilt, and goes back to it with its
+services if anything fails or the run is stopped. The health check needs status 200 from the new build itself. Without `--version`, the installer picks the newest panel release and no
+longer mistakes an agent release for one.
+
 The Overview shows why a site or server needs a look without cutting the text off, and the Diary beside it fills the
 space it has. Every Diary entry reads as a sentence; some showed an internal name such as `server.update`.
 

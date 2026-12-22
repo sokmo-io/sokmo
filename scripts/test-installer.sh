@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Exercise the installer's verification and extraction without root or a network.
+# Exercise the installer's release choice, verification and extraction without root or a network.
+# The installer calls the curl stubs, which ShellCheck cannot see.
+# shellcheck disable=SC2317,SC2329
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
@@ -56,3 +58,63 @@ echo corrupt >> "$work/dist/$asset"
 refuse 'Checksum mismatch'
 echo changed >> "$work/dist/SHA256SUMS"
 refuse 'Invalid SHA256SUMS signature'
+
+# Which release is installed without --version. Each file in $work/api is one page of GitHub's answer.
+curl() {
+    local url=${!#}
+    [[ $url == "https://api.github.com/repos/sokmo-io/sokmo/releases?per_page=100&page="* ]] || return 1
+    cat "$work/api/${url##*=}" 2>/dev/null || printf '[]\n200'
+}
+release() {
+    printf '{"tag_name": "%s", "name": "x", "draft": %s, "prerelease": %s, "body": "\\"tag_name\\": \\"v99.0.0\\", \\"draft\\": false"},' \
+        "$1" "${2:-false}" "${3:-false}"
+}
+page() {
+    local number=$1
+    shift
+    { printf '['; "$@"; printf '{}]\n200'; } > "$work/api/$number"
+}
+pages() { rm -rf "$work/api"; mkdir "$work/api"; }
+picks() {
+    local tag
+    tag=$(latest_tag) || { echo "No tag chosen, expected $1" >&2; exit 1; }
+    [[ $tag == "$1" ]] || { echo "Installer chose $tag, expected $1" >&2; exit 1; }
+}
+refuses() {
+    if (latest_tag) > "$work/latest" 2>&1; then
+        echo "Installer chose $(<"$work/latest"), expected: $1" >&2
+        exit 1
+    fi
+    grep -Fq "$1" "$work/latest" || { cat "$work/latest" >&2; exit 1; }
+}
+
+pages
+mixed() { release agent-v0.10.0; release v0.9.0; release v0.10.0; release agent-v0.9.0; release v0.2.0; }
+page 1 mixed
+picks v0.10.0
+
+unfinished() { release v1.0.0-rc.1 false true; release v0.9.0 false true; release v0.8.0 true; release v0.3.0; }
+page 1 unfinished
+picks v0.3.0
+
+agents() { local i; for i in $(seq 1 100); do release "agent-v0.$i.0"; done; }
+pages
+page 1 agents
+page 2 agents
+page 3 release v0.1.0
+page 4 release v0.1.1
+picks v0.1.1
+
+pages
+page 1 agents
+refuses 'has no panel release yet'
+pages
+refuses 'has no panel release yet'
+
+printf '{"message": "API rate limit exceeded for 203.0.113.7."}\n403' > "$work/api/1"
+refuses 'only a few requests an hour'
+printf '{"message": "Not Found"}\n404' > "$work/api/1"
+refuses 'status 404'
+page 1 agents
+printf '{"message": "Server Error"}\n502' > "$work/api/2"
+refuses 'status 502'

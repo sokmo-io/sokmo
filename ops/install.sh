@@ -8,7 +8,7 @@
 # Options:
 #   --domain <host>   the panel's domain; its DNS must point at this server for HTTPS (required)
 #   --email <addr>    the address Let's Encrypt writes to about certificates (optional)
-#   --version <tag>   a release tag such as v0.1.0 (default: the latest release)
+#   --version <tag>   a release tag such as v0.1.0 (default: the newest panel release)
 #   --repo <o/name>   the GitHub repository to download from (default: sokmo-io/sokmo)
 #
 # What it does: checks the release signature and SHA-256 sum, runs the
@@ -17,10 +17,13 @@
 # APP_KEY, migrates, and starts the panel under systemd behind Caddy.
 #
 # Rerunning is safe and upgrades in place: .env, the database and storage are
-# kept, and the last five releases stay on disk.
+# kept, and the last five releases stay on disk. A run that stopped halfway
+# continues where it can: a first install keeps the key and password it made, and
+# an upgrade that never got healthy still knows which release to go back to.
 #
 # Exit codes: 0 ok · 1 unexpected failure · 2 bad input or server not supported
 #             3 a check failed (download checksum, migration, health check)
+#             128+n stopped by signal n
 set -Eeuo pipefail
 umask 022
 
@@ -39,17 +42,22 @@ binary=sokmo
 port=8000
 asset=sokmo-linux-x86_64.tar.gz
 keep_releases=5
+# Only root can read this directory. `previous` in it holds the name and units of the release that
+# served before this upgrade, and exists only until the new release is healthy.
+state_dir=/var/lib/sokmo-installer
+rollback_dir=$state_dir/previous
 
-info() { printf '[info] %s\n' "$*"; }
-ok() { printf '[ok] %s\n' "$*"; }
-warn() { printf '[warn] %s\n' "$*"; }
+# A lost SSH session must not stop a rollback, so a failed write is ignored.
+info() { printf '[info] %s\n' "$*" || true; }
+ok() { printf '[ok] %s\n' "$*" || true; }
+warn() { printf '[warn] %s\n' "$*" || true; }
 fail() {
     local code=$1
     shift
-    printf '[err] %s\n' "$*" >&2
+    printf '[err] %s\n' "$*" >&2 || true
     exit "$code"
 }
-on_error() { printf '[err] install: line %s: "%s" exited with %s\n' "$1" "$2" "$3" >&2; }
+on_error() { printf '[err] install: line %s: "%s" exited with %s\n' "$1" "$2" "$3" >&2 || true; }
 trap 'on_error "$LINENO" "$BASH_COMMAND" "$?"' ERR
 
 # BEGIN UBUNTU CHECK
@@ -74,7 +82,7 @@ Usage: install.sh --domain <host> [--email <addr>] [--version <tag>] [--repo <ow
 
   --domain   the panel's domain; its DNS must point at this server (required)
   --email    the address Let's Encrypt writes to about certificates
-  --version  a release tag such as v0.1.0 (default: the latest release)
+  --version  a release tag such as v0.1.0 (default: the newest panel release)
   --repo     the GitHub repository to download from (default: sokmo-io/sokmo)
 USAGE
 }
@@ -124,18 +132,36 @@ check_server() {
     check_ubuntu || exit 2
     [[ $(uname -m) == x86_64 ]] || fail 2 "Sokmo releases are built for x86_64; this server is $(uname -m)."
     local tool
-    for tool in curl sha256sum tar openssl base64 gpgv; do
+    for tool in curl sha256sum tar openssl base64 gpgv flock ss; do
         command -v "$tool" >/dev/null || fail 2 "$tool is required but not installed."
     done
 }
 
-# Prints the tag of the latest release, read from GitHub's redirect so the API's rate limit does not apply.
+# Prints the tag of the newest panel release. GitHub's own "latest" is no use here: the server agent
+# publishes its releases (agent-v…) in the same repository. Tags are compared as versions, not dates.
 latest_tag() {
-    local url
-    url=$(curl -fsSLI --retry 3 -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest") ||
-        fail 3 "Cannot reach https://github.com/$repo/releases/latest."
-    [[ $url == */releases/tag/* ]] || fail 3 "$repo has no published release yet."
-    printf '%s' "${url##*/}"
+    local api="https://api.github.com/repos/$repo/releases" page=1 answer status fields tags='' newest
+    while :; do
+        answer=$(curl -sS --retry 2 --retry-max-time 60 --max-time 30 -H 'Accept: application/vnd.github+json' \
+            -w '\n%{http_code}' "$api?per_page=100&page=$page") || fail 3 "Cannot reach $api."
+        status=${answer##*$'\n'}
+        if [[ $status == 429 || ($status == 403 && $answer == *"rate limit"*) ]]; then
+            fail 3 "GitHub allows only a few requests an hour from one address, and this server's address has used them up. Try again in an hour, or name the release with --version."
+        fi
+        [[ $status == 200 ]] || fail 3 "GitHub answered with status $status for $api. Try again, or name the release with --version."
+        # Quotes inside release notes are escaped, so these patterns match only the real fields.
+        fields=$(grep -oE '"(tag_name|draft|prerelease)": *("[^"]*"|true|false)' <<<"$answer" || true)
+        [[ -n $fields ]] || break
+        tags+=$(awk -F '"' '
+            $2 == "tag_name" { tag = $4; draft = 1 }
+            $2 == "draft" { draft = /true/ }
+            $2 == "prerelease" && /false/ && !draft && tag ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ { print tag }
+        ' <<<"$fields")$'\n'
+        ((page++))
+    done
+    newest=$(sort -V <<<"$tags" | tail -n 1)
+    [[ -n $newest ]] || fail 3 "$repo has no panel release yet. To install a prerelease, name it with --version."
+    printf '%s' "$newest"
 }
 
 # Binary keyring from ops/provision/sokmo-archive-keyring.asc, embedded for curl | bash.
@@ -185,7 +211,8 @@ run_provision_steps() {
     for step in 01-connect 02-packages 05-postgresql 06-firewall 07-caddy; do
         [[ -f $steps/$step.sh ]] || fail 3 "The release is missing ops/provision/$step.sh."
         info "Provision step $step"
-        SOKMO_ACME_EMAIL=$email bash "$steps/$step.sh"
+        # A daemon started by a step must not hold the installer's lock.
+        SOKMO_ACME_EMAIL=$email bash "$steps/$step.sh" 9>&-
     done
     info "SSH login is left as it is. To allow keys only, run ops/provision/04-ssh-keys-only.sh from the release."
 }
@@ -202,8 +229,7 @@ refuse_symlinks() {
 
 create_user() {
     if ! id "$user" >/dev/null 2>&1; then
-        useradd --create-home --home-dir "/home/$user" --shell /bin/bash --user-group "$user"
-        usermod --password '*' "$user"
+        useradd --create-home --home-dir "/home/$user" --shell /bin/bash --user-group --password '*' "$user"
         info "Created user $user"
     fi
     # The panel reads server logs over SSH; it needs no systemd-journal membership,
@@ -213,7 +239,8 @@ create_user() {
         info "Removed $user from systemd-journal"
     fi
     refuse_symlinks "/home/$user" "/home/$user/.ssh" "$app_dir" "$app_dir/releases" "$app_dir/shared" \
-        "$app_dir/shared/storage" "$app_dir/shared/storage/app" "$app_dir/shared/storage/logs" "$app_dir/shared/.env"
+        "$app_dir/shared/storage" "$app_dir/shared/storage/app" "$app_dir/shared/storage/logs" "$app_dir/shared/.env" \
+        "$app_dir/shared/.env.installing"
     install -d -m 750 -o "$user" -g "$user" "/home/$user"
     # The panel runs the system ssh binary, which keeps known_hosts here.
     install -d -m 700 -o "$user" -g "$user" "/home/$user/.ssh"
@@ -222,24 +249,30 @@ create_user() {
         "$app_dir/shared/storage/app" "$app_dir/shared/storage/logs"
 }
 
-# Unpacks the verified archive into releases/<version>, unless that exact archive is already there.
+# Unpacks the verified archive into releases/<version>-<checksum>. The checksum in the name keeps
+# a rebuilt archive of the same tag away from the build that is running.
 install_release() {
-    local staging=$1 release=$app_dir/releases/$version
-    if [[ -f $release/.sokmo-checksum && $(<"$release/.sokmo-checksum") == "$(<"$staging/checksum")" ]]; then
-        info "Release $version is already unpacked"
+    local staging=$1 checksum
+    checksum=$(<"$staging/checksum")
+    release=$version-${checksum:0:12}
+    find "$app_dir/releases" -mindepth 1 -maxdepth 1 -name '*.tmp.*' -exec rm -rf {} +
+    if [[ -d $app_dir/releases/$release ]]; then
+        info "Release $release is already unpacked"
     else
-        local tmp=$staging/release
-        chmod 755 "$tmp/$binary"
-        cp "$staging/checksum" "$tmp/.sokmo-checksum"
+        local new=$staging/release tmp=$app_dir/releases/$release.tmp.$$
+        chmod 755 "$new/$binary"
         # Shared files live outside the release, like every Sokmo site.
-        rm -rf "$tmp/storage" "$tmp/.env"
-        chown -R "$user:$user" "$tmp"
-        rm -rf "$release"
-        mv -T "$tmp" "$release"
-        info "Unpacked release $version"
+        rm -rf "$new/storage" "$new/.env"
+        chown -R "$user:$user" "$new"
+        # /root and /home can be on different disks, where mv copies. The rename after it means
+        # that a release directory is always complete.
+        mv -T "$new" "$tmp"
+        sync -f "$tmp"
+        mv -T "$tmp" "$app_dir/releases/$release"
+        info "Unpacked release $release"
     fi
-    ln -sfn "$app_dir/shared/storage" "$release/storage"
-    chown -h "$user:$user" "$release/storage"
+    ln -sfn "$app_dir/shared/storage" "$app_dir/releases/$release/storage"
+    chown -h "$user:$user" "$app_dir/releases/$release/storage"
 }
 
 as_sokmo() { runuser -u "$user" -- "$@"; }
@@ -249,6 +282,14 @@ database_exists() {
     found=$(runuser -u postgres -- psql -XAtc "SELECT count(*) FROM pg_database WHERE datname = '$db'") ||
         fail 3 "Cannot ask PostgreSQL whether the $db database exists. Is it running? See: pg_lsclusters"
     [[ $found == 1 ]]
+}
+
+# Only a migrated database has tables, and migrations run only after .env is in place.
+database_has_tables() {
+    local found
+    found=$(runuser -u postgres -- psql -XAtc "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')" "$db") ||
+        fail 3 "Cannot read the $db database. Is PostgreSQL running? See: pg_lsclusters"
+    [[ $found != 0 ]]
 }
 
 psql_admin() { runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 "$@"; }
@@ -266,8 +307,10 @@ SELECT format('CREATE DATABASE %I OWNER %I', :'role', :'role') WHERE NOT EXISTS 
 SQL
 }
 
+# Writes shared/.env once. Until the database exists the same file is called .env.installing, so a
+# first install that stopped is recognised by that name and continues with its own key and password.
 write_env() {
-    local release=$app_dir/releases/$version env_file=$app_dir/shared/.env
+    local env_file=$app_dir/shared/.env pending=$app_dir/shared/.env.installing
     if [[ -f $env_file ]]; then
         info "Keeping the existing $env_file"
         local current_url
@@ -275,18 +318,31 @@ write_env() {
         [[ $current_url == "https://$domain" ]] ||
             warn "APP_URL in .env is '$current_url', not https://$domain. Edit $env_file if the domain changed."
     else
+        local key='' password='' tmp
+        if [[ -f $pending ]]; then
+            key=$(sed -n 's/^APP_KEY=//p' "$pending")
+            password=$(sed -n "s|^DATABASE_URL=postgres://$db:\\([0-9a-f]*\\)@.*|\\1|p" "$pending")
+            [[ $key =~ ^base64:[A-Za-z0-9+/]+=*$ && $password =~ ^[0-9a-f]{48}$ ]] || key='' password=''
+        fi
         # A new APP_KEY could not decrypt the SSH keys and secrets already stored there.
         if database_exists; then
-            fail 2 "The $db database exists but $env_file is missing. Restore .env (its APP_KEY decrypts the stored secrets), or drop the database to start over."
+            [[ -n $key ]] ||
+                fail 2 "The $db database exists but $env_file is missing. Restore .env (its APP_KEY decrypts the stored secrets), or drop the database to start over."
+            ! database_has_tables ||
+                fail 2 "The $db database holds data but $env_file is missing. $pending is from an install that never finished, so its APP_KEY does not belong to this data. Restore .env, or drop the database to start over."
         fi
-        info "Generating APP_KEY and the database credentials"
-        local key password tmp
-        rm -f "$release/.env"
-        key=$(cd "$release" && as_sokmo "./$binary" key:generate --show | grep -E '^base64:' | tail -n 1) ||
-            fail 3 "key:generate --show did not print a key."
-        password=$(openssl rand -hex 24)
+        if [[ -n $key ]]; then
+            info "Continuing the install that stopped earlier, with its APP_KEY and database password"
+        else
+            info "Generating APP_KEY and the database credentials"
+            rm -f "$app_dir/releases/$release/.env"
+            key=$(cd "$app_dir/releases/$release" && as_sokmo "./$binary" key:generate --show | grep -E '^base64:' | tail -n 1) ||
+                fail 3 "key:generate --show did not print a key."
+            password=$(openssl rand -hex 24)
+        fi
+        rm -f "$pending".*
         # mktemp creates the file with mode 600 and never opens an existing one.
-        tmp=$(mktemp "$app_dir/shared/.env.XXXXXX")
+        tmp=$(mktemp "$pending.XXXXXX")
         cat >"$tmp" <<EOF
 APP_NAME=Sokmo
 APP_ENV=production
@@ -304,26 +360,27 @@ CACHE_STORE=database
 QUEUE_CONNECTION=database
 SESSION_DRIVER=database
 EOF
-        # The database comes after the file is ready, so a failure in between never leaves a
-        # database without the .env that goes with it.
-        create_database "$password" || {
-            rm -f "$tmp"
-            fail 3 "Could not create the $db database and role."
-        }
         chown "$user:$user" "$tmp"
-        mv -f "$tmp" "$env_file"
+        sync -f "$tmp"
+        mv -fT "$tmp" "$pending"
+        # The database comes after the file is on disk, so there is never a database without the
+        # credentials that go with it.
+        sync -f "$pending"
+        create_database "$password" ||
+            fail 3 "Could not create the $db database and role. Run the installer again to continue with the same credentials."
+        mv -fT "$pending" "$env_file"
         ok "Wrote $env_file (mode 600)"
     fi
     [[ ! -L $env_file ]] || fail 3 "$env_file is a symlink, which the installer does not follow."
     chown "$user:$user" "$env_file"
     chmod 600 "$env_file"
-    ln -sfn "$env_file" "$release/.env"
-    chown -h "$user:$user" "$release/.env"
+    ln -sfn "$env_file" "$app_dir/releases/$release/.env"
+    chown -h "$user:$user" "$app_dir/releases/$release/.env"
 }
 
 migrate() {
     info "Running migrations"
-    (cd "$app_dir/releases/$version" && as_sokmo "./$binary" migrate --force) ||
+    (cd "$app_dir/releases/$release" && as_sokmo "./$binary" migrate --force) ||
         fail 3 "Migrations failed. The previous release (if any) is still serving."
 }
 
@@ -342,6 +399,80 @@ switch_current() {
     chown -h "$user:$user" "$app_dir/current.tmp"
     mv -T -f "$app_dir/current.tmp" "$app_dir/current"
     ok "current -> releases/$target"
+}
+
+# Records the release that serves now and its units, before anything replaces them. A record left by
+# a run that was cut off stays: the release after it was never seen healthy.
+remember_previous() {
+    if [[ ! -d $rollback_dir ]]; then
+        local serving tmp=$rollback_dir.new file
+        serving=$(current_release)
+        [[ -n $serving && -f /etc/systemd/system/sokmo-web.service ]] || return 0
+        rm -rf "$tmp"
+        mkdir "$tmp"
+        printf '%s\n' "$serving" >"$tmp/release"
+        for file in /etc/systemd/system/sokmo-{web,worker,background}.service /etc/cron.d/sokmo-panel; do
+            [[ ! -f $file ]] || cp -p "$file" "$tmp/"
+        done
+        sync -f "$tmp"
+        mv -T "$tmp" "$rollback_dir"
+    fi
+    previous=$(<"$rollback_dir/release")
+}
+
+# Drops the record. The rename comes first, so a record never exists half deleted.
+forget_previous() {
+    [[ -d $rollback_dir ]] || return 0
+    rm -rf "$rollback_dir.new"
+    mv -T "$rollback_dir" "$rollback_dir.new"
+    rm -rf "$rollback_dir.new"
+}
+
+# Puts the recorded release and its units back and starts them. Database migrations stay.
+roll_back() {
+    local serving file
+    serving=$(<"$rollback_dir/release")
+    [[ -n $serving && -x $app_dir/releases/$serving/$binary ]] ||
+        fail 3 "Cannot go back to the previous release: releases/$serving is incomplete."
+    warn "Going back to the previous release, $serving"
+    switch_current "$serving"
+    for file in "$rollback_dir"/*.service; do
+        [[ -f $file ]] || continue
+        cp -p "$file" "/etc/systemd/system/${file##*/}.tmp"
+        mv -fT "/etc/systemd/system/${file##*/}.tmp" "/etc/systemd/system/${file##*/}"
+    done
+    if [[ -f $rollback_dir/sokmo-panel ]]; then
+        # cron skips files whose names contain a dot, so the temporary name has none.
+        cp -p "$rollback_dir/sokmo-panel" /etc/cron.d/sokmo-panel-new
+        mv -fT /etc/cron.d/sokmo-panel-new /etc/cron.d/sokmo-panel
+    fi
+    systemctl daemon-reload
+    restart_services
+    forget_previous
+    if wait_until_up "$serving"; then
+        warn "The panel runs $serving again. Database migrations were not reversed."
+    else
+        warn "The panel is back on $serving, but it is not healthy: $problem. See: journalctl -u sokmo-web -n 100"
+    fi
+}
+
+# Runs on every exit. The record exists only while a release is not proven healthy, so finding it
+# here means this run, or one before it that was killed, did not finish.
+on_exit() {
+    local status=$?
+    trap '' HUP INT TERM PIPE
+    set +e
+    if [[ -d $rollback_dir ]]; then
+        # Not `( … ) ||`: bash would ignore set -e inside it.
+        (
+            set -e
+            roll_back
+        )
+        # shellcheck disable=SC2181
+        (($? == 0)) || warn "Going back did not finish. Run the installer again, or check: systemctl status sokmo-web"
+    fi
+    rm -rf "$staging" "$rollback_dir.new"
+    exit "$status"
 }
 
 write_unit() {
@@ -457,11 +588,33 @@ EOF
     ok "Caddy serves https://$domain"
 }
 
-# Returns 1 when the panel does not answer /up with 200 within 30 seconds.
+# Whether sokmo-web runs release $1, is the program listening on the port, and answers /up with 200.
+# Otherwise `problem` says what is wrong.
+is_up() {
+    local expected=$1 pid listeners code
+    problem="sokmo-web is not running"
+    systemctl is-active --quiet sokmo-web.service || return 1
+    pid=$(systemctl show --property=MainPID --value sokmo-web.service) || return 1
+    [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
+
+    problem="sokmo-web does not run release $expected"
+    [[ /proc/$pid/exe -ef $app_dir/releases/$expected/$binary ]] || return 1
+
+    problem="another program, or none, listens on 127.0.0.1:$port"
+    listeners=$(ss -Hltnp "src 127.0.0.1:$port" | grep -o 'pid=[0-9]*' | sort -u || true)
+    [[ $listeners == "pid=$pid" ]] || return 1
+
+    # No -L: a redirect is not a healthy answer.
+    code=$(curl -s -o /dev/null -w '%{http_code}' --noproxy '*' --max-time 2 "http://127.0.0.1:$port/up" || true)
+    problem="/up answered with status ${code:-000}, not 200"
+    [[ $code == 200 ]]
+}
+
+# Returns 1 when release $1 is not healthy within 30 seconds.
 wait_until_up() {
     local _
     for _ in $(seq 1 30); do
-        if curl -fsS -o /dev/null --max-time 2 "http://127.0.0.1:$port/up"; then
+        if is_up "$1"; then
             ok "The panel answers /up"
             return 0
         fi
@@ -472,56 +625,61 @@ wait_until_up() {
 
 prune_releases() {
     local old
-    # Newest first by modification time; the release just installed is never removed.
+    # Newest first by modification time; the release just installed and the one before it stay.
     while IFS= read -r old; do
-        [[ -n $old && $old != "$version" ]] || continue
+        [[ -n $old && $old != "$release" && $old != "$previous" ]] || continue
         rm -rf "${app_dir:?}/releases/$old"
         info "Removed old release $old"
-    done < <(find "$app_dir/releases" -mindepth 1 -maxdepth 1 -type d ! -name '*.tmp.*' -printf '%T@ %f\n' |
+    done < <(find "$app_dir/releases" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' |
         sort -rn | cut -d' ' -f2- | tail -n +$((keep_releases + 1)))
 }
 
 staging=
+release=
+previous=
+problem=
 
 main() {
     parse_args "$@"
     check_server
     # postgres and sokmo cannot read root's home; commands run as them start here.
     cd /
+    # A run whose SSH session was lost can still be going.
+    install -d -m 700 "$state_dir"
+    exec 9>"$state_dir/lock"
+    flock -n 9 || fail 3 "Another run of the installer is still going. Wait for it to finish, then try again."
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 141' PIPE
+    trap 'exit 143' TERM
+    trap on_exit EXIT
     if [[ $version == latest ]]; then
         version=$(latest_tag)
         [[ $version =~ ^[0-9A-Za-z][0-9A-Za-z.+-]*$ ]] || fail 3 "Unexpected release tag from GitHub: $version"
     fi
     info "Installing Sokmo $version for https://$domain"
 
+    # Left by a run that was killed; the lock says it is gone.
+    rm -rf /root/sokmo-release.*
     staging=$(mktemp -d /root/sokmo-release.XXXXXXXX)
-    trap 'rm -rf "$staging"' EXIT
     download_release "$staging"
 
     run_provision_steps "$staging/release"
     create_user
     install_release "$staging"
     write_env
-    local previous
-    previous=$(current_release)
     migrate
-    switch_current "$version"
+    remember_previous
+    switch_current "$release"
     install_services
+    wait_until_up "$release" ||
+        fail 3 "The panel was not healthy within 30 seconds: $problem. See: journalctl -u sokmo-web -n 100"
+    forget_previous
     configure_caddy
-    if ! wait_until_up; then
-        local why="The panel did not answer http://127.0.0.1:$port/up within 30 seconds. See: journalctl -u sokmo-web -n 100"
-        if [[ -n $previous && $previous != "$version" && -x $app_dir/releases/$previous/$binary ]]; then
-            warn "Going back to the previous release, $previous"
-            switch_current "$previous"
-            restart_services
-            fail 3 "$why. The panel runs $previous again; migrations from $version were not reversed."
-        fi
-        fail 3 "$why"
-    fi
     prune_releases
 
     local token
-    token=$(cd "$app_dir/releases/$version" && as_sokmo "./$binary" sokmo:setup-token) ||
+    token=$(cd "$app_dir/releases/$release" && as_sokmo "./$binary" sokmo:setup-token) ||
         fail 3 "Could not check owner setup. Run sokmo:setup-token from the panel release."
     if [[ -n $token ]]; then
         local link=$staging/setup-link
