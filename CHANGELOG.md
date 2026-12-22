@@ -477,6 +477,8 @@ is older than the version it needs and records each update in the Diary.
 - The release check names missing extensions also when the release needs a newer PHP.
 - `site apply` still refuses another PHP version for a site, and now says that a job changes it.
 - Purging the package also removes `sokmo-php-repair.service`.
+- A command that is killed while it writes a site's record leaves a copy behind. The agent now removes such copies, and one
+  no longer keeps an unused PHP version from being removed.
 
 ### 0.13.0 — 2026-12-22
 

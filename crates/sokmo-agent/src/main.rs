@@ -137,6 +137,7 @@ fn main() -> Result<()> {
     }
     private_dir(registry::DIR)?;
     registry::check_parents()?;
+    registry::tidy(registry::DIR.as_ref())?;
     let records = registry::load()?;
     if args == ["site", "apply"] {
         return apply(&System, serde_json::from_slice(&data)?, &records);

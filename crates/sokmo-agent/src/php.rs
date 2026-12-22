@@ -307,7 +307,8 @@ impl<'a, H: Host> Php<'a, H> {
         let cli = format!("bin/php{version}");
         let fpm = format!("bin/php-fpm{version}");
         let site = format!(r#""php":"{version}""#);
-        let mut args = vec!["-rlsF", "-e", &cli, "-e", &fpm, "-e", &site, UNITS];
+        // A command that was killed while it wrote a file leaves a copy that no site uses.
+        let mut args = vec!["-rlsF", "--exclude=.tmp*", "-e", &cli, "-e", &fpm, "-e", &site, UNITS];
         if self.host.exists(registry::DIR)? {
             args.push(registry::DIR);
         }
