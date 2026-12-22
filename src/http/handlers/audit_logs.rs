@@ -61,7 +61,9 @@ pub async fn index(
                 | AuditLog::target.contains(word)
                 | AuditLog::result.contains(word)
                 | laravel::db::col("meta->call->token_name").contains(word)
-                | laravel::db::col("meta->key").contains(word),
+                | laravel::db::col("meta->key").contains(word)
+                | laravel::db::col("meta->project").contains(word)
+                | laravel::db::col("meta->names").contains(word),
         );
     }
 

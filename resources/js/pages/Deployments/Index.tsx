@@ -12,6 +12,7 @@ import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { control } from '@/components/Field';
 import { FirstRunEmpty, useFirstRun } from '@/components/FirstRun';
 import { PageHeader } from '@/components/PageHeader';
+import { ProjectFilter } from '@/components/ProjectFilter';
 import { releaseLook } from '@/components/Release';
 import { Segmented } from '@/components/Segmented';
 import { SitePicker } from '@/components/SitePicker';
@@ -44,7 +45,17 @@ const results: Array<{ value: DeploymentResult | 'all'; label: string }> = [
 ];
 
 const noFilters: Filters = { site: null, result: null };
-const listProps = ['active', 'deployments', 'newer_page', 'older_page', 'filters', 'site'];
+const listProps = [
+    'project',
+    'active',
+    'deployments',
+    'newer_page',
+    'older_page',
+    'filters',
+    'sites',
+    'many_sites',
+    'site',
+];
 
 /** Two sites on different servers may share a name; then the domain tells them apart. */
 function siteOption(site: SiteOption, sites: SiteOption[]): string {
@@ -54,8 +65,8 @@ function siteOption(site: SiteOption, sites: SiteOption[]): string {
 }
 
 export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
-    const { active, deployments, newer_page, older_page, filters, sites, many_sites } = props;
-    const { url, props: shared } = usePage();
+    const { active, deployments, newer_page, older_page, filters, sites, many_sites, project } = props;
+    const { url } = usePage();
     const { manage, deploy } = usePermissions();
     const [wanted, setWanted] = useState<Filters | null>(null);
     const leaving = useLeaving();
@@ -69,7 +80,11 @@ export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
         setWanted(next);
         router.get(
             '/deployments',
-            { ...(next.site && { site: next.site }), ...(next.result && { result: next.result }) },
+            {
+                ...(project && { project: project.id }),
+                ...(next.site && { site: next.site }),
+                ...(next.result && { result: next.result }),
+            },
             {
                 only: listProps,
                 preserveState: true,
@@ -105,6 +120,7 @@ export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
         return (
             <>
                 <PageHeader title="Deploys" />
+                <ProjectFilter project={project} />
                 {run && buildStep(run)?.key !== 'deploy' ? (
                     <FirstRunEmpty run={run} art="deploys" title="No deploys yet">
                         Every deploy will show here.
@@ -139,12 +155,11 @@ export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
             />
 
             <div role="search" aria-label="Filter deploys" className="flex flex-wrap items-center gap-2">
+                <ProjectFilter project={project} className="self-center" />
                 {many_sites && (
                     <SitePicker
                         site={target ?? null}
-                        among={({ id, project_id }) =>
-                            !shared.current_project || project_id === shared.current_project || id === filters.site
-                        }
+                        among={({ id, project_id }) => !project || project_id === project.id || id === filters.site}
                         onPick={(site) => filter({ ...shown, site })}
                         className="w-full sm:w-64"
                     />

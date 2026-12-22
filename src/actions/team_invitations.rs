@@ -218,8 +218,7 @@ async fn enter(user: &User, invitation: TeamInvitation) -> laravel::Result<Team>
         .await?;
     }
     update!(User::query().filter(User::id.eq(user.id)) {
-        current_team_id: team.id,
-        current_project_id: None::<u64>
+        current_team_id: team.id
     })
     .await?;
     invitation.delete().await?;

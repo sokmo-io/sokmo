@@ -36,7 +36,7 @@ import { returnFocus, trapTab } from '@/lib/focus';
 import { plural, shortSha } from '@/lib/format';
 import { loadSearchIndex, startSearchIndex, useSearchIndex } from '@/lib/searchIndex';
 import { lookFor, serverStatus, siteStatus, type StatusLook, type Tone } from '@/lib/status';
-import type { SiteStatus } from '@/types/models';
+import type { PublicId, SiteStatus } from '@/types/models';
 import type { PaletteServer, PaletteSite } from '@/types/shared';
 
 import { useMainMenu } from './AppSidebar';
@@ -340,6 +340,7 @@ export function CommandPalette() {
     const fleet = useFleetCounts();
     const teams = page.props.teams ?? [];
     const team = page.props.team ?? null;
+    const projects = page.props.projects;
 
     const teamId = team?.id ?? null;
     useEffect(() => {
@@ -517,15 +518,20 @@ export function CommandPalette() {
             },
         );
 
+        // With one project its name says nothing.
+        const projectNames = new Map(
+            projects && projects.length > 1 ? projects.map(({ id, name }) => [id as PublicId | undefined, name]) : [],
+        );
         for (const site of sites.values()) {
             const look = site.status ? lookFor(siteStatus, site.status) : null;
+            const serverName = (site.server_id && servers.get(site.server_id)?.name) ?? '';
             list.push({
                 id: `site-${site.id}`,
                 group: 'Sites',
                 label: site.name,
-                hint: site.domain,
+                hint: [projectNames.get(site.project_id), serverName].filter(Boolean).join(' · ') || site.domain,
                 tone: look?.tone ?? 'neutral',
-                keywords: `open site ${(site.server_id && servers.get(site.server_id)?.name) ?? ''} ${look?.label ?? ''}`,
+                keywords: `open site ${projectNames.get(site.project_id) ?? ''} ${serverName} ${look?.label ?? ''}`,
                 site,
                 run: visit(`/sites/${site.id}`),
             });
@@ -701,7 +707,7 @@ export function CommandPalette() {
             if (/^(deploy|rollback|restart)-/.test(id)) return deploy;
             return true;
         });
-    }, [open, index, setTheme, theme, recents, teams, team, manage, deploy, menu]);
+    }, [open, index, setTheme, theme, recents, teams, team, projects, manage, deploy, menu]);
 
     const results = useMemo(() => {
         const typed = query.trim();

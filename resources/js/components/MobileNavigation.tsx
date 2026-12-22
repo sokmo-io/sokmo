@@ -8,7 +8,6 @@ import { Icon } from './Icon';
 import { Menu } from './icons';
 import { MobileMenu, useMobileMenu } from './MobileMenu';
 import { settingsPages } from './SettingsNav';
-import { ProjectSwitcher } from './ProjectSwitcher';
 import { TeamSwitcher } from './TeamSwitcher';
 
 const tabClass =
@@ -74,7 +73,6 @@ export function MobileNavigation() {
             </nav>
             <MobileMenu open={open} onClose={close} title="More">
                 <TeamSwitcher rail={false} />
-                <ProjectSwitcher />
                 <nav aria-label="More sections" className="flex flex-col gap-2 text-sm">
                     {groups.map(({ label, links }) => (
                         <div key={label} className="border-t border-line pt-3 first:border-0 first:pt-0">

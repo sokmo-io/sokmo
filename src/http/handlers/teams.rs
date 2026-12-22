@@ -180,8 +180,7 @@ pub async fn store(
             .await?;
         let mut user = user.clone();
         update!(user {
-            current_team_id: team.id,
-            current_project_id: None::<u64>
+            current_team_id: team.id
         })
         .await?;
 

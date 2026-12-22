@@ -3,15 +3,24 @@
 \set ON_ERROR_STOP on
 begin;
 
+create temp table long_project as
+with added as (
+    insert into projects (team_id, name, created_at, updated_at)
+    select team_id, 'Acme Logistics Europe customer support platform', now() at time zone 'utc', now() at time zone 'utc'
+    from servers where name = 'sg-prod-1'
+    returning id
+)
+select id from added;
+
 create temp table long_server as
 with added as (
     insert into servers (team_id, project_id, name, ip_address, provider, size_label, status, provision_step,
         ssh_private_key, ssh_public_key, private_ip_address, created_at, updated_at)
-    select team_id, project_id, 'acme-logistics-eu-central-production-app-server-01',
+    select team_id, (select id from long_project), 'acme-logistics-eu-central-production-app-server-01',
         '2001:db8:85a3:8d3:1319:8a2e:370:7348', 'hetzner', '32 GB · 16 vCPU · Falkenstein, Germany (FSN1)', 'ready', 8,
         ssh_private_key, ssh_public_key, '10.0.0.12', now() at time zone 'utc' - interval '90 days', now() at time zone 'utc'
     from servers where name = 'sg-prod-1'
-    returning id, team_id
+    returning id, team_id, project_id
 )
 select * from added;
 
@@ -23,9 +32,9 @@ select team_id, project_id, 'acme-staging-database-and-background-workers', '203
     ssh_private_key, ssh_public_key, now() at time zone 'utc' - interval '2 hours', now() at time zone 'utc'
 from servers where name = 'sg-prod-1';
 
-insert into sites (team_id, server_id, name, slug, domain, repository, branch, runtime, binary_name, port, status,
+insert into sites (team_id, server_id, project_id, name, slug, domain, repository, branch, runtime, binary_name, port, status,
     setup_status, environment, aliases, queues, workers, created_at, updated_at)
-select s.team_id, s.id,
+select s.team_id, s.id, s.project_id,
     case when n = 1 then 'customer-support-portal-staging' else 'acme-app-' || n end,
     case when n = 1 then 'customer-support-portal-staging' else 'acme-app-' || n end,
     case when n = 1 then 'customer-support-portal.eu-central.staging.acme-logistics.example.com'

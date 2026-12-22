@@ -8,10 +8,10 @@ use laravel::prelude::*;
 use laravel::time::{Dates, Timestamp};
 use serde::{Deserialize, Serialize};
 
-use crate::http::resources::SiteDetail;
+use crate::http::resources::{ProjectRef, SiteDetail};
 use crate::models::{
-    Deployment, DeploymentPolicy, DeploymentStatus, DeploymentStep, Runtime, Site, SitePolicy, StepStatus, Team,
-    Trigger, User,
+    Deployment, DeploymentPolicy, DeploymentStatus, DeploymentStep, Project, Runtime, Site, SitePolicy, StepStatus,
+    Team, Trigger, User,
 };
 
 #[derive(Serialize)]
@@ -50,6 +50,7 @@ const ACTIVE: [DeploymentStatus; 2] = [DeploymentStatus::Running, DeploymentStat
 pub struct Filters {
     site: Option<Uuid>,
     result: Option<ResultFilter>,
+    project: Option<Uuid>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
@@ -197,10 +198,13 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(filters): Que
         }
         None => None,
     };
-    // A link from a site's page must work whichever project is selected.
+    // A project the site is not in would leave an empty list, so the site wins.
+    let project = Project::chosen(team.id, filters.project)
+        .await?
+        .filter(|project| site.as_ref().is_none_or(|site| site.project_id == project.id));
     let deployments = match &site {
         Some(site) => Deployment::query().filter(Deployment::site_id.eq(site.id)),
-        None => user.visible_deployments(),
+        None => Deployment::in_project(team.id, project.as_ref().map(|project| project.id)),
     };
 
     // Read before the finished ones: a deploy that ends in between shows twice until the next poll,
@@ -253,8 +257,7 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(filters): Que
     let active: Vec<_> = active.iter().map(listed).collect();
     let finished: Vec<_> = finished.iter().map(listed).collect();
 
-    let few = user
-        .visible_sites()
+    let few = Site::in_project(team.id, project.as_ref().map(|project| project.id))
         .order_by(Site::domain)
         .limit(FEW_SITES as u64 + 1)
         .get()
@@ -277,6 +280,7 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(filters): Que
             deployments => finished,
             newer_page,
             older_page,
+            project => project.as_ref().map(ProjectRef::from),
             sites,
             many_sites,
             site => site.as_ref().map(SiteOption::from),

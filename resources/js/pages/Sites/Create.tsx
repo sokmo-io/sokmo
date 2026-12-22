@@ -39,6 +39,7 @@ type SiteRuntime = 'rust' | 'go';
 
 interface SiteForm extends SiteSettingsValue {
     server_id: PublicId;
+    project_id?: PublicId | null;
     database: 'local' | 'server' | 'none';
     database_server_id: string | null;
     user_name: string | null;
@@ -134,8 +135,9 @@ export default function SitesCreate({
     site_names,
     reserved_slugs,
 }: SiteCreatePageProps) {
-    const { projects = [], current_project } = usePage().props;
-    const showProject = projects.length > 1 && !current_project;
+    const { projects = [] } = usePage().props;
+    const showProject = projects.length > 1;
+    const wantedProject = useQueryParam('project');
     const wanted = useQueryParam('server') ?? '';
     // ⌘K's "Create a site for '…'" passes what was typed.
     const typedDomain = (useQueryParam('domain') ?? '').trim().toLowerCase();
@@ -162,6 +164,7 @@ export default function SitesCreate({
     const form = useForm<SiteForm>({
         ...defaults(preselected),
         server_id: preselected,
+        project_id: projects.find((project) => project.id === wantedProject)?.id ?? null,
         user_name: null,
         share_with: null,
         name: null,
@@ -193,6 +196,8 @@ export default function SitesCreate({
         server.private_ip_address !== host?.private_ip_address &&
         network(server.private_ip_address) === network(host?.private_ip_address);
     const ip = server?.ip_address ?? '';
+    // Until a person picks one, a site goes where its server is.
+    const project_id = form.data.project_id ?? server?.project_id ?? '';
     const user_name =
         form.data.share_with === null
             ? (form.data.user_name ?? suggestUser(domainFrom(domain), server?.taken_names ?? [], reserved_names))
@@ -279,6 +284,7 @@ export default function SitesCreate({
             runtime,
             binary_name,
             user_name,
+            project_id: showProject && project_id ? project_id : undefined,
             ...(port === '' ? {} : { port }),
         }));
         form.post('/sites', { onError: focusError });
@@ -642,6 +648,29 @@ export default function SitesCreate({
                                     </Select>
                                 )}
                             </Field>
+
+                            {showProject && server && (
+                                <Field label="Project" error={errors.project_id}>
+                                    {({ id, describedBy, invalid }) => (
+                                        <Select
+                                            id={id}
+                                            aria-describedby={describedBy}
+                                            aria-invalid={invalid}
+                                            value={project_id}
+                                            onChange={(event) => {
+                                                form.clearErrors('project_id');
+                                                form.setData('project_id', event.target.value);
+                                            }}
+                                        >
+                                            {projects.map((project) => (
+                                                <option key={project.id} value={project.id}>
+                                                    {project.name}
+                                                </option>
+                                            ))}
+                                        </Select>
+                                    )}
+                                </Field>
+                            )}
 
                             <Field label="Domain" error={form.errors.domain}>
                                 {({ id, describedBy, invalid }) => (

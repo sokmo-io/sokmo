@@ -481,8 +481,8 @@ pub async fn history(site_ids: &[u64], limit: u64) -> laravel::Result<Vec<Told>>
 }
 
 /// Ids as a PostgreSQL array.
-fn array(ids: &[u64]) -> String {
-    let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+pub(super) fn array(ids: impl IntoIterator<Item = impl ToString>) -> String {
+    let ids: Vec<String> = ids.into_iter().map(|id| id.to_string()).collect();
     format!("{{{}}}", ids.join(","))
 }
 
