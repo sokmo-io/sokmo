@@ -52,14 +52,16 @@ Agent 0.11.0 runs work that must not depend on the panel's connection ([decision
 
 ## PHP on a server
 
-Agent 0.12.0 installs PHP 8.3 to 8.6 beside each other from packages.sury.org ([#4](https://github.com/sokmo-io/sokmo/issues/4)). No site uses it yet.
+Agent 0.12.0 installs PHP 8.3 to 8.6 beside each other from packages.sury.org ([#4](https://github.com/sokmo-io/sokmo/issues/4)). Agent 0.13.0 sets up Laravel PHP sites on them. The panel does not offer them yet.
 
 - **Trust.** The agent carries the source's public key and checks its fingerprint before it writes anything. The key expires on 4 February 2028; an agent with the renewed key replaces it on every server. The pin in `/etc/apt/preferences.d/sokmo-php` lets in only `php8.*`, `php-common` and `libpcre2-*`. If apt cannot read the source, or another source clashes with it, all four files go away again.
 - **Install.** A job, sent once per version. It first finishes what an interrupted run left, masks the package's own FPM service, downloads, then installs, and checks that PHP and PHP-FPM start. Nothing happens when the version is complete. It refuses if the package's own service already runs. It never removes a package.
 - **Waiting.** While another program holds a lock of apt or dpkg, the job tries again for up to 10 minutes and then ends with "Another program is installing packages".
 - **Cut off.** Only the agent's process hears of a stop or the time limit. During a download it ends at once. While dpkg works it lets dpkg finish, because a killed dpkg leaves apt broken. If the kernel ends apt because memory runs out, the job repairs apt before it reports. If everything is killed, systemd's call to `job finish` does.
 - **Updates.** `/etc/apt/apt.conf.d/54sokmo-php` allows the origin `deb.sury.org` in unattended-upgrades. Its hook starts `php refresh` as a separate unit after each run of dpkg, so a failure there never reaches apt. The refresh waits until dpkg's lock is free and looks in `/proc/<pid>/maps` for replaced files of PHP. In `sokmo-sites.slice` it reloads `<site>-web` and restarts `<site>-worker@N` if their main process is such a PHP.
-- **Removal.** A job. It refuses while a unit file in `/etc/systemd/system` names the version or any process runs it, and simulates first: if apt would remove any other package, it stops. The source stays, because `libpcre2` still gets its updates there.
+- **Sites.** The request of a PHP site carries `runtime` and `php`; older agents refuse both, and Rust and Go sites send neither. It gets the files of any site plus `<site>-web.socket` and the PHP-FPM settings `<site>-web.conf`. What is Laravel's own is in `crates/sokmo-engine/src/laravel_php.rs`; the rest fits any PHP app. `crates/sokmo-agent/src/folders.sh` closes the folders to Caddy, as the site's user.
+- **Apply and removal.** Both hold `/run/sokmo-php-use.lock`. An apply does not wait for it: it says that a version is being removed. A removal waits, and then finds the new site.
+- **Removal.** A job. It refuses while a unit file in `/etc/systemd/system` or a registered site names the version, or any process runs it, and simulates first: if apt would remove any other package, it stops. The source stays, because `libpcre2` still gets its updates there.
 
 ## Server layout
 

@@ -241,7 +241,7 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     }
     let templates = SiteTemplates::from_dir(&laravel::config().app.base_path.join("ops/templates"))
         .map_err(|error| laravel::Error::msg(format!("Sokmo could not read its site templates: {error}")))?;
-    let files = templates.render(&target, sokmo_engine::WORKER_STOP_SECS)?;
+    let files = templates.render(&target, sokmo_engine::WORKER_STOP_SECS, None)?;
     let plan = SitePlan::new(&connection.target, &target, &files, Some(environment))?;
 
     let mut output = Vec::new();

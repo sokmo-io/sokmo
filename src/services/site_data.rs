@@ -123,6 +123,7 @@ mod tests {
             domain: "shop.example.com".into(),
             base_dir: "/home/store/shop-example-com".into(),
             runtime: sokmo_engine::Runtime::Go,
+            php: None,
             port: 8100,
             health_path: "/up".into(),
             binary_name: "shop".into(),

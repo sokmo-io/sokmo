@@ -25,10 +25,11 @@ use std::time::Duration;
 
 use crate::deploy::as_user_prefix;
 use crate::error::{PlanError, ValidationError};
+use crate::laravel_php;
 use crate::runner::{RemoteCommand, Runner};
 use crate::shell::quote;
 use crate::step::{self, Observer, PlannedStep};
-use crate::target::{ServerTarget, SiteTarget};
+use crate::target::{Runtime, ServerTarget, SiteTarget};
 
 /// Seconds systemd gives a queue worker to finish its current job before it is killed
 /// (`TimeoutStopSec` in the worker unit): 150, or more than twice the app's longest job timeout.
@@ -63,7 +64,7 @@ pub enum TemplateError {
     Invalid(#[from] ValidationError),
 }
 
-/// The five site templates from `ops/templates/`.
+/// The site templates from `ops/templates/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SiteTemplates {
     /// `site-web.service`.
@@ -76,6 +77,14 @@ pub struct SiteTemplates {
     pub scheduler: String,
     /// Scheduler timer.
     pub timer: String,
+    /// `site-php-web.service`.
+    pub php_web: String,
+    /// `site-php-web.socket`.
+    pub php_socket: String,
+    /// `site-php-web.conf`.
+    pub php_pool: String,
+    /// `Caddyfile.php`.
+    pub php_caddy: String,
 }
 
 /// One rendered file and where it goes.
@@ -87,7 +96,7 @@ pub struct SiteFile {
     pub contents: String,
 }
 
-/// The five rendered files for one site.
+/// The rendered files for one site.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SiteFiles {
     /// `/etc/systemd/system/<slug>-web.service`.
@@ -100,6 +109,17 @@ pub struct SiteFiles {
     pub scheduler: SiteFile,
     /// Scheduler timer.
     pub timer: SiteFile,
+    /// Only a PHP site has these.
+    pub php: Option<PhpFiles>,
+}
+
+/// What only a PHP site has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhpFiles {
+    /// `/etc/systemd/system/<slug>-web.socket`.
+    pub socket: SiteFile,
+    /// The PHP-FPM settings, `/etc/systemd/system/<slug>-web.conf`. systemd ignores the file.
+    pub pool: SiteFile,
 }
 
 /// Match the old job byte for byte before removing it during a timer migration.
@@ -121,8 +141,16 @@ pub fn legacy_cron(site: &SiteTarget) -> Result<SiteFile, TemplateError> {
     })
 }
 
+/// The next run would otherwise end what `runInBackground()` started.
+const PHP_BACKGROUND: &str =
+    "# Tasks with runInBackground() go on after this run. Removing the site ends them.\nKillMode=process\n";
+
+/// Caddy follows links out of `public/`, and it can read the certificates of every site.
+const PHP_LIMITS: &str = "# Caddy would follow a link in public/ to files that only Caddy may read.\n\
+    SystemCallFilter=~symlink symlinkat io_uring_setup io_uring_enter io_uring_register\n";
+
 impl SiteTemplates {
-    /// Reads the five templates from `dir`, such as the repository's `ops/templates/`.
+    /// Reads the templates from `dir`, such as the repository's `ops/templates/`.
     pub fn from_dir(dir: &Path) -> Result<Self, TemplateError> {
         let read = |name: &str| {
             let path = dir.join(name);
@@ -134,12 +162,22 @@ impl SiteTemplates {
             caddy: read("Caddyfile.site")?,
             scheduler: read("site-scheduler.service")?,
             timer: read("site-scheduler.timer")?,
+            php_web: read("site-php-web.service")?,
+            php_socket: read("site-php-web.socket")?,
+            php_pool: read("site-php-web.conf")?,
+            php_caddy: read("Caddyfile.php")?,
         })
     }
 
     /// Fills the templates for `site`. `worker_stop_timeout` is the seconds systemd gives the
     /// worker to finish its jobs: 150, or more than twice the app's longest job timeout.
-    pub fn render(&self, site: &SiteTarget, worker_stop_timeout: u32) -> Result<SiteFiles, TemplateError> {
+    /// `php_processes` is how many requests a PHP site answers at once; other sites need none.
+    pub fn render(
+        &self,
+        site: &SiteTarget,
+        worker_stop_timeout: u32,
+        php_processes: Option<u8>,
+    ) -> Result<SiteFiles, TemplateError> {
         site.validate()?;
         let slug = site.slug();
         let port = site.port.to_string();
@@ -155,8 +193,16 @@ impl SiteTemplates {
                 domain = site.domain
             )
         });
-        let queue_args = site.workers.queue_args();
-        let values = [
+        let mut queue_args = site.workers.queue_args();
+        let mut app = format!("{}/current/{}", site.base_dir, site.binary_name);
+        if let Some(version) = site.php {
+            app = laravel_php::command(version, &site.base_dir);
+            queue_args.push_str(laravel_php::WORKER_ARGS);
+        }
+        let when_php = |text| if site.php.is_some() { text } else { "" };
+        let version = site.php.map_or("", |version| version.as_str());
+        let processes = php_processes.map(|count| count.to_string());
+        let mut values = vec![
             ("site", slug),
             ("domain", site.domain.as_str()),
             ("addresses", addresses.as_str()),
@@ -167,7 +213,22 @@ impl SiteTemplates {
             ("binary", site.binary_name.as_str()),
             ("port", port.as_str()),
             ("worker_stop_timeout", stop.as_str()),
+            ("app", app.as_str()),
+            ("php", version),
+            ("public", laravel_php::PUBLIC),
+            ("entry", laravel_php::ENTRY),
+            ("php_background", when_php(PHP_BACKGROUND)),
+            ("php_limits", when_php(PHP_LIMITS)),
         ];
+        values.extend(processes.as_deref().map(|count| ("processes", count)));
+        let (web, caddy) = if site.php.is_some() {
+            (
+                ("site-php-web.service", &self.php_web),
+                ("Caddyfile.php", &self.php_caddy),
+            )
+        } else {
+            (("site-web.service", &self.web), ("Caddyfile.site", &self.caddy))
+        };
         let file = |template: &'static str, text: &str, path: String| -> Result<SiteFile, TemplateError> {
             let mut contents = render_template(template, text, &values)?;
             if !contents.ends_with('\n') {
@@ -176,17 +237,13 @@ impl SiteTemplates {
             Ok(SiteFile { path, contents })
         };
         Ok(SiteFiles {
-            web: file(
-                "site-web.service",
-                &self.web,
-                format!("/etc/systemd/system/{}", site.web_unit()),
-            )?,
+            web: file(web.0, web.1, format!("/etc/systemd/system/{}", site.web_unit()))?,
             worker: file(
                 "site-worker.service",
                 &self.worker,
                 format!("/etc/systemd/system/{}", site.worker_template_unit()),
             )?,
-            caddy: file("Caddyfile.site", &self.caddy, format!("/etc/caddy/sites/{slug}.caddy"))?,
+            caddy: file(caddy.0, caddy.1, format!("/etc/caddy/sites/{slug}.caddy"))?,
             scheduler: file(
                 "site-scheduler.service",
                 &self.scheduler,
@@ -197,6 +254,23 @@ impl SiteTemplates {
                 &self.timer,
                 format!("/etc/systemd/system/{}", site.scheduler_timer()),
             )?,
+            php: site
+                .socket_unit()
+                .map(|socket| {
+                    Ok::<_, TemplateError>(PhpFiles {
+                        socket: file(
+                            "site-php-web.socket",
+                            &self.php_socket,
+                            format!("/etc/systemd/system/{socket}"),
+                        )?,
+                        pool: file(
+                            "site-php-web.conf",
+                            &self.php_pool,
+                            format!("/etc/systemd/system/{slug}-web.conf"),
+                        )?,
+                    })
+                })
+                .transpose()?,
         })
     }
 }
@@ -277,6 +351,9 @@ impl SitePlan {
         site.validate()?;
         if server.user == crate::agent::USER {
             return Err(ValidationError::Registration.into());
+        }
+        if site.runtime == Runtime::Php {
+            return Err(PlanError::UnsupportedRuntime(Runtime::Php));
         }
         let root = !server.needs_sudo();
         let timeout = UNIT_RESTART_TIMEOUT;
@@ -594,6 +671,7 @@ mod tests {
         SiteTarget {
             domain: "app.example.com".into(),
             runtime: Runtime::Go,
+            php: None,
             binary_name: "app".into(),
             id: 1,
             database: "site_1".into(),
@@ -614,12 +692,16 @@ mod tests {
             caddy: "{{addresses}} {\n\treverse_proxy 127.0.0.1:{{port}}\n}\n{{redirects}}".into(),
             scheduler: "ExecStart={{base_dir}}/current/{{binary}} schedule:run".into(),
             timer: "OnCalendar=*:*:00".into(),
+            php_web: "ExecStart=/usr/sbin/php-fpm{{php}}\n".into(),
+            php_socket: String::new(),
+            php_pool: "pm.max_children = {{processes}}\n".into(),
+            php_caddy: String::new(),
         }
     }
 
     #[test]
     fn renders_every_placeholder_and_places_each_file() {
-        let files = templates().render(&site(), 150).unwrap();
+        let files = templates().render(&site(), 150, None).unwrap();
         assert_eq!(files.web.path, "/etc/systemd/system/app-example-com-web.service");
         assert_eq!(files.worker.path, "/etc/systemd/system/app-example-com-worker@.service");
         assert_eq!(files.caddy.path, "/etc/caddy/sites/app-example-com.caddy");
@@ -650,7 +732,7 @@ mod tests {
             },
             ..site()
         };
-        let files = templates().render(&site, 150).unwrap();
+        let files = templates().render(&site, 150, None).unwrap();
         assert!(
             files
                 .caddy
@@ -673,7 +755,10 @@ mod tests {
             aliases: vec!["*.example.net".into()],
             ..site
         };
-        assert!(matches!(templates().render(&bad, 150), Err(TemplateError::Invalid(_))));
+        assert!(matches!(
+            templates().render(&bad, 150, None),
+            Err(TemplateError::Invalid(_))
+        ));
     }
 
     /// The real Caddyfile must still parse with aliases and the redirect block. Runs only where
@@ -690,7 +775,7 @@ mod tests {
             www_redirect: true,
             ..site()
         };
-        let files = templates.render(&site, 150).unwrap();
+        let files = templates.render(&site, 150, None).unwrap();
         let work = std::env::temp_dir().join(format!("sokmo-engine-caddy-{}", std::process::id()));
         std::fs::create_dir_all(&work).unwrap();
         let path = work.join("Caddyfile");
@@ -722,7 +807,7 @@ mod tests {
             },
             ..site()
         };
-        let files = templates().render(&site, 150).unwrap();
+        let files = templates().render(&site, 150, None).unwrap();
         let plan = SitePlan::new(&server("root"), &site, &files, None).unwrap();
         let units = &plan.commands()[1].script;
         assert!(units.contains(
@@ -761,7 +846,7 @@ mod tests {
             },
             ..site()
         };
-        let mut files = templates().render(&site, 150).unwrap();
+        let mut files = templates().render(&site, 150, None).unwrap();
         files.web.path = root.join("web.service").display().to_string();
         files.worker.path = root.join("worker@.service").display().to_string();
         let plan = SitePlan::new(&server("root"), &site, &files, None).unwrap();
@@ -801,7 +886,7 @@ mod tests {
     fn refuses_unknown_placeholders_and_bad_sites() {
         let mut broken = templates();
         broken.web.push_str("Owner={{owner}}\n");
-        let error = broken.render(&site(), 150).unwrap_err();
+        let error = broken.render(&site(), 150, None).unwrap_err();
         assert!(
             matches!(&error, TemplateError::Unfilled { placeholder, .. } if placeholder == "owner"),
             "{error}"
@@ -810,7 +895,10 @@ mod tests {
             domain: "x.com\nUser=root".into(),
             ..site()
         };
-        assert!(matches!(templates().render(&bad, 150), Err(TemplateError::Invalid(_))));
+        assert!(matches!(
+            templates().render(&bad, 150, None),
+            Err(TemplateError::Invalid(_))
+        ));
     }
 
     #[test]
@@ -820,7 +908,10 @@ mod tests {
             eprintln!("ops/templates is not there; skipping");
             return;
         }
-        let files = SiteTemplates::from_dir(&dir).unwrap().render(&site(), 150).unwrap();
+        let files = SiteTemplates::from_dir(&dir)
+            .unwrap()
+            .render(&site(), 150, None)
+            .unwrap();
         for file in [&files.web, &files.worker, &files.caddy, &files.scheduler, &files.timer] {
             assert!(!file.contents.contains("{{"), "{}", file.path);
         }
@@ -866,11 +957,56 @@ mod tests {
         assert!(script.contains("systemctl enable --now 'app-example-com-scheduler.timer'"));
     }
 
+    #[test]
+    fn a_php_site_runs_in_the_same_sandbox() {
+        let templates =
+            SiteTemplates::from_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/templates")).unwrap();
+        let other = templates.render(&site(), 150, None).unwrap();
+        let site = SiteTarget {
+            runtime: Runtime::Php,
+            php: Some(crate::php::PhpVersion::V8_4),
+            ..site()
+        };
+        assert!(templates.render(&site, 150, None).is_err());
+        let files = templates.render(&site, 150, Some(8)).unwrap();
+        for (php, other) in [
+            (&files.web, &other.web),
+            (&files.worker, &other.worker),
+            (&files.scheduler, &other.scheduler),
+        ] {
+            let sandbox = &other.contents[other.contents.find("NoNewPrivileges").unwrap()..];
+            for line in sandbox.lines().filter(|line| line.contains('=')) {
+                assert!(php.contents.contains(&format!("{line}\n")), "{} {line}", php.path);
+            }
+            assert!(
+                php.contents
+                    .contains("SystemCallFilter=~symlink symlinkat io_uring_setup")
+            );
+            assert!(!other.contents.contains("symlink symlinkat"));
+        }
+        let artisan = "ExecStart=/usr/bin/php8.4 /home/site_1/app-example-com/current/artisan";
+        assert!(files.web.contents.contains("ExecStart=/usr/sbin/php-fpm8.4 "));
+        assert!(
+            files
+                .worker
+                .contents
+                .contains(&format!("{artisan} queue:work --max-time=3600\n"))
+        );
+        assert!(files.scheduler.contents.contains(&format!("{artisan} schedule:run\n")));
+        assert!(files.scheduler.contents.contains("KillMode=process\n"));
+        assert!(!files.worker.contents.contains("KillMode"));
+        let php = files.php.unwrap();
+        assert!(php.socket.contents.contains("SocketUser=caddy\nSocketMode=0600\n"));
+        assert!(php.pool.contents.contains("pm.max_children = 8\n"));
+        assert!(files.caddy.contents.contains("unix//run/app-example-com-web.sock"));
+        assert!(SitePlan::new(&server("root"), &site, &other, None).is_err());
+    }
+
     #[tokio::test]
     async fn every_script_is_valid_sh_and_quotes_contents() {
         let mut nasty = templates();
         nasty.caddy.push_str("# it's $(reboot) `id`\n");
-        let files = nasty.render(&site(), 150).unwrap();
+        let files = nasty.render(&site(), 150, None).unwrap();
         for user in ["root", "ubuntu"] {
             let plan = SitePlan::new(&server(user), &site(), &files, Some("APP_KEY=\n".into())).unwrap();
             for command in plan.commands() {
@@ -1023,7 +1159,7 @@ mod tests {
 
     #[tokio::test]
     async fn setup_stops_at_a_rejected_caddy_file() {
-        let files = templates().render(&site(), 150).unwrap();
+        let files = templates().render(&site(), 150, None).unwrap();
         let plan = SitePlan::new(&server("root"), &site(), &files, None).unwrap();
         let runner = FakeRunner::new();
         runner.on_key(
