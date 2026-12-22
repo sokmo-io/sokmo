@@ -126,7 +126,9 @@ CI runs all of these, plus ShellCheck on the server scripts and `systemd-analyze
 |---|---|
 | **v0.1** (in development) | Laravel for Rust and Go, server setup and roles, health-checked deploys, site tabs, MCP with OAuth, passkeys and the Diary |
 | **v0.2** (first public release) | Laravel PHP, S3-compatible storage and backups with restore, a one-line installer and one-click updates, servers created from the DigitalOcean API |
-| **v0.3** | Builds without a workflow file, GitLab and other git providers, test and preview addresses, several servers per site |
+| **v0.3** | Any Git provider or a deploy key, builds on your own server, Nginx beside Caddy, MariaDB beside PostgreSQL |
+| **v0.4** | Servers from more providers, several servers per site, preview environments |
+| **v0.5** | Custom roles, log search, errors from your app |
 
 Every planned feature is an issue on the public [roadmap board](https://github.com/orgs/sokmo-io/projects/2), also grouped [by version](https://github.com/orgs/sokmo-io/projects/2/views/3). What has shipped is in the [changelog](CHANGELOG.md).
 
