@@ -34,7 +34,7 @@ Each site upgrades independently. The agent accepts the current files, its exact
 
 Caddy tuning preserves other global options and warns about custom `servers` blocks. PostgreSQL tuning appends `pg_stat_statements` to the effective preload list and warns if a later setting overrides it.
 
-The server owns the reboot policy and PostgreSQL restart state. The panel caches both from version checks. Owners and admins can opt in to unattended reboots at 03:30 server time or confirm a pending PostgreSQL restart. The panel records each result in the diary. Configure validates and reloads the running cluster. It can restart PostgreSQL automatically when the registry is empty. With registered sites, startup settings wait for manual confirmation or the next server restart.
+The server owns the reboot policy and PostgreSQL restart state. The panel caches both from version checks. Owners and admins can opt in to unattended reboots at 03:30 server time or confirm a pending PostgreSQL restart. Turning reboots off needs no confirm: the toast’s Undo turns them on again. The panel records each result in the diary. Configure validates and reloads the running cluster. It can restart PostgreSQL automatically when the registry is empty. With registered sites, startup settings wait for manual confirmation or the next server restart.
 
 See [agent enrollment and recovery](../ops/README.md#agent-enrollment-and-recovery) for the bootstrap trust model and upgrade checks.
 

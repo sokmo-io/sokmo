@@ -800,28 +800,92 @@
     }
 
     /*
-     * Toasts rise 8px into place (or drop, when the stack sits at the top)
-     * over 240 ms and leave in 140 ms. Transitions, so a burst of toasts
-     * retargets instead of restarting.
+     * Toasts rise into place (or drop, when the stack sits at the top) over
+     * 240 ms and leave in 140 ms. Toast.tsx sets --y and --s from the toast's
+     * place in the stack. Transitions, so a burst retargets instead of
+     * restarting; a finger moves `translate`, apart from the stack's transform.
      */
+    .ui-toasts {
+        right: max(1rem, env(safe-area-inset-right));
+        left: max(1rem, env(safe-area-inset-left));
+        bottom: max(1rem, env(safe-area-inset-bottom));
+    }
+    .ui-toasts[data-edge='top'] {
+        top: max(1rem, env(safe-area-inset-top));
+        bottom: auto;
+    }
+    @media (width >= 40rem) {
+        .ui-toasts {
+            left: auto;
+            width: 380px;
+        }
+    }
+    @media (width < 1024px) {
+        .ui-toasts {
+            bottom: var(--page-bottom);
+        }
+        .ui-toasts[data-edge='top'] {
+            top: calc(var(--header-height) + 0.5rem);
+        }
+    }
     .ui-toast {
+        --from: 16px;
+        bottom: 0;
+        transform-origin: top center;
+        transform: translateY(var(--y)) scale(var(--s));
+        touch-action: pan-y;
         transition:
             opacity var(--dur-modal) var(--ease-out),
-            transform var(--dur-modal) var(--ease-out);
+            transform var(--dur-modal) var(--ease-out),
+            translate var(--dur-modal) var(--ease-out);
+    }
+    [data-edge='top'] > .ui-toast {
+        --from: -16px;
+        top: 0;
+        bottom: auto;
+        transform-origin: bottom center;
     }
     @starting-style {
         .ui-toast {
             opacity: 0;
-            transform: translateY(calc(var(--toast-from, 8px) * var(--motion))) scale(calc(1 - 0.03 * var(--motion)));
+            transform: translateY(calc(var(--y) + var(--from) * var(--motion))) scale(calc(1 - 0.03 * var(--motion)));
         }
     }
     .ui-toast[data-leaving] {
         opacity: 0;
-        transform: translateY(calc(var(--toast-from, 8px) * var(--motion)));
+        pointer-events: none;
+        transform: translateY(calc(var(--y) + var(--from) * var(--motion))) scale(var(--s));
         transition-duration: var(--dur-exit);
     }
-    [data-edge='top'] > .ui-toast {
-        --toast-from: -8px;
+    .ui-toast[data-swiped] {
+        transform: translateY(var(--y)) scale(var(--s));
+    }
+    .ui-toast[data-swiping] {
+        transition: none;
+    }
+    .ui-toast-body {
+        transition: opacity var(--dur-exit) var(--ease-out);
+    }
+    .ui-toast[data-covered] > .ui-toast-body {
+        opacity: 0;
+    }
+    /* A new icon, message or count in a toast that is already there. */
+    .ui-toast-new {
+        transition:
+            opacity var(--dur-menu) var(--ease-out),
+            transform var(--dur-menu) var(--ease-out);
+    }
+    @starting-style {
+        .ui-toast-new {
+            opacity: 0;
+            transform: scale(calc(1 - 0.05 * var(--motion)));
+        }
+    }
+    /* Places in the stack still change under reduced motion, but nothing travels there. */
+    @media (prefers-reduced-motion: reduce) {
+        .ui-toast {
+            transition-property: opacity;
+        }
     }
 
     /* A panel that opens in place (an "Add channel" form): fades and settles 4px over 200 ms. */
