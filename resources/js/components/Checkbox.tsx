@@ -1,5 +1,5 @@
 import type { InputHTMLAttributes, ReactNode } from 'react';
-import { useId } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import { cn } from '@/lib/cn';
 
 type Tone = 'accent' | 'danger';
@@ -7,13 +7,15 @@ type Tone = 'accent' | 'danger';
 type CheckboxProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'type' | 'onChange' | 'checked'> & {
     checked: boolean;
     onCheckedChange: (checked: boolean) => void;
+    /** Some of what it stands for is chosen, but not all. */
+    indeterminate?: boolean;
     /** `danger` for a choice that makes an action destroy more, such as deleting a database too. */
     tone?: Tone;
 };
 
 const fills: Record<Tone, string> = {
-    accent: 'checked:border-accent-fg checked:bg-accent-fg',
-    danger: 'checked:border-destructive checked:bg-destructive',
+    accent: 'checked:border-accent-fg checked:bg-accent-fg indeterminate:border-accent-fg indeterminate:bg-accent-fg',
+    danger: 'checked:border-destructive checked:bg-destructive indeterminate:border-destructive indeterminate:bg-destructive',
 };
 const marks: Record<Tone, string> = {
     accent: 'text-canvas',
@@ -25,11 +27,24 @@ const marks: Record<Tone, string> = {
  * screen readers work unchanged; only its box is drawn. The tick draws itself in 160ms, and a
  * press shrinks the box slightly so it feels pressed.
  */
-export function Checkbox({ checked, onCheckedChange, tone = 'accent', className, ...props }: CheckboxProps) {
+export function Checkbox({
+    checked,
+    onCheckedChange,
+    indeterminate = false,
+    tone = 'accent',
+    className,
+    ...props
+}: CheckboxProps) {
+    const input = useRef<HTMLInputElement>(null);
+    // HTML has no attribute for it. A press clears it, so it is set again after every change.
+    useEffect(() => {
+        if (input.current) input.current.indeterminate = indeterminate;
+    }, [indeterminate, checked]);
     return (
         <span className={cn('relative inline-grid size-4 shrink-0 place-items-center', className)}>
             <input
                 {...props}
+                ref={input}
                 type="checkbox"
                 checked={checked}
                 onChange={(event) => onCheckedChange(event.target.checked)}
@@ -59,6 +74,13 @@ export function Checkbox({ checked, onCheckedChange, tone = 'accent', className,
             >
                 <path d="M2.6 6.3 4.9 8.5 9.4 3.6" />
             </svg>
+            <span
+                aria-hidden="true"
+                className={cn(
+                    'pointer-events-none col-start-1 row-start-1 h-0.5 w-2 rounded-full bg-current opacity-0 peer-indeterminate:opacity-100',
+                    marks[tone],
+                )}
+            />
         </span>
     );
 }
