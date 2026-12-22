@@ -133,17 +133,21 @@ older() { # <package>
     mkdir -p "$folder"
     chown _apt "$folder"
     (cd "$folder" && apt-get download "$1" >/dev/null 2>&1 && dpkg-deb -R ./*.deb files)
-    sed -i 's/^Version: .*/Version: 0~sokmotest/' "$folder/files/DEBIAN/control"
+    # Just below the newest, so that packages that need "at least" a version stay content.
+    sed -i 's/^Version: .*/&~sokmotest/' "$folder/files/DEBIAN/control"
     dpkg-deb --build "$folder/files" "$folder/older.deb" >/dev/null
     echo "$1" >>"$work/older.list"
     dpkg --force-downgrade -i "$folder/older.deb" >/dev/null 2>&1
+    # apt plans nothing while a dependency is broken.
+    apt-get check >/dev/null 2>&1
 }
 newest_again() {
-    local package
+    local packages
     [[ -e $work/older.list ]] || return 0
-    while read -r package; do
-        apt-get install -yq --allow-downgrades "$package" >/dev/null 2>&1 </dev/null || echo "Could not renew $package." >&2
-    done <"$work/older.list"
+    mapfile -t packages <"$work/older.list"
+    # Together: one of them can need another in its newest version.
+    apt-get install -yq --allow-downgrades "${packages[@]}" >/dev/null 2>&1 </dev/null ||
+        echo "Could not renew ${packages[*]}." >&2
     rm -f "$work/older.list"
 }
 
@@ -336,7 +340,8 @@ all() {
     check "also after a restart of the server" systemctl is-enabled sokmo-updates.timer
     next=$(systemctl show -p NextElapseUSecRealtime --value sokmo-updates.timer)
     echo "       the next look: $next"
-    check "the next look is within 3 hours and a minute" test $(($(date -d "$next" +%s) - $(date +%s))) -le 10860
+    # Up to 3 hours to the next round, and then the server's own delay. After that, every 3 hours.
+    check "the next look is within 6 hours" test $(($(date -d "$next" +%s) - $(date +%s))) -le 21600
     systemctl restart sokmo-updates.timer
     same "a restart of the timer keeps its minute" \
         "$(systemctl show -p NextElapseUSecRealtime --value sokmo-updates.timer)" "$next"
@@ -368,7 +373,7 @@ all() {
     older "php$php-mbstring"
     check "PHP waits" says "waits('php', '$php')[\"packages\"] >= 2"
     check "with its release" says "waits('php', '$php')[\"release\"].startswith('$php.')"
-    package=$(first_from apt.postgresql.org postgresql-client-{16,17,18} postgresql-client-common)
+    package=$(first_from apt.postgresql.org libpq5 postgresql-client-common)
     if [[ -n $package ]]; then
         older "$package"
         check "PostgreSQL waits ($package)" says 'waits("postgresql")["packages"] >= 1'
@@ -437,7 +442,7 @@ all() {
     expired_source
     apt-get -q update 2>&1 | keep update-expired.txt || true
     check "a look with an expired source ends well" look
-    same "it is expired" "$(ask 'next(x["problem"] for x in s["sources"] if x["kind"] == "other")')" expired
+    same "it is expired" "$(ask 'next(x["problem"] for x in s["sources"] if "sokmo-updatestest" in x["name"])')" expired
     rm -f /etc/apt/sources.list.d/updatestest.sources
 
     check "a look repairs all of it" look

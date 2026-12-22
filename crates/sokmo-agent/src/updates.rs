@@ -746,16 +746,27 @@ fn main_pids(output: &str) -> BTreeMap<&str, u32> {
 }
 
 /// Reads lines such as `'https://host/ubuntu/dists/noble/InRelease' host_ubuntu_dists_noble_InRelease 0`.
+/// apt also names every index it could want, such as `Packages` for each architecture. Only the
+/// signed file is there for certain, once for each suite.
 fn target(output: &str) -> Result<Option<Target>> {
     let mut hosts = Vec::new();
     let mut lists = Vec::new();
     for line in output.lines().filter(|line| line.starts_with('\'')) {
         let (uri, rest) = line[1..].split_once("' ").context("Unexpected output of apt")?;
         let name = rest.split(' ').next().unwrap_or_default();
+        if !matches!(uri.rsplit('/').next(), Some("InRelease" | "Release")) {
+            continue;
+        }
         let (_, address) = uri.split_once(':').context("Unexpected output of apt")?;
         // A URL can hold a user and a password.
-        let address = address.trim_start_matches('/');
-        let (host, folder) = address.split_once('/').unwrap_or((address, ""));
+        let (host, folder) = match address.strip_prefix("//") {
+            Some(address) => address.split_once('/').unwrap_or((address, "")),
+            // A folder on the server itself.
+            None => (
+                address.split_once("/dists/").map_or(address, |(folder, _)| folder),
+                address,
+            ),
+        };
         let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
         let host = host.split(':').next().unwrap_or(host);
         hosts.push((host.to_owned(), is_ubuntu_security(folder)));
@@ -825,7 +836,9 @@ fn problem(succeeded: bool, errors: &str) -> Option<SourceProblem> {
             "Failed to fetch",
             "Could not resolve",
             "Could not connect",
+            // What apt says when there is no answer at all, and when the server has no such folder.
             "does not have a Release file",
+            "no longer has a Release file",
         ]) {
             SourceProblem::Unreachable
         } else {

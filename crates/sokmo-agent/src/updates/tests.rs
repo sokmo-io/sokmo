@@ -87,11 +87,9 @@ impl Host for Server {
         }
         for line in self.uris.borrow().get(file.as_str()).unwrap().lines() {
             let name = line.split(' ').nth(1).unwrap();
-            fs::write(self.lists.join(name), "x")?;
-            fs::write(
-                self.lists.join(name.replace("InRelease", "main_binary-amd64_Packages")),
-                "x",
-            )?;
+            if name.ends_with("InRelease") || name.ends_with("binary-amd64_Packages") {
+                fs::write(self.lists.join(name), "x")?;
+            }
         }
         Ok((true, String::new()))
     }
@@ -102,10 +100,26 @@ struct Fixture {
     dir: tempfile::TempDir,
 }
 
-/// Lines in the form of `apt-get --print-uris update`, after apt's source code.
+/// What `apt-get --print-uris update` says on Ubuntu 24.04 and 26.04 about one suite: also the indexes
+/// that the source does not have.
 fn uri(address: &str) -> String {
-    let name = address.split("://").nth(1).unwrap().replace('/', "_");
-    format!("'{address}' {name} 0 \n")
+    let mut lines = String::new();
+    for (index, end) in [
+        ("", ""),
+        ("main/binary-amd64/Packages", ".xz"),
+        ("main/binary-all/Packages", ".xz"),
+        ("main/i18n/Translation-en", ".xz"),
+        ("main/dep11/Components-amd64.yml", ".xz"),
+        ("main/cnf/Commands-amd64", ".xz"),
+    ] {
+        let address = match index {
+            "" => address.to_owned(),
+            index => address.replace("InRelease", index),
+        };
+        let name = address.split("://").nth(1).unwrap().replace('/', "_");
+        lines += &format!("'{address}{end}' {name} 0 \n");
+    }
+    lines
 }
 
 impl Fixture {
@@ -245,6 +259,11 @@ fn a_source_that_cannot_be_read_keeps_the_time_of_its_last_good_look() {
     assert!(before.is_some());
     for (succeeded, errors, expected) in [
         (false, DOWN, SourceProblem::Unreachable),
+        (
+            false,
+            "E: The repository 'https://packages.sury.org/php noble Release' no longer has a Release file.",
+            SourceProblem::Unreachable,
+        ),
         (
             true,
             "W: An error occurred during the signature verification. The repository is not updated and the previous \
@@ -623,6 +642,10 @@ fn a_password_in_a_url_never_becomes_a_name() {
         (SourceKind::Other, "packages.example.com")
     );
     assert_eq!(found.lists, ["packages.example.com_deb_dists_stable_"]);
+    let found = target("'file:/srv/packages/dists/stable/InRelease' _srv_packages_dists_stable_InRelease 0 \n")
+        .unwrap()
+        .unwrap();
+    assert_eq!((found.kind, found.name.as_str()), (SourceKind::Other, "/srv/packages"));
     assert!(target("Reading package lists...\n").unwrap().is_none());
     assert!(target("'nonsense").is_err());
 }
