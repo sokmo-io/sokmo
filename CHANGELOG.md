@@ -7,6 +7,10 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Menus, lists and tooltips grow out of the button that opened them, open upwards when there is no room below, and leave as
+smoothly as they came. A dialog keeps its text until it is gone, and you can already click the page or open the next one
+while it closes. Search and anything opened with a key still appear at once.
+
 Every page fits a 320 px phone and a page zoomed to 400% without scrolling sideways. Buttons and links are easy to hit
 with a finger, also on a tablet or a laptop with a touch screen, long names wrap on a phone instead of being cut off, and
 a phone on its side keeps more room for the page.
