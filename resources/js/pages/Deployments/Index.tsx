@@ -1,5 +1,5 @@
 import { Link, router, usePage } from '@inertiajs/react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 
 import { StatusPill } from '@/components/Badge';
 import { Button } from '@/components/Button';
@@ -20,6 +20,7 @@ import { Time } from '@/components/Time';
 import { Unknown } from '@/components/Unknown';
 import { useChangedKeys } from '@/hooks/useChanges';
 import { useListNav } from '@/hooks/useHotkeys';
+import { useLeaving } from '@/hooks/useLeaving';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { useNow } from '@/hooks/useNow';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -57,26 +58,11 @@ export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
     const { url, props: shared } = usePage();
     const { manage, deploy } = usePermissions();
     const [wanted, setWanted] = useState<Filters | null>(null);
-    const [leaving, setLeaving] = useState(false);
+    const leaving = useLeaving();
     const run = useFirstRun();
     const shown = wanted ?? filters;
     const found = useSearchIndex().index?.sites.find((site) => site.id === shown.site);
 
-    // A poll that answers after a filter or page change would put the old list back.
-    useEffect(() => {
-        const offStart = router.on('start', ({ detail: { visit } }) => {
-            if (visit.async) return;
-            setLeaving(true);
-            router.cancelAll({ sync: false, prefetch: false });
-        });
-        const offFinish = router.on('finish', ({ detail: { visit } }) => {
-            if (!visit.async) setLeaving(false);
-        });
-        return () => {
-            offStart();
-            offFinish();
-        };
-    }, []);
     useLivePoll(active.length > 0 && !leaving, 3000, [...listProps, 'fleet'], 'pause');
 
     function filter(next: Filters) {

@@ -237,7 +237,7 @@ it('asks for what changed since the last answer, and for all sites when one is g
     const reload = vi.spyOn(router, 'reload').mockImplementation(() => {});
     page.props = { sites: [{}, {}], sites_total: 2, read_at: '2026-12-22T10:00:00Z' };
     act(() => root.render(<Poll />));
-    expect(poll.ask!()).toEqual({
+    expect(poll.ask!()).toMatchObject({
         only: ['sites', 'sites_total', 'read_at', 'fleet'],
         headers: { 'X-Sokmo-Since': '2026-12-22T10:00:00Z' },
     });

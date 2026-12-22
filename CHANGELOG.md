@@ -15,6 +15,12 @@ start with your words first. The menu next to a site's name lists the sites of t
 more there are. With more than ten sites, the site filter on Deploys is a field you type in. Search in the Diary also
 finds a site by its name.
 
+Live pages stay still while you read. Scroll up in a log or down in the Diary and nothing moves; a button counts what is
+new and takes you there. At the live end, new lines and entries glide in. The Diary, the server charts and a site's
+health now keep themselves up to date. Charts change shape instead of jumping when you pick another range or a new
+reading comes in, and their scales are round numbers that hold while the data fits. A log with thousands of lines stays
+smooth while it grows. With reduced motion, or after a key press, everything changes in place.
+
 Back up a site's database to your own bucket, from the new Backups tab of a site. The server encrypts the backup before it
 leaves and sends it straight to the bucket; storage keys never reach the server. The owner downloads the backup key first,
 because only that key opens the backups. A deploy goes before a backup, and a failed backup leaves nothing behind. The new

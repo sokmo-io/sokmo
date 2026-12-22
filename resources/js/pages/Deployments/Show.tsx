@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import { StatusPill } from '@/components/Badge';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
+import { Roll } from '@/components/charts';
 import { DeployRail, type RailEvent, type RailRelease } from '@/components/deploy/DeployRail';
 import { Elapsed } from '@/components/deploy/Elapsed';
 import { goToLines, LOG_LINES_EVENT, lineNumber, LogViewer, parseLineHash } from '@/components/deploy/LogViewer';
@@ -16,7 +17,7 @@ import { cn } from '@/lib/cn';
 import { useNow } from '@/hooks/useNow';
 import { formatClock, formatDuration, plural, shortSha } from '@/lib/format';
 import { isHostKeyMismatch } from '@/lib/hostKey';
-import { deploymentLook } from '@/lib/status';
+import { deploymentLook, stepStatusLabel } from '@/lib/status';
 import type { DeploymentCause, DeploymentDetail, DeploymentStep, LogLine, SiteDetail } from '@/types/models';
 
 import type { DeploymentShowPageProps } from '@/types/pages';
@@ -400,15 +401,23 @@ export default function DeploymentsShow({ deployment, site, steps, log, cause, c
         };
     }, []);
 
-    // Say when the deploy as a whole changes state while someone watches.
+    // One sentence for all that a poll changed: the deploy as a whole, else its steps.
     const [statusNote, setStatusNote] = useState('');
-    const lastStatus = useRef(deployment.status);
+    const told = useRef({ status: deployment.status, steps: ordered });
     useEffect(() => {
-        if (lastStatus.current !== deployment.status) {
-            lastStatus.current = deployment.status;
+        const before = told.current;
+        told.current = { status: deployment.status, steps: ordered };
+        if (before.status !== deployment.status) {
             setStatusNote(`The deploy is now ${look.label.toLowerCase()}.`);
+            return;
         }
-    }, [deployment.status, look.label]);
+        const moved = ordered.filter(
+            (step) => step.status !== (before.steps.find((old) => old.position === step.position)?.status ?? 'pending'),
+        );
+        if (moved.length > 0) {
+            setStatusNote(moved.map((step) => `${step.label}: ${stepStatusLabel[step.status]}.`).join(' '));
+        }
+    }, [deployment.status, look.label, steps]);
 
     useLivePoll(live, 2000, ['deployment', 'site', 'steps', 'log', 'cause', 'fleet']);
 
@@ -632,7 +641,7 @@ export default function DeploymentsShow({ deployment, site, steps, log, cause, c
                     actions={
                         ordered.length > 0 ? (
                             <span className="num text-fg-muted">
-                                {stepsDone} of {ordered.length} done
+                                <Roll value={stepsDone} text={String(stepsDone)} /> of {ordered.length} done
                             </span>
                         ) : undefined
                     }
@@ -647,11 +656,16 @@ export default function DeploymentsShow({ deployment, site, steps, log, cause, c
             </Card>
 
             <section aria-labelledby="log-title" className="flex min-w-0 flex-col gap-3">
-                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+                {/* As tall as with the button that comes at the end of a deploy. */}
+                <div className="flex min-h-7 flex-wrap items-center justify-between gap-x-4 gap-y-1 pointer-coarse:min-h-11">
                     <h2 id="log-title" className="text-title">
                         Log
                         <span className="num ml-2 text-[12px] font-normal text-fg-muted">
-                            {log.length === 0 ? 'no output yet' : plural(log.length, 'line')}
+                            {log.length === 0 ? (
+                                'no output yet'
+                            ) : (
+                                <Roll value={log.length} text={plural(log.length, 'line')} />
+                            )}
                         </span>
                     </h2>
                     {!live && log.length > 0 && (
@@ -671,6 +685,7 @@ export default function DeploymentsShow({ deployment, site, steps, log, cause, c
                         <LogViewer
                             lines={log}
                             live={live}
+                            quiet
                             fileName={`${site.domain}-${shortSha(deployment.sha)}.log`}
                         />
                     )}

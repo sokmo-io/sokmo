@@ -14,7 +14,7 @@ export function useSitesPoll(active: boolean, interval: number, also: string[]):
         read_at?: string;
     };
     const only = ['sites', 'sites_total', 'read_at', ...also];
-    useLivePoll(active, interval, only, 'throttle', read_at ? { 'X-Sokmo-Since': read_at } : undefined);
+    useLivePoll(active, interval, only, 'throttle', [], read_at ? { 'X-Sokmo-Since': read_at } : undefined);
 
     // Changed rows say nothing about a site that is gone. Then the list comes whole.
     const complete = sites_total === undefined || sites?.length === sites_total;
