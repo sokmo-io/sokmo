@@ -150,7 +150,7 @@ Route::any('/who', fn () => basename(base_path()).' php'.PHP_MAJOR_VERSION.'.'.P
 Route::get('/name', fn () => config('app.name'));
 Route::get('/view', fn () => str_contains(app('view')->getFinder()->find('welcome'), 'welcome')
     .' '.dirname(app('blade.compiler')->getCompiledPath('x')));
-Route::get('/slow', function () { sleep(3); return 'slow done'; });
+Route::any('/slow', function () { sleep(3); return 'slow done'; })->withoutMiddleware($free);
 Route::get('/put', function () {
     Storage::disk('public')->put('put.txt', 'public');
     Storage::disk('local')->put('private.txt', 'private');
@@ -232,16 +232,25 @@ configured_link() {
     grep -q phpsites config/filesystems.php
 }
 
-serve_artifacts() { # over HTTPS with Caddy's own certificate, which this server then trusts
+# Over HTTPS with Caddy's own certificate, which this server then trusts. On the port of each site,
+# because the guard lets its user reach nothing else on this server. PHP sites do not use the port.
+serve_artifacts() {
     local root=/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt
     install -d -m 755 "$artifacts"
-    printf 'artifacts.internal {\n\troot %s\n\tfile_server\n}\n' "$artifacts" >/etc/caddy/sites/artifacts.caddy
+    cat >/etc/caddy/sites/artifacts.caddy <<EOF
+https://artifacts.internal:8101, https://artifacts.internal:8102, https://artifacts.internal:8103 {
+	bind 127.0.0.1
+	tls internal
+	root $artifacts
+	file_server
+}
+EOF
     echo '127.0.0.1 artifacts.internal acme.internal blog.internal news.internal # sokmo-phpsites' >>/etc/hosts
     reload_caddy
     wait_for 30 test -s "$root"
     install -m 644 "$root" "$trusted"
     update-ca-certificates >/dev/null 2>&1
-    wait_for 30 curl -s -o /dev/null https://artifacts.internal/
+    wait_for 30 curl -s -o /dev/null https://artifacts.internal:8101/
 }
 stop_artifacts() {
     sed -i '/# sokmo-phpsites$/d' /etc/hosts
@@ -259,7 +268,7 @@ engine() { # <action> <site> [argument…]: as the login the panel uses. Shows o
     sed 's/^/       /' <(tail -1 "$work/deploy.log") >&3
     return "$ended"
 }
-deploy() { engine deploy "$1" "$2" "https://artifacts.internal/$2.tar.gz" </dev/null; }
+deploy() { engine deploy "$1" "$2" "https://artifacts.internal:810$1/$2.tar.gz" </dev/null; }
 rollback() { engine rollback "$1" "$2" </dev/null; }
 environment() { # <site> <app name>: no key, so the first deploy makes one
     cat <<EOF
@@ -292,9 +301,9 @@ refused() { # <change> <step> <message>: the live release goes on, and nobody no
     pack "$release" "$1"
     under_load "a release with $1 is refused" fails deploy 1 "$release"
     answer=$(tail -1 "$work/deploy.log")
-    check "at the step $2, with the reason" grep -qF "$3" "$work/deploy.log"
-    check "and nothing was switched" has "$answer" "step: \"$2\""
-    check "nor marked otherwise" has "$answer" "live: Unchanged"
+    check "at the step $2" has "$answer" "step: \"$2\""
+    check "and the last line says why" has "$answer" "$3"
+    check "nothing was switched" has "$answer" "live: Unchanged"
     same "the release before it serves" "$(live 1) $(get 1 /who)" "$live $live php8.5 https 127.0.0.1"
 }
 
@@ -342,10 +351,14 @@ background_finishes() { # its run ends at once, the task takes 20 s
 tasks() { pgrep -u "$1" -x sleep -c || true; }
 ends_all_tasks() { [[ $(tasks acme) == 0 ]]; }
 
-load_start() { # 8 visitors, half of them sending forms
+load_start() { # 8 visitors, half of them sending forms, and one for the site next to it
     local n
     : >"$work/go"
-    rm -f "$work"/load.*
+    rm -f "$work"/load.* "$work/neighbour"
+    while [[ -e $work/go ]]; do
+        code 2 /who
+        echo
+    done >"$work/neighbour" 2>/dev/null &
     for n in 1 2 3 4 5 6 7 8; do
         while [[ -e $work/go ]]; do
             if ((n % 2)); then code 1 /who; else code 1 /who -d "a=$n"; fi
@@ -361,6 +374,7 @@ load_stop() { # sets $lost: how many requests did not end well
     echo "       $(wc -l <"$work/answers") requests"
     lost=$(grep -vcx 200 "$work/answers" || true)
     [[ $(wc -l <"$work/answers") -gt 50 ]] || lost="too few requests"
+    same "blog answered all the time" "$(sort -u "$work/neighbour")" 200
 }
 
 reload_caddy() { systemctl reload caddy; }
@@ -548,7 +562,7 @@ all() {
 
     echo "== Bad releases"
     refused bad_migration migrate "This migration is broken."
-    refused double_route migrate "artisan optimize failed"
+    refused double_route migrate "has already been assigned name [twice]"
     refused missing_extension link_shared "does not have: acme"
     refused newer_php link_shared ">= 9.0.0"
     refused outward_link link_shared "leads out of the site"
@@ -586,7 +600,8 @@ all() {
     load_stop
     same "no request was lost" "$lost" 0
     check "it is a new process" fails test "$(main_pid acme-web.service)" = "$pid"
-    get 1 /slow >"$work/slow" &
+    # A form, because Caddy may send a lost GET again.
+    get 1 /slow -d a=1 >"$work/slow" &
     pid=$!
     sleep 1
     unit 1 restart web
@@ -689,6 +704,7 @@ all() {
     systemctl daemon-reload
 
     load_start
+    { code 1 /slow -d a=1; echo; } >"$work/load.slow" &
     sleep 1
     systemctl kill --signal=KILL --kill-whom=all acme-web.service
     sleep 7

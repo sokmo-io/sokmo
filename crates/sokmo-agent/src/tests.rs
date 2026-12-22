@@ -715,6 +715,7 @@ fn release_tasks_run_as_the_site_in_the_sandbox_of_its_services() {
         "--unit=app-1-artisan.service".into(),
         format!("--working-directory={release}"),
         format!("--setenv=VIEW_COMPILED_PATH={release}/bootstrap/cache/views"),
+        "--setenv=COLUMNS=2000".into(),
     ] {
         assert!(migrate.contains(&expected), "{expected} in {migrate:?}");
     }

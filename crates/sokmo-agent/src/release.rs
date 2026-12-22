@@ -76,8 +76,8 @@ pub fn prepare(
         format!("--working-directory={release}"),
         // `optimize` writes this path into the cached configuration.
         format!("--setenv=VIEW_COMPILED_PATH={release}/{VIEWS}"),
-        // Laravel wraps its output at the width of the terminal.
-        "--setenv=COLUMNS=200".into(),
+        // Artisan wraps an error at the width of the terminal, and a deploy quotes its last line.
+        "--setenv=COLUMNS=2000".into(),
         format!("--property=RuntimeMaxSec={limit}"),
     ]);
     args.extend(sandbox(&files.scheduler.contents, task)?);

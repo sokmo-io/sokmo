@@ -16,8 +16,9 @@ folder=$4
 [ "$folder" != current ] || folder=$(basename "$(readlink "$LAB/site/current")")
 cd "$LAB/site/releases/$folder" || exit 9
 if [ -f "$LAB/fail-$5" ]; then
+  echo 'In Something.php line 7:'
   echo "$5 says no"
-  echo '      +23 vendor frames'
+  echo
   exit 1
 fi
 case "$5" in
@@ -181,29 +182,19 @@ async fn every_failure_before_the_switch_leaves_the_old_release_serving() {
     let lab = lab("php-before");
     assert!(succeeded(&lab.deploy_php(1, 200).await.0));
     let cases = [
-        ("check", "link_shared", "+23 vendor frames", vec!["check"]),
-        ("migrate", "migrate", "The migrations failed", vec!["check", "migrate"]),
-        (
-            "optimize",
-            "migrate",
-            "artisan optimize failed",
-            vec!["check", "migrate", "optimize"],
-        ),
-        (
-            "link",
-            "migrate",
-            "artisan storage:link failed",
-            vec!["check", "migrate", "optimize", "link"],
-        ),
+        ("check", "link_shared", vec!["check"]),
+        ("migrate", "migrate", vec!["check", "migrate"]),
+        ("optimize", "migrate", vec!["check", "migrate", "optimize"]),
+        ("link", "migrate", vec!["check", "migrate", "optimize", "link"]),
     ];
-    for (n, (task, step, says, ran)) in (2..).zip(cases) {
+    for (n, (task, step, ran)) in (2..).zip(cases) {
         lab.asked();
         let flag = format!("fail-{task}");
         lab.flag(&flag);
         let (outcome, events) = lab.deploy_php(n, 200).await;
         let reason = stopped(&outcome, step);
-        assert!(reason.contains(says), "{task}: {reason}");
-        assert!(format!("{events:?}").contains(&format!("{task} says no")), "{task}");
+        assert!(reason.ends_with(&format!(": {task} says no")), "{task}: {reason}");
+        assert!(format!("{events:?}").contains("In Something.php line 7:"), "{task}");
         let ran: Vec<_> = ran.iter().map(|task| format!("{} {task}", sha(n))).collect();
         assert_eq!(lab.asked(), ran, "{task}: nothing else ran, and no unit was touched");
         assert_eq!(lab.current(), format!("releases/{}", sha(1)), "{task}");
