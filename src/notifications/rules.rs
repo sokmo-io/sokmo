@@ -26,7 +26,10 @@ impl MinSeverity {
     /// heard about a problem always hears that it is over.
     pub fn of(event: EventType, severity: Severity) -> Self {
         match event {
-            EventType::SiteRecovered | EventType::ServerRecovered => Self::Danger,
+            EventType::SiteRecovered
+            | EventType::ServerRecovered
+            | EventType::BackupFailed
+            | EventType::BackupMissing => Self::Danger,
             EventType::CpuRecovered
             | EventType::MemoryRecovered
             | EventType::DiskRecovered

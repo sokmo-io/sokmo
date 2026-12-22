@@ -646,6 +646,7 @@ export default function SitesShow({
                     <BackupsPanel
                         key={site.id}
                         siteId={site.id}
+                        siteName={site.name}
                         ready={setupStatus === 'ok' || Boolean(site.release_id)}
                         backups={backups}
                     />

@@ -105,9 +105,18 @@ smooth while it grows. With reduced motion, or after a key press, everything cha
 Back up a site's database to your own bucket, from the new Backups tab of a site. The server encrypts the backup before it
 leaves and sends it straight to the bucket; storage keys never reach the server. The owner downloads the backup key first,
 because only that key opens the backups. A deploy goes before a backup, and a failed backup leaves nothing behind. The new
-Backups page lists the backups of all sites, also of removed ones, with the commands to restore one by hand. There is no
-schedule and no restore button yet, and the page says "not tested". A storage connection that holds backups cannot be
-removed. Servers need sokmo-agent 0.12.0. See [backups](docs/backups.md).
+Backups page also has the backups of removed sites, with the commands to restore one by hand. There is no restore button
+yet, and the page says "not tested". A storage connection that holds backups cannot be removed. Servers need sokmo-agent
+0.12.0. See [backups](docs/backups.md).
+
+Back up databases on a schedule: every day at night or every 6 hours, kept for 7, 14, 30 or 90 days. One press turns it
+on for a site, or for every site without a schedule on the Backups page, which says how many sites have a good backup
+from the last 24 hours and lists the missing ones first. New sites can join by themselves. A missed backup starts when
+the panel is back, a failed one is tried again, and one that a deploy stopped runs after it. Old scheduled backups are
+deleted, but never the last three good ones, never your own, and none while backups fail. Channels that hear "Site down"
+now also hear "Backup failed" and "No good backup", once, and when it works again. A server that is not on the Sokmo
+agent is named before a backup starts, with a button to switch. AI agents see the state of a site's backups in
+`site_status`.
 
 Pages no longer jump while they load. The panel's fonts are there before the first text, passkey buttons and counting
 numbers keep their place, and waiting lists, tables and the deploy dialog already have the shape of what comes. Quick

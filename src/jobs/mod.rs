@@ -3,6 +3,7 @@ mod check_sites;
 mod check_status_domain;
 mod collect_server_metrics;
 mod create_droplet;
+mod delete_old_backups;
 mod deploy_workflow_run;
 mod fetch_favicon;
 mod follow_backup;
@@ -24,6 +25,7 @@ pub use check_sites::CheckSites;
 pub use check_status_domain::CheckStatusDomain;
 pub use collect_server_metrics::CollectServerMetrics;
 pub use create_droplet::CreateDroplet;
+pub use delete_old_backups::DeleteOldBackups;
 pub use deploy_workflow_run::DeployWorkflowRun;
 pub use fetch_favicon::FetchFavicon;
 pub use follow_backup::FollowBackup;
@@ -86,6 +88,7 @@ mod tests {
             CollectServerMetrics::options(),
             CheckSites::options(),
             CheckStatusDomain::options(),
+            DeleteOldBackups::options(),
             FetchFavicon::options(),
             FollowBackup::options(),
             NoteFailedBuild::options(),

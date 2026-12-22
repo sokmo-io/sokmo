@@ -2,246 +2,23 @@
 
 mod support;
 
-use std::io::{Read, Write};
 use std::time::Duration;
 
 use app::actions::backups;
 use app::jobs::{FollowBackup, StartBackup};
 use app::models::{
-    AuditLog, Backup, BackupKey, BackupStatus, Deployment, DeploymentStatus, Release, Server, SetupStatus, Site,
-    SiteDatabase, StorageConnection, Team, TeamRole, Trigger, User,
+    AuditLog, Backup, BackupKey, BackupStatus, Deployment, DeploymentStatus, Release, Server, Site, Team, TeamRole,
+    Trigger, User,
 };
 use app::services::public_http::Resolver;
 use app::services::remote::Remote;
 use laravel::model::{create, update};
-use laravel::queue::{self, QueueFake};
 use laravel::testing::prelude::*;
-use sokmo_engine::job::{JobRequest, JobWork, Upload};
+use sokmo_engine::job::JobWork;
 use sokmo_engine::{FakeResponse, FakeRunner};
 use support::FakeRemote;
-use support::s3::{ACCESS_KEY, FakeS3, Mode, SECRET_KEY, local_storage, send};
-
-const MIB: usize = 1024 * 1024;
-
-struct World {
-    app: Application,
-    s3: FakeS3,
-    queue: QueueFake,
-    owner: User,
-    team: Team,
-    site: Site,
-    connection: StorageConnection,
-}
-
-impl World {
-    async fn new(app: Application) -> laravel::Result<Self> {
-        let queue = queue::fake();
-        let s3 = FakeS3::start();
-        let (owner, team) = support::owner().await?;
-        let site = site(&team).await?;
-        let connection = support::s3::connection(&team, &s3.endpoint).await?;
-        Ok(Self {
-            app,
-            s3,
-            queue,
-            owner,
-            team,
-            site,
-            connection,
-        })
-    }
-
-    /// A world where the owner has the key.
-    async fn ready(app: Application) -> laravel::Result<Self> {
-        let world = Self::new(app).await?;
-        world.save_key().await?;
-        Ok(world)
-    }
-
-    async fn save_key(&self) -> laravel::Result<String> {
-        let response = self
-            .app
-            .post("/backups/key")
-            .acting_as(&self.owner)
-            .with_session(confirmed())
-            .json(json!({}))
-            .await;
-        response.assert_ok().assert_header("cache-control", "no-store");
-        let body = response.json();
-        assert_eq!(body["name"], "sokmo-backup-key.txt");
-        Ok(body["content"].as_str().unwrap().to_owned())
-    }
-
-    async fn request(&self) -> laravel::Result<Backup> {
-        self.app
-            .post(format!("/sites/{}/backups", self.site.public_id))
-            .acting_as(&self.owner)
-            .json(json!({ "storage": self.connection.public_id }))
-            .await
-            .assert_redirect();
-        self.app.travel(1.minute());
-        self.latest().await
-    }
-
-    async fn latest(&self) -> laravel::Result<Backup> {
-        Backup::query().order_by(Backup::id.desc()).first_or_fail().await
-    }
-
-    /// Lets the panel start the backup on a server that takes every job.
-    async fn start(&self, backup: &Backup) -> laravel::Result<(FakeRunner, bool)> {
-        let runner = server("0.12.0");
-        runner.on_key("job.start", job(backup, "running", 0, "null"));
-        let started = self.start_on(&runner, backup).await?;
-        Ok((runner, started))
-    }
-
-    async fn start_on(&self, runner: &FakeRunner, backup: &Backup) -> laravel::Result<bool> {
-        let remote = remote(runner);
-        backups::start(&remote, &Resolver::default(), backup.id).await
-    }
-
-    async fn follow(&self, backup: &Backup, answer: FakeResponse) -> laravel::Result<(Backup, bool)> {
-        let runner = FakeRunner::new();
-        runner.on_key("job.status", answer);
-        let running = backups::follow(&remote(&runner), &Resolver::default(), backup.id).await?;
-        Ok((Backup::find_or_fail(backup.id).await?, running))
-    }
-
-    /// A backup whose server has sent every part.
-    async fn sent(&self) -> laravel::Result<(Backup, Vec<u8>)> {
-        let backup = self.request().await?;
-        let (runner, _) = self.start(&backup).await?;
-        let file = work(&upload(&runner), &dump());
-        Ok((Backup::find_or_fail(backup.id).await?, file))
-    }
-
-    async fn finished(&self) -> laravel::Result<(Backup, Vec<u8>)> {
-        let (backup, file) = self.sent().await?;
-        let (backup, _) = self
-            .follow(&backup, job(&backup, "succeeded", file.len(), "null"))
-            .await?;
-        assert_eq!(backup.status, BackupStatus::Succeeded, "{:?}", backup.error);
-        Ok((backup, file))
-    }
-}
-
-/// The session of someone who just confirmed who they are.
-fn confirmed() -> serde_json::Value {
-    json!({ "security.confirmed_at": laravel::now().timestamp().as_second() })
-}
-
-async fn site(team: &Team) -> laravel::Result<Site> {
-    let mut site = Site::factory().recycle(team).create().await?;
-    let mut server = Server::find_or_fail(site.server_id).await?;
-    update!(server {
-        ssh_user: "sokmo",
-        agent_private_key: "the fake never reads it"
-    })
-    .await?;
-    update!(site {
-        setup_status: SetupStatus::Ok
-    })
-    .await?;
-    let name = site.database_name();
-    create!(SiteDatabase {
-        site: &site,
-        name: &name,
-        username: &name
-    })
-    .await?;
-    Ok(site)
-}
-
-/// Remote's test double needs a key it can read; the fake never uses it.
-fn remote(runner: &FakeRunner) -> FakeRemote {
-    let mut remote = FakeRemote::new();
-    remote.runner = runner.clone();
-    remote
-}
-
-fn server(version: &str) -> FakeRunner {
-    let runner = FakeRunner::new();
-    runner.on_key(
-        "agent.version",
-        FakeResponse::ok().stdout(format!("sokmo-agent {version} protocol 1 configured")),
-    );
-    runner.on_key(
-        "site.database.status",
-        FakeResponse::ok().stdout(r#"{"version":18,"bytes":2048,"connections":1,"tables":2,"largest":[]}"#),
-    );
-    runner
-}
-
-fn job(backup: &Backup, state: &str, bytes: usize, problem: &str) -> FakeResponse {
-    let id = backup.job_id.unwrap_or_else(laravel::str::uuid7);
-    FakeResponse::ok().stdout(format!(
-        r#"{{"answer":"job","id":"{id}","kind":"back_up","state":"{state}","step":"dumping","started_at":1,"updated_at":9,"finished_at":null,"bytes":{bytes},"postgres":18,"problem":{problem}}}"#
-    ))
-}
-
-fn unknown() -> FakeResponse {
-    FakeResponse::ok().stdout(r#"{"answer":"unknown"}"#)
-}
-
-fn sent_request(runner: &FakeRunner) -> JobRequest {
-    let history = runner.history();
-    let start = history.iter().find(|command| command.key == "job.start").unwrap();
-    serde_json::from_slice(start.stdin.as_deref().unwrap()).unwrap()
-}
-
-fn upload(runner: &FakeRunner) -> Upload {
-    match sent_request(runner).work {
-        JobWork::BackUp { upload, .. } => upload,
-        _ => panic!("not a backup"),
-    }
-}
-
-/// Three parts, so the list of parts has two pages.
-fn dump() -> Vec<u8> {
-    (0..33 * MIB).map(|n| (n % 251) as u8).collect()
-}
-
-/// What the agent does, with nothing but the request: encrypt, cut into parts, send.
-fn work(upload: &Upload, dump: &[u8]) -> Vec<u8> {
-    #[expect(deprecated)]
-    let recipient: age::x25519::Recipient = upload.recipient.parse().unwrap();
-    let mut file = Vec::new();
-    let mut writer = age::Encryptor::with_recipients(std::iter::once(&recipient as _))
-        .unwrap()
-        .wrap_output(&mut file)
-        .unwrap();
-    writer.write_all(dump).unwrap();
-    writer.finish().unwrap();
-    for (part, number) in file.chunks(upload.part_mib as usize * MIB).zip(1..) {
-        assert_eq!(send("PUT", &upload.part_url(number).unwrap(), part).0, 200);
-    }
-    file
-}
-
-fn open(key: &str, file: &[u8]) -> Vec<u8> {
-    let identity = age::IdentityFile::from_buffer(key.as_bytes()).unwrap();
-    let identities = identity.into_identities().unwrap();
-    let mut data = Vec::new();
-    age::Decryptor::new(file)
-        .unwrap()
-        .decrypt(identities.iter().map(|identity| identity.as_ref() as _))
-        .unwrap()
-        .read_to_end(&mut data)
-        .unwrap();
-    data
-}
-
-async fn diary() -> laravel::Result<Vec<String>> {
-    let entries = AuditLog::query().order_by(AuditLog::id).get().await?;
-    let text = json!(entries).to_string();
-    for secret in [ACCESS_KEY, SECRET_KEY, "AGE-SECRET-KEY", "X-Amz"] {
-        assert!(!text.contains(secret), "a secret reached the Diary");
-    }
-    Ok(entries
-        .into_iter()
-        .map(|entry| format!("{} {}", entry.action, entry.result))
-        .collect())
-}
+use support::backups::*;
+use support::s3::{ACCESS_KEY, Mode, SECRET_KEY, local_storage, send};
 
 #[laravel::test(app = local_storage)]
 async fn a_backup_reaches_the_bucket_encrypted_and_opens_with_the_owners_key(app: Application) -> laravel::Result<()> {
@@ -385,7 +162,7 @@ async fn there_is_no_backup_without_a_saved_key(app: Application) -> laravel::Re
     assert_eq!(Backup::query().count().await?, 1);
 
     let site_page = format!("/sites/{}", world.site.public_id);
-    for page in ["/backups", site_page.as_str()] {
+    for page in ["/backups", "/backups?view=history", site_page.as_str()] {
         support::assert_page_hides(
             &world.app,
             &world.owner,
@@ -653,7 +430,7 @@ async fn a_deploy_stops_a_running_backup(app: Application) -> laravel::Result<()
     runner.on_key("job.stop", job(&backup, "stopped", 5, "null"));
     backups::give_way(&remote(&runner), &Resolver::default(), &world.site).await?;
     assert_eq!(runner.keys(), ["job.stop"]);
-    let stopped = world.latest().await?;
+    let stopped = Backup::find_or_fail(backup.id).await?;
     assert_eq!(stopped.status, BackupStatus::Stopped);
     assert!(stopped.error.unwrap().contains("deploy"));
     assert!(world.s3.is_empty());
@@ -662,6 +439,23 @@ async fn a_deploy_stops_a_running_backup(app: Application) -> laravel::Result<()
         .await?;
     assert_eq!(late.status, BackupStatus::Stopped);
 
+    // It waits for its next chance, for the same person. That person can still call it off.
+    let again = world.latest().await?;
+    assert_eq!((again.status, again.deploy_stops), (BackupStatus::Queued, 1));
+    assert_eq!((&again.actor, again.start_after), (&backup.actor, None));
+    world
+        .app
+        .delete(format!("/backups/{}/run", again.public_id))
+        .acting_as(&world.owner)
+        .await
+        .assert_redirect();
+    assert_eq!(world.latest().await?.status, BackupStatus::Stopped);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_deploy_leaves_a_backup_that_has_ended_or_not_begun(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
     // One that has ended well on its server is still finished.
     let (backup, file) = world.sent().await?;
     let runner = FakeRunner::new();
@@ -841,7 +635,7 @@ async fn backups_outlive_their_site(app: Application) -> laravel::Result<()> {
     assert_eq!((kept.site_id, kept.status), (None, BackupStatus::Succeeded));
     world
         .app
-        .get("/backups")
+        .get("/backups?view=history")
         .acting_as(&world.owner)
         .await
         .assert_inertia()
@@ -898,7 +692,7 @@ async fn each_role_can_do_its_part_and_other_teams_see_nothing(app: Application)
     assert_eq!(attempts(&stranger).await, [404; 4]);
     world
         .app
-        .get("/backups")
+        .get("/backups?view=history")
         .acting_as(&stranger)
         .await
         .assert_inertia()
@@ -909,7 +703,7 @@ async fn each_role_can_do_its_part_and_other_teams_see_nothing(app: Application)
     assert_eq!(attempts(&viewer).await, [403; 4]);
     world
         .app
-        .get("/backups")
+        .get("/backups?view=history")
         .acting_as(&viewer)
         .await
         .assert_inertia()

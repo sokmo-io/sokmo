@@ -276,6 +276,7 @@ const project: ProjectShowPageProps = {
     sites: [{ ...site(1), release_message: null }],
     deployments: [],
     status_page: null,
+    backups: { sites: 2, fresh: 1, unplanned: 1, next_run_at: null, stored_bytes: null },
     site_problems: [],
     site_problems_total: 0,
 };
@@ -283,6 +284,8 @@ const project: ProjectShowPageProps = {
 it('starts a project’s page with what is wrong, servers before sites', () => {
     act(() => root.render(<ProjectShow {...project} />));
     expect(text()).toContain('1 of 1 up');
+    expect(text()).toContain('1 of 2 sites have a good backup from the last 24 hours.');
+    expect(text()).toContain('1 site without a schedule.');
     expect(document.querySelector('#problems-title')).toBeNull();
     act(() =>
         root.render(

@@ -760,6 +760,42 @@ pub struct Daemon {
     pub stopped_at: Option<String>,
 }
 
+/// How a site's database backups are doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupState {
+    /// They fail, or there is no good one for two days.
+    Problem,
+    /// They have no schedule.
+    Unplanned,
+    /// The first one is still to come.
+    Pending,
+    /// There is a recent good one.
+    Good,
+}
+
+/// The backups of a site's database.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct Backups {
+    /// How they are doing.
+    pub state: BackupState,
+    /// `off`, `daily` or `six_hours`.
+    pub schedule: String,
+    /// How many days a scheduled backup is kept, absent without a schedule.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_days: Option<i16>,
+    /// When the next one starts, in RFC 3339 format.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_run_at: Option<String>,
+    /// When the last good one ended, in RFC 3339 format. Absent when there is none.
+    /// Sokmo does not test that it can be restored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_good_at: Option<String>,
+    /// Why the last one failed, while they fail, or what keeps the site from having backups.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// One site in detail.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct SiteStatus {
@@ -773,6 +809,8 @@ pub struct SiteStatus {
     pub current_release: Option<Release>,
     /// The latest deployment, or `null` if there is none.
     pub last_deployment: Option<Deployment>,
+    /// Its database backups, absent for sites without a database.
+    pub backups: Option<Backups>,
     /// The site's units.
     pub daemons: Vec<Daemon>,
     /// The releases kept on disk, newest first. Any of them can be passed to `rollback_site`.

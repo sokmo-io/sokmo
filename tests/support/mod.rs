@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod backups;
 pub mod s3;
 
 use std::sync::Arc;

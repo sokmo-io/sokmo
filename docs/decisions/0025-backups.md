@@ -40,6 +40,16 @@
 - **Clean-up:** the panel aborts each unfinished upload it opened.
 - **Retention** deletes only objects in its own table, by exact name, never by listing the bucket. It always keeps the last 3 good backups and the last one that passed a restore test. Backups of a deleted site stay until someone deletes them. A storage connection that holds backups cannot be removed; the page says how many it holds.
 
+**Settled while building slice 3:**
+
+- Retention deletes only what the schedule made. A backup that a person started stays until a person deletes it.
+- It deletes nothing for a site while its backups fail, while its last good one is older than 2 days, or while its schedule is off.
+- The second try follows every failure of a scheduled backup, not only a run without a result, 10 minutes later. A backup that a person started is not tried again: they see the reason.
+- Deployers may change a schedule, but only admins and the owner may shorten how long backups stay, because that deletes some.
+- Each site has its own row, because its minute, its last choice and its state are its own. `backup_defaults` holds the plan that a team's new sites get.
+- A site on a server without the Sokmo agent gets no plan. The panel says so before, instead of failing at night.
+- "Works again" is not an event of its own. It goes to the channels that hear the problem.
+
 ## 5. Restore
 
 - **Beside, then switch (first).** The person sees the restored database's tables and row counts, types the site's name and confirms who they are. Sokmo closes the app's connections and renames both databases in one transaction. The app sees errors for a moment and reconnects with the same `DATABASE_URL`. Data written after the backup stays in the old database.
@@ -62,7 +72,7 @@ Three events on the existing channels: **Backup failed** (after the second try),
 
 - **One site back to a chosen minute.** Not our own engine: pgBackRest, from the PostgreSQL apt source we already use. It archives a whole cluster all the time, so it needs storage keys on the server. That gets its own decision in [#178](https://github.com/sokmo-io/sokmo/issues/178), with a key that reaches only that bucket. It would restore the cluster aside, dump one database, and use the same check and switch.
 - **Files, and the panel's own backup (#35).**
-- **Tables:** `backup_plans`, `backups` and `backup_restores`. A backup has a `kind` (`database` now; `cluster`, `files` and `panel` later), a server, an optional site, and its exact place in the bucket. A restore has an optional `target_time`. Rows outlive their site.
+- **Tables:** `backup_plans`, `backup_defaults`, `backups` and `backup_restores`. A backup has a `kind` (`database` now; `cluster`, `files` and `panel` later), a server, an optional site, and its exact place in the bucket. A restore has an optional `target_time`. Rows outlive their site.
 
 ## 8. The agent, and the slices
 
