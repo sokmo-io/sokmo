@@ -18,7 +18,7 @@ For Claude or ChatGPT, add a custom connector with the same URL.
 
 After you press **Allow**, Sokmo shows what you allowed: the app, the workspace and the access. It then takes you back to the app by itself, or at once with **Continue**. If you deny, you go straight back.
 
-"Access allowed" is not "Connected" yet: the app still has to collect its key. The AI clients page shows you the difference:
+"Access allowed" is not "Connected" yet: the app still has to collect its key. The AI clients page, under **Connections** in the menu, shows you the difference:
 
 - **Waiting for** the app: you allowed it, and it has not collected its key. Only you see this.
 - **Connected**: it has its key. Until its first tool call, the page suggests a few questions to ask it.

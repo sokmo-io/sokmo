@@ -22,11 +22,10 @@ import { Tooltip } from './Tooltip';
 
 /*
  * The panel's navigation, as direction E: the logo, the team, then links with
- * 1.5px line icons, counts and a red badge when something is broken. What people
- * use every day has no heading; what they set up once is under "Set up". Drawn full width
- * in the desktop sidebar, and as an icon rail when the
- * desktop sidebar is collapsed. The phone's tabs and More, and search (⌘K),
- * list the same groups in the same order.
+ * 1.5px line icons, counts and a red badge when something is broken. The groups have
+ * no headings, only a line between them: what you host, what watches it, and what you
+ * set up once. Drawn full width in the desktop sidebar, and as an icon rail when it is
+ * collapsed. The phone's tabs and More, and search (⌘K), keep the same order.
  */
 
 type Hint = 'sites' | 'servers';
@@ -37,8 +36,6 @@ interface NavLink {
     icon: IconName;
     /** URL prefixes that mark this link as the current page. */
     match: string[];
-    /** Skip hover prefetch: the GitHub page makes a new one-time install link on every load. */
-    noPrefetch?: boolean;
     /** Which status hint and count this link carries. */
     hint?: Hint;
     /** Its G-then-X shortcut. */
@@ -49,118 +46,111 @@ interface NavLink {
     requiresManage?: boolean;
 }
 
-interface NavGroup {
-    label: string | null;
-    links: NavLink[];
-}
-
-const groups: NavGroup[] = [
+/** What is connected, each on its own page below Connections. Search finds them by name. */
+const connectionPages: Omit<NavLink, 'match'>[] = [
     {
-        label: null,
-        links: [{ label: 'Overview', href: '/', icon: 'overview', match: [], keys: 'g o', keywords: 'home dashboard' }],
+        label: 'GitHub',
+        href: '/github',
+        icon: 'github',
+        keys: 'g h',
+        keywords: 'github app webhook repositories install integrations',
+        requiresManage: true,
     },
     {
-        label: null,
-        links: [
-            { label: 'Sites', href: '/sites', icon: 'site', match: ['/sites'], hint: 'sites', keys: 'g s' },
-            {
-                label: 'Servers',
-                href: '/servers',
-                icon: 'server',
-                match: ['/servers'],
-                hint: 'servers',
-                keys: 'g v',
-                keywords: 'firewall',
-            },
-            { label: 'Projects', href: '/projects', icon: 'folder', match: ['/projects'] },
-            {
-                label: 'Deploys',
-                href: '/deployments',
-                icon: 'deploy',
-                match: ['/deployments'],
-                keys: 'g p',
-                keywords: 'deployments releases running failed rolled back',
-            },
-            {
-                label: 'Backups',
-                href: '/backups',
-                icon: 'history',
-                match: ['/backups'],
-                keywords: 'database dump restore encryption key',
-            },
-        ],
+        label: 'Storage',
+        href: '/storage',
+        icon: 'backup',
+        keys: 'g b',
+        keywords: 's3 bucket object storage files endpoint access key integrations',
     },
     {
-        label: 'Set up',
-        links: [
-            {
-                label: 'Storage',
-                href: '/storage',
-                icon: 'backup',
-                match: ['/storage'],
-                keys: 'g b',
-                keywords: 's3 bucket object storage files endpoint access key',
-            },
-            {
-                label: 'GitHub',
-                href: '/github',
-                icon: 'github',
-                match: ['/github'],
-                noPrefetch: true,
-                keys: 'g h',
-                keywords: 'github app webhook repositories install',
-                requiresManage: true,
-            },
-            {
-                label: 'AI clients',
-                href: '/agents',
-                icon: 'agent',
-                match: ['/agents'],
-                keys: 'g a',
-                keywords: 'agents mcp token api ai assistant',
-            },
-            {
-                label: 'Notifications',
-                href: '/notifications',
-                icon: 'bell',
-                match: ['/notifications'],
-                keywords: 'alert email slack discord telegram webhook notify channel monitoring',
-            },
-            {
-                label: 'Status pages',
-                href: '/status-pages',
-                icon: 'health',
-                match: ['/status-pages'],
-                keywords: 'public uptime monitoring incident outage visitor badge',
-            },
-        ],
-    },
-    {
-        label: null,
-        links: [
-            {
-                label: 'Diary',
-                href: '/audit',
-                icon: 'diary',
-                match: ['/audit'],
-                keys: 'g d',
-                keywords: 'audit log history activity',
-            },
-            {
-                label: 'Settings',
-                href: settingsPages[0].href,
-                icon: 'settings',
-                match: ['/settings'],
-                keys: 'g ,',
-                keywords: 'preferences account',
-            },
-        ],
+        label: 'AI clients',
+        href: '/agents',
+        icon: 'agent',
+        keys: 'g a',
+        keywords: 'agents mcp token api ai assistant integrations',
     },
 ];
 
+const groups: NavLink[][] = [
+    [{ label: 'Overview', href: '/', icon: 'overview', match: [], keys: 'g o', keywords: 'home dashboard' }],
+    [
+        { label: 'Sites', href: '/sites', icon: 'site', match: ['/sites'], hint: 'sites', keys: 'g s' },
+        {
+            label: 'Servers',
+            href: '/servers',
+            icon: 'server',
+            match: ['/servers'],
+            hint: 'servers',
+            keys: 'g v',
+            keywords: 'firewall',
+        },
+        { label: 'Projects', href: '/projects', icon: 'folder', match: ['/projects'] },
+        {
+            label: 'Deploys',
+            href: '/deployments',
+            icon: 'deploy',
+            match: ['/deployments'],
+            keys: 'g p',
+            keywords: 'deployments releases running failed rolled back',
+        },
+        {
+            label: 'Backups',
+            href: '/backups',
+            icon: 'history',
+            match: ['/backups'],
+            keywords: 'database dump restore encryption key',
+        },
+    ],
+    [
+        {
+            label: 'Status pages',
+            href: '/status-pages',
+            icon: 'health',
+            match: ['/status-pages'],
+            keywords: 'public uptime monitoring incident outage visitor badge',
+        },
+        {
+            label: 'Notifications',
+            href: '/notifications',
+            icon: 'bell',
+            match: ['/notifications'],
+            keywords: 'alert email slack discord telegram webhook notify channel monitoring',
+        },
+        {
+            label: 'Diary',
+            href: '/audit',
+            icon: 'diary',
+            match: ['/audit'],
+            keys: 'g d',
+            keywords: 'audit log history activity',
+        },
+    ],
+    [
+        {
+            label: 'Connections',
+            href: '/connections',
+            icon: 'link',
+            match: ['/connections', ...connectionPages.map((page) => page.href)],
+            keywords: 'integrations services accounts digitalocean',
+        },
+        {
+            label: 'Settings',
+            href: settingsPages[0].href,
+            icon: 'settings',
+            match: ['/settings'],
+            keys: 'g ,',
+            keywords: 'preferences account',
+        },
+    ],
+];
+
+/** Every page of the menu, in order. */
+export const menu = groups.flat();
+
 /** A page of its own in the menu, not one below it. */
 export function isMenuPage(path: string): boolean {
-    return groups.some((group) => group.links.some((link) => link.href === path));
+    return menu.some((link) => link.href === path);
 }
 
 export function isCurrent(link: NavLink, path: string): boolean {
@@ -170,20 +160,14 @@ export function isCurrent(link: NavLink, path: string): boolean {
     return link.match.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
 }
 
-/** The groups this person may open, for the sidebar, the phone and search. */
-export function useMainMenu(): NavGroup[] {
+/** The pages below Connections that this person may open. */
+export function useConnectionPages() {
     const { manage } = usePermissions();
-    return useMemo(
-        () => groups.map(({ label, links }) => ({ label, links: links.filter((l) => manage || !l.requiresManage) })),
-        [manage],
-    );
+    return useMemo(() => connectionPages.filter((page) => manage || !page.requiresManage), [manage]);
 }
 
-/** The phone's tabs: Overview and the daily pages. More holds the rest. */
-export const mainTabs = groups
-    .slice(0, 2)
-    .flatMap((group) => group.links)
-    .filter((link) => !['/backups', '/projects'].includes(link.href));
+/** The phone's tabs. More holds the rest. */
+export const mainTabs = menu.filter((link) => ['/', '/sites', '/servers', '/deployments'].includes(link.href));
 
 interface StatusHint {
     tone: 'bad' | 'info' | 'neutral';
@@ -311,7 +295,6 @@ export function AppSidebar({ rail, onToggleRail }: { rail: boolean; onToggleRail
 
     const shortcut = useShortcutLabel();
     const hotkeysOn = useHotkeysOn();
-    const menu = useMainMenu();
     const { hints, counts } = useHints();
     const { bind, node: tipNode } = useRailTip(rail);
 
@@ -375,103 +358,94 @@ export function AppSidebar({ rail, onToggleRail }: { rail: boolean; onToggleRail
                 aria-label="Main"
                 className="mt-2 min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-2.5 pb-3"
             >
-                {menu.map((group, index) => {
-                    const headingId = `sidebar-group-${index}`;
-                    return (
-                        <div key={headingId} className={cn(index > 0 && 'mt-3.5')}>
-                            {rail && index > 0 && <div aria-hidden="true" className="mx-auto mb-2 h-px w-5 bg-line" />}
-                            {!rail && group.label && (
-                                <p id={headingId} className="lbl mx-2 mb-1.5">
-                                    {group.label}
-                                </p>
-                            )}
-                            <ul
-                                className="flex flex-col gap-px"
-                                aria-labelledby={group.label && !rail ? headingId : undefined}
-                                aria-label={group.label && rail ? group.label : undefined}
-                            >
-                                {group.links.map((link) => {
-                                    const current = isCurrent(link, path);
-                                    const hint = link.hint ? hints[link.hint] : null;
-                                    const count = link.hint ? counts[link.hint] : null;
-                                    return (
-                                        <li key={link.href}>
-                                            <Link
-                                                href={link.href}
-                                                prefetch={!link.noPrefetch}
-                                                aria-current={current ? 'page' : undefined}
-                                                className={cn(
-                                                    'relative flex h-[30px] items-center rounded-md text-[13px] transition-colors duration-[120ms] pointer-coarse:h-10',
-                                                    rail ? 'mx-auto w-8 justify-center' : 'gap-2.5 px-2',
-                                                    current
-                                                        ? 'bg-accent-muted text-fg before:absolute before:top-[7px] before:bottom-[7px] before:-left-2.5 before:w-0.5 before:rounded-sm before:bg-accent-fg'
-                                                        : 'text-fg-2 hover:bg-hover hover:text-fg',
-                                                    rail && current && 'before:-left-2',
-                                                )}
-                                                title={
-                                                    !rail && link.keys ? withShortcut(link.label, link.keys) : undefined
-                                                }
-                                                {...bind(
-                                                    [
-                                                        link.label,
-                                                        hint?.spoken,
-                                                        hotkeysOn && link.keys && keyCaps(link.keys).join(' '),
-                                                    ]
-                                                        .filter(Boolean)
-                                                        .join(' · '),
-                                                )}
-                                            >
-                                                <Icon
-                                                    name={link.icon}
-                                                    size={16}
-                                                    className={current ? 'text-accent-fg' : 'text-fg-2'}
-                                                />
-                                                <span className={cn('min-w-0 truncate', rail && 'sr-only')}>
-                                                    {link.label}
-                                                    {hint && <span className="sr-only">, {hint.spoken}</span>}
-                                                </span>
-                                                {rail
-                                                    ? hint && (
-                                                          <span
-                                                              aria-hidden="true"
-                                                              className={cn(
-                                                                  'absolute top-1 right-1 size-1.5 rounded-full',
-                                                                  hint.tone === 'bad'
-                                                                      ? 'bg-danger-fg'
-                                                                      : hint.tone === 'neutral'
-                                                                        ? 'bg-fg-subtle'
-                                                                        : 'bg-info-fg',
-                                                              )}
-                                                          />
-                                                      )
-                                                    : (hint || count !== null) && (
-                                                          <span
-                                                              aria-hidden="true"
-                                                              className={cn(
-                                                                  'num ml-auto shrink-0 text-[10.5px] font-medium',
-                                                                  hint
-                                                                      ? cn(
-                                                                            'rounded-full px-1.5 py-0.5',
-                                                                            hint.tone === 'bad'
-                                                                                ? 'bg-danger-muted text-danger-fg'
-                                                                                : hint.tone === 'neutral'
-                                                                                  ? 'bg-raised text-fg-2'
-                                                                                  : 'bg-info-muted text-info-fg',
-                                                                        )
-                                                                      : 'text-fg-subtle',
-                                                              )}
-                                                          >
-                                                              {hint ? hint.short : count}
-                                                          </span>
-                                                      )}
-                                            </Link>
-                                        </li>
-                                    );
-                                })}
-                            </ul>
-                        </div>
-                    );
-                })}
+                {groups.map((links, index) => (
+                    <div key={links[0].href}>
+                        {index > 0 && (
+                            <div
+                                aria-hidden="true"
+                                className={cn('my-2.5 h-px bg-line', rail ? 'mx-auto w-5' : 'mx-2')}
+                            />
+                        )}
+                        <ul className="flex flex-col gap-px">
+                            {links.map((link) => {
+                                const current = isCurrent(link, path);
+                                const hint = link.hint ? hints[link.hint] : null;
+                                const count = link.hint ? counts[link.hint] : null;
+                                return (
+                                    <li key={link.href}>
+                                        <Link
+                                            href={link.href}
+                                            prefetch
+                                            aria-current={current ? 'page' : undefined}
+                                            className={cn(
+                                                'relative flex h-[30px] items-center rounded-md text-[13px] transition-colors duration-[120ms] pointer-coarse:h-10',
+                                                rail ? 'mx-auto w-8 justify-center' : 'gap-2.5 px-2',
+                                                current
+                                                    ? 'bg-accent-muted text-fg before:absolute before:top-[7px] before:bottom-[7px] before:-left-2.5 before:w-0.5 before:rounded-sm before:bg-accent-fg'
+                                                    : 'text-fg-2 hover:bg-hover hover:text-fg',
+                                                rail && current && 'before:-left-2',
+                                            )}
+                                            title={!rail && link.keys ? withShortcut(link.label, link.keys) : undefined}
+                                            {...bind(
+                                                [
+                                                    link.label,
+                                                    hint?.spoken,
+                                                    hotkeysOn && link.keys && keyCaps(link.keys).join(' '),
+                                                ]
+                                                    .filter(Boolean)
+                                                    .join(' · '),
+                                            )}
+                                        >
+                                            <Icon
+                                                name={link.icon}
+                                                size={16}
+                                                className={current ? 'text-accent-fg' : 'text-fg-2'}
+                                            />
+                                            <span className={cn('min-w-0 truncate', rail && 'sr-only')}>
+                                                {link.label}
+                                                {hint && <span className="sr-only">, {hint.spoken}</span>}
+                                            </span>
+                                            {rail
+                                                ? hint && (
+                                                      <span
+                                                          aria-hidden="true"
+                                                          className={cn(
+                                                              'absolute top-1 right-1 size-1.5 rounded-full',
+                                                              hint.tone === 'bad'
+                                                                  ? 'bg-danger-fg'
+                                                                  : hint.tone === 'neutral'
+                                                                    ? 'bg-fg-subtle'
+                                                                    : 'bg-info-fg',
+                                                          )}
+                                                      />
+                                                  )
+                                                : (hint || count !== null) && (
+                                                      <span
+                                                          aria-hidden="true"
+                                                          className={cn(
+                                                              'num ml-auto shrink-0 text-[10.5px] font-medium',
+                                                              hint
+                                                                  ? cn(
+                                                                        'rounded-full px-1.5 py-0.5',
+                                                                        hint.tone === 'bad'
+                                                                            ? 'bg-danger-muted text-danger-fg'
+                                                                            : hint.tone === 'neutral'
+                                                                              ? 'bg-raised text-fg-2'
+                                                                              : 'bg-info-muted text-info-fg',
+                                                                    )
+                                                                  : 'text-fg-subtle',
+                                                          )}
+                                                      >
+                                                          {hint ? hint.short : count}
+                                                      </span>
+                                                  )}
+                                        </Link>
+                                    </li>
+                                );
+                            })}
+                        </ul>
+                    </div>
+                ))}
             </nav>
 
             {user && <AccountMenu user={user} rail={rail} tip={bind('Account · ' + user.name)} />}
