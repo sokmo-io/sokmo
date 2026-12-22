@@ -509,6 +509,9 @@ pub async fn show(
                 }
             }),
             daemons => inertia::lazy(async move || daemons(site_id).await),
+            live_logs => inertia::lazy(page.callback(async |page| {
+                Ok::<_, laravel::Error>(crate::services::live_logs::supported(&page.with_server().await?.server))
+            })),
             pulse => inertia::lazy(async move || pulse(site_id).await),
             answers_day => inertia::lazy(async move || AnswerTimes::load(site_id, Range::Day).await),
             answers_week => inertia::optional(async move || AnswerTimes::load(site_id, Range::Week).await),

@@ -17,6 +17,15 @@ const MAX_LINE_BYTES: usize = 16 * 1024;
 /// that kept the pipes open would otherwise hold the step forever.
 const DRAIN_GRACE: Duration = Duration::from_secs(5);
 
+/// What a started process gets on its standard input.
+pub(crate) enum Input {
+    /// These bytes and then the end, or only the end.
+    Whole(Option<Vec<u8>>),
+    /// Nothing, but no end either while someone listens. The system closes it when this program dies,
+    /// so the other side notices that too.
+    Held,
+}
+
 /// Starts `command` and returns its output stream. The process is killed when it outlives
 /// `timeout`, or when the returned [`RunningCommand`] is dropped.
 ///
@@ -26,11 +35,14 @@ const DRAIN_GRACE: Duration = Duration::from_secs(5);
 pub(crate) fn spawn(
     mut command: Command,
     program: &str,
-    stdin: Option<Vec<u8>>,
+    input: Input,
     timeout: Duration,
 ) -> Result<RunningCommand, RunnerError> {
     command
-        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdin(match input {
+            Input::Whole(None) => Stdio::null(),
+            _ => Stdio::piped(),
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -53,7 +65,10 @@ pub(crate) fn spawn(
     if let Some(stderr) = child.stderr.take() {
         readers.push(tokio::spawn(forward_lines(stderr, OutputStream::Stderr, line_tx)));
     }
-    if let (Some(mut pipe), Some(bytes)) = (child.stdin.take(), stdin) {
+    let mut held = child.stdin.take();
+    if let Input::Whole(Some(bytes)) = input
+        && let Some(mut pipe) = held.take()
+    {
         tokio::spawn(async move {
             // A command that exits without reading its input closes the pipe; that is not an error.
             let _ = pipe.write_all(&bytes).await;
@@ -66,6 +81,7 @@ pub(crate) fn spawn(
     tokio::spawn(async move {
         let mut exit_tx = exit_tx;
         let result = supervise(&mut child, &mut group, timeout, &mut exit_tx).await;
+        drop(held);
         for mut reader in readers {
             if tokio::time::timeout(DRAIN_GRACE, &mut reader).await.is_err() {
                 reader.abort();

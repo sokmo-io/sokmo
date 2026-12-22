@@ -6,6 +6,9 @@
 //! short list of keys that only pick a driver or a mode. Config values are readable in the panel
 //! anyway, so they stay. A password inside any URL value is always replaced.
 
+use std::collections::HashMap;
+use std::ops::Range;
+
 use crate::actions::environments::unquote;
 use crate::models::Site;
 
@@ -38,7 +41,7 @@ const PLAIN_KEYS: &[&str] = &[
     "SERVER_SHUTDOWN_TIMEOUT",
 ];
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Redactor {
     secrets: Vec<String>,
 }
@@ -131,6 +134,118 @@ impl Redactor {
     }
 }
 
+/// Finds secrets that run on from the end of one line into the next: a program can write its output in
+/// pieces, and the journal makes each piece a line.
+#[derive(Default)]
+pub struct Seams {
+    tails: HashMap<String, Tail>,
+}
+
+/// The last lines of one process, joined.
+#[derive(Default)]
+struct Tail {
+    text: String,
+    /// The ID of each line in `text` and where it starts there.
+    lines: Vec<(u64, usize)>,
+}
+
+/// What the next line of a process shows.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Seam {
+    /// The parts of lines that belong to a secret in several pieces, by line ID.
+    pub hide: Vec<(u64, Range<usize>)>,
+    /// The first line of a possible secret that the end of this line may begin.
+    pub open_from: Option<u64>,
+}
+
+/// A line that ends with fewer letters of a secret than this says nothing about it.
+const TELLING_START: usize = 3;
+
+impl Seams {
+    pub fn next(&mut self, process: &str, id: u64, line: &str, redactor: &Redactor) -> Seam {
+        if !self.tails.contains_key(process) {
+            self.tails.insert(process.to_owned(), Tail::default());
+        }
+        let tail = self.tails.get_mut(process).expect("it was just added");
+        let secrets = || {
+            let whole = |secret: &&String| secret.len() >= MIN_SECRET_LEN && !secret.contains('\n');
+            redactor.secrets.iter().filter(whole)
+        };
+        let seam = tail.text.len();
+        tail.lines.push((id, seam));
+        tail.text.push_str(line);
+
+        let mut found = Seam::default();
+        let mut open = 0;
+        for secret in secrets() {
+            let from = tail.text.floor_char_boundary(seam.saturating_sub(secret.len() - 1));
+            let to = tail
+                .text
+                .ceil_char_boundary((seam + secret.len() - 1).min(tail.text.len()));
+            for (at, _) in tail.text[from..to].match_indices(secret.as_str()) {
+                found.hide.extend(tail.parts(from + at..from + at + secret.len()));
+            }
+            let text = tail.text.as_bytes();
+            let starts = (TELLING_START..secret.len()).rev();
+            open = open.max(
+                starts
+                    .take_while(|length| *length > open)
+                    .find(|length| text.ends_with(&secret.as_bytes()[..*length]))
+                    .unwrap_or(0),
+            );
+        }
+        if open > 0 {
+            let start = tail.text.len() - open;
+            found.open_from = tail.lines.iter().rfind(|(_, at)| *at <= start).map(|(id, _)| *id);
+        }
+        tail.forget(secrets().map(String::len).max().unwrap_or(0));
+        found
+    }
+}
+
+impl Tail {
+    fn parts(&self, secret: Range<usize>) -> Vec<(u64, Range<usize>)> {
+        let ends = self.lines.iter().skip(1).map(|(_, start)| *start);
+        self.lines
+            .iter()
+            .zip(ends.chain([self.text.len()]))
+            .filter_map(|((id, start), end)| {
+                let part = secret.start.max(*start)..secret.end.min(end);
+                (!part.is_empty()).then(|| (*id, part.start - start..part.end - start))
+            })
+            .collect()
+    }
+
+    /// Drops the lines that no secret can reach any more.
+    fn forget(&mut self, longest: usize) {
+        while let [_, (_, next), ..] = self.lines[..]
+            && self.text.len() - next >= longest
+        {
+            self.text.drain(..next);
+            self.lines.remove(0);
+            for (_, start) in &mut self.lines {
+                *start -= next;
+            }
+        }
+    }
+}
+
+/// `line` without the parts that [`Seams`] found.
+pub fn hide(line: &str, mut parts: Vec<Range<usize>>) -> String {
+    parts.sort_by_key(|part| part.start);
+    let mut shown = String::with_capacity(line.len());
+    let mut at = 0;
+    for part in parts {
+        if part.start >= at {
+            shown.push_str(&line[at..part.start]);
+            shown.push_str(REDACTED);
+        }
+        at = at.max(part.end);
+    }
+    shown.push_str(&line[at..]);
+    shown
+}
+
 fn urlencoding_decode(value: &str) -> Result<String, std::string::FromUtf8Error> {
     let bytes = value.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
@@ -161,6 +276,38 @@ mod tests {
             redactor.redact(&redactor.redact("apple-pie-123 banana-split-9")),
             "[redacted] [redacted]"
         );
+    }
+
+    #[test]
+    fn a_secret_in_pieces_is_found_across_lines_of_the_same_process() {
+        let redactor = Redactor::for_environment("TOKEN=abcdef-123456");
+        let mut seams = Seams::default();
+        let mut next = |process, id, line| seams.next(process, id, line, &redactor);
+
+        assert_eq!(next("web", 1, "ordinary"), Seam::default());
+        assert_eq!(next("web", 2, "key abcdef").open_from, Some(2));
+        // Another process writes in between.
+        assert_eq!(next("worker", 3, "-123456"), Seam::default());
+        let middle = next("web", 4, "-12");
+        assert_eq!((middle.hide.as_slice(), middle.open_from), (&[][..], Some(2)));
+        let end = next("web", 5, "3456 done");
+        assert_eq!(end.hide, [(2, 4..10), (4, 0..3), (5, 0..4)]);
+        assert_eq!(end.open_from, None);
+
+        assert_eq!(hide("key abcdef", vec![end.hide[0].1.clone()]), "key [redacted]");
+        assert_eq!(hide("3456 done", vec![end.hide[2].1.clone()]), "[redacted] done");
+        assert_eq!(hide("abcdef", vec![2..4, 0..3]), "[redacted]ef");
+    }
+
+    #[test]
+    fn a_seam_never_splits_a_letter() {
+        let redactor = Redactor::for_environment("TOKEN=ключ-от-сейфа");
+        let mut seams = Seams::default();
+        let first = "🐈🐈 ключ-от";
+        assert_eq!(seams.next("web", 1, first, &redactor).open_from, Some(1));
+        let end = seams.next("web", 2, "-сейфа🐈", &redactor);
+        assert_eq!(hide(first, vec![end.hide[0].1.clone()]), "🐈🐈 [redacted]");
+        assert_eq!(hide("-сейфа🐈", vec![end.hide[1].1.clone()]), "[redacted]🐈");
     }
 
     #[test]

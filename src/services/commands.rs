@@ -345,6 +345,20 @@ exec journalctl --no-pager -o json -n {lines} --quiet --output-fields=MESSAGE,_S
     }
 }
 
+/// Follows a site's log. Start it with [`Runner::follow`](sokmo_engine::Runner::follow): it ends with its input.
+pub fn follow_journal(site: &SiteTarget, kind: DaemonKind, lines: u32, after: Option<&str>) -> RemoteCommand {
+    let source = journal_source(kind);
+    let cursor = after.map(|cursor| format!(" {}", quote(cursor))).unwrap_or_default();
+    RemoteCommand {
+        key: "site.journal.follow".to_owned(),
+        script: format!("{HELPER} journal {} {source} {lines} follow{cursor}", site.id),
+        display: format!("journalctl {source} --follow"),
+        stdin: None,
+        // The agent ends first.
+        timeout: sokmo_engine::agent::follow::LONGEST + Duration::from_secs(60),
+    }
+}
+
 fn units(site: &SiteTarget, kind: DaemonKind) -> laravel::Result<Vec<String>> {
     match kind {
         DaemonKind::Web => Ok(vec![site.web_unit()]),

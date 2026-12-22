@@ -423,6 +423,8 @@ export interface SiteShowPageProps {
     failed_build?: FailedBuild | null;
     deployments: DeploymentRow[];
     daemons: Daemon[];
+    /** Whether the server's agent can follow a log, so the Logs tab gets it as one stream. */
+    live_logs?: boolean;
     /** The last 60 health checks, oldest first. */
     pulse: HealthCheck[];
     answers_day: SiteAnswerTimes;

@@ -10,8 +10,8 @@ use crate::http::handlers::{
     github_settings, invitations, oauth, overview, owner_setup, panel_releases, panel_updates, passkey_sessions,
     passkeys, project_hints, projects, remembered_devices, search, server_agents, server_host_keys, server_maintenance,
     server_metric_limits, server_projects, server_provisions, server_root_keys, servers, sessions, settings,
-    site_backups, site_deployments, site_environments, site_favicons, site_logs, site_projects, site_queue,
-    site_restarts, site_rollbacks, site_setups, site_sources, site_ssh_keys, site_storage, sites, ssh_keys,
+    site_backups, site_deployments, site_environments, site_favicons, site_log_streams, site_logs, site_projects,
+    site_queue, site_restarts, site_rollbacks, site_setups, site_sources, site_ssh_keys, site_storage, sites, ssh_keys,
     storage_connection_tests, storage_connections, team_invitations, team_members, team_switches, teams, two_factor,
     two_factor_challenges,
 };
@@ -174,6 +174,10 @@ pub fn routes(route: &mut Router) {
         route
             .get("/sites/{site}/logs", site_logs::index)
             .middleware(Throttle::per_minute(60).bucket("site-logs"));
+        route
+            .get("/sites/{site}/logs/stream", site_log_streams::show)
+            .without_middleware::<crate::http::middleware::HandleInertiaRequests>()
+            .middleware(Throttle::per_minute(60).bucket("site-log-streams"));
         route.put("/sites/{site}", sites::update);
         route
             .middleware(Throttle::per_minute(30).bucket("site-domain-checks"))

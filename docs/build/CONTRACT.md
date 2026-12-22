@@ -59,7 +59,7 @@ Shared props on every page: `auth.user {id, name, email}`, `team {id, name}`, `f
 | `Servers/Show` | GET /servers/{server} | `server`, `steps[] {position, label, status, duration_ms?}`, `sites[]` |
 | `Sites/Index` | GET /sites | `sites[] {id, domain, runtime, server_name, status, release_sha?, last_deploy_at?, response_ms?}` |
 | `Sites/Create` | GET /sites/create | `servers[] {id, name}` |
-| `Sites/Show` | GET /sites/{site} | `site`, `deployments[] {id, sha, message, trigger, actor, status, duration_ms?, created_at}`, `daemons[] {kind, unit_name, status}`, `pulse[] {status_code, response_ms, checked_at}` (last 60), `releases_kept`, `failed_build?` (the newest build that failed on GitHub and has no newer release: `{site {id, name}, sha, message, reason: "failed"\|"timed_out"\|"not_started", url, failed_at, live_sha?, live_unknown}`) |
+| `Sites/Show` | GET /sites/{site} | `site`, `deployments[] {id, sha, message, trigger, actor, status, duration_ms?, created_at}`, `daemons[] {kind, unit_name, status}`, `live_logs` (the agent can follow a log), `pulse[] {status_code, response_ms, checked_at}` (last 60), `releases_kept`, `failed_build?` (the newest build that failed on GitHub and has no newer release: `{site {id, name}, sha, message, reason: "failed"\|"timed_out"\|"not_started", url, failed_at, live_sha?, live_unknown}`) |
 | `Sites/Environment` | GET /sites/{site}/environment | `site`, `keys[] {key, masked}` (values never sent) |
 | `Deployments/Index` | GET /deployments?site=&result=&cursor= | `active[]` (running, then waiting; first page only), `failed_builds[]` (as on `Sites/Show`; first page only, without a filter or with `failed`), `deployments[]` (finished, newest first): `{id, site {id, name, domain, branch, runtime, favicon_url?}, sha, message, trigger, actor, status, restored_healthy?, serving, started_at?, duration_ms?, created_at}`, `newer_page?`, `older_page?`, `filters {site?, result?}` |
 | `Deployments/Show` | GET /deployments/{deployment} | `deployment`, `site`, `steps[]`, `log[] {t, msg, kind: "info"|"warn"|"err"|"ok"}`, `cause?`, `newest`, and for the newest deploy when it failed: `rollback_sha?`, `env_keys[]` (names only) |
@@ -68,13 +68,22 @@ Shared props on every page: `auth.user {id, name, email}`, `team {id, name}`, `f
 | `Audit/Index` | GET /audit | `entries[] {id, actor_type, actor_name, action, target, result, created_at}` |
 | `Error` | errors | `status` |
 
+Site logs, `source` is `web`, `worker` or `scheduler`:
+
+- `GET /sites/{site}/logs?source=&lines=&since=`: `{lines[] {t, msg}, cursor?, missing}`.
+- `GET /sites/{site}/logs/stream?source=&after=`: server-sent events for as long as the page listens. `after` or `Last-Event-ID` is the last entry the page has.
+  - `lines`: `{lines[] {t, msg}, skipped, start: "gone"|"behind"|null}`, with the entry's cursor as event ID. `start` means that the page begins again from these lines.
+  - `state`: `{state: "opening"|"live"|"silent"|"unreadable"|"missing", waiting, partial}`.
+  - `end`: `{reason: "renew"|"access"|"removed"|"agent"|"limit-logs"|"limit-person"}`. Only after `renew` the page opens the next stream by itself; after `access` it asks why.
+  - With `probe=1` it answers 204 after the same checks, because an `EventSource` cannot see why a stream did not open.
+
 Form posts: `POST /login`, `POST /logout`, `POST /servers`, `POST /sites`, `POST /sites/{site}/deploy`, `POST /sites/{site}/rollback`, `POST /sites/{site}/environment`, `POST /agents/tokens`, `DELETE /agents/tokens/{token}`.
 
 ## Crate interfaces (crate agents own; backend wires later)
 
 - **sokmo-engine** exposes:
   - `ProvisionPlan` (7 steps: connect, packages, sokmo user, SSH keys only, PostgreSQL (17, 18 or 19), firewall, Caddy) and `DeployPlan` (8 steps: download, link shared, migrate, switch current, restart, schedule:interrupt, health check, rollback-if-failed). Both are built from plain structs: `ServerTarget {host, port, user, key_path}` and `SiteTarget {domain, runtime, binary_name, base_dir, port, health_path}`.
-  - A `Runner` trait: run a remote command over SSH and stream its output lines.
+  - A `Runner` trait: run a remote command over SSH and stream its output lines. `follow` starts a command that goes on; its input stays open and ends with the panel.
   - `run_deploy(plan, runner, observer) -> DeployOutcome`, where the `observer` callback receives step updates.
 - **sokmo-mcp** exposes an `rmcp` server built over a `PanelApi` trait (async methods: list_servers, list_sites, site_status, deploy_log, app_log, deploy_site, rollback_site, restart_daemon), plus `authorize(token_scope, tool) -> bool`. It ships an in-memory `PanelApi` for tests and returns a hyper/tower service that can be mounted at `/mcp`.
 - **sokmo-github** exposes webhook signature verification (`X-Hub-Signature-256`), push-event parsing, the GitHub App manifest JSON builder, app JWT creation (RS256), the installation-token exchange (HTTP client behind a trait), and the Actions-artifact download URL lookup.
