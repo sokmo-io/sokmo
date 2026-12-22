@@ -140,6 +140,15 @@ async fn a_row_has_the_site_the_commit_and_the_run(app: Application) -> laravel:
         .equals("deployments.0.serving", false)
         .equals("deployments.1.serving", true)
         .equals("deployments.2.serving", false);
+
+    // A deploy can fail after its release went live.
+    deploy(&site, &releases[1], DeploymentStatus::Failed, start.plus(3.minutes())).await?;
+    open(&app, &user, "/deployments")
+        .await
+        .assert_inertia()
+        .equals("deployments.0.status", "failed")
+        .equals("deployments.0.serving", true)
+        .equals("deployments.2.serving", false);
     Ok(())
 }
 

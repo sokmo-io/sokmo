@@ -244,8 +244,8 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(filters): Que
     ))
 }
 
-/// Which of these deploys put the release their site serves now in place: the newest successful
-/// deploy of that release.
+/// Which of these deploys put their site's current release in place. A failed deploy counts: its
+/// release can still be the one `current` points to.
 async fn serving_deployments(deployments: &[Deployment]) -> laravel::Result<HashSet<u64>> {
     let sites: HashSet<i64> = deployments
         .iter()
@@ -259,7 +259,7 @@ async fn serving_deployments(deployments: &[Deployment]) -> laravel::Result<Hash
         "SELECT live.id FROM sites
          CROSS JOIN LATERAL (
             SELECT id FROM deployments
-            WHERE site_id = sites.id AND release_id = sites.current_release_id AND status = 'succeeded'
+            WHERE site_id = sites.id AND release_id = sites.current_release_id AND status IN ('succeeded', 'failed')
             ORDER BY id DESC LIMIT 1
          ) AS live
          WHERE sites.id IN ({...sites})"

@@ -40,7 +40,7 @@ export function releaseLook(
     if (state === 'live') return { state, word: 'Serving', tone: 'ok' };
     if (state === 'shipped') return { state, word: 'Shipped', tone: 'neutral' };
     const look = deploymentLook(deployment);
-    return { state, word: look.label, tone: look.tone };
+    return { state, word: live && state === 'failed' ? 'Failed · current' : look.label, tone: look.tone };
 }
 
 // The mark's own geometry (Logo.tsx), in a 48 x 48 box.
