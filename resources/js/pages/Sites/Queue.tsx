@@ -5,11 +5,15 @@ import { ConfirmButton } from '@/components/Actions';
 import { StatusBadge } from '@/components/Badge';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
+import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
 import { Banner } from '@/components/FormAlert';
 import { Time } from '@/components/Time';
 import { Unknown } from '@/components/Unknown';
 import { formatDuration, formatNumber } from '@/lib/format';
 import { useLivePoll } from '@/hooks/useLivePoll';
+import { useTableSort } from '@/hooks/useTableSort';
+import { cn } from '@/lib/cn';
+import { sortRows } from '@/lib/sort';
 import { lookFor, processStatus } from '@/lib/status';
 import type { Daemon, SiteDetail } from '@/types/models';
 import type { QueueStatus } from '@/types/pages';
@@ -64,6 +68,27 @@ export function WorkerDetail({ daemon, site, states }: { daemon: Daemon; site: S
     );
 }
 
+type QueueRow = QueueStatus['queues'][number];
+type FailedJob = QueueStatus['failed'][number];
+
+const queueColumns: Array<Column<QueueRow>> = [
+    { key: 'queue', label: 'Queue', width: 'minmax(0, 1fr)', value: (row) => row.queue },
+    { key: 'pending', label: 'Pending', width: '5.5rem', align: 'right', value: (row) => row.pending },
+    { key: 'oldest', label: 'Oldest', width: '5.5rem', align: 'right', value: (row) => row.oldest_seconds },
+    { key: 'running', label: 'Running', width: '5.5rem', align: 'right', value: (row) => row.reserved },
+    { key: 'failed', label: 'Failed', width: '5.5rem', align: 'right', value: (row) => row.failed },
+];
+
+// The server sends the latest 50, so the heads do not sort: a sort would leave out the older ones.
+const failedColumns: Array<Column<FailedJob>> = [
+    { key: 'job', label: 'Job', width: 'minmax(0, 1fr)' },
+    { key: 'queue', label: 'Queue', width: '8rem' },
+    { key: 'when', label: 'Failed at', width: '8.5rem' },
+    { key: 'actions', label: 'Actions', width: '8.5rem', quiet: true },
+    // Its cell takes a line of its own under the others.
+    { key: 'error', label: 'Error', width: '', className: 'sr-only absolute!' },
+];
+
 const queueProps = ['queue_status', 'worker_states', 'daemons', 'site', 'can_deploy'];
 
 interface QueueProps {
@@ -78,6 +103,7 @@ export function QueuePanel({ site, worker, states, status, canDeploy }: QueuePro
     const [running, setRunning] = useState<string | null>(null);
     const busy = running !== null;
     const [error, setError] = useState<string>();
+    const [sorting, setSorting] = useTableSort('sokmo:queues-sort', queueColumns);
     useEffect(() => {
         router.reload({ only: queueProps });
     }, [site.id]);
@@ -131,18 +157,28 @@ export function QueuePanel({ site, worker, states, status, canDeploy }: QueuePro
             ) : (
                 <>
                     <Card as="section">
-                        <CardHeader title="Jobs by queue" />
-                        <ul className="mx-4 mb-3 divide-y divide-line">
-                            {status.queues.length === 0 && (
-                                <li className="py-2 text-fg-muted">No jobs in any queue.</li>
-                            )}
-                            {status.queues.map((row, index) => (
-                                <li
-                                    key={index}
-                                    className="flex flex-col gap-2 py-2 sm:flex-row sm:items-center sm:justify-between"
-                                >
-                                    <code className="[overflow-wrap:anywhere]">{row.queue}</code>
-                                    <dl className="grid shrink-0 grid-cols-2 gap-2 sm:w-96 sm:grid-cols-4 sm:text-right">
+                        <CardHeader id="queues-title" title="Jobs by queue" />
+                        {status.queues.length === 0 ? (
+                            <p className="px-4 pb-4 text-fg-muted">No jobs in any queue.</p>
+                        ) : (
+                            <DataTable
+                                labelledBy="queues-title"
+                                columns={queueColumns}
+                                stack="36rem"
+                                sorting={sorting}
+                                onSort={setSorting}
+                            >
+                                {sortRows(status.queues, queueColumns, sorting).map((row) => (
+                                    <Row
+                                        key={status.queues.indexOf(row)}
+                                        className={cn(
+                                            'items-center py-2.5 @max-[36rem]:grid @max-[36rem]:grid-cols-2 @max-[36rem]:gap-y-1.5',
+                                            columnsFrom['36rem'],
+                                        )}
+                                    >
+                                        <Cell head className="@max-[36rem]:col-span-2">
+                                            <code className="[overflow-wrap:anywhere]">{row.queue}</code>
+                                        </Cell>
                                         <Count label="Pending" value={row.pending} />
                                         <Count
                                             label="Oldest"
@@ -156,13 +192,14 @@ export function QueuePanel({ site, worker, states, status, canDeploy }: QueuePro
                                         />
                                         <Count label="Running" value={row.reserved} />
                                         <Count label="Failed" value={row.failed} />
-                                    </dl>
-                                </li>
-                            ))}
-                        </ul>
+                                    </Row>
+                                ))}
+                            </DataTable>
+                        )}
                     </Card>
                     <Card as="section">
                         <CardHeader
+                            id="failed-title"
                             title="Failed jobs"
                             description={status.failed.length === 50 ? 'Latest 50' : undefined}
                             actions={
@@ -194,53 +231,63 @@ export function QueuePanel({ site, worker, states, status, canDeploy }: QueuePro
                                 )
                             }
                         />
-                        <ul className="mx-4 mb-3 divide-y divide-line">
-                            {status.failed.length === 0 && <li className="py-2 text-fg-muted">No failed jobs.</li>}
-                            {status.failed.map((job, index) => (
-                                <li
-                                    key={job.job_id || index}
-                                    className="flex flex-wrap items-start justify-between gap-2 py-3"
-                                >
-                                    <div className="min-w-0 flex-1 basis-60 [overflow-wrap:anywhere]">
-                                        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                        {status.failed.length === 0 ? (
+                            <p className="px-4 pb-4 text-fg-muted">No failed jobs.</p>
+                        ) : (
+                            <DataTable labelledBy="failed-title" columns={failedColumns} stack="44rem">
+                                {status.failed.map((job, index) => (
+                                    <Row
+                                        key={job.job_id || index}
+                                        className={cn(
+                                            'items-center gap-y-1 py-3 @max-[44rem]:flex @max-[44rem]:flex-wrap',
+                                            columnsFrom['44rem'],
+                                        )}
+                                    >
+                                        <Cell head className="[overflow-wrap:anywhere] @max-[44rem]:w-full">
                                             <code>{job.name}</code>
-                                            <span className="text-fg-muted">{job.queue}</span>
-                                            <Time className="text-xs text-fg-muted" at={job.failed_at} mode="date" />
-                                        </div>
-                                        <details className="mt-1 text-xs">
-                                            <summary className="cursor-pointer text-danger-fg">
-                                                {job.error.split(/\r?\n/, 1)[0] || 'Show error'}
-                                            </summary>
-                                            <pre className="mt-2 max-h-72 overflow-y-auto rounded-md bg-subtle p-3 whitespace-pre-wrap">
-                                                {job.error}
-                                            </pre>
-                                        </details>
-                                    </div>
-                                    {canDeploy && job.job_id && (
-                                        <div className="flex gap-2">
-                                            <Button
-                                                size="sm"
-                                                variant="default"
-                                                disabled={busy && running !== `retry ${job.job_id}`}
-                                                loading={running === `retry ${job.job_id}`}
-                                                onClick={() => run('retry', job.job_id)}
-                                            >
-                                                Retry
-                                            </Button>
-                                            <Button
-                                                size="sm"
-                                                variant="danger"
-                                                disabled={busy && running !== `forget ${job.job_id}`}
-                                                loading={running === `forget ${job.job_id}`}
-                                                onClick={() => run('forget', job.job_id)}
-                                            >
-                                                Delete
-                                            </Button>
-                                        </div>
-                                    )}
-                                </li>
-                            ))}
-                        </ul>
+                                        </Cell>
+                                        <Cell className="text-fg-muted [overflow-wrap:anywhere]">{job.queue}</Cell>
+                                        <Cell className="text-xs text-fg-muted">
+                                            <Time at={job.failed_at} mode="date" />
+                                        </Cell>
+                                        <Cell className="flex justify-end gap-2 @max-[44rem]:order-1 @max-[44rem]:w-full @max-[44rem]:justify-start @max-[44rem]:empty:hidden">
+                                            {canDeploy && job.job_id && (
+                                                <>
+                                                    <Button
+                                                        size="sm"
+                                                        variant="default"
+                                                        disabled={busy && running !== `retry ${job.job_id}`}
+                                                        loading={running === `retry ${job.job_id}`}
+                                                        onClick={() => run('retry', job.job_id)}
+                                                    >
+                                                        Retry
+                                                    </Button>
+                                                    <Button
+                                                        size="sm"
+                                                        variant="danger"
+                                                        disabled={busy && running !== `forget ${job.job_id}`}
+                                                        loading={running === `forget ${job.job_id}`}
+                                                        onClick={() => run('forget', job.job_id)}
+                                                    >
+                                                        Delete
+                                                    </Button>
+                                                </>
+                                            )}
+                                        </Cell>
+                                        <Cell className="col-span-full @max-[44rem]:w-full">
+                                            <details className="text-xs [overflow-wrap:anywhere]">
+                                                <summary className="cursor-pointer text-danger-fg">
+                                                    {job.error.split(/\r?\n/, 1)[0] || 'Show error'}
+                                                </summary>
+                                                <pre className="mt-2 max-h-72 overflow-y-auto rounded-md bg-subtle p-3 whitespace-pre-wrap">
+                                                    {job.error}
+                                                </pre>
+                                            </details>
+                                        </Cell>
+                                    </Row>
+                                ))}
+                            </DataTable>
+                        )}
                     </Card>
                 </>
             )}
@@ -250,9 +297,11 @@ export function QueuePanel({ site, worker, states, status, canDeploy }: QueuePro
 
 function Count({ label, value }: { label: string; value: ReactNode }) {
     return (
-        <div>
-            <dt className="text-xs text-fg-muted">{label}</dt>
-            <dd>{typeof value === 'number' ? formatNumber(value) : value}</dd>
-        </div>
+        <Cell className="nums flex justify-between gap-2 @min-[36rem]:justify-end">
+            <span aria-hidden="true" className="text-xs text-fg-muted @min-[36rem]:hidden">
+                {label}
+            </span>
+            {typeof value === 'number' ? formatNumber(value) : value}
+        </Cell>
     );
 }

@@ -87,6 +87,9 @@ export function formatChange(value: Maybe<number>, unit: string, decimals = 0): 
 const pluralRules = new Intl.PluralRules('en');
 const listFormat = new Intl.ListFormat('en');
 
+/** Sorts names: "site 9" comes before "site 10", and case does not matter. */
+export const compareText = new Intl.Collator('en', { numeric: true, sensitivity: 'base' }).compare;
+
 /** "memory", "memory and disk", "CPU load, memory, and disk". */
 export function formatList(names: string[]): string {
     return listFormat.format(names);

@@ -11,6 +11,12 @@ Every page fits a 320 px phone and a page zoomed to 400% without scrolling sidew
 with a finger, also on a tablet or a laptop with a touch screen, long names wrap on a phone instead of being cut off, and
 a phone on its side keeps more room for the page.
 
+Sort sites, access tokens, agent tools, environment keys and queues by their column names: once for ascending, again for
+descending, a third time for the page's own order. `site 9` comes before `site 10`, empty values stay last, and the
+browser remembers your choice. The column names of a long table stay on the screen while you scroll, and screen readers
+read them with each value. On Sites, drag the edge of Last deploy or Server to see long names in full, or use the arrow
+keys; the deploy and log buttons no longer wait for the mouse. A new access token has "Select all" for its sites.
+
 Connecting an MCP client ends on a clear page. After Allow, Sokmo shows the app, the workspace and the access it got, then
 takes you back to the app. The Agents page follows it without a reload: waiting for the app, connected with a few questions
 to try first, or not finished in time with the way to start again.

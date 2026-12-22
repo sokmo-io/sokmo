@@ -10,6 +10,7 @@ import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Checkbox } from '@/components/Checkbox';
 import { LineChart } from '@/components/charts';
+import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
 import { Dialog } from '@/components/Dialog';
 import { SCOPES, rank, ScopePicker } from '@/components/ScopePicker';
 import { Field, Select, TextInput, ValidationMessage } from '@/components/Field';
@@ -20,8 +21,10 @@ import { useNewIds } from '@/hooks/useChanges';
 import { useFlash } from '@/hooks/useFlash';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { usePersistentChoice } from '@/hooks/usePersistentChoice';
+import { useTableSort } from '@/hooks/useTableSort';
 import { cn } from '@/lib/cn';
 import { formatNumber, plural } from '@/lib/format';
+import { sortRows, timeValue } from '@/lib/sort';
 import type { AccessToken, McpTool, TokenScope } from '@/types/models';
 import type { AgentsIndexPageProps, ConnectedApp, SiteChoice } from '@/types/pages';
 
@@ -65,6 +68,7 @@ export default function AgentsIndex({ grants, tokens, sites, mcp_url, tools, can
     const formRef = useRef<HTMLFormElement>(null);
     const newTokenRef = useRef<HTMLHeadingElement>(null);
     const focusError = useFocusFirstError(formRef, form.errors);
+    const [sorting, setSorting] = useTableSort('sokmo:tokens-sort', tokenColumns);
     const [revoking, setRevoking] = useState<string | null>(null);
     const [revokeError, setRevokeError] = useState<string | null>(null);
     // Signing in covers most clients; a token is for CI and scripts, so its form opens on request.
@@ -294,8 +298,15 @@ export default function AgentsIndex({ grants, tokens, sites, mcp_url, tools, can
                         </p>
                     )
                 ) : (
-                    <ul className="flex flex-col px-2 pb-2">
-                        {tokens.map((token) => (
+                    <DataTable
+                        labelledBy="tokens-title"
+                        columns={canManage ? tokenColumns : readOnlyTokenColumns}
+                        stack="50rem"
+                        sorting={sorting}
+                        onSort={setSorting}
+                        order="newest first"
+                    >
+                        {sortRows(tokens, tokenColumns, sorting).map((token) => (
                             <TokenRow
                                 key={token.id}
                                 token={token}
@@ -311,7 +322,7 @@ export default function AgentsIndex({ grants, tokens, sites, mcp_url, tools, can
                                 }
                             />
                         ))}
-                    </ul>
+                    </DataTable>
                 )}
             </Card>
             <Card as="section" aria-labelledby="mcp-label">
@@ -438,6 +449,21 @@ function SiteAccess({
                     aria-label="Chosen sites"
                     className="ui-enter max-h-56 overflow-y-auto rounded-md border border-line p-1"
                 >
+                    {sites.length > 1 && (
+                        <li className="mb-1 border-b border-line-muted pb-1">
+                            <label className="flex min-h-8 cursor-pointer items-center gap-2.5 rounded-[5px] px-2 transition-colors duration-[120ms] hover:bg-hover pointer-coarse:min-h-10">
+                                <Checkbox
+                                    checked={value.length === sites.length}
+                                    indeterminate={value.length > 0 && value.length < sites.length}
+                                    onCheckedChange={(checked) => onChange(checked ? sites.map((site) => site.id) : [])}
+                                />
+                                <span className="text-[12px] text-fg">Select all</span>
+                                <span className="num ml-auto text-[11px] text-fg-muted">
+                                    {value.length} of {sites.length}
+                                </span>
+                            </label>
+                        </li>
+                    )}
                     {sites.map((site) => (
                         <li key={site.id}>
                             <label className="flex min-h-8 cursor-pointer items-center gap-2.5 rounded-[5px] px-2 transition-colors duration-[120ms] hover:bg-hover pointer-coarse:min-h-10">
@@ -478,32 +504,62 @@ function TokenSites({ sites }: { sites: string[] }) {
     );
 }
 
-/** One token as E's agent row: a glyph tile, the mono name and scope chip, what it did last, when, and Revoke. */
+const callsFrom = '@max-[58rem]:hidden';
+
+const tokenColumns: Array<Column<AccessToken>> = [
+    { key: 'name', label: 'Token', width: 'minmax(0, 1fr)', value: (token) => token.name },
+    { key: 'calls', label: 'Calls, 14 days', width: '7rem', className: callsFrom },
+    { key: 'used', label: 'Last used', width: '8rem', value: (token) => timeValue(token.last_used_at) },
+    { key: 'made', label: 'Created', width: '8rem', value: (token) => timeValue(token.created_at) },
+    { key: 'expires', label: 'Expires', width: '8rem', value: (token) => timeValue(token.expires_at) },
+    { key: 'actions', label: 'Actions', width: '4rem', quiet: true },
+];
+const readOnlyTokenColumns = tokenColumns.slice(0, -1);
+
+/** What a value is, where the column heads are not shown. */
+function StackedLabel({ children }: { children: string }) {
+    return (
+        <span aria-hidden="true" className="text-fg-subtle @min-[50rem]:hidden">
+            {children}:{' '}
+        </span>
+    );
+}
+
+/** One token: its name, scope and sites, how much it was used, its dates, and Revoke. */
 function TokenRow({ token, revoke }: { token: AccessToken; revoke: ReactNode }) {
     const calls = token.calls_per_day.length > 0 ? token.calls_per_day : null;
     const recent = token.last_used_at ? Date.now() - new Date(token.last_used_at).getTime() < 3600_000 : false;
+    const expired = Boolean(token.expires_at) && Date.parse(token.expires_at!) <= Date.now();
     return (
-        <li className="ui-lift relative flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md px-2 py-2.5 hover:bg-hover [&+&]:before:absolute [&+&]:before:inset-x-2 [&+&]:before:top-0 [&+&]:before:h-px [&+&]:before:bg-line">
-            <span
-                aria-hidden="true"
-                className={cn(
-                    'grid size-7 shrink-0 place-items-center rounded-md border',
-                    recent ? 'border-transparent bg-accent-muted text-accent-fg' : 'border-line bg-raised text-fg-2',
-                )}
-            >
-                <Token size={14} />
-            </span>
-            <span className="flex min-w-0 flex-[1_1_180px] max-lg:basis-[calc(100%-2.5rem)] flex-col gap-[3px]">
-                <span className="flex min-w-0 items-center gap-2">
-                    <span className="lg:truncate font-mono text-[12.5px] font-medium text-fg" title={token.name}>
-                        {token.name}
-                    </span>
-                    <Scope scope={token.scope} />
+        <Row
+            className={cn(
+                'min-h-14 items-center py-2.5 font-mono text-[11px] text-fg-muted transition-colors duration-100 hover:bg-hover',
+                '@max-[50rem]:flex @max-[50rem]:flex-wrap @max-[50rem]:gap-y-1 @max-[50rem]:pl-14',
+                columnsFrom['50rem'],
+            )}
+        >
+            <Cell head className="flex items-center gap-3 @max-[50rem]:-ml-10 @max-[50rem]:flex-[1_1_calc(100%-6rem)]">
+                <span
+                    aria-hidden="true"
+                    className={cn(
+                        'grid size-7 shrink-0 place-items-center rounded-md border',
+                        recent
+                            ? 'border-transparent bg-accent-muted text-accent-fg'
+                            : 'border-line bg-raised text-fg-2',
+                    )}
+                >
+                    <Token size={14} />
                 </span>
-                {token.sites && <TokenSites sites={token.sites} />}
-            </span>
-            {calls && (
-                <span className="w-24 shrink-0 max-lg:hidden">
+                <span className="flex min-w-0 flex-col gap-[3px]">
+                    <span className="flex min-w-0 items-center gap-2">
+                        <span className="text-[12.5px] font-medium text-fg [overflow-wrap:anywhere]">{token.name}</span>
+                        <Scope scope={token.scope} />
+                    </span>
+                    {token.sites && <TokenSites sites={token.sites} />}
+                </span>
+            </Cell>
+            <Cell className={callsFrom}>
+                {calls && (
                     <LineChart
                         points={calls.map((day) => ({
                             v: day.count,
@@ -514,40 +570,41 @@ function TokenRow({ token, revoke }: { token: AccessToken; revoke: ReactNode }) 
                         tone="neutral"
                         yMin={0}
                     />
-                </span>
-            )}
-            <span className="flex shrink-0 flex-col items-end gap-[3px] text-right font-mono text-[11px] text-fg-muted max-lg:ml-10 max-lg:items-start max-lg:text-left">
-                <span className={cn(recent && 'text-accent-fg')}>
-                    {token.last_used_at ? (
-                        <>
-                            {recent && (
-                                <Tip text="Used in the last hour">
-                                    <span
-                                        role="img"
-                                        aria-label="Recent activity"
-                                        className="mr-1.5 inline-block size-1.5 rounded-full bg-current align-middle"
-                                    />
-                                </Tip>
-                            )}
-                            <Time at={token.last_used_at} prefix="used " />
-                        </>
-                    ) : (
-                        'never used'
-                    )}
-                </span>
-                <Time at={token.created_at} mode="date" prefix="made " className="text-fg-subtle" />
-                {token.expires_at ? (
-                    <Time
-                        at={token.expires_at}
-                        mode="date"
-                        prefix={Date.parse(token.expires_at) <= Date.now() ? 'expired ' : 'expires '}
-                    />
-                ) : (
-                    'never expires'
                 )}
-            </span>
-            <div className="ml-auto">{revoke}</div>
-        </li>
+            </Cell>
+            <Cell className={cn('@max-[50rem]:order-2', recent && 'text-accent-fg')}>
+                <StackedLabel>Last used</StackedLabel>
+                {token.last_used_at ? (
+                    <>
+                        {recent && (
+                            <Tip text="Used in the last hour">
+                                <span
+                                    role="img"
+                                    aria-label="Recent activity"
+                                    className="mr-1.5 inline-block size-1.5 rounded-full bg-current align-middle"
+                                />
+                            </Tip>
+                        )}
+                        <Time at={token.last_used_at} />
+                    </>
+                ) : (
+                    'Never'
+                )}
+            </Cell>
+            <Cell className="@max-[50rem]:order-2">
+                <StackedLabel>Created</StackedLabel>
+                <Time at={token.created_at} mode="date" />
+            </Cell>
+            <Cell className={cn('@max-[50rem]:order-2', expired && 'text-danger-fg')}>
+                <StackedLabel>Expires</StackedLabel>
+                {token.expires_at ? (
+                    <Time at={token.expires_at} mode="date" prefix={expired ? 'Expired ' : undefined} />
+                ) : (
+                    'Never'
+                )}
+            </Cell>
+            {revoke && <Cell className="flex justify-end @max-[50rem]:order-1 @max-[50rem]:ml-auto">{revoke}</Cell>}
+        </Row>
     );
 }
 
@@ -773,8 +830,15 @@ function ConnectClient({ url }: { url: string }) {
 
 // ----------------------------------------------------------------- tool matrix
 
+const toolColumns: Array<Column<McpTool>> = [
+    { key: 'tool', label: 'Tool', width: '16.5rem', value: (tool) => tool.name },
+    { key: 'does', label: 'What it does', width: 'minmax(0, 1fr)' },
+    ...SCOPES.map((scope) => ({ key: scope.value, label: scope.label, width: '3.5rem', align: 'center' as const })),
+];
+
 /** Each MCP tool against the three scopes: a ✓ where a token of that scope may call it. */
 function ToolMatrix({ tools }: { tools: McpTool[] }) {
+    const [sorting, setSorting] = useTableSort('sokmo:tools-sort', toolColumns);
     return (
         <Card as="section" aria-labelledby="tools-title">
             <CardHeader
@@ -783,77 +847,50 @@ function ToolMatrix({ tools }: { tools: McpTool[] }) {
                 icon="agent"
                 description="MCP tools, with the lowest token scope that may call each one."
             />
-            <div className="px-4 pb-2">
-                <ul className="divide-y divide-line-muted lg:hidden">
-                    {tools.map((tool) => (
-                        <li key={tool.name} className="py-2.5 text-xs text-fg-muted">
-                            {/* The name with the lowest scope that may call it; the description under it. */}
-                            <span className="flex items-center justify-between gap-2">
-                                <code className="font-mono text-[12px] font-medium text-fg">{tool.name}</code>
-                                <Scope scope={tool.scope} />
-                            </span>
-                            <p className="mt-0.5">{tool.description}</p>
-                        </li>
-                    ))}
-                </ul>
-                <table className="hidden w-full border-collapse text-left lg:table">
-                    <thead>
-                        <tr className="lbl border-b border-line">
-                            <th scope="col" className="py-2 pr-4 font-medium">
-                                Tool
-                            </th>
-                            <th scope="col" className="hidden py-2 pr-4 font-medium sm:table-cell">
-                                What it does
-                            </th>
-                            {SCOPES.map((scope) => (
-                                <th key={scope.value} scope="col" className="w-12 py-2 text-center font-medium sm:w-16">
-                                    {scope.label}
-                                </th>
-                            ))}
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {tools.map((tool) => (
-                            <tr
-                                key={tool.name}
-                                className="border-b border-line-muted transition-colors duration-[120ms] last:border-b-0 hover:bg-hover"
-                            >
-                                <th scope="row" className="py-2.5 pr-4 align-baseline font-normal">
-                                    <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                                        <code className="font-mono text-[12px] font-medium text-fg">{tool.name}</code>
-                                        <Scope scope={tool.scope} />
+            <DataTable
+                labelledBy="tools-title"
+                columns={toolColumns}
+                stack="44rem"
+                sorting={sorting}
+                onSort={setSorting}
+            >
+                {sortRows(tools, toolColumns, sorting).map((tool) => (
+                    <Row
+                        key={tool.name}
+                        className={cn(
+                            'items-baseline py-2.5 transition-colors duration-[120ms] hover:bg-hover',
+                            columnsFrom['44rem'],
+                            '@max-[44rem]:block',
+                        )}
+                    >
+                        <Cell head className="flex flex-wrap items-center gap-x-2 gap-y-1 @max-[44rem]:justify-between">
+                            <code className="font-mono text-[12px] font-medium text-fg">{tool.name}</code>
+                            <Scope scope={tool.scope} />
+                        </Cell>
+                        <Cell className="text-[12.5px] text-fg-muted">{tool.description}</Cell>
+                        {SCOPES.map((scope) => (
+                            // Stacked, the chip next to the name says it.
+                            <Cell key={scope.value} className="text-center @max-[44rem]:sr-only">
+                                {allows(scope.value, tool.scope) ? (
+                                    <span role="img" aria-label={`${scope.label} may call it`}>
+                                        <Check
+                                            size={14}
+                                            strokeWidth={2}
+                                            aria-hidden="true"
+                                            className="inline-block text-success-fg"
+                                        />
                                     </span>
-                                    <span className="mt-0.5 block text-[12px] text-fg-muted sm:hidden">
-                                        {tool.description}
+                                ) : (
+                                    <span className="text-fg-subtle">
+                                        <span aria-hidden="true">–</span>
+                                        <span className="sr-only">{`${scope.label} may not call it`}</span>
                                     </span>
-                                </th>
-                                <td className="hidden py-2.5 pr-4 align-baseline text-[12.5px] text-fg-muted sm:table-cell">
-                                    {tool.description}
-                                </td>
-                                {SCOPES.map((scope) => (
-                                    <td key={scope.value} className="py-2.5 text-center align-baseline">
-                                        {allows(scope.value, tool.scope) ? (
-                                            <span role="img" aria-label={`${scope.label} may call it`}>
-                                                <Check
-                                                    size={14}
-                                                    strokeWidth={2}
-                                                    aria-hidden="true"
-                                                    className="inline-block text-success-fg"
-                                                />
-                                            </span>
-                                        ) : (
-                                            <span className="text-fg-subtle">
-                                                <span aria-hidden="true">–</span>
-                                                <span className="sr-only">{`${scope.label} may not call it`}</span>
-                                            </span>
-                                        )}
-                                    </td>
-                                ))}
-                            </tr>
+                                )}
+                            </Cell>
                         ))}
-                    </tbody>
-                </table>
-            </div>
+                    </Row>
+                ))}
+            </DataTable>
         </Card>
     );
 }
