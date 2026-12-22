@@ -2,6 +2,7 @@ mod host;
 mod jobs;
 mod php;
 mod registry;
+mod release;
 mod remote_db;
 mod system;
 
@@ -107,8 +108,8 @@ fn main() -> Result<()> {
         ["update"] if data.is_empty() => return system::update(),
         _ => {}
     }
-    let _lock = host::lock("/run/sokmo-agent.lock")?;
-    let _configure = system::configure_lock()?;
+    let lock = host::lock("/run/sokmo-agent.lock")?;
+    let configure = system::configure_lock()?;
     if data.is_empty() {
         match args.as_slice() {
             ["reboot-window", "on"] => return system::reboot_window(&System, true),
@@ -143,6 +144,7 @@ fn main() -> Result<()> {
         | ["site", "remove", id]
         | ["site", "remove", id, "--drop-database"]
         | ["site", "keys", id]
+        | ["site", "release", id, _, _]
         | ["site", "pg-ca", id]
         | ["db", "create", id] => id.parse()?,
         _ => bail!("Unknown operation"),
@@ -151,7 +153,18 @@ fn main() -> Result<()> {
         ensure!(data.is_empty(), "Unexpected input");
         return unregister(&System, &records, id, args.len() == 4);
     }
-    let (record, site, _, _) = registered(&System, &records, id)?;
+    let (record, site, files, _) = registered(&System, &records, id)?;
+    if let ["site", "release", _, folder, task] = args.as_slice() {
+        ensure!(data.is_empty(), "Unexpected input");
+        let Some(command) = release::prepare(&System, &site, &files, folder, task)? else {
+            println!("The site has no release yet.");
+            return Ok(());
+        };
+        // Migrations can take minutes, and other sites must not wait for them.
+        drop((lock, configure));
+        // No message of its own: the last line is the app's, which says what went wrong.
+        std::process::exit(System.stream("/usr/bin/systemd-run", &command)?);
+    }
     if matches!(args.as_slice(), ["site", "pg-ca", _]) {
         ensure!(
             sokmo_engine::agent::valid_postgres_ca(std::str::from_utf8(&data)?),
@@ -934,6 +947,10 @@ fn remove_services(
             )?;
         }
     }
+    if files.php.is_some() {
+        // Exit 5: none is running.
+        host.run(SYSTEMCTL, &["stop", &release::unit(site)], &[], &[0, 5])?;
+    }
     // Before the web unit, or a visitor starts that again.
     if let Some(php) = &files.php
         && let Some(socket) = site.socket_unit()
@@ -1040,6 +1057,18 @@ fn systemctl(host: &impl Host, options: &[&str], units: &[String]) -> Result<()>
 }
 
 fn unit(host: &impl Host, site: &SiteTarget, verb: &str, kind: &str) -> Result<()> {
+    // Caddy can keep sending requests during a reload, and PHP reads the environment again.
+    let reload = |host| systemctl(host, &["reload-or-restart"], &[site.web_unit()]);
+    match (verb, kind) {
+        ("reload", "web") if site.php.is_some() => return reload(host),
+        ("restart", "environment") if site.php.is_some() => {
+            let mut units = site.worker_units();
+            units.push(site.scheduler_timer());
+            systemctl(host, &["restart"], &units)?;
+            return reload(host);
+        }
+        _ => {}
+    }
     let mut units = match (verb, kind) {
         (_, "web") => vec![site.web_unit()],
         (_, "workers") => site.worker_units(),

@@ -56,7 +56,7 @@ pub enum Runtime {
     Rust,
     /// Laravel for Go. Views are built into the binary; deploys also run `queue:restart`.
     Go,
-    /// Laravel PHP. The agent sets these sites up; deploys do not support them yet.
+    /// Laravel PHP. Only servers with the agent can have these sites.
     Php,
 }
 

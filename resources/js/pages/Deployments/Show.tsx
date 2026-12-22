@@ -5,20 +5,19 @@ import { useEffect, useRef, useState } from 'react';
 
 import { StatusPill } from '@/components/Badge';
 import { Button } from '@/components/Button';
-import { Card, CardHeader } from '@/components/Card';
 import { Roll } from '@/components/charts';
-import { DeployRail, type RailEvent, type RailRelease } from '@/components/deploy/DeployRail';
+import { DeploySteps, type TouchedRelease } from '@/components/deploy/DeploySteps';
 import { Elapsed } from '@/components/deploy/Elapsed';
 import { goToLines, LOG_LINES_EVENT, lineNumber, LogViewer, parseLineHash } from '@/components/deploy/LogViewer';
-import { StepTimeline } from '@/components/deploy/StepTimeline';
 import { PageHeader } from '@/components/PageHeader';
+import { SiteStoryBanner } from '@/components/SiteStoryBanner';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { cn } from '@/lib/cn';
 import { useNow } from '@/hooks/useNow';
 import { formatClock, formatDuration, plural, shortSha } from '@/lib/format';
-import { isHostKeyMismatch } from '@/lib/hostKey';
+import { deployStory, errorLine } from '@/lib/siteStory';
 import { deploymentLook, stepStatusLabel } from '@/lib/status';
-import type { DeploymentCause, DeploymentDetail, DeploymentStep, LogLine, SiteDetail } from '@/types/models';
+import type { DeploymentDetail, DeploymentStep, LogLine, SiteDetail } from '@/types/models';
 
 import type { DeploymentShowPageProps } from '@/types/pages';
 
@@ -34,30 +33,6 @@ function parse(value: string | null | undefined): Date | null {
 function lineClock(line: LogLine | undefined): string | null {
     const time = line ? formatClock(line.t) : '';
     return /^\d{2}:\d{2}:\d{2}$/.test(time) ? time : null;
-}
-
-function clockOnDay(line: LogLine | undefined, day: Date | null): Date | null {
-    const time = lineClock(line);
-    if (!line || !time || parse(line.t)) {
-        return null;
-    }
-    const [hours, minutes, seconds] = time.split(':').map(Number);
-    const millis = Number((/\d{2}:\d{2}:\d{2}\.(\d{1,3})/.exec(line.t)?.[1] ?? '0').padEnd(3, '0'));
-    const date = day ? new Date(day) : new Date();
-    date.setHours(hours, minutes, seconds, millis);
-    return date;
-}
-
-function isRollbackStep(step: DeploymentStep): boolean {
-    return step.key === 'rollback' || /roll\s*back/i.test(step.label);
-}
-
-function isSwitchStep(step: DeploymentStep): boolean {
-    return step.key === 'switch' || (!step.key && /switch|point current/i.test(step.label));
-}
-
-function isHealthStep(step: DeploymentStep): boolean {
-    return step.key === 'health_check' || step.key === 'health' || (!step.key && /health|check \//i.test(step.label));
 }
 
 /** The line the backend writes when a step ends: "<label> done in 2.4s", "<label> failed", "<label>: skipped". */
@@ -136,130 +111,8 @@ function sliceLog(steps: DeploymentStep[], log: LogLine[]): Map<number, { from: 
     return slices;
 }
 
-interface Timeline {
-    /** When the deploy began, ms since epoch. */
-    start: number | null;
-    /** When a step began, ms since epoch. */
-    startOf: (step: DeploymentStep) => number | null;
-    /** When a step ended, as the log's HH:MM:SS. */
-    endOf: (step: DeploymentStep) => string | null;
-    requested: string | null;
-}
-
-/**
- * Step times from one clock. The log's own closing lines win; otherwise the
- * steps' durations are added up from the first log line (the backend stamps
- * it with the deploy's start), so the rail and the log always agree.
- */
-function timeline(deployment: DeploymentDetail, steps: DeploymentStep[], log: LogLine[]): Timeline {
-    const started = parse(deployment.started_at) ?? parse(deployment.created_at);
-    // An ISO stamp, or a bare "17:53:24.611" read as that time on the deploy's day.
-    const firstLine = parse(log[0]?.t) ?? clockOnDay(log[0], started);
-    const start = started?.getTime() ?? null;
-    const anchor = firstLine?.getTime() ?? start;
-    const before = new Map<number, number>();
-    let elapsed = 0;
-    for (const step of steps) {
-        before.set(step.position, elapsed);
-        if (step.status !== 'pending' && step.status !== 'running') {
-            elapsed += step.duration_ms ?? 0;
-        }
-    }
-    const fromLog = (step: DeploymentStep, match: RegExp | null) => {
-        const closing = [...log].reverse().find((line) => isTerminator(line, step));
-        if (closing) {
-            return lineClock(closing);
-        }
-        const guessed = match ? [...log].reverse().find((line) => match.test(line.msg)) : undefined;
-        return lineClock(guessed);
-    };
-    return {
-        start,
-        startOf: (step) =>
-            parse(step.started_at)?.getTime() ?? (start === null ? null : start + (before.get(step.position) ?? 0)),
-        endOf: (step) => {
-            const finished = parse(step.finished_at);
-            if (finished) {
-                return formatClock(finished);
-            }
-            const match = isHealthStep(step) ? /health check failed/i : isRollbackStep(step) ? /rollback done/i : null;
-            const logged = fromLog(step, match);
-            if (logged) {
-                return logged;
-            }
-            if (anchor === null) {
-                return null;
-            }
-            return formatClock(new Date(anchor + (before.get(step.position) ?? 0) + (step.duration_ms ?? 0)));
-        },
-        requested: lineClock(log[0]) ?? (started ? formatClock(started) : null),
-    };
-}
-
-function buildEvents(
-    deployment: DeploymentDetail,
-    steps: DeploymentStep[],
-    times: Timeline,
-    live: boolean,
-): RailEvent[] {
-    const events: RailEvent[] = [];
-    const queued = deployment.status === 'queued';
-    events.push({
-        key: 'requested',
-        label: queued ? 'Queued' : 'Requested',
-        tone: queued ? 'warn' : 'ink',
-        current: queued,
-        time: times.requested,
-    });
-
-    const switchAt = steps.findIndex(isSwitchStep);
-    const swap = switchAt >= 0 ? steps[switchAt] : undefined;
-    const prepare = switchAt > 0 ? steps.slice(0, switchAt) : [];
-    const health = steps.find(isHealthStep);
-    const rollback = steps.find(isRollbackStep);
-    const failed = steps.find((step) => step.status === 'failed');
-    const running = steps.find((step) => step.status === 'running');
-
-    if (prepare.length > 0 && prepare.every((step) => step.status === 'ok')) {
-        events.push({ key: 'built', label: 'Built', tone: 'step', time: times.endOf(prepare[prepare.length - 1]) });
-    }
-    if (swap?.status === 'ok') {
-        events.push({ key: 'switched', label: 'Switched', tone: 'step', time: times.endOf(swap) });
-    }
-    if (failed) {
-        events.push({
-            key: 'failed',
-            label: failed === health ? 'Health check failed' : `${failed.label} failed`,
-            tone: 'bad',
-            time: times.endOf(failed),
-        });
-    }
-    if (health?.status === 'ok' && deployment.status === 'succeeded') {
-        events.push({ key: 'live', label: 'Live', tone: 'ok', time: times.endOf(health) });
-    }
-    if (rollback && deployment.restored_healthy === false) {
-        events.push({ key: 'rolled-back', label: 'Rolled back, still down', tone: 'bad', time: times.endOf(rollback) });
-    } else if (rollback && rollback.status === 'ok' && deployment.status === 'rolled_back') {
-        events.push({ key: 'rolled-back', label: 'Rolled back', tone: 'done', time: times.endOf(rollback) });
-    }
-    if (running) {
-        events.push({ key: 'now', label: running.label, tone: 'warn', current: true });
-    }
-    if (live) {
-        // What is still to come, hollow and without times.
-        if (swap && swap.status !== 'ok' && swap !== running) {
-            events.push({ key: 'next-switch', label: 'Switch', tone: 'pending' });
-        }
-        if (!health || (health.status !== 'ok' && health !== running)) {
-            events.push({ key: 'next-health', label: 'Health check', tone: 'pending' });
-        }
-        events.push({ key: 'next-live', label: 'Live', tone: 'pending' });
-    }
-    return events;
-}
-
 /** The releases this deploy touched, in the order the story runs. */
-function releasesFor(deployment: DeploymentDetail, site: SiteDetail): RailRelease[] {
+function releasesFor(deployment: DeploymentDetail, site: SiteDetail): TouchedRelease[] {
     const label = (commit: string, id?: number | null) =>
         shortSha(commit) + (id && site.repeated_releases?.includes(id) ? ` #${id}` : '');
     const sha = label(deployment.sha, deployment.release_id);
@@ -336,55 +189,47 @@ function releasesFor(deployment: DeploymentDetail, site: SiteDetail): RailReleas
     }
 }
 
-/**
- * The environment key a cause is about, when the text names exactly one and
- * says it is missing ("ORDER_EXPORT_BUCKET isn't set"). Anything less certain
- * returns null and the page links to the environment as a whole.
- */
-function missingEnvKey(cause: DeploymentCause): string | null {
-    const text = `${cause.summary} ${cause.detail ?? ''}`;
-    if (!/\b(isn[’']t set|is not set|not set|missing|undefined|empty|required)\b/i.test(text)) {
-        return null;
-    }
-    const keys = new Set(text.match(/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/g) ?? []);
-    return keys.size === 1 ? [...keys][0] : null;
-}
-
-/** The cause is that the team has no GitHub App, so the fix lives on the GitHub page. */
-function mentionsGitHubApp(cause: DeploymentCause): boolean {
-    return /github app/i.test(`${cause.summary} ${cause.detail ?? ''}`);
-}
-
-export default function DeploymentsShow({ deployment, site, steps, log, cause, can_deploy }: DeploymentShowPageProps) {
+export default function DeploymentsShow({
+    deployment,
+    site,
+    steps,
+    log,
+    cause,
+    newest = true,
+    rollback_sha,
+    env_keys = [],
+    can_deploy,
+}: DeploymentShowPageProps) {
     const canDeploy = can_deploy === true;
     const { manage } = usePermissions();
     const broken = deployment.status === 'failed' || deployment.status === 'rolled_back';
     const live = deployment.status === 'queued' || deployment.status === 'running';
-    const rolledBack = deployment.status === 'rolled_back';
     const look = deploymentLook(deployment);
     const ordered = [...steps].sort((a, b) => a.position - b.position);
-    const why = broken ? cause : null;
-    const outcome =
-        deployment.restored_healthy === false
-            ? 'Rolled back. The previous release is also failing.'
-            : rolledBack
-              ? deployment.restored_healthy
-                  ? 'Rolled back. The previous release is healthy.'
-                  : 'Rolled back.'
-              : deployment.cause === 'server'
-                ? 'Server problem. No rollback ran.'
-                : 'Deploy failed.';
     const now = useNow(1000, live);
-    const times = timeline(deployment, ordered, log);
+    const started = parse(deployment.started_at) ?? parse(deployment.created_at);
+    const startedAt = lineClock(log[0]) ?? (started ? formatClock(started) : null);
     const slices = sliceLog(ordered, log);
-    const events = buildEvents(deployment, ordered, times, live);
+    const line = broken ? errorLine(log, cause, ordered.find((step) => step.status === 'failed')?.key) : null;
+    const story = deployStory({
+        deployment,
+        site,
+        steps: ordered,
+        cause,
+        line,
+        newest,
+        rollbackSha: rollback_sha,
+        envKeys: env_keys,
+        canDeploy,
+        canManage: manage,
+    });
     function showStep(position: number) {
         const slice = slices.get(position);
         if (slice) goToLines({ from: lineNumber(log, slice.from), to: lineNumber(log, slice.to) });
     }
 
     // The log is the page's main content: open on wide screens. On a phone a succeeded deploy
-    // keeps it folded so the steps come first; a failed one, or a link to a line, opens it.
+    // keeps it folded; a failed one, or a link to a line, opens it.
     const [logOpen, setLogOpen] = useState(
         () =>
             deployment.status !== 'succeeded' ||
@@ -419,37 +264,22 @@ export default function DeploymentsShow({ deployment, site, steps, log, cause, c
         }
     }, [deployment.status, look.label, steps]);
 
-    useLivePoll(live, 2000, ['deployment', 'site', 'steps', 'log', 'cause', 'fleet']);
+    useLivePoll(live, 2000, [
+        'deployment',
+        'site',
+        'steps',
+        'log',
+        'cause',
+        'newest',
+        'rollback_sha',
+        'env_keys',
+        'fleet',
+    ]);
 
     useEffect(() => {
         const step = /^#step-(\d+)$/.exec(window.location.hash);
         if (step) showStep(Number(step[1]));
     }, [log]);
-
-    const stepsDone = ordered.filter((step) => step.status === 'ok').length;
-    const envKey = why ? missingEnvKey(why) : null;
-    // The cause card adds only what the steps and log don't already say.
-    const detail =
-        why?.detail &&
-        why.detail.trim() !== why.summary.trim() &&
-        !log.some((line) => line.msg.trim() === why.detail!.trim())
-            ? why.detail
-            : null;
-    // "Run migrations failed" only repeats the rail; the step's last line says why.
-    const restatesStep = Boolean(why && ordered.some((step) => why.summary.trim() === `${step.label} failed`));
-    const headline = why && restatesStep && why.detail ? why.detail : (why?.summary ?? '');
-    // The log line that shows the cause: the one naming the key or carrying the cause's words, else the first error.
-    const findEvidence = () => {
-        if (!why) {
-            return -1;
-        }
-        const said = why.detail?.trim();
-        const exact = log.findIndex((line) =>
-            envKey ? line.msg.includes(envKey) : Boolean(said) && line.msg.trim() === said,
-        );
-        return exact !== -1 ? exact : log.findIndex((line) => line.kind === 'err');
-    };
-    const evidence = findEvidence();
 
     const by =
         deployment.trigger === 'push'
@@ -461,14 +291,10 @@ export default function DeploymentsShow({ deployment, site, steps, log, cause, c
     function redeploy() {
         previewDeploy(site.id, deployment.full_sha, deployment.release_id);
     }
-    function viewLogs() {
-        setLogOpen(true);
-        requestAnimationFrame(() => document.getElementById('log-title')?.scrollIntoView());
-    }
 
     const meta = [
         by,
-        times.requested && !live ? `started ${times.requested}` : null,
+        startedAt && !live ? `started ${startedAt}` : null,
         deployment.duration_ms && !live ? `took ${formatDuration(deployment.duration_ms)}` : null,
         deployment.built_with ? `built with ${deployment.built_with}` : null,
     ].filter((part): part is string => Boolean(part));
@@ -486,10 +312,10 @@ export default function DeploymentsShow({ deployment, site, steps, log, cause, c
                     <span className="inline-flex items-center gap-2.5">
                         <StatusPill tone={look.tone}>
                             {look.label}
-                            {live && times.start !== null && (
+                            {live && started && (
                                 <>
                                     <span aria-hidden="true">·</span>
-                                    <Elapsed since={times.start} now={now} />
+                                    <Elapsed since={started.getTime()} now={now} />
                                 </>
                             )}
                         </StatusPill>
@@ -543,118 +369,22 @@ export default function DeploymentsShow({ deployment, site, steps, log, cause, c
                 }
             />
 
-            <div className="flex flex-col gap-3.5">
-                {broken && (
-                    <Card
-                        as="section"
-                        tone="attention"
-                        aria-labelledby="cause-title"
-                        className="flex flex-wrap items-center gap-x-6 gap-y-3 px-5 py-3.5"
-                    >
-                        <div className="flex min-w-0 flex-[1_1_24rem] flex-col gap-1">
-                            <h2
-                                id="cause-title"
-                                className="text-[13.5px] leading-snug font-semibold [overflow-wrap:anywhere]"
-                            >
-                                {outcome}{' '}
-                                {site.release_unknown && 'The live release is unknown. Check current on the server.'}
-                            </h2>
-                            {deployment.findings?.map(({ message, action }) => (
-                                <p key={message} className="text-ui text-fg-2">
-                                    {message}. {action}
-                                </p>
-                            ))}
-                            {why && !deployment.findings?.length && (
-                                <p className="text-ui text-fg-2">
-                                    {envKey ? (
-                                        <>
-                                            <span className="font-mono text-[14px]">{envKey}</span> isn’t set in this
-                                            site’s environment.
-                                        </>
-                                    ) : restatesStep && why.detail ? (
-                                        <span className="font-mono text-[14px] font-medium">{headline}</span>
-                                    ) : (
-                                        headline
-                                    )}
-                                </p>
-                            )}
-                            {(detail || evidence >= 0) && (
-                                <p className="text-[12.5px] leading-relaxed text-fg-2 [overflow-wrap:anywhere]">
-                                    {detail}
-                                    {detail && evidence >= 0 && ' '}
-                                    {evidence >= 0 && (
-                                        <a
-                                            href={`#L${lineNumber(log, evidence)}`}
-                                            onClick={(event) => {
-                                                event.preventDefault();
-                                                goToLines({
-                                                    from: lineNumber(log, evidence),
-                                                    to: lineNumber(log, evidence),
-                                                });
-                                            }}
-                                            className="nums whitespace-nowrap text-fg underline decoration-line-strong underline-offset-4 hover:decoration-fg"
-                                        >
-                                            Log line {lineNumber(log, evidence)}
-                                        </a>
-                                    )}
-                                </p>
-                            )}
-                        </div>
-                        <div className="ml-auto flex flex-wrap justify-end gap-2">
-                            {envKey && (
-                                <Button
-                                    href={`/sites/${site.id}/environment?key=${encodeURIComponent(envKey)}`}
-                                    variant="default"
-                                >
-                                    {manage ? 'Add to environment' : 'View environment'}
-                                </Button>
-                            )}
-                            {manage && why && !envKey && mentionsGitHubApp(why) && (
-                                <Button href="/github" icon="github" variant="default">
-                                    Set up GitHub
-                                </Button>
-                            )}
-                            {site.server_id && why && isHostKeyMismatch(`${why.summary} ${why.detail ?? ''}`) && (
-                                <Button href={`/servers/${site.server_id}#host-key`} variant="default">
-                                    Check the host key
-                                </Button>
-                            )}
-                            {(deployment.cause === 'server' || deployment.restored_healthy === false) &&
-                                site.server_id && (
-                                    <Button href={`/servers/${site.server_id}`} variant="default">
-                                        View server
-                                    </Button>
-                                )}
-                            <Button icon="logs" onClick={viewLogs}>
-                                View logs
-                            </Button>
-                        </div>
-                    </Card>
-                )}
-                <DeployRail releases={releasesFor(deployment, site)} events={events} />
-            </div>
-
-            <Card as="section" aria-labelledby="steps-title">
-                <CardHeader
-                    id="steps-title"
-                    title="Steps"
-                    icon="logs"
-                    actions={
-                        ordered.length > 0 ? (
-                            <span className="num text-fg-muted">
-                                <Roll value={stepsDone} text={String(stepsDone)} /> of {ordered.length} done
-                            </span>
-                        ) : undefined
-                    }
+            {story && (
+                <SiteStoryBanner
+                    story={story}
+                    siteId={site.id}
+                    said={story.said}
+                    onRedeploy={redeploy}
+                    onLogLine={(at) => goToLines({ from: at, to: at })}
                 />
-                {ordered.length > 0 ? (
-                    <StepTimeline steps={ordered} onSelect={showStep} hasLog={(position) => slices.has(position)} />
-                ) : (
-                    <p className="mx-4 mb-4 rounded-md border border-dashed border-line-strong/70 px-3 py-3 text-[12px] text-fg-subtle">
-                        Waiting in the queue. The steps appear as soon as the deploy starts.
-                    </p>
-                )}
-            </Card>
+            )}
+
+            <DeploySteps
+                steps={ordered}
+                releases={releasesFor(deployment, site)}
+                onSelect={showStep}
+                hasLog={(position) => slices.has(position)}
+            />
 
             <section aria-labelledby="log-title" className="flex min-w-0 flex-col gap-3">
                 {/* As tall as with the button that comes at the end of a deploy. */}
@@ -687,6 +417,7 @@ export default function DeploymentsShow({ deployment, site, steps, log, cause, c
                             lines={log}
                             live={live}
                             quiet
+                            errorLine={line}
                             fileName={`${site.domain}-${shortSha(deployment.sha)}.log`}
                         />
                     )}

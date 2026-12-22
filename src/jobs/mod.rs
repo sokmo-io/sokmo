@@ -6,6 +6,7 @@ mod create_droplet;
 mod deploy_workflow_run;
 mod fetch_favicon;
 mod follow_backup;
+mod note_failed_build;
 mod provision_server;
 mod push_environment;
 mod remove_site;
@@ -26,6 +27,7 @@ pub use create_droplet::CreateDroplet;
 pub use deploy_workflow_run::DeployWorkflowRun;
 pub use fetch_favicon::FetchFavicon;
 pub use follow_backup::FollowBackup;
+pub use note_failed_build::NoteFailedBuild;
 pub use provision_server::ProvisionServer;
 pub use push_environment::PushEnvironment;
 pub use remove_site::RemoveSite;
@@ -86,6 +88,7 @@ mod tests {
             CheckStatusDomain::options(),
             FetchFavicon::options(),
             FollowBackup::options(),
+            NoteFailedBuild::options(),
             StartBackup::options(),
             StartPanelUpdate::options(),
         ] {

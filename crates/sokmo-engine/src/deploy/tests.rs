@@ -6,6 +6,8 @@ use crate::health::{FakeHealth, FakeHealthChecker};
 use crate::runner::{FakeResponse, FakeRunner, LocalRunner};
 use crate::step::{StepEvent, StepStatus};
 
+mod php;
+
 const NEW: &str = "1111111aaaaaaa";
 const OLD: &str = "0000000bbbbbbb";
 
@@ -427,7 +429,7 @@ fn root_does_not_use_sudo() {
 }
 
 #[test]
-fn php_is_refused_clearly() {
+fn php_needs_the_agent() {
     let error = DeployPlan::new(
         &server("ubuntu"),
         site(Runtime::Php),
@@ -435,8 +437,8 @@ fn php_is_refused_clearly() {
         DeployOptions::default(),
     )
     .unwrap_err();
-    assert!(matches!(error, PlanError::UnsupportedRuntime(Runtime::Php)));
-    assert!(error.to_string().contains("not supported in Sokmo v0.1"));
+    assert!(matches!(error, PlanError::NeedsAgent(Runtime::Php)));
+    assert!(error.to_string().contains("need the Sokmo agent"), "{error}");
     assert!(RollbackPlan::new(&server("ubuntu"), site(Runtime::Php), OLD, DeployOptions::default()).is_err());
 }
 

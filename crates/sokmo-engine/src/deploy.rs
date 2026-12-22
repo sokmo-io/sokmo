@@ -19,6 +19,10 @@
 //! 8. `rollback`: only when step 5, 6 or 7 failed, or the switch was cut off after it read
 //!    `current`: diagnose, then restore and check the previous release unless the server failed.
 //!
+//! For Laravel PHP the agent runs the app's part of steps 2, 3 and 6, in the sandbox of the site's
+//! services: a check of the PHP version and its extensions, `migrate`, `optimize`, `storage:link` and
+//! `schedule:interrupt`. The web server is not restarted but reloaded, once the release is healthy.
+//!
 //! `current` only ever points at a release whose marker exists, so it never points at a
 //! half-copied release.
 
@@ -30,6 +34,7 @@ use tokio::time::Instant;
 
 use crate::error::{PlanError, ValidationError};
 use crate::health::HealthChecker;
+use crate::laravel_php::ReleaseTask;
 use crate::runner::{RemoteCommand, Runner};
 use crate::shell::quote;
 use crate::step::{self, Observer, PlannedStep, StepEvent, run_command_step};
@@ -179,7 +184,7 @@ pub struct DeployPlan {
 }
 
 impl DeployPlan {
-    /// Builds the plan. Every input is validated here; PHP sites are refused.
+    /// Builds the plan. Every input is validated here; a PHP site is refused without the agent.
     pub fn new(
         server: &ServerTarget,
         site: SiteTarget,
@@ -208,7 +213,6 @@ impl DeployPlan {
 
         let folder = release_folder(&release.sha, release.build_id);
         parse_release_folder(&folder)?;
-        let bin = &scripts.site.binary_name;
         let mut download = scripts.command(
             keys::DOWNLOAD,
             scripts.download(&release),
@@ -235,17 +239,22 @@ impl DeployPlan {
             scripts.command(
                 keys::MIGRATE,
                 scripts.migrate(&folder),
-                format!("./{bin} migrate --force"),
+                scripts.migrate_display(),
                 options.migrate_timeout,
             ),
             scripts.switch_command(&folder),
-            scripts.restart_command(),
+            scripts.restart_command(false),
             scripts.interrupt_command(),
         ];
+        let migrate = if scripts.site.php.is_some() {
+            "Run migrations and optimize"
+        } else {
+            "Run migrations"
+        };
         let mut steps: Vec<PlannedStep> = [
             (keys::DOWNLOAD, "Download the release"),
             (keys::LINK_SHARED, "Link .env and storage"),
-            (keys::MIGRATE, "Run migrations"),
+            (keys::MIGRATE, migrate),
             (keys::SWITCH, "Switch to the new release"),
             (keys::RESTART, "Restart the app and workers"),
             (keys::SCHEDULE_INTERRUPT, "Interrupt the scheduler"),
@@ -296,8 +305,18 @@ impl DeployPlan {
             keys::ROLLBACK,
             self.scripts.rollback(previous),
             format!("ln -sfn releases/{previous} current, then restart"),
-            self.options.command_timeout.max(crate::site::UNIT_RESTART_TIMEOUT),
+            self.options.command_timeout.max(crate::site::UNIT_RESTART_TIMEOUT) + self.scripts.optimize_time(),
         ))
+    }
+
+    /// For PHP: empties the web server's cache of older releases, without losing a request.
+    fn reload_command(&self) -> Option<RemoteCommand> {
+        self.scripts.site.php?;
+        let reload = self.scripts.unit("reload web");
+        Some(
+            self.scripts
+                .command("reload", reload.clone(), reload, crate::site::UNIT_RESTART_TIMEOUT),
+        )
     }
 
     /// The site being deployed.
@@ -359,6 +378,16 @@ where
         let result = if planned.key == keys::HEALTH_CHECK {
             let check = health_check(plan.site(), &plan.options, health, observer, planned).await;
             last_status = check.last_status;
+            if check.result.is_ok()
+                && let Some(reload) = plan.reload_command()
+                && let Err(error) = step::run_command(runner, observer, planned, &reload).await.result
+            {
+                step::say(
+                    observer,
+                    planned,
+                    format!("The release is healthy, but the web server did not reload: {error}"),
+                );
+            }
             check.result
         } else {
             let run = step::run_command(runner, observer, planned, &commands[index]).await;
@@ -574,8 +603,8 @@ impl RollbackPlan {
         let (sha, _) = parse_release_folder(folder)?;
         let scripts = Scripts::new(server, site, &options)?;
         let commands = vec![
-            scripts.switch_command(folder),
-            scripts.restart_command(),
+            scripts.rollback_switch_command(folder),
+            scripts.restart_command(true),
             scripts.interrupt_command(),
         ];
         let mut steps: Vec<PlannedStep> = [
@@ -835,7 +864,7 @@ complete() {
   dir="releases/$1"
   [ ! -L "$dir" ] && [ -f "$dir/.sokmo-release" ] && [ ! -L "$dir/.sokmo-release" ] &&
     printf '%s\n' "$1" | cmp -s - "$dir/.sokmo-release" &&
-    [ -x "$dir/$bin" ] && [ -d "$dir/public" ] &&
+    {app} &&
     views_present
 }
 linked() {
@@ -870,6 +899,41 @@ built_with() {
 }
 "#;
 
+const INTERRUPT_FAILED: &str = "schedule:interrupt failed; the scheduler picks up the release at the next minute.";
+
+/// What a PHP release must hold. The archive comes from a build we do not control.
+const PHP_RELEASE: &str = r#"for item in artisan vendor/autoload.php public/index.php; do
+  [ -f "$tmp/$item" ] || fail "The artifact has no $item. Build it with composer install, and pack the app at its top level."
+done
+[ ! -L "$tmp/public" ] || fail "public in the artifact is a link. It must be a directory."
+odd=$(find "$tmp" ! -type f ! -type d ! -type l | wc -l)
+[ "$odd" -eq 0 ] || fail "The artifact has files that are not plain files, such as devices or pipes."
+"#;
+
+/// Caddy follows links, and it can read more than a site may show, such as the certificates of other
+/// sites. PHP could move a link from another folder into `public/`, so this holds for the whole release.
+const PHP_LINKS_STAY_INSIDE: &str = r#"find "$rel" -type l -exec sh -c '
+root=$(realpath -- "$1") || exit 1
+shift
+for link do
+  to=$(realpath -m -- "$link") || to=
+  case "$to" in
+    "$root"/*) ;;
+    *) printf "%s\n" "$link" | tr -d "[:cntrl:]" >&2; echo >&2; exit 1 ;;
+  esac
+done' sh "$base" {} + || fail "The release has a link that leads out of the site (above). Remove it from the build."
+"#;
+
+/// Caches from the build or from an earlier environment must not decide which database is migrated.
+/// The release that serves keeps its own until `optimize` replaces them.
+const PHP_PREPARE: &str = r#"mkdir -p -- "$rel/bootstrap/cache"
+if [ ! -L current ] || [ "$(basename "$(readlink current)")" != "$folder" ]; then
+  rm -f -- "$rel/bootstrap/cache/config.php" "$rel/bootstrap/cache/events.php" "$rel"/bootstrap/cache/routes-*.php
+fi
+setfacl -m u:caddy:x -- "$rel"
+setfacl -R -m u:caddy:rX,d:u:caddy:rx -- "$rel/public"
+"#;
+
 /// Builds the shell scripts for one site. Every value is validated, then quoted once, into a
 /// shell variable at the top of each script.
 ///
@@ -889,8 +953,9 @@ struct Scripts {
 impl Scripts {
     fn new(server: &ServerTarget, site: SiteTarget, options: &DeployOptions) -> Result<Self, PlanError> {
         site.validate()?;
-        if site.runtime == Runtime::Php {
-            return Err(PlanError::UnsupportedRuntime(Runtime::Php));
+        let agent = server.user == crate::agent::USER;
+        if site.runtime == Runtime::Php && !agent {
+            return Err(PlanError::NeedsAgent(Runtime::Php));
         }
         if options.keep_releases < 2 {
             return Err(ValidationError::KeepReleases.into());
@@ -898,7 +963,7 @@ impl Scripts {
         Ok(Self {
             site,
             root: !server.needs_sudo(),
-            agent: server.user == crate::agent::USER,
+            agent,
             keep_releases: options.keep_releases,
             command_timeout: options.command_timeout,
         })
@@ -1003,7 +1068,15 @@ impl Scripts {
             base = quote(&self.site.base_dir),
             bin = quote(&self.site.binary_name),
             folder = quote(folder),
-            checks = RELEASE_CHECKS,
+            checks = RELEASE_CHECKS.replace(
+                "{app}",
+                if self.site.php.is_some() {
+                    r#"[ -f "$dir/artisan" ] && [ -f "$dir/vendor/autoload.php" ] &&
+    [ -d "$dir/public" ] && [ ! -L "$dir/public" ] && [ -f "$dir/public/index.php" ]"#
+                } else {
+                    r#"[ -x "$dir/$bin" ] && [ -d "$dir/public" ]"#
+                }
+            ),
             views = if self.site.runtime == Runtime::Rust {
                 r#"[ -d "$dir/resources/views" ]"#
             } else {
@@ -1025,6 +1098,14 @@ built_with
         };
         let scheme = if url.starts_with("file:") { "=file" } else { "=https" };
         let rust = self.site.runtime == Runtime::Rust;
+        let app_check = if self.site.php.is_some() {
+            PHP_RELEASE
+        } else {
+            r#"[ -f "$tmp/$bin" ] || fail "The artifact has no file named $bin at its top level."
+chmod 0755 "$tmp/$bin"
+[ -d "$tmp/public" ] || fail "The artifact has no public/ directory."
+"#
+        };
         let views_check = if rust {
             "[ -d \"$tmp/resources/views\" ] || fail \"The artifact has no resources/views/ directory, which a Laravel for Rust app reads at runtime.\"\n"
         } else {
@@ -1114,10 +1195,7 @@ else
   tar -xzf "$tmp/.artifact" -C "$tmp"
 fi
 rm -f -- "$tmp/.artifact"
-[ -f "$tmp/$bin" ] || fail "The artifact has no file named $bin at its top level."
-chmod 0755 "$tmp/$bin"
-[ -d "$tmp/public" ] || fail "The artifact has no public/ directory."
-{views_check}rm -f -- "$tmp/.sokmo-release"
+{app_check}{views_check}rm -f -- "$tmp/.sokmo-release"
 printf '%s\n' "$folder" > "$tmp/.sokmo-release"
 rm -rf -- "$rel"
 mv -T -- "$tmp" "$rel"
@@ -1134,7 +1212,21 @@ built_with
     }
 
     fn link_shared(&self, folder: &str) -> String {
-        self.as_app(format!(
+        let php = self.site.php.is_some();
+        let (prepare, new_key) = if php {
+            (
+                format!("{PHP_LINKS_STAY_INSIDE}{PHP_PREPARE}"),
+                "  key=base64:$(head -c 32 /dev/urandom | base64)\n",
+            )
+        } else {
+            (
+                String::new(),
+                r#"  out=$(cd "$rel" && "./$bin" key:generate --show </dev/null)
+  key=$(printf '%s\n' "$out" | tail -n 1)
+"#,
+            )
+        };
+        let body = format!(
             r#"{header}complete "$folder" || fail "Release $folder was not downloaded completely."
 [ -f shared/.env ] || fail "shared/.env is missing. Save the site's environment before deploying."
 mkdir -p shared/storage
@@ -1146,10 +1238,8 @@ for item in .env storage; do
   ln -s "$base/shared/$item" "$rel/$item"
 done
 echo "Linked shared/.env and shared/storage into $rel"
-if ! grep -Eq '^APP_KEY=.*[[:alnum:]]' shared/.env; then
-  out=$(cd "$rel" && "./$bin" key:generate --show </dev/null)
-  key=$(printf '%s\n' "$out" | tail -n 1)
-  case "$key" in
+{prepare}if ! grep -Eq '^APP_KEY=.*[[:alnum:]]' shared/.env; then
+{new_key}  case "$key" in
     base64:?*) ;;
     *) fail "key:generate --show did not print a key." ;;
   esac
@@ -1159,10 +1249,47 @@ if ! grep -Eq '^APP_KEY=.*[[:alnum:]]' shared/.env; then
 fi
 "#,
             header = self.header(folder),
-        ))
+        );
+        if php {
+            let check = self.task(folder, ReleaseTask::Check);
+            format!("set -eu\n{}\n{check}\n", self.app_line(&body))
+        } else {
+            self.as_app(body)
+        }
+    }
+
+    fn task(&self, folder: &str, task: ReleaseTask) -> String {
+        crate::agent::release_task(self.site.id, folder, task)
+    }
+
+    fn migrate_display(&self) -> String {
+        match self.site.php {
+            Some(version) => [ReleaseTask::Migrate, ReleaseTask::Optimize, ReleaseTask::Link]
+                .map(|task| task.display(version))
+                .join("; "),
+            None => format!("./{} migrate --force", self.site.binary_name),
+        }
+    }
+
+    /// How much longer a command may take when it also runs `optimize`.
+    fn optimize_time(&self) -> Duration {
+        if self.site.php.is_some() {
+            self.command_timeout
+        } else {
+            Duration::ZERO
+        }
     }
 
     fn migrate(&self, folder: &str) -> String {
+        if self.site.php.is_some() {
+            // Artisan ends with its error, and the last line is what people see first.
+            return format!(
+                "set -eu\n{}\n{}\n{}\n",
+                self.task(folder, ReleaseTask::Migrate),
+                self.task(folder, ReleaseTask::Optimize),
+                self.task(folder, ReleaseTask::Link),
+            );
+        }
         self.as_app(format!(
             r#"{header}complete "$folder" || fail "Release $folder was not downloaded completely."
 cd "$rel"
@@ -1176,7 +1303,7 @@ cd "$rel"
         let body = format!(
             r#"{header}keep={keep}
 linked "$folder" || fail "Release $folder was not downloaded completely, so current stays where it is."
-previous=''
+{links}previous=''
 if [ -L current ]; then
   previous=$(basename "$(readlink current)")
   if ! linked "$previous"; then
@@ -1208,6 +1335,7 @@ for name in $(kept); do
 done
 "#,
             header = self.header(folder),
+            links = self.links_stay_inside(),
             keep = self.keep_releases,
         );
         self.command(
@@ -1218,9 +1346,65 @@ done
         )
     }
 
+    /// `storage:link` makes the links the app's configuration names, so they are checked again.
+    fn links_stay_inside(&self) -> &'static str {
+        if self.site.php.is_some() {
+            PHP_LINKS_STAY_INSIDE
+        } else {
+            ""
+        }
+    }
+
+    /// Going back to a kept release. For PHP it is prepared again first: the server can have another
+    /// PHP by now, and its cached configuration holds an old environment.
+    fn rollback_switch_command(&self, folder: &str) -> RemoteCommand {
+        let mut command = self.switch_command(folder);
+        if self.site.php.is_some() {
+            let kept = format!(
+                "{}linked \"$folder\" || fail \"Release $folder is not complete, so current stays where it is.\"\n{}",
+                self.header(folder),
+                self.links_stay_inside(),
+            );
+            // The app's own output must not pass for the lines the switch prints on standard output.
+            command.script = format!(
+                "set -eu\n{}\n{} >&2\n{} >&2\n{}",
+                self.app_line(&kept),
+                self.task(folder, ReleaseTask::Check),
+                self.task(folder, ReleaseTask::Optimize),
+                command.script,
+            );
+            command.timeout += self.optimize_time();
+        }
+        command
+    }
+
+    fn unit(&self, action: &str) -> String {
+        format!("{} unit {} {action}", crate::agent::HELPER, self.site.id)
+    }
+
+    /// PHP workers get the new release. The web server reads it from the next request on, so a
+    /// deploy only makes sure that it runs.
+    fn php_restart_lines(&self, reload: bool) -> String {
+        let (web, done) = if reload {
+            ("reload web", "reloaded")
+        } else {
+            ("start web", "started if it was not running")
+        };
+        format!(
+            "{}\n{}\necho {}\n",
+            self.unit("restart workers"),
+            self.unit(web),
+            quote(&format!(
+                "Restarted {}; {} {done}",
+                self.site.worker_units().join(", "),
+                self.site.web_unit(),
+            )),
+        )
+    }
+
     fn restart_units(&self) -> String {
         if self.agent {
-            return format!("{} unit {} restart all", crate::agent::HELPER, self.site.id);
+            return self.unit("restart all");
         }
         let sudo = if self.root { "" } else { "sudo -n " };
         let units = self
@@ -1260,14 +1444,20 @@ done
         lines
     }
 
-    fn restart_command(&self) -> RemoteCommand {
+    fn restart_command(&self, reload: bool) -> RemoteCommand {
+        let timeout = self.command_timeout.max(crate::site::UNIT_RESTART_TIMEOUT);
+        if self.site.php.is_some() {
+            let web = if reload { "reload web" } else { "start web" };
+            let display = format!("{}; {}", self.unit("restart workers"), self.unit(web));
+            let script = format!("set -eu\n{}", self.php_restart_lines(reload));
+            return self.command(keys::RESTART, script, display, timeout);
+        }
         let mut display = String::new();
         if self.site.runtime == Runtime::Go {
             display.push_str(&format!("./{} queue:restart; ", self.site.binary_name));
         }
         display.push_str(&self.restart_units());
         let script = format!("set -eu\n{}", self.restart_lines());
-        let timeout = self.command_timeout.max(crate::site::UNIT_RESTART_TIMEOUT);
         self.command(keys::RESTART, script, display, timeout)
     }
 
@@ -1278,18 +1468,30 @@ done
         format!(
             "{}cd \"$base/current\"\n\"./$bin\" schedule:interrupt </dev/null || echo {} >&2\n",
             self.header(""),
-            quote("schedule:interrupt failed; the scheduler picks up the release at the next minute."),
+            quote(INTERRUPT_FAILED),
+        )
+    }
+
+    fn php_interrupt_line(&self) -> String {
+        format!(
+            "{} >&2 || echo {} >&2\n",
+            self.task(crate::agent::CURRENT, ReleaseTask::Interrupt),
+            quote(INTERRUPT_FAILED),
         )
     }
 
     fn interrupt_command(&self) -> RemoteCommand {
-        let display = format!("./{} schedule:interrupt", self.site.binary_name);
-        self.command(
-            keys::SCHEDULE_INTERRUPT,
-            self.as_app(self.interrupt_body()),
-            display,
-            self.command_timeout,
-        )
+        let (script, display) = match self.site.php {
+            Some(version) => (
+                format!("set -eu\n{}", self.php_interrupt_line()),
+                ReleaseTask::Interrupt.display(version),
+            ),
+            None => (
+                self.as_app(self.interrupt_body()),
+                format!("./{} schedule:interrupt", self.site.binary_name),
+            ),
+        };
+        self.command(keys::SCHEDULE_INTERRUPT, script, display, self.command_timeout)
     }
 
     fn rollback(&self, previous: &str) -> String {
@@ -1305,9 +1507,18 @@ echo "current points back at $rel"
 "#,
             header = self.header(previous),
         );
+        let switch_back = self.app_line(&switch_back);
+        if self.site.php.is_some() {
+            // It served until this deploy, so a failure here must not stop the way back.
+            return format!(
+                "set -eu\n{switch_back}\n{} >&2 || echo 'artisan optimize failed in the previous release.' >&2\n{}{}",
+                self.task(previous, ReleaseTask::Optimize),
+                self.php_restart_lines(true),
+                self.php_interrupt_line(),
+            );
+        }
         format!(
             "set -eu\n{switch_back}\n{restart}{interrupt}\n",
-            switch_back = self.app_line(&switch_back),
             restart = self.restart_lines(),
             interrupt = self.app_line(&self.interrupt_body()),
         )

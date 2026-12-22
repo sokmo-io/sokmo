@@ -58,10 +58,10 @@ Shared props on every page: `auth.user {id, name, email}`, `team {id, name}`, `f
 | `Servers/Show` | GET /servers/{server} | `server`, `steps[] {position, label, status, duration_ms?}`, `sites[]` |
 | `Sites/Index` | GET /sites | `sites[] {id, domain, runtime, server_name, status, release_sha?, last_deploy_at?, response_ms?}` |
 | `Sites/Create` | GET /sites/create | `servers[] {id, name}` |
-| `Sites/Show` | GET /sites/{site} | `site`, `deployments[] {id, sha, message, trigger, actor, status, duration_ms?, created_at}`, `daemons[] {kind, unit_name, status}`, `pulse[] {status_code, response_ms, checked_at}` (last 60), `releases_kept` |
+| `Sites/Show` | GET /sites/{site} | `site`, `deployments[] {id, sha, message, trigger, actor, status, duration_ms?, created_at}`, `daemons[] {kind, unit_name, status}`, `pulse[] {status_code, response_ms, checked_at}` (last 60), `releases_kept`, `failed_build?` (the newest build that failed on GitHub and has no newer release: `{site {id, name}, sha, message, reason: "failed"\|"timed_out"\|"not_started", url, failed_at, live_sha?, live_unknown}`) |
 | `Sites/Environment` | GET /sites/{site}/environment | `site`, `keys[] {key, masked}` (values never sent) |
-| `Deployments/Index` | GET /deployments?site=&result=&cursor= | `active[]` (running, then waiting; first page only), `deployments[]` (finished, newest first): `{id, site {id, name, domain, branch, runtime, favicon_url?}, sha, message, trigger, actor, status, restored_healthy?, serving, started_at?, duration_ms?, created_at}`, `newer_page?`, `older_page?`, `filters {site?, result?}` |
-| `Deployments/Show` | GET /deployments/{deployment} | `deployment`, `site`, `steps[]`, `log[] {t, msg, kind: "info"|"warn"|"err"|"ok"}`, `cause?` |
+| `Deployments/Index` | GET /deployments?site=&result=&cursor= | `active[]` (running, then waiting; first page only), `failed_builds[]` (as on `Sites/Show`; first page only, without a filter or with `failed`), `deployments[]` (finished, newest first): `{id, site {id, name, domain, branch, runtime, favicon_url?}, sha, message, trigger, actor, status, restored_healthy?, serving, started_at?, duration_ms?, created_at}`, `newer_page?`, `older_page?`, `filters {site?, result?}` |
+| `Deployments/Show` | GET /deployments/{deployment} | `deployment`, `site`, `steps[]`, `log[] {t, msg, kind: "info"|"warn"|"err"|"ok"}`, `cause?`, `newest`, and for the newest deploy when it failed: `rollback_sha?`, `env_keys[]` (names only) |
 | `Agents/Index` | GET /agents | `tokens[] {id, name, scope, last_used_at?, created_at}`, `mcp_url`, `tools[] {name, scope, description}` |
 | `Audit/Index` | GET /audit | `entries[] {id, actor_type, actor_name, action, target, result, created_at}` |
 | `Error` | errors | `status` |
