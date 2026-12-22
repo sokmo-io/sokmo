@@ -389,13 +389,16 @@ export default function SitesShow({
                                     <Ident
                                         kind="sha"
                                         value={site.release_sha}
+                                        display={
+                                            shortSha(site.release_sha) +
+                                            (site.release_id && site.repeated_releases?.includes(site.release_id)
+                                                ? ` #${site.release_id}`
+                                                : '')
+                                        }
                                         repo={site.repository}
                                         href={liveDeploy && `/deployments/${liveDeploy.id}`}
                                         className="text-fg"
                                     />
-                                    {site.release_id && site.repeated_releases?.includes(site.release_id) && (
-                                        <small>#{site.release_id}</small>
-                                    )}
                                 </span>
                             )}
                             {site.repository && (
@@ -925,7 +928,7 @@ function SiteTabs({ tab, onTab, releases }: { tab: string; onTab: (tab: SiteTab)
         <nav
             ref={row}
             aria-label="Site sections"
-            className="-mx-4 flex gap-5 overflow-x-auto border-b border-line px-4 [scrollbar-width:none] sm:mx-0 sm:px-0"
+            className="-mx-3.5 flex gap-5 overflow-x-auto border-b border-line px-3.5 [scrollbar-width:none] sm:mx-0 sm:px-0"
         >
             {tabs.map((t) => (
                 <button
