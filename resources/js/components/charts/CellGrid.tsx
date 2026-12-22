@@ -1,7 +1,16 @@
 import { router } from '@inertiajs/react';
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import {
+    useEffect,
+    useLayoutEffect,
+    useRef,
+    useState,
+    type CSSProperties,
+    type KeyboardEvent,
+    type ReactNode,
+} from 'react';
 import { createPortal } from 'react-dom';
 
+import { useSurface } from '@/hooks/useSurface';
 import { cn } from '@/lib/cn';
 
 import { Tooltip } from '../Tooltip';
@@ -76,6 +85,7 @@ export function CellGrid({
     const gridRef = useRef<HTMLDivElement>(null);
     const [active, setActive] = useState(0);
     const [tip, setTip] = useState<Tip | null>(null);
+    const tipRef = useRef<HTMLDivElement>(null);
     const [entering, setEntering] = useState(true);
     // Columns at first paint, so the entrance can stagger row by row (40 ms apart).
     const [cols, setCols] = useState(0);
@@ -150,6 +160,39 @@ export function CellGrid({
     }
 
     const shown = tip?.cell;
+    const tipLeft = tip ? Math.min(Math.max(tip.left, 90), window.innerWidth - 90) : 0;
+    const surface = useSurface(
+        tipRef,
+        tip &&
+            createPortal(
+                <Tooltip
+                    ref={tipRef}
+                    className="ui-tip -translate-x-1/2 -translate-y-full"
+                    style={
+                        {
+                            left: tipLeft,
+                            top: tip.top - 8,
+                            '--tip-origin': `calc(50% + ${tip.left - tipLeft}px) 100%`,
+                        } as CSSProperties
+                    }
+                >
+                    <span className="block truncate" title={tip.cell.name}>
+                        {tip.cell.name}
+                    </span>
+                    <small className="mt-0.5 block font-mono text-[10.5px] text-fg-muted">
+                        {[
+                            tip.cell.domain,
+                            tip.cell.stateLabel,
+                            tip.cell.detail,
+                            size === 'small' ? null : tip.cell.place,
+                        ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                    </small>
+                </Tooltip>,
+                document.body,
+            ),
+    );
 
     return (
         <div className={cn('min-w-0', className)}>
@@ -177,7 +220,7 @@ export function CellGrid({
                         aria-label={[cell.name, cell.domain, cell.stateLabel, cell.detail].filter(Boolean).join(', ')}
                         style={entering && cols > 0 ? { ['--row' as string]: Math.floor(index / cols) } : undefined}
                         className={cn('ui-cell', size === 'small' && 'rounded-[3px]')}
-                        onPointerEnter={(e) => show(index, e.currentTarget)}
+                        onPointerEnter={(e) => e.pointerType !== 'touch' && show(index, e.currentTarget)}
                         onFocus={(e) => {
                             setActive(index);
                             if (e.currentTarget.matches(':focus-visible')) show(index, e.currentTarget);
@@ -223,29 +266,7 @@ export function CellGrid({
                     )}
                 </div>
             )}
-            {tip &&
-                typeof document !== 'undefined' &&
-                createPortal(
-                    <Tooltip
-                        className="ui-tip -translate-x-1/2 -translate-y-full"
-                        style={{ left: Math.min(Math.max(tip.left, 90), window.innerWidth - 90), top: tip.top - 8 }}
-                    >
-                        <span className="block truncate" title={tip.cell.name}>
-                            {tip.cell.name}
-                        </span>
-                        <small className="mt-0.5 block font-mono text-[10.5px] text-fg-muted">
-                            {[
-                                tip.cell.domain,
-                                tip.cell.stateLabel,
-                                tip.cell.detail,
-                                size === 'small' ? null : tip.cell.place,
-                            ]
-                                .filter(Boolean)
-                                .join(' · ')}
-                        </small>
-                    </Tooltip>,
-                    document.body,
-                )}
+            {surface}
         </div>
     );
 }

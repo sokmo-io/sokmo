@@ -1,11 +1,12 @@
 import { Link, usePage } from '@inertiajs/react';
-import { useCallback, useEffect, useMemo, useState, type FocusEvent, type PointerEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FocusEvent, type PointerEvent } from 'react';
 
 import { PanelLeftClose, PanelLeftOpen, Search } from '@/components/icons';
 import { AccountMenu } from './AccountMenu';
 import { useFleetCounts } from '@/hooks/useFleetCounts';
 import { useHotkeysOn } from '@/hooks/useHotkeys';
 import { usePermissions } from '@/hooks/usePermissions';
+import { useSurface } from '@/hooks/useSurface';
 import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
 import { keyCaps, withShortcut } from '@/lib/hotkeys';
@@ -225,6 +226,7 @@ interface Tip {
  */
 function useRailTip(enabled: boolean) {
     const [tip, setTip] = useState<Tip | null>(null);
+    const ref = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
         if (!enabled) {
@@ -250,7 +252,9 @@ function useRailTip(enabled: boolean) {
                 setTip({ label, top: box.top + box.height / 2, left: box.right + 8 });
             };
             return {
-                onPointerEnter: (event: PointerEvent<HTMLElement>) => show(event.currentTarget),
+                onPointerEnter: (event: PointerEvent<HTMLElement>) => {
+                    if (event.pointerType !== 'touch') show(event.currentTarget);
+                },
                 onPointerLeave: () => setTip(null),
                 onFocus: (event: FocusEvent<HTMLElement>) => {
                     if (event.currentTarget.matches(':focus-visible')) {
@@ -263,18 +267,21 @@ function useRailTip(enabled: boolean) {
         [enabled],
     );
 
-    // The first tip waits 400 ms; moving along the rail shows the next at once (see Tooltip).
-    const node = tip ? (
-        <Tooltip
-            key={tip.label}
-            origin="left"
-            delay={400}
-            className="pointer-events-none fixed z-50 -translate-y-1/2 rounded-md border border-line-strong bg-overlay px-2 py-1 text-xs font-medium whitespace-nowrap text-fg shadow-popover"
-            style={{ top: tip.top, left: tip.left }}
-        >
-            {tip.label}
-        </Tooltip>
-    ) : null;
+    // The first tip waits; moving along the rail shows the next at once (see Tooltip).
+    const node = useSurface(
+        ref,
+        tip && (
+            <Tooltip
+                ref={ref}
+                key={tip.label}
+                origin="left"
+                className="pointer-events-none fixed z-50 -translate-y-1/2 rounded-md border border-line-strong bg-overlay px-2 py-1 text-xs font-medium whitespace-nowrap text-fg shadow-popover"
+                style={{ top: tip.top, left: tip.left }}
+            >
+                {tip.label}
+            </Tooltip>
+        ),
+    );
 
     return { bind, node };
 }

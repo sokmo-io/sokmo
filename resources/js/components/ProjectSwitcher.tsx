@@ -10,6 +10,7 @@ import type { Project } from '@/types/shared';
 
 import { Dialog } from './Dialog';
 import { Icon } from './Icon';
+import { SwitcherMenu } from './SwitcherMenu';
 import { notify } from './Toast';
 
 /** The project the lists are filtered to, or undefined while every project shows. */
@@ -33,6 +34,7 @@ export function ProjectSwitcher({ rail = false, tip }: ProjectSwitcherProps) {
     const [switching, setSwitching] = useState<PublicId | null | undefined>();
     const menuId = useId();
     const rootRef = useRef<HTMLDivElement>(null);
+    const buttonRef = useRef<HTMLButtonElement>(null);
     const close = useCallback(() => setOpen(false), []);
     const { row, item } = useRovingFocus(current?.id ?? 'all');
     useDismiss(rootRef, open && !rail, close);
@@ -108,6 +110,7 @@ export function ProjectSwitcher({ rail = false, tip }: ProjectSwitcherProps) {
     return (
         <div ref={rootRef} {...row} className="relative mx-2 mt-1.5 flex flex-col">
             <button
+                ref={buttonRef}
                 type="button"
                 data-roving=""
                 onClick={() => setOpen((value) => !value)}
@@ -122,14 +125,9 @@ export function ProjectSwitcher({ rail = false, tip }: ProjectSwitcherProps) {
                 <ChevronsUpDown size={14} aria-hidden="true" className="shrink-0" />
                 <span className="sr-only">, switch project</span>
             </button>
-            {open && (
-                <div
-                    id={menuId}
-                    className="ui-popover origin-top max-lg:static lg:absolute top-full right-0 left-0 z-30 mt-1 rounded-lg bg-overlay p-1 shadow-overlay"
-                >
-                    {list}
-                </div>
-            )}
+            <SwitcherMenu id={menuId} open={open} trigger={buttonRef}>
+                {list}
+            </SwitcherMenu>
         </div>
     );
 }

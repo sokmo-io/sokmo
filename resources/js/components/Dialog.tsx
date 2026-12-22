@@ -1,12 +1,10 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, type ReactNode } from 'react';
 
+import { useSurface } from '@/hooks/useSurface';
 import { cn } from '@/lib/cn';
 import { returnFocus, trapTab } from '@/lib/focus';
 import type { IconSource } from './Icon';
 import { X } from './icons';
-
-/** Matches --dur-sheet-exit in app.css: how long the content outlives the close. */
-const EXIT_MS = 220;
 
 interface DialogProps {
     open: boolean;
@@ -42,11 +40,6 @@ export function Dialog({
     const ref = useRef<HTMLDialogElement>(null);
     const returnTo = useRef<HTMLElement | null>(null);
     const swipe = useRef<{ x: number; y: number; at: number; dy: number; dragging: boolean } | null>(null);
-    // Content stays while the sheet slides away, then goes.
-    const [shown, setShown] = useState(open);
-    if (open && !shown) {
-        setShown(true);
-    }
     const titleId = useId();
     const descriptionId = useId();
 
@@ -64,10 +57,6 @@ export function Dialog({
             dialog.close();
             returnFocus(returnTo.current);
         }
-        if (!open) {
-            const timer = window.setTimeout(() => setShown(false), EXIT_MS);
-            return () => window.clearTimeout(timer);
-        }
     }, [open]);
 
     // A dialog that is removed while open never closes, so the browser does not give focus back.
@@ -78,6 +67,45 @@ export function Dialog({
             if (wasOpen.current) returnFocus(returnTo.current);
         },
         [],
+    );
+
+    // After the effect above: the native dialog closes and gives focus back first, then this lets it leave.
+    const content = useSurface(
+        ref,
+        open && (
+            <div className="flex flex-col gap-4 p-4 sm:p-5">
+                <div aria-hidden="true" className="-mx-4 -mt-4 -mb-3 grid h-6 touch-none place-items-center lg:hidden">
+                    <span className="h-1 w-9 rounded-full bg-line-strong" />
+                </div>
+                <div className="flex items-start gap-3">
+                    <div className="flex min-w-0 flex-col gap-1">
+                        <h2
+                            id={titleId}
+                            className="text-[14px] leading-5 font-semibold tracking-[-0.01em] text-balance [overflow-wrap:anywhere]"
+                        >
+                            {title}
+                        </h2>
+                        {description && (
+                            <div id={descriptionId} className="text-[12.5px] leading-relaxed text-pretty text-fg-muted">
+                                {description}
+                            </div>
+                        )}
+                    </div>
+                    {closeButton && (
+                        <button
+                            type="button"
+                            aria-label="Close"
+                            disabled={locked}
+                            onClick={onClose}
+                            className="ui-press -mt-1 -mr-1 ml-auto grid size-7 shrink-0 place-items-center rounded-md text-fg-muted hover:bg-hover hover:text-fg disabled:opacity-45 pointer-coarse:-mt-2 pointer-coarse:-mr-2 pointer-coarse:size-10"
+                        >
+                            <X size={16} aria-hidden="true" />
+                        </button>
+                    )}
+                </div>
+                {children}
+            </div>
+        ),
     );
 
     return (
@@ -154,46 +182,7 @@ export function Dialog({
                 className,
             )}
         >
-            {(open || shown) && (
-                <div className="flex flex-col gap-4 p-4 sm:p-5">
-                    <div
-                        aria-hidden="true"
-                        className="-mx-4 -mt-4 -mb-3 grid h-6 touch-none place-items-center lg:hidden"
-                    >
-                        <span className="h-1 w-9 rounded-full bg-line-strong" />
-                    </div>
-                    <div className="flex items-start gap-3">
-                        <div className="flex min-w-0 flex-col gap-1">
-                            <h2
-                                id={titleId}
-                                className="text-[14px] leading-5 font-semibold tracking-[-0.01em] text-balance [overflow-wrap:anywhere]"
-                            >
-                                {title}
-                            </h2>
-                            {description && (
-                                <div
-                                    id={descriptionId}
-                                    className="text-[12.5px] leading-relaxed text-pretty text-fg-muted"
-                                >
-                                    {description}
-                                </div>
-                            )}
-                        </div>
-                        {closeButton && (
-                            <button
-                                type="button"
-                                aria-label="Close"
-                                disabled={locked}
-                                onClick={onClose}
-                                className="ui-press -mt-1 -mr-1 ml-auto grid size-7 shrink-0 place-items-center rounded-md text-fg-muted hover:bg-hover hover:text-fg disabled:opacity-45 pointer-coarse:-mt-2 pointer-coarse:-mr-2 pointer-coarse:size-10"
-                            >
-                                <X size={16} aria-hidden="true" />
-                            </button>
-                        )}
-                    </div>
-                    {children}
-                </div>
-            )}
+            {content}
         </dialog>
     );
 }
