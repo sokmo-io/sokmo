@@ -192,7 +192,7 @@ fn sent_request(runner: &FakeRunner) -> JobRequest {
 fn upload(runner: &FakeRunner) -> Upload {
     match sent_request(runner).work {
         JobWork::BackUp { upload, .. } => upload,
-        JobWork::MeasureDump { .. } => panic!("not a backup"),
+        _ => panic!("not a backup"),
     }
 }
 
@@ -254,7 +254,7 @@ async fn a_backup_reaches_the_bucket_encrypted_and_opens_with_the_owners_key(app
     let (runner, started) = world.start(&backup).await?;
     assert!(started);
     let request = sent_request(&runner);
-    assert!(request.work.database() == &world.site.database_identity());
+    assert!(matches!(&request.work, JobWork::BackUp { database, .. } if *database == world.site.database_identity()));
     let text = serde_json::to_string(&request)?;
     assert!(!text.contains(SECRET_KEY) && !text.contains("AGE-SECRET-KEY"));
     assert!(
