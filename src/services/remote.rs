@@ -20,10 +20,12 @@ use laravel::container::singleton;
 use sokmo_engine::{HealthChecker, HttpHealthChecker, Runner, ServerTarget, SshOptions, SshRunner};
 use tempfile::NamedTempFile;
 
+use crate::config::sokmo::Sokmo;
 use crate::models::Server;
 use crate::services::ssh_keys;
 
 const POLL_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+const NETWORK_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// An open way to run commands on one server.
 pub struct Connection {
@@ -77,6 +79,9 @@ pub trait Remote: Send + Sync {
     fn polling_health(&self) -> Arc<dyn HealthChecker> {
         self.health()
     }
+
+    /// Whether the panel's own network works, so a cut line at the panel is not blamed on its servers.
+    async fn panel_online(&self) -> bool;
 }
 
 /// The production remote: the system `ssh` binary and HTTPS health checks.
@@ -202,6 +207,24 @@ impl Remote for SshRemote {
     fn polling_health(&self) -> Arc<dyn HealthChecker> {
         Arc::clone(&self.polling_health)
     }
+
+    async fn panel_online(&self) -> bool {
+        any_answers(&laravel::config().section::<Sokmo>().network_check).await
+    }
+}
+
+/// Whether any `host:port` in the list accepts a connection. An empty list turns the check off.
+async fn any_answers(hosts: &str) -> bool {
+    let hosts: Vec<&str> = hosts.split([',', ' ']).filter(|host| !host.is_empty()).collect();
+    if hosts.is_empty() {
+        return true;
+    }
+    for host in hosts {
+        if let Ok(Ok(_)) = tokio::time::timeout(NETWORK_CHECK_TIMEOUT, tokio::net::TcpStream::connect(host)).await {
+            return true;
+        }
+    }
+    false
 }
 
 /// `tempfile` creates the file with mode 600 and a random name, and removes it on drop.
@@ -250,6 +273,19 @@ mod tests {
             known_hosts_line(&target, required_host_key(Some(&key)).unwrap()),
             format!("[2001:db8::1]:2222 {key}\n")
         );
+    }
+
+    #[tokio::test]
+    async fn one_answering_host_means_the_panel_is_online() {
+        let open = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let open_at = open.local_addr().unwrap();
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_at = closed.local_addr().unwrap();
+        drop(closed);
+
+        assert!(any_answers(&format!("{closed_at}, {open_at}")).await);
+        assert!(!any_answers(&closed_at.to_string()).await);
+        assert!(any_answers(" ").await);
     }
 
     #[test]

@@ -21,11 +21,11 @@ pub use channel::{Channel, ChannelKind, ChannelPolicy, ChannelSecrets, ChannelSe
 pub use config::NotificationSettings;
 pub(crate) use delivery::retry_unqueued;
 pub use delivery::{DeliverNotification, Delivery, DeliveryStatus, MAX_ATTEMPTS, backoff};
-pub(crate) use events::metric_notice;
 pub use events::{
     deploy_finished, deploy_start_failed, environment_failed, provision_finished, scheduler_status, site_down,
     site_recovered, site_removal_failed, test_message,
 };
+pub(crate) use events::{metric_notice, server_down, server_recovered};
 pub use monitor::{SiteMonitor, observe};
 pub(crate) use transport::is_local_name;
 pub use transport::{AlertEmail, is_public_ip, signature};
@@ -44,6 +44,8 @@ pub enum EventType {
     DeployRolledBack,
     ProvisionSucceeded,
     ProvisionFailed,
+    ServerDown,
+    ServerRecovered,
     CpuHigh,
     CpuRecovered,
     MemoryHigh,
@@ -58,7 +60,7 @@ pub enum EventType {
 
 impl EventType {
     /// The events a channel may subscribe to, in the order the Notifications page lists them.
-    pub const SUBSCRIBABLE: [EventType; 17] = [
+    pub const SUBSCRIBABLE: [EventType; 19] = [
         Self::SiteDown,
         Self::SiteRecovered,
         Self::SchedulerStopped,
@@ -69,6 +71,8 @@ impl EventType {
         Self::DeployRolledBack,
         Self::ProvisionSucceeded,
         Self::ProvisionFailed,
+        Self::ServerDown,
+        Self::ServerRecovered,
         Self::CpuHigh,
         Self::CpuRecovered,
         Self::MemoryHigh,
@@ -90,6 +94,8 @@ impl EventType {
             Self::DeployRolledBack => "Deploy rolled back",
             Self::ProvisionSucceeded => "Server ready",
             Self::ProvisionFailed => "Provisioning failed",
+            Self::ServerDown => "Server unreachable",
+            Self::ServerRecovered => "Server answers again",
             Self::CpuHigh => "High CPU load",
             Self::CpuRecovered => "CPU load recovered",
             Self::MemoryHigh => "High memory use",
@@ -113,6 +119,10 @@ impl EventType {
             Self::DeployRolledBack => "Sokmo restored a previous release and checked its health.",
             Self::ProvisionSucceeded => "A server finished provisioning and is ready for sites.",
             Self::ProvisionFailed => "Provisioning a server stopped at a step.",
+            Self::ServerDown => {
+                "Sokmo cannot reach a server over SSH. One alert, which also covers the sites that went down with it."
+            }
+            Self::ServerRecovered => "Sokmo can reach the server again.",
             Self::CpuHigh => "Load per CPU stays high for about 10 minutes.",
             Self::CpuRecovered => "CPU load is back to normal.",
             Self::MemoryHigh => "Memory use stays high for about 10 minutes.",

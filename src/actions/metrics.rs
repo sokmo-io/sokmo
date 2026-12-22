@@ -2,6 +2,7 @@
 //! memory and load, and pending reboots and updates. Each run is one `server_metrics` row, kept
 //! for [`METRICS_KEPT_DAYS`] days, and can start or settle a resource alert.
 
+use laravel::db;
 use laravel::model::{create, update};
 use laravel::time::{Dates, ToSpan};
 
@@ -41,7 +42,7 @@ pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> la
     let connection = match remote.connect_for_poll(server).await {
         Ok(connection) => connection,
         Err(error) => {
-            record_connection(server, Some(error.to_string())).await?;
+            record_connection(server, remote, Some(error.to_string())).await?;
             return Ok(None);
         }
     };
@@ -55,7 +56,7 @@ pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> la
         // for every script, agent operation and site on the server.
         let output = health_report::run(&*connection.runner, &command).await;
         if let Err(ReportError::Connection(reason)) = output {
-            record_connection(server, Some(reason)).await?;
+            record_connection(server, remote, Some(reason)).await?;
             return Ok(None);
         }
         outputs.push((file, output));
@@ -64,10 +65,15 @@ pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> la
         .iter()
         .all(|(_, output)| matches!(output, Err(ReportError::NoExit(_))))
     {
-        record_connection(server, Some("SSH returned no exit status for any health check.".into())).await?;
+        record_connection(
+            server,
+            remote,
+            Some("SSH returned no exit status for any health check.".into()),
+        )
+        .await?;
         return Ok(None);
     }
-    record_connection(server, None).await?;
+    record_connection(server, remote, None).await?;
 
     // The same connection reads each site's units, so the site pages show what is running.
     let sites = Site::query()
@@ -115,36 +121,59 @@ pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> la
     Ok(metric)
 }
 
+/// Quick retries tell a short break from a dead server. A dead one costs a few seconds per check, so
+/// it keeps the normal pace and its return shows within five minutes.
 fn poll_minutes(failures: i32) -> i64 {
     match failures {
-        0 => 5,
         1 => 1,
         2 => 2,
-        3 => 5,
-        4 => 15,
-        _ => 30,
+        _ => 5,
     }
 }
 
-async fn record_connection(server: &Server, error: Option<String>) -> laravel::Result<()> {
+async fn record_connection(server: &Server, remote: &dyn Remote, error: Option<String>) -> laravel::Result<()> {
+    // One failure is noise. From the second on, make sure the panel itself is online before blaming the server.
+    let offline = error.is_some()
+        && server.metrics_failures > 0
+        && server.down_alerted_at.is_none()
+        && !remote.panel_online().await;
     let now = laravel::now();
-    let (failures, since) = if let Some(reason) = &error {
-        let failures = server.metrics_failures.saturating_add(1);
-        tracing::warn!(server_id = server.id, %reason, failures, "could not connect to collect metrics");
-        (failures, Some(server.metrics_failed_at.unwrap_or(now.timestamp())))
-    } else {
-        (0, None)
-    };
     // Match the scheduler's minute boundaries even when the SSH handshake took a few seconds.
     let minute = now.with().second(0).subsec_nanosecond(0).build()?;
-    update!(Server::query().filter(Server::id.eq(server.id) & Server::status.eq(ServerStatus::Ready)) {
-        metrics_failures: failures,
-        metrics_failed_at: since,
-        metrics_error: error,
-        next_metrics_at: Some(minute.plus(poll_minutes(failures).minutes()).timestamp()),
+
+    db::transaction(async |_| {
+        let Some(mut server) = Server::query()
+            .filter(Server::status.eq(ServerStatus::Ready))
+            .lock_for_update()
+            .find(server.id)
+            .await?
+        else {
+            return Ok(());
+        };
+        let since = server.metrics_failed_at.unwrap_or(now.timestamp());
+        let failures = match &error {
+            None => 0,
+            Some(_) if offline => server.metrics_failures,
+            Some(_) => server.metrics_failures.saturating_add(1),
+        };
+        if let Some(reason) = &error {
+            tracing::warn!(server_id = server.id, %reason, failures, offline, "could not connect to collect metrics");
+        }
+        update!(server {
+            metrics_failures: failures,
+            metrics_failed_at: error.is_some().then_some(since),
+            reached_at: if error.is_none() {
+                Some(now.timestamp())
+            } else {
+                server.reached_at
+            },
+            metrics_error: error.clone(),
+            next_metrics_at: Some(minute.plus(poll_minutes(failures).minutes()).timestamp()),
+        })
+        .await?;
+        Box::pin(actions::server_alerts::observe(&mut server, since)).await
     })
-    .await?;
-    Ok(())
+    .await
 }
 
 /// What one script reported, or `None` with its reason added to `errors`.
@@ -213,10 +242,7 @@ async fn store(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn retries_level_off_at_half_an_hour() {
-        assert_eq!(
-            [0, 1, 2, 3, 4, 5, 6, i32::MAX].map(super::poll_minutes),
-            [5, 1, 2, 5, 15, 30, 30, 30]
-        );
+    fn retries_are_quick_then_keep_the_normal_pace() {
+        assert_eq!([0, 1, 2, 3, 4, i32::MAX].map(super::poll_minutes), [5, 1, 2, 5, 5, 5]);
     }
 }

@@ -14,6 +14,7 @@ pub mod releases;
 pub mod retention;
 pub mod schedulers;
 pub mod server_agents;
+pub mod server_alerts;
 pub mod site_data;
 pub mod site_keys;
 pub mod site_logs;

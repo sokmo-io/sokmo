@@ -56,6 +56,16 @@ pub struct Server {
     pub metrics_failed_at: Option<Timestamp>,
     pub metrics_error: Option<String>,
     pub next_metrics_at: Option<Timestamp>,
+    /// When SSH last worked during a server check.
+    #[serde(skip)]
+    pub reached_at: Option<Timestamp>,
+    /// Set when the team was told the server is unreachable; cleared when it answers.
+    #[serde(skip)]
+    pub down_alerted_at: Option<Timestamp>,
+    /// Whether that message also spoke for sites that were down.
+    #[default]
+    #[serde(skip)]
+    pub down_with_sites: bool,
     #[default]
     pub provision_step: i16,
     /// The PostgreSQL major version provisioning installs, from [`POSTGRES_VERSIONS`]. Chosen when
