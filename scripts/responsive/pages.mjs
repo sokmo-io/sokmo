@@ -332,7 +332,7 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
         ].map((restore) => ({
             name: `site-restore-${restore.status}`,
             path: `/sites/${longSite}?tab=backups`,
-            open: ['Switch the site', 'Go back', 'Remove', 'Restore'],
+            open: ['Switch the site', 'Go back to the old data', 'Remove', 'Restore'],
             props: {
                 backups: {
                     plan: null,

@@ -8,14 +8,19 @@ import { Dialog } from '@/components/Dialog';
 import { Time } from '@/components/Time';
 import {
     causesOf,
+    countGroups,
     covered,
+    groupMark,
     lastNight,
     nightsOf,
     nightStates,
     nightWords,
     reasonOf,
+    siteGroups,
+    troubled,
     worst,
     type Cause,
+    type SiteGroup,
 } from '@/lib/backups';
 import { cn } from '@/lib/cn';
 import { calendarDay, calendarNight, compareText, formatBytes, formatNumber, plural } from '@/lib/format';
@@ -29,23 +34,14 @@ const BAR_FROM = 8;
 /** A part of the bar is at least this wide, in percent: one site of 400 is still there to see. */
 const LEAST_SHARE = 1.5;
 
-type Group = 'covered' | 'failed' | 'missed' | 'first' | 'unplanned';
-
-const groups: Array<{ key: Group; fill: string }> = [
-    { key: 'covered', fill: 'bg-cell-quiet' },
-    { key: 'failed', fill: 'bg-cell-bad' },
-    { key: 'missed', fill: 'bg-cell-warn' },
-    { key: 'unplanned', fill: 'cell-hollow' },
-    { key: 'first', fill: 'bg-cell-neutral' },
-];
-
-function groupOf(site: BackupSite): Group {
-    const states = nightsOf(site);
-    const last = states[lastNight(states)];
-    if (covered(last)) return 'covered';
-    if (last === 'failed' || last === 'missed') return last;
-    return site.every === 'off' ? 'unplanned' : 'first';
-}
+const fills: Record<SiteGroup, string> = {
+    covered: 'bg-cell-quiet',
+    failed: 'bg-cell-bad',
+    missed: 'bg-cell-warn',
+    agent: 'cell-hollow',
+    unplanned: 'cell-hollow',
+    first: 'bg-cell-neutral',
+};
 
 function sentence(sites: number, safe: number): string {
     if (sites === 1) return safe ? 'Your site has a copy from last night.' : 'Your site has no copy from last night.';
@@ -65,18 +61,12 @@ function causeWords({ kind, sites }: Cause): string {
             return 'missed last night';
         case 'unplanned':
             return one ? 'has no schedule' : 'have no schedule';
-        default:
-            return one ? 'waits for its first copy' : 'wait for their first copy';
+        default: {
+            const which = sites.every((site) => site.last_good_at === null) ? 'first' : 'next';
+            return one ? `waits for its ${which} copy` : `wait for their ${which} copy`;
+        }
     }
 }
-
-const causeState: Record<Cause['kind'], NightState> = {
-    agent: 'missed',
-    failed: 'failed',
-    missed: 'missed',
-    unplanned: 'unknown',
-    first: 'due',
-};
 
 /** Is every site safe? The answer, how the rest is spread, and what to do about each cause. */
 export function TeamSafety({
@@ -96,15 +86,10 @@ export function TeamSafety({
     const [cause, setCause] = useState<Cause | null>(null);
     const [shown, setShown] = useState<Cause | null>(null);
     if (cause && cause !== shown) setShown(cause);
-    const counts = useMemo(() => {
-        const result: Record<Group, number> = { covered: 0, failed: 0, missed: 0, first: 0, unplanned: 0 };
-        sites.forEach((site) => (result[groupOf(site)] += 1));
-        return result;
-    }, [sites]);
+    const counts = useMemo(() => countGroups(sites), [sites]);
     // A server without the agent has its own notice, with the button that helps.
     const causes = useMemo(() => causesOf(sites, nights).filter(({ kind }) => kind !== 'agent'), [sites, nights]);
-    const present = groups.filter(({ key }) => counts[key] > 0);
-    const night = sites.length > 0 ? lastNight(nightsOf(sites[0])) : -1;
+    const present = (['covered', ...siteGroups.slice(0, -1)] as SiteGroup[]).filter((group) => counts[group] > 0);
 
     return (
         <Card as="section" aria-labelledby="safe-title" className="flex flex-col gap-3.5 pt-4">
@@ -123,11 +108,11 @@ export function TeamSafety({
             {sites.length >= BAR_FROM && present.length > 1 && (
                 // The list below says each number, with the shape of the same colour.
                 <div aria-hidden="true" className="ui-reveal-x mx-4 flex h-2 gap-0.5 overflow-hidden rounded-[3px]">
-                    {present.map(({ key, fill }) => (
+                    {present.map((group) => (
                         <i
-                            key={key}
-                            className={cn('block rounded-[1px]', fill)}
-                            style={{ flex: `${counts[key]} 1 ${LEAST_SHARE}%` }}
+                            key={group}
+                            className={cn('block rounded-[1px]', fills[group])}
+                            style={{ flex: `${counts[group]} 1 ${LEAST_SHARE}%` }}
                         />
                     ))}
                 </div>
@@ -136,7 +121,7 @@ export function TeamSafety({
                 <ul className="divide-y divide-line-muted border-t border-line" aria-label="What needs a look">
                     {causes.map((cause) => (
                         <li key={cause.key} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5">
-                            <NightMark state={causeState[cause.kind]} className="self-start max-sm:mt-1 sm:mt-1.5" />
+                            <NightMark state={groupMark[cause.kind]} className="self-start max-sm:mt-1 sm:mt-1.5" />
                             <div className="flex min-w-0 flex-[1_1_220px] flex-col gap-0.5 text-[12.5px] leading-relaxed">
                                 <p className="[overflow-wrap:anywhere] text-fg-2">
                                     <span className="font-medium text-fg">{nameOf(cause.sites)}</span>{' '}
@@ -188,7 +173,7 @@ export function TeamSafety({
                 title={shown && `${nameOf(shown.sites)} ${causeWords(shown)}`}
                 description={shown?.reason}
             >
-                {shown && <SitesOfNight sites={shown.sites} night={night} nights={nights} reasons={false} />}
+                {shown && <SitesOfNight sites={shown.sites} nights={nights} reasons={false} />}
             </Dialog>
         </Card>
     );
@@ -204,12 +189,17 @@ function SitesOfNight({
     reasons,
 }: {
     sites: BackupSite[];
-    night: number;
+    /** Without one, the last night of each site: their schedules do not all run at the same time. */
+    night?: number;
     nights: TeamNights;
     reasons: boolean;
 }) {
     const sorted = sites
-        .map((site) => ({ site, state: nightsOf(site)[night] ?? ('unknown' as const) }))
+        .map((site) => {
+            const states = nightsOf(site);
+            const at = night ?? lastNight(states);
+            return { site, at, state: states[at] ?? ('unknown' as const) };
+        })
         .sort(
             (a, b) =>
                 nightStates.indexOf(a.state) - nightStates.indexOf(b.state) || compareText(a.site.name, b.site.name),
@@ -217,8 +207,8 @@ function SitesOfNight({
     return (
         <>
             <ul className="max-h-[min(26rem,55vh)] divide-y divide-line-muted overflow-y-auto overscroll-contain rounded-md border border-line">
-                {sorted.slice(0, MOST).map(({ site, state }) => {
-                    const why = reasons ? reasonOf(site, night, nights) : null;
+                {sorted.slice(0, MOST).map(({ site, at, state }) => {
+                    const why = reasons ? reasonOf(site, at, nights) : null;
                     return (
                         <li
                             key={site.id}
@@ -284,16 +274,15 @@ function countWords(states: NightState[]): string {
     return nightWords[worst(states)].label;
 }
 
-/** One bad site of thirty is not a bad server, so the mark says how many. */
+/** One bad site of thirty is not a bad server, so the mark says how many have no copy, failed or missed. */
 function Trouble({ states }: { states: NightState[] }) {
-    const state = worst(states);
-    if (states.length < 2 || (state !== 'failed' && state !== 'missed')) return null;
-    const count = states.filter((other) => other === state).length;
+    const count = troubled(states);
+    if (states.length < 2 || count === 0) return null;
     return (
         <span
             className={cn(
                 'num absolute font-mono text-[10px] leading-3 whitespace-nowrap max-sm:top-full max-sm:left-1/2 max-sm:-translate-x-1/2 sm:top-1/2 sm:left-full sm:-translate-y-1/2 sm:pl-0.5',
-                toneText[nightWords[state].tone],
+                toneText[nightWords[worst(states)].tone],
             )}
         >
             {formatNumber(count)}
@@ -328,7 +317,7 @@ export function ServerNights({ sites, nights }: { sites: BackupSite[]; nights: T
             nights.reduce(
                 (sum, states, night) =>
                     // The newest night counts more than all before it.
-                    sum + states.filter((state) => state === 'failed' || state === 'missed').length * 2 ** night,
+                    sum + troubled(states) * 2 ** night,
                 0,
             );
         return [...lines.values()]

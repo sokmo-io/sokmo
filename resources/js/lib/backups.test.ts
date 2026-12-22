@@ -1,7 +1,19 @@
 import { expect, it } from 'vite-plus/test';
 
-import type { Backup, NightState } from '@/types/models';
-import { enoughNights, lastNight, nightsWithout, sizeChange, sizesUpTo, worst } from './backups';
+import type { Backup, BackupSite, NightState } from '@/types/models';
+import {
+    carriesTime,
+    causesOf,
+    countGroups,
+    enoughNights,
+    lastNight,
+    nightsWithout,
+    olderCopy,
+    sizeChange,
+    sizesUpTo,
+    troubled,
+    worst,
+} from './backups';
 import { formatNear, formatSpan } from './format';
 
 const all = (codes: string): NightState[] =>
@@ -33,9 +45,64 @@ it('compares a copy with the good ones before it', () => {
         }) as Backup;
     const rows = [copy('23'), copy('22'), copy('21', { status: 'failed' }), copy('20'), copy('19', { site_id: 'b' })];
     expect(sizesUpTo(rows[1], rows, 14).map(({ id }) => id)).toEqual(['20', '22']);
-    expect(sizeChange(101, 100)).toBe('about the same size as the one before');
+    expect(sizeChange(101, 100)).toBeNull();
+    expect(sizeChange(85, 100)).toBeNull();
     expect(sizeChange(60, 100)).toBe('40% smaller than the one before');
     expect(sizeChange(240, 100)).toBe('2.4 times the size of the one before');
+});
+
+it('finds an older copy only when it can be restored', () => {
+    const copy = (id: string, more: Partial<Backup> = {}) =>
+        ({
+            id,
+            site_id: 'a',
+            status: 'succeeded',
+            storage: 'Offsite',
+            created_at: `2026-12-${id}T01:00:00Z`,
+            ...more,
+        }) as Backup;
+    const older = [
+        copy('22', { status: 'failed' }),
+        copy('21', { storage: null }),
+        copy('20', { site_id: 'b' }),
+        copy('18'),
+        copy('19'),
+    ];
+    expect(olderCopy(copy('23'), [copy('23'), ...older])?.id).toBe('19');
+    expect(olderCopy(copy('23'), [copy('24'), copy('23'), ...older.slice(0, 3)])).toBeUndefined();
+});
+
+it('knows which names carry a time', () => {
+    expect(carriesTime('shop_restored_20261223_040506')).toBe(true);
+    expect(carriesTime('backups/shop.example.com/20261223-040506-abc.dump.age')).toBe(true);
+    expect(carriesTime('shop_2026')).toBe(false);
+});
+
+it('puts every site into one group, so that all numbers of a night agree', () => {
+    const site = (nights: string, more: Partial<BackupSite> = {}) =>
+        ({ id: nights, nights, every: 'daily', needs_agent: null, ...more }) as BackupSite;
+    const needs_agent = { id: 'a', name: 'web-1', switching: false };
+    const sites = [
+        site('ssf'),
+        site('ssfd'),
+        site('ssm'),
+        site('ssmr', { needs_agent }),
+        // Its schedule is off now, but a copy was due last night.
+        site('sfm', { every: 'off' }),
+        site('uuu', { every: 'off' }),
+        site('uud'),
+        site('uuu', { needs_agent }),
+        site('sst'),
+    ];
+    const counts = countGroups(sites);
+    expect(counts).toEqual({ failed: 2, missed: 3, agent: 1, unplanned: 1, first: 1, covered: 1 });
+    const causes = causesOf(sites, { dates: [], reasons: [] });
+    const inCauses = (kind: string) =>
+        causes.filter((cause) => cause.kind === kind).reduce((sum, cause) => sum + cause.sites.length, 0);
+    for (const kind of ['failed', 'missed', 'agent', 'unplanned', 'first'] as const) {
+        expect(inCauses(kind)).toBe(counts[kind]);
+    }
+    expect(troubled(all('sfmd'))).toBe(2);
 });
 
 it('names a near night, and says how long a part of the data is', () => {

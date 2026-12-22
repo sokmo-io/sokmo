@@ -1,7 +1,6 @@
 import { Link, router, useForm } from '@inertiajs/react';
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 
-import { ActionBar } from '@/components/ActionBar';
 import { notCovered, PlanDialog, planWords, suggested, suggestedWhy, type PlannedSite } from '@/components/BackupPlan';
 import {
     AgentNotice,
@@ -18,21 +17,31 @@ import { BackupWay, FirstWay } from '@/components/backups/Way';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { TableToggle } from '@/components/charts/ChartTable';
-import { Dialog } from '@/components/Dialog';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
-import { Field } from '@/components/Field';
 import { FormAlert } from '@/components/FormAlert';
-import { named, Picker } from '@/components/Picker';
 import { olderWords, RestoreCard, restoreMoving, restoreOpen } from '@/components/Restore';
 import { Time } from '@/components/Time';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { Context, FormLayout } from '@/layouts/FormLayout';
-import { enoughNights, lastNight, nightsWithout } from '@/lib/backups';
+import { enoughNights, lastNight, nightNote, nightsWithout, nightWords } from '@/lib/backups';
+import { cn } from '@/lib/cn';
 import { formatBytes, plural } from '@/lib/format';
-import type { Backup, BackupKey, NightState, StorageOption } from '@/types/models';
+import { canMove } from '@/lib/motion';
+import { toneText } from '@/lib/status';
+import type { Backup, BackupKey, NightState } from '@/types/models';
 import type { SiteBackups } from '@/types/pages';
 
 const reload = ['backups'];
+
+/** Brings the list of copies into view, and reading goes on there. */
+function showCopies() {
+    const title = document.getElementById('site-backups-title');
+    if (!title) return;
+    title.tabIndex = -1;
+    title.style.outline = 'none';
+    title.focus({ preventScroll: true });
+    title.closest('section')?.scrollIntoView?.({ block: 'start', behavior: canMove() ? 'smooth' : 'auto' });
+}
 
 export function BackupsPanel({
     siteId,
@@ -89,7 +98,6 @@ function LoadedPanel({
     active: boolean;
     keyProps: { backupKey: BackupKey | null; canDownload: boolean; reload: string[] };
 }) {
-    const [asking, setAsking] = useState(false);
     const { rows, total, restore, last_good, storage, disk, plan, can_start, can_manage } = backups;
     const known = useMemo(
         () => (last_good && !rows.some(({ id }) => id === last_good.id) ? [...rows, last_good] : rows),
@@ -106,9 +114,19 @@ function LoadedPanel({
         : restoreOpen(restore)
           ? 'Finish the open restore first'
           : undefined;
-    const { ask, dialogs } = useBackupDialogs({ backups: known, canManage: can_manage, restoreBlocked, disk });
-    const on = plan !== null && plan.every !== 'off';
     const canBackUp = ready && storage.length > 0;
+    const { ask, start, dialogs } = useBackupDialogs({
+        backups: known,
+        canManage: can_manage,
+        restoreBlocked,
+        disk,
+        onOlder: showCopies,
+        starting:
+            can_start && canBackUp
+                ? { storage, blocked: active ? 'A backup of this site is on its way' : blocked }
+                : undefined,
+    });
+    const on = plan !== null && plan.every !== 'off';
 
     return (
         <>
@@ -167,12 +185,19 @@ function LoadedPanel({
                                         aria-haspopup="dialog"
                                         disabled={active || Boolean(blocked)}
                                         title={blocked}
-                                        onClick={() => setAsking(true)}
+                                        onClick={() => start(siteId)}
                                     >
                                         Back up now
                                     </Button>
                                 )}
                             </>
+                        }
+                        next={
+                            active || blocked || !canBackUp
+                                ? null
+                                : can_start
+                                  ? 'Press Back up now to make one.'
+                                  : 'Ask a deployer or admin of this team to make one now.'
                         }
                         foot={
                             canBackUp && on && !blocked ? (
@@ -199,7 +224,7 @@ function LoadedPanel({
                 )}
                 {canBackUp && !on && !blocked && <PlanCard siteId={siteId} siteName={siteName} backups={backups} />}
                 {rows.length > 0 && (
-                    <Card as="section" aria-labelledby="site-backups-title">
+                    <Card as="section" aria-labelledby="site-backups-title" className="scroll-mt-3">
                         <CardHeader id="site-backups-title" icon="history" title="Copies" description="Newest first" />
                         <BackupList backups={rows} canStop={can_start} onOpen={(backup) => ask('details', backup)} />
                         {total > rows.length && (
@@ -214,7 +239,6 @@ function LoadedPanel({
                     </Card>
                 )}
             </FormLayout>
-            <StartDialog open={asking} onClose={() => setAsking(false)} siteId={siteId} storage={storage} />
             {dialogs}
         </>
     );
@@ -225,12 +249,15 @@ function SafetyCard({
     backups,
     known,
     actions,
+    next,
     foot,
     onOpen,
 }: {
     backups: SiteBackups;
     known: Backup[];
     actions: ReactNode;
+    /** What to do about a copy that is not there. */
+    next: string | null;
     foot: ReactNode;
     onOpen: (id: string) => void;
 }) {
@@ -247,20 +274,16 @@ function SafetyCard({
     const states = nights.map((night) => night.state);
     const strip = enoughNights(states);
     const without = nightsWithout(states);
-    const why = without > 0 ? nights[lastNight(states)].reason : null;
     const running = rows.find(({ status }) => status === 'running');
-    const bad = plan?.failing || without > 1 || (last_good === null && rows[0]?.status === 'failed');
-    const state: NightState = running
-        ? 'running'
-        : without > 0 || bad
-          ? bad
-              ? 'failed'
-              : 'missed'
-          : last_good
-            ? last_good.tested_at
-                ? 'tested'
-                : 'saved'
-            : 'unknown';
+    const firstFailed = last_good === null && rows[0]?.status === 'failed';
+    // The mark, the colour and the reason are those of the last night.
+    const last = nights[lastNight(states)];
+    const trouble: NightState | null = without > 0 ? last.state : plan?.failing || firstFailed ? 'failed' : null;
+    const why = without > 0 ? nightNote(last) : firstFailed && !running ? rows[0].error : null;
+    const keepsOld = plan?.keeps_old && plan.state === 'problem';
+    const good: NightState = last_good ? (last_good.tested_at ? 'tested' : 'saved') : 'unknown';
+    const state = running ? 'running' : (trouble ?? good);
+    const tone = trouble && toneText[nightWords[trouble].tone];
 
     return (
         <Card as="section" aria-labelledby="safety-title" className="flex flex-col gap-4 py-4">
@@ -269,9 +292,7 @@ function SafetyCard({
                     <NightMark state={state} size={14} className="mt-[5px]" />
                     <div className="flex min-w-0 flex-col gap-1">
                         <h2 id="safety-title" className="text-[15px] leading-6 font-medium text-pretty text-fg">
-                            {without > 1 && (
-                                <span className="text-danger-fg">No copy for {plural(without, 'night')}. </span>
-                            )}
+                            {without > 1 && <span className={cn(tone)}>No copy for {plural(without, 'night')}. </span>}
                             {last_good ? (
                                 <>
                                     Last copy: <Time at={last_good.started_at ?? last_good.created_at} mode="near" />,{' '}
@@ -285,9 +306,19 @@ function SafetyCard({
                                 'There is no copy of this database yet.'
                             )}
                         </h2>
+                        {(why || without === 1) && (
+                            <p className={cn('text-[12.5px] leading-relaxed [overflow-wrap:anywhere]', tone)}>
+                                {without === 1 &&
+                                    `The copy of last night ${last.state === 'failed' ? 'failed' : 'was missed'}. `}
+                                {why}
+                            </p>
+                        )}
+                        {trouble && !running && (next || keepsOld) && (
+                            <p className="text-[12.5px] leading-relaxed text-fg-2">
+                                {next} {keepsOld && 'Until a new backup works, Sokmo deletes no old ones.'}
+                            </p>
+                        )}
                         <p className="text-[12.5px] leading-relaxed text-fg-muted">
-                            {without === 1 &&
-                                `The copy of last night ${states[lastNight(states)] === 'failed' ? 'failed' : 'was missed'}. `}
                             {last_good?.tested_at ? (
                                 <>
                                     Tested <Time at={last_good.tested_at} />.
@@ -300,16 +331,6 @@ function SafetyCard({
                                 last_good && 'No copy was tested yet. A restore tests one.'
                             )}
                         </p>
-                        {(why ?? (last_good === null && !running ? rows[0]?.error : null)) && (
-                            <p className="text-[12.5px] leading-relaxed [overflow-wrap:anywhere] text-danger-fg">
-                                {why ?? rows[0]?.error}
-                            </p>
-                        )}
-                        {plan?.keeps_old && plan.state === 'problem' && (
-                            <p className="text-[12.5px] text-fg-muted">
-                                Until a new backup works, Sokmo deletes no old ones.
-                            </p>
-                        )}
                     </div>
                 </div>
                 <div className="ml-auto flex items-center gap-2">{actions}</div>
@@ -448,68 +469,5 @@ function PlanCard({ siteId, siteName, backups }: { siteId: string; siteName: str
                 canShorten={can_manage}
             />
         </Card>
-    );
-}
-
-function StartDialog({
-    open,
-    onClose,
-    siteId,
-    storage,
-}: {
-    open: boolean;
-    onClose: () => void;
-    siteId: string;
-    storage: StorageOption[];
-}) {
-    const form = useForm({ storage: '' });
-    const chosen = storage.find((option) => option.id === form.data.storage) ?? storage[0];
-    const errors = form.errors as Record<string, string | undefined>;
-
-    function close() {
-        form.clearErrors();
-        onClose();
-    }
-
-    function submit(event: FormEvent<HTMLFormElement>) {
-        event.preventDefault();
-        form.transform(() => ({ storage: chosen?.id }));
-        form.post(`/sites/${siteId}/backups`, { preserveScroll: true, onSuccess: close });
-    }
-
-    return (
-        <Dialog
-            open={open}
-            onClose={close}
-            locked={form.processing}
-            title="Back up now"
-            description="The site stays online. If you deploy meanwhile, the deploy goes first and the backup runs again after it."
-        >
-            <form onSubmit={submit} noValidate className="flex flex-col gap-5">
-                <Field
-                    label="Storage connection"
-                    hint={chosen && `Bucket ${chosen.bucket}${chosen.prefix ? `, folder ${chosen.prefix}` : ''}`}
-                    error={errors.storage}
-                >
-                    {({ id, describedBy, invalid }) => (
-                        <Picker
-                            label="Storage connection"
-                            id={id}
-                            describedBy={describedBy}
-                            invalid={invalid}
-                            value={chosen?.id ?? ''}
-                            options={named(storage)}
-                            onChange={(id) => form.setData('storage', id)}
-                        />
-                    )}
-                </Field>
-                <FormAlert messages={[errors.backup]} />
-                <ActionBar cancel={close} busy={form.processing}>
-                    <Button type="submit" variant="primary" loading={form.processing} loadingText="Starting…">
-                        Back up now
-                    </Button>
-                </ActionBar>
-            </form>
-        </Dialog>
     );
 }

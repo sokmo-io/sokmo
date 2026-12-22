@@ -5,8 +5,9 @@ import { Time } from '@/components/Time';
 import { useNow } from '@/hooks/useNow';
 import { formatSpan, plural } from '@/lib/format';
 
-/** The part of the line before the moment, to see that older data is there. */
-const BEFORE = 16;
+/** The part of the line before the moment. It fades out to the left: its length says nothing. */
+const BEFORE = 30;
+const FADE = 'linear-gradient(to right, transparent, black 60%)';
 
 /**
  * A line of time. What the app saved up to `from` is in the database that the site gets; what it
@@ -15,12 +16,15 @@ const BEFORE = 16;
 export function MissingTime({
     from,
     fromLabel,
+    holder,
     until,
     deploys = [],
     what,
 }: {
     from: string;
     fromLabel: ReactNode;
+    /** What the site gets, which has everything up to `from`: "the backup". */
+    holder: string;
     /** The line ends here, or now. */
     until?: string | null;
     deploys?: string[];
@@ -53,15 +57,22 @@ export function MissingTime({
                     </i>
                 ))}
                 <div className="flex h-3 gap-0.5">
-                    <i className="block rounded-l-[4px] bg-cell-ok" style={{ width: `${BEFORE}%` }} />
+                    <i className="block bg-cell-ok" style={{ width: `${BEFORE}%`, maskImage: FADE }} />
                     <i className="ui-missing block flex-1 rounded-r-[4px]" />
                 </div>
             </div>
-            <figcaption className="flex justify-between gap-3 text-[11.5px] leading-4 text-fg-muted">
-                <span style={{ marginLeft: `calc(${BEFORE}% - 0.75rem)` }}>
-                    {fromLabel} <Time at={from} mode="near" className="text-fg" />
+            <figcaption
+                className="grid gap-x-2 gap-y-0.5 text-[11.5px] leading-4 text-fg-muted"
+                style={{ gridTemplateColumns: `calc(${BEFORE}% - 0.375rem) minmax(0,1fr)` }}
+            >
+                <span className="font-medium text-success-fg">in {holder}</span>
+                <span className="font-medium text-attention-fg">not in it</span>
+                <span className="col-start-2 flex justify-between gap-3">
+                    <span>
+                        {fromLabel} <Time at={from} mode="near" className="text-fg" />
+                    </span>
+                    <span className="shrink-0 text-right">{until ? <Time at={until} mode="near" /> : 'Now'}</span>
                 </span>
-                <span className="shrink-0 text-right">{until ? <Time at={until} mode="near" /> : 'Now'}</span>
             </figcaption>
             {marks.length > 0 && (
                 <p className="flex items-center gap-2 text-[12px] text-fg-muted">

@@ -6,6 +6,7 @@ import { flushSync } from 'react-dom';
 import { ActionBar } from '@/components/ActionBar';
 import { NightMark } from '@/components/backups/NightMark';
 import { SizeBars } from '@/components/backups/SizeBars';
+import { StartDialog } from '@/components/backups/StartDialog';
 import { BackupWay } from '@/components/backups/Way';
 import { Banner } from '@/components/Banner';
 import { Button } from '@/components/Button';
@@ -19,12 +20,20 @@ import { RestoreStartDialog, useShown } from '@/components/Restore';
 import { StepIcon } from '@/components/Steps';
 import { Time } from '@/components/Time';
 import { usePermissions } from '@/hooks/usePermissions';
-import { covered, nightWords, sizesUpTo } from '@/lib/backups';
+import { carriesTime, covered, nightWords, olderCopy, sizesUpTo } from '@/lib/backups';
 import { cn } from '@/lib/cn';
 import { exactBytes, formatBytes, formatNumber, plural } from '@/lib/format';
 import { panelJson } from '@/lib/panelHttp';
 import { backupStatus, lookFor, toneText } from '@/lib/status';
-import type { Backup, BackupDisk, BackupKey, BackupSummary, NightState, OldServer } from '@/types/models';
+import type {
+    Backup,
+    BackupDisk,
+    BackupKey,
+    BackupSummary,
+    NightState,
+    OldServer,
+    StorageOption,
+} from '@/types/models';
 
 export const backupActive = (backup: Backup) => backup.status === 'queued' || backup.status === 'running';
 
@@ -231,17 +240,35 @@ interface DialogOptions {
     /** Why no restore can start now. */
     restoreBlocked?: string;
     disk?: BackupDisk | null;
+    /** Brings the list of copies into view, on a page that has one for a single site. */
+    onOlder?: () => void;
+    /** For a person who can make a copy now, and why not at this moment. */
+    starting?: { storage: StorageOption[]; blocked?: string };
 }
 
 /** The details of a copy, and what a person can do with it from there. */
-export function useBackupDialogs({ backups, canManage, restoreBlocked, disk = null }: DialogOptions) {
+export function useBackupDialogs({
+    backups,
+    canManage,
+    restoreBlocked,
+    disk = null,
+    onOlder,
+    starting,
+}: DialogOptions) {
+    const [startFor, setStartFor] = useState<string | null>(null);
     const [asked, setAsked] = useState<Asked | null>(null);
     const fresh = asked && (backups.find(({ id }) => id === asked.backup.id) ?? asked.backup);
     const of = (what: Asked['what']) => (asked?.what === what ? fresh : null);
     const ask = (what: Asked['what'], backup: Backup) => setAsked({ what, backup });
     const close = () => setAsked(null);
+    const restoring = of('restore');
+    function start(siteId: string) {
+        close();
+        setStartFor(siteId);
+    }
     return {
         ask,
+        start,
         dialogs: (
             <>
                 <DetailsDialog
@@ -249,12 +276,22 @@ export function useBackupDialogs({ backups, canManage, restoreBlocked, disk = nu
                     backups={backups}
                     canManage={canManage}
                     restoreBlocked={restoreBlocked}
+                    starting={starting}
+                    onStart={start}
                     onAsk={ask}
                     onClose={close}
                 />
-                <RestoreStartDialog backup={of('restore')} disk={disk} onClose={close} />
+                <RestoreStartDialog
+                    backup={restoring}
+                    disk={disk}
+                    onOlder={restoring && olderCopy(restoring, backups) ? onOlder : undefined}
+                    onClose={close}
+                />
                 <RestoreDialog backup={of('hand')} onClose={close} />
                 <DeleteDialog backup={of('delete')} onClose={close} />
+                {starting && (
+                    <StartDialog siteId={startFor} onClose={() => setStartFor(null)} storage={starting.storage} />
+                )}
             </>
         ),
     };
@@ -371,7 +408,7 @@ function BackupRow({
                     aria-haspopup="dialog"
                     onClick={onOpen}
                     className={cn(
-                        'stretch-link grid min-w-0 flex-1 items-baseline gap-x-3 text-left text-[12.5px]',
+                        'stretch-link grid min-w-0 flex-1 content-center items-baseline gap-x-3 text-left text-[12.5px]',
                         showSite
                             ? 'grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[minmax(0,1fr)_8.5rem_5rem]'
                             : 'grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[minmax(0,1fr)_5rem]',
@@ -445,6 +482,8 @@ function DetailsDialog({
     backups,
     canManage,
     restoreBlocked,
+    starting,
+    onStart,
     onAsk,
     onClose,
 }: {
@@ -452,6 +491,8 @@ function DetailsDialog({
     backups: Backup[];
     canManage: boolean;
     restoreBlocked?: string;
+    starting: DialogOptions['starting'];
+    onStart: (siteId: string) => void;
     onAsk: (what: Asked['what'], backup: Backup) => void;
     onClose: () => void;
 }) {
@@ -459,6 +500,8 @@ function DetailsDialog({
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const saved = shown?.status === 'succeeded';
+    const nothingSaved = shown?.status === 'failed' || shown?.status === 'stopped';
+    const again = nothingSaved && starting && starting.storage.length > 0 ? shown.site_id : null;
     const mark = shown && markOf(shown);
 
     function close() {
@@ -566,6 +609,7 @@ function DetailsDialog({
                                 <dt className="text-fg-muted">File</dt>
                                 <dd className="font-mono text-[11px] leading-[18px] [overflow-wrap:anywhere] text-fg-2">
                                     {shown.object_key}
+                                    {carriesTime(shown.object_key) && <span className="text-fg-muted"> (UTC)</span>}
                                 </dd>
                             </>
                         )}
@@ -593,8 +637,19 @@ function DetailsDialog({
                         }
                     >
                         {!backupActive(shown) && canManage && (
-                            <Button variant="danger" onClick={() => go('delete')}>
-                                Delete
+                            <Button variant={nothingSaved ? 'default' : 'danger'} onClick={() => go('delete')}>
+                                {nothingSaved ? 'Remove from list' : 'Delete'}
+                            </Button>
+                        )}
+                        {again !== null && (
+                            <Button
+                                variant="primary"
+                                icon="backup"
+                                disabled={starting?.blocked !== undefined}
+                                title={starting?.blocked}
+                                onClick={() => onStart(again)}
+                            >
+                                Back up now
                             </Button>
                         )}
                         {saved && (
@@ -745,7 +800,12 @@ function DeleteDialog({ backup, onClose }: { backup: Backup | null; onClose: () 
             )}
             <FormAlert messages={[error]} />
             <ActionBar cancel={close} busy={busy} focusCancel>
-                <Button variant="destructive" loading={busy} loadingText="Deleting…" onClick={remove}>
+                <Button
+                    variant={saved ? 'destructive' : 'primary'}
+                    loading={busy}
+                    loadingText={saved && !listOnly ? 'Deleting…' : 'Removing…'}
+                    onClick={remove}
+                >
                     {saved && !listOnly ? 'Delete backup' : 'Remove from list'}
                 </Button>
             </ActionBar>

@@ -46,7 +46,13 @@ export default function BackupsIndex({
         ['sites', 'nights', 'summary'],
         'pause',
     );
-    const { ask, dialogs } = useBackupDialogs({ backups, canManage: can_manage });
+    const { ask, dialogs } = useBackupDialogs({
+        backups,
+        canManage: can_manage,
+        starting: can_plan
+            ? { storage, blocked: backup_key?.downloaded_at ? undefined : 'The backup key must be saved first' }
+            : undefined,
+    });
     const keyProps = { backupKey: backup_key, canDownload: can_download_key, reload };
 
     return (

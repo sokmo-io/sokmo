@@ -70,16 +70,66 @@ export function sizesUpTo(backup: Backup, all: Backup[], most: number): Backup[]
     return good.slice(-most);
 }
 
-/** "2.1 times the one before", "about the same as the one before". */
-export function sizeChange(now: number, before: number): string {
+/** "2.1 times the size of the one before", or null when the size did not change clearly. */
+export function sizeChange(now: number, before: number): string | null {
     const ratio = before > 0 ? now / before : 1;
     if (ratio >= 1.95) return `${formatNumber(ratio, 1)} times the size of the one before`;
     const percent = Math.round(Math.abs(ratio - 1) * 100);
-    if (percent < 2) return 'about the same size as the one before';
-    return `${formatNumber(percent)}% ${ratio > 1 ? 'larger' : 'smaller'} than the one before`;
+    return percent < 20 ? null : `${formatNumber(percent)}% ${ratio > 1 ? 'larger' : 'smaller'} than the one before`;
 }
 
-export type CauseKey = 'agent' | 'failed' | 'missed' | 'unplanned' | 'first';
+/** The newest saved copy of the same site that is older than this one, and can be restored. */
+export function olderCopy(than: Backup, all: Backup[]): Backup | undefined {
+    return all
+        .filter(
+            (other) =>
+                other.site_id === than.site_id &&
+                other.status === 'succeeded' &&
+                other.storage !== null &&
+                other.created_at < than.created_at,
+        )
+        .sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+}
+
+/** Whether a name on the server carries a time. The server writes it in UTC, the panel does not. */
+export const carriesTime = (name: string) => /\d{8}[-_]\d{6}(?!\d)/.test(name);
+
+/** How a site stands after last night. Every number on the team's page counts these. */
+export type SiteGroup = 'failed' | 'missed' | 'agent' | 'unplanned' | 'first' | 'covered';
+
+/** What wants a look comes first. */
+export const siteGroups: SiteGroup[] = ['failed', 'missed', 'agent', 'unplanned', 'first', 'covered'];
+
+/** The mark of a group is the one its last night has. */
+export const groupMark: Record<SiteGroup, NightState> = {
+    failed: 'failed',
+    missed: 'missed',
+    agent: 'unknown',
+    unplanned: 'unknown',
+    first: 'due',
+    covered: 'saved',
+};
+
+export function groupOf(site: BackupSite): SiteGroup {
+    const states = nightsOf(site);
+    const last = states[lastNight(states)];
+    if (covered(last)) return 'covered';
+    if (last === 'failed' || last === 'missed') return last;
+    if (site.needs_agent) return 'agent';
+    return site.every === 'off' ? 'unplanned' : 'first';
+}
+
+export function countGroups(sites: BackupSite[]): Record<SiteGroup, number> {
+    const counts = { failed: 0, missed: 0, agent: 0, unplanned: 0, first: 0, covered: 0 };
+    sites.forEach((site) => (counts[groupOf(site)] += 1));
+    return counts;
+}
+
+/** How many of these have no copy although one was due. */
+export const troubled = (states: NightState[]) =>
+    states.filter((state) => state === 'failed' || state === 'missed').length;
+
+type CauseKey = Exclude<SiteGroup, 'covered'>;
 
 export interface Cause {
     key: string;
@@ -89,32 +139,24 @@ export interface Cause {
     sites: BackupSite[];
 }
 
-const causeOrder: CauseKey[] = ['agent', 'failed', 'missed', 'unplanned', 'first'];
-
 /** The sites without a copy from last night, together with others that have the same cause. */
 export function causesOf(sites: BackupSite[], nights: TeamNights): Cause[] {
     const causes = new Map<string, Cause>();
     for (const site of sites) {
-        const states = nightsOf(site);
-        const last = lastNight(states);
-        if (covered(states[last])) continue;
-        const reason = reasonOf(site, last, nights);
-        const kind: CauseKey = site.needs_agent
-            ? 'agent'
-            : site.every === 'off'
-              ? 'unplanned'
-              : states[last] === 'failed'
-                ? 'failed'
-                : states[last] === 'missed'
-                  ? 'missed'
-                  : 'first';
-        const key = kind === 'failed' || kind === 'missed' ? `${kind}:${reason ?? ''}` : kind;
-        const cause = causes.get(key) ?? { key, kind, reason: kind === 'agent' ? null : reason, sites: [] };
+        const kind = groupOf(site);
+        if (kind === 'covered') continue;
+        const bad = kind === 'failed' || kind === 'missed';
+        const reason = bad
+            ? (reasonOf(site, lastNight(nightsOf(site)), nights) ??
+              (site.needs_agent ? `${site.needs_agent.name} needs the Sokmo agent first.` : null))
+            : null;
+        const key = bad ? `${kind}:${reason ?? ''}` : kind;
+        const cause = causes.get(key) ?? { key, kind, reason, sites: [] };
         cause.sites.push(site);
         causes.set(key, cause);
     }
     return [...causes.values()].sort(
-        (a, b) => causeOrder.indexOf(a.kind) - causeOrder.indexOf(b.kind) || b.sites.length - a.sites.length,
+        (a, b) => siteGroups.indexOf(a.kind) - siteGroups.indexOf(b.kind) || b.sites.length - a.sites.length,
     );
 }
 

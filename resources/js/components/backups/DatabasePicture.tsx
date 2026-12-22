@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, type ReactNode } from 'react';
 
 import { Icon } from '@/components/Icon';
 import { StatusChip } from '@/components/SettingsNav';
+import { carriesTime } from '@/lib/backups';
 import { cn } from '@/lib/cn';
 import { canMove, EASE_OUT } from '@/lib/motion';
 
@@ -143,6 +144,7 @@ export function DatabasePicture({
                         {box.name && (
                             <span className="font-mono text-[11px] [overflow-wrap:anywhere] text-fg-2">
                                 <Broken name={box.name} />
+                                {carriesTime(box.name) && <span className="text-fg-muted"> (UTC)</span>}
                             </span>
                         )}
                         {box.facts && (

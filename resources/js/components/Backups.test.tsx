@@ -167,7 +167,19 @@ it('shows where a copy stopped, and how a tested one did', () => {
     openCopy();
     expect(dialog()!.textContent).toContain('Bucket: it stopped here');
     expect(dialog()!.textContent).toContain('The bucket refused the key.');
-    expect(actions()).toEqual(['Delete']);
+    expect(actions()).toEqual(['Remove from list', 'Back up now']);
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
+    inDialog('Back up now');
+    submit();
+    expect(post.mock.calls[0][0]).toBe('/sites/site-1/backups');
+    inDialog('Cancel');
+    openCopy();
+    inDialog('Remove from list');
+    expect(dialog()!.textContent).toContain('It holds no backup.');
+    inDialog('Cancel');
+    act(() => root.render(<BackupsIndex {...props} backups={[failed]} can_plan={false} />));
+    openCopy();
+    expect(actions()).toEqual(['Remove from list']);
 
     const tested: Backup = { ...saved, tested_at: '2026-12-22T09:00:00Z', tested_tables: 64, tested_rows: 1_284_310 };
     act(() => root.render(<BackupsIndex {...props} backups={[tested]} />));
@@ -244,7 +256,7 @@ const site = (number: number, more: Partial<BackupSite> = {}): BackupSite => ({
     reason: null,
     ...more,
 });
-const daily: Partial<BackupSite> = { state: 'good', every: 'daily', keep_days: 30, storage: 'two' };
+const daily: Partial<BackupSite> = { state: 'good', every: 'daily', keep_days: 30, storage: 'two', nights: 'sss' };
 const names = () => Array.from(document.querySelectorAll('[role="rowheader"] a')).map((link) => link.textContent);
 const radio = (value: string) => document.querySelector<HTMLInputElement>(`input[name="every"][value="${value}"]`)!;
 const submit = () => act(() => document.querySelector('form')!.requestSubmit());
@@ -258,6 +270,7 @@ it('turns backups on for every site without a schedule, with a suggestion filled
     expect(text()).toContain('2 sites have no schedule');
     expect(text()).toContain('2 more sites without a database are not in this list.');
     expect(document.querySelector('input[type="search"]')).toBeNull();
+    expect(button('Select')).toBeUndefined();
     act(() => button('Turn on for all 2')!.click());
     submit();
     expect(sent(put)).toEqual([
@@ -270,13 +283,13 @@ it('filters many sites, and sets the schedule of the ones that were picked', () 
     const put = vi.spyOn(router, 'put').mockImplementation(() => {});
     const sites = [
         ...[1, 2, 3, 4, 5].map((number) => site(number, daily)),
-        site(6, { ...daily, state: 'problem', reason: 'The disk is full.' }),
+        site(6, { ...daily, state: 'problem', reason: 'The disk is full.', nights: 'ssf' }),
         site(7, { server: 'web-2' }),
     ];
     act(() => root.render(<BackupsIndex {...props} view="sites" sites={sites} />));
     expect(names()[0]).toBe('Site 6');
     expect(text()).toContain('The disk is full.');
-    act(() => button('Backed up')!.click());
+    act(() => button('Saved')!.click());
     expect(names()).toEqual(['Site 1', 'Site 2', 'Site 3', 'Site 4', 'Site 5']);
     act(() => button('Select')!.click());
     act(() => button('Select all 5')!.click());
@@ -399,6 +412,22 @@ it('shows every server by its nights, the ones with trouble first, and leads to 
         ['Backups of web-2', 'Wed 23 Dec, 1 failed of 2 sites'],
         ['Backups of web-1', 'Wed 23 Dec, its site saved'],
     ]);
+    const several = [
+        ...sites,
+        site(4, { ...daily, server_id: 'server-2', server: 'web-2', nights: 'sssssssssssssm' }),
+        ...[5, 6].map((number) => site(number, { ...daily, nights: good })),
+    ];
+    act(() => root.render(<BackupsIndex {...props} view="sites" sites={several} nights={nights} />));
+    // One failed and one missed on the same server: the server counts two, as the card and the filters do.
+    expect(document.querySelector('[role="slider"]')!.getAttribute('aria-valuetext')).toBe(
+        'Wed 23 Dec, 1 failed, 1 missed of 3 sites',
+    );
+    expect(document.querySelector('[role="slider"]')!.textContent).toContain('2');
+    expect(text()).toContain('4 of 6 sites have a copy from last night.');
+    expect(button('Failed')!.textContent).toBe('Failed1');
+    expect(button('Missed')!.textContent).toBe('Missed1');
+    expect(button('Saved')!.textContent).toBe('Saved4');
+    act(() => root.render(<BackupsIndex {...props} view="sites" sites={sites} nights={nights} />));
     act(() => {
         rows[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     });
@@ -453,8 +482,20 @@ it('says in one sentence whether a site is safe, and reads its nights with the k
 
     show({ nights: [...good, night(22, 'failed', { reason: 'The disk is full.' }), night(23, 'missed')] });
     expect(document.querySelector('#safety-title')!.textContent).toContain('No copy for 2 nights.');
+    const safety = () => document.querySelector('[aria-labelledby="safety-title"]')!.textContent;
+    // The last night was missed, and the reason is the one of that night.
+    expect(document.querySelector('#safety-title .text-attention-fg')).not.toBeNull();
+    expect(safety()).toContain('The schedule was on, but no copy was made.');
+    expect(safety()).toContain('Press Back up now to make one.');
     act(() => button('Table')!.click());
     expect(document.querySelector('table')!.textContent).toContain('The disk is full.');
+
+    show({ nights: [...good, night(22, 'missed'), night(23, 'failed', { failed: 2, reason: 'The disk is full.' })] });
+    expect(document.querySelector('#safety-title .text-danger-fg')).not.toBeNull();
+    expect(safety()).toContain('2 tries. The disk is full.');
+    show({ nights: [...good, night(22, 'missed')], can_start: false });
+    expect(safety()).toContain('The copy of last night was missed.');
+    expect(safety()).toContain('Ask a deployer or admin of this team to make one now.');
 
     // Under three nights there is no picture of nights, but the way of the copy.
     show({ nights: [night(22, 'unknown'), night(23, 'saved')] });

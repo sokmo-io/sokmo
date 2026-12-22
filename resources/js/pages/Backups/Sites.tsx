@@ -3,7 +3,7 @@ import { memo, useDeferredValue, useMemo, useState } from 'react';
 
 import { PlanDialog, planWords, suggestedWhy } from '@/components/BackupPlan';
 import { AgentNotice } from '@/components/Backups';
-import { NightRow } from '@/components/backups/NightMark';
+import { NightMark, NightRow } from '@/components/backups/NightMark';
 import { ServerNights, TeamSafety } from '@/components/backups/TeamNights';
 import { Banner } from '@/components/Banner';
 import { Button } from '@/components/Button';
@@ -19,14 +19,12 @@ import { useRovingFocus } from '@/hooks/useRovingFocus';
 import { useSelection } from '@/hooks/useSelection';
 import { useTableSort } from '@/hooks/useTableSort';
 import { useUrlState } from '@/hooks/useUrlState';
-import { covered, nightsOf } from '@/lib/backups';
+import { countGroups, covered, groupMark, groupOf, nightsOf, siteGroups, type SiteGroup } from '@/lib/backups';
 import { cn } from '@/lib/cn';
 import { compareText, formatBytes, formatNumber, plural } from '@/lib/format';
 import { searchSites } from '@/lib/siteSearch';
 import { sortRows, timeValue } from '@/lib/sort';
-import { backupCoverage, coverageLabel, type Tone } from '@/lib/status';
 import type {
-    BackupCoverage,
     BackupSite,
     BackupSummary,
     NewSitesPlan,
@@ -38,17 +36,16 @@ import type {
 } from '@/types/models';
 import { Picker } from '@/components/Picker';
 
-/** Worst first, which is also the order of the list. */
-const states: BackupCoverage[] = ['problem', 'unplanned', 'pending', 'good'];
-
-const filterLabels: Record<BackupCoverage, string> = {
-    problem: 'Problem',
+const filterLabels: Record<SiteGroup, string> = {
+    failed: 'Failed',
+    missed: 'Missed',
+    agent: 'Needs the agent',
     unplanned: 'No schedule',
-    pending: 'First one to come',
-    good: 'Backed up',
+    first: 'Waiting',
+    covered: 'Saved',
 };
 
-/** Past this many sites, the search box and the filters appear. */
+/** From this many sites on there are a search box, filters, and a way to choose several. */
 const SEARCH_FROM = 6;
 
 const columns: Array<Column<BackupSite>> = [
@@ -59,14 +56,6 @@ const columns: Array<Column<BackupSite>> = [
     { key: 'plan', label: 'Schedule', width: '8.5rem' },
 ];
 
-const dots: Record<Tone, string> = {
-    ok: 'bg-success-fg',
-    warn: 'bg-attention-fg',
-    bad: 'bg-danger-fg',
-    info: 'bg-info-fg',
-    done: 'bg-done-fg',
-    neutral: 'bg-fg-subtle',
-};
 interface SitesViewProps {
     sites: BackupSite[];
     nights: TeamNights;
@@ -113,19 +102,16 @@ export function SitesView({
         () => sites.filter((site) => (!server || site.server === server) && (!project || site.project_id === project)),
         [sites, server, project],
     );
-    const counts = useMemo(() => {
-        const result: Record<string, number> = { all: inPlace.length };
-        inPlace.forEach((site) => (result[site.state] = (result[site.state] ?? 0) + 1));
-        return result;
-    }, [inPlace]);
-    const chosenState = counts[state] || state === 'all' ? state : 'all';
+    const counts = useMemo(() => countGroups(inPlace), [inPlace]);
+    const chosenState = siteGroups.find((group) => group === state && counts[group] > 0) ?? 'all';
     const stateRow = useRovingFocus(chosenState);
     const shown = useMemo(() => {
         const matching = inPlace
-            .filter((site) => chosenState === 'all' || site.state === chosenState)
+            .filter((site) => chosenState === 'all' || groupOf(site) === chosenState)
             .sort(
                 (a, b) =>
-                    states.indexOf(a.state) - states.indexOf(b.state) ||
+                    siteGroups.indexOf(groupOf(a)) - siteGroups.indexOf(groupOf(b)) ||
+                    Number(b.reason !== null) - Number(a.reason !== null) ||
                     Number(isFresh(a)) - Number(isFresh(b)) ||
                     compareText(a.name, b.name) ||
                     compareText(a.domain, b.domain),
@@ -133,7 +119,7 @@ export function SitesView({
         return sortRows(searchSites(matching, deferredQuery), columns, sorting);
     }, [inPlace, chosenState, deferredQuery, sorting]);
 
-    const unplanned = useMemo(() => sites.filter((site) => site.state === 'unplanned' && !site.needs_agent), [sites]);
+    const unplanned = useMemo(() => sites.filter((site) => groupOf(site) === 'unplanned'), [sites]);
     const oldServers = useMemo(() => {
         const found = new Map<PublicId, OldServer>();
         sites.forEach(({ needs_agent: old }) => old && found.set(old.id, old));
@@ -167,7 +153,6 @@ export function SitesView({
     const many = sites.length >= SEARCH_FROM;
     const manyServers = servers.length > 1;
     const shownColumns = manyServers ? columns : columns.filter(({ key }) => key !== 'server');
-    const toolbar = many || (canSet && sites.length > 1);
     return (
         <>
             <AgentNotice servers={oldServers} />
@@ -217,104 +202,88 @@ export function SitesView({
             />
             <ServerNights sites={sites} nights={nights} />
             <Card as="section" aria-label="Sites">
-                {toolbar && (
+                {many && (
                     <div role="search" className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
-                        {many && (
-                            <>
-                                <label className="bar-field relative flex min-w-0 flex-[1_1_160px]">
-                                    <span className="sr-only">Search sites</span>
-                                    <Search
-                                        size={14}
-                                        aria-hidden="true"
-                                        className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-fg-2"
-                                    />
-                                    <input
-                                        type="search"
-                                        value={query}
-                                        onChange={(event) => setQuery(event.target.value)}
-                                        placeholder="Name or domain"
-                                        autoComplete="off"
-                                        autoCapitalize="none"
-                                        spellCheck={false}
-                                        className={cn(control, 'pl-8 text-ellipsis')}
-                                    />
-                                </label>
-                                <div
-                                    {...stateRow.row}
-                                    role="toolbar"
-                                    aria-label="Filter by state"
-                                    className="flex max-w-full flex-wrap items-center gap-0.5 rounded-md border border-line bg-sunken p-0.5 max-lg:gap-y-3 max-sm:w-full"
-                                >
-                                    <Filter
-                                        size={14}
-                                        aria-hidden="true"
-                                        className="mx-1.5 shrink-0 text-fg-2 max-lg:hidden"
-                                    />
-                                    {['all', ...states]
-                                        .filter((value) => value === 'all' || counts[value])
-                                        .map((value) => (
-                                            <button
-                                                key={value}
-                                                {...stateRow.item(value)}
-                                                type="button"
-                                                aria-pressed={chosenState === value}
-                                                onClick={() => setState(value)}
-                                                className={cn(
-                                                    'flex h-[26px] shrink-0 items-center gap-1.5 rounded-[5px] px-2.5 text-[12px] whitespace-nowrap transition-colors duration-100 max-lg:min-w-11! max-lg:grow max-lg:justify-center pointer-coarse:h-[30px]',
-                                                    chosenState === value
-                                                        ? 'bg-raised font-medium text-fg shadow-[0_0_0_1px_var(--color-line-strong)]'
-                                                        : 'text-fg-muted hover:bg-hover hover:text-fg',
-                                                )}
-                                            >
-                                                {value !== 'all' && (
-                                                    <i
-                                                        aria-hidden="true"
-                                                        className={cn(
-                                                            'size-1.5 rounded-full',
-                                                            dots[backupCoverage[value as BackupCoverage].tone],
-                                                        )}
-                                                    />
-                                                )}
-                                                <span className="trim-text">
-                                                    {value === 'all' ? 'All' : filterLabels[value as BackupCoverage]}
-                                                </span>
-                                                <span className="trim-text num text-[11px] text-fg-subtle">
-                                                    {formatNumber(counts[value])}
-                                                </span>
-                                            </button>
-                                        ))}
-                                </div>
-                                {projects.length > 1 && (
-                                    <Picker
-                                        label="Project"
-                                        size="bar"
-                                        value={project}
-                                        searchPlaceholder="Find a project"
-                                        options={[
-                                            { value: '', label: 'All projects' },
-                                            ...projects.map(([value, label]) => ({ value, label })),
-                                        ]}
-                                        onChange={setProject}
-                                        className="max-w-40 max-sm:max-w-none max-sm:flex-[1_1_120px]"
-                                    />
-                                )}
-                                {servers.length > 1 && (
-                                    <Picker
-                                        label="Server"
-                                        size="bar"
-                                        value={server}
-                                        searchPlaceholder="Find a server"
-                                        options={[
-                                            { value: '', label: 'All servers' },
-                                            ...servers.map((name) => ({ value: name, label: name })),
-                                        ]}
-                                        onChange={setServer}
-                                        className="max-w-40 max-sm:max-w-none max-sm:flex-[1_1_120px]"
-                                    />
-                                )}
-                            </>
+                        <label className="bar-field relative flex min-w-0 flex-[1_1_140px]">
+                            <span className="sr-only">Search sites</span>
+                            <Search
+                                size={14}
+                                aria-hidden="true"
+                                className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-fg-2"
+                            />
+                            <input
+                                type="search"
+                                value={query}
+                                onChange={(event) => setQuery(event.target.value)}
+                                placeholder="Name or domain"
+                                autoComplete="off"
+                                autoCapitalize="none"
+                                spellCheck={false}
+                                className={cn(control, 'pl-8 text-ellipsis')}
+                            />
+                        </label>
+                        <div
+                            {...stateRow.row}
+                            role="toolbar"
+                            aria-label="Filter by state"
+                            className="flex max-w-full flex-wrap items-center gap-0.5 rounded-md border border-line bg-sunken p-0.5 max-lg:gap-y-3 max-sm:w-full"
+                        >
+                            <Filter size={14} aria-hidden="true" className="mx-1.5 shrink-0 text-fg-2 max-lg:hidden" />
+                            {(['all', ...siteGroups] as const)
+                                .filter((value) => value === 'all' || counts[value] > 0)
+                                .map((value) => (
+                                    <button
+                                        key={value}
+                                        {...stateRow.item(value)}
+                                        type="button"
+                                        aria-pressed={chosenState === value}
+                                        onClick={() => setState(value)}
+                                        className={cn(
+                                            'flex h-[26px] shrink-0 items-center gap-1.5 rounded-[5px] px-2 text-[12px] whitespace-nowrap transition-colors duration-100 max-lg:min-w-11! max-lg:grow max-lg:justify-center pointer-coarse:h-[30px]',
+                                            chosenState === value
+                                                ? 'bg-raised font-medium text-fg shadow-[0_0_0_1px_var(--color-line-strong)]'
+                                                : 'text-fg-muted hover:bg-hover hover:text-fg',
+                                        )}
+                                    >
+                                        {value !== 'all' && <NightMark state={groupMark[value]} size={8} />}
+                                        <span className="trim-text">
+                                            {value === 'all' ? 'All' : filterLabels[value]}
+                                        </span>
+                                        <span className="trim-text num text-[11px] text-fg-subtle">
+                                            {formatNumber(value === 'all' ? inPlace.length : counts[value])}
+                                        </span>
+                                    </button>
+                                ))}
+                        </div>
+                        {projects.length > 1 && (
+                            <Picker
+                                label="Project"
+                                size="bar"
+                                value={project}
+                                searchPlaceholder="Find a project"
+                                options={[
+                                    { value: '', label: 'All projects' },
+                                    ...projects.map(([value, label]) => ({ value, label })),
+                                ]}
+                                onChange={setProject}
+                                className="max-w-40 max-sm:max-w-none max-sm:flex-[1_1_120px]"
+                            />
                         )}
-                        {canSet && sites.length > 1 && (
+                        {servers.length > 1 && (
+                            <Picker
+                                label="Server"
+                                size="bar"
+                                value={server}
+                                searchPlaceholder="Find a server"
+                                options={[
+                                    { value: '', label: 'All servers' },
+                                    ...servers.map((name) => ({ value: name, label: name })),
+                                ]}
+                                onChange={setServer}
+                                className="max-w-40 max-sm:max-w-none max-sm:flex-[1_1_120px]"
+                            />
+                        )}
+                        {canSet && (
                             <div className="ml-auto">
                                 <SelectButton selection={selection} />
                             </div>
@@ -351,7 +320,7 @@ export function SitesView({
                         stack="50rem"
                         sorting={sorting}
                         onSort={many ? setSorting : undefined}
-                        className={cn(!toolbar && '[&_thead]:rounded-t-lg')}
+                        className={cn(!many && '[&_thead]:rounded-t-lg')}
                         order={deferredQuery.trim() ? 'best match first' : 'problems first'}
                     >
                         {shown.map((site) => (
@@ -542,12 +511,13 @@ function rowWords(states: NightState[]): string {
 /** Under the time of the last copy: its size, or what is wrong or still to come. */
 function LastWords({ site }: { site: BackupSite }) {
     if (site.active === 'running') return <span className="text-info-fg">Backing up</span>;
-    if (site.state === 'problem') {
-        return <span className="text-danger-fg">{coverageLabel(site.state, site.reason !== null)}</span>;
-    }
+    const group = groupOf(site);
+    if (group === 'failed') return <span className="text-danger-fg">Failed last night</span>;
+    if (group === 'missed') return <span className="text-attention-fg">Missed last night</span>;
     if (site.active === 'queued') return <span className="text-fg-muted">Waiting to start</span>;
-    if (site.state === 'pending') {
-        return <Time at={site.next_run_at} mode="near" prefix="First " className="text-fg-muted" />;
+    if (group === 'first' && site.next_run_at) {
+        const which = site.last_good_at === null ? 'First ' : 'Next ';
+        return <Time at={site.next_run_at} mode="near" prefix={which} className="text-fg-muted" />;
     }
     if (site.bytes === null) return null;
     return <span className="num text-fg-muted">{formatBytes(site.bytes)}</span>;

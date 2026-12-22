@@ -138,11 +138,15 @@ it('draws the room on the disk before the press, and nothing from an old reading
         act(() => buttons('Restore')[0].click());
         return document.querySelector('dialog[open]')!;
     };
-    expect(open(disk).querySelector('figure')!.textContent).toMatch(/Used50\sGB.*about 2\sGBFree after that28\sGB/);
+    expect(open(disk).querySelector('figure')!.textContent).toMatch(
+        /Used 50\sGBFree now 30\sGBRoom it needs, with a reserve about 2\sGB$/,
+    );
     expect(inDialog('Restore')).toBeDefined();
 
     const tight = open({ ...disk, free: 1e9 });
-    expect(tight.querySelector('figure')!.textContent).toMatch(/Missing1\sGB/);
+    expect(tight.querySelector('figure')!.textContent).toMatch(
+        /end of the disk.*Free now 1\sGB.*about 2\sGBMissing 1\sGB$/,
+    );
     expect(tight.querySelector('[role="alert"]')!.textContent).toContain('There is not enough room');
     expect(inDialog('Try anyway')).toBeDefined();
 
@@ -159,12 +163,17 @@ it('compares both databases, and switches only with the name of the site', () =>
     const [own, restored] = boxes();
     expect(own).toContain('the site uses this');
     expect(restored).toContain('shop_restored_20261223_040506');
-    expect(restored).toContain('3,400 rows');
+    expect(restored).toContain('(UTC)');
+    expect(own).not.toContain('(UTC)');
     expect(buttons('Restore')[0].disabled).toBe(true);
 
     act(() => buttons('Switch the site')[0].click());
     const dialog = document.querySelector('dialog[open]')!;
-    expect(dialog.textContent).toMatch(/of data will be missing from the site/);
+    expect(dialog.textContent).toMatch(
+        /of data will be missing from the site\. It stays in the old database, so you can go back\./,
+    );
+    expect(dialog.textContent).toMatch(/in the backup.*not in it/);
+    expect(dialog.textContent).toContain('takes the name of the current one');
     expect(dialog.textContent).toContain('2 deploys since then');
     expect(boxes(dialog)[0]).toContain('the site uses this');
     expect(boxes(dialog)[1]).toContain('after the switch');
@@ -177,18 +186,50 @@ it('shows what is lost before it goes back, and how much space a removal gives',
     const [old, restored] = boxes();
     expect(old).toContain('shop_before_20261223_050607');
     expect(restored).toContain('the site uses this');
-    act(() => buttons('Go back')[0].click());
+    act(() => buttons('Go back to the old data')[0].click());
     expect(document.querySelector('dialog[open]')!.textContent).toContain('It stays in the restored database.');
     expect(remove).not.toHaveBeenCalled();
-    act(() => inDialog('Go back').click());
+    act(() => inDialog('Go back to the old data').click());
     expect(remove.mock.calls[0][0]).toBe('/restores/restore-1/switch');
     act(() => inDialog('Cancel').click());
 
     act(() => buttons('Remove the old one')[0].click());
     expect(text()).toContain('After this you can’t go back');
-    expect(document.querySelector('dialog[open] figure')!.textContent).toMatch(/Comes back9\.5\sMB/);
+    expect(document.querySelector('dialog[open] figure')!.textContent).toMatch(/Comes back 9\.5\sMB/);
     act(() => inDialog('Remove database').click());
     expect(remove.mock.calls[1][0]).toBe('/restores/restore-1');
+});
+
+it('says what the copy holds, and leads to an older one when there is one', () => {
+    const older: Backup = { ...saved, id: 'backup-0', created_at: '2026-12-21T01:00:00Z' };
+    const ask = (rows: Backup[]) => {
+        show(null, { rows });
+        act(() => buttons('Restore')[0].click());
+        return document.querySelector('dialog[open]')!;
+    };
+    expect(ask([saved]).textContent).toContain('It holds the data up to');
+    expect(text()).not.toContain('Lost it earlier?');
+    expect(ask([saved, { ...older, status: 'failed' }]).textContent).not.toContain('Lost it earlier?');
+
+    expect(ask([saved, older]).textContent).toContain('Lost it earlier?');
+    act(() => inDialog('Choose an older copy').click());
+    expect(document.querySelector('dialog[open]')).toBeNull();
+    expect(document.activeElement!.id).toBe('site-backups-title');
+});
+
+it('says whether every table is there, before the site moves', () => {
+    show({ ...ready, live_tables: 12 });
+    expect(text()).toContain('All 12 tables are there.');
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    show(ready);
+    const warning = () => document.querySelector('[role="alert"]')!.textContent;
+    expect(warning()).toContain('It has 12 tables, but the site’s own database has 13.');
+    expect(warning()).toContain('There were 2 deploys since the backup');
+    show({ ...ready, deploys: [] });
+    expect(warning()).toContain('Find out why before you switch.');
+    show({ ...ready, live_tables: null });
+    expect(text()).toContain('It has 12 tables.');
+    expect(document.querySelector('[role="alert"]')).toBeNull();
 });
 
 it('shows the steps of a restore with the time each took', () => {

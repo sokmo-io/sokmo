@@ -27,7 +27,7 @@ If your service supports it, also add a rule to the bucket that removes unfinish
 Sites have no schedule until you turn it on.
 
 - **One site:** open it, choose **Backups**, then **Turn on daily backups**. **Choose** lets you pick everything yourself.
-- **Many sites:** open **Backups** in the menu. **Turn on for all** covers every site without a schedule. To pick some, use **Select**, then **Set schedule**. The project and server filters help: pick a project, select all, and it has one plan.
+- **Many sites:** open **Backups** in the menu. **Turn on for all** covers every site without a schedule. To pick some, use **Select**, then **Set schedule** (from 6 sites on). The project and server filters help: pick a project, select all, and it has one plan.
 - **New sites:** leave **New sites too** ticked, and a site you add later gets the same schedule by itself. The line below the list shows it and changes it. A site whose schedule you turned off stays off.
 
 | | Choices | Suggested |
@@ -43,7 +43,7 @@ Sites have no schedule until you turn it on.
 
 ## Is everything safe?
 
-**One site.** The top of its **Backups** tab says it in one sentence: when the last copy was made, how large it is and when one was last tested. Below it are the last 14 nights. Each has a shape, with a bar for the size of the copy, so you see when a database suddenly grows or shrinks:
+**One site.** The top of its **Backups** tab says it in one sentence: when the last copy was made, how large it is and when one was last tested. If last night has no copy, it says whether that one failed or was missed, why, and what to do. Below it are the last 14 nights. Each has a shape, with a bar for the size of the copy, so you see when a database suddenly grows or shrinks:
 
 | Mark | Meaning |
 |---|---|
@@ -55,19 +55,20 @@ Sites have no schedule until you turn it on.
 | Square with a dot | Still to come |
 | Dashed square | Not known: the schedule was off, or that copy is no longer kept |
 
-Point at a night, tap it or use the arrow keys to read it. A press opens its copy: the way it went, where it stopped if it failed, its size beside the ones before it, and what you can do with it. **Table** shows the same nights as text. A site with fewer than three nights shows the way of its copy instead.
+Point at a night, tap it or use the arrow keys to read it. A press opens its copy: the way it went, where it stopped if it failed, and what you can do with it. When its size is at least 20% other than that of the one before, it says so and shows the sizes before it. **Table** shows the same nights as text. A site with fewer than three nights shows the way of its copy instead.
 
-**All sites.** The **Backups** page says how many sites have a copy from last night: the newest night whose time has passed. Under it stands every cause with one action, such as "35 sites have no schedule". With two or more servers, a table shows each server by night. A mark is the worst of its sites, with their number, and opens the list of them. A project's page counts good backups from the last 24 hours.
+**All sites.** The **Backups** page says how many sites have a copy from last night: the newest night whose time has passed. Under it stands every cause with one action, such as "35 sites have no schedule". With two or more servers, a table shows each server by night. A mark is the worst of its sites, and opens the list of them. The number beside it counts the sites without a copy, failed and missed together. A project's page counts good backups from the last 24 hours.
 
-Below that stands every site with a database, problems first:
+Below that stands every site with a database, problems first. The filters count the same night in the same way, so their numbers are those of the top card:
 
-| State | Meaning |
+| Filter | Meaning |
 |---|---|
-| Backups fail | The second try failed too. The reason is below the name |
-| No recent backup | The last good one is older than 2 days |
+| Failed | Last night's backup failed. The reason is below the name |
+| Missed | The schedule was on last night, but no copy was made |
+| Needs the agent | Its server must switch to the Sokmo agent first |
 | No schedule | Nobody turned it on |
-| First one to come | Turned on less than 2 days ago |
-| Backed up | There is a recent good backup |
+| Waiting | On, and its next copy is still to come |
+| Saved | There is a copy from last night |
 
 How much storage it needs: one backup times the days you keep, and four times that with "every 6 hours". The dialog works it out from the size of the last backups.
 
@@ -130,12 +131,12 @@ A shorter time deletes older backups, so it needs the same role as deleting one.
 
 ## Restore a backup
 
-Open the site and choose **Backups**. **Restore** at the top takes the newest copy. For an older one, open it from the list or from its night.
+Open the site and choose **Backups**. **Restore** at the top takes the newest copy, and says up to when it holds your data. Did you lose something before that? Then the newest copy has the loss in it too: press **Choose an older copy**, and open one from the list or from its night.
 
-1. **Restore.** First you see what happens, and how much room there is on the server's disk. Then the server makes a new database beside the one the site uses, fills it and counts every row. The site works on as before. You see each step with the time it took, and may stop it.
-2. **Look.** Both databases stand side by side, with their tables and sizes. Nothing has changed for the site yet.
+1. **Restore.** First you see what happens, and how much room there is on the server's disk now. The room it needs has a reserve in it. Then the server makes a new database beside the one the site uses, fills it and counts every row. The site works on as before. You see each step with the time it took, and may stop it.
+2. **Look.** Both databases stand side by side, with their sizes. A line says whether all tables are there; if their number is not the same, find out why first. Nothing has changed for the site yet.
 3. **Switch.** A line of time shows how much data will be missing, with the deploys since the backup. Type the site's name. The two databases change names, so the app needs no new setting. It has no database for a few seconds.
-4. **Look at the site.** If something is wrong, choose **Go back**. It shows what will be missing then, and asks once. If all is well, **Remove the old one** to get its disk space back. It says how much that is.
+4. **Look at the site.** If something is wrong, choose **Go back to the old data**. It shows what will be missing then, and asks once. If all is well, **Remove the old one** to get its disk space back. It says how much that is.
 
 What a switch means:
 
@@ -146,7 +147,7 @@ What a switch means:
 
 Good to know:
 
-- The old database is called `shop_before_20261223_050607`, the restored one before the switch `shop_restored_20261223_040506`. Nobody deletes them but you. A new restore needs the last copy removed first.
+- The old database is called `shop_before_20261223_050607`, the restored one before the switch `shop_restored_20261223_040506`. The time in these names, and in the name of a backup file, is in UTC. Nobody deletes them but you. A new restore needs the last copy removed first.
 - The server needs free disk for a second copy, and Sokmo leaves 0.5 GB free. If there is too little, it says how much it needs.
 - The backup may come from the same or an older PostgreSQL, not from a newer one.
 - PostgreSQL extensions must be on the server. The panel names a missing one. One that only a superuser may add must be in the site's database already.

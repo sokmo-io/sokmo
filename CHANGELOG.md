@@ -9,9 +9,9 @@ refuses an agent version without one.
 
 Restore a backup from the panel. On a site's **Backups** tab, choose **Restore**. The server makes a new database beside the
 one the site uses, with live output, and checks it: the file is whole, every table is there and every row is counted. The
-site notices nothing. Then you see both databases side by side and may switch. Sokmo first says what will be missing, how
+site notices nothing. Then you see both databases side by side, and whether every table is there, and may switch. Sokmo first says what will be missing, how
 often you deployed since and that waiting jobs run again, and asks for the site's name. The old database stays under a dated
-name until you remove it, and you can go back. A damaged file, a wrong key, a missing PostgreSQL extension, too little
+name until you remove it, and you can go back to the old data. A damaged file, a wrong key, a missing PostgreSQL extension, too little
 disk or a server restart ends in one clear sentence and leaves nothing behind. Only owners and admins can do it, and the
 Diary has every step. A backup that was restored once says "tested". Needs sokmo-agent 0.15.0, which the panel installs by
 itself. See [restore a backup](docs/backups.md#restore-a-backup).
@@ -19,8 +19,9 @@ itself. See [restore a backup](docs/backups.md#restore-a-backup).
 Backups you can see. A site's **Backups** tab says in one sentence whether it is safe, and shows the last 14 nights as
 marks: saved, tested, failed or missed, with the size of each copy. The list has one calm line per copy. A press opens its
 details: the way from the database to the bucket and where it stopped, its size beside the ones before, and whether it was
-tested. Restore, switch, go back and remove each show what they do: which database the site uses, how much disk it takes or
-gives back, and which part of your data will be missing. The **Backups** page of a team says how many sites have a copy
+tested. Restore says up to when the copy has your data, and leads to an older one if you lost something before that.
+Switch, go back and remove each show what they do: which database the site uses, how much disk it takes or gives back, and
+which part of your data will be missing. The **Backups** page of a team says how many sites have a copy
 from last night, puts sites with the same cause together with one action, and shows every server by night. See
 [is everything safe](docs/backups.md#is-everything-safe).
 

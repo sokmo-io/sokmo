@@ -1,5 +1,6 @@
 import { router, useForm } from '@inertiajs/react';
 import { useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 
 import { ActionBar } from '@/components/ActionBar';
 import { DatabasePicture, type DatabaseBox } from '@/components/backups/DatabasePicture';
@@ -13,7 +14,7 @@ import { Field, TextInput } from '@/components/Field';
 import { FormAlert } from '@/components/FormAlert';
 import { ChevronRight } from '@/components/icons';
 import { StatusChip } from '@/components/SettingsNav';
-import { StepChecklist, type ChecklistItem } from '@/components/Steps';
+import { StepChecklist, StepIcon, type ChecklistItem } from '@/components/Steps';
 import { Time } from '@/components/Time';
 import { cn } from '@/lib/cn';
 import { exactBytes, formatBytes, formatClock, formatNumber, plural } from '@/lib/format';
@@ -63,10 +64,13 @@ function useAsk() {
 export function RestoreStartDialog({
     backup,
     disk,
+    onOlder,
     onClose,
 }: {
     backup: Backup | null;
     disk: BackupDisk | null;
+    /** Shows the older copies of the site. Left out when there is none. */
+    onOlder?: () => void;
     onClose: () => void;
 }) {
     const shown = useShown(backup);
@@ -84,17 +88,36 @@ export function RestoreStartDialog({
             onClose={close}
             locked={busy}
             className={wide}
-            title={
-                shown && (
-                    <>
-                        Restore the backup of <Time at={shown.started_at ?? shown.created_at} mode="near" />?
-                    </>
-                )
-            }
+            title="Restore this backup?"
             description="It goes into a new database first. The site keeps its own until you switch."
         >
             {shown && (
                 <>
+                    <p className="text-[13px] leading-relaxed text-fg">
+                        It holds the data up to{' '}
+                        <b className="font-semibold">
+                            <Time at={shown.started_at ?? shown.created_at} mode="near" />
+                        </b>
+                        .
+                        {onOlder && (
+                            <>
+                                {' '}
+                                Lost it earlier?{' '}
+                                <button
+                                    type="button"
+                                    disabled={busy}
+                                    className="tap-compact text-accent-fg hover:underline"
+                                    onClick={() => {
+                                        // The dialog gives focus back when it closes, so the list takes it after that.
+                                        flushSync(close);
+                                        onOlder();
+                                    }}
+                                >
+                                    Choose an older copy
+                                </button>
+                            </>
+                        )}
+                    </p>
                     <DatabasePicture
                         label={`${shown.site_name} keeps its database. A new one appears beside it.`}
                         site={shown.site_name}
@@ -119,9 +142,10 @@ export function RestoreStartDialog({
                 </>
             )}
             <FormAlert messages={[error]} />
-            <ActionBar cancel={close} busy={busy}>
+            <ActionBar cancel={close} busy={busy} focusCancel={tight}>
                 <Button
                     variant={tight ? 'default' : 'primary'}
+                    data-autofocus={!tight || undefined}
                     loading={busy}
                     loadingText="Starting…"
                     onClick={() => backup && router.post(`/backups/${backup.id}/restore`, {}, visit(close))}
@@ -158,7 +182,7 @@ export function RestoreCard({
                 id="restore-title"
                 icon="rollback"
                 title="Restore"
-                description={<Time at={restore.backup_at} mode="datetime" prefix="Backup of " focusable />}
+                description={<Time at={restore.backup_at} mode="near" prefix="Backup of " focusable />}
                 actions={<StatusPill tone={look.tone}>{look.label}</StatusPill>}
             />
             <div className="flex flex-col gap-3.5 px-4 pb-4">
@@ -166,6 +190,7 @@ export function RestoreCard({
                     {sentence(restore)}
                 </p>
                 {!over.includes(status) && <Databases restore={restore} siteName={siteName} />}
+                {status === 'ready' && <Complete restore={restore} />}
                 <Steps restore={restore} />
                 {restore.error && (
                     <p
@@ -208,13 +233,8 @@ export function RestoreCard({
                                 <Button variant="default" aria-haspopup="dialog" onClick={() => setAsking('remove')}>
                                     Remove the old one
                                 </Button>
-                                <Button
-                                    variant="default"
-                                    icon="rollback"
-                                    aria-haspopup="dialog"
-                                    onClick={() => setAsking('back')}
-                                >
-                                    Go back
+                                <Button variant="default" aria-haspopup="dialog" onClick={() => setAsking('back')}>
+                                    Go back to the old data
                                 </Button>
                             </>
                         )}
@@ -271,7 +291,7 @@ function sentence(restore: Restore): ReactNode {
         case 'returning':
             return 'The site gets its own database back. It loses its database for a few seconds.';
         case 'live':
-            return 'The site uses the restored database. Look at the site, then remove the old one or go back.';
+            return 'The site uses the restored database. Look at the site, then remove the old one or go back to the old data.';
         case 'removing':
             return 'The server removes the database that the site does not use.';
         default:
@@ -282,13 +302,35 @@ function sentence(restore: Restore): ReactNode {
 const isLive = (restore: Restore) =>
     restore.status === 'live' || (restore.kept_name !== null && restore.switched_at !== null);
 
-function Counts({ tables, rows, bytes }: { tables: number | null; rows?: number | null; bytes: number | null }) {
+const sizeOf = (bytes: number | null): ReactNode =>
+    bytes !== null && <span title={exactBytes(bytes)}>{formatBytes(bytes)}</span>;
+
+/** Whether every table of the site is in the restored database, before the site moves to it. */
+function Complete({ restore: { tables, live_tables, deploys } }: { restore: Restore }) {
+    if (tables === null) return null;
+    if (live_tables === null) {
+        return <p className="text-[12.5px] leading-relaxed text-fg-2">It has {plural(tables, 'table')}.</p>;
+    }
+    if (tables === live_tables) {
+        return (
+            <p className="flex items-start gap-2 text-[12.5px] leading-relaxed text-fg-2">
+                <StepIcon state="ok" className="mt-[3px]" />
+                {tables === 1 ? 'Its one table is there.' : `All ${formatNumber(tables)} tables are there.`}
+            </p>
+        );
+    }
     return (
-        <>
-            {tables !== null && <span>{plural(tables, 'table')}</span>}
-            {rows !== null && rows !== undefined && <span>{plural(rows, 'row')}</span>}
-            {bytes !== null && <span title={exactBytes(bytes)}>{formatBytes(bytes)}</span>}
-        </>
+        <p
+            role="alert"
+            className="rounded-md border border-attention-line bg-attention-muted px-3 py-2 text-[12.5px] leading-relaxed text-fg-2"
+        >
+            <b className="font-medium text-attention-fg">
+                It has {plural(tables, 'table')}, but the site’s own database has {formatNumber(live_tables)}.
+            </b>{' '}
+            {deploys.length > 0
+                ? `There ${deploys.length === 1 ? 'was' : 'were'} ${plural(deploys.length, 'deploy')} since the backup, which can be the reason.`
+                : 'Find out why before you switch.'}
+        </p>
     );
 }
 
@@ -306,17 +348,17 @@ function boxesOf(restore: Restore): [DatabaseBox, DatabaseBox] {
                 'Its data of today'
             ),
             name: live ? restore.kept_name : restore.database,
-            facts: <Counts tables={restore.live_tables} bytes={restore.live_bytes} />,
+            facts: sizeOf(restore.live_bytes),
         },
         {
             title: (
                 <>
-                    From the backup of <Time at={restore.backup_at} mode="datetime" />
+                    From the backup of <Time at={restore.backup_at} mode="near" />
                 </>
             ),
             name: live ? restore.database : restore.restored_name,
             look: made ? undefined : 'new',
-            facts: made && <Counts tables={restore.tables} rows={restore.rows} bytes={restore.restored_bytes} />,
+            facts: made && sizeOf(restore.restored_bytes),
         },
     ];
 }
@@ -495,7 +537,8 @@ function SwitchDialog({
                     from={restore.backup_at}
                     fromLabel="Backup"
                     deploys={restore.deploys}
-                    what="will be missing from the site."
+                    holder="the backup"
+                    what="will be missing from the site. It stays in the old database, so you can go back."
                 />
                 <DatabasePicture
                     label={`${siteName} uses its own database now, and the restored one after the switch.`}
@@ -505,7 +548,7 @@ function SwitchDialog({
                     next={1}
                 />
                 <ul className="flex list-disc flex-col gap-1 pl-4 text-[12.5px] leading-relaxed text-fg-2 marker:text-fg-subtle">
-                    <li>The data of today stays, so you can go back.</li>
+                    <li>The restored database takes the name of the current one, so the app needs no new setting.</li>
                     <li>The site has no database for a few seconds.</li>
                     <li>Jobs that waited at the time of the backup run again, such as emails.</li>
                     {restore.deploys.length > 0 && (
@@ -547,7 +590,7 @@ function SwitchDialog({
 
 /** The boxes of a dialog. The times and numbers stay on the card, so that the tags have room. */
 function asked(restore: Restore, place: 0 | 1, tag: ReactNode, look?: 'going'): [DatabaseBox, DatabaseBox] {
-    const titles = [isLive(restore) ? 'Its data from before' : 'Its data of today', 'From the backup'];
+    const titles = [isLive(restore) ? 'Its old data' : 'Its data of today', 'From the backup'];
     return boxesOf(restore).map(({ name }, index) => ({
         title: titles[index],
         name,
@@ -574,11 +617,12 @@ function GoBackDialog({
     }
 
     return (
-        <Dialog open={open} onClose={close} locked={busy} className={wide} title="Go back to the data from before?">
+        <Dialog open={open} onClose={close} locked={busy} className={wide} title="Go back to the old data?">
             {restore.switched_at && (
                 <MissingTime
                     from={restore.switched_at}
                     fromLabel="Switch"
+                    holder="the old data"
                     what="will be missing from the site. It stays in the restored database."
                 />
             )}
@@ -598,7 +642,7 @@ function GoBackDialog({
                     loadingText="Going back…"
                     onClick={() => router.delete(`/restores/${restore.id}/switch`, visit(close))}
                 >
-                    Go back
+                    Go back to the old data
                 </Button>
             </ActionBar>
         </Dialog>
