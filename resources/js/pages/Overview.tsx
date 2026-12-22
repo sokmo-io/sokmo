@@ -32,6 +32,7 @@ import { Topology, type TopologyLink } from '@/components/Topology';
 import { useFleetCounts, type FleetCounts } from '@/hooks/useFleetCounts';
 import { useListNav } from '@/hooks/useHotkeys';
 import { usePersistentChoice } from '@/hooks/usePersistentChoice';
+import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
 import {
     calendarDay,
@@ -1175,7 +1176,9 @@ function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days: DeployDay[
                     tone={peakErr > 0 ? 'bad' : 'neutral'}
                     grid
                     yMin={0}
-                    yMax={Math.max(5, peakErr * 1.2)}
+                    yAtLeast={5}
+                    // A share never needs a scale above 100%.
+                    yMax={peakErr > 45 ? 100 : undefined}
                     height={60}
                     padTop={10}
                 />
@@ -1195,7 +1198,15 @@ function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days: DeployDay[
                     </Link>
                 }
                 actions={
-                    <RangeControl label="Deploy history" options={deployRanges} value={range} onChange={setRange} />
+                    <RangeControl
+                        label="Deploy history"
+                        options={deployRanges}
+                        value={range}
+                        onChange={(next) => {
+                            setRange(next);
+                            announce(`Chart shows the last ${Number.parseInt(next)} days.`);
+                        }}
+                    />
                 }
                 value={formatCompact(summary.deploys_today)}
                 unit="today"
@@ -1205,7 +1216,9 @@ function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days: DeployDay[
                     <Bars
                         label={`Deploys per day for ${plural(days.length, 'day')}: ${formatNumber(dayTotal)} in all, ${formatNumber(dayFailed)} failed or rolled back`}
                         height={48}
+                        range={range}
                         data={days.map((d) => ({
+                            id: d.date,
                             label: calendarDay(d.date),
                             detail: dayHeading(`${d.date}T12:00:00`),
                             parts: [

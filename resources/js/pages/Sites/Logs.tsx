@@ -2,6 +2,7 @@ import { panelJson } from '@/lib/panelHttp';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Button } from '@/components/Button';
+import { Roll } from '@/components/charts';
 import { LogViewer, parseLineHash } from '@/components/deploy/LogViewer';
 import { useRovingFocus } from '@/hooks/useRovingFocus';
 import { plural } from '@/lib/format';
@@ -11,6 +12,8 @@ const sources = { web: 'Web', worker: 'Worker', scheduler: 'Scheduler' };
 type Source = keyof typeof sources;
 const pageSize = 200;
 const maxLines = 2000;
+/** While someone reads further up nothing is taken off the top, up to this many lines. */
+const maxHeldLines = 20_000;
 
 interface Journal {
     lines: Pick<LogLine, 't' | 'msg'>[];
@@ -111,6 +114,8 @@ function JournalView({ siteId, name, source, live }: LogsProps & { source: Sourc
     const cursor = useRef<string | null>(null);
     const request = useRef<AbortController | null>(null);
     const poll = useRef<AbortController | null>(null);
+    const held = useRef(false);
+    const onHold = useCallback((next: boolean) => void (held.current = next), []);
 
     const read = useCallback(
         async (limit: number, append = false) => {
@@ -149,7 +154,9 @@ function JournalView({ siteId, name, source, live }: LogsProps & { source: Sourc
                         start = anchor < 0 ? last.n : last.n - anchor - 1;
                     }
                     const numbered = batch.map((line, i) => ({ ...line, n: start + i + 1 }));
-                    return append ? previous.concat(numbered).slice(-maxLines) : numbered;
+                    return append
+                        ? previous.concat(numbered).slice(held.current ? -maxHeldLines : -maxLines)
+                        : numbered;
                 });
             } catch {
                 if (!controller.signal.aborted)
@@ -179,26 +186,21 @@ function JournalView({ siteId, name, source, live }: LogsProps & { source: Sourc
 
     return (
         <>
-            {error && (
-                <div role="alert" className="flex flex-wrap items-center gap-2 text-ui text-danger-fg">
-                    {error}
-                    <Button size="sm" onClick={() => void read(Math.max(pageSize, lines.length))}>
-                        Retry
-                    </Button>
-                </div>
-            )}
             {lines.length > 0 ? (
                 <>
                     <LogViewer
                         lines={lines}
                         label={`${sources[source]} log`}
                         live={live}
+                        onHold={onHold}
                         startAtEnd
                         fileName={`${name}-${source}-${new Date().toISOString().slice(0, 10)}.log`}
                         className="w-full border border-code-line"
                     />
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-muted">
-                        <span className="nums">{plural(lines.length, 'line')}</span>
+                        <span className="nums">
+                            <Roll value={lines.length} text={plural(lines.length, 'line')} />
+                        </span>
                         {more && lines.length < maxLines && (
                             <Button
                                 size="sm"
@@ -223,6 +225,15 @@ function JournalView({ siteId, name, source, live }: LogsProps & { source: Sourc
                               : 'No log lines yet'}
                     </p>
                 )
+            )}
+            {/* Under the log, so that a failed read does not move the lines. */}
+            {error && (
+                <div role="alert" className="flex flex-wrap items-center gap-2 text-ui text-danger-fg">
+                    {error}
+                    <Button size="sm" onClick={() => void read(Math.max(pageSize, lines.length))}>
+                        Retry
+                    </Button>
+                </div>
             )}
         </>
     );

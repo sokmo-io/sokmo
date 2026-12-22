@@ -942,7 +942,34 @@
         }
     }
 
-    /* The log's "N new lines" pill: rises 4px from 95% over 180 ms, from its bottom edge. */
+    /* The digits of a figure that changed: the old one leaves upwards as the new one comes in, once. */
+    .ui-roll {
+        position: relative;
+        display: inline-block;
+        /* Not overflow: that would move the baseline. */
+        clip-path: inset(0);
+    }
+    .ui-roll > span {
+        display: inline-block;
+        animation: roll-in 300ms var(--ease-out) both;
+    }
+    .ui-roll > span + span {
+        position: absolute;
+        inset: 0;
+        animation-name: roll-out;
+    }
+    @keyframes roll-in {
+        from {
+            transform: translateY(100%);
+        }
+    }
+    @keyframes roll-out {
+        to {
+            transform: translateY(-100%);
+        }
+    }
+
+    /* The "N new" pill of a live feed: rises 4px from 95% over 180 ms, from its bottom edge. */
     .ui-pill {
         transform-origin: bottom center;
         transition:
@@ -1096,7 +1123,7 @@
     }
 
     /*
-     * A new diary row from a poll: fades in and settles 6px down over 200 ms
+     * A new agent from a poll: fades in and settles 6px down over 200 ms
      * (a transition from @starting-style, the row is new) with a brief green
      * wash that fades on its own.
      */

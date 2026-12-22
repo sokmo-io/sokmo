@@ -7,6 +7,12 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Live pages stay still while you read. Scroll up in a log or down in the Diary and nothing moves; a button counts what is
+new and takes you there. At the live end, new lines and entries glide in. The Diary, the server charts and a site's
+health now keep themselves up to date. Charts change shape instead of jumping when you pick another range or a new
+reading comes in, and their scales are round numbers that hold while the data fits. A log with thousands of lines stays
+smooth while it grows. With reduced motion, or after a key press, everything changes in place.
+
 Pages no longer jump while they load. The panel's fonts are there before the first text, passkey buttons and counting
 numbers keep their place, and waiting lists, tables and the deploy dialog already have the shape of what comes. Quick
 work shows no loading sign at all: a spinner, a placeholder or the bar at the top appears after 300 ms and does not
