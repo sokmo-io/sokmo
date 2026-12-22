@@ -16,7 +16,15 @@ codex mcp add sokmo --url https://<your panel>/mcp && codex mcp login sokmo
 
 For Claude or ChatGPT, add a custom connector with the same URL.
 
-This is OAuth 2.1 as the MCP authorization spec describes it: protected resource and authorization server metadata, client ID metadata documents and dynamic registration for public clients, PKCE S256, single-use codes, one-hour access tokens and refresh tokens that rotate on every use (reusing an old one disconnects the app). Connected apps are listed on the Agents page, where you can disconnect them.
+After you press **Allow**, Sokmo shows what you allowed: the app, the workspace and the access. It then takes you back to the app by itself, or at once with **Continue**. If you deny, you go straight back.
+
+"Access allowed" is not "Connected" yet: the app still has to collect its key. The Agents page shows you the difference:
+
+- **Waiting for** the app: you allowed it, and it has not collected its key. Only you see this.
+- **Connected**: it has its key. Until its first tool call, the page suggests a few questions to ask it.
+- **Did not collect its key in time**: it has no access and cannot get it any more. Start again from the app. The row goes away after an hour, when you remove it, or when you allow the same app again.
+
+This is OAuth 2.1 as the MCP authorization spec describes it: protected resource and authorization server metadata, client ID metadata documents and dynamic registration for public clients, PKCE S256, single-use codes that last 60 seconds, one-hour access tokens and refresh tokens that rotate on every use (reusing an old one disconnects the app). Connected apps are listed on the Agents page, where you can disconnect them. The code is made only when the browser leaves the “Access allowed” page, at most five minutes after Allow. It is never part of a Sokmo page.
 
 For CI and scripts that cannot open a browser, make an access token on the Agents page and send it as `Authorization: Bearer <token>`.
 
@@ -45,6 +53,7 @@ For CI and scripts that cannot open a browser, make an access token on the Agent
 | `server_metrics` | v0.2 | read | Read stored CPU, memory, disk, load and uptime for a `server_id` |
 | `run_command` | v0.2 | deploy | Run one fixed application command for a `site_id` |
 | `create_database` | v0.2 | admin | Queue setup to create a site's missing PostgreSQL database and role |
+| `list_members` | v0.2 | read | People in the team with name, role and when they last used the panel. No email addresses. Changes are made in the panel. |
 
 ### Server metrics
 
@@ -70,6 +79,6 @@ Follow setup on the site page. Once setup finishes, see the site's Database tab 
 - Both environment admin tools check that the token owner is still an owner or admin of the active team.
 - Tokens are stored hashed and shown once. OAuth grants stop working when the person who allowed them leaves the workspace or loses the owner or admin role.
 - They can be revoked from the panel.
-- An access token can be limited to chosen sites. It then lists only those sites and their servers, answers "not found" for other sites, and may not call `create_site`, `create_connect_command`, `list_repositories`, `list_branches` or `dns_status`. If all its sites are deleted, it reaches none.
+- An access token can be limited to chosen sites. It then lists only those sites and their servers, answers "not found" for other sites, and may not call `create_site`, `create_connect_command`, `list_repositories`, `list_branches` or `dns_status`. If all its sites are deleted, it reaches none. `list_members` works with any token, because it names people and not sites.
 - Each token and each connected app may make 120 requests a minute. Beyond that the endpoint answers `429` with `Retry-After`.
 - Treat the install command as a secret. It expires in one hour or on the first report. Keep it out of logs and chat transcripts.

@@ -4,13 +4,13 @@ use laravel::prelude::*;
 use laravel::rate_limit::Limit;
 
 use crate::http::handlers::{
-    access_tokens, agents, audit_logs, confirmations, connections, deployments, github_settings, oauth, overview,
-    owner_setup, panel_releases, panel_updates, passkey_sessions, passkeys, project_switches, projects,
+    access_tokens, agents, audit_logs, confirmations, connections, deployments, github_settings, invitations, oauth,
+    overview, owner_setup, panel_releases, panel_updates, passkey_sessions, passkeys, project_switches, projects,
     remembered_devices, server_agents, server_host_keys, server_maintenance, server_metric_limits, server_projects,
     server_provisions, server_root_keys, servers, sessions, settings, site_deployments, site_environments,
     site_favicons, site_logs, site_queue, site_restarts, site_rollbacks, site_setups, site_sources, site_ssh_keys,
-    site_storage, sites, ssh_keys, storage_connection_tests, storage_connections, team_switches, teams, two_factor,
-    two_factor_challenges,
+    site_storage, sites, ssh_keys, storage_connection_tests, storage_connections, team_invitations, team_members,
+    team_switches, teams, two_factor, two_factor_challenges,
 };
 use crate::http::handlers::{notification_channel_tests, notification_channels, notification_settings};
 use crate::http::middleware::require_confirmation;
@@ -32,7 +32,19 @@ pub fn routes(route: &mut Router) {
         route.post("/two-factor-challenge", two_factor_challenges::store);
     });
 
+    // For people with and without an account, signed in or not.
+    route
+        .middleware(Throttle::per_minute(30).bucket("invitations"))
+        .group(|route| {
+            route.get("/invitation", invitations::show);
+            route.post("/invitation", invitations::store);
+            route.post("/invitation/link", invitations::links::store);
+            route.post("/invitation/account", invitations::accounts::store);
+            route.delete("/invitation/session", invitations::sessions::destroy);
+        });
+
     route.middleware(Authenticate).group(|route| {
+        route.get("/no-team", teams::missing::show);
         route.post("/logout", sessions::destroy);
         route.post("/confirm", confirmations::store);
         route
@@ -58,6 +70,17 @@ pub fn routes(route: &mut Router) {
             route.post("/sites/{site}/ssh-keys", site_ssh_keys::store);
             route.post("/sites/{site}/environment/reveal", site_environments::reveals::store);
             route.post("/agents/tokens", access_tokens::store);
+            route
+                .middleware(Throttle::per_minute(10).bucket("team-invitations"))
+                .group(|route| {
+                    route.post("/settings/team/invitations", team_invitations::store);
+                    route.post(
+                        "/settings/team/invitations/{team_invitation}/link",
+                        team_invitations::links::store,
+                    );
+                });
+            route.put("/settings/team/members/{member}", team_members::update);
+            route.delete("/settings/team/members/{member}", team_members::destroy);
             route.post("/settings/ssh-keys", ssh_keys::store);
             route.post("/settings/about/update", panel_updates::store);
             route.post("/settings/two-factor", two_factor::store);
@@ -142,9 +165,11 @@ pub fn routes(route: &mut Router) {
         route.get("/deployments", deployments::index);
         route.get("/deployments/{deployment}", deployments::show);
 
-        route.middleware(oauth::no_store).group(|route| {
+        route.middleware((oauth::no_store, oauth::no_framing)).group(|route| {
             route.get("/oauth/authorize", oauth::authorizations::create);
             route.post("/oauth/authorize", oauth::authorizations::store);
+            route.get("/oauth/allowed", oauth::allowed::show);
+            route.post("/oauth/allowed", oauth::allowed::store);
         });
         route.get("/agents", agents::index);
         route.delete("/agents/grants/{o_auth_grant}", oauth::grants::destroy);
@@ -166,6 +191,11 @@ pub fn routes(route: &mut Router) {
         route.put("/settings/about/checks", panel_releases::update);
         route.post("/settings/about/dismissals", panel_releases::dismissals::store);
         route.get("/settings/team", teams::show);
+        route.delete(
+            "/settings/team/invitations/{team_invitation}",
+            team_invitations::destroy,
+        );
+        route.delete("/settings/team/membership", team_members::own::destroy);
         route.get("/settings/security", two_factor::show);
         route.delete(
             "/settings/security/devices/{remembered_device}",

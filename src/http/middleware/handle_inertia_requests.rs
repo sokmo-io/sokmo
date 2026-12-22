@@ -24,7 +24,24 @@ impl inertia::Middleware for HandleInertiaRequests {
             });
         };
 
-        let team_id = user.current_team_id;
+        let auth = Auth {
+            user: Some(UserSummary {
+                id: user.id,
+                name: user.name.clone(),
+                email: user.email.clone(),
+            }),
+        };
+        // `current_team_id` can point at a team the person was taken out of.
+        let Some(team) = user.teams().joined().find(user.current_team_id).await? else {
+            return Ok(props! {
+                request_id => request.id(),
+                auth,
+                team => None::<TeamSummary>,
+                teams => Vec::<TeamOption>::new(),
+                fleet => Fleet { overall: Overall::Ok, counts: FleetCounts::default() },
+            });
+        };
+        let team_id = team.model.id;
         let projects = Project::for_team(team_id).order_by(Project::name).get().await?;
         let current_project = projects
             .iter()
@@ -34,13 +51,6 @@ impl inertia::Middleware for HandleInertiaRequests {
             .into_iter()
             .map(|p| serde_json::json!({"id":p.public_id,"name":p.name}))
             .collect::<Vec<_>>();
-        let auth = Auth {
-            user: Some(UserSummary {
-                id: user.id,
-                name: user.name.clone(),
-                email: user.email.clone(),
-            }),
-        };
 
         Ok(props! {
             request_id => request.id(),
@@ -52,12 +62,10 @@ impl inertia::Middleware for HandleInertiaRequests {
                 inertia::lazy(async move || panel_updates::announced(&user).await)
             },
             auth,
-            team => inertia::lazy(async move || {
-                Team::find(team_id).await.map(|team| team.map(|team| TeamSummary {
-                    id: team.public_id,
-                    name: team.name,
-                }))
-            }),
+            team => TeamSummary {
+                id: team.model.public_id,
+                name: team.model.name.clone(),
+            },
             teams => inertia::lazy(async move || {
                 let memberships = user.teams().joined()
                     .query(|teams| teams.order_by(Team::name).order_by(Team::id))

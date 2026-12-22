@@ -16,9 +16,14 @@ export function useFocusFirstError(root: RefObject<HTMLElement | null>, errors: 
             return;
         }
         wanted.current = false;
-        const target =
+        const invalid =
             root.current?.querySelector<HTMLElement>('[aria-invalid="true"]') ??
             root.current?.querySelector<HTMLElement>('[role="alert"]');
+        // A group of choices takes no focus itself: use the chosen one, or the first.
+        const target =
+            invalid?.getAttribute('role') === 'radiogroup'
+                ? (invalid.querySelector<HTMLElement>('input:checked') ?? invalid.querySelector<HTMLElement>('input'))
+                : invalid;
         if (target) {
             if (target.getAttribute('role') === 'alert' && !target.hasAttribute('tabindex')) {
                 target.setAttribute('tabindex', '-1');

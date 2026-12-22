@@ -1,3 +1,4 @@
+import { useRovingFocus } from '@/hooks/useRovingFocus';
 import { cn } from '@/lib/cn';
 
 import { Filter } from './icons';
@@ -14,9 +15,11 @@ export function Segmented<T extends string>({
     value: string;
     onChange: (value: T) => void;
 }) {
+    const { row, item } = useRovingFocus(options.some((option) => option.value === value) ? value : options[0].value);
     return (
         <div
-            role="group"
+            {...row}
+            role="toolbar"
             aria-label={label}
             className="flex max-w-full items-center gap-[3px] flex-wrap rounded-[7px] border border-line bg-sunken p-[3px] [scrollbar-width:none] max-sm:w-full"
         >
@@ -24,6 +27,7 @@ export function Segmented<T extends string>({
             {options.map((option) => (
                 <button
                     key={option.value}
+                    {...item(option.value)}
                     type="button"
                     aria-pressed={value === option.value}
                     onClick={() => onChange(option.value)}

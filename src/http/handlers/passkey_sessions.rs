@@ -89,7 +89,8 @@ pub async fn verify(assertion: passkeys::Assertion, signs_in: bool) -> laravel::
             last_used_at: laravel::now()
         })
         .await?;
-        if signs_in {
+        // Not in the Diary of a team they left.
+        if signs_in && user.teams().joined().find(user.current_team_id).await?.is_some() {
             AuditLog::user(
                 &user,
                 "login",

@@ -14,13 +14,13 @@ import { CommandPalette, openPalette } from '@/components/CommandPalette';
 import { Logo } from '@/components/Logo';
 import { ToastViewport } from '@/components/Toast';
 import { useSidebarCollapsed } from '@/hooks/useSidebarCollapsed';
-import { ShortcutSheet, setShortcutSheet } from '@/components/ShortcutSheet';
-import { useHotkey } from '@/hooks/useHotkeys';
+import { ShortcutSheet, setShortcutSheet, useShortcutsChoice } from '@/components/ShortcutSheet';
+import { useHotkey, useHotkeysOn } from '@/hooks/useHotkeys';
 import { usePermissions } from '@/hooks/usePermissions';
 import { cn } from '@/lib/cn';
 import { isFirstVisit, markVisited, trackInputModality } from '@/lib/motion';
 import { MobileNavigation } from '@/components/MobileNavigation';
-import { dispatchHotkey } from '@/lib/hotkeys';
+import { ariaKeys, dispatchHotkey, setHotkeysOn } from '@/lib/hotkeys';
 import { useFleetCounts } from '@/hooks/useFleetCounts';
 import { useShortcutLabel } from '@/components/CommandPalette';
 import { TopbarSlot, MobileBackSlot } from '@/components/TopbarSlot';
@@ -203,6 +203,8 @@ export default function AppLayout({ children }: { children: ReactNode }) {
 /** The keys that work on every page: `?` and G-then-X. */
 function useGlobalHotkeys() {
     const { manage } = usePermissions();
+    const [shortcuts] = useShortcutsChoice();
+    useEffect(() => setHotkeysOn(shortcuts === 'on'), [shortcuts]);
     useEffect(() => {
         window.addEventListener('keydown', dispatchHotkey);
         // Live loops (spinning and pulsing glyphs) pause while the tab is hidden.
@@ -330,6 +332,7 @@ const scopeLook: Record<Tone, { dot: string; ring: string; word: (n: ReturnType<
  */
 function TopBar({ slotRef, title }: { slotRef: (element: HTMLElement | null) => void; title: string }) {
     const shortcut = useShortcutLabel();
+    useHotkeysOn();
     const page = usePage();
     const team = page.props.team ?? null;
     const fleet = useFleetCounts();
@@ -371,7 +374,7 @@ function TopBar({ slotRef, title }: { slotRef: (element: HTMLElement | null) => 
                     type="button"
                     onClick={() => setShortcutSheet(true)}
                     aria-label="Keyboard shortcuts and help"
-                    aria-keyshortcuts="?"
+                    aria-keyshortcuts={ariaKeys('?')}
                     className="touch-label ui-press grid size-8 place-items-center rounded-md border border-line bg-panel text-fg-2 hover:border-line-strong hover:text-fg"
                 >
                     <Help size={16} aria-hidden="true" />

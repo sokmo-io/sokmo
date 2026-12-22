@@ -107,7 +107,7 @@ async fn a_stale_team_cannot_receive_profile_changes_or_audit_entries(app: Appli
         .acting_as(&user)
         .form([("name", "Changed")])
         .await
-        .assert_forbidden();
+        .assert_redirect_to("/no-team");
     app.put("/settings/password")
         .acting_as(&user)
         .form([
@@ -116,7 +116,7 @@ async fn a_stale_team_cannot_receive_profile_changes_or_audit_entries(app: Appli
             ("password_confirmation", "another passphrase"),
         ])
         .await
-        .assert_forbidden();
+        .assert_redirect_to("/no-team");
     assert_eq!(User::find_or_fail(user.id).await?.name, user.name);
     app.assert_database_empty("audit_logs").await;
     Ok(())
@@ -130,5 +130,23 @@ async fn settings_opens_the_profile(app: Application) -> laravel::Result<()> {
         .acting_as(&user)
         .await
         .assert_redirect_to("/settings/profile");
+    Ok(())
+}
+
+#[laravel::test]
+async fn every_settings_page_has_its_own_title(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_role(TeamRole::Owner).create().await?;
+    for (path, title) in [
+        ("/settings/profile", "Profile"),
+        ("/settings/team", "Team"),
+        ("/settings/about", "About"),
+        ("/audit", "Diary"),
+    ] {
+        app.get(path)
+            .acting_as(&user)
+            .await
+            .assert_ok()
+            .assert_see(&format!("<title data-inertia=\"title\">{title}"));
+    }
     Ok(())
 }

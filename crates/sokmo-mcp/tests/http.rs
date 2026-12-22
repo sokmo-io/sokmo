@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use sokmo_mcp::memory::{InMemoryAudit, InMemoryPanel, InMemoryVerifier};
 use sokmo_mcp::{
     AuditOutcome, Caller, Daemon, DaemonKind, DeployLog, Deployment, DeploymentStatus, DeploymentStep, FailureKind,
-    HealthCheck, McpConfig, McpService, Provider, Release, Runtime, Scope, Server, ServerStatus, Site, SiteState,
-    SiteStatus, StepStatus, Trigger,
+    HealthCheck, McpConfig, McpService, Member, MemberRole, Provider, Release, Runtime, Scope, Server, ServerStatus,
+    Site, SiteState, SiteStatus, StepStatus, Trigger,
 };
 use tower::ServiceExt;
 
@@ -139,6 +139,14 @@ fn fixture() -> Fixture {
     let journal = (1..=600).map(|line| format!("line {line}")).collect();
     let panel = InMemoryPanel::new()
         .with_server(1, server)
+        .with_member(
+            1,
+            Member {
+                name: "Anna".to_owned(),
+                role: MemberRole::Deployer,
+                last_active_at: None,
+            },
+        )
         .with_site(
             1,
             site_status(site(10, "shop.example.com", 1)),
@@ -257,6 +265,7 @@ async fn tools_list_returns_the_tools_with_schemas() {
             "get_env",
             "list_branches",
             "list_env",
+            "list_members",
             "list_repositories",
             "list_servers",
             "list_sites",
@@ -353,6 +362,19 @@ async fn a_read_token_can_inspect_its_queue_but_cannot_retry() {
     )
     .await;
     assert_eq!(denied["error"]["code"], -32003);
+}
+
+#[tokio::test]
+async fn members_are_listed_for_the_tokens_own_team() {
+    let fixture = fixture();
+    let list = || call(1, "list_members", json!({}));
+    let (_, body) = post(&fixture.service, Some(READ_TOKEN), list()).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["members"],
+        json!([{ "name": "Anna", "role": "deployer", "last_active_at": null }])
+    );
+    let (_, other) = post(&fixture.service, Some(OTHER_TEAM_TOKEN), list()).await;
+    assert_eq!(other["result"]["structuredContent"]["members"], json!([]));
 }
 
 #[tokio::test]

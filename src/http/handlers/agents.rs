@@ -1,12 +1,15 @@
 use laravel::str::Uuid;
 use std::collections::HashSet;
 
+use laravel::db;
 use laravel::head::{self, Head};
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
-use laravel::time::Timestamp;
+use laravel::time::{Timestamp, ZonedDateTime};
 use serde::Serialize;
+use sokmo_mcp::ToolName;
 
+use crate::actions::oauth;
 use crate::http::daily::{self, CallDay};
 use crate::models::{AccessToken, AccessTokenPolicy, OAuthGrant, OAuthToken, Site, Team, TokenScope, User};
 
@@ -23,6 +26,12 @@ struct TokenRow {
     created_at: Timestamp,
     /// MCP calls per day over the last 14 days, oldest first.
     calls_per_day: Vec<CallDay>,
+}
+
+#[derive(Serialize)]
+struct SiteChoice {
+    id: Uuid,
+    domain: String,
 }
 
 #[derive(Serialize)]
@@ -139,15 +148,159 @@ const TOOLS: [Tool; sokmo_mcp::ToolName::ALL.len()] = [
         scope: TokenScope::Admin,
         description: "Queue setup to create a site's missing managed PostgreSQL database",
     },
+    Tool {
+        name: "list_members",
+        scope: TokenScope::Read,
+        description: "People in the team with role and last active, without emails",
+    },
 ];
 
-pub async fn index(Authenticated(user): Authenticated<User>, request: Request) -> laravel::Result<Page> {
-    let team = Team::current(&user).await?;
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum AppState {
+    /// Allowed, but it has not collected its key yet.
+    Waiting,
+    /// Allowed, and it never collected its key.
+    Expired,
+    Connected,
+}
 
-    let calls = daily::calls_per_day(team.id, &daily::local_now(&request)).await?;
+#[derive(Serialize)]
+struct AppRow {
+    id: Uuid,
+    name: String,
+    state: AppState,
+    scope: TokenScope,
+    workspace: String,
+    signed_in_by: String,
+    /// The person looking is the one who allowed it.
+    mine: bool,
+    last_used_at: Option<Timestamp>,
+    /// What to ask first, for the person who connected it, until its first tool call.
+    examples: Vec<String>,
+}
+
+/// Questions a newly connected app can answer, each with the tool it needs. `site` is one that has
+/// been deployed.
+fn examples(scope: TokenScope, site: Option<&str>) -> Vec<(ToolName, String)> {
+    let mut examples = match site {
+        Some(site) => vec![
+            (ToolName::ListSites, "Which of my sites are down?".to_owned()),
+            (
+                ToolName::DeployLog,
+                format!("What happened in the last deploy of {site}?"),
+            ),
+        ],
+        None => vec![
+            (ToolName::ListServers, "Which servers are connected?".to_owned()),
+            (ToolName::ListMembers, "Who is in my team?".to_owned()),
+        ],
+    };
+    match (scope, site) {
+        (TokenScope::Admin, _) => examples.push((
+            ToolName::CreateConnectCommand,
+            "Give me the command to connect a new server.".to_owned(),
+        )),
+        (TokenScope::Deploy, Some(site)) => {
+            examples.push((ToolName::RestartDaemon, format!("Restart the web server of {site}.")));
+        }
+        (TokenScope::Read, Some(_)) => {
+            examples.push((ToolName::ServerMetrics, "How busy are my servers?".to_owned()));
+        }
+        (_, None) => {}
+    }
+    examples
+}
+
+/// The apps `user` connected in the last week that have not called a tool. Most clients list the
+/// tools as soon as they connect, so a grant's `last_used_at` does not tell.
+async fn uncalled(user: &User, team: &Team) -> laravel::Result<HashSet<u64>> {
+    let (user_id, team_id) = (i64::try_from(user.id)?, i64::try_from(team.id)?);
+    let since = laravel::now().minus(7.days()).timestamp();
+    let grants: Vec<i64> = db::query!(
+        "SELECT id FROM oauth_grants
+        WHERE team_id = {team_id} AND user_id = {user_id} AND revoked_at IS NULL AND created_at >= {since}
+            AND NOT EXISTS (
+                SELECT 1 FROM audit_logs
+                WHERE audit_logs.team_id = {team_id} AND actor_type = 'agent'
+                    AND audit_logs.created_at >= oauth_grants.created_at
+                    AND meta->'call'->>'grant_id' = oauth_grants.id::text
+            )"
+    )
+    .select_as()
+    .await?;
+    Ok(grants.into_iter().map(u64::try_from).collect::<Result<_, _>>()?)
+}
+
+/// The apps of the user's team. Everyone sees the connected ones; one that is not there yet shows
+/// only to the person who allowed it.
+async fn apps(user: &User, team: &Team) -> laravel::Result<Vec<AppRow>> {
+    let active = OAuthToken::query()
+        .filter(
+            OAuthToken::grant_id.eq(OAuthGrant::id)
+                & OAuthToken::revoked_at.is_null()
+                & OAuthToken::expires_at.gt(laravel::now().timestamp()),
+        )
+        .select_column(OAuthToken::id);
+    let connected = OAuthGrant::query()
+        .filter(OAuthGrant::team_id.eq(team.id) & OAuthGrant::revoked_at.is_null())
+        .filter(db::exists(active))
+        .with((OAuthGrant::client, OAuthGrant::user))
+        .order_by(OAuthGrant::id.desc())
+        .get()
+        .await?;
+    let uncalled = uncalled(user, team).await?;
+    let site = if uncalled.is_empty() {
+        None
+    } else {
+        Site::query()
+            .filter(Site::team_id.eq(team.id) & !Site::current_release_id.is_null())
+            .order_by(Site::domain)
+            .value(Site::domain)
+            .await?
+    };
+
+    let mut rows: Vec<AppRow> = oauth::unfinished(user)
+        .await?
+        .into_iter()
+        .map(|(grant, waiting)| AppRow {
+            id: grant.public_id,
+            name: grant.client.name.clone(),
+            state: if waiting { AppState::Waiting } else { AppState::Expired },
+            scope: grant.scope,
+            workspace: team.name.clone(),
+            signed_in_by: user.name.clone(),
+            mine: true,
+            last_used_at: None,
+            examples: Vec::new(),
+        })
+        .collect();
+    rows.extend(connected.into_iter().map(|grant| AppRow {
+        id: grant.public_id,
+        name: grant.client.name.clone(),
+        state: AppState::Connected,
+        scope: grant.scope,
+        workspace: team.name.clone(),
+        signed_in_by: grant.user.name.clone(),
+        mine: grant.user_id == user.id,
+        last_used_at: grant.last_used_at,
+        examples: if uncalled.contains(&grant.id) {
+            examples(grant.scope, site.as_deref())
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect()
+        } else {
+            Vec::new()
+        },
+    }));
+    Ok(rows)
+}
+
+async fn tokens(team_id: u64, now: &ZonedDateTime) -> laravel::Result<Vec<TokenRow>> {
+    let calls = daily::calls_per_day(team_id, now).await?;
     let mut names = HashSet::new();
-    let tokens: Vec<TokenRow> = AccessToken::query()
-        .filter(AccessToken::team_id.eq(team.id))
+    let tokens = AccessToken::query()
+        .filter(AccessToken::team_id.eq(team_id))
         .order_by(AccessToken::created_at.desc())
         .order_by(AccessToken::id.desc())
         .with(AccessToken::sites)
@@ -174,43 +327,59 @@ pub async fn index(Authenticated(user): Authenticated<User>, request: Request) -
             }
         })
         .collect();
-    let sites: Vec<_> = Site::query()
-        .filter(Site::team_id.eq(team.id))
+    Ok(tokens)
+}
+
+async fn sites(team_id: u64) -> laravel::Result<Vec<SiteChoice>> {
+    Ok(Site::query()
+        .filter(Site::team_id.eq(team_id))
         .order_by(Site::domain)
         .get()
         .await?
         .into_iter()
-        .map(|site| serde_json::json!({ "id": site.public_id, "domain": site.domain }))
-        .collect();
-    let can_manage = user.can(AccessTokenPolicy::create, ()).await?;
-    let mcp_url = crate::actions::oauth::resource();
-    let active = OAuthToken::query()
-        .filter(
-            OAuthToken::grant_id.eq(OAuthGrant::id)
-                & OAuthToken::revoked_at.is_null()
-                & OAuthToken::expires_at.gt(laravel::now().timestamp()),
-        )
-        .select_column(OAuthToken::id);
-    let grants: Vec<_> = OAuthGrant::query()
-        .filter(OAuthGrant::team_id.eq(team.id) & OAuthGrant::revoked_at.is_null())
-        .filter(laravel::db::exists(active))
-        .with((OAuthGrant::client, OAuthGrant::user))
-        .order_by(OAuthGrant::id.desc())
-        .get()
-        .await?
-        .into_iter()
-        .map(|grant| {
-            serde_json::json!({
-                "id":grant.public_id,"name":grant.client.name,"scope":grant.scope,
-                "workspace":team.name,"signed_in_by":grant.user.name,"last_used_at":grant.last_used_at
-            })
+        .map(|site| SiteChoice {
+            id: site.public_id,
+            domain: site.domain,
         })
-        .collect();
+        .collect())
+}
+
+pub async fn index(Authenticated(user): Authenticated<User>, request: Request) -> laravel::Result<Page> {
+    let team = Team::current(&user).await?;
+    let team_id = team.id;
+    let now = daily::local_now(&request);
+    let can_manage = user.can(AccessTokenPolicy::create, ()).await?;
 
     head::merge(Head::new().title("Agents"));
 
     Ok(inertia::render(
         "Agents/Index",
-        props! { tokens, grants, sites, mcp_url, tools => TOOLS, can_manage },
+        props! {
+            grants => inertia::lazy(async move || apps(&user, &team).await),
+            tokens => inertia::lazy(async move || tokens(team_id, &now).await),
+            sites => inertia::lazy(async move || sites(team_id).await),
+            mcp_url => oauth::resource(),
+            tools => TOOLS,
+            can_manage,
+        },
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_example_never_needs_more_than_the_granted_scope() {
+        for scope in [TokenScope::Read, TokenScope::Deploy, TokenScope::Admin] {
+            for site in [None, Some("shop.example.com")] {
+                let examples = examples(scope, site);
+                assert!((2..=3).contains(&examples.len()));
+                for (tool, text) in examples {
+                    let needs = TOOLS.iter().find(|known| known.name == tool.as_str()).unwrap().scope;
+                    assert!(needs <= scope, "{text}");
+                }
+            }
+        }
+    }
 }

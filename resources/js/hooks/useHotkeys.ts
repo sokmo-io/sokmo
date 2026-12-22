@@ -1,7 +1,7 @@
 import { router } from '@inertiajs/react';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
-import { hotkeysSnapshot, registerHotkey, subscribeHotkeys, type HotkeyGroup } from '@/lib/hotkeys';
+import { hotkeysOnSnapshot, hotkeysSnapshot, registerHotkey, subscribeHotkeys, type HotkeyGroup } from '@/lib/hotkeys';
 
 interface Options {
     description: string;
@@ -28,6 +28,11 @@ export function useHotkey(keys: string, run: (event: KeyboardEvent) => void, opt
 /** Every registered key, for the shortcut sheet. */
 export function useRegisteredHotkeys() {
     return useSyncExternalStore(subscribeHotkeys, hotkeysSnapshot, hotkeysSnapshot);
+}
+
+/** False once this person turned the single-key shortcuts off. */
+export function useHotkeysOn(): boolean {
+    return useSyncExternalStore(subscribeHotkeys, hotkeysOnSnapshot, () => true);
 }
 
 interface ListNav {

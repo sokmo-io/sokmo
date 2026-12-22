@@ -75,7 +75,8 @@ interface QueueProps {
 }
 
 export function QueuePanel({ site, worker, states, status, canDeploy }: QueueProps) {
-    const [busy, setBusy] = useState(false);
+    const [running, setRunning] = useState<string | null>(null);
+    const busy = running !== null;
     const [error, setError] = useState<string>();
     useEffect(() => {
         router.reload({ only: queueProps });
@@ -85,7 +86,7 @@ export function QueuePanel({ site, worker, states, status, canDeploy }: QueuePro
     function run(action: 'retry' | 'retry_all' | 'forget' | 'flush', job_id?: string) {
         if (busy) return;
         setError(undefined);
-        setBusy(true);
+        setRunning(`${action} ${job_id ?? ''}`);
         router.post(
             `/sites/${site.id}/queue`,
             { action, job_id },
@@ -93,7 +94,7 @@ export function QueuePanel({ site, worker, states, status, canDeploy }: QueuePro
                 only: queueProps,
                 preserveScroll: true,
                 onError: (errors) => setError(errors.queue ?? errors.job_id ?? 'Could not update the queue.'),
-                onFinish: () => setBusy(false),
+                onFinish: () => setRunning(null),
             },
         );
     }
@@ -220,7 +221,8 @@ export function QueuePanel({ site, worker, states, status, canDeploy }: QueuePro
                                             <Button
                                                 size="sm"
                                                 variant="default"
-                                                disabled={busy}
+                                                disabled={busy && running !== `retry ${job.job_id}`}
+                                                loading={running === `retry ${job.job_id}`}
                                                 onClick={() => run('retry', job.job_id)}
                                             >
                                                 Retry
@@ -228,7 +230,8 @@ export function QueuePanel({ site, worker, states, status, canDeploy }: QueuePro
                                             <Button
                                                 size="sm"
                                                 variant="danger"
-                                                disabled={busy}
+                                                disabled={busy && running !== `forget ${job.job_id}`}
+                                                loading={running === `forget ${job.job_id}`}
                                                 onClick={() => run('forget', job.job_id)}
                                             >
                                                 Delete

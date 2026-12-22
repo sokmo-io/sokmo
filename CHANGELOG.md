@@ -7,6 +7,22 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Connecting an MCP client ends on a clear page. After Allow, Sokmo shows the app, the workspace and the access it got, then
+takes you back to the app. The Agents page follows it without a reload: waiting for the app, connected with a few questions
+to try first, or not finished in time with the way to start again.
+
+Invite people to your team under Settings > Team. Each invitation is for one email address and one role, and its link
+works once, for 7 days. The panel shows the link to copy, and also emails it when a mail server is set up. People
+without an account make one from the link. Owners can change every role; admins manage deployers and viewers; a team
+always keeps an owner. Removing someone, or leaving, takes away their access tokens, connected apps and SSH access to
+the team's sites at once, and the page says so while a server has not confirmed yet. Agents can list the team with the
+new read tool `list_members`, without email addresses.
+
+The keyboard never loses its place. A new page starts at its title, a closed dialog goes back to the button that opened
+it, and after a delete focus moves to the next row. Tabs, filters and log tools are one Tab stop: use the arrow keys, Home
+and End inside them. Charts show a focus ring. Single-key shortcuts can be turned off in the shortcut list (`?`). A busy
+button keeps its width and shows a spinner only when the work takes a moment, and small controls are easier to hit.
+
 Group servers by project and switch between products on the overview, Sites, Servers and Deploys.
 Sites can only use database servers in their own project. Existing servers start in Default.
 

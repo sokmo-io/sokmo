@@ -4,6 +4,7 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::Serialize;
 
+use crate::actions::team_members::role_of;
 use crate::http::daily;
 use crate::http::resources::{AuditDetail, AuditTarget};
 use crate::models::{ActorType, AuditLog, Team, User};
@@ -37,6 +38,7 @@ pub async fn index(
 ) -> laravel::Result<Page> {
     let team = Team::current(&user).await?;
     let team_id = team.id;
+    let may_manage = role_of(&user, team_id).await?.can_manage();
     let now = daily::local_now(&request);
     let mut logs = AuditLog::query().filter(AuditLog::team_id.eq(team_id));
     if let Some(actor) = filters.actor {
@@ -72,7 +74,7 @@ pub async fn index(
         .zip(links)
         .map(|(entry, link)| Entry {
             id: entry.id,
-            meta: AuditDetail::of(&entry),
+            meta: AuditDetail::of(&entry, may_manage),
             link,
             actor_type: entry.actor_type,
             actor_name: entry.actor_name,
@@ -83,7 +85,7 @@ pub async fn index(
         })
         .collect();
 
-    head::merge(Head::new().title("Audit log"));
+    head::merge(Head::new().title("Diary"));
 
     Ok(inertia::render(
         "Audit/Index",

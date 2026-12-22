@@ -22,7 +22,7 @@ pub async fn store(
     remote: Inject<dyn Remote>,
     selection: ValidRequest<RootKey>,
 ) -> laravel::Result<Redirect> {
-    let (target, key, command) = laravel::db::transaction(async |_| {
+    let (target, key, command) = Box::pin(laravel::db::transaction(async |_| {
         let mut current = lock_server(&user, &server).await?;
         if current.adding_root_key() {
             return Err(laravel::abort(423));
@@ -43,7 +43,7 @@ pub async fn store(
         .await?;
         current.refresh().await?;
         Ok((current, key, commands::add_root_key(&parsed)))
-    })
+    }))
     .await?;
 
     let installed = match remote.connect(&target).await {
@@ -52,7 +52,7 @@ pub async fn store(
             .is_ok_and(|output| output.lines.contains(&key.fingerprint)),
         Err(_) => false,
     };
-    let verified = laravel::db::transaction(async |_| {
+    let verified = Box::pin(laravel::db::transaction(async |_| {
         let mut current = lock_server(&user, &server).await?;
         if current.root_key_started_at != target.root_key_started_at {
             return Err(laravel::abort(409));
@@ -81,7 +81,7 @@ pub async fn store(
         )
         .await?;
         Ok(verified)
-    })
+    }))
     .await?;
 
     if !verified {

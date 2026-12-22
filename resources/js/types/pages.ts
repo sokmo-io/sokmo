@@ -37,6 +37,57 @@ import type {
     Timestamp,
     TokenScope,
 } from './models';
+import type { TeamRole } from './shared';
+
+export interface TeamMember {
+    id: PublicId;
+    name: string;
+    /** Only for owners and admins. */
+    email?: string;
+    role: TeamRole;
+    last_active_at: Timestamp | null;
+    is_you: boolean;
+    can_manage: boolean;
+    /** Servers where this person has an SSH key on root. */
+    root_servers?: string[];
+}
+
+export interface TeamInvitation {
+    id: PublicId;
+    email: string;
+    role: TeamRole;
+    invited_by: string;
+    expires_at: Timestamp;
+    /** False once the person who invited may no longer give this role: the link is dead. */
+    backed: boolean;
+    can_manage: boolean;
+}
+
+export interface TeamPageProps {
+    members: TeamMember[];
+    invitations?: TeamInvitation[];
+    /** Sites whose server has not confirmed the latest SSH keys. */
+    unsynced_sites?: string[];
+    can_invite?: boolean;
+    grantable_roles?: TeamRole[];
+    is_last_owner?: boolean;
+    /** The panel can send email. */
+    mail_ready?: boolean;
+}
+
+export interface OpenInvitation {
+    team: string;
+    role: TeamRole;
+    invited_by: string;
+    email: string;
+    expires_at: Timestamp;
+    next: 'join' | 'switch_account' | 'sign_in' | 'register';
+}
+
+export interface InvitationPageProps {
+    /** Null for any link that does not work, whatever the reason. */
+    invitation: OpenInvitation | null;
+}
 
 export interface LoginPageProps {
     errors?: Partial<Record<'email' | 'password', string>>;
@@ -240,7 +291,13 @@ export interface ConnectedApp {
     scope: TokenScope;
     workspace: string;
     signed_in_by: string;
+    /** The person looking is the one who allowed it. Only they see `waiting` and `expired`. */
+    mine: boolean;
+    /** Allowed and not back for its key yet, too late for it, or connected. */
+    state: 'waiting' | 'expired' | 'connected';
     last_used_at: Timestamp | null;
+    /** What to ask first; empty after the app's first tool call. */
+    examples: string[];
 }
 
 export interface SiteChoice {

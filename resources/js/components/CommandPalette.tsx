@@ -31,7 +31,7 @@ import { previewDeploy } from './deploy/DeployDialog';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useTheme } from '@/hooks/useTheme';
 import { cn } from '@/lib/cn';
-import { trapTab } from '@/lib/focus';
+import { returnFocus, trapTab } from '@/lib/focus';
 import { plural, shortSha } from '@/lib/format';
 import { lookFor, serverStatus, siteStatus, type Tone } from '@/lib/status';
 import type { PublicId, Runtime } from '@/types/models';
@@ -409,7 +409,7 @@ export function CommandPalette() {
             inputRef.current?.focus();
         } else if (!open && dialog.open) {
             dialog.close();
-            returnTo.current?.focus();
+            returnFocus(returnTo.current);
         }
     }, [open, page.url]);
 
@@ -873,7 +873,7 @@ export function CommandPalette() {
         >
             {open && (
                 <div className="flex max-h-[min(560px,80dvh)] flex-col">
-                    <div className="flex items-center gap-2.5 border-b border-line px-3.5">
+                    <div className="flex items-center gap-2.5 border-b border-line px-3.5 has-[input:focus-visible]:border-(--color-ring)">
                         <Search size={16} aria-hidden="true" className="shrink-0 text-fg-2" />
                         <input
                             ref={inputRef}

@@ -3,6 +3,7 @@ import { createInertiaApp, http, router } from '@inertiajs/react';
 
 import AppLayout from './layouts/AppLayout';
 import { confirmingClient } from './lib/confirmIdentity';
+import { watchFocus } from './lib/focus';
 import { trackInputModality } from './lib/motion';
 
 import { watchPanelConnection } from './lib/panelConnection';
@@ -11,13 +12,23 @@ import { watchWorkspace } from './lib/workspace';
 
 trackInputModality();
 if (typeof window !== 'undefined') {
+    watchFocus();
     watchTimeZone();
     watchWorkspace();
     watchPanelConnection();
 }
 
 /** Pages drawn without the panel's navbar. */
-const standalonePages = new Set(['OAuth/Authorize', 'Auth/Login', 'Auth/Owner', 'Auth/TwoFactorChallenge', 'Error']);
+const standalonePages = new Set([
+    'OAuth/Allowed',
+    'OAuth/Authorize',
+    'Auth/Invitation',
+    'Auth/Login',
+    'Auth/NoTeam',
+    'Auth/Owner',
+    'Auth/TwoFactorChallenge',
+    'Error',
+]);
 
 void createInertiaApp({
     http: confirmingClient(http.getClient()),

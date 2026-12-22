@@ -23,7 +23,7 @@ use crate::actions::deployments::{Actor, SiteBusy};
 use crate::models::{
     AccessToken, ActorType, AuditLog, Daemon, DaemonKind as Kind, Deployment, DeploymentStatus as Status,
     DeploymentStep, HealthCheck, OAuthGrant, Release, Runtime, Server, ServerMetric, ServerRole, ServerStatus, Site,
-    SiteStatus, StepStatus, TokenScope, Trigger, User,
+    SiteStatus, StepStatus, Team, TeamRole, TokenScope, Trigger, User,
 };
 use crate::services::remote::Remote;
 use crate::services::site_data::{JobId, QueueAction};
@@ -437,6 +437,39 @@ async fn measurements(server: &Server, window: sokmo_mcp::MetricsWindow) -> Resu
 }
 
 impl PanelApi for Panel {
+    async fn list_members(&self, caller: &Caller) -> Result<sokmo_mcp::MemberList> {
+        let team = team(caller);
+        self.context
+            .clone()
+            .scope(async move {
+                let members = Team::find_or_fail(team)
+                    .await
+                    .map_err(internal)?
+                    .users()
+                    .joined()
+                    .query(|users| users.order_by(User::name).order_by(User::id))
+                    .get()
+                    .await
+                    .map_err(internal)?;
+                Ok(sokmo_mcp::MemberList {
+                    members: members
+                        .into_iter()
+                        .map(|member| sokmo_mcp::Member {
+                            name: member.model.name,
+                            role: match member.join.role {
+                                TeamRole::Owner => sokmo_mcp::MemberRole::Owner,
+                                TeamRole::Admin => sokmo_mcp::MemberRole::Admin,
+                                TeamRole::Deployer => sokmo_mcp::MemberRole::Deployer,
+                                TeamRole::Viewer => sokmo_mcp::MemberRole::Viewer,
+                            },
+                            last_active_at: member.join.last_active_at.map(time),
+                        })
+                        .collect(),
+                })
+            })
+            .await
+    }
+
     async fn server_metrics(
         &self,
         caller: &Caller,

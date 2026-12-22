@@ -5,6 +5,7 @@ import { Check, Mcp, Plus, Token } from '@/components/icons';
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 
 import { CopyButton } from '@/components/Actions';
+import { AppExamples, AppProgress, useAppNews } from '@/components/AppProgress';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Checkbox } from '@/components/Checkbox';
@@ -15,6 +16,7 @@ import { Field, Select, TextInput, ValidationMessage } from '@/components/Field'
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { PageHeader } from '@/components/PageHeader';
 import { Time } from '@/components/Time';
+import { useNewIds } from '@/hooks/useChanges';
 import { useFlash } from '@/hooks/useFlash';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { usePersistentChoice } from '@/hooks/usePersistentChoice';
@@ -56,6 +58,8 @@ interface TokenForm {
 
 export default function AgentsIndex({ grants, tokens, sites, mcp_url, tools, can_manage }: AgentsIndexPageProps) {
     const canManage = can_manage === true;
+    useAppNews(grants, canManage);
+    const newApps = useNewIds(grants.map((grant) => grant.id));
     const { token: newToken } = useFlash();
     const form = useForm<TokenForm>({ name: '', scope: 'deploy', expires_in: '90', sites: null });
     const formRef = useRef<HTMLFormElement>(null);
@@ -250,7 +254,7 @@ export default function AgentsIndex({ grants, tokens, sites, mcp_url, tools, can
                 {grants.length ? (
                     <ul className="divide-y divide-line-muted px-4 pb-3">
                         {grants.map((grant) => (
-                            <AppRow key={grant.id} grant={grant} canManage={canManage} />
+                            <AppRow key={grant.id} grant={grant} canManage={canManage} fresh={newApps.has(grant.id)} />
                         ))}
                     </ul>
                 ) : (
@@ -341,9 +345,11 @@ export default function AgentsIndex({ grants, tokens, sites, mcp_url, tools, can
     );
 }
 
-function AppRow({ grant, canManage }: { grant: ConnectedApp; canManage: boolean }) {
+function AppRow({ grant, canManage, fresh }: { grant: ConnectedApp; canManage: boolean; fresh: boolean }) {
     const [open, setOpen] = useState(false);
     const [busy, setBusy] = useState(false);
+    const connected = grant.state === 'connected';
+    const action = connected ? 'Disconnect' : 'Remove';
     function disconnect() {
         router.delete(`/agents/grants/${grant.id}`, {
             preserveScroll: true,
@@ -352,7 +358,7 @@ function AppRow({ grant, canManage }: { grant: ConnectedApp; canManage: boolean 
         });
     }
     return (
-        <li className="flex flex-wrap items-center gap-3 py-2.5">
+        <li className={cn('relative flex flex-wrap items-start gap-3 py-2.5', fresh && 'ui-new-row')}>
             <div className="flex min-w-0 flex-1 flex-col gap-1 text-[12px] text-fg-muted">
                 <div className="flex items-center gap-2">
                     <bdi className="truncate text-[13px] font-medium text-fg">{grant.name}</bdi>
@@ -361,28 +367,33 @@ function AppRow({ grant, canManage }: { grant: ConnectedApp; canManage: boolean 
                 <span className="wrap-anywhere">
                     {grant.workspace} · signed in by {grant.signed_in_by}
                 </span>
-                {grant.last_used_at ? <Time at={grant.last_used_at} prefix="Last used " /> : 'Never used'}
+                <AppProgress app={grant} />
             </div>
             {canManage && (
                 <>
                     <Button size="sm" variant="danger" onClick={() => setOpen(true)} aria-haspopup="dialog">
-                        Disconnect
+                        {action}
                     </Button>
                     <Dialog
                         open={open}
                         locked={busy}
                         onClose={() => setOpen(false)}
-                        title={`Disconnect “${grant.name}”?`}
-                        description={`The app will lose access to ${grant.workspace} immediately. You can sign in again to reconnect.`}
+                        title={`${action} “${grant.name}”?`}
+                        description={
+                            connected
+                                ? `The app will lose access to ${grant.workspace} immediately. You can sign in again to reconnect.`
+                                : `The app gets no access to ${grant.workspace}. You can sign in again to connect it.`
+                        }
                     >
                         <ActionBar busy={busy} focusCancel cancel={() => setOpen(false)}>
                             <Button variant="destructive" loading={busy} onClick={disconnect}>
-                                Disconnect
+                                {action}
                             </Button>
                         </ActionBar>
                     </Dialog>
                 </>
             )}
+            <AppExamples examples={grant.examples} />
         </li>
     );
 }

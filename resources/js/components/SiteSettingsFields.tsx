@@ -413,9 +413,9 @@ export function Switch({ label, description, checked, onChange, error, disabled 
                     />
                 </button>
                 <div className="flex min-w-0 flex-col gap-0.5">
-                    <span id={`${id}-label`} className="text-[12.5px] font-medium text-fg">
+                    <label id={`${id}-label`} htmlFor={id} className="text-[12.5px] font-medium text-fg">
                         {label}
-                    </span>
+                    </label>
                     <span id={`${id}-desc`} className="text-[11.5px] leading-normal text-fg-muted">
                         {description}
                     </span>
@@ -441,12 +441,12 @@ interface StepperProps {
     unit: [string, string];
 }
 
-/** − 3 + for a small whole number. */
+/** − 3 + for a small whole number. A button at its limit keeps focus, so it is not `disabled`. */
 export function Stepper({ label, value, min, max, onChange, hint, error, disabled, unit }: StepperProps) {
     const id = useId();
     const step = (by: number) => onChange(Math.min(max, Math.max(min, value + by)));
     const buttonClass =
-        'grid h-full w-9 shrink-0 place-items-center bg-control text-fg-muted transition-colors duration-100 hover:bg-control-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:w-11';
+        'grid h-full w-9 shrink-0 place-items-center bg-control text-fg-muted transition-colors duration-100 hover:bg-control-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 pointer-coarse:w-11';
     return (
         <div className="flex flex-col gap-1.5">
             <span id={`${id}-label`} className="text-[12.5px] font-medium text-fg">
@@ -464,7 +464,8 @@ export function Stepper({ label, value, min, max, onChange, hint, error, disable
                     <button
                         type="button"
                         onClick={() => step(-1)}
-                        disabled={disabled || value <= min}
+                        disabled={disabled}
+                        aria-disabled={value <= min || undefined}
                         aria-label={`Fewer ${unit[1]}`}
                         aria-invalid={Boolean(error) || undefined}
                         className={buttonClass}
@@ -483,7 +484,8 @@ export function Stepper({ label, value, min, max, onChange, hint, error, disable
                     <button
                         type="button"
                         onClick={() => step(1)}
-                        disabled={disabled || value >= max}
+                        disabled={disabled}
+                        aria-disabled={value >= max || undefined}
                         aria-label={`More ${unit[1]}`}
                         aria-invalid={Boolean(error) || undefined}
                         className={buttonClass}

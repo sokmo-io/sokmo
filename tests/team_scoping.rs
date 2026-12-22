@@ -158,11 +158,9 @@ async fn a_user_who_left_the_team_sees_nothing(app: Application) -> laravel::Res
     let team = Team::find_or_fail(user.current_team_id).await?;
     let site = Site::factory().recycle(&team).create().await?;
 
-    app.get("/sites").acting_as(&user).await.assert_forbidden();
-    app.get(format!("/sites/{}", site.public_id))
-        .acting_as(&user)
-        .await
-        .assert_not_found();
+    for page in ["/sites".to_owned(), format!("/sites/{}", site.public_id)] {
+        app.get(&page).acting_as(&user).await.assert_redirect_to("/no-team");
+    }
 
     Ok(())
 }

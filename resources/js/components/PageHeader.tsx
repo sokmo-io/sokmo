@@ -91,7 +91,7 @@ function Crumbs({
                                 <Link
                                     href={crumb.href}
                                     title={crumb.label}
-                                    className="-mx-1 truncate rounded-sm px-1 py-0.5 hover:text-fg hover:underline hover:decoration-line-strong hover:underline-offset-4"
+                                    className="-mx-1 truncate rounded-sm px-1 py-1 hover:text-fg hover:underline hover:decoration-line-strong hover:underline-offset-4"
                                 >
                                     {crumb.label}
                                 </Link>

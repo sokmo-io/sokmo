@@ -367,6 +367,10 @@ export interface McpTool {
 
 /** What a denied or failed agent call recorded. */
 export interface AuditMeta {
+    /** Whom an invitation is for: only for owners and admins. */
+    email?: string;
+    role?: string;
+    previous_role?: string;
     project?: string;
     previous_name?: string;
     restart?: boolean;

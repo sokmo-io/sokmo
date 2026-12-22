@@ -1,5 +1,6 @@
 use crate::models::{AuditLog, SshKey, Team, User};
 use laravel::db::{self, col};
+use laravel::head::{self, Head};
 use laravel::inertia::{self, Page, props};
 use laravel::model::update;
 use laravel::prelude::*;
@@ -43,6 +44,7 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
         } else {
             Vec::new()
         };
+    head::merge(Head::new().title("Profile"));
     Ok(inertia::render(
         "Settings/Profile",
         props! { ssh_key_count, two_factor => user.has_two_factor(), activity },
@@ -165,6 +167,7 @@ pub mod about {
         } else {
             None
         };
+        head::merge(Head::new().title("About"));
         Ok(inertia::render("Settings/About", props! { updates }))
     }
 }

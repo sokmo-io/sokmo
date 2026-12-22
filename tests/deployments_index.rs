@@ -272,6 +272,8 @@ async fn the_list_runs_as_many_queries_for_many_sites_as_for_one(app: Applicatio
         counted.fetch_add(1, Ordering::SeqCst);
     });
 
+    // The first visit also notes when they were last active.
+    open(&app, &user, "/deployments").await;
     let mut runs = Vec::new();
     for (sites, first_port) in [(1, 9001), (12, 9101)] {
         for port in first_port..first_port + sites {
