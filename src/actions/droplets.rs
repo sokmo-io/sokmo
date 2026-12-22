@@ -128,6 +128,7 @@ async fn save(user: &User, input: &NewDroplet, region: &RegionOption, size: &Siz
         ip_address: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
         // Also keeps it out of the unused drafts, which are reused and expire.
         size_label: size.label(),
+        region: Some(&region.slug),
         postgres_version: input.postgres_version,
         ssh_private_key: keys.private_key,
         ssh_public_key: keys.public_key,

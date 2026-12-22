@@ -258,6 +258,7 @@ Output contract, the same for all three:
 | `services_need_restart` | Services still running replaced libraries (`needrestart -b -r l`, which only lists); `-1` when unknown: not root, or needrestart missing |
 | `uptime_seconds` | Whole seconds since boot |
 | `os_version` | The Ubuntu release, such as `26.04`; empty when unknown. Agents before 0.14.0 do not print it |
+| `region` | The provider's code of the place the server stands in, such as `fsn1-dc14` or `sgp1`, as cloud-init wrote it down at the first boot; empty when unknown. Agents before 0.14.0 do not print it |
 
 Example:
 
@@ -273,6 +274,7 @@ security_updates_pending=3
 services_need_restart=2
 uptime_seconds=1209600
 os_version=24.04
+region=fsn1-dc14
 ```
 
 Suggested panel thresholds (gap 2 of `docs/research/competitors-oss.md`): warn at `root_used_percent` ≥ 80 or `root_inodes_used_percent` ≥ 80, alert at ≥ 90 or `root_free_bytes` under 1 GB (a deploy unpacks a release and keeps five).

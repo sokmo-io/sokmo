@@ -19,10 +19,12 @@ server, with a number only where something needs a look; the main menu folds to 
 other pages if you had it open. On a phone or tablet they are tabs.
 
 The overview starts with one sentence about the server and the one thing to do: which site is down, slow or failed its
-last deploy, that no reading came for a while, or that all is well. Under it stands what the server is: Ubuntu, web
-server, agent, cores, memory and disk, provider, uptime, and its price where Sokmo made it. Load, CPU, memory and disk
-are four lines on one time: point at one and the others show the same moment. Beside them stands what the server
-carries: sites by language, databases, how many are backed up, and queue workers. Then every site as a mark, with the
+last deploy, that no reading came for a while, or that all is well. Under it load, CPU,
+memory and disk are four lines on one time: point at one and the others show the same moment. Beside them, from the top
+of the page, stands what the server carries: sites by language, databases, how many are backed up, and queue workers. The
+same card says what the server is: Ubuntu, web server, agent, cores, memory and disk, provider, the city it stands in
+with the flag of its country, its price where Sokmo made it, and uptime. The server knows its place from its provider;
+you type nothing. Then every site as a mark, with the
 names of those that need a look, how fast they answer, and the deploys of the last 14 days. The overview of the team
 also shows the use of its servers, answer times and deploys. When the disk fills steadily, the page says around which day it is full; without at least
 three days of steady growth it does not guess. The words beside the name, such as "Works, 1 site is slow", are the same on every page, and the
@@ -46,6 +48,13 @@ has one page, **Connections**: GitHub, storage, AI clients and DigitalOcean, eac
 first and says what is wrong, and what is not connected has a Connect button. GitHub, storage and AI clients open from
 there and lead back to it. "Agents" is now called **AI clients**, so nobody takes it for the Sokmo agent on a server. All
 addresses and shortcuts stay the same, and search still finds each page by its name.
+
+The **Logs** of a site come as one live stream. A line is on the page a moment after the site writes it, where the page
+used to ask every 3 seconds with a new SSH connection each time. The panel follows a log once, however many people watch
+it, and stops a few seconds after the last one leaves. Pause it to read, and the new lines wait. After a lost connection
+the log goes on where it was; when lines are missing, the page says so. A hidden tab rests, and a tab that nobody
+touched for 30 minutes stops until you press Continue. Secrets are now also hidden when a program writes one in two
+pieces. This needs sokmo-agent 0.15.0 on the server; with an older one the page works as before.
 
 While Sokmo sets up a server, the running step shows what the server prints, at the newest line, and counts its time.
 Scroll up to read and it holds still; one press goes back to the newest line. A finished step folds its output away, and
@@ -512,6 +521,11 @@ Work towards v0.1. Everything below has been tested end to end on DigitalOcean d
 
 The root program on every managed server. Servers update it from apt.sokmo.io; the panel updates a server that
 is older than the version it needs and records each update in the Diary.
+
+### 0.15.0 — 2026-12-23
+
+- `journal <site> <kind> <lines> follow [cursor]` follows a site's log for the panel. It says when the cursor is no longer
+  in the journal, and ends when its connection ends, when nobody reads it, and after 30 minutes in any case.
 
 ### 0.14.0 — 2026-12-23
 

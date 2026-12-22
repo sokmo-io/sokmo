@@ -55,10 +55,10 @@ INSERT INTO plan VALUES
  (20,'sandbox-1','app_database','custom','2 GB · 1 vCPU','Default',6);
 
 INSERT INTO servers(team_id, name, ip_address, private_ip_address, provider, size_label, status, provision_step, role, ssh_user,
-  agent_phase, agent_version, os_version, host_key, host_key_fingerprint, host_key_trusted_at, reached_at, next_metrics_at,
+  agent_phase, agent_version, os_version, region, host_key, host_key_fingerprint, host_key_trusted_at, reached_at, next_metrics_at,
   metrics_failures, metrics_failed_at, metrics_error, metric_alerts, project_id, created_at, updated_at)
-SELECT team, p.name, '203.0.113.' || (10 + p.pos), '10.10.0.' || (10 + p.pos), p.provider, p.size, 'ready', 8, p.role, 'sokmo',
-  'verified', '0.13.0', CASE WHEN p.pos % 3 = 0 THEN '26.04' ELSE '24.04' END, 'ssh-ed25519 AAAAexample' || p.pos, 'SHA256:example' || p.pos, n, n, n + interval '10 years',
+SELECT team, p.name, '203.0.113.' || (10 + p.pos), '10.10.0.' || (10 + p.pos), p.provider, split_part(p.size, ' · ', 1) || ' · ' || split_part(p.size, ' · ', 2), 'ready', 8, p.role, 'sokmo',
+  'verified', '0.13.0', CASE WHEN p.pos % 3 = 0 THEN '26.04' ELSE '24.04' END, lower(nullif(split_part(p.size, ' · ', 3), '')), 'ssh-ed25519 AAAAexample' || p.pos, 'SHA256:example' || p.pos, n, n, n + interval '10 years',
   CASE WHEN p.pos = 11 THEN 6 ELSE 0 END, CASE WHEN p.pos = 11 THEN n - interval '31 minutes' END,
   CASE WHEN p.pos = 11 THEN 'Connection timed out after 10 seconds.' END,
   CASE WHEN p.pos IN (12, 6) THEN jsonb_build_object('disk', jsonb_build_object('limit', null, 'last', n || 'Z', 'since', (n - interval '3 hours') || 'Z', 'open', true)) ELSE '{}' END::jsonb,

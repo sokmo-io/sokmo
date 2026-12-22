@@ -17,6 +17,7 @@ import {
     shortAgo,
     shortSha,
 } from '@/lib/format';
+import { placeOf } from '@/lib/places';
 import { handoff, type InstallCommand } from '@/lib/installCommand';
 import { Icon } from '@/components/Icon';
 import { RoleChip } from '@/components/ServerRole';
@@ -30,6 +31,7 @@ import { Button } from './Button';
 import { SegBar, type Cell, type CellState } from './charts';
 import { Checkbox } from './Checkbox';
 import { ProviderChip, providerName } from './icons/Chips';
+import { Flag } from './icons/Flag';
 import { MiniMeter } from './Meters';
 import { ServerUpdatesNote } from './ServerUpdates';
 import { SiteMark } from './SiteMark';
@@ -331,6 +333,7 @@ export function ServerCard({
     const state = listedLook(server);
     const stateText = waiting ? 'Waiting for setup' : state.label;
     const provider = providerName(server.provider);
+    const place = placeOf(server.provider, server.region);
     const size = [formatServerSize(server.size_label), server.ip_address].filter(Boolean).join(' · ');
     const step = provisionLabels[Math.min(done, total - 1)];
 
@@ -405,7 +408,17 @@ export function ServerCard({
                 {server.status === 'ready' && !server.unreachable_since && (
                     <span className="touch-only shrink-0">{stateText}</span>
                 )}
-                {provider && <ProviderChip provider={server.provider} />}
+                {provider && (
+                    <span className="inline-flex items-center gap-2">
+                        {place?.country && (
+                            <span title={place.name} className="inline-flex">
+                                <Flag country={place.country} />
+                                <span className="sr-only">{place.name}</span>
+                            </span>
+                        )}
+                        <ProviderChip provider={server.provider} />
+                    </span>
+                )}
             </div>
             {/* A draft has nothing to measure or host yet: its status line is the whole card. */}
             {waiting ? (

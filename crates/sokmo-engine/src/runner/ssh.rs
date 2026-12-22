@@ -7,7 +7,8 @@ use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 
-use super::{OutputStream, RemoteCommand, Runner, RunningCommand, process};
+use super::process::{self, Input};
+use super::{OutputStream, RemoteCommand, Runner, RunningCommand};
 use crate::error::RunnerError;
 use crate::shell::quote;
 use crate::target::ServerTarget;
@@ -15,6 +16,10 @@ use crate::target::ServerTarget;
 /// How long past a command's timeout the server gets to stop it before `ssh` is killed here. The
 /// server sends `SIGTERM` at the timeout and `SIGKILL` 10 seconds later.
 const REMOTE_GRACE: Duration = Duration::from_secs(30);
+
+/// Someone looks at what a followed command prints, so a server that went away is noticed within
+/// four of these.
+const FOLLOW_KEEPALIVE: Duration = Duration::from_secs(5);
 
 /// Settings for [`SshRunner`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,29 +121,51 @@ impl SshRunner {
         args.push(format!("timeout --kill-after=10 {seconds} sh -c {}", quote(&command.script)).into());
         args
     }
+
+    fn start(&self, command: &RemoteCommand, input: Input) -> Result<RunningCommand, RunnerError> {
+        let mut process = Command::new(&self.options.program);
+        process.args(self.args(command));
+        let program = self.options.program.to_string_lossy().into_owned();
+        process::spawn(process, &program, input, command.timeout + REMOTE_GRACE)
+    }
 }
 
 #[async_trait::async_trait]
 impl Runner for SshRunner {
     async fn run(&self, command: &RemoteCommand) -> Result<RunningCommand, RunnerError> {
-        let mut process = Command::new(&self.options.program);
-        process.args(self.args(command));
-        let program = self.options.program.to_string_lossy().into_owned();
-        let running = process::spawn(process, &program, command.stdin.clone(), command.timeout + REMOTE_GRACE)?;
-        Ok(watch_host_key(running, self.server.host.clone()))
+        let running = self.start(command, Input::Whole(command.stdin.clone()))?;
+        Ok(watch_host_key(running, self.server.host.clone(), false))
+    }
+
+    async fn follow(&self, command: &RemoteCommand) -> Result<RunningCommand, RunnerError> {
+        let mut runner = self.clone();
+        runner.options.keepalive_interval = FOLLOW_KEEPALIVE;
+        let running = runner.start(command, Input::Held)?;
+        Ok(watch_host_key(running, self.server.host.clone(), true))
     }
 }
 
 /// Passes every line on, and turns `ssh`'s exit status 255 into
 /// [`RunnerError::HostKeyMismatch`] when `ssh` said the host key failed verification.
-fn watch_host_key(mut inner: RunningCommand, host: String) -> RunningCommand {
+///
+/// With `stop_when_dropped`, `ssh` ends as soon as nobody holds the result, also while the command
+/// prints nothing. Other commands finish on their own.
+fn watch_host_key(mut inner: RunningCommand, host: String, stop_when_dropped: bool) -> RunningCommand {
     let (line_tx, lines) = mpsc::channel(256);
-    let (exit_tx, exit) = oneshot::channel();
+    let (mut exit_tx, exit) = oneshot::channel();
     tokio::spawn(async move {
         let mut failed = false;
-        while let Some(line) = inner.next_line().await {
+        loop {
+            let line = tokio::select! {
+                line = inner.next_line() => line,
+                () = exit_tx.closed(), if stop_when_dropped => return,
+            };
+            let Some(line) = line else { break };
             failed |= line.stream == OutputStream::Stderr && is_host_key_failure(&line.text);
             if line_tx.send(line).await.is_err() {
+                if stop_when_dropped {
+                    return;
+                }
                 break;
             }
         }
@@ -311,6 +338,106 @@ mod tests {
         let exit = exit.expect("the server's exit status, not a local timeout");
         assert_eq!(exit.code, Some(124));
         assert!(exit.describe().contains("time limit"), "{}", exit.describe());
+    }
+
+    /// An `ssh` that prints its process ID, writes a word to `ended` when its input closes, and says
+    /// nothing in between.
+    fn quiet_ssh(name: &str) -> (PathBuf, SshRunner) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("sokmo-engine-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("ssh");
+        let ended = dir.join("ended");
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\necho $$\ncat >/dev/null\necho closed > '{}'\n",
+                ended.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut options = SshOptions::new("/kh");
+        options.program = program;
+        (dir, SshRunner::new(runner("sokmo").server().clone(), options).unwrap())
+    }
+
+    fn is_running(pid: &str) -> bool {
+        std::process::Command::new("kill")
+            .args(["-0", pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    async fn within_5_seconds(what: &str, mut holds: impl FnMut() -> bool) {
+        for _ in 0..100 {
+            if holds() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("not within 5 seconds: {what}");
+    }
+
+    #[tokio::test]
+    async fn a_followed_command_lives_with_its_reader_even_when_it_prints_nothing() {
+        let (dir, runner) = quiet_ssh("follow");
+        let mut follow = command("follow");
+        follow.timeout = Duration::from_secs(60);
+        let mut running = runner.follow(&follow).await.unwrap();
+        let pid = running.next_line().await.unwrap().text;
+        let more = tokio::time::timeout(Duration::from_millis(300), running.next_line()).await;
+        assert!(more.is_err(), "its input stays open: {more:?}");
+        assert!(is_running(&pid));
+
+        drop(running);
+        within_5_seconds("ssh stops", || !is_running(&pid)).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Runs only as the program that the next test kills.
+    #[tokio::test]
+    #[ignore = "a helper of the_panel_being_killed_closes_the_input_of_what_it_follows"]
+    async fn follow_until_killed() {
+        let (dir, runner) = quiet_ssh("killed");
+        let mut follow = command("follow");
+        follow.timeout = Duration::from_secs(60);
+        let mut running = runner.follow(&follow).await.unwrap();
+        println!(
+            "\nfollowing {} {}",
+            running.next_line().await.unwrap().text,
+            dir.display()
+        );
+        let _ = running.next_line().await;
+    }
+
+    #[tokio::test]
+    async fn the_panel_being_killed_closes_the_input_of_what_it_follows() {
+        use std::io::BufRead;
+        let mut panel = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "--nocapture"])
+            .arg("runner::ssh::tests::follow_until_killed")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = std::io::BufReader::new(panel.stdout.take().unwrap());
+        let line = output
+            .lines()
+            .map_while(Result::ok)
+            .find_map(|line| line.strip_prefix("following ").map(str::to_owned))
+            .unwrap();
+        let (pid, dir) = line.split_once(' ').unwrap();
+        assert!(is_running(pid));
+
+        // SIGKILL: nothing in the panel can clean up.
+        panel.kill().unwrap();
+        panel.wait().unwrap();
+        let ended = PathBuf::from(dir).join("ended");
+        within_5_seconds("the input closes", || ended.exists()).await;
+        within_5_seconds("ssh ends", || !is_running(pid)).await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

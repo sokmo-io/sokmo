@@ -255,16 +255,17 @@ it('says what a server carries and what it is made of', () => {
         sites,
         deploys_per_day,
         answer_times: { typical: 80, points: [] },
-        server: { ...server, os_version: '26.04' },
+        server: { ...server, os_version: '26.04', provider: 'hetzner', region: 'fsn1-dc14' },
     });
     const card = box.querySelector('[aria-labelledby="contents-title"]')!;
     for (const words of ['3 sites', 'PHP1', 'Rust2', 'Databases3', 'Backed up2 of 3', 'stopped on 1 site'])
         expect(card.textContent).toContain(words);
     const machine = box.querySelector('[aria-label="The machine"]')!;
-    for (const words of ['Ubuntu26.04', 'Web serverCaddy', 'Price$24 a month'])
+    for (const words of ['Ubuntu26.04', 'Web serverCaddy', 'Price$24 a month', 'Falkenstein, Germany'])
         expect(machine.textContent).toContain(words);
     expect(box.querySelector('a[href="/deployments/d1"]')?.textContent).toBe('shop');
 
     const empty = page('overview', 0, { contents: { ...contents, databases: 0, workers: 0 }, sites: [] });
-    expect(empty.querySelector('[aria-labelledby="contents-title"]')).toBeNull();
+    expect(empty.querySelector('#contents-title')?.textContent).toBe('This server');
+    expect(empty.querySelector('[aria-label="The machine"]')?.textContent).toContain('Web serverCaddy');
 });

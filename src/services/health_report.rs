@@ -204,6 +204,8 @@ pub struct Reboot {
     pub uptime_seconds: i64,
     /// Missing from agents that do not say it yet.
     pub os_version: Option<String>,
+    /// Also missing where the provider does not tell it to the server.
+    pub region: Option<String>,
 }
 
 /// The keys of one file system: total, used, free, used percent, inodes used percent.
@@ -280,6 +282,12 @@ pub fn ubuntu_release(text: &str) -> Option<String> {
     })
 }
 
+/// A provider's code of a place. `nova` is what a cloud says that never named its zones.
+fn region(code: &str) -> Option<String> {
+    let plain = code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    (plain && (2..=40).contains(&code.len()) && code != "nova").then(|| code.to_ascii_lowercase())
+}
+
 impl Reboot {
     pub fn parse(stdout: &str) -> Result<Self, ReportError> {
         let report = Report::parse(stdout)?;
@@ -296,6 +304,7 @@ impl Reboot {
                 .values
                 .get("os_version")
                 .and_then(|version| ubuntu_release(version)),
+            region: report.values.get("region").and_then(|code| region(code)),
         })
     }
 }

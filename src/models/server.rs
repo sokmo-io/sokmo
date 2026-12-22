@@ -84,6 +84,8 @@ pub struct Server {
     pub agent_error: Option<String>,
     /// The Ubuntu release, such as `26.04`. `None` until the server says it.
     pub os_version: Option<String>,
+    /// The provider's own code of the place it stands in, such as `fsn1-dc14` or `sgp1`.
+    pub region: Option<String>,
     /// The sokmo-agent version the server last reported.
     pub agent_version: Option<String>,
     /// When the panel last tried an agent update or configuration retry.
