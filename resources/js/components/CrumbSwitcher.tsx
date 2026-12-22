@@ -86,7 +86,7 @@ export function CrumbSwitcher({
             {open && (
                 <div
                     ref={boxRef}
-                    className="ui-popover origin-top-left max-lg:fixed max-lg:inset-x-4 max-lg:top-[calc(var(--header-height)+0.5rem)] max-lg:w-auto lg:absolute lg:top-[calc(100%+4px)] lg:left-0 z-40 flex w-[min(280px,calc(100vw-2rem))] flex-col rounded-lg border border-line-strong bg-overlay shadow-[0_8px_24px_-6px_var(--s-shadow-strong)]"
+                    className="ui-popover origin-top-left max-lg:fixed max-lg:inset-x-4 max-lg:top-[calc(var(--stuck-top)+0.5rem)] max-lg:w-auto lg:absolute lg:top-[calc(100%+4px)] lg:left-0 z-40 flex w-[min(280px,calc(100vw-2rem))] flex-col rounded-lg border border-line-strong bg-overlay shadow-[0_8px_24px_-6px_var(--s-shadow-strong)]"
                     onKeyDown={(event) => {
                         if (event.key === 'Escape') {
                             event.preventDefault();
@@ -126,7 +126,12 @@ export function CrumbSwitcher({
                         }}
                         className="h-9 rounded-t-lg border-b border-line bg-transparent px-3 text-base outline-none placeholder:text-fg-subtle focus-visible:shadow-[inset_0_-1px_0_var(--color-accent-line)] sm:text-[12.5px]"
                     />
-                    <div id={listId} role="listbox" aria-label={label} className="max-h-72 overflow-y-auto p-1">
+                    <div
+                        id={listId}
+                        role="listbox"
+                        aria-label={label}
+                        className="max-h-72 overflow-y-auto p-1 max-lg:max-h-[min(18rem,calc(100dvh-var(--stuck-top)-var(--tabs-height)-4.5rem))]"
+                    >
                         {shown.length === 0 && <p className="px-2.5 py-2 text-[12px] text-fg-muted">No match.</p>}
                         {shown.map((item, index) => (
                             <div

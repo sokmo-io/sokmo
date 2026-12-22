@@ -471,6 +471,21 @@ async fn a_failed_update_keeps_its_step_and_log(app: Application) -> laravel::Re
 }
 
 #[laravel::test]
+async fn a_failure_after_the_switch_names_the_version_that_runs(app: Application) -> laravel::Result<()> {
+    let _processes = process::fake();
+    let server = Server::new(&app, "")?;
+    support::owner().await?;
+    run(Running).await?;
+    server.report(json!({ "state": "failed", "step": "health", "serving": NEWER }))?;
+    panel_updates::follow_up(&server.updater()).await?;
+    let problem = format!(
+        "{NEWER} is running, but the last steps did not finish. Run the installer over SSH once to finish them."
+    );
+    assert_eq!(latest().await?.error, Some(problem));
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_update_never_stays_running_for_ever(app: Application) -> laravel::Result<()> {
     let _processes = process::fake();
     let server = Server::new(&app, "")?;

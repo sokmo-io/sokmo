@@ -81,7 +81,7 @@ const kindLabel: Record<IdentKind, string> = {
 };
 
 const iconButton =
-    'tap-compact relative z-[1] inline-grid size-4 shrink-0 place-items-center rounded-sm text-fg-subtle transition-[opacity,color] duration-100 hover:bg-hover hover:text-fg pointer-coarse:size-7 pointer-coarse:after:-inset-y-2!';
+    'tap-compact relative z-[1] inline-grid size-4 shrink-0 place-items-center rounded-sm text-fg-subtle transition-[opacity,color] duration-100 hover:bg-hover hover:text-fg pointer-coarse:h-7 pointer-coarse:w-11 pointer-coarse:last:-mr-3';
 
 /**
  * A machine identifier (SHA, IP, unit, domain) in mono that does something:
@@ -125,7 +125,7 @@ export function Ident({
             {shown}
         </Link>
     ) : (
-        <span title={shown !== value ? value : undefined} className="min-w-0 truncate">
+        <span title={value} className="min-w-0 sm:truncate">
             {shown}
         </span>
     );
@@ -145,7 +145,7 @@ export function Ident({
                 onClick={(event) => onCopy(event, value, 'value')}
                 aria-label={copied === 'value' ? 'Copied' : `Copy ${what} ${shown}`}
                 title={`Copy ${what}`}
-                className={cn(iconButton, 'ml-0.5', copied !== 'value' && reveal)}
+                className={cn(iconButton, 'ml-0.5', !href && 'pointer-coarse:-ml-2.5', copied !== 'value' && reveal)}
             >
                 {copied === 'value' ? (
                     <Check size={12} strokeWidth={2.25} aria-hidden="true" className="text-success-fg" />

@@ -7,6 +7,21 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Tell your visitors whether your sites work with a public status page, under Activity > Status pages. Choose the sites,
+their public names and order, look at the live preview and publish. The page shows the state now, 90 days of uptime and
+the incidents, in light or dark, and there is a JSON address and a badge. Sokmo opens and closes incidents from its own
+checks; members who can deploy add notes or open one by hand. Domains stay hidden unless you show them, and server names,
+addresses, commits and errors are never public. See [status pages](docs/status-pages.md). When the panel itself has no
+internet connection, site checks are now skipped instead of counted as failed.
+
+Every page fits a 320 px phone and a page zoomed to 400% without scrolling sideways. Buttons and links are easy to hit
+with a finger, also on a tablet or a laptop with a touch screen, long names wrap on a phone instead of being cut off, and
+a phone on its side keeps more room for the page.
+
+Connecting an MCP client ends on a clear page. After Allow, Sokmo shows the app, the workspace and the access it got, then
+takes you back to the app. The Agents page follows it without a reload: waiting for the app, connected with a few questions
+to try first, or not finished in time with the way to start again.
+
 Invite people to your team under Settings > Team. Each invitation is for one email address and one role, and its link
 works once, for 7 days. The panel shows the link to copy, and also emails it when a mail server is set up. People
 without an account make one from the link. Owners can change every role; admins manage deployers and viewers; a team
@@ -26,6 +41,10 @@ The panel can update itself. The owner of the panel sees a new release on the ov
 its notes, and starts it with one button after confirming who they are. Running deploys and setups finish first and new
 ones wait. The page shows each step and the log, and comes back by itself after the restart. The panel looks for a new
 release once a day, which can be turned off. The owner of the panel is an owner of its first team.
+A small updater on the panel's server does the work: it checks the signature before it unpacks anything, installs only
+newer versions from the official repository, and goes back to the old release by itself when a step fails or the server
+restarts in the middle. Every upgrade, also over SSH, first saves the database in `/var/backups/sokmo`. Run the installer
+over SSH once to turn this on.
 
 Whole numbers stay whole while the figures on the overview count up.
 

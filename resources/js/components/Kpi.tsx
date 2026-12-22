@@ -114,7 +114,14 @@ export function Kpi({
                 )}
                 {unit && <small className="num text-[11.5px] text-fg-subtle">{unit}</small>}
             </p>
-            {foot && <p className="num mt-[7px] truncate text-[11px] text-fg-muted max-sm:mt-1">{foot}</p>}
+            {foot && (
+                <p
+                    title={typeof foot === 'string' ? foot : undefined}
+                    className="num mt-[7px] text-[11px] text-fg-muted max-sm:mt-1 lg:not-pointer-coarse:truncate [&_time]:whitespace-normal"
+                >
+                    {foot}
+                </p>
+            )}
         </div>
     );
 }

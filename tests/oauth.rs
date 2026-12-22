@@ -74,7 +74,8 @@ async fn decide(app: &Application, user: &User, team: &Team, url: &str, scope: &
         .await
 }
 
-async fn code(app: &Application, user: &User, team: &Team, id: &str, scope: &str) -> String {
+/// Presses Allow, and answers with the redirect to the page that says so.
+async fn allow(app: &Application, user: &User, team: &Team, id: &str, scope: &str) -> TestResponse {
     let response = decide(
         app,
         user,
@@ -84,6 +85,40 @@ async fn code(app: &Application, user: &User, team: &Team, id: &str, scope: &str
         "allow",
     )
     .await;
+    response.assert_redirect_to("/oauth/allowed");
+    response
+}
+
+/// The page after Allow, in the session of `from`.
+async fn allowed_page(app: &Application, user: &User, from: &TestResponse) -> TestResponse {
+    let page = app.get("/oauth/allowed").acting_as(user).with_cookies_from(from).await;
+    page.assert_ok()
+        .assert_header("cache-control", "no-store")
+        .assert_header("x-frame-options", "DENY")
+        .assert_header("referrer-policy", "no-referrer")
+        .assert_inertia()
+        .component("OAuth/Allowed");
+    page
+}
+
+fn page_nonce(page: &TestResponse) -> String {
+    page.assert_inertia().page().props["app"]["nonce"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+async fn go_on(app: &Application, user: &User, from: &TestResponse, nonce: &str) -> TestResponse {
+    app.post("/oauth/allowed")
+        .acting_as(user)
+        .with_cookies_from(from)
+        .form([("nonce", nonce)])
+        .await
+}
+
+async fn code(app: &Application, user: &User, team: &Team, id: &str, scope: &str) -> String {
+    let page = allowed_page(app, user, &allow(app, user, team, id, scope).await).await;
+    let response = go_on(app, user, &page, &page_nonce(&page)).await;
     response
         .assert_redirect_contains(CALLBACK)
         .assert_redirect_contains("state=a%26b");
@@ -803,12 +838,13 @@ async fn allowing_an_app_asks_to_confirm_and_the_answer_can_be_sent_again(app: A
         .await
         .assert_status(423)
         .assert_header("x-sokmo-confirm", "password");
+    app.assert_database_empty("oauth_grants").await;
     app.post("/oauth/authorize")
         .signed_in_as(&user)
         .with_cookies_from(&page)
         .form(form("allow"))
         .await
-        .assert_redirect_contains("code=");
+        .assert_redirect_to("/oauth/allowed");
 
     // Saying no gives nothing away, so it does not ask.
     let page = app.get(authorize(&client)).acting_as(&user).await;
@@ -819,5 +855,281 @@ async fn allowing_an_app_asks_to_confirm_and_the_answer_can_be_sent_again(app: A
         .form([("nonce", nonce.as_str()), ("decision", "deny")])
         .await
         .assert_redirect_contains("error=access_denied");
+    Ok(())
+}
+
+async fn apps(app: &Application, user: &User) -> Value {
+    app.get("/agents").acting_as(user).await.assert_inertia().page().props["grants"].clone()
+}
+
+#[laravel::test]
+async fn the_page_after_allow_names_the_app_and_only_leaving_it_makes_the_code(
+    app: Application,
+) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let client = register(&app).await;
+    let response = allow(&app, &user, &team, &client, "deploy").await;
+    app.assert_database_has("audit_logs", json!({"action":"oauth.grant","target":"Claude Code"}))
+        .await;
+
+    let page = allowed_page(&app, &user, &response).await;
+    page.assert_inertia()
+        .equals("app.client_name", "Claude Code")
+        .equals("app.redirect_host", "localhost:52341")
+        .equals("app.workspace", &team.name)
+        .equals("app.scope", "deploy");
+    let props = serde_json::to_string(&page.assert_inertia().page().props)?;
+    assert!(!props.contains(CHALLENGE) && !props.contains("a&b") && !props.contains("/callback"));
+    app.assert_database_empty("oauth_codes").await;
+
+    // The code's minute starts when the browser leaves, not at Allow.
+    app.travel(4.minutes());
+    let gone = go_on(&app, &user, &page, &page_nonce(&page)).await;
+    gone.assert_redirect_contains(CALLBACK)
+        .assert_redirect_contains("code=")
+        .assert_header("cache-control", "no-store")
+        .assert_header("x-frame-options", "DENY")
+        .assert_header("referrer-policy", "no-referrer")
+        .assert_session_missing("oauth.allowed");
+    let location = Url::parse(gone.header("location").unwrap())?;
+    let raw = location
+        .query_pairs()
+        .find(|(key, _)| key == "code")
+        .unwrap()
+        .1
+        .into_owned();
+    app.travel(50.seconds());
+    token(&app, exchange(&client, &raw)).await.assert_ok();
+    let after = allowed_page(&app, &user, &gone).await;
+    after.assert_inertia().equals("app", Value::Null);
+    let shown = serde_json::to_string(&after.assert_inertia().page().props)? + &apps(&app, &user).await.to_string();
+    assert!(!shown.contains(&raw));
+    Ok(())
+}
+
+#[laravel::test]
+async fn continuing_works_once_even_when_the_session_brings_the_answer_back(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let client = register(&app).await;
+    let response = allow(&app, &user, &team, &client, "read").await;
+    let page = allowed_page(&app, &user, &response).await;
+    let nonce = page_nonce(&page);
+    let mut kept = Value::Null;
+    page.assert_session_where("oauth.allowed", |value: Value| {
+        kept = value;
+        true
+    });
+
+    go_on(&app, &user, &page, "another")
+        .await
+        .assert_redirect_to("/oauth/allowed");
+    go_on(&app, &user, &page, &nonce)
+        .await
+        .assert_redirect_contains("code=");
+    go_on(&app, &user, &page, &nonce)
+        .await
+        .assert_redirect_to("/oauth/allowed");
+    // An overlapping request can save the session as it was before.
+    let restored = app
+        .post("/oauth/allowed")
+        .acting_as(&user)
+        .with_session(json!({"oauth":{"allowed":kept}}))
+        .form([("nonce", nonce.as_str())])
+        .await;
+    restored.assert_redirect_to("/oauth/allowed");
+    allowed_page(&app, &user, &restored)
+        .await
+        .assert_inertia()
+        .equals("app", Value::Null);
+    assert_eq!(OAuthCode::query().count().await?, 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_the_session_and_person_that_allowed_can_continue(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let (other, _) = support::owner().await?;
+    let client = register(&app).await;
+    let page = allowed_page(&app, &user, &allow(&app, &user, &team, &client, "read").await).await;
+    let nonce = page_nonce(&page);
+    app.post("/oauth/allowed")
+        .acting_as(&user)
+        .form([("nonce", nonce.as_str())])
+        .await
+        .assert_redirect_to("/oauth/allowed");
+    go_on(&app, &other, &page, &nonce)
+        .await
+        .assert_redirect_to("/oauth/allowed");
+    app.post("/oauth/allowed")
+        .form([("nonce", nonce.as_str())])
+        .await
+        .assert_redirect_to("/login");
+    app.assert_database_empty("oauth_codes").await;
+    go_on(&app, &user, &page, &nonce)
+        .await
+        .assert_redirect_contains("code=");
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_app_that_never_comes_back_expires_and_cannot_be_used_later(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let client = register(&app).await;
+
+    // The browser never left the page.
+    let page = allowed_page(&app, &user, &allow(&app, &user, &team, &client, "read").await).await;
+    let nonce = page_nonce(&page);
+    assert_eq!(apps(&app, &user).await[0]["state"], "waiting");
+    app.travel(5.minutes());
+    assert_eq!(apps(&app, &user).await[0]["state"], "expired");
+    go_on(&app, &user, &page, &nonce)
+        .await
+        .assert_redirect_to("/oauth/allowed");
+    app.assert_database_empty("oauth_codes").await;
+
+    // Allowing it again replaces the one that is over. This time the app does not use its code.
+    let raw = code(&app, &user, &team, &client, "read").await;
+    let listed = apps(&app, &user).await;
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["state"], "waiting");
+    app.travel(61.seconds());
+    assert_eq!(apps(&app, &user).await[0]["state"], "expired");
+    oauth::prune().await?;
+    assert_eq!(apps(&app, &user).await[0]["state"], "expired");
+    token(&app, exchange(&client, &raw)).await.assert_status(400);
+
+    app.travel(1.hours());
+    assert_eq!(apps(&app, &user).await, json!([]));
+    oauth::prune().await?;
+    assert_eq!(
+        OAuthGrant::query()
+            .filter(OAuthGrant::revoked_at.is_null())
+            .count()
+            .await?,
+        0
+    );
+    app.assert_database_empty("oauth_codes").await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_grant_removed_or_a_role_lost_before_continuing_gives_no_code(app: Application) -> laravel::Result<()> {
+    use app::models::Membership;
+    use laravel::model::joined;
+    let (user, _) = support::owner().await?;
+    let team = Team::factory().create().await?;
+    user.teams()
+        .attach((team.id, joined!(Membership { role: TeamRole::Admin })))
+        .await?;
+    let client = register(&app).await;
+    for removed in [true, false] {
+        let page = allowed_page(&app, &user, &allow(&app, &user, &team, &client, "read").await).await;
+        if removed {
+            let grant = OAuthGrant::query().first_or_fail().await?;
+            oauth::disconnect(&grant, &user).await?;
+        } else {
+            user.teams().detach(team.id).await?;
+        }
+        go_on(&app, &user, &page, &page_nonce(&page))
+            .await
+            .assert_redirect_contains(CALLBACK)
+            .assert_redirect_contains("error=access_denied")
+            .assert_redirect_contains("state=a%26b");
+    }
+    app.assert_database_empty("oauth_codes").await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_agents_page_follows_an_app_from_allow_to_its_first_call(app: Application) -> laravel::Result<()> {
+    use app::models::Membership;
+    use laravel::model::joined;
+    let (user, team) = support::owner().await?;
+    let colleague = User::factory().create().await?;
+    colleague
+        .teams()
+        .attach((team.id, joined!(Membership { role: TeamRole::Admin })))
+        .await?;
+    let mut colleague = User::find_or_fail(colleague.id).await?;
+    update!(colleague {
+        current_team_id: team.id
+    })
+    .await?;
+    let (stranger, _) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let client = register(&app).await;
+
+    let raw = code(&app, &user, &team, &client, "read").await;
+    let waiting = apps(&app, &user).await;
+    assert_eq!(waiting[0]["state"], "waiting");
+    assert_eq!(waiting[0]["examples"], json!([]));
+    assert_eq!(apps(&app, &colleague).await, json!([]));
+
+    let pair = token(&app, exchange(&client, &raw)).await.assert_ok().json();
+    // Clients list the tools as soon as they connect. That is not a call yet.
+    app.post("/mcp")
+        .token(pair["access_token"].as_str().unwrap())
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2025-06-18")
+        .body(json!({"id":1,"jsonrpc":"2.0","method":"tools/list"}).to_string())
+        .await
+        .assert_ok();
+    let ready = apps(&app, &user).await;
+    assert_eq!(ready[0]["state"], "connected");
+    assert!(ready[0]["last_used_at"].is_string());
+    assert_eq!(
+        ready[0]["examples"],
+        json!([
+            "Which of my sites are down?",
+            format!("What happened in the last deploy of {}?", site.domain),
+            "How busy are my servers?"
+        ])
+    );
+    let seen = apps(&app, &colleague).await;
+    assert_eq!(seen[0]["state"], "connected");
+    assert_eq!((&seen[0]["mine"], &seen[0]["examples"]), (&json!(false), &json!([])));
+    assert_eq!(apps(&app, &stranger).await, json!([]));
+
+    check(&app, &pair).await.assert_ok();
+    assert_eq!(apps(&app, &user).await[0]["examples"], json!([]));
+    Ok(())
+}
+
+fn requiring_two_factor() -> Application {
+    app::testing::configure()
+        .with_env("SOKMO_REQUIRE_TWO_FACTOR", "true")
+        .create()
+}
+
+#[laravel::test(app = requiring_two_factor)]
+async fn a_panel_that_requires_two_factor_requires_it_to_allow_and_to_continue(
+    app: Application,
+) -> laravel::Result<()> {
+    use app::models::Membership;
+    use laravel::model::joined;
+    let client = register(&app).await;
+    // Their own team does not ask a deployer for it, so consent itself has to.
+    let (deployer, _) = support::member(TeamRole::Deployer).await?;
+    let team = Team::factory().create().await?;
+    deployer
+        .teams()
+        .attach((team.id, joined!(Membership { role: TeamRole::Admin })))
+        .await?;
+    decide(&app, &deployer, &team, &authorize(&client), "read", "allow")
+        .await
+        .assert_redirect_contains("error=access_denied");
+    app.assert_database_empty("oauth_grants").await;
+
+    let (owner, _) = support::owner().await?;
+    app.get("/oauth/allowed")
+        .acting_as(&owner)
+        .await
+        .assert_redirect_to("/settings/security");
+    app.post("/oauth/allowed")
+        .acting_as(&owner)
+        .form([("nonce", "any")])
+        .await
+        .assert_redirect_to("/settings/security");
     Ok(())
 }

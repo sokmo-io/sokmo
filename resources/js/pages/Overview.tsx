@@ -943,7 +943,7 @@ function NeedsALook({
                                     {...rowProps(row++)}
                                     onPointerEnter={() => item.siteId !== undefined && onHover(item.siteId)}
                                     onPointerLeave={() => onHover(null)}
-                                    className="kbd-row relative -mx-2 flex items-start gap-[9px] rounded-md px-2 py-1.5 transition-colors duration-[120ms] hover:bg-hover"
+                                    className="kbd-row relative -mx-2 flex items-start gap-[9px] rounded-md px-2 py-1.5 transition-colors duration-[120ms] hover:bg-hover max-lg:min-h-11 pointer-coarse:min-h-11"
                                 >
                                     <i
                                         aria-hidden="true"

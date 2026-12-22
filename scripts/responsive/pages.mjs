@@ -1,0 +1,284 @@
+/*
+ * What check.mjs opens. `path` is a real address of the demo panel. `component` and `props` change
+ * the page data on its way to the browser, for pages that need a setup the demo data does not have
+ * (another person's sign-in, GitHub, a bucket). `open` names buttons that open a dialog without
+ * saying so in aria-haspopup; the ones that do are found and opened by themselves.
+ */
+const soon = new Date(Date.now() + 9e6).toISOString();
+const before = new Date(Date.now() - 9e6).toISOString();
+
+const longText =
+    'The service answered 403 AccessDenied for https://s3.eu-central-003.storage.example.com/acme-logistics';
+
+export function pages({ longSite, shop, longServer, server, provisioning, failed, longDeploy, deploy }) {
+    const tabs = ['overview', 'deployments', 'logs', 'environment', 'database', 'queue', 'settings'];
+    return [
+        { name: 'login', path: '/login', guest: true },
+        { name: 'owner-setup', path: '/login', guest: true, component: 'Auth/Owner' },
+        {
+            name: 'two-factor',
+            path: '/login',
+            guest: true,
+            component: 'Auth/TwoFactorChallenge',
+            props: { has_totp: true, has_passkey: true, has_recovery: true },
+        },
+        { name: 'invitation-over', path: '/invitation', guest: true },
+        {
+            name: 'invitation',
+            path: '/invitation',
+            guest: true,
+            props: {
+                invitation: {
+                    team: 'Acme Logistics Europe customer support',
+                    role: 'deployer',
+                    invited_by: 'Alexandra Featherstone-Richardson',
+                    email: 'alexandra.featherstone-richardson@customer-support.acme-logistics.example.com',
+                    next: 'register',
+                    expires_at: soon,
+                },
+            },
+        },
+        {
+            name: 'no-team',
+            path: '/login',
+            guest: true,
+            component: 'Auth/NoTeam',
+            props: { auth: { user: { id: 1, name: 'Alex Morgan', email: 'alex@example.com' } } },
+        },
+        { name: 'not-found', path: '/nothing-here' },
+        {
+            name: 'server-error',
+            path: '/login',
+            guest: true,
+            component: 'Error',
+            props: { error: { status: 500, message: '' }, request_id: '79db394df55393779ddd03b21577aa59' },
+        },
+        {
+            name: 'oauth',
+            path: '/login',
+            guest: true,
+            component: 'OAuth/Authorize',
+            props: {
+                nonce: 'x',
+                client_name: 'Claude Code on the self-hosted build machine',
+                redirect_host: 'assistant-callback.eu-central.example.com:8443',
+                loopback: false,
+                verified: false,
+                max_scope: 'admin',
+                auth: { user: { id: 1, name: 'Alex Morgan', email: 'alex@example.com' } },
+                team: { id: 'a', name: 'Personal' },
+                teams: [
+                    { id: 'a', name: 'Personal', role: 'owner' },
+                    { id: 'b', name: 'Acme Logistics Europe customer support', role: 'admin' },
+                ],
+            },
+        },
+        {
+            name: 'oauth-allowed',
+            path: '/login',
+            guest: true,
+            component: 'OAuth/Allowed',
+            props: { app: null },
+        },
+        { name: 'overview', path: '/' },
+        { name: 'toast', path: '/', flash: { error: `Couldn’t deploy. ${longText}` } },
+        { name: 'projects', path: '/projects', open: ['New project', 'Rename'] },
+        { name: 'servers', path: '/servers' },
+        { name: 'server-create', path: '/servers/create' },
+        {
+            name: 'server-long',
+            path: `/servers/${longServer}`,
+            open: ['Delete server', 'Edit', 'Move', 'Remove server'],
+        },
+        { name: 'server', path: `/servers/${server}` },
+        { name: 'server-provisioning', path: `/servers/${provisioning}` },
+        { name: 'server-failed', path: `/servers/${failed}` },
+        {
+            name: 'server-waiting',
+            path: `/servers/${provisioning}`,
+            props: {
+                server: {
+                    status: 'waiting',
+                    connection: { expires_at: soon, reported: false, active: true, failures: [] },
+                },
+            },
+        },
+        { name: 'sites', path: '/sites' },
+        { name: 'sites-none', path: '/sites?q=nothing-has-this-name' },
+        { name: 'site-create', path: '/sites/create' },
+        ...tabs.map((tab) => ({ name: `site-${tab}`, path: `/sites/${longSite}?tab=${tab}`, open: ['Delete site'] })),
+        { name: 'shop-overview', path: `/sites/${shop}` },
+        { name: 'environment', path: `/sites/${longSite}/environment`, open: ['Add key', 'Add variable'] },
+        { name: 'deployments', path: '/deployments' },
+        { name: 'deployment-long', path: `/deployments/${longDeploy}` },
+        { name: 'deployment-rolled-back', path: `/deployments/${deploy}` },
+        { name: 'storage-none', path: '/storage', open: ['Connect storage', 'Add storage'] },
+        {
+            name: 'storage',
+            path: '/storage',
+            open: ['Edit', 'Add'],
+            props: {
+                connections: [
+                    {
+                        id: 'a',
+                        name: 'Acme Logistics Europe customer uploads and backups',
+                        endpoint: 'https://s3.eu-central-003.storage.example.com',
+                        region: 'eu-central-003',
+                        bucket: 'acme-logistics-europe-customer-support-portal-production-uploads',
+                        prefix: 'customer-support-portal/production',
+                        key_hint: 'X7QP',
+                        tested_at: before,
+                        test_error: longText,
+                    },
+                ],
+            },
+        },
+        { name: 'github-none', path: '/github' },
+        {
+            name: 'github',
+            path: '/github',
+            props: {
+                app: {
+                    name: 'sokmo-acme-logistics-europe-production',
+                    html_url: 'https://github.com/apps/sokmo-acme-logistics-europe-production',
+                    install_url: 'https://github.com/apps/sokmo-acme-logistics-europe-production/installations/new',
+                    installed: true,
+                },
+            },
+        },
+        { name: 'agents', path: '/agents', open: ['New token'] },
+        {
+            name: 'agents-connected',
+            path: '/agents',
+            flash: { token: 'sokmo_exampleexampleexampleexampleexampleexample' },
+            props: {
+                grants: ['connected', 'waiting', 'expired'].map((state) => ({
+                    id: state,
+                    name: 'Claude Code on the self-hosted build machine',
+                    scope: 'deploy',
+                    workspace: 'Acme Logistics Europe',
+                    signed_in_by: 'Alexandra Featherstone-Richardson',
+                    mine: true,
+                    state,
+                    last_used_at: state === 'connected' ? before : null,
+                    examples:
+                        state === 'connected'
+                            ? [
+                                  'Which of my sites are down?',
+                                  'What happened in the last deploy of customer-support-portal.eu-central.staging.acme-logistics.example.com?',
+                              ]
+                            : [],
+                })),
+            },
+        },
+        { name: 'diary', path: '/audit' },
+        { name: 'notifications-none', path: '/notifications', open: ['Add channel'] },
+        {
+            name: 'notifications',
+            path: '/notifications',
+            open: ['Add channel'],
+            props: {
+                channels: ['email', 'slack', 'webhook'].map((type, id) => ({
+                    id,
+                    type,
+                    name: 'Acme Logistics operations and on-call',
+                    target: 'https://hooks.example.com/services/acme-logistics-europe/operations/on-call/0123456789',
+                    events: ['deploy_failed', 'site_down', 'site_up', 'server_down'],
+                    created_at: before,
+                    last_delivery: {
+                        id,
+                        event: 'deploy_failed',
+                        status: id ? 'failed' : 'sent',
+                        attempts: 3,
+                        response_code: id ? 503 : 200,
+                        error: id ? longText : null,
+                        created_at: before,
+                    },
+                })),
+                deliveries: [0, 1, 2, 3].map((id) => ({
+                    id,
+                    channel_id: id % 3,
+                    channel_name: 'Acme Logistics operations and on-call',
+                    channel_type: 'slack',
+                    event: 'deploy_failed',
+                    title: 'Deploy failed: customer-support-portal.eu-central.staging.acme-logistics.example.com',
+                    status: id ? 'failed' : 'sent',
+                    attempts: 3,
+                    response_code: id ? 503 : 200,
+                    error: id ? longText : null,
+                    sent_at: before,
+                    created_at: before,
+                })),
+            },
+        },
+        { name: 'profile', path: '/settings/profile' },
+        { name: 'security', path: '/settings/security' },
+        {
+            name: 'security-on',
+            path: '/settings/security',
+            props: {
+                passkeys: [
+                    { id: 1, name: 'Alexandra’s work laptop with Touch ID', created_at: before, last_used_at: before },
+                ],
+                devices: [true, false].map((is_current, id) => ({
+                    id: String(id),
+                    name: 'Chrome on macOS, the work laptop at the office',
+                    ip_address: '2001:db8:85a3:8d3:1319:8a2e:370:7348',
+                    last_used_at: before,
+                    expires_at: soon,
+                    is_current,
+                })),
+                two_factor: { enabled: true, totp: true, recovery_codes_left: 6, confirmed_at: before },
+            },
+        },
+        {
+            name: 'team',
+            path: '/settings/team',
+            open: ['Invite', 'Invite people', 'Remove', 'Leave team', 'Cancel'],
+            props: {
+                members: ['owner', 'admin', 'deployer', 'viewer'].map((role, id) => ({
+                    id: String(id),
+                    name: 'Alexandra Featherstone-Richardson',
+                    email: 'alexandra.featherstone-richardson@customer-support.acme-logistics.example.com',
+                    role,
+                    last_active_at: id ? before : null,
+                    is_you: id === 0,
+                    can_manage: id > 0,
+                    root_servers: id ? [] : ['acme-logistics-eu-central-production-app-server-01'],
+                })),
+                invitations: [true, false].map((backed, id) => ({
+                    id: String(id),
+                    email: 'alexandra.featherstone-richardson@customer-support.acme-logistics.example.com',
+                    role: 'deployer',
+                    invited_by: 'Alexandra Featherstone-Richardson',
+                    expires_at: soon,
+                    backed,
+                    can_manage: true,
+                })),
+                unsynced_sites: ['customer-support-portal.eu-central.staging.acme-logistics.example.com'],
+                can_invite: true,
+                grantable_roles: ['owner', 'admin', 'deployer', 'viewer'],
+                mail_ready: true,
+            },
+        },
+        { name: 'ssh-keys', path: '/settings/ssh-keys' },
+        { name: 'about', path: '/settings/about' },
+    ];
+}
+
+/** Width, height, whether fingers are used, and the pixel ratio (a zoomed page is a small page). */
+export const views = [
+    { name: '320', width: 320, height: 568, touch: true },
+    { name: '360', width: 360, height: 740, touch: true },
+    { name: '390', width: 390, height: 844, touch: true },
+    { name: '430', width: 430, height: 932, touch: true },
+    { name: '768', width: 768, height: 1024, touch: true },
+    { name: '820', width: 820, height: 1180, touch: true },
+    { name: '844x390', width: 844, height: 390, touch: true },
+    { name: '1024 touch', width: 1024, height: 768, touch: true },
+    { name: '1024', width: 1024, height: 768 },
+    { name: '1280', width: 1280, height: 800 },
+    { name: '1440', width: 1440, height: 900 },
+    { name: '200%', width: 640, height: 400, ratio: 2 },
+    { name: '400%', width: 320, height: 200, ratio: 4 },
+];

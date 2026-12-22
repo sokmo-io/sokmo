@@ -163,8 +163,8 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
     const columns = cn(
         'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4',
         hasPulse
-            ? 'lg:grid-cols-[minmax(0,1.1fr)_6.5rem_6rem_5.5rem_minmax(0,1fr)_7.5rem]'
-            : 'lg:grid-cols-[minmax(0,1.1fr)_6.5rem_5.5rem_minmax(0,1fr)_7.5rem]',
+            ? '@min-[50rem]:grid-cols-[minmax(0,1.1fr)_6.5rem_6rem_5.5rem_minmax(0,1fr)_7.5rem]'
+            : '@min-[50rem]:grid-cols-[minmax(0,1.1fr)_6.5rem_5.5rem_minmax(0,1fr)_7.5rem]',
     );
 
     return (
@@ -225,7 +225,7 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
                                 {...statusRow.row}
                                 role="toolbar"
                                 aria-label="Filter by status"
-                                className="flex max-w-full items-center gap-0.5 flex-wrap rounded-md border border-line bg-sunken p-0.5 max-sm:w-full"
+                                className="flex max-w-full items-center gap-0.5 flex-wrap rounded-md border border-line bg-sunken p-0.5 max-lg:gap-y-3 max-sm:w-full"
                             >
                                 <Filter
                                     size={14}
@@ -242,7 +242,7 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
                                             aria-pressed={statusFilter === filter.value}
                                             onClick={() => setStatusRaw(filter.value)}
                                             className={cn(
-                                                'flex h-[26px] shrink-0 max-lg:grow max-lg:justify-center items-center gap-1.5 rounded-[5px] px-2.5 text-[12px] whitespace-nowrap transition-colors duration-100 pointer-coarse:h-8',
+                                                'flex h-[26px] shrink-0 max-lg:grow max-lg:justify-center items-center gap-1.5 rounded-[5px] px-2.5 text-[12px] whitespace-nowrap transition-colors duration-100 max-lg:min-w-11! pointer-coarse:h-8',
                                                 statusFilter === filter.value
                                                     ? 'bg-raised font-medium text-fg shadow-[0_0_0_1px_var(--color-line-strong)]'
                                                     : 'text-fg-muted hover:bg-hover hover:text-fg',
@@ -312,11 +312,11 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
                             No site matches the current search and filters.
                         </EmptyState>
                     ) : (
-                        <div className="flex flex-col">
+                        <div className="@container flex flex-col">
                             <div ref={sentinel} aria-hidden="true" />
                             <div
                                 className={cn(
-                                    'lbl sticky top-[var(--header-height)] z-10 bg-panel px-4 py-2 tracking-[0.06em] lg:top-0',
+                                    'lbl sticky top-[var(--stuck-top)] z-10 bg-panel px-4 py-2 tracking-[0.06em] lg:top-0',
                                     columns,
                                     stuck && 'border-b border-line',
                                 )}
@@ -324,10 +324,10 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
                                 <span className="flex items-baseline gap-2">
                                     <SortHead sortKey={sortKey} onSort={setSort} value="name" label="Site" />
                                 </span>
-                                <span className="max-lg:hidden">Status</span>
+                                <span className="@max-[50rem]:hidden">Status</span>
                                 {hasPulse && (
                                     <span
-                                        className="max-lg:hidden"
+                                        className="@max-[50rem]:hidden"
                                         title="The last 24 health checks, oldest on the left"
                                     >
                                         Health
@@ -340,10 +340,10 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
                                     label="Resp. ms"
                                     align="right"
                                 />
-                                <span className="max-lg:hidden">
+                                <span className="@max-[50rem]:hidden">
                                     <SortHead sortKey={sortKey} onSort={setSort} value="deploy" label="Last deploy" />
                                 </span>
-                                <span className="max-lg:hidden">Server</span>
+                                <span className="@max-[50rem]:hidden">Server</span>
                             </div>
                             <p className="touch-only px-4 pb-2 text-xs text-fg-muted">
                                 {sortKey === 'response'
@@ -419,7 +419,7 @@ function SortHead({ value, label, align = 'left', sortKey, onSort }: SortHeadPro
                 <Sort
                     size={14}
                     aria-hidden="true"
-                    className="lg:opacity-0 group-hover/sort:opacity-100 group-focus-visible/sort:opacity-100"
+                    className="@min-[50rem]:opacity-0 group-hover/sort:opacity-100 group-focus-visible/sort:opacity-100"
                 />
             )}
         </button>
@@ -468,13 +468,13 @@ function SiteLine({ site, columns, hasPulse, canDeploy, changed, onDeploy, ...ke
                             className="stretch-link truncate text-[13px] font-medium text-fg"
                         >
                             {site.name}
-                            <span className="sr-only lg:hidden">, {word}</span>
+                            <span className="sr-only @min-[50rem]:hidden">, {word}</span>
                         </Link>
                         <span className="truncate text-[12px] text-fg-muted" title={site.domain}>
                             {site.domain}
                         </span>
                         {site.removal_error && <span className="text-xs text-danger-fg">{site.removal_error}</span>}
-                        <span className="flex min-w-0 items-center gap-1.5 pt-0.5 text-[11.5px] text-fg-muted lg:hidden">
+                        <span className="flex min-w-0 items-center gap-1.5 pt-0.5 text-[11.5px] text-fg-muted @min-[50rem]:hidden">
                             <i aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', stateDot[state])} />
                             <span aria-hidden="true" className={cn('shrink-0 font-medium', stateText[state])}>
                                 {word}
@@ -488,7 +488,7 @@ function SiteLine({ site, columns, hasPulse, canDeploy, changed, onDeploy, ...ke
                 </span>
                 <span
                     className={cn(
-                        'inline-flex items-center gap-1.5 text-[12px] font-medium max-lg:hidden',
+                        'inline-flex items-center gap-1.5 text-[12px] font-medium @max-[50rem]:hidden',
                         stateText[state],
                     )}
                 >
@@ -496,7 +496,7 @@ function SiteLine({ site, columns, hasPulse, canDeploy, changed, onDeploy, ...ke
                     {word}
                 </span>
                 {hasPulse && (
-                    <span className="max-lg:hidden">
+                    <span className="@max-[50rem]:hidden">
                         {site.pulse && site.pulse.length > 0 ? (
                             <Pulse checks={site.pulse} slots={24} variant="compact" height={18} className="w-24" />
                         ) : (
@@ -525,13 +525,13 @@ function SiteLine({ site, columns, hasPulse, canDeploy, changed, onDeploy, ...ke
                             type="button"
                             aria-label={`Deploy ${site.name}`}
                             onClick={onDeploy}
-                            className="tap-compact ui-press relative z-[1] inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-line text-fg-2 lg:hidden"
+                            className="tap-compact ui-press relative z-[1] inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-line text-fg-2 @min-[50rem]:not-pointer-coarse:hidden"
                         >
                             <Rocket size={16} aria-hidden="true" />
                         </button>
                     )}
                 </span>
-                <span className="flex min-w-0 flex-col gap-0.5 text-[12px] max-lg:hidden">
+                <span className="flex min-w-0 flex-col gap-0.5 text-[12px] @max-[50rem]:hidden">
                     {site.release_sha ? (
                         <>
                             {site.release_message && (
@@ -557,17 +557,18 @@ function SiteLine({ site, columns, hasPulse, canDeploy, changed, onDeploy, ...ke
                         </span>
                     )}
                 </span>
-                <span className="min-w-0 truncate font-mono text-[11.5px] text-fg-muted max-lg:hidden">
+                <span className="flex min-w-0 font-mono text-[11.5px] text-fg-muted @max-[50rem]:hidden">
                     <Link
                         href={`/servers/${site.server_id}`}
-                        className="relative z-[1] rounded-sm hover:text-fg hover:underline"
+                        title={site.server_name}
+                        className="relative z-[1] min-w-0 content-center truncate rounded-sm hover:text-fg hover:underline"
                     >
                         {site.server_name}
                     </Link>
                 </span>
             </div>
-            {/* Shown on hover and keyboard focus. Phones open the site, where both actions are. */}
-            <span className="pointer-events-none absolute inset-y-0 right-3 z-[2] flex items-center opacity-0 transition-opacity duration-100 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100 group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-data-[kbd-active]/row:pointer-events-auto group-data-[kbd-active]/row:opacity-100 max-lg:hidden">
+            {/* Shown on hover and keyboard focus. With a finger the rocket deploys, and the site's page has the log. */}
+            <span className="pointer-events-none absolute inset-y-0 right-3 z-[2] flex items-center opacity-0 transition-opacity duration-100 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100 group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-data-[kbd-active]/row:pointer-events-auto group-data-[kbd-active]/row:opacity-100 @max-[50rem]:hidden pointer-coarse:hidden">
                 <span className="flex items-center gap-1 rounded-md border border-line-strong bg-raised p-0.5 shadow-popover">
                     <Button size="sm" variant="invisible" href={`/sites/${site.id}?open=latest`}>
                         Log
