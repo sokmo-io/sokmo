@@ -1,6 +1,6 @@
 # Roadmap
 
-> Updated 2026-12-21. Each version is published only after it has been used on real apps. Each item is tracked as an issue on the [roadmap board](https://github.com/orgs/sokmo-io/projects/2).
+> Updated 2026-12-22. Each version is published only after it has been used on real apps. Each item is tracked as an issue on the [roadmap board](https://github.com/orgs/sokmo-io/projects/2).
 
 ## v0.1: own use
 
@@ -32,3 +32,9 @@
 - Monthly subscription per connected server (Stripe); pricing TBD
 - The same code as the open-source version; the code has no paid-only features
 - Needs first: teams and roles, per-team encryption of SSH keys, billing, usage limits, status page, and backups of the panel itself
+
+## Mobile app (later)
+
+- A native app for Android and iOS: status, deploys, rollback and push notifications ([#168](https://github.com/sokmo-io/sokmo/issues/168))
+- In the App Store and Google Play for Sokmo Cloud. If you host your own panel, you build the app from the same open source code
+- Needs first: a versioned API
