@@ -20,7 +20,7 @@ pub struct Draft {
 
 pub async fn store(Authenticated(user): Authenticated<User>, Valid(input): Valid<Draft>) -> laravel::Result<Response> {
     if connect::origin().is_err() {
-        invalid!(name => "Set APP_URL to the panel’s HTTPS domain first.");
+        invalid!(panel => "Give this panel an HTTPS address first.");
     }
     let command = Box::pin(connect::draft(
         &user,

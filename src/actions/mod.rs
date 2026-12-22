@@ -8,6 +8,7 @@ pub mod connect;
 pub mod databases;
 pub mod deployments;
 pub mod droplets;
+pub mod environment_imports;
 pub mod environments;
 pub mod failed_builds;
 pub mod favicons;

@@ -167,7 +167,17 @@ export interface DropletSize {
     regions: string[];
 }
 
+/** The panel's own address, while servers can't call it back. */
+export interface PanelAddress {
+    current: string;
+    /** The settings file that holds it. */
+    file: string;
+    /** Sokmo runs on somebody's own computer. */
+    local: boolean;
+}
+
 export interface CreateDropletPageProps {
+    missing_address: PanelAddress | null;
     account: { token_hint: string | null; token_changed_at: string } | null;
     scopes: string[];
     /** Names this one order, so it can't create two droplets. */
@@ -337,6 +347,7 @@ export interface SiteShowPageProps {
     worker_states?: string[] | null;
     /** The .env keys, for the Environment tab. */
     env_keys?: EnvKey[];
+    env_plain?: PlainSettings;
     /** The team's buckets, for the Environment tab; empty for people who can't change settings. */
     storage_connections?: StorageOption[];
     /** The Backups tab, loaded when it opens; null for a site without a database. */
@@ -446,10 +457,18 @@ export interface SettingsSshKeysPageProps {
     errors?: Partial<Record<'name' | 'public_key', string>>;
 }
 
+/** Settings such as APP_ENV, for people who may change them. */
+export interface PlainSettings {
+    values: Record<string, string>;
+    /** Marked Secret, though they could be shown. */
+    hidden: string[];
+}
+
 export interface SiteEnvironmentPageProps {
     remoteDatabase?: boolean;
     site: SiteDetail;
     keys: EnvKey[];
+    plain?: PlainSettings;
     storage?: StorageOption[];
     /** Owners and admins change settings; when false, owner/admin-only actions are hidden. */
     can_manage: boolean;
