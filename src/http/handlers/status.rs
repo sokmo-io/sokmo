@@ -1,14 +1,20 @@
-//! What visitors open: the status page, its JSON and its badge.
+//! What visitors open: the status page, its history, JSON, badge and images.
 
 use laravel::prelude::*;
 
 use crate::http::status_page::{self, Published};
 
 /// Only files from the panel itself. The page can be shown in a frame on the panel, not elsewhere.
-const POLICY: &str = "default-src 'none'; style-src 'self'; script-src 'self'; font-src 'self'; img-src 'self'; \
-     connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+const POLICY: &str = "default-src 'none'; script-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; \
+     base-uri 'none'; form-action 'none'; frame-ancestors 'self'; style-src 'self'";
 
-pub async fn show(Params(page): Params<String>) -> laravel::Result<Response> {
+#[laravel::query]
+pub struct Period {
+    /// How many days ago the period ends.
+    ago: Option<String>,
+}
+
+pub async fn show(Params(page): Params<String>, Query(period): Query<Period>) -> laravel::Result<Response> {
     if let Some(slug) = page.strip_suffix(".json") {
         return Ok(match status_page::published(slug).await? {
             Some(page) => {
@@ -23,15 +29,48 @@ pub async fn show(Params(page): Params<String>) -> laravel::Result<Response> {
         });
     }
     Ok(match status_page::published(&page).await? {
-        Some(page) => {
-            let headers = [
-                ("content-type", "text/html; charset=utf-8"),
-                ("referrer-policy", "no-referrer"),
-            ];
-            with_policy(public(page.html.clone().with_headers(headers), &page))
-        }
+        Some(page) => html(&page, period.ago.as_deref()),
         None => missing()?,
     })
+}
+
+pub async fn history(Params(slug): Params<String>) -> laravel::Result<Response> {
+    Ok(match status_page::history(&slug).await? {
+        Some(page) => html(&page, None),
+        None => missing()?,
+    })
+}
+
+/// `{file}` is the image's version with `.png`.
+pub async fn image(Params((slug, file)): Params<(String, String)>) -> laravel::Result<Response> {
+    let bytes = match file.strip_suffix(".png") {
+        Some(version) => status_page::image(&slug, version).await?,
+        None => None,
+    };
+    Ok(match bytes {
+        Some(bytes) => png(bytes),
+        None => missing()?,
+    })
+}
+
+/// An image Sokmo made. Only the visitor's own browser keeps it, so a page that is no longer public
+/// does not give it out through a shared cache.
+pub fn png(bytes: Vec<u8>) -> Response {
+    bytes.with_headers([
+        ("content-type", "image/png"),
+        ("x-content-type-options", "nosniff"),
+        ("content-security-policy", "default-src 'none'; sandbox"),
+        ("cache-control", "private, max-age=31536000, immutable"),
+    ])
+}
+
+fn html(page: &Published, ago: Option<&str>) -> Response {
+    let headers = [
+        ("content-type", "text/html; charset=utf-8"),
+        ("referrer-policy", "no-referrer"),
+    ];
+    let response = page.html(ago).to_owned().with_headers(headers);
+    with_policy(public(response, page), page.style.as_deref())
 }
 
 pub async fn badge(Params(slug): Params<String>) -> laravel::Result<Response> {
@@ -55,13 +94,19 @@ fn public(response: Response, page: &Published) -> Response {
     }
 }
 
-fn with_policy(response: Response) -> Response {
+/// `style` allows the one inline style of a page with its own colour.
+fn with_policy(response: Response, style: Option<&str>) -> Response {
     // Vite serves the files from its own address while its development server runs.
     let app = &laravel::config().app;
     if app.env.is_local() && app.public_path("hot").exists() {
         response
     } else {
-        response.with_header("content-security-policy", POLICY)
+        let policy = [Some(POLICY), style]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ");
+        response.with_header("content-security-policy", policy)
     }
 }
 
@@ -72,5 +117,6 @@ fn missing() -> laravel::Result<Response> {
             .with_status(404)
             .into_response()
             .with_headers([("cache-control", "no-store"), ("x-robots-tag", "noindex")]),
+        None,
     ))
 }

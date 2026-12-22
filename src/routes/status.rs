@@ -14,5 +14,7 @@ pub fn routes(route: &mut Router) {
             // `{page}` is a slug, or a slug with `.json`: a route cannot hold text after a parameter.
             route.get("/status/{page}", status::show);
             route.get("/status/{slug}/badge.svg", status::badge);
+            route.get("/status/{slug}/history", status::history);
+            route.get("/status/{slug}/images/{file}", status::image);
         });
 }

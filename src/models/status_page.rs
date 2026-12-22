@@ -1,7 +1,10 @@
 use laravel::auth::{Access, policy};
+use laravel::db::Json;
 use laravel::model::{BelongsTo, model};
+use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
 
 use crate::models::{Team, TeamRole, User, team_access};
 
@@ -20,6 +23,24 @@ pub struct StatusPage {
     /// Whether search engines may list the page.
     #[default]
     pub indexable: bool,
+    #[default]
+    pub layout: PageLayout,
+    #[default]
+    pub theme: PageTheme,
+    /// The owner's colour as `#rrggbb`. States keep their own colours.
+    pub accent: Option<String>,
+    /// Plain text under the title.
+    pub intro: Option<String>,
+    /// The first one is the button.
+    #[default]
+    pub links: Json<Vec<PageLink>>,
+    #[default]
+    pub show_bars: bool,
+    #[default]
+    pub show_uptime: bool,
+    /// An open incident shows even when this is off.
+    #[default]
+    pub show_past_incidents: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 
@@ -34,6 +55,78 @@ impl StatusPage {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum PageLayout {
+    /// One column, two lines a site.
+    #[default]
+    Classic,
+    /// A table, one line a site.
+    Compact,
+    /// A grid.
+    Cards,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum PageTheme {
+    /// What the visitor's device uses.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[laravel::input]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PageLink {
+    #[validate(required, max_length(30))]
+    pub label: String,
+    #[validate(required, max_length(500), label = "address")]
+    pub url: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageKind {
+    Logo,
+    LogoDark,
+    Icon,
+}
+
+/// A picture of the brand, always a PNG that Sokmo made itself.
+#[model]
+pub struct StatusPageImage {
+    pub id: u64,
+    pub status_page_id: u64,
+    pub kind: ImageKind,
+    #[serde(skip)]
+    pub bytes: Vec<u8>,
+    /// The start of the SHA-256 of the bytes, which is also its public address.
+    pub version: String,
+    pub width: i32,
+    pub height: i32,
+    /// Whether it can be seen on a light page.
+    pub clear_on_light: bool,
+    pub clear_on_dark: bool,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+/// An image without its bytes, for the pages that only link it.
+#[model(table = "status_page_images")]
+pub struct ImageVersion {
+    #[key]
+    pub id: u64,
+    pub status_page_id: u64,
+    pub kind: ImageKind,
+    pub version: String,
+    pub width: i32,
+    pub height: i32,
+    pub clear_on_light: bool,
+    pub clear_on_dark: bool,
+}
+
 #[model]
 pub struct StatusPageSite {
     pub id: u64,
@@ -42,6 +135,8 @@ pub struct StatusPageSite {
     pub public_name: String,
     #[default]
     pub show_domain: bool,
+    /// Sites next to each other with the same name are one group.
+    pub group_name: Option<String>,
     pub position: i32,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,

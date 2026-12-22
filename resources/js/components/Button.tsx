@@ -116,7 +116,7 @@ function Content({ icon, size, loading, loadingText, children }: ContentProps) {
                     <span>{children}</span>
                 )
             ) : (
-                <span className="grid">
+                <span className="grid items-center">
                     <span className={cn('[grid-area:1/1]', loading && 'invisible')}>{children}</span>
                     <span
                         aria-hidden={!loading}
