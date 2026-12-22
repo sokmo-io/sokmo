@@ -139,6 +139,11 @@ const TOOLS: [Tool; sokmo_mcp::ToolName::ALL.len()] = [
         scope: TokenScope::Admin,
         description: "Queue setup to create a site's missing managed PostgreSQL database",
     },
+    Tool {
+        name: "list_members",
+        scope: TokenScope::Read,
+        description: "People in the team with role and last active, without emails",
+    },
 ];
 
 pub async fn index(Authenticated(user): Authenticated<User>, request: Request) -> laravel::Result<Page> {

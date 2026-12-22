@@ -8,7 +8,7 @@ use laravel::db::{self, col};
 use laravel::model::IntoEager;
 use laravel::prelude::*;
 use laravel::time::{Dates, Timestamp};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sokmo_mcp::ToolName;
 
@@ -17,7 +17,8 @@ use crate::http::handlers::{
 };
 use crate::models::{
     ActorType, AuditLog, ConnectToken, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_STRIP_LENGTH,
-    Provider, Runtime, Server, ServerMetric, ServerRole, ServerStatus, SetupStatus, Site, SiteStatus, short_sha,
+    Provider, Runtime, Server, ServerMetric, ServerRole, ServerStatus, SetupStatus, Site, SiteStatus, TeamRole,
+    short_sha,
 };
 
 #[derive(Serialize)]
@@ -605,11 +606,19 @@ impl DiaryEntry {
                 actor_type: entry.actor_type,
                 actor_name: entry.actor_name,
                 time: entry.created_at,
-                meta: entry.meta,
+                meta: entry.meta.map(without_email),
                 target,
             })
             .collect())
     }
+}
+
+/// Every member sees the overview, but only owners and admins see whom an invitation is for.
+fn without_email(mut meta: Value) -> Value {
+    if let Some(meta) = meta.as_object_mut() {
+        meta.remove("email");
+    }
+    meta
 }
 
 /// What an audit entry is about. `target_type` is known from the action; `target_id` once the
@@ -862,6 +871,9 @@ fn target_of(entry: &AuditLog) -> Option<(TargetKind, TargetKey)> {
         "daemon.restart" | "site_status" | "deploy_log" | "app_log" | "deploy_site" | "rollback_site"
         | "restart_daemon" | "queue_status" | "retry_failed_job" => TargetKind::Site,
         "token.create" | "token.revoke" => TargetKind::Token,
+        "team.invite" | "team.invite.cancel" | "team.join" | "team.leave" | "team.role" | "team.remove" => {
+            return Some((TargetKind::User, TargetKey::Unnamed));
+        }
         "team.create" => return Some((TargetKind::Team, TargetKey::Unnamed)),
         // The target is the member's email address, which other members need not see linked.
         "two_factor.enable" | "two_factor.disable" | "login" | "sessions.revoke" => {
@@ -912,6 +924,14 @@ fn path_of(url: &str) -> String {
 /// the reason a step or call failed (already redacted when it was written).
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub struct AuditDetail {
+    /// Whom an invitation is for. Only for owners and admins.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    /// The role given to a member or in an invitation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_role: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -959,9 +979,11 @@ pub struct AuditDetail {
 }
 
 impl AuditDetail {
-    /// The details an entry has, or `None` when it has none.
-    pub fn of(entry: &AuditLog) -> Option<Self> {
+    /// The details an entry has, or `None` when it has none. Only people who `may_manage` the team
+    /// see email addresses.
+    pub fn of(entry: &AuditLog, may_manage: bool) -> Option<Self> {
         let meta = entry.meta.as_ref();
+        let about_member = meta.filter(|_| entry.action.starts_with("team."));
         let text = |value: Option<&Value>| value.and_then(Value::as_str).map(str::to_owned);
         let call = meta.and_then(|meta| meta.get("call"));
         let from_call = |key: &str| text(call.and_then(|call| call.get(key)));
@@ -969,6 +991,11 @@ impl AuditDetail {
 
         let environment = meta.filter(|_| entry.action == "env.update");
         let detail = Self {
+            email: about_member
+                .filter(|_| may_manage)
+                .and_then(|meta| text(meta.get("email"))),
+            role: about_member.and_then(|meta| text(meta.get("role").or_else(|| meta.get("to")))),
+            previous_role: about_member.and_then(|meta| text(meta.get("from"))),
             project: meta
                 .filter(|_| entry.action == "server.moved")
                 .and_then(|m| text(m.get("project"))),
@@ -1032,6 +1059,13 @@ fn describe(entry: &AuditLog) -> String {
     };
 
     let panel_only = entry.meta.as_ref().is_some_and(|meta| meta["panel_only"] == true);
+    let role = |key: &str| {
+        entry
+            .meta
+            .as_ref()
+            .and_then(|meta| TeamRole::deserialize(&meta[key]).ok())
+    };
+    let as_role = role("role").map_or_else(String::new, |role| format!(" as {}", role.with_article()));
 
     match (entry.action.as_str(), entry.result.as_str()) {
         ("deploy", "waiting") => format!("is waiting to deploy {sha} to {target}."),
@@ -1074,6 +1108,16 @@ fn describe(entry: &AuditLog) -> String {
         ("panel.update", _) => format!("tried to update Sokmo to {target}."),
         ("panel.checks.on", _) => "turned on the daily check for new versions.".to_owned(),
         ("panel.checks.off", _) => "turned off the daily check for new versions.".to_owned(),
+        ("team.invite", _) => format!("invited someone{as_role}."),
+        ("team.invite.cancel", _) => "cancelled an invitation.".to_owned(),
+        ("team.join", _) => format!("joined the team{as_role}."),
+        ("team.role", _) => format!(
+            "changed the role of {target} from {} to {}.",
+            role("from").map_or("another role", TeamRole::as_str),
+            role("to").map_or("another role", TeamRole::as_str),
+        ),
+        ("team.remove", _) => format!("removed {target} from the team."),
+        ("team.leave", _) => "left the team.".to_owned(),
         ("team.create", _) => format!("created the team {target}."),
         ("server.agent", "succeeded") => format!("switched {target} to the Sokmo agent."),
         ("server.agent", "failed") => format!("couldn’t switch {target} to the Sokmo agent."),
@@ -1160,6 +1204,7 @@ fn describe(entry: &AuditLog) -> String {
         ("daemon.restart", "succeeded") => format!("restarted a process of {target}{over_mcp}."),
         ("daemon.restart", _) => format!("couldn't restart a process of {target}{over_mcp}."),
         // MCP tool calls are logged by tool name.
+        ("list_members", _) => format!("listed the team members{over_mcp}."),
         ("list_servers", _) => format!("listed the servers{over_mcp}."),
         ("list_sites", _) => format!("listed the sites{over_mcp}."),
         ("site_status", "succeeded") => format!("checked {target}{over_mcp}."),

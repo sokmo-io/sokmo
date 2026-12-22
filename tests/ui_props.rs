@@ -120,6 +120,8 @@ async fn the_lists_run_as_many_queries_for_30_sites_as_for_3(app: Application) -
     }
     let counter = query_counter();
 
+    // The first visit also notes when they were last active.
+    app.get("/sites").acting_as(&user).await.assert_ok();
     let few = [
         queries_for(&app, &user, "/sites", &counter).await,
         queries_for(&app, &user, "/", &counter).await,

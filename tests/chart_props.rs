@@ -680,6 +680,8 @@ async fn the_charts_run_as_many_queries_for_30_rows_as_for_3(app: Application) -
     let counter = query_counter();
     let site_path = format!("/sites/{}", site.public_id);
 
+    // The first visit also notes when they were last active.
+    app.get("/").acting_as(&user).await.assert_ok();
     let few = [
         queries_for(&app, &user, "/", &counter).await,
         queries_for(&app, &user, &site_path, &counter).await,

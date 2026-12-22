@@ -235,6 +235,31 @@ pub struct DatabaseQueued {
     pub connection_details: String,
 }
 
+/// A person in the team. Never their email address: every scope may list members.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Member {
+    pub name: String,
+    pub role: MemberRole,
+    /// When they last used the panel, in UTC, to within a few minutes. Null if not yet known.
+    pub last_active_at: Option<String>,
+}
+
+/// What a person may do in the team.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum MemberRole {
+    Owner,
+    Admin,
+    Deployer,
+    Viewer,
+}
+
+/// The team's members, by name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct MemberList {
+    pub members: Vec<Member>,
+}
+
 /// Panel operations behind the MCP tools.
 ///
 /// The methods return `impl Future + Send`, so an implementation may write them as `async fn`.
@@ -309,6 +334,9 @@ pub trait PanelApi: Send + Sync + 'static {
         caller: &Caller,
         server_id: Option<i64>,
     ) -> impl Future<Output = Result<Vec<Site>, PanelError>> + Send;
+
+    /// The people in the team.
+    fn list_members(&self, caller: &Caller) -> impl Future<Output = Result<MemberList, PanelError>> + Send;
 
     fn queue_status(
         &self,

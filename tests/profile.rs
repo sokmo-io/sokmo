@@ -107,7 +107,7 @@ async fn a_stale_team_cannot_receive_profile_changes_or_audit_entries(app: Appli
         .acting_as(&user)
         .form([("name", "Changed")])
         .await
-        .assert_forbidden();
+        .assert_redirect_to("/no-team");
     app.put("/settings/password")
         .acting_as(&user)
         .form([
@@ -116,7 +116,7 @@ async fn a_stale_team_cannot_receive_profile_changes_or_audit_entries(app: Appli
             ("password_confirmation", "another passphrase"),
         ])
         .await
-        .assert_forbidden();
+        .assert_redirect_to("/no-team");
     assert_eq!(User::find_or_fail(user.id).await?.name, user.name);
     app.assert_database_empty("audit_logs").await;
     Ok(())

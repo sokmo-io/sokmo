@@ -735,6 +735,53 @@ async fn a_grant_stops_working_when_its_owner_leaves_the_workspace(app: Applicat
 }
 
 #[laravel::test]
+async fn removing_a_member_ends_their_connections_and_unused_codes(app: Application) -> laravel::Result<()> {
+    use app::actions::team_members;
+    use app::models::Membership;
+    use laravel::model::joined;
+    let (owner, team) = support::owner().await?;
+    let (user, own) = support::owner().await?;
+    user.teams()
+        .attach((team.id, joined!(Membership { role: TeamRole::Admin })))
+        .await?;
+    let client = register(&app).await;
+    let pair = credentials(&app, &user, &team, &client, "read").await;
+    let other_team = credentials(&app, &user, &own, &client, "read").await;
+    let unused = code(&app, &user, &team, &client, "read").await;
+    let member = user.teams().joined().find(team.id).await?.unwrap().join.public_id;
+
+    // A lower role is enough to stop them.
+    team_members::change_role(&owner, team.id, member, TeamRole::Deployer).await?;
+    check(&app, &pair).await.assert_status(401);
+
+    team_members::remove(&owner, team.id, member).await?;
+    check(&app, &pair).await.assert_status(401);
+    token(
+        &app,
+        json!({"grant_type":"refresh_token","client_id":client,"refresh_token":pair["refresh_token"]}),
+    )
+    .await
+    .assert_status(400)
+    .assert_json_path("error", "invalid_grant");
+    token(&app, exchange(&client, &unused))
+        .await
+        .assert_status(400)
+        .assert_json_path("error", "invalid_grant");
+    let live = OAuthGrant::query()
+        .filter(OAuthGrant::revoked_at.is_null())
+        .pluck(OAuthGrant::team_id)
+        .await?;
+    assert_eq!(live, [own.id]);
+    check(&app, &other_team).await.assert_ok();
+    // Joining again does not bring them back.
+    user.teams()
+        .attach((team.id, joined!(Membership { role: TeamRole::Admin })))
+        .await?;
+    check(&app, &pair).await.assert_status(401);
+    Ok(())
+}
+
+#[laravel::test]
 async fn allowing_an_app_asks_to_confirm_and_the_answer_can_be_sent_again(app: Application) -> laravel::Result<()> {
     let (user, team) = support::owner().await?;
     let client = register(&app).await;

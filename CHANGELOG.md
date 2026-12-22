@@ -7,6 +7,13 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Invite people to your team under Settings > Team. Each invitation is for one email address and one role, and its link
+works once, for 7 days. The panel shows the link to copy, and also emails it when a mail server is set up. People
+without an account make one from the link. Owners can change every role; admins manage deployers and viewers; a team
+always keeps an owner. Removing someone, or leaving, takes away their access tokens, connected apps and SSH access to
+the team's sites at once, and the page says so while a server has not confirmed yet. Agents can list the team with the
+new read tool `list_members`, without email addresses.
+
 The keyboard never loses its place. A new page starts at its title, a closed dialog goes back to the button that opened
 it, and after a delete focus moves to the next row. Tabs, filters and log tools are one Tab stop: use the arrow keys, Home
 and End inside them. Charts show a focus ring. Single-key shortcuts can be turned off in the shortcut list (`?`). A busy

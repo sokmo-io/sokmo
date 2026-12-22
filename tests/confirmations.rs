@@ -1,8 +1,8 @@
 mod support;
 
-use app::models::{AccessToken, Server, Site, SshKey, TeamRole, User};
+use app::models::{AccessToken, Membership, Server, Site, SshKey, TeamInvitation, TeamRole, User};
 use app::services::two_factor;
-use laravel::model::update;
+use laravel::model::{create, joined, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use support::SignsIn as _;
@@ -66,6 +66,29 @@ async fn every_sensitive_action_asks_first_and_changes_nothing(app: Application)
         format!("/servers/{}", server.public_id),
     );
     let key = json!({"name": "Laptop", "public_key": "ssh-ed25519 AAAA"});
+    let member = User::factory().create().current_team_id(team.id).await?;
+    member
+        .teams()
+        .attach((
+            team.id,
+            joined!(Membership {
+                role: TeamRole::Deployer
+            }),
+        ))
+        .await?;
+    let member_url = format!(
+        "/settings/team/members/{}",
+        member.teams().joined().find(team.id).await?.unwrap().join.public_id
+    );
+    let invitation = create!(TeamInvitation {
+        team_id: team.id,
+        invited_by_id: user.id,
+        email: "ben@example.com",
+        role: TeamRole::Viewer,
+        token_hash: "x",
+        expires_at: laravel::now().plus(7.days()).timestamp(),
+    })
+    .await?;
 
     for (method, url, body) in [
         (
@@ -98,11 +121,24 @@ async fn every_sensitive_action_asks_first_and_changes_nothing(app: Application)
             "/agents/tokens".to_owned(),
             json!({"name": "ci", "scope": "read"}),
         ),
+        (
+            "POST",
+            "/settings/team/invitations".to_owned(),
+            json!({"email": "anna@example.com", "role": "viewer"}),
+        ),
+        (
+            "POST",
+            format!("/settings/team/invitations/{}/link", invitation.public_id),
+            json!({}),
+        ),
+        ("PUT", member_url.clone(), json!({"role": "viewer"})),
+        ("DELETE", member_url.clone(), json!({})),
         ("DELETE", site_url.clone(), json!({"confirmation": site.name})),
         ("DELETE", server_url.clone(), json!({})),
     ] {
         let request = match method {
             "DELETE" => app.delete(&url),
+            "PUT" => app.put(&url),
             _ => app.post(&url),
         };
         request
@@ -116,6 +152,11 @@ async fn every_sensitive_action_asks_first_and_changes_nothing(app: Application)
     app.assert_model_exists(&site).await;
     app.assert_model_exists(&server).await;
     assert_eq!(SshKey::query().count().await?, 0);
+    assert_eq!(TeamInvitation::query().pluck(TeamInvitation::token_hash).await?, ["x"]);
+    assert_eq!(
+        member.teams().joined().find(team.id).await?.unwrap().join.role,
+        TeamRole::Deployer
+    );
     assert_eq!(AccessToken::query().count().await?, 0);
     let user = User::find_or_fail(user.id).await?;
     assert!(user.two_factor_secret.is_none() && user.passkey_handle.is_none());

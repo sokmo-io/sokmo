@@ -31,6 +31,8 @@ pub enum TeamRole {
 }
 
 impl TeamRole {
+    pub const ALL: [Self; 4] = [Self::Owner, Self::Admin, Self::Deployer, Self::Viewer];
+
     pub fn can_view(self) -> bool {
         true
     }
@@ -42,11 +44,45 @@ impl TeamRole {
     pub fn can_manage(self) -> bool {
         matches!(self, Self::Owner | Self::Admin)
     }
+
+    /// Whether someone with this role may give `other`, or change or remove a member who has it.
+    /// Admins cannot touch owners or admins, themselves included, so nobody raises their own role.
+    pub fn can_manage_role(self, other: Self) -> bool {
+        match self {
+            Self::Owner => true,
+            Self::Admin => matches!(other, Self::Deployer | Self::Viewer),
+            Self::Deployer | Self::Viewer => false,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::Admin => "admin",
+            Self::Deployer => "deployer",
+            Self::Viewer => "viewer",
+        }
+    }
+
+    /// "an admin", "a viewer".
+    pub fn with_article(self) -> String {
+        let article = if matches!(self, Self::Owner | Self::Admin) {
+            "an"
+        } else {
+            "a"
+        };
+        format!("{article} {}", self.as_str())
+    }
 }
 
 #[join_row(table = "team_user")]
 pub struct Membership {
+    /// The member's ID in URLs. It is per team, so it says nothing about the person's other teams.
+    #[default]
+    pub public_id: Uuid,
     pub role: TeamRole,
+    /// Written at most every few minutes, see `http::middleware::require_team`.
+    pub last_active_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
