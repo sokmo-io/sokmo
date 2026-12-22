@@ -1,13 +1,13 @@
 import { ConfirmIdentity } from '@/components/ConfirmIdentity';
 import { Tip } from '@/components/Tip';
-import { ListOrigin, ReturnLink } from '@/components/PageHeader';
+import { CameFrom, ReturnLink } from '@/components/PageHeader';
 import { Link, router, usePage } from '@inertiajs/react';
 import { useCallback, useEffect, useState, type ContextType, type ReactNode } from 'react';
 
 import { Help, Search } from '@/components/icons';
 
 import { DeployDialog } from '@/components/deploy/DeployDialog';
-import { AppSidebar } from '@/components/AppSidebar';
+import { AppSidebar, isMenuPage } from '@/components/AppSidebar';
 import { settingsPage, settingsPages } from '@/components/SettingsNav';
 import { SettingsBackLink } from './SettingsLayout';
 import { CommandPalette, openPalette } from '@/components/CommandPalette';
@@ -27,6 +27,7 @@ import { TopbarSlot, MobileBackSlot } from '@/components/TopbarSlot';
 import type { ServerDetail } from '@/types/models';
 import { loadsSearchIndex } from '@/lib/searchIndex';
 import type { Tone } from '@/lib/status';
+import { follow, type Trail } from '@/lib/trail';
 
 /** Pages a site, a deploy or the new site form sends you to for one step. */
 const HELPERS = ['/storage', '/github', '/agents', '/notifications'];
@@ -60,7 +61,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
     const workspace = auth?.user && team ? `${auth.user.id}:${team.id}` : null;
     const title = usePageTitle();
     const [settingsOrigin, setSettingsOrigin] = useState<ContextType<typeof SettingsBackLink>>(null);
-    const [origin, setOrigin] = useState<ContextType<typeof ListOrigin>>(null);
+    const [trail, setTrail] = useState<Trail | null>(null);
     const [task, setTask] = useState<{ href: string; label: string; scroll: number; to: string } | null>(null);
     const path = url.split(/[?#]/)[0];
     useEffect(
@@ -86,18 +87,8 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                           }
                         : null,
                 );
-                if (
-                    (pathname === '/sites' || pathname === '/servers') &&
-                    visit.url.pathname.startsWith(pathname + '/')
-                ) {
-                    setOrigin({
-                        path: pathname,
-                        href: pathname + search,
-                        scroll: window.scrollY,
-                        destination: visit.url.pathname,
-                        workspace,
-                    });
-                } else setOrigin(null);
+                const here = { href: pathname + search + hash, label: title || 'Overview', scroll: window.scrollY };
+                setTrail((before) => follow(before, here, visit.url.pathname, workspace, isMenuPage));
             }),
         [title, workspace],
     );
@@ -172,9 +163,11 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                     >
                         <MobileBackSlot.Provider value={backSlot}>
                             <PageFrame key={`${workspace}-${component}`} component={component}>
-                                <ListOrigin.Provider
+                                <CameFrom.Provider
                                     value={
-                                        origin?.workspace === workspace && origin.destination === path ? origin : null
+                                        trail?.workspace === workspace && trail.to === path
+                                            ? (trail.stops.at(-1) ?? null)
+                                            : null
                                     }
                                 >
                                     <SettingsBackLink.Provider
@@ -184,7 +177,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                                             {children}
                                         </ReturnLink.Provider>
                                     </SettingsBackLink.Provider>
-                                </ListOrigin.Provider>
+                                </CameFrom.Provider>
                             </PageFrame>
                         </MobileBackSlot.Provider>
                     </main>

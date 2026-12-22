@@ -2,7 +2,7 @@
  * Opens every page of a local demo panel at phone, tablet, desktop and zoomed sizes and reports
  * layout problems. It fails when a page scrolls sideways or a box runs past the edge.
  *
- *   node scripts/responsive/check.mjs http://localhost:8020 [--page sites] [--view 320] [--json out.json] [--shots folder]
+ *   node scripts/responsive/check.mjs http://localhost:8020 [--page sites] [--view 320] [--json out.json] [--shots folder] [--fleet]
  *
  * It needs agent-browser on the PATH and a throwaway panel with the demo data (see docs/responsive.md).
  * It opens menus and dialogs and never confirms one.
@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { measure } from './measure.mjs';
-import { pages, views } from './pages.mjs';
+import { fleetPages, pages, views } from './pages.mjs';
 
 const { values: options, positionals } = parseArgs({
     allowPositionals: true,
@@ -23,6 +23,7 @@ const { values: options, positionals } = parseArgs({
         json: { type: 'string' },
         shots: { type: 'string' },
         browsers: { type: 'string', default: '2' },
+        fleet: { type: 'boolean', default: false },
     },
 });
 if (!positionals[0]) {
@@ -36,7 +37,7 @@ if (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(new URL(base).hostname)) {
 }
 
 /** What fails the run. The other kinds are listed, to look at. */
-const FAILS = ['sideways', 'past-edge', 'broken'];
+const FAILS = ['sideways', 'past-edge', 'outside', 'collide', 'squeezed', 'broken'];
 
 const cookies = new Map();
 async function request(path, init = {}) {
@@ -70,6 +71,7 @@ async function signIn() {
         }),
     });
     if (answer.status >= 400) throw new Error(`Could not sign in: ${answer.status}`);
+    if (options.fleet) return openFleet();
     const { sites, projects } = await pageProps('/sites');
     const { servers } = await pageProps('/servers');
     const site = (name) => sites.find((row) => row.name === name)?.id;
@@ -89,6 +91,22 @@ async function signIn() {
         longDeploy: (await deploysOf(longSite))[0].id,
         deploy: (await deploysOf(shop)).find((row) => row.status === 'rolled_back').id,
     };
+}
+
+/** The large team of `db:seed fleet`, with its busiest server and largest project. */
+async function openFleet() {
+    const team = (await pageProps('/')).teams?.find((row) => row.name === 'Acme');
+    if (!team) throw new Error('Add the large team first: cargo run -- db:seed fleet');
+    await request(`/teams/${team.id}/switch`, {
+        method: 'POST',
+        headers: { 'x-xsrf-token': decodeURIComponent(cookies.get('XSRF-TOKEN')) },
+    });
+    const { sites, projects } = await pageProps('/sites');
+    const busiest = (key) => {
+        const counts = Map.groupBy(sites, (row) => row[key]);
+        return [...counts].sort((a, b) => b[1].length - a[1].length)[0][0];
+    };
+    return { server: busiest('server_id'), project: busiest('project_id') ?? projects[0].id, site: sites[0].id };
 }
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -278,7 +296,9 @@ async function checkPage(tab, page, view, found) {
 }
 
 const started = Date.now();
-const all = pages(await signIn()).filter((page) => !options.page || new RegExp(options.page).test(page.name));
+const all = (options.fleet ? fleetPages : pages)(await signIn()).filter(
+    (page) => !options.page || new RegExp(options.page).test(page.name),
+);
 const chosen = options.view?.split(',') ?? views.map((view) => view.name);
 const unknown = chosen.filter((name) => !views.some((view) => view.name === name));
 if (unknown.length) {
