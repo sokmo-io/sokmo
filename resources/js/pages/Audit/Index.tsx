@@ -8,6 +8,7 @@ import { Bars, type BarDatum } from '@/components/charts';
 import { DiaryChip, noBreakIdents } from '@/components/DiaryList';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { control } from '@/components/Field';
+import { FirstRunEmpty, useFirstRun } from '@/components/FirstRun';
 import { Ident } from '@/components/Ident';
 import { PageHeader } from '@/components/PageHeader';
 import { Segmented } from '@/components/Segmented';
@@ -411,6 +412,7 @@ function activityDays(days: AuditIndexPageProps['activity']) {
 
 export default function AuditIndex({ entries, next_page, activity: counts }: AuditIndexPageProps) {
     const palette = usePage().props.palette;
+    const run = useFirstRun();
     const [actor, setActor] = useState(useQueryParam('actor') ?? 'all');
     const [result, setResult] = useState(useQueryParam('result') ?? 'all');
     const [query, setQuery] = useState(useQueryParam('q') ?? '');
@@ -525,7 +527,11 @@ export default function AuditIndex({ entries, next_page, activity: counts }: Aud
                 description="Everything that happened here: people, agents over MCP, GitHub pushes and Sokmo itself. Newest first."
             />
 
-            {entries.length === 0 && !filtering && !loading ? (
+            {entries.length === 0 && !filtering && !loading && run ? (
+                <FirstRunEmpty run={run} art="diary" title="A quiet diary">
+                    Everything you and Sokmo do will show here.
+                </FirstRunEmpty>
+            ) : entries.length === 0 && !filtering && !loading ? (
                 <EmptyState
                     art="diary"
                     title="A quiet diary"

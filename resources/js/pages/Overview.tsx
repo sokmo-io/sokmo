@@ -15,6 +15,7 @@ import { Bars, RangeControl, CellGrid, LineChart, SegBar, type CellState } from 
 import { openPalette } from '@/components/CommandPalette';
 import { FittedDiaryList } from '@/components/DiaryList';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
+import { FirstRunChecklist, SitesEmpty, useFirstRun } from '@/components/FirstRun';
 import { Check, Plus } from '@/components/icons';
 import { Kpi, latencyTile } from '@/components/Kpi';
 import {
@@ -348,17 +349,19 @@ function median(values: number[]): number | null {
 
 // ---------------------------------------------------------------- page
 
+const liveProps = ['summary', 'servers', 'diary', 'fleet', 'counts', 'project_overall', 'deploys_per_day', 'first_run'];
+
 export default function Overview({ summary, servers, diary, deploys_per_day }: OverviewPageProps) {
     const fleet = useFleetCounts('overview');
     const look = fleetLooks[fleet.overall] ?? fleetLooks.ok;
     const [hl, setHl] = useState<string | null>(null);
 
     const { manage, deploy } = usePermissions();
-    useLivePoll(
-        servers.some((server) => server.status !== 'waiting'),
-        15000,
-        ['summary', 'servers', 'diary', 'fleet', 'counts', 'project_overall', 'deploys_per_day'],
-    );
+    const run = useFirstRun();
+    const checklist = run && !run.hidden ? run : null;
+    const moving = !!checklist?.steps.some((step) => step.state === 'running' || step.started);
+    useLivePoll(moving, 4000, liveProps);
+    useLivePoll(!moving && (!!checklist || servers.some((server) => server.status !== 'waiting')), 15000, liveProps);
 
     const siteServers = servers.filter((server) => server.role !== 'database');
     const databaseServers = servers.filter((server) => server.role === 'database' && server.status === 'ready');
@@ -385,7 +388,8 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
     );
 
     // J and K run down the "needs a look" rows and the server cards.
-    const lookRows = attention.slice(0, 12);
+    const live = sites.length > 0 && !checklist;
+    const lookRows = live ? attention.slice(0, 12) : [];
     const groups = useServerGroups(byUrgency(servers).slice(0, SHOWN_SERVERS));
     const cards = groups.flatMap((group) => group.servers);
     const nav = useListNav([...lookRows.map((item) => item.href), ...cards.map((s) => `/servers/${s.id}`)]);
@@ -420,7 +424,7 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                 actionsClassName="max-sm:[&>*]:flex-1"
                 actions={
                     <>
-                        {summary.sites_total > 0 && (
+                        {!checklist && summary.sites_total > 0 && (
                             <Button
                                 onClick={() => openPalette('deploy ')}
                                 variant="default"
@@ -431,7 +435,8 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                                 Deploy a site
                             </Button>
                         )}
-                        {manage &&
+                        {(!run || (!checklist && summary.sites_total > 0)) &&
+                            manage &&
                             (siteServers.length > 0 ? (
                                 <Button href="/sites/create" icon={Plus}>
                                     New site
@@ -447,7 +452,7 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
 
             <PanelReleaseNotice />
 
-            {head.tone !== 'ok' && head.tone !== 'neutral' && (
+            {!checklist && head.tone !== 'ok' && head.tone !== 'neutral' && (
                 <Banner
                     tone={head.tone === 'bad' ? 'bad' : head.tone === 'info' ? 'info' : 'warn'}
                     title={head.title}
@@ -479,20 +484,12 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                 </Banner>
             )}
 
-            {manage && summary.sites_total === 0 && (
-                <SetupChecklist
-                    servers={siteServers.length}
-                    waiting={siteServers.find((s) => s.status === 'waiting')?.id}
-                    readyServers={
-                        siteServers.filter((server) => server.status === 'ready' && !server.unreachable_since).length
-                    }
-                    githubConnected={summary.github_connected}
-                />
-            )}
+            {checklist && <FirstRunChecklist run={checklist} />}
+            {!checklist && summary.sites_total === 0 && <SitesEmpty />}
 
-            {sites.length > 0 && <Kpis summary={summary} fleet={fleet} sites={sites} slow={slow.length} />}
+            {live && <Kpis summary={summary} fleet={fleet} sites={sites} slow={slow.length} />}
 
-            {sites.length > 0 && (
+            {live && (
                 <div className="grid grid-cols-1 items-stretch gap-3.5 xl:grid-cols-[minmax(0,1fr)_344px]">
                     <Card
                         as="section"
@@ -594,9 +591,7 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                 </div>
             )}
 
-            {sites.length > 0 && (
-                <Metrics sites={sites.map(({ site }) => site)} days={deploys_per_day} summary={summary} />
-            )}
+            {live && <Metrics sites={sites.map(({ site }) => site)} days={deploys_per_day} summary={summary} />}
 
             {databaseServers.length > 0 && (
                 <Card as="section" aria-labelledby="connections-title">
@@ -1230,133 +1225,5 @@ function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days: DeployDay[
         >
             {cards}
         </section>
-    );
-}
-
-interface ChecklistStep {
-    key: string;
-    label: string;
-    done: boolean;
-    /** The state can't be read from here. */
-    unknown?: boolean;
-    detail: string;
-    href: string;
-    action: string;
-}
-
-/**
- * Until the first site exists: the three steps to get there, each with its
- * state from the page's props. The first open step supplies the next action.
- * GitHub's state is known only when the backend sends `github_connected`.
- */
-function SetupChecklist({
-    servers,
-    readyServers,
-    waiting,
-    githubConnected,
-}: {
-    servers: number;
-    readyServers: number;
-    waiting?: string;
-    githubConnected?: boolean | null;
-}) {
-    const githubUnknown = githubConnected === undefined || githubConnected === null;
-    const steps: ChecklistStep[] = [
-        {
-            key: 'github',
-            label: 'Connect GitHub',
-            done: githubConnected === true,
-            unknown: githubUnknown,
-            detail: githubUnknown
-                ? 'Register the Sokmo app and install it on your repositories, so pushes start deploys. Skip it if you already did.'
-                : 'Register the Sokmo app and install it on your repositories, so pushes start deploys.',
-            href: '/github',
-            action: 'Connect GitHub',
-        },
-        {
-            key: 'server',
-            label: 'Add an app server',
-            done: readyServers > 0,
-            detail:
-                servers > 0
-                    ? readyServers > 0
-                        ? `${plural(readyServers, 'server')} ready.`
-                        : waiting
-                          ? 'Waiting for setup'
-                          : 'Not set up yet.'
-                    : 'Ubuntu 24.04 or 26.04 LTS with root SSH. Sokmo installs a deploy user, a firewall, PostgreSQL and Caddy.',
-            href: waiting ? `/servers/${waiting}` : servers ? '/servers' : '/servers/create',
-            action: servers ? 'Finish setup' : 'Add a server',
-        },
-        {
-            key: 'site',
-            label: 'Create a site',
-            done: false,
-            detail:
-                readyServers > 0
-                    ? 'Point a domain and a GitHub repository at a ready server.'
-                    : 'Needs a ready server first.',
-            href: '/sites/create',
-            action: 'Create a site',
-        },
-    ];
-    const current = steps.find((step) => !step.done && !step.unknown) ?? steps.find((step) => !step.done);
-    const doneCount = steps.filter((step) => step.done).length;
-
-    return (
-        <Card as="section" aria-labelledby="setup-title">
-            <EmptyState
-                bare
-                art={current?.key === 'server' ? 'servers' : 'sites'}
-                title={<span id="setup-title">Get to a first deploy</span>}
-                action={current && <EmptyStateAction href={current.href}>{current.action}</EmptyStateAction>}
-            >
-                No sites yet · {doneCount} of {steps.length} setup steps complete.
-            </EmptyState>
-            <ol className="flex flex-col px-4 pb-2">
-                {steps.map((step, index) => {
-                    const isCurrent = step === current;
-                    const blocked = step.key === 'site' && readyServers === 0;
-                    return (
-                        <li
-                            key={step.key}
-                            className="row-rule grid grid-cols-[22px_minmax(0,1fr)] items-start gap-x-3 py-4 [--rule-inset:0px] sm:grid-cols-[22px_minmax(0,1fr)_auto] sm:items-center"
-                        >
-                            <span
-                                aria-hidden="true"
-                                className={cn(
-                                    'num mt-px grid size-[22px] place-items-center rounded-full border text-[11px] font-medium',
-                                    step.done
-                                        ? 'border-transparent bg-success-muted text-success-fg'
-                                        : isCurrent
-                                          ? 'border-accent-line bg-accent-muted text-accent-fg'
-                                          : 'border-line-strong text-fg-subtle',
-                                )}
-                            >
-                                {step.done ? <Check size={13} /> : index + 1}
-                            </span>
-                            <span className="flex min-w-0 flex-col gap-0.5">
-                                <span
-                                    className={cn('text-[13px] font-medium', step.done ? 'text-fg-muted' : 'text-fg')}
-                                >
-                                    {step.label}
-                                    <span className="sr-only">
-                                        {step.done ? ', done' : step.unknown ? ', not checked' : ', to do'}
-                                    </span>
-                                </span>
-                                <span className="text-[12px] text-fg-muted">{step.detail}</span>
-                            </span>
-                            {!step.done && !blocked && !isCurrent && (
-                                <span className="col-start-2 pt-2 sm:col-start-3 sm:pt-0">
-                                    <Button href={step.href} variant="default" size="sm">
-                                        {step.action}
-                                    </Button>
-                                </span>
-                            )}
-                        </li>
-                    );
-                })}
-            </ol>
-        </Card>
     );
 }

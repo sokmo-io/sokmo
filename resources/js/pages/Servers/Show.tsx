@@ -17,6 +17,7 @@ import { Dialog } from '@/components/Dialog';
 import { SshKeyFields } from '@/components/SshKeyFields';
 import { DropletProgress, dropletSteps } from '@/components/DropletProgress';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
+import { NextStep } from '@/components/FirstRun';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { StepChecklist, type ChecklistItem } from '@/components/Steps';
 import { ChevronRight, Plus } from '@/components/icons';
@@ -494,6 +495,8 @@ export default function ServersShow({
                     {outage && canReact && <Reaction outage={outage} />}
                 </div>
             )}
+
+            {pinned && server.status === 'provisioning' && <NextStep after="server" id={server.id} />}
 
             {!pinned && <HostKeyCard server={server} mismatch={false} />}
 

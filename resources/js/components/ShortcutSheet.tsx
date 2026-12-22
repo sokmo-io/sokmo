@@ -8,6 +8,7 @@ import type { Hotkey, HotkeyGroup } from '@/lib/hotkeys';
 import { CheckboxCard } from './Checkbox';
 import { useShortcutLabel } from './CommandPalette';
 import { Dialog } from './Dialog';
+import { ShowFirstRun } from './FirstRun';
 import { Kbd, Keys } from './Kbd';
 
 const choices = ['on', 'off'] as const;
@@ -108,6 +109,10 @@ export function ShortcutSheet() {
                     </section>
                 ))}
             </div>
+            <ShowFirstRun
+                onShown={() => setShortcutSheet(false)}
+                className="rounded-md border border-line px-3 py-2.5"
+            />
             <CheckboxCard
                 checked={on}
                 onCheckedChange={(checked) => setChoice(checked ? 'on' : 'off')}

@@ -190,8 +190,6 @@ export interface OverviewSummary {
     deploys_today: number;
     rollbacks_today: number;
     last_check_seconds?: number;
-    /** Only sent for the setup checklist before the first site. */
-    github_connected?: boolean | null;
 }
 
 export type DiaryMeta = string | Record<string, string | number | boolean | null>;
