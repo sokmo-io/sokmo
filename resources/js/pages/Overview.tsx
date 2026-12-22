@@ -2,6 +2,7 @@ import { Tip } from '@/components/Tip';
 import { medianTip, medianUpTip, p95Tip, passed } from '@/lib/health';
 import { RuntimeChip } from '@/components/icons/Chips';
 import { PageHeader } from '@/components/PageHeader';
+import { PanelReleaseNotice } from '@/components/PanelUpdate';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { Link } from '@inertiajs/react';
@@ -443,6 +444,8 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                     </>
                 }
             />
+
+            <PanelReleaseNotice />
 
             {head.tone !== 'ok' && head.tone !== 'neutral' && (
                 <Banner

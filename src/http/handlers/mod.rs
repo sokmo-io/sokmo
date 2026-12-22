@@ -13,6 +13,8 @@ pub mod notification_settings;
 pub mod oauth;
 pub mod overview;
 pub mod owner_setup;
+pub mod panel_releases;
+pub mod panel_updates;
 pub mod passkey_sessions;
 pub mod passkeys;
 pub mod project_switches;

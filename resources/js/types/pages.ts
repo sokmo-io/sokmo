@@ -354,3 +354,40 @@ export interface NotificationsIndexPageProps {
     /** Owners and admins add, change and test channels; everyone else reads. */
     can_manage: boolean;
 }
+
+export type PanelUpdateStatus = 'waiting' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+
+/** An update of the panel itself. While it runs, the updater on the server reports the step and log. */
+export interface PanelUpdateProgress {
+    from_version: string;
+    to_version: string;
+    status: PanelUpdateStatus;
+    step: string | null;
+    error: string | null;
+    log: string | null;
+    /** Deploys and setups that an update in line still waits for. */
+    waiting_for: number;
+    running_version: string;
+    finished_at: Timestamp | null;
+}
+
+export interface PanelUpdates {
+    release: {
+        version: string;
+        notes: string | null;
+        published_at: Timestamp | null;
+        url: string;
+        installer_url: string;
+    } | null;
+    checked_at: Timestamp | null;
+    check_error: string | null;
+    check_daily: boolean;
+    /** False on a server installed before updates from the panel existed. */
+    updater_installed: boolean;
+    last: PanelUpdateProgress | null;
+}
+
+export interface AboutPageProps {
+    /** Null for everyone but the panel's owner. */
+    updates?: PanelUpdates | null;
+}

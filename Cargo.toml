@@ -34,7 +34,7 @@ ssh-key = { version = "0.7", default-features = false, features = ["std", "ed255
 tempfile = "3"
 thiserror = "2"
 totp-rs = { version = "6", default-features = false, features = ["std", "otpauth", "gen_secret"] }
-tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "sync", "time"] }
 tracing = "0.1"
 url = "2"
 webauthn-rs = { version = "0.6.3", default-features = false, features = [

@@ -54,7 +54,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
     const {
         url,
         component,
-        props: { auth, team },
+        props: { auth, team, panel_updating },
     } = usePage();
     const workspace = auth?.user && team ? `${auth.user.id}:${team.id}` : null;
     const title = usePageTitle();
@@ -155,6 +155,15 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                     <TopBar slotRef={setCrumbSlot} title={title} />
                     <MobileBar title={component === 'Overview' ? '' : title} slotRef={setBackSlot} />
                     <div id="connection-notice" className="px-3 empty:hidden" />
+                    {panel_updating && path !== '/settings/about' && (
+                        <p
+                            role="status"
+                            className="border-b border-info-line bg-info-muted px-3.5 py-2 text-[12.5px] text-fg sm:px-6"
+                        >
+                            <b className="font-semibold">Sokmo is updating.</b> New deploys and setups wait until it is
+                            done. Your apps keep running.
+                        </p>
+                    )}
                     <main
                         id="main"
                         tabIndex={-1}

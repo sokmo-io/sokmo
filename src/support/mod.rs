@@ -2,6 +2,7 @@ pub mod redact;
 pub(crate) mod site_name;
 pub mod status;
 pub mod user_agent;
+pub mod version;
 
 /// "1 second", "20 seconds".
 pub fn seconds(count: u64) -> String {

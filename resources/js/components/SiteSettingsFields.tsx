@@ -399,7 +399,7 @@ export function Switch({ label, description, checked, onChange, error, disabled 
                     onClick={() => onChange(!checked)}
                     disabled={disabled}
                     className={cn(
-                        'relative mt-0.5 h-5 w-9 shrink-0 rounded-full border transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:mt-0 pointer-coarse:h-6 pointer-coarse:w-11',
+                        'tap-compact relative mt-0.5 h-5 w-9 shrink-0 rounded-full border transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:mt-0 pointer-coarse:h-6 pointer-coarse:w-11',
                         checked ? 'border-transparent bg-mark' : 'border-line-strong bg-control',
                         error && 'border-danger-emphasis',
                     )}

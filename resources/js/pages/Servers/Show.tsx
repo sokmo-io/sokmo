@@ -24,6 +24,7 @@ import { copyText, Ident, sshCommand } from '@/components/Ident';
 import { Kpi, type KpiTone } from '@/components/Kpi';
 import { Menu, type MenuItem } from '@/components/Menu';
 import { meterTone } from '@/components/Meters';
+import { CommandBox } from '@/components/CommandBox';
 import { PageHeader } from '@/components/PageHeader';
 import { RoleChip, RoleChoices } from '@/components/ServerRole';
 import { RackUnit, SetupBar, siteCell, siteRank } from '@/components/ServerRack';
@@ -2337,30 +2338,6 @@ function ReadOnlyNote({ children }: { children: ReactNode }) {
         <Banner tone="info" className="w-full">
             {children}
         </Banner>
-    );
-}
-
-/** A long single line (a key, a command) that wraps, with a copy button beside it (under it on phones). */
-/** A command as a small terminal: a header with what it is and a Copy button, the command below. */
-function CommandBox({ value, label, primary = false }: { value: string; label: string; primary?: boolean }) {
-    return (
-        <div className="overflow-hidden rounded-md border border-line bg-code">
-            <div className="flex items-center justify-between gap-2 border-b border-line px-3 py-1.5">
-                <span className="font-mono text-[11px] text-fg-subtle">
-                    {value.startsWith('ssh-') ? 'key' : 'bash'}
-                </span>
-                <CopyButton
-                    value={value}
-                    label={label}
-                    size="sm"
-                    variant={primary ? 'primary' : 'default'}
-                    className="tap-compact pointer-coarse:h-8!"
-                />
-            </div>
-            <code className="block select-all px-3 py-2.5 font-mono text-[11.5px] leading-relaxed break-all text-code-fg">
-                {value}
-            </code>
-        </div>
     );
 }
 

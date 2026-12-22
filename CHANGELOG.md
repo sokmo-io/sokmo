@@ -10,6 +10,11 @@ refuses an agent version without one.
 Group servers by project and switch between products on the overview, Sites, Servers and Deploys.
 Sites can only use database servers in their own project. Existing servers start in Default.
 
+The panel can update itself. The owner of the panel sees a new release on the overview and under Settings > About, with
+its notes, and starts it with one button after confirming who they are. Running deploys and setups finish first and new
+ones wait. The page shows each step and the log, and comes back by itself after the restart. The panel looks for a new
+release once a day, which can be turned off. The owner of the panel is an owner of its first team.
+
 Whole numbers stay whole while the figures on the overview count up.
 
 Server cards keep one size however many sites a server has. Up to three sites show by name; with more, the card counts

@@ -112,9 +112,59 @@ pub mod password {
 
 pub mod about {
     use super::*;
+    use crate::actions::panel_updates::{self, Progress, REPOSITORY};
+    use crate::models::PanelRelease;
+    use crate::services::panel_updater::PanelUpdater;
+    use laravel::container::Inject;
+    use serde::Serialize;
 
-    pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
+    /// What the panel's owner sees about updates.
+    #[derive(Serialize)]
+    struct Updates {
+        /// Only a release newer than the one that runs.
+        release: Option<NewRelease>,
+        checked_at: Option<Timestamp>,
+        check_error: Option<String>,
+        check_daily: bool,
+        /// Whether this server can update from here.
+        updater_installed: bool,
+        last: Option<Progress>,
+    }
+
+    #[derive(Serialize)]
+    struct NewRelease {
+        version: String,
+        notes: Option<String>,
+        published_at: Option<Timestamp>,
+        url: String,
+        /// For a server without the updater.
+        installer_url: String,
+    }
+
+    pub async fn show(
+        Authenticated(user): Authenticated<User>,
+        updater: Inject<PanelUpdater>,
+    ) -> laravel::Result<Page> {
         Team::current(&user).await?;
-        Ok(inertia::render("Settings/About", ()))
+        let updates = if panel_updates::is_panel_owner(&user).await? {
+            let known = PanelRelease::current().await?;
+            Some(Updates {
+                release: known.newer()?.map(|version| NewRelease {
+                    url: format!("https://github.com/{REPOSITORY}/releases/tag/{version}"),
+                    installer_url: format!("https://raw.githubusercontent.com/{REPOSITORY}/{version}/ops/install.sh"),
+                    version: version.to_string(),
+                    notes: known.notes,
+                    published_at: known.published_at,
+                }),
+                checked_at: known.checked_at,
+                check_error: known.check_error,
+                check_daily: known.check_daily,
+                updater_installed: updater.is_installed(),
+                last: panel_updates::progress(&updater).await?,
+            })
+        } else {
+            None
+        };
+        Ok(inertia::render("Settings/About", props! { updates }))
     }
 }

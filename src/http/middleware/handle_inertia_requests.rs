@@ -3,8 +3,9 @@ use laravel::prelude::*;
 use laravel::str::Uuid;
 use serde::Serialize;
 
+use crate::actions::panel_updates;
 use crate::http::resources::release_sha;
-use crate::models::{Project, Runtime, Server, ServerStatus, Site, SiteStatus, Team, TeamRole, User};
+use crate::models::{PanelUpdate, Project, Runtime, Server, ServerStatus, Site, SiteStatus, Team, TeamRole, User};
 use crate::support::status::{FleetCounts, Overall};
 
 pub struct HandleInertiaRequests;
@@ -45,6 +46,11 @@ impl inertia::Middleware for HandleInertiaRequests {
             request_id => request.id(),
             projects, current_project,
             panel_version => env!("CARGO_PKG_VERSION"),
+            panel_updating => inertia::always(PanelUpdate::active().await?.is_some()),
+            panel_release => {
+                let user = user.clone();
+                inertia::lazy(async move || panel_updates::announced(&user).await)
+            },
             auth,
             team => inertia::lazy(async move || {
                 Team::find(team_id).await.map(|team| team.map(|team| TeamSummary {
