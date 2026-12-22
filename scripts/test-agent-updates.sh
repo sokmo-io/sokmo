@@ -171,7 +171,8 @@ put_back() {
     local file version
     [[ -e $work/before/agent ]] || return 0
     # The new agent knows how to remove what it installed.
-    for version in 8.3 8.4 8.5 8.6; do
+    # The one chosen for the terminal can only go last.
+    for version in 8.3 8.4 8.5 8.6 8.3 8.4 8.5; do
         if [[ -n $(installed "php$version-cli") ]] && ! grep -qx "$version" "$work/before/php"; then
             echo "PHP $version is removed again: $(job remove "$version")"
         fi

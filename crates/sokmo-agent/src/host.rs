@@ -39,6 +39,11 @@ pub trait Host {
         }
     }
 
+    /// A program that everyone may run.
+    fn install_script(&self, path: &str, content: &str) -> Result<()> {
+        replace(path, content.as_bytes(), 0o755)
+    }
+
     fn save(&self, path: &str, data: &[u8]) -> Result<()> {
         replace(path, data, 0o600)
     }

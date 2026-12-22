@@ -504,7 +504,15 @@ is older than the version it needs and records each update in the Diary.
 - The job says how many processes of the site still run on the old version afterwards.
 - The release check names missing extensions also when the release needs a newer PHP.
 - `site apply` still refuses another PHP version for a site, and now says that a job changes it.
-- Purging the package also removes `sokmo-php-repair.service`.
+- `php` in a terminal, a script, cron or `sudo` is the version of the site whose folder it runs in, also `./artisan`
+  and `composer`, and also when one Linux user has several sites. It follows a change of version and an undone one.
+- Everywhere else `php` is the version chosen for the server with `php terminal <version>`. Until someone chooses, it is
+  what `php` was before. Installing another version no longer changes it. The chosen version cannot be removed while
+  there is another one.
+- `php8.4` and the other full names work as before, and a `php` that someone put on the server stays the one that runs.
+- `php status` also has the version in the terminal, the one most sites use, a `php` that is not Sokmo's, and the
+  settings that are not the same on the web and in the terminal, such as the memory limit.
+- Purging the package also removes `sokmo-php-repair.service`, and gives `php` back to Debian's own choice.
 - A command that is killed while it writes a site's record leaves a copy behind. The agent now removes such copies, and one
   no longer keeps an unused PHP version from being removed.
 - Removing a site while its scheduler runs no longer leaves a failed unit in `systemctl list-units`.
