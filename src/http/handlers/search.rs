@@ -86,12 +86,12 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
             runtime: site.runtime,
         })
         .collect();
-    let servers = Server::query()
+    let mut servers = Server::query()
         .filter(Server::team_id.eq(team.id))
-        .with(Server::latest_metric)
         .order_by(Server::name)
         .get()
         .await?;
+    Server::load_latest_metric(&mut servers).await?;
     let mut marks = Box::pin(ServerMarks::load(team.id, &servers)).await?;
     let servers = servers
         .into_iter()

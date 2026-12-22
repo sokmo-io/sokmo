@@ -10,6 +10,7 @@ mod droplet;
 mod failed_build;
 mod github_app;
 mod health_check;
+mod newest;
 mod oauth;
 mod owner_setup;
 pub use owner_setup::OwnerSetup;

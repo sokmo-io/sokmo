@@ -7,6 +7,9 @@ use crate::actions::backup_keys;
 use crate::models::{Team, User};
 
 const FLEET: &str = include_str!("fleet.sql");
+const LONG_HISTORY: &str = include_str!("long_history.sql");
+/// With 400 sites: a million deploys.
+const OLD_FLEET_ROWS: usize = 2_500;
 
 /// Adds the example team Acme and opens it for the first person of the panel. Only in a local environment.
 #[seeder]
@@ -18,6 +21,20 @@ pub async fn fleet() -> laravel::Result<()> {
         super::demo().await?;
     }
     load().await
+}
+
+/// The same team after a year of hard work, to see that no page got slower. Takes about a minute and 2 GB.
+#[seeder]
+pub async fn old_fleet() -> laravel::Result<()> {
+    fleet().await?;
+    add_history(OLD_FLEET_ROWS).await
+}
+
+/// `each` releases, deploys, backups and entries in the Diary for every site there is.
+pub async fn add_history(each: usize) -> laravel::Result<()> {
+    let sql = LONG_HISTORY.replace("HISTORY", &each.to_string());
+    db::transaction(async |tx| tx.query(AssertSqlSafe(sql.as_str())).unprepared().await).await?;
+    Ok(())
 }
 
 /// The rows themselves, without the check of the environment.
