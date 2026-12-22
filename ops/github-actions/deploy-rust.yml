@@ -11,6 +11,7 @@
 #   public/              with the Vite build in public/build/
 #   resources/views/     the views the binary renders at runtime
 #   bootstrap/ssr/       only when the app builds for server-side rendering
+#   .sokmo-built-with    the version that built it, for the deploy page in Sokmo
 #
 # Before the first deploy, make the app trust Caddy, the proxy in front of it on the
 # server, so it keeps https:// in redirects and sees visitors' IPs:
@@ -56,6 +57,8 @@ jobs:
                   node-version: 24
                   cache: npm
 
+            # The newest stable Rust. A rust-toolchain.toml in the repository wins over it: cargo then
+            # installs and uses the version named there.
             - uses: dtolnay/rust-toolchain@stable
 
             - uses: Swatinem/rust-cache@v2
@@ -90,6 +93,7 @@ jobs:
                       mkdir -p "$release/bootstrap"
                       cp -a bootstrap/ssr "$release/bootstrap/ssr"
                   fi
+                  rustc --version | sed -nE 's/^rustc ([^ ]+).*/Rust \1/p' > "$release/.sokmo-built-with"
                   tar -C "$release" -czf dist/release.tar.gz .
                   ls -lh dist/release.tar.gz
 

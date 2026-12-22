@@ -32,6 +32,11 @@ pub trait StepSink {
         output: &str,
         duration_ms: i32,
     ) -> impl Future<Output = laravel::Result<()>>;
+
+    /// The release says what compiled it, such as `Go 1.27.1`. Only a deploy reports this.
+    fn built_with(&mut self, _version: &str) -> impl Future<Output = laravel::Result<()>> {
+        async { Ok(()) }
+    }
 }
 
 /// An engine observer that forwards every event to [`record`].
@@ -100,6 +105,7 @@ pub async fn record<S: StepSink>(mut receiver: UnboundedReceiver<StepEvent>, sin
                     let duration_ms = i32::try_from(duration.as_millis()).unwrap_or(i32::MAX);
                     sink.finished(position, status_of(status), output, duration_ms).await
                 }
+                StepEvent::BuiltWith(version) => sink.built_with(&version).await,
             };
             keep_first(&mut first_error, result);
         }

@@ -110,6 +110,39 @@ async fn site_status_reports_scheduler_times_only_when_known(app: Application) -
 }
 
 #[laravel::test]
+async fn deployments_and_releases_say_what_built_them_when_known(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let (site, mut releases) = support::site_with_releases(&team, 2).await?;
+    update!(releases[1] { built_with: "Go 1.27.1" }).await?;
+    create!(Deployment {
+        team_id: team.id,
+        site: &site,
+        release: &releases[1],
+        trigger: Trigger::Manual,
+        actor: "Test",
+    })
+    .await?;
+    let token = AccessToken::issue(&user, "status", TokenScope::Read).await?;
+
+    let ask = async |tool| {
+        mcp(&app, Some(&token.plain_text), call(tool, json!({"site_id": site.id})))
+            .await
+            .json()["result"]["structuredContent"]
+            .clone()
+    };
+    let status = ask("site_status").await;
+    assert_eq!(status["current_release"]["built_with"], "Go 1.27.1");
+    assert_eq!(status["last_deployment"]["built_with"], "Go 1.27.1");
+    let older = status["releases_kept"].as_array().and_then(|kept| kept.last());
+    assert!(
+        older.is_some_and(|release| release.get("built_with").is_none()),
+        "{status}"
+    );
+    assert_eq!(ask("deploy_log").await["deployment"]["built_with"], "Go 1.27.1");
+    Ok(())
+}
+
+#[laravel::test]
 async fn list_servers_names_each_servers_provider(app: Application) -> laravel::Result<()> {
     let (user, team) = support::member(TeamRole::Owner).await?;
     for (name, provider) in [

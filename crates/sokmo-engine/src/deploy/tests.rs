@@ -926,6 +926,55 @@ async fn real_scripts_unpack_a_github_artifact_zip() {
 }
 
 #[tokio::test]
+async fn real_scripts_report_what_built_the_release_only_when_it_says_so_plainly() {
+    let lab = Lab::new("built-with");
+    let mut n = 0;
+    let mut deploy = async |write: &dyn Fn(&Path), times: usize| {
+        n += 1;
+        let staging = lab.root.join("staging").join(sha(n));
+        std::fs::create_dir_all(&staging).unwrap();
+        write(&staging.join(".sokmo-built-with"));
+        let plan = lab.plan(Runtime::Go, lab.artifact(&sha(n), Runtime::Go, true), fast());
+        let mut reported = Vec::new();
+        for _ in 0..times {
+            let outcome = run_deploy(
+                &plan,
+                &lab.runner(),
+                &FakeHealthChecker::always(200),
+                &mut |event| match event {
+                    StepEvent::BuiltWith(version) => reported.push(version),
+                    StepEvent::Output { line, .. } => assert!(!line.text.contains("$(id)"), "{line:?}"),
+                    _ => {}
+                },
+            )
+            .await;
+            assert!(matches!(outcome, DeployOutcome::Succeeded { .. }), "{outcome:?}");
+        }
+        reported
+    };
+    let write = |text: &'static [u8]| move |file: &Path| std::fs::write(file, text).unwrap();
+
+    // The second deploy finds the release on the server and reads the same file.
+    assert_eq!(deploy(&write(b"Go 1.27.1\n"), 2).await, ["Go 1.27.1", "Go 1.27.1"]);
+    assert_eq!(deploy(&write(b"PHP 8.5.14"), 1).await, ["PHP 8.5.14"]);
+    // An older workflow writes no file.
+    assert!(deploy(&|_| {}, 1).await.is_empty());
+    for text in [
+        &b""[..],
+        b"\nGo 1.27.1\n",
+        b"Go 1.27.1 $(id)\n",
+        b"Go 1.27.1\xff\n",
+        b"nonsense\nsokmo:built_with=Go 1.27.1\n",
+    ] {
+        assert!(deploy(&write(text), 1).await.is_empty(), "{text:?} passed");
+    }
+    let elsewhere = lab.root.join("elsewhere");
+    std::fs::write(&elsewhere, "Go 1.27.1\n").unwrap();
+    let link = |file: &Path| std::os::unix::fs::symlink(&elsewhere, file).unwrap();
+    assert!(deploy(&link, 1).await.is_empty());
+}
+
+#[tokio::test]
 async fn real_scripts_roll_back_by_hand_to_a_kept_release() {
     let lab = Lab::new("manual");
     let runner = lab.runner();
