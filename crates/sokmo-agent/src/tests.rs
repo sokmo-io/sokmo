@@ -661,3 +661,162 @@ fn php_processes_follow_the_memory() {
         assert_eq!(registry::php_processes(memory), processes, "{memory}");
     }
 }
+
+fn php_site() -> (SiteTarget, SiteFiles) {
+    let spec = SiteSpec {
+        runtime: Some(sokmo_engine::Runtime::Php),
+        php: Some(sokmo_engine::php::PhpVersion::V8_5),
+        ..spec(1)
+    };
+    struct Memory;
+    impl Host for Memory {
+        fn run(&self, program: &str, args: &[&str], _: &[u8], _: &[i32]) -> Result<String> {
+            assert_eq!((program, args), ("/usr/bin/cat", &["/proc/meminfo"][..]));
+            Ok("MemTotal:        2010000 kB\n".into())
+        }
+    }
+    let site = spec.target().unwrap();
+    let files = render(&Memory, &site).unwrap();
+    (site, files)
+}
+
+/// Answers `readlink` and `is-active`, and records everything else.
+struct Releases {
+    current: &'static str,
+    state: &'static str,
+}
+
+impl Host for Releases {
+    fn run(&self, _: &str, args: &[&str], _: &[u8], _: &[i32]) -> Result<String> {
+        Ok(match args[0] {
+            "is-active" => format!("{}\n", self.state),
+            _ => {
+                assert_eq!(args[..3], ["-u", "site_1", "--"], "only the site's user reads its home");
+                self.current.into()
+            }
+        })
+    }
+}
+
+#[test]
+fn release_tasks_run_as_the_site_in_the_sandbox_of_its_services() {
+    let (site, files) = php_site();
+    let host = Releases {
+        current: "releases/1111111aaaaaaa-7\n",
+        state: "inactive",
+    };
+    let run = |folder: &str, task: &str| release::prepare(&host, &site, &files, folder, task);
+    let migrate = run("2222222bbbbbbb", "migrate").unwrap().unwrap();
+    let release = format!("{}/releases/2222222bbbbbbb", site.base_dir);
+    for expected in [
+        "--wait".to_owned(),
+        "--uid=site_1".into(),
+        "--gid=site_1".into(),
+        "--unit=app-1-artisan.service".into(),
+        format!("--working-directory={release}"),
+        format!("--setenv=VIEW_COMPILED_PATH={release}/bootstrap/cache/views"),
+    ] {
+        assert!(migrate.contains(&expected), "{expected} in {migrate:?}");
+    }
+    let end = migrate.iter().position(|arg| arg == "--").unwrap();
+    assert_eq!(
+        migrate[end + 1..],
+        ["/usr/bin/php8.5", "artisan", "migrate", "--force", "--no-interaction"]
+    );
+    // Every protection of the scheduler, whatever it is.
+    let protections = files.scheduler.contents.split_once("SyslogIdentifier=").unwrap().1;
+    let protections: Vec<_> = protections
+        .lines()
+        .skip(1)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|line| format!("--property={line}"))
+        .collect();
+    assert!(protections.len() > 25, "{protections:?}");
+    for protection in &protections {
+        assert!(migrate.contains(protection), "{protection}");
+    }
+
+    // Only `storage:link` may make links, and it loses nothing else.
+    let missing = |args: &[String]| {
+        let lost = protections.iter().filter(|line| !args.contains(line));
+        lost.cloned().collect::<Vec<_>>()
+    };
+    for task in ["check", "optimize", "interrupt"] {
+        assert!(missing(&run("current", task).unwrap().unwrap()).is_empty(), "{task}");
+    }
+    let lost = missing(&run("current", "link").unwrap().unwrap());
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert!(lost[0].starts_with("--property=SystemCallFilter=~symlink symlinkat "));
+
+    let live = run("current", "optimize").unwrap().unwrap();
+    assert!(live.contains(&format!(
+        "--working-directory={}/releases/1111111aaaaaaa-7",
+        site.base_dir
+    )));
+}
+
+#[test]
+fn release_tasks_accept_only_a_release_and_a_known_task() {
+    let (site, files) = php_site();
+    let host = |current, state| Releases { current, state };
+    let ready = host("", "inactive");
+    for folder in [
+        "",
+        "..",
+        "../../etc",
+        "/etc",
+        "1111111aaaaaaa/..",
+        "1111111aaaaaaa;id",
+        "--help",
+    ] {
+        assert!(
+            release::prepare(&ready, &site, &files, folder, "check").is_err(),
+            "{folder:?}"
+        );
+    }
+    for task in ["", "tinker", "migrate --seed", "Migrate"] {
+        assert!(
+            release::prepare(&ready, &site, &files, "1111111aaaaaaa", task).is_err(),
+            "{task:?}"
+        );
+    }
+    // Before the first deploy there is nothing to do.
+    assert!(
+        release::prepare(&ready, &site, &files, "current", "optimize")
+            .unwrap()
+            .is_none()
+    );
+    for current in ["/etc", "../other/releases/1111111aaaaaaa", "releases/../../other"] {
+        let moved = host(current, "inactive");
+        assert!(
+            release::prepare(&moved, &site, &files, "current", "optimize").is_err(),
+            "{current}"
+        );
+    }
+    for state in ["active", "activating", "deactivating"] {
+        let busy = host("", state);
+        let error = release::prepare(&busy, &site, &files, "1111111aaaaaaa", "migrate").unwrap_err();
+        assert!(error.to_string().contains("still running"), "{error}");
+    }
+    let rust = spec(2).target().unwrap();
+    let files = render(&System, &rust).unwrap();
+    assert!(release::prepare(&ready, &rust, &files, "1111111aaaaaaa", "check").is_err());
+}
+
+#[test]
+fn php_sites_reload_the_web_server_where_others_restart_it() {
+    let host = FakeHost::default();
+    let (site, _) = php_site();
+    unit(&host, &site, "restart", "environment").unwrap();
+    unit(&host, &site, "reload", "web").unwrap();
+    assert!(unit(&host, &site, "reload", "workers").is_err());
+    assert!(unit(&host, &spec(1).target().unwrap(), "reload", "web").is_err());
+    assert_eq!(
+        *host.0.borrow(),
+        [
+            "/usr/bin/systemctl restart app-1-worker@1.service app-1-worker@2.service app-1-scheduler.timer",
+            "/usr/bin/systemctl reload-or-restart app-1-web.service",
+            "/usr/bin/systemctl reload-or-restart app-1-web.service",
+        ]
+    );
+}

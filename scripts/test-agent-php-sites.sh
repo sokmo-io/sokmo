@@ -1,18 +1,30 @@
 #!/usr/bin/env bash
 # Proves on a real server what the unit tests cannot: that Laravel PHP sites on different PHP versions
-# run beside each other, that Caddy shows only what visitors may see, that a restart loses no
-# request, and that a removal leaves nothing. It breaks each protection once, to show that its check
-# notices. Run it only on a server you can throw away. Needs root, Ubuntu 24.04 or 26.04 with Caddy
-# from ops/provision/07-caddy.sh, the group sokmo-sites, no sites, the sokmo-agent to test at
-# /usr/sbin/sokmo-agent after `sokmo-agent configure`, and "app" in /var/lib/sokmo/role.json.
+# run beside each other, that Caddy shows only what visitors may see, that a restart, a deploy and a
+# rollback lose no request, that a bad release never replaces a good one, and that a removal leaves
+# nothing. It breaks each protection once, to show that its check notices. Run it only on a server
+# you can throw away. Needs root, Ubuntu 24.04 or 26.04 with Caddy from ops/provision/07-caddy.sh,
+# the login sokmo, the group sokmo-sites, no sites, the sokmo-agent to test at /usr/sbin/sokmo-agent
+# after `sokmo-agent configure`, and "app" in /var/lib/sokmo/role.json.
 #
-#   test-agent-php-sites.sh all     every check, about 15 minutes
+# The deploys are the panel's own, from the engine, run on the server without SSH. Build that program
+# with the agent and copy it to /usr/local/bin/sokmo-deploy-site:
+#
+#   cargo zigbuild --release --locked --target x86_64-unknown-linux-gnu.2.39 -p sokmo-agent
+#   cargo zigbuild --release --locked --target x86_64-unknown-linux-gnu.2.39 -p sokmo-engine \
+#       --example deploy_site
+#
+#   test-agent-php-sites.sh all     every check, about 25 minutes
 #   test-agent-php-sites.sh clean   remove what the checks made; PHP itself stays
 set -Eeuo pipefail
 
 agent=/usr/sbin/sokmo-agent
 units=/etc/systemd/system
 work=/var/tmp/sokmo-phpsites
+deployer=/usr/local/bin/sokmo-deploy-site
+# Caddy has its own /var/tmp.
+artifacts=/srv/sokmo-phpsites
+trusted=/usr/local/share/ca-certificates/sokmo-phpsites.crt
 failures=0
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l LC_ALL=C.UTF-8
 
@@ -75,14 +87,14 @@ as() { # <site> <command…>: as its user, outside its units
     shift
     (cd / && umask 027 && exec runuser -u "$user" -- env HOME="/home/$user" "$@" </dev/null)
 }
-apply() { # <site> <version, or nothing for a request without a kind>
+spec() { # <site> <version, or nothing for a request without a kind>
     local kind='' share=''
     if [[ -n ${2:-} ]]; then kind=",\"runtime\":\"php\",\"php\":\"$2\""; fi
     if [[ $1 == 3 ]]; then share='"share_with":"owner-1",'; fi
     printf '{"id":%s,"user":"%s","database":"%s_db",%s"owner":"owner-%s","slug":"%s","domain":"%s.internal","aliases":[],"www_redirect":true,"port":810%s,"binary_name":"app","workers":1,"queues":[]%s}' \
-        "$1" "$(owner_of "$1")" "$(name "$1")" "$share" "$1" "$(name "$1")" "$(name "$1")" "$1" "$kind" |
-        "$agent" site apply 2>&1
+        "$1" "$(owner_of "$1")" "$(name "$1")" "$share" "$1" "$(name "$1")" "$(name "$1")" "$1" "$kind"
 }
+apply() { spec "$@" | "$agent" site apply 2>&1; }
 unit() { "$agent" unit "$@" </dev/null; }
 remove() { "$agent" site remove "$1" </dev/null 2>/dev/null; }
 
@@ -135,6 +147,9 @@ use Illuminate\Support\Facades\{Route, Storage};
 $free = [PreventRequestForgery::class, ValidateCsrfToken::class];
 Route::any('/who', fn () => basename(base_path()).' php'.PHP_MAJOR_VERSION.'.'.PHP_MINOR_VERSION.' '
     .(request()->secure() ? 'https' : 'http').' '.request()->ip())->withoutMiddleware($free);
+Route::get('/name', fn () => config('app.name'));
+Route::get('/view', fn () => str_contains(app('view')->getFinder()->find('welcome'), 'welcome')
+    .' '.dirname(app('blade.compiler')->getCompiledPath('x')));
 Route::get('/slow', function () { sleep(3); return 'slow done'; });
 Route::get('/put', function () {
     Storage::disk('public')->put('put.txt', 'public');
@@ -173,43 +188,114 @@ EOF
     echo proof >"$app/public/.well-known/proof.txt"
     # As open as a careless build makes it.
     chmod -R a+rwX "$app"
-    tar -czf "$work/app.tgz" --exclude=./storage --exclude=./.env --exclude=./public/storage -C "$app" .
-    chmod 644 "$work/app.tgz"
     chmod 755 "$work"
 }
 
-deploy() { # <site> <release>: what a deploy will do
-    local base release php
-    base=$(base "$1")
-    release=$base/releases/$2
-    php=/usr/bin/php$(version_of "$1")
-    as "$1" mkdir "$release"
-    as "$1" tar -xzf "$work/app.tgz" -C "$release"
-    # Makes the file with the folder's own mode.
-    # shellcheck disable=SC2016 # the inner shell expands it
-    as "$1" sh -c 'test -e "$1/.env" || cat >"$1/.env"' env "$base/shared"
-    if [[ ! -s $base/shared/.env ]]; then
-        cat >"$base/shared/.env" <<EOF
+# Deploys
+
+pack() { # <release> [change]: runs the change in a copy of the app, then packs it
+    rm -rf "$work/next"
+    cp -a "$work/build/app" "$work/next"
+    if [[ -n ${2:-} ]]; then (cd "$work/next" && "$2"); fi
+    tar -czf "$artifacts/$1.tar.gz" --exclude=./storage --exclude=./.env --exclude=./public/storage -C "$work/next" .
+    chmod 644 "$artifacts/$1.tar.gz"
+}
+migration() { # <name>, and its body on standard input
+    {
+        echo '<?php return new class extends Illuminate\Database\Migrations\Migration { public function up(): void {'
+        cat
+        echo '} };'
+    } >"database/migrations/2030_01_01_000000_$1.php"
+}
+# What a deploy may do as the site, and that it can take its time.
+slow_migration() {
+    migration slow <<'EOF'
+        file_put_contents(storage_path('logs/migration'), implode(' ', [
+            posix_getpwuid(posix_geteuid())['name'],
+            @symlink('/etc/hostname', public_path('migration-link')) ? 'linked' : 'refused',
+            file_exists('/home/blog') ? 'sees blog' : 'alone',
+        ]));
+        sleep(6);
+EOF
+}
+bad_migration() { migration bad <<<"throw new Exception('This migration is broken.');"; }
+# Routes with one name still work, but cannot be cached.
+double_route() { printf "Route::get('/%s', fn () => 1)->name('twice');\n" one two >>routes/web.php; }
+bad_health() { echo '<?php http_response_code(500);' >public/index.php; }
+missing_extension() { sed -i 's/"require": {/&\n        "ext-acme": "*",/' composer.json; }
+newer_php() { echo "<?php throw new RuntimeException('Your Composer dependencies require a PHP version \">= 9.0.0\".');" >vendor/composer/platform_check.php; }
+outward_link() { ln -s /var/lib/caddy/phpsites public/build/leak.txt; }
+hidden_link() { ln -s /var/lib/caddy/phpsites vendor/leak.txt; }
+device() { mkfifo public/pipe; }
+configured_link() {
+    sed -i "s|public_path('storage') => storage_path('app/public'),|&\n        public_path('leak.txt') => '/var/lib/caddy/phpsites',|" config/filesystems.php
+    grep -q phpsites config/filesystems.php
+}
+
+serve_artifacts() { # over HTTPS with Caddy's own certificate, which this server then trusts
+    local root=/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt
+    install -d -m 755 "$artifacts"
+    printf 'artifacts.internal {\n\troot %s\n\tfile_server\n}\n' "$artifacts" >/etc/caddy/sites/artifacts.caddy
+    echo '127.0.0.1 artifacts.internal acme.internal blog.internal news.internal # sokmo-phpsites' >>/etc/hosts
+    reload_caddy
+    wait_for 30 test -s "$root"
+    install -m 644 "$root" "$trusted"
+    update-ca-certificates >/dev/null 2>&1
+    wait_for 30 curl -s -o /dev/null https://artifacts.internal/
+}
+stop_artifacts() {
+    sed -i '/# sokmo-phpsites$/d' /etc/hosts
+    rm -rf "$artifacts"
+    rm -f "$trusted" /etc/caddy/sites/artifacts.caddy
+    update-ca-certificates --fresh >/dev/null 2>&1 || true
+    reload_caddy
+}
+engine() { # <action> <site> [argument…]: as the login the panel uses. Shows only how it ended.
+    local action=$1 id=$2 ended=0
+    shift 2
+    spec "$id" "$(version_of "$id")" >"$work/spec.$id"
+    chmod 644 "$work/spec.$id"
+    (cd / && exec runuser -u sokmo -- "$deployer" "$action" "$work/spec.$id" "$@") >"$work/deploy.log" 2>&1 || ended=$?
+    sed 's/^/       /' <(tail -1 "$work/deploy.log") >&3
+    return "$ended"
+}
+deploy() { engine deploy "$1" "$2" "https://artifacts.internal/$2.tar.gz" </dev/null; }
+rollback() { engine rollback "$1" "$2" </dev/null; }
+environment() { # <site> <app name>: no key, so the first deploy makes one
+    cat <<EOF
 APP_ENV=production
-APP_KEY=base64:$(head -c 32 /dev/urandom | base64)
+APP_NAME=$2
+APP_KEY=
 LOG_CHANNEL=stderr
 SESSION_DRIVER=array
 CACHE_STORE=file
 DB_CONNECTION=sqlite
-DB_DATABASE=$base/shared/storage/app/private/db.sqlite
+DB_DATABASE=$(base "$1")/shared/storage/app/private/db.sqlite
 QUEUE_CONNECTION=database
 EOF
-    fi
-    as "$1" ln -s "$base/shared/.env" "$release/.env"
-    as "$1" ln -s "$base/shared/storage" "$release/storage"
-    as "$1" setfacl -m u:caddy:x "$release"
-    as "$1" setfacl -R -m u:caddy:rX,d:u:caddy:rx "$release/public"
-    as "$1" touch "$base/shared/storage/app/private/db.sqlite"
-    as "$1" "$php" "$release/artisan" migrate --force >/dev/null
-    as "$1" "$php" "$release/artisan" optimize >/dev/null
-    as "$1" "$php" "$release/artisan" storage:link >/dev/null
-    as "$1" ln -sfn "releases/$2" "$base/next"
-    as "$1" mv -T "$base/next" "$base/current"
+}
+live() { basename "$(as "$1" readlink "$(base "$1")/current")"; }
+under_load() { # <what> <command…>
+    local what=$1
+    shift
+    load_start
+    sleep 1
+    check "$what" "$@"
+    sleep 1
+    load_stop
+    same "no request was lost" "$lost" 0
+}
+refused() { # <change> <step> <message>: the live release goes on, and nobody notices
+    local release live answer
+    release=$(printf '%s' "$1" | sha256sum | cut -c1-12)
+    live=$(live 1)
+    pack "$release" "$1"
+    under_load "a release with $1 is refused" fails deploy 1 "$release"
+    answer=$(tail -1 "$work/deploy.log")
+    check "at the step $2, with the reason" grep -qF "$3" "$work/deploy.log"
+    check "and nothing was switched" has "$answer" "step: \"$2\""
+    check "nor marked otherwise" has "$answer" "live: Unchanged"
+    same "the release before it serves" "$(live 1) $(get 1 /who)" "$live $live php8.5 https 127.0.0.1"
 }
 
 # The protections. Each of these is broken once below, to see it fail.
@@ -242,7 +328,7 @@ caddy_reads_only_public() { # over every path of both accounts
         if [ -d "$path" ]; then ls "$path" >/dev/null 2>&1; else head -c 1 "$path" >/dev/null 2>&1; fi && echo "$path"
     done; true' <"$work/paths" >"$work/readable"
     grep -q '/public/build/app.css$' "$work/readable" || return 1
-    wrong=$(grep -vE '^/home/[a-z]+/[a-z]+/(releases/[a-z]+/public|shared/storage/app/public)(/|$)' "$work/readable" || true)
+    wrong=$(grep -vE '^/home/[a-z]+/[a-z]+/(releases/[0-9a-f]+/public|shared/storage/app/public)(/|$)' "$work/readable" || true)
     [[ -z $wrong ]] || { head -3 <<<"$wrong" >&3; return 1; }
 }
 no_link_from_php() { [[ $(get 1 "/link?to=$1") == refused && $(get 1 /leak.txt) != caddy-only ]]; }
@@ -303,6 +389,8 @@ clean() {
     for id in 3 9 2 1; do
         if [[ -e /var/lib/sokmo/sites/$id.json || -e /var/lib/sokmo/sites/$id.creating ]]; then remove "$id" || true; fi
     done
+    if [[ -e $artifacts ]]; then stop_artifacts; fi
+    rm -f /var/lib/caddy/phpsites
     rm -rf "$work"
 }
 
@@ -312,6 +400,7 @@ all() {
         echo "This server has sites. Use one you can throw away." >&2
         exit 1
     fi
+    [[ -x $deployer ]] || { echo "Copy the deploy_site example to $deployer first." >&2; exit 1; }
     exec 3>&1
     trap clean EXIT
     mkdir -p "$work"
@@ -336,14 +425,19 @@ all() {
 
     echo "== Two sites, and a third in the account of the first"
     make_app
+    serve_artifacts
+    pack aaaaaaa
     for id in 1 2 3; do
         check "$(name "$id") is applied" apply "$id" "$(version_of "$id")"
-        deploy "$id" a
-        check "$(name "$id") starts" unit "$id" start all
+        environment "$id" First >"$work/env"
+        check "its environment is saved" engine write-env "$id" <"$work/env"
+        check "$(name "$id") is deployed" deploy "$id" aaaaaaa
         check "$(name "$id") answers" wait_for 30 up "$id"
+        same "its environment stays closed" "$(stat -c '%U %a' "$(base "$id")/shared/.env")" "$(owner_of "$id") 600"
+        check "and got a key" grep -qE '^APP_KEY=base64:.{43}=$' "$(base "$id")/shared/.env"
     done
-    same "acme runs 8.5, over HTTPS" "$(get 1 /who)" "a php8.5 https 127.0.0.1"
-    same "blog runs 8.4" "$(get 2 /who)" "a php8.4 https 127.0.0.1"
+    same "acme runs 8.5, over HTTPS" "$(get 1 /who)" "aaaaaaa php8.5 https 127.0.0.1"
+    same "blog runs 8.4" "$(get 2 /who)" "aaaaaaa php8.4 https 127.0.0.1"
     check "another kind of request still works" apply 9
     check "and has no socket" test ! -e "$units/site9-web.socket"
     check "nor PHP" fails grep -qi php "$units/site9-web.service" "$units/site9-worker@.service" \
@@ -386,11 +480,11 @@ all() {
 
     echo "== What Caddy and other sites can read"
     check "Caddy reads only the public folders" caddy_reads_only_public
-    as 1 chmod -R a+rwX "$(base 1)/shared" "$(base 1)/releases/a/config" "$(base 1)/releases/a/bootstrap"
+    as 1 chmod -R a+rwX "$(base 1)/shared" "$(base 1)/releases/aaaaaaa/config" "$(base 1)/releases/aaaaaaa/bootstrap"
     check "also after the app opened its files to everyone" caddy_reads_only_public
     chmod 600 "$(base 1)/shared/.env"
     check "the home has its mode" test "$(stat -c %a /home/acme)" = 750
-    for answer in "$(base 1)/shared/.env" "$(base 1)/releases/a/public/index.php" /run/acme-web/status.sock; do
+    for answer in "$(base 1)/shared/.env" "$(base 1)/releases/aaaaaaa/public/index.php" /run/acme-web/status.sock; do
         same "PHP of blog cannot read ${answer##*/} of acme" "$(get 2 "/read?file=$answer")" refused
         check "nor its user" fails runuser -u blog -- cat "$answer"
     done
@@ -412,6 +506,70 @@ all() {
         check "one to $answer shows nothing" lacks "$(get 1 /leak.txt)" APP_
     done
     as 1 rm "$(base 1)/current/public/leak.txt"
+
+    echo "== Deploys under load"
+    pack bbbbbbb slow_migration
+    load_start
+    sleep 1
+    deploy 1 bbbbbbb &
+    pid=$!
+    check "the migration runs in its own unit" wait_for 60 systemctl is-active --quiet acme-artisan.service
+    wait_for 30 test -s "$(base 1)/shared/storage/logs/migration" || true
+    answer=$("$agent" site release 1 current optimize </dev/null 2>&1 || true)
+    check "a second command of the site is refused" has "$answer" "still running"
+    check "another site does not wait for it" timeout 3 "$agent" unit 2 is-active web </dev/null
+    same "the old release serves until it is done" "$(live 1)" aaaaaaa
+    check "the deploy ends well" wait "$pid"
+    sleep 1
+    load_stop
+    same "no request was lost" "$lost" 0
+    same "the new release serves" "$(get 1 /who)" "bbbbbbb php8.5 https 127.0.0.1"
+    same "a migration runs as the site, alone, and makes no link" \
+        "$(<"$(base 1)/shared/storage/logs/migration")" "acme refused alone"
+    same "compiled views are in the release" "$(get 1 /view)" "1 $(base 1)/releases/bbbbbbb/bootstrap/cache/views"
+    check "and are there before the first visit" compgen -G "$(base 1)/releases/bbbbbbb/bootstrap/cache/views/*.php"
+    same "none are in the shared storage" "$(find "$(base 1)/shared/storage/framework/views" -name '*.php')" ""
+    same "uploads are shown through the new link" "$(get 1 /storage/put.txt)" public
+    check "Caddy reads only the public folders" caddy_reads_only_public
+    under_load "the same release can be deployed again" deploy 1 bbbbbbb
+
+    echo "== A new environment, and back"
+    same "the name is the first one" "$(get 1 /name)" First
+    environment 1 Second >"$work/env"
+    under_load "a new environment is saved" engine environment 1 <"$work/env"
+    same "the site uses it" "$(get 1 /name)" Second
+    check "from its cache" test -s "$(base 1)/current/bootstrap/cache/config.php"
+    check "and it kept its key" grep -qE '^APP_KEY=base64:.{43}=$' "$(base 1)/shared/.env"
+    under_load "acme goes back" rollback 1 aaaaaaa
+    same "the first release serves" "$(get 1 /who)" "aaaaaaa php8.5 https 127.0.0.1"
+    same "with the environment of now" "$(get 1 /name)" Second
+    check "a release that is not there is refused" fails rollback 1 ddddddd
+    same "and changes nothing" "$(live 1)" aaaaaaa
+
+    echo "== Bad releases"
+    refused bad_migration migrate "This migration is broken."
+    refused double_route migrate "artisan optimize failed"
+    refused missing_extension link_shared "does not have: acme"
+    refused newer_php link_shared ">= 9.0.0"
+    refused outward_link link_shared "leads out of the site"
+    refused hidden_link link_shared "leads out of the site"
+    refused configured_link switch "leads out of the site"
+    refused device download "not plain files"
+    pack eeeeeee bad_health
+    load_start
+    sleep 1
+    check "a release that is not healthy fails" fails deploy 1 eeeeeee
+    sleep 1
+    load_stop
+    echo "       $lost of them reached the bad release"
+    check "it was live for a moment" test "$lost" -gt 0
+    answer=$(tail -1 "$work/deploy.log")
+    check "it was rolled back" has "$answer" 'RolledBack { step: "health_check"'
+    check "to a release that works" has "$answer" "restored_healthy: true"
+    same "which serves" "$(get 1 /who) $(get 1 /name)" "aaaaaaa php8.5 https 127.0.0.1 Second"
+    check "Caddy reads only the public folders" caddy_reads_only_public
+    check "acme can go forward again" deploy 1 bbbbbbb
+    same "and the units run" "$(unit 1 is-active all | sort -u)" active
 
     echo "== Restarts and reloads under load"
     pid=$(main_pid acme-web.service)
@@ -547,8 +705,9 @@ all() {
     check "acme has none now" wait_for 5 ends_all_tasks
     systemctl start news-scheduler.service
     check "news has one" fails ends_all_tasks
+    systemd-run --quiet --collect --unit=news-artisan.service --uid=acme /bin/sleep 300
     check "news is removed" remove 3
-    check "with its task" ends_all_tasks
+    check "with its task and its release command" ends_all_tasks
     check "its files are gone" test ! -e "$(base 3)"
     check "acme, in the same account, still answers" up 1
     same "and shows its files" "$(get 1 /build/app.css)" asset
@@ -556,6 +715,7 @@ all() {
     check "blog still answers" up 2
     check "blog is removed" remove 2
     check "removing it again is fine" remove 2
+    stop_artifacts
     same "nothing is left" "$(left_behind)" "$before"
     same "8.4 can go now" "$(job remove 8.4 | field state)" succeeded
     same "and come back" "$(job install 8.4 | field state)" succeeded

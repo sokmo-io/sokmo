@@ -15,7 +15,7 @@
 - **One FPM per site,** `<site>-web.service`, in the same sandbox as Rust and Go sites. Status, restart, logs, memory limits and diagnosis then work the same.
 - **The socket has its own unit,** `<site>-web.socket`, open to Caddy only. FastCGI has no login, so a port would let any process run code. FPM takes the open socket over (`FPM_SOCKETS`), so visitors wait during a restart instead of getting an error. Stopping a site must stop both units, or the next visitor starts it again.
 - **Static files.** Caddy serves them, so it must pass through the site's folders. File modes alone are not enough: a file with mode 644 would be open to it. So `releases` and `shared` carry a default ACL that denies Caddy, every new file inherits it, and only `public/` and `storage/app/public` allow reading. Over 15,515 paths Caddy could read only those two, also after the app made its files world-readable. It adds about 0.1 s to a deploy.
-- **Links.** Caddy follows a link in `public/` to any file it may read itself, and that includes the private keys of every site's certificate. ACLs do not cover those files. So PHP cannot make links: the units refuse `symlink`, also through `ln` and io_uring. Laravel makes its one link, `public/storage`, during a deploy, outside the units. **What stays open:** a command that runs as the site's user outside the units, such as a deploy step or an SSH login, can still make such a link. Slice 3 must refuse a release whose `public/` has a link out of the site.
+- **Links.** Caddy follows a link in `public/` to any file it may read itself, and that includes the private keys of every site's certificate. ACLs do not cover those files. So PHP cannot make links: the units refuse `symlink`, also through `ln` and io_uring. Laravel makes its one link, `public/storage`, during a deploy, outside the units. **What stays open:** a command that runs as the site's user outside the units, such as an SSH login, can still make such a link. A deploy and a rollback refuse a release with a link out of the site, in any folder, because PHP can move a link into `public/`. They look again after `storage:link`, right before the switch.
 
 ## 2. PHP versions
 
@@ -55,6 +55,7 @@ The workflow runs on GitHub (0005): `composer install --no-dev --prefer-dist --o
 - **Environment.** Laravel does not read `.env` once its configuration is cached. Saving the environment, and a rollback, run `optimize` again in the release that will serve, then reload.
 - **Compiled views** go in the release, not in shared `storage`: `view:cache` first deletes every compiled view.
 - **What `optimize` misses.** It stops on a bad config file or a double route name. A view with broken PHP, or a package's own step that fails, still ends as "DONE". Only the health check and visitors would find those.
+- **A failed step after a migration** does not undo the migration, as for Rust and Go.
 
 ## 5. Changing the version of a live site
 

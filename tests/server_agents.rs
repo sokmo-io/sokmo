@@ -599,3 +599,62 @@ async fn an_agent_switch_cannot_overtake_an_environment_write(app: Application) 
     assert!(saved.agent_error.unwrap().contains("site changes"));
     Ok(())
 }
+
+/// The panel does not offer PHP yet. Should such a site exist, an older agent must get nothing of it.
+#[laravel::test]
+async fn php_sites_need_agent_0_13(app: Application) -> laravel::Result<()> {
+    use app::jobs::RunDeployment;
+    use app::models::{Deployment, DeploymentStatus, DeploymentStep, Runtime};
+
+    let _queue = laravel::queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    let (mut site, _, deployment, _) = support::queued_deploy(&app).await?;
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    install_agent(&mut server).await?;
+    assert!(server.required_agent().await? < (0, 13, 0));
+    update!(site { runtime: Runtime::Php }).await?;
+    assert_eq!(server.required_agent().await?, (0, 13, 0));
+
+    runner.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout("sokmo-agent 0.12.0 protocol 1 configured"),
+    );
+    app.job(SetUpSite { site: site.clone() }).await;
+    assert!(runner.keys().is_empty(), "{:?}", runner.keys());
+
+    app.job(RunDeployment {
+        deployment: deployment.clone(),
+    })
+    .await;
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Failed);
+    let steps = deployment.steps().order_by(DeploymentStep::position).get().await?;
+    assert!(
+        steps[0].output.contains("sokmo-agent 0.13.0 or later"),
+        "{}",
+        steps[0].output
+    );
+
+    update!(site {
+        setup_status: SetupStatus::Ok,
+        environment_id: laravel::str::uuid(),
+        environment_pending_at: laravel::now(),
+        environment_claimed: false,
+        environment_restart: false,
+    })
+    .await?;
+    app.job(support::environment_job(&site).await?).await;
+    let error = Site::find_or_fail(site.id).await?.environment_error;
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|error| error.contains("sokmo-agent 0.13.0 or later")),
+        "{error:?}"
+    );
+    assert!(
+        runner.keys().iter().all(|key| key.starts_with("agent.")),
+        "{:?}",
+        runner.keys()
+    );
+    Ok(())
+}

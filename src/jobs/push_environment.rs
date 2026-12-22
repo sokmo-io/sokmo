@@ -173,6 +173,7 @@ async fn apply(remote: &dyn Remote, site: &mut Site, outcome: &mut Outcome) -> R
         .connect(&server)
         .await
         .map_err(|_| "Could not connect to the server. Check SSH and retry.")?;
+    Box::pin(agent_updates::ready_for(&connection, &mut server, site)).await?;
     if site.environment_restart && connection.agent() {
         let version = agent_updates::keep_current_now(&connection, &mut server, agent::ENVIRONMENT_AGENT).await;
         if !matches!(version, Ok(Some(v)) if v >= agent::ENVIRONMENT_AGENT) || server.agent_update_error.is_some() {
