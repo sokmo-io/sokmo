@@ -1,0 +1,54 @@
+// @vitest-environment happy-dom
+import { act, type ReactNode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+
+import About from '@/pages/Settings/About';
+import type { AboutPageProps } from '@/types/pages';
+
+type Options = Record<'onError' | 'onNetworkError' | 'onHttpException', () => void>;
+const { put, optimistic, notify } = vi.hoisted(() => {
+    const put = vi.fn();
+    return { put, optimistic: vi.fn(() => ({ put })), notify: vi.fn() };
+});
+vi.mock('@inertiajs/react', () => ({
+    router: { optimistic },
+    useForm: () => ({ processing: false }),
+    usePage: () => ({ props: { panel_version: '0.1.0' } }),
+}));
+vi.mock('@/lib/toasts', async (original) => ({ ...(await original<object>()), notify }));
+vi.mock('@/layouts/SettingsLayout', () => ({ SettingsLayout: ({ children }: { children: ReactNode }) => children }));
+vi.mock('@/components/PanelUpdate', () => ({ usePanelUpdate: () => ({ update: null, active: false, away: false }) }));
+
+const updates = {
+    release: null,
+    checked_at: null,
+    check_error: null,
+    check_daily: true,
+    updater_installed: true,
+    last: null,
+};
+
+let root: Root;
+beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    root = createRoot(document.body.appendChild(document.createElement('div')));
+    act(() => root.render(<About updates={updates} />));
+});
+afterEach(() => {
+    act(() => root.unmount());
+    document.body.replaceChildren();
+    vi.clearAllMocks();
+    vi.unstubAllGlobals();
+});
+
+it('moves the daily check at once, and says so when it could not be saved', () => {
+    act(() => document.querySelector<HTMLElement>('[role=switch]')!.click());
+    const change = (optimistic.mock.calls as unknown as [[(props: AboutPageProps) => AboutPageProps]])[0][0];
+    expect(change({ updates })).toEqual({ updates: { ...updates, check_daily: false } });
+    const [url, data, options] = put.mock.calls[0] as [string, object, Options];
+    expect([url, data]).toEqual(['/settings/about/checks', { check_daily: false }]);
+    expect(notify).not.toHaveBeenCalled();
+    options.onNetworkError();
+    expect(notify).toHaveBeenCalledWith('error', expect.stringContaining('back where it was'));
+});

@@ -236,6 +236,11 @@
         animation: pulse-dot 2s ease-in-out infinite;
     }
 }
+@keyframes page-in {
+    from {
+        opacity: 0.6;
+    }
+}
 @keyframes fade-in {
     from {
         opacity: 0;
@@ -989,9 +994,72 @@
 
     /* ---------------------------------------------------------------- pages */
 
-    /* Page changes: a 150 ms fade only, no movement (pages change tens of times a day). */
+    /*
+     * Page changes: a 150 ms fade only, no movement (pages change tens of
+     * times a day). It starts at 60%, the opacity of a page that waits for
+     * its successor, so there is never an empty frame between the two.
+     */
     .ui-page {
-        animation: fade-in 150ms var(--ease-out) both;
+        isolation: isolate;
+        animation: page-in 150ms var(--ease-out);
+        transition: opacity 150ms ease;
+    }
+    html[data-leaving] .ui-page {
+        opacity: 0.6;
+    }
+
+    /*
+     * The bar of a slow page change (lib/pageLoading.ts). One transition
+     * creeps towards 90% and slows down on the way; when the page is there the
+     * same transition goes on to the end from where it is, then the bar fades.
+     */
+    .ui-progress {
+        position: fixed;
+        inset: 0 0 auto;
+        width: 100%;
+        height: 2px;
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+        border: 0;
+        background: transparent;
+        pointer-events: none;
+        transition: opacity 200ms ease 200ms;
+    }
+    .ui-progress i {
+        display: block;
+        height: 100%;
+        background: var(--color-mark);
+        transform: translateX(calc(-10% * var(--motion)));
+        transition:
+            transform 10s cubic-bezier(0.1, 0.7, 0.2, 1),
+            opacity 150ms ease;
+        @starting-style {
+            opacity: var(--motion);
+            transform: translateX(calc(-100% * var(--motion)));
+        }
+    }
+    .ui-progress[data-done] {
+        opacity: 0;
+    }
+    .ui-progress[data-done] i {
+        transform: none;
+        transition-duration: 200ms;
+        transition-timing-function: var(--ease-out);
+    }
+
+    /* ---------------------------------------------------------------- skeletons */
+
+    /* The space is there at once; the bar itself shows only when the wait is longer than a moment. */
+    .ui-skeleton {
+        animation:
+            fade-in 200ms var(--ease-out) 300ms backwards,
+            skeleton 1.8s var(--ease-in-out) 500ms infinite;
+    }
+    @keyframes skeleton {
+        50% {
+            opacity: 0.55;
+        }
     }
 
     /* ---------------------------------------------------------------- rows */
@@ -1253,6 +1321,9 @@
         .ui-art-orbit {
             animation: none;
         }
+        .ui-skeleton {
+            animation: fade-in 200ms var(--ease-out) 300ms backwards;
+        }
         .ui-meter,
         .ui-chevron,
         .ui-cell {
@@ -1282,6 +1353,7 @@
  */
 html[data-input='keyboard'] .ui-page {
     animation: none;
+    transition: none;
 }
 html[data-input='keyboard'] .ui-popover,
 html[data-input='keyboard'] .ui-dialog,

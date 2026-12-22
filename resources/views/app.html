@@ -24,6 +24,10 @@
             })();
         </script>
 
+        {# Before the scripts, so the first text is already in the panel's font and nothing moves. #}
+        {% for font in panel_fonts() %}
+        <link rel="preload" as="font" type="font/woff2" href="{{ font }}" crossorigin>
+        {% endfor %}
         {{ vite_react_refresh() }}
         {{ vite("resources/js/app.tsx", "resources/js/pages/" ~ page.component ~ ".tsx") }}
         {{ inertia_head }}

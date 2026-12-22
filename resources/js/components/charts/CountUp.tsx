@@ -21,11 +21,14 @@ export function CountUp({
     const seen = useSeen(ref);
     const shown = useCountUp(value, seen, ref);
     const final = format(value);
+    let text = shown === value ? final : format(shown);
+    // On its way a number may need more characters than at the end: "97.0" before "100", "999" before "1K".
+    if (text.length > final.length) text = text.replace(/\.\d+/, '');
+    if (text.length > final.length) text = final;
     return (
         <span ref={ref} className={className}>
-            <span aria-hidden="true" className="inline-block text-right" style={{ minWidth: `${final.length}ch` }}>
-                {shown === value ? final : format(shown)}
-            </span>
+            {/* As many characters as the final value all the way, so nothing beside it moves. */}
+            <span aria-hidden="true">{text.padStart(final.length, '\u00a0')}</span>
             <span className="sr-only">{final}</span>
         </span>
     );

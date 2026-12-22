@@ -9,6 +9,7 @@ import { Switch } from '@/components/SiteSettingsFields';
 import { Time } from '@/components/Time';
 import { Context, FormLayout } from '@/layouts/FormLayout';
 import { SettingsLayout } from '@/layouts/SettingsLayout';
+import { notify } from '@/lib/toasts';
 import type { AboutPageProps, PanelUpdates } from '@/types/pages';
 
 const CHECKS = '/settings/about/checks';
@@ -53,6 +54,23 @@ function Updates({ updates }: { updates: PanelUpdates }) {
     const { panel_version } = usePage().props;
     const { update, active, away } = usePanelUpdate(updates.last);
     const check = useForm({});
+    /** Only a setting of the panel, so the switch moves at once and goes back if it could not be saved. */
+    function checkDaily(check_daily: boolean) {
+        const undone = () => void notify('error', 'Couldn’t save this. The switch is back where it was.');
+        router
+            .optimistic<AboutPageProps>(({ updates }) => ({ updates: updates && { ...updates, check_daily } }))
+            .put(
+                CHECKS,
+                { check_daily },
+                {
+                    preserveScroll: true,
+                    showProgress: false,
+                    onError: undone,
+                    onNetworkError: undone,
+                    onHttpException: undone,
+                },
+            );
+    }
     const { release } = updates;
     // An older failure says nothing once a newer version is out or runs.
     const failed = update?.status === 'failed' && update.to_version === release?.version;
@@ -110,7 +128,7 @@ function Updates({ updates }: { updates: PanelUpdates }) {
                         label="Look for a new version every day"
                         description="Sokmo asks GitHub for its newest release. Nothing about your servers or sites is sent, and nothing installs by itself."
                         checked={updates.check_daily}
-                        onChange={(check_daily) => router.put(CHECKS, { check_daily }, { preserveScroll: true })}
+                        onChange={checkDaily}
                     />
                 </div>
             </Card>

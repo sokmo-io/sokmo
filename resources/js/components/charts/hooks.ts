@@ -88,7 +88,8 @@ export function useCountUp(value: number, run: boolean, ref: RefObject<Element |
         let frame = 0;
         const start = performance.now();
         const tick = (now: number) => {
-            const t = Math.min(1, (now - start) / 280);
+            // The first frame can carry a time from before `start`.
+            const t = Math.min(1, Math.max(0, now - start) / 280);
             // cubic-bezier(0.23, 1, 0.32, 1), approximated: a quint ease-out.
             const eased = 1 - Math.pow(1 - t, 5);
             // Half a site is never up: a whole number stays whole on the way.

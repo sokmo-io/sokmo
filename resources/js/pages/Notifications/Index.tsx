@@ -35,6 +35,7 @@ import { useFlash } from '@/hooks/useFlash';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { usePermissions } from '@/hooks/usePermissions';
+import { useShownBusy } from '@/hooks/useShownBusy';
 import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
 import type {
@@ -413,7 +414,7 @@ function ChannelCard({ channel, eventTypes, types, label, canManage, onTested }:
     const typeLabel = types.find((type) => type.value === channel.type)?.label ?? channel.type;
     const last = channel.last_delivery;
     const testAnswer = testFrom !== undefined && last && last.event === 'test' && last.id !== testFrom ? last : null;
-    const testWaiting = testFrom !== undefined && !testAnswer;
+    const testWaiting = useShownBusy(testFrom !== undefined && !testAnswer);
 
     function request(kind: 'test' | 'delete' | 'rotate') {
         const options = {
@@ -554,7 +555,7 @@ function ChannelCard({ channel, eventTypes, types, label, canManage, onTested }:
 
             <div aria-live="polite" className="flex flex-col gap-1 sm:pl-10">
                 {testWaiting ? (
-                    <p className="flex items-center gap-2 text-[12px] text-info-fg">
+                    <p className="flex min-h-[22px] items-center gap-2 text-[12px] text-info-fg">
                         <Spinner size={14} /> Test sent to the queue. Waiting for {typeLabel} to answer…
                     </p>
                 ) : testAnswer ? (

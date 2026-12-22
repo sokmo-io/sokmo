@@ -1,18 +1,20 @@
 import { HttpCancelledError } from '@inertiajs/core';
 
 import { panelJson, responseStatus } from './panelHttp';
-import { useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 
+const never = () => () => {};
+
+/** Known in the first render, so the passkey button does not push the page down a moment later. */
 export function usePasskeySupport() {
-    const [supported, setSupported] = useState(false);
-    useEffect(() => {
-        setSupported(
+    return useSyncExternalStore(
+        never,
+        () =>
             typeof PublicKeyCredential !== 'undefined' &&
-                typeof navigator.credentials?.create === 'function' &&
-                typeof navigator.credentials?.get === 'function',
-        );
-    }, []);
-    return supported;
+            typeof navigator.credentials?.create === 'function' &&
+            typeof navigator.credentials?.get === 'function',
+        () => false,
+    );
 }
 
 function decode(value: string) {

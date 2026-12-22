@@ -5,7 +5,9 @@ import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { TextInput } from '@/components/Field';
+import { Skeleton } from '@/components/Skeleton';
 import { Time } from '@/components/Time';
+import { cn } from '@/lib/cn';
 import { checkDomain } from '@/lib/validate';
 import rust from '../../../ops/github-actions/deploy-rust.yml?raw';
 import go from '../../../ops/github-actions/deploy-go.yml?raw';
@@ -60,9 +62,11 @@ export function useLookup<T>(path: string | null, delay = 0) {
             controller.abort();
         };
     }, [path, delay, attempt]);
-    const current = answer?.path === path && answer?.attempt === attempt ? answer : undefined;
+    const last = answer?.path === path ? answer : undefined;
+    const current = last?.attempt === attempt ? last : undefined;
     return {
-        data: current?.data,
+        // The last answer to the same question stays while it is asked again.
+        data: last?.data,
         error: current?.error,
         loading: !!path && !current,
         retry: useCallback(() => setAttempt((n) => n + 1), []),
@@ -106,7 +110,10 @@ export function RepositoryPicker({ choose }: { choose: (repo: Repository) => voi
             document.removeEventListener('visibilitychange', returned);
         };
     }, [retry]);
-    const matches = data?.repositories.filter((repo) =>
+    // A refresh asks at another address, so the list on screen is kept here.
+    const [shown, setShown] = useState(data);
+    if (data && data !== shown) setShown(data);
+    const matches = shown?.repositories.filter((repo) =>
         repo.full_name.toLowerCase().includes(search.trim().toLowerCase()),
     );
     return (
@@ -120,20 +127,7 @@ export function RepositoryPicker({ choose }: { choose: (repo: Repository) => voi
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                 />
-                {loading && (
-                    // Row-shaped placeholders while GitHub answers; the text stays for screen readers.
-                    <div role="status" className="flex flex-col gap-2">
-                        <span className="sr-only">Loading repositories…</span>
-                        {[0, 1, 2].map((row) => (
-                            <span
-                                key={row}
-                                aria-hidden="true"
-                                className="h-11 animate-pulse rounded-md border border-line bg-subtle motion-reduce:animate-none"
-                                style={{ animationDelay: `${row * 120}ms` }}
-                            />
-                        ))}
-                    </div>
-                )}
+                {loading && !shown && <RepositoriesLoading />}
                 {error && (
                     <GitHubError
                         status={error}
@@ -143,13 +137,17 @@ export function RepositoryPicker({ choose }: { choose: (repo: Repository) => voi
                         }}
                     />
                 )}
-                {matches && <RepositoryRows repositories={matches} choose={choose} />}
-                {data && (
+                {matches && (
+                    <div aria-busy={loading || undefined}>
+                        <RepositoryRows repositories={matches} choose={choose} />
+                    </div>
+                )}
+                {shown && (
                     <p>
                         Repository missing?{' '}
                         <a
                             className="text-fg underline underline-offset-2"
-                            href={data.settings_url}
+                            href={shown.settings_url}
                             target="_blank"
                             rel="noreferrer"
                             onClick={() => {
@@ -165,6 +163,30 @@ export function RepositoryPicker({ choose }: { choose: (repo: Repository) => voi
     );
 }
 
+const repositoryList = 'max-h-96 divide-y divide-line rounded-lg border border-line';
+
+/** As many rows as fit in the list, and the line under it. */
+function RepositoriesLoading() {
+    return (
+        <>
+            <div role="status" className={cn(repositoryList, 'overflow-hidden')}>
+                <span className="sr-only">Loading repositories…</span>
+                {Array.from({ length: 10 }, (_, row) => (
+                    <div key={row} className="flex items-center gap-2 px-3 py-3 pointer-coarse:min-h-11">
+                        <span className="font-mono">
+                            <Skeleton className={row % 3 === 1 ? 'w-28' : 'w-40'} />
+                        </span>
+                        <Skeleton className="ml-auto w-20" />
+                    </div>
+                ))}
+            </div>
+            <p className="flex items-center pointer-coarse:min-h-11">
+                <Skeleton className="w-64" />
+            </p>
+        </>
+    );
+}
+
 export function RepositoryRows({
     repositories,
     choose,
@@ -175,7 +197,7 @@ export function RepositoryRows({
     const [limit, setLimit] = useState(30);
     if (!repositories.length) return <p role="status">No matching repositories.</p>;
     return (
-        <div className="max-h-96 divide-y divide-line overflow-y-auto rounded-lg border border-line">
+        <div className={cn(repositoryList, 'overflow-y-auto')}>
             {repositories.slice(0, limit).map((repo) => (
                 <button
                     key={repo.full_name}
@@ -225,7 +247,7 @@ export function DnsHelp({
     return (
         <div className="flex flex-col items-start gap-2 text-xs text-fg-muted">
             <div role="status" className="w-full [overflow-wrap:anywhere]">
-                {loading && 'Checking DNS…'}
+                {loading && !data && 'Checking DNS…'}
                 {error && (
                     <>
                         Couldn’t check DNS.

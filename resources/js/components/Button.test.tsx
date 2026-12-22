@@ -41,7 +41,7 @@ afterEach(() => {
 it('is busy at once, but shows no spinner for quick work', () => {
     show(true);
     expect(button().getAttribute('aria-busy')).toBe('true');
-    wait(90);
+    wait(290);
     expect(spins()).toBe(false);
     show(false);
     wait(1000);
@@ -51,7 +51,7 @@ it('is busy at once, but shows no spinner for quick work', () => {
 
 it('keeps the spinner for half a second and ignores presses until it stops', () => {
     show(true);
-    wait(110);
+    wait(310);
     expect(spins()).toBe(true);
     button().click();
     show(false);
@@ -68,7 +68,7 @@ it('keeps the spinner for half a second and ignores presses until it stops', () 
 it('keeps its name and its place for focus while it works', () => {
     button().focus();
     show(true);
-    wait(110);
+    wait(310);
     expect(button().textContent).toBe('Save');
     expect(button().disabled).toBe(false);
     expect(document.activeElement).toBe(button());
