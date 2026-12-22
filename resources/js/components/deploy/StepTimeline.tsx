@@ -69,7 +69,7 @@ export function StepTimeline({ steps, deploymentId, onSelect, hasLog }: Timeline
                         <span className="relative z-10 grid size-6 shrink-0 place-items-center rounded-full border border-line bg-panel max-lg:size-5">
                             <StepIcon state={state} size={16} />
                         </span>
-                        <span className="font-medium lg:mt-1.5 lg:whitespace-nowrap">{stepName(step)}</span>
+                        <span className="font-medium whitespace-nowrap lg:mt-1.5">{stepName(step)}</span>
                         <span
                             className={cn(
                                 'nums text-[11px] text-fg-muted max-lg:ml-auto',
