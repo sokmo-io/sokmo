@@ -6,6 +6,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import DeploymentShow from '@/pages/Deployments/Show';
+import ServerShow from '@/pages/Servers/Show';
 import SiteShow from '@/pages/Sites/Show';
 import Overview from '@/pages/Overview';
 import SitesIndex from '@/pages/Sites/Index';
@@ -16,6 +17,7 @@ import Authorize from '@/pages/OAuth/Authorize';
 import Notifications from '@/pages/Notifications/Index';
 import { DeployDialog, previewDeploy } from './deploy/DeployDialog';
 import { RepositoryPicker } from './SiteSource';
+import type { SiteShowPageProps } from '@/types/pages';
 
 const startPoll = vi.hoisted(() => vi.fn());
 const page = vi.hoisted(() => ({
@@ -268,7 +270,9 @@ function renderSite(
         removing?: boolean;
         removal_error?: string;
         environment_status?: 'pending' | 'applied';
+        server_unreachable?: boolean;
     } = {},
+    databaseHost?: SiteShowPageProps['database_host'],
 ) {
     act(() =>
         root.render(
@@ -294,6 +298,7 @@ function renderSite(
                 uptime_days={[{ date: '2026-12-21', percent: 100 }]}
                 latest_steps={[]}
                 database_choice={database}
+                database_host={databaseHost}
                 ssh_access={{
                     user: 'app',
                     host: '192.0.2.1',
@@ -496,6 +501,105 @@ it('polls the list for removing sites and shows the outcome', () => {
     expect(document.body.textContent).toContain('SSH failed');
     act(() => root.render(<SitesIndex sites={[]} />));
     expect(document.body.textContent).not.toContain('Store');
+});
+
+function type(input: HTMLInputElement, value: string) {
+    act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+}
+
+function renderServer(unreachable: boolean, sites: number) {
+    page.url = '/servers/web';
+    act(() =>
+        root.render(
+            <ServerShow
+                server={{
+                    id: 'web',
+                    name: 'web-1',
+                    project_id: 'p',
+                    ip_address: '192.0.2.1',
+                    ssh_port: 22,
+                    ssh_user: 'sokmo',
+                    console_access: false,
+                    switching_agent: false,
+                    agent_error: null,
+                    tuning_error: null,
+                    reboot_window: false,
+                    postgres_restart_pending: false,
+                    provider: 'custom',
+                    role: 'app_database',
+                    size_label: null,
+                    status: 'ready',
+                    provision_step: 8,
+                    provision_started: true,
+                    host_key_fingerprint: 'SHA256:abc',
+                    unreachable_since: unreachable ? '2026-12-22T04:00:00Z' : undefined,
+                    metrics_error: unreachable ? 'SSH timed out' : undefined,
+                    created_at: '2026-12-01T00:00:00Z',
+                }}
+                steps={[]}
+                sites={Array.from({ length: sites }, (_, i) => ({
+                    id: `s${i}`,
+                    name: `Site ${i}`,
+                    domain: `site-${i}.test`,
+                    runtime: 'rust' as const,
+                    status: 'down' as const,
+                }))}
+                databases={[]}
+                panel_ip_missing={false}
+                can_manage
+            />,
+        ),
+    );
+}
+
+it('takes an unreachable server off with its sites only after its exact name', () => {
+    const remove = vi.spyOn(router, 'delete').mockImplementation(() => {});
+    renderServer(true, 7);
+    click('Remove server');
+    const dialog = document.querySelector('dialog[open]')!;
+    expect(dialog.textContent).toContain('Only the records in Sokmo go.');
+    expect(dialog.textContent).toContain('7 sites');
+    expect(dialog.textContent).toContain('site-4.test');
+    expect(dialog.textContent).not.toContain('site-5.test');
+    expect(dialog.textContent).toContain('and 2 other sites');
+    const input = dialog.querySelector<HTMLInputElement>('input')!;
+    const submit = dialog.querySelector<HTMLButtonElement>('button[type=submit]')!;
+    type(input, 'web');
+    expect(submit.disabled).toBe(true);
+    type(input, 'web-1');
+    act(() => submit.click());
+    expect(remove).toHaveBeenCalledWith('/servers/web', expect.objectContaining({ data: { confirmation: 'web-1' } }));
+});
+
+it('keeps a reachable server while it has sites', () => {
+    renderServer(false, 1);
+    const button = Array.from(document.querySelectorAll('button')).find((item) => item.textContent === 'Remove server');
+    expect(button!.disabled).toBe(true);
+    expect(document.body.textContent).toContain('Move or remove its site first.');
+});
+
+it('says what stays when a site or its database server does not answer', () => {
+    page.url = '/sites/shop?tab=settings';
+    renderSite('local', { server_unreachable: true });
+    click('Delete site');
+    let dialog = document.querySelector('dialog[open]')!;
+    expect(dialog.textContent).toContain('only the record in Sokmo goes');
+    expect(dialog.querySelector('input[type=checkbox]')).toBeNull();
+    act(() => root.unmount());
+    root = createRoot(document.body.appendChild(document.createElement('div')));
+    renderSite(
+        'server',
+        {},
+        { id: 'db', name: 'db-1', database: 'site_1', network: 'private', restart_required: false, unreachable: true },
+    );
+    click('Delete site');
+    dialog = document.querySelector('dialog[open]')!;
+    expect(dialog.textContent).toContain('db-1 does not answer, so the database and its user stay on that server.');
+    expect(dialog.textContent).toContain('/home/app/shop');
+    expect(dialog.querySelector('input[type=checkbox]')).toBeNull();
 });
 
 it.each(['local', 'server', 'none'] as const)('confirms and retries site deletion with a %s database', (database) => {

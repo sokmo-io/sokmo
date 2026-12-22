@@ -239,6 +239,7 @@ export interface SiteDetail {
     server_id?: PublicId;
     server_name?: string;
     server_ip?: string;
+    server_unreachable?: boolean;
     release_sha?: string | null;
     response_ms?: number | null;
     setup_status?: SetupStatus;
@@ -370,7 +371,11 @@ export interface AuditMeta {
     previous_name?: string;
     restart?: boolean;
     restarted?: boolean;
-    database?: 'dropped' | 'kept' | 'none';
+    database?: 'dropped' | 'kept' | 'left' | 'none';
+    /** Only the panel’s records went, because the server did not answer. */
+    panel_only?: boolean;
+    sites?: number;
+    server?: string;
     method?: string;
     redirect_host?: string;
     grant_scope?: string;

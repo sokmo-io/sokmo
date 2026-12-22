@@ -129,6 +129,7 @@ export interface SiteShowPageProps {
         database: string;
         network: 'private' | 'public' | null;
         restart_required: boolean;
+        unreachable?: boolean;
     } | null;
     queue_status?: QueueStatus | null;
     worker_states?: string[] | null;

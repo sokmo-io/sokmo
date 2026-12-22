@@ -6,7 +6,7 @@ import { ActionBar } from '@/components/ActionBar';
 import { Field, Select, TextInput } from '@/components/Field';
 import { router, useHttp, usePage, useForm, Link } from '@inertiajs/react';
 import { commandFor, handoff, type InstallCommand } from '@/lib/installCommand';
-import { useRef, useEffect, useState, type ReactNode } from 'react';
+import { useRef, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 
 import { ConfirmButton, CopyButton, RestartPostgresButton } from '@/components/Actions';
 import { Badge, StateLabel } from '@/components/Badge';
@@ -451,7 +451,7 @@ export default function ServersShow({
                         <p className="[overflow-wrap:anywhere]">{server.metrics_error}</p>
                     </div>
                     {canManage && (
-                        <a className="underline" href="#remove-server">
+                        <a className="inline-flex items-center underline" href="#remove-server">
                             Remove server
                         </a>
                     )}
@@ -907,13 +907,24 @@ export default function ServersShow({
                                 </h3>
                                 <p className="text-[12.5px] text-fg-muted">
                                     {databases.length > 0
-                                        ? 'Move or remove the hosted databases first.'
-                                        : sites.length > 0
-                                          ? `Move or remove its ${sites.length === 1 ? 'site' : plural(sites.length, 'site')} first.`
-                                          : 'Sokmo forgets the server, its setup record and metrics. The server itself keeps running until you delete it at its provider.'}
+                                        ? server.unreachable_since
+                                            ? 'Remove the sites that keep their database here first.'
+                                            : 'Move or remove the hosted databases first.'
+                                        : server.unreachable_since
+                                          ? 'This server does not answer. You can take it off the panel, with any sites on it.'
+                                          : sites.length > 0
+                                            ? `Move or remove its ${sites.length === 1 ? 'site' : plural(sites.length, 'site')} first.`
+                                            : 'Sokmo forgets the server, its setup record and metrics. The server itself keeps running until you delete it at its provider.'}
                                 </p>
                             </div>
-                            <RemoveServerButton server={server} disabled={sites.length > 0 || databases.length > 0} />
+                            {server.unreachable_since ? (
+                                <ForgetServer server={server} sites={sites} disabled={databases.length > 0} />
+                            ) : (
+                                <RemoveServerButton
+                                    server={server}
+                                    disabled={sites.length > 0 || databases.length > 0}
+                                />
+                            )}
                         </div>
                     )}
                 </Card>
@@ -2200,6 +2211,88 @@ function RemoveServerButton({ server, disabled }: { server: ServerDetail; disabl
             >
                 Remove server
             </ConfirmButton>
+        </div>
+    );
+}
+
+const NAMED_SITES = 5;
+
+/** Takes a server that stopped answering off the panel, together with its sites. */
+function ForgetServer({ server, sites, disabled }: { server: ServerDetail; sites: SiteUnit[]; disabled: boolean }) {
+    const pageErrors = usePage().props.errors as Record<string, string | undefined> | undefined;
+    const [open, setOpen] = useState(false);
+    const form = useForm({ confirmation: '' });
+    const errors = form.errors as Record<string, string | undefined>;
+    const confirmed = form.data.confirmation === server.name;
+
+    function close() {
+        setOpen(false);
+        form.reset();
+        form.clearErrors();
+    }
+    function submit(event: FormEvent) {
+        event.preventDefault();
+        if (!confirmed || form.processing) return;
+        form.delete(`/servers/${server.id}`);
+    }
+
+    return (
+        <div className="flex flex-col items-start gap-2.5">
+            {!open && <FormAlert title="Couldn’t remove it" messages={[pageErrors?.server]} />}
+            <Button variant="danger" disabled={disabled} onClick={() => setOpen(true)}>
+                Remove server
+            </Button>
+            <Dialog
+                open={open}
+                locked={form.processing}
+                onClose={close}
+                title={`Remove ${server.name} from Sokmo?`}
+                description="Only the records in Sokmo go. If this server still runs, its sites, databases and keys stay on it."
+            >
+                <form
+                    className="grid gap-3 text-ui [overflow-wrap:anywhere]"
+                    onSubmit={submit}
+                    aria-busy={form.processing}
+                >
+                    {sites.length > 0 && (
+                        <div>
+                            <p>{plural(sites.length, 'site')} on this server will go too, with all history:</p>
+                            <ul className="mt-1 list-disc space-y-1 pl-4">
+                                {sites.slice(0, NAMED_SITES).map((site) => (
+                                    <li key={site.id}>{site.domain}</li>
+                                ))}
+                                {sites.length > NAMED_SITES && (
+                                    <li>and {plural(sites.length - NAMED_SITES, 'other site')}</li>
+                                )}
+                            </ul>
+                        </div>
+                    )}
+                    <Field label={`Type ${server.name} to confirm`}>
+                        {({ id }) => (
+                            <TextInput
+                                id={id}
+                                data-autofocus
+                                value={form.data.confirmation}
+                                autoComplete="off"
+                                disabled={form.processing}
+                                onChange={(event) => form.setData('confirmation', event.target.value)}
+                            />
+                        )}
+                    </Field>
+                    <FormAlert messages={[errors.confirmation, errors.server]} />
+                    <ActionBar cancel={close} busy={form.processing}>
+                        <Button
+                            type="submit"
+                            variant="destructive"
+                            disabled={!confirmed || form.processing}
+                            loading={form.processing}
+                            loadingText="Removing…"
+                        >
+                            Remove server
+                        </Button>
+                    </ActionBar>
+                </form>
+            </Dialog>
         </div>
     );
 }

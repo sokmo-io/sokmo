@@ -52,7 +52,7 @@ impl RemoveSite {
         self.finish(Err(reason), false).await
     }
 
-    async fn finish(&self, result: Result<(), &'static str>, claimed: bool) -> laravel::Result<()> {
+    async fn finish(&self, result: Result<bool, &'static str>, claimed: bool) -> laravel::Result<()> {
         let failed = db::transaction(async |_| {
             let Some(mut site) = Site::query()
                 .filter(Site::id.eq(self.site_id) & Site::removal_id.eq(self.removal_id))
@@ -63,13 +63,17 @@ impl RemoveSite {
             else {
                 return Ok(None);
             };
-            if let Err(reason) = result {
-                Self::record_failure(&mut site, reason).await?;
-                return Ok(Some((site, reason)));
-            }
+            let left = match result {
+                Ok(left) => left,
+                Err(reason) => {
+                    Self::record_failure(&mut site, reason).await?;
+                    return Ok(Some((site, reason)));
+                }
+            };
 
             let database = match site.database.as_str() {
                 "none" => "none",
+                _ if left => "left",
                 _ if site.drop_database => "dropped",
                 _ => "kept",
             };
@@ -115,7 +119,8 @@ impl RemoveSite {
     }
 }
 
-async fn remove(remote: &dyn Remote, site: &Site) -> Result<(), &'static str> {
+/// Returns whether the database and its access were left on a server that does not answer.
+async fn remove(remote: &dyn Remote, site: &Site) -> Result<bool, &'static str> {
     let mut app = Server::query()
         .filter(Server::id.eq(site.server_id) & Server::team_id.eq(site.team_id))
         .first_or_fail()
@@ -137,17 +142,21 @@ async fn remove(remote: &dyn Remote, site: &Site) -> Result<(), &'static str> {
     if !matches!(version, Ok(Some(v)) if v >= agent::REMOVE_SITE_AGENT) || app.agent_update_error.is_some() {
         return Err("Removal requires a configured sokmo-agent 0.9.0 or later. Check the server page and retry.");
     }
+    let mut left = false;
     if site.database_server_id.is_some() {
         let host = databases::host(site)
             .await
             .map_err(|_| "Could not load the database server. Check the server and retry.")?;
-        let db = remote
-            .connect(&host)
-            .await
-            .map_err(|_| "Could not connect to the database server. Check SSH and retry.")?;
-        databases::revoke(&db, site, site.drop_database)
-            .await
-            .map_err(|_| "Could not revoke database access. Check the database server and retry.")?;
+        left = host.unreachable_since().is_some() && !site.drop_database;
+        if !left {
+            let db = remote
+                .connect(&host)
+                .await
+                .map_err(|_| "Could not connect to the database server. Check SSH and retry.")?;
+            databases::revoke(&db, site.database_identity(), site.drop_database)
+                .await
+                .map_err(|_| "Could not revoke database access. Check the database server and retry.")?;
+        }
     }
     let flag = if site.drop_database && site.database == "local" {
         " --drop-database"
@@ -164,5 +173,5 @@ async fn remove(remote: &dyn Remote, site: &Site) -> Result<(), &'static str> {
     commands::require(&connection, &command)
         .await
         .map_err(|_| "Could not remove the site on its server. Check the agent and retry.")?;
-    Ok(())
+    Ok(left)
 }

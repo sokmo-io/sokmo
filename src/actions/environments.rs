@@ -335,7 +335,7 @@ pub(crate) async fn replace_database_url(remote: &dyn Remote, site: &mut Site) -
         if claimed.ssh_keys_version > claimed.ssh_keys_synced_version {
             super::site_keys::sync(remote, &claimed).await?;
         }
-        databases::revoke(&connection, &claimed, false).await
+        databases::revoke(&connection, claimed.database_identity(), false).await
     }
     .await;
     *site = db::transaction(async |_| {

@@ -141,6 +141,7 @@ const verbs: Record<string, Verb> = {
     'server.root_key.add': verb('added an SSH key to root on', 'add an SSH key to root on'),
     'server.provision': verb('provisioned', 'provision'),
     'server.connect.expire': verb('removed the unused draft', 'remove the unused draft'),
+    'database.revoke': verb('closed the database access of', 'close the database access of'),
     'server.delete': verb('removed the server', 'remove the server'),
     'server.host_key.pin': verb('verified the host key of', 'verify the host key of'),
     'server.host_key.reset': verb('removed the host key of', 'remove the host key of'),
@@ -254,7 +255,19 @@ function sentence(entry: AuditEntry): string {
     if (entry.action === 'site.delete' && entry.result === 'started') {
         return `started removing the site ${target}.`;
     }
+    if (entry.action === 'server.delete' && entry.meta?.panel_only) {
+        const sites = entry.meta.sites === 1 ? 'its site' : plural(entry.meta.sites ?? 0, 'site');
+        return `removed the server ${target} and ${sites} from the panel only.`;
+    }
+    if (entry.action === 'database.revoke' && entry.meta?.server) {
+        return kind === 'failed'
+            ? `couldn’t close the database access of ${target} on ${entry.meta.server}. Its database user may still be there.`
+            : `closed the database access of ${target} on ${entry.meta.server}.`;
+    }
     if (entry.action === 'site.delete' && entry.result === 'succeeded') {
+        if (entry.meta?.panel_only) return `removed the site ${target} from the panel only.`;
+        if (entry.meta?.database === 'left')
+            return `removed the site ${target}. Its database stays on a server that did not answer.`;
         if (entry.meta?.database === 'dropped') return `removed the site ${target} and deleted its database and role.`;
         if (entry.meta?.database === 'kept')
             return `removed the site ${target} and kept its database with access revoked.`;

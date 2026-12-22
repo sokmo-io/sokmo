@@ -23,6 +23,11 @@ down after that gets its own alert. Nothing is sent when the panel itself is off
 and `SOKMO_NETWORK_CHECK` sets the addresses it tries. Channels that already hear about a down site or a low disk get
 these messages too. A server that is back shows within five minutes instead of up to thirty.
 
+A server that no longer answers can now leave the panel together with its sites, after you type its name. Before, a
+server deleted at its provider stayed in the list forever. Only the records in Sokmo go; nothing connects to that server.
+A single site can be removed the same way, also when only its database server is gone. If the database server still
+answers, Sokmo closes the site's access there and keeps the database.
+
 Automatic security updates no longer restart the panel's own workers in the middle of a deploy or server setup.
 
 If the panel install or a server setup is cut off while packages unpack, running it again now repairs them and carries on.
