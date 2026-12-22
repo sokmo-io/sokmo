@@ -1442,6 +1442,11 @@ fn phrase(action: &str) -> Option<(&'static str, &'static str)> {
         "incident.open" => ("opened an incident on", "open an incident on"),
         "status_page.create" => ("created the status page", "create the status page"),
         "status_page.delete" => ("deleted the status page", "delete the status page"),
+        "status_page.domain.remove" => (
+            "removed the domain of the status page",
+            "remove the domain of the status page",
+        ),
+        "status_page.domain.set" => ("set the domain of the status page", "set the domain of the status page"),
         "status_page.publish" => ("published the status page", "publish the status page"),
         "status_page.unpublish" => ("unpublished the status page", "unpublish the status page"),
         "status_page.update" => ("changed the status page", "change the status page"),

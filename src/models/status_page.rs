@@ -1,3 +1,5 @@
+use std::net::IpAddr;
+
 use laravel::auth::{Access, policy};
 use laravel::db::Json;
 use laravel::model::{BelongsTo, model};
@@ -41,6 +43,19 @@ pub struct StatusPage {
     /// An open incident shows even when this is off.
     #[default]
     pub show_past_incidents: bool,
+    /// The page's own domain. It serves this page and nothing else.
+    pub domain: Option<String>,
+    #[default]
+    pub domain_state: DomainState,
+    /// Where the domain pointed at the last check.
+    #[default]
+    pub domain_addresses: Json<Vec<IpAddr>>,
+    pub domain_set_at: Option<Timestamp>,
+    pub domain_checked_at: Option<Timestamp>,
+    /// Since when a certificate can be made: the record is right and the page is public.
+    pub domain_https_since: Option<Timestamp>,
+    /// Since when the page answers at `https://<domain>`. Visitors go there from then on.
+    pub domain_live_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 
@@ -53,6 +68,29 @@ impl StatusPage {
     pub fn random_slug() -> String {
         laravel::str::random(12).to_lowercase()
     }
+
+    /// The page's own address, once visitors can use it.
+    pub fn own_address(&self) -> Option<String> {
+        let domain = self.domain.as_deref()?;
+        (self.published && self.domain_live_at.is_some()).then(|| format!("https://{domain}"))
+    }
+}
+
+/// What the panel saw when it last looked up a page's domain.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum DomainState {
+    /// Not looked up yet.
+    #[default]
+    Waiting,
+    /// There is no record.
+    Missing,
+    /// The record names another address.
+    Elsewhere,
+    /// The record names a proxy that passes visitors on to this panel.
+    Proxied,
+    /// The record names this panel.
+    Ready,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Enum)]

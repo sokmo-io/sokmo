@@ -27,7 +27,7 @@ pub async fn update(
         invalid!(published => "Add a site to the page first.");
     }
     status_pages::publish(&user, &mut status_page, input.published).await?;
-    status_page::forget(&status_page.slug).await?;
+    status_page::forget(&status_page.slug, status_page.domain.as_deref()).await?;
     let name = &status_page.name;
     inertia::flash(
         "success",

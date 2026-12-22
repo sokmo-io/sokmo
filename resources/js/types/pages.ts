@@ -40,7 +40,9 @@ import type {
     SiteStatus,
     SiteUnit,
     SiteIncident,
+    DnsTarget,
     StatusPageDetail,
+    StatusPageDomain,
     StatusPageImage,
     StatusPageRow,
     StatusSiteOption,
@@ -256,8 +258,15 @@ export interface ProjectShowPageProps {
     site_problems_total: number;
 }
 
+export interface UnreachableServer {
+    id: PublicId;
+    name: string;
+    since: Timestamp;
+}
+
 export interface SitesIndexPageProps {
     sites: SiteRow[];
+    unreachable_servers?: UnreachableServer[];
     project?: Project | null;
     /** Suggest projects: the first project holds many sites, and this person may move them. */
     projects_hint?: boolean;
@@ -586,6 +595,8 @@ export interface StatusPagesCreatePageProps {
 
 export interface StatusPagesEditPageProps {
     page: StatusPageFields & { id: string; published: boolean; images: StatusPageImage[] };
+    domain_status: StatusPageDomain | null;
+    record?: DnsTarget;
     /** The address before the slug, such as "https://panel.example.com/status/". */
     address: string;
     sites: StatusSiteOption[];
@@ -600,6 +611,8 @@ export interface StatusPagesShowPageProps {
     new_sites: StatusSiteOption[];
     can_manage: boolean;
     can_deploy: boolean;
+    /** Loads after the page. `null` for a page without its own domain. */
+    record?: DnsTarget | null;
 }
 
 export interface NotificationsIndexPageProps {

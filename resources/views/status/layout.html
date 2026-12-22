@@ -7,7 +7,7 @@
     {% if not frame.indexable %}<meta name="robots" content="noindex">{% endif %}
     {% block head %}{% endblock %}
     {% if frame.icon %}<link rel="icon" type="image/png" href="{{ frame.icon }}">{% endif %}
-    {% if frame.slug %}{{ vite(["resources/css/status-page.css", "resources/js/status-page.ts"]) }}{% else %}{{ vite("resources/css/status-page.css") }}{% endif %}
+    {% if frame.paths %}{{ vite(["resources/css/status-page.css", "resources/js/status-page.ts"]) }}{% else %}{{ vite("resources/css/status-page.css") }}{% endif %}
     {% if frame.style %}<style>{{ frame.style }}</style>{% endif %}
 </head>
 <body class="layout-{{ frame.layout }}{% if not frame.bars %} no-bars{% endif %}{% if not frame.uptime %} no-uptime{% endif %}">

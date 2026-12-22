@@ -217,9 +217,12 @@ export interface SiteRow {
     domain: string;
     favicon_url?: string;
     runtime: Runtime;
+    project_id: PublicId;
     server_name: string;
     server_id: PublicId;
     status: SiteStatus;
+    down_since?: Timestamp | null;
+    setup_failed?: boolean;
     release_sha?: string | null;
     /** The serving release’s commit message. */
     release_message?: string | null;
@@ -570,7 +573,32 @@ export interface StatusPageImage {
     clear_on_dark: boolean;
 }
 
+/** What the panel saw at the last look: no record, another address, a proxy, or this panel. */
+export type DomainState = 'waiting' | 'missing' | 'elsewhere' | 'proxied' | 'ready';
+
+/** A page's own domain. */
+export interface StatusPageDomain {
+    name: string;
+    state: DomainState;
+    /** Where it pointed at the last look. */
+    addresses: string[];
+    checked_at: Timestamp | null;
+    /** Since when the record is right and the page public. */
+    https_since: Timestamp | null;
+    /** Visitors use it now. */
+    live: boolean;
+}
+
+/** What a DNS record names to reach this panel. */
+export interface DnsTarget {
+    host: string | null;
+    addresses: string[];
+}
+
 export interface StatusPageDetail extends Omit<StatusPageRow, 'sites'> {
+    json_url: string;
+    badge_url: string;
+    domain: StatusPageDomain | null;
     indexable: boolean;
     sites: (Omit<StatusSiteChoice, 'group'> & { domain: string; state: PublicState; uptime_percent: number | null })[];
 }

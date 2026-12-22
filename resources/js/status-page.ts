@@ -80,9 +80,12 @@ function keep(shown: HTMLElement, fresh: HTMLElement): void {
 
 async function refresh(): Promise<void> {
     last = Date.now();
-    const response = await fetch(location.pathname + location.search, { credentials: 'omit' }).catch(() => null);
-    if (response?.status === 404) {
-        // It was taken offline: show what a new visitor sees.
+    const response = await fetch(location.pathname + location.search, {
+        credentials: 'omit',
+        redirect: 'manual',
+    }).catch(() => null);
+    if (response?.status === 404 || response?.type === 'opaqueredirect') {
+        // It was taken offline or moved to its own domain: show what a new visitor sees.
         location.reload();
         return;
     }
