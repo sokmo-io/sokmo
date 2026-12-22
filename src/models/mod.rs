@@ -4,6 +4,8 @@ mod backup;
 mod connect_token;
 mod daemon;
 mod deployment;
+mod digitalocean_account;
+mod droplet;
 mod github_app;
 mod health_check;
 mod oauth;
@@ -37,6 +39,8 @@ pub use daemon::{Daemon, DaemonKind, DaemonStatus};
 pub use deployment::{
     Deployment, DeploymentFactory, DeploymentPolicy, DeploymentStatus, DeploymentStep, StepStatus, Trigger,
 };
+pub use digitalocean_account::{ApiToken, DigitaloceanAccount, DigitaloceanAccountPolicy};
+pub use droplet::{Droplet, DropletProblem, DropletState};
 pub use github_app::{GitHubApp, GitHubAppPolicy, GitHubDelivery, PendingBuild};
 pub use health_check::{HealthCheck, PULSE_LENGTH, PULSE_STRIP_LENGTH, UPTIME_DAYS};
 pub use oauth::{OAuthClient, OAuthCode, OAuthGrant, OAuthToken};

@@ -50,6 +50,9 @@ six digits of a sign-in code, which share the width of a phone.
 - What shows on hover must also be there without a mouse: visible, or in a menu.
 - A card that sits in columns of different widths asks for its own width (`@container`), not the window's.
 - Running text gets `prose-width`, about 75 characters on a line.
+- Rows with the same few values are a `DataTable`. Its column list sets the widths, so long content never moves a
+  column. In a narrow card the cells stack under the name and the column names become a line of sort buttons. The
+  column names stay in place while the page scrolls, except on a phone. A list the server sends in pages does not sort.
 - On a low screen, such as a phone on its side, only the tabs stay in place.
 
 It runs in Chrome with an emulated finger. It does not replace a look at a real phone or at Safari.

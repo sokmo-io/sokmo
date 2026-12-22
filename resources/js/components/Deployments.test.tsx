@@ -111,10 +111,10 @@ it('keeps waiting and running deploys apart and polls only while there are some'
     const finished = deploy('done', 'succeeded', { serving: true, duration_ms: 31_000 });
     show({ active: [deploy('run', 'running'), deploy('wait', 'queued')], deployments: [finished] });
 
-    const lists = Array.from(document.querySelectorAll('ol'), (list) =>
-        Array.from(list.querySelectorAll('a'), (link) => link.getAttribute('href')),
+    const tables = Array.from(document.querySelectorAll('table'), (table) =>
+        Array.from(table.querySelectorAll('a'), (link) => link.getAttribute('href')),
     );
-    expect(lists).toEqual([['/deployments/run', '/deployments/wait'], ['/deployments/done']]);
+    expect(tables).toEqual([['/deployments/run', '/deployments/wait'], ['/deployments/done']]);
     expect(document.querySelector('#active-title')?.textContent).toContain('In progress');
     expect(poll.options).toHaveBeenCalledWith(expect.objectContaining({ background: 'pause' }));
     expect(poll.start).toHaveBeenCalledTimes(1);
@@ -124,6 +124,14 @@ it('keeps waiting and running deploys apart and polls only while there are some'
     expect(document.querySelector('#active-title')).toBeNull();
     expect(poll.stop).toHaveBeenCalled();
     expect(poll.start).toHaveBeenCalledTimes(1);
+});
+
+it('names the columns and offers no sorting, since the server sends one page at a time', () => {
+    show({ deployments: [deploy('a', 'succeeded')] });
+    const heads = Array.from(document.querySelectorAll('thead th'), (head) => head.textContent);
+    expect(heads).toEqual(['Site', 'Commit', 'Status', 'Took', 'When']);
+    expect(document.querySelectorAll('tbody tr:first-child > *')).toHaveLength(heads.length);
+    expect(document.querySelector('thead button, thead [aria-sort]')).toBeNull();
 });
 
 it('links to the newer and the older page', () => {

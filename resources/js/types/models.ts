@@ -76,6 +76,8 @@ export interface ServerSummary {
     metrics_error?: string;
     open_alerts?: string[];
     command_expires_at?: Timestamp;
+    /** While the server's droplet is made at DigitalOcean. */
+    droplet_state?: DropletState | null;
     /** Provision steps finished so far, 0 to 8. */
     provision_step: number;
     cpu_percent?: number | null;
@@ -103,7 +105,34 @@ export interface FoundRootKey {
     fingerprint: string;
 }
 
+export type DropletState = 'queued' | 'checking' | 'asking' | 'created' | 'active' | 'failed';
+
+export interface DropletDetail {
+    state: DropletState;
+    problem: string | null;
+    /** What went wrong and what to do. */
+    message: string | null;
+    /** DigitalOcean's own words. */
+    detail: string | null;
+    region: string;
+    size: string;
+    price_monthly: string;
+    ip_address: string | null;
+    tag: string;
+    /** Its page at DigitalOcean, or the list of droplets. */
+    url: string;
+    created: boolean;
+    /** It exists at DigitalOcean, or might. */
+    may_still_run: boolean;
+    /** It should have connected by now. */
+    stalled: boolean;
+    /** The scopes a new token needs, when only a new token helps. */
+    scopes?: string[];
+}
+
 export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
+    /** The droplet Sokmo made for this server. */
+    droplet?: DropletDetail;
     /** Only present for owners who can install a key before setup. */
     root_key_choices?: { id: PublicId; name: string; fingerprint: string; on_root: boolean }[];
     connection?: {
@@ -523,7 +552,10 @@ export interface SiteIncident {
 }
 
 export type ChannelType = 'webhook' | 'slack' | 'discord' | 'telegram' | 'email';
-export type DeliveryStatus = 'pending' | 'sent' | 'retrying' | 'failed';
+/** `held` waits for the end of the quiet hours; `grouped` was then sent as part of one message. */
+export type DeliveryStatus = 'pending' | 'sent' | 'retrying' | 'failed' | 'held' | 'grouped';
+/** How important a message must be to reach a channel. */
+export type MinSeverity = 'all' | 'warning' | 'danger';
 /** A form field a channel type needs. */
 export type ChannelField = 'url' | 'bot_token' | 'chat_id' | 'email';
 /** site_down, deploy_failed, …; `test` for a message sent from the Notifications page. */
@@ -539,7 +571,39 @@ export interface ChannelLastDelivery {
     created_at: Timestamp;
 }
 
-export interface NotificationChannel {
+/** What a channel hears and when. Times of day are `22:00` in `time_zone`; null is off. */
+export interface ChannelRuleSettings {
+    min_severity: MinSeverity;
+    time_zone: string;
+    quiet_from: string | null;
+    quiet_until: string | null;
+    /** Whether "a site is down" waits for the end of the quiet hours too. */
+    quiet_holds_down: boolean;
+    digest_at: string | null;
+    /** Minutes something may be down without a reaction before this channel is told. */
+    escalate_after: number | null;
+}
+
+/** A site or server that is down now. */
+export interface Outage {
+    id: Id;
+    kind: 'site' | 'server';
+    name: string;
+    url: string;
+    since: Timestamp;
+    reacted_at: Timestamp | null;
+    reacted_by: string | null;
+}
+
+/** The panel's own sign of life. The address holds a token, so only its host is sent. */
+export interface Heartbeat {
+    host: string | null;
+    last_ok_at: Timestamp | null;
+    failing_since: Timestamp | null;
+    error: string | null;
+}
+
+export interface NotificationChannel extends Partial<ChannelRuleSettings> {
     id: Id;
     type: ChannelType;
     name: string;
@@ -571,6 +635,8 @@ export interface EventTypeOption {
     description: string;
     /** Whether a new channel starts subscribed to it. */
     default: boolean;
+    /** The highest level it can have. */
+    level?: MinSeverity;
 }
 
 export interface ChannelTypeOption {

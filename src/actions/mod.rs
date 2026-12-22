@@ -5,6 +5,7 @@ pub mod builds;
 pub mod connect;
 pub mod databases;
 pub mod deployments;
+pub mod droplets;
 pub mod environments;
 pub mod favicons;
 pub mod health;

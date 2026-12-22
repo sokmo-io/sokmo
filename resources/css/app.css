@@ -122,6 +122,8 @@
 
     --shadow-xs: 0 1px 0 0 var(--s-shadow-color);
     --shadow-sm: 0 1px 1px 0 var(--s-shadow-color), 0 1px 3px 0 var(--s-shadow-color);
+    /* Under a table head or a day's heading while rows pass below it. */
+    --shadow-stuck: 0 8px 12px -8px var(--s-shadow-strong);
     --shadow-overlay:
         0 0 0 1px var(--s-line-strong), 0 16px 40px -8px var(--s-shadow-strong), 0 2px 6px -2px var(--s-shadow-strong);
     --shadow-popover: 0 0 0 1px var(--s-line-strong), 0 8px 24px -6px var(--s-shadow-strong);
@@ -602,7 +604,8 @@
     & > :is(.border-t, .border-b):not(.mx-4),
     & > form > :is(.border-t, .border-b):not(.mx-4),
     & > :is(ul, ol, div, form).divide-y > *,
-    & > div > :is(ul, ol).divide-y > * {
+    & > div > :is(ul, ol).divide-y > *,
+    & > div > table > tbody.divide-y > * {
         border-image: linear-gradient(
                 90deg,
                 transparent 16px,
@@ -703,6 +706,9 @@
      */
     :root {
         --motion: 1;
+        /* Where a sticky heading stops: right under the top bar. */
+        --stuck-top: 52px;
+        scroll-padding-top: var(--stuck-top);
     }
     @media (prefers-reduced-motion: reduce) {
         :root {
@@ -1298,6 +1304,9 @@ html[data-input='keyboard'] .ui-press:active {
     .card-header:has(+ :not(.border-t)):not(:has(+ * > .border-t:first-child)) {
         border-bottom: 1px solid var(--color-line);
         margin-bottom: 0.625rem;
+        &:has(+ * > table) {
+            margin-bottom: 0;
+        }
     }
 }
 
@@ -1463,6 +1472,11 @@ html[data-input='keyboard'] .ui-press:active {
         border-top: 0;
         background: none;
     }
+}
+
+/* Keyboard focus never lands under a table's head. */
+html:has(.table-head) {
+    scroll-padding-top: calc(var(--stuck-top) + 3rem);
 }
 
 /* Fingers: phones and tablets, and wider screens that can be touched. */

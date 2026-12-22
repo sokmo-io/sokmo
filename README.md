@@ -40,6 +40,7 @@
 
 **Servers**
 - Connect a server with one install command. Sokmo detects the provider, checks the machine, and confirms you can still log in before it turns password login off.
+- Or let Sokmo create a droplet in your own DigitalOcean account. You pick the region and size and see the monthly price first; the droplet then connects itself.
 - Eight repeatable setup steps: packages, a locked-down login account, key-only SSH, PostgreSQL 17, 18 or 19 with automatic minor updates, a firewall with fail2ban, Caddy with automatic HTTPS, and the Sokmo agent.
 - Server roles: **App + database** on one machine, or separate **App** and **Database** servers on a private network.
 - Per-server alerts for sustained high CPU load, high memory use and low disk space, with a message on recovery.
@@ -63,7 +64,7 @@
 **Team and accounts**
 - Teams, passkeys (including passwordless sign-in), and authenticator codes with recovery codes.
 - The Diary: a plain-language record of every change made by a person, an agent or Sokmo itself.
-- Notifications by email, Slack, Discord, Telegram and webhooks.
+- Notifications by email, Slack, Discord, Telegram and webhooks, with quiet hours, a daily summary and a second alert when nobody reacts.
 - Light, dark, dim and black themes, designed for phones as well as desktops.
 
 ## How a deploy works
@@ -136,6 +137,7 @@ Every planned feature is an issue on the public [roadmap board](https://github.c
 | [Backups](docs/backups.md) | Backing up a database, the key that opens it, and restoring by hand |
 | [Status pages](docs/status-pages.md) | Public pages with uptime and incidents, and what they never show |
 | [MCP](docs/mcp.md) | Connecting agents and the tools they can use |
+| [Notifications](docs/notifications.md) | Channels, quiet hours, the daily summary and the sign of life |
 | [Server scripts](ops/README.md) | Every script and template that runs on a server |
 | [Checking the layout](docs/responsive.md) | Finding layout problems on phones, tablets and zoomed pages |
 | [Decisions](docs/decisions/) | The design decisions so far, and why |

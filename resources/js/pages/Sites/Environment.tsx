@@ -7,6 +7,7 @@ import { http, router, useForm } from '@inertiajs/react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { ChevronRight, Lock, Plus, glyph } from '@/components/icons';
+import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
 import { Dialog } from '@/components/Dialog';
 import { notify } from '@/components/Toast';
 import { cn } from '@/lib/cn';
@@ -21,6 +22,8 @@ import { Field, TextArea, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useQueryParam } from '@/hooks/useQueryParam';
+import { useTableSort } from '@/hooks/useTableSort';
+import { sortRows } from '@/lib/sort';
 import { checkEnvKey, compact } from '@/lib/validate';
 import type { SiteEnvironmentPageProps } from '@/types/pages';
 
@@ -41,7 +44,21 @@ const Eye = glyph(
     </>,
 );
 
-function EnvironmentValue({ siteId, entry, canManage }: { siteId: string; entry: EnvKey; canManage: boolean }) {
+const columns: Array<Column<EnvKey>> = [
+    { key: 'key', label: 'Key', width: 'minmax(0, 1fr)', value: (entry) => entry.key },
+    { key: 'type', label: 'Type', width: '5rem', value: (entry) => entry.type },
+    { key: 'value', label: 'Value', width: 'minmax(0, 1.4fr)' },
+    { key: 'actions', label: 'Actions', width: '5.5rem', quiet: true },
+];
+
+interface EnvironmentRowProps {
+    siteId: string;
+    entry: EnvKey;
+    canManage: boolean;
+    onEdit: () => void;
+}
+
+function EnvironmentRow({ siteId, entry, canManage, onEdit }: EnvironmentRowProps) {
     const [value, setValue] = useState<string | null>(null);
     const [pending, setPending] = useState(false);
     const [animate, setAnimate] = useState(false);
@@ -110,84 +127,111 @@ function EnvironmentValue({ siteId, entry, canManage }: { siteId: string; entry:
 
     const fade = animate ? 'motion-safe:transition-[opacity,filter] motion-safe:duration-150 motion-safe:ease-out' : '';
     return (
-        <>
-            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="overflow-x-auto font-mono text-[12.5px] font-medium whitespace-nowrap text-fg [scrollbar-width:none]">
-                    {entry.key}
-                </span>
-                <span className="flex min-h-5 min-w-0 items-start gap-1.5">
-                    <span
-                        title={secret ? 'Secret: can be replaced, not read' : undefined}
-                        className="mt-0.5 inline-flex shrink-0 items-center gap-0.5 rounded border border-line bg-subtle px-1 text-[10px] font-medium text-fg-muted"
-                    >
-                        {secret && <Lock size={10} />}
-                        {secret ? 'Secret' : 'Config'}
-                        {secret && <span className="sr-only">: can be replaced, not read</span>}
-                    </span>
-                    <span
-                        className={cn(
-                            'relative min-h-5 min-w-0 flex-1 font-mono text-[11px] leading-5',
-                            // Hidden, the dots let a tap through to the row.
-                            !shown && 'pointer-events-none',
-                        )}
-                    >
-                        <span
-                            aria-hidden={shown}
-                            className={cn(
-                                'absolute inset-0 overflow-hidden text-fg-subtle select-none',
-                                fade,
-                                shown && 'opacity-0 blur-[2px]',
-                            )}
-                        >
-                            <span className="sr-only">Value hidden: </span>••••••••
-                        </span>
-                        <span
-                            className={cn(
-                                // Shown, the value wraps in full (long URLs included); hidden, it takes no room.
-                                'text-fg select-text',
-                                fade,
-                                shown
-                                    ? 'relative block break-all whitespace-pre-wrap'
-                                    : 'pointer-events-none absolute inset-0 overflow-hidden whitespace-pre opacity-0 blur-[2px]',
-                            )}
-                        >
-                            {value}
-                        </span>
-                    </span>
-                </span>
-            </span>
-            {canManage && !secret && (
-                <span className="relative flex shrink-0 items-center gap-1">
-                    <span className="w-7">
-                        {shown && (
-                            <Tip text="Copy value">
-                                <CopyButton
-                                    value={value}
-                                    variant="invisible"
-                                    label={`Copy value of ${entry.key}`}
-                                    className="tap-compact w-7 gap-0 px-0 pointer-coarse:h-8! [&_.grid]:sr-only"
-                                />
-                            </Tip>
-                        )}
-                    </span>
-                    <Tip text={shown ? 'Hide value' : 'Show value'}>
-                        <Button
-                            variant="invisible"
-                            size="sm"
-                            className="tap-compact w-7 px-0 pointer-coarse:h-8!"
-                            aria-label={`${shown ? 'Hide' : 'Show'} value of ${entry.key}`}
-                            aria-busy={pending}
-                            onClick={(event) => void toggle(event.detail > 0)}
-                        >
-                            <span className="relative block">
-                                <Eye size={15} />
-                                {shown && <span className="absolute top-1/2 left-0 h-px w-full rotate-45 bg-current" />}
-                            </span>
-                        </Button>
-                    </Tip>
-                </span>
+        <Row
+            className={cn(
+                'min-h-12 items-center py-2.5 transition-colors duration-100 hover:bg-hover',
+                '@max-[36rem]:grid @max-[36rem]:grid-cols-[auto_minmax(0,1fr)_auto] @max-[36rem]:gap-x-1.5 @max-[36rem]:gap-y-0.5',
+                columnsFrom['36rem'],
             )}
-        </>
+        >
+            <Cell
+                head
+                className="font-mono text-[12.5px] font-medium text-fg [overflow-wrap:anywhere] @max-[36rem]:col-span-2"
+            >
+                {canManage && (
+                    // The whole row opens the editor; the eye and copy buttons sit above it.
+                    <button
+                        type="button"
+                        className="tap-compact absolute inset-0 z-0 cursor-pointer rounded-none focus-inset"
+                        aria-label={`Change ${entry.key}`}
+                        onClick={onEdit}
+                    />
+                )}
+                {entry.key}
+            </Cell>
+            <Cell className="flex @max-[36rem]:row-start-2 @max-[36rem]:self-start">
+                <span
+                    title={secret ? 'Secret: can be replaced, not read' : undefined}
+                    className="mt-0.5 inline-flex shrink-0 items-center gap-0.5 rounded border border-line bg-subtle px-1 text-[10px] font-medium text-fg-muted"
+                >
+                    {secret && <Lock size={10} />}
+                    {secret ? 'Secret' : 'Config'}
+                    {secret && <span className="sr-only">: can be replaced, not read</span>}
+                </span>
+            </Cell>
+            <Cell
+                className={cn(
+                    'relative min-h-5 font-mono text-[11px] leading-5 @max-[36rem]:row-start-2',
+                    // Hidden, the dots let a tap through to the row.
+                    !shown && 'pointer-events-none',
+                )}
+            >
+                <span
+                    aria-hidden={shown}
+                    className={cn(
+                        'absolute inset-0 overflow-hidden text-fg-subtle select-none',
+                        fade,
+                        shown && 'opacity-0 blur-[2px]',
+                    )}
+                >
+                    <span className="sr-only">Value hidden: </span>••••••••
+                </span>
+                <span
+                    className={cn(
+                        // Shown, the value wraps in full (long URLs included); hidden, it takes no room.
+                        'text-fg select-text',
+                        fade,
+                        shown
+                            ? 'relative block break-all whitespace-pre-wrap'
+                            : 'pointer-events-none absolute inset-0 overflow-hidden whitespace-pre opacity-0 blur-[2px]',
+                    )}
+                >
+                    {value}
+                </span>
+            </Cell>
+            <Cell className="flex items-center justify-end gap-1 @max-[36rem]:col-start-3 @max-[36rem]:row-span-2 @max-[36rem]:row-start-1">
+                {canManage && !secret && (
+                    <span className="relative flex shrink-0 items-center gap-1">
+                        <span className="w-7">
+                            {shown && (
+                                <Tip text="Copy value">
+                                    <CopyButton
+                                        value={value}
+                                        variant="invisible"
+                                        label={`Copy value of ${entry.key}`}
+                                        className="tap-compact w-7 gap-0 px-0 pointer-coarse:h-8! [&_.grid]:sr-only"
+                                    />
+                                </Tip>
+                            )}
+                        </span>
+                        <Tip text={shown ? 'Hide value' : 'Show value'}>
+                            <Button
+                                variant="invisible"
+                                size="sm"
+                                className="tap-compact w-7 px-0 pointer-coarse:h-8!"
+                                aria-label={`${shown ? 'Hide' : 'Show'} value of ${entry.key}`}
+                                aria-busy={pending}
+                                onClick={(event) => void toggle(event.detail > 0)}
+                            >
+                                <span className="relative block">
+                                    <Eye size={15} />
+                                    {shown && (
+                                        <span className="absolute top-1/2 left-0 h-px w-full rotate-45 bg-current" />
+                                    )}
+                                </span>
+                            </Button>
+                        </Tip>
+                    </span>
+                )}
+                {canManage && (
+                    <ChevronRight
+                        size={14}
+                        aria-hidden="true"
+                        className="pointer-events-none ml-1 shrink-0 text-fg-subtle"
+                    />
+                )}
+            </Cell>
+        </Row>
     );
 }
 
@@ -210,6 +254,7 @@ export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase, stora
     const { deploy } = usePermissions();
     const asked = useQueryParam('key') ?? '';
     const form = useForm<EnvForm>({ key: asked.toUpperCase(), value: '', type: null });
+    const [sorting, setSorting] = useTableSort('sokmo:environment-sort', columns);
     const existing = keys.find((entry) => entry.key === form.data.key);
     const exists = Boolean(existing);
     const managedUrl = remoteDatabase && form.data.key === 'DATABASE_URL';
@@ -367,32 +412,24 @@ export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase, stora
                             )
                         }
                     />
-                    <ul className="flex flex-col divide-y border-t border-line">
-                        {keys.map((entry) => (
-                            <li
+                    <DataTable
+                        labelledBy="keys-title"
+                        columns={columns}
+                        stack="36rem"
+                        sorting={sorting}
+                        onSort={setSorting}
+                        order="the order in .env"
+                    >
+                        {sortRows(keys, columns, sorting).map((entry) => (
+                            <EnvironmentRow
                                 key={`${site.id}:${entry.key}:${entry.type}:${canManage}`}
-                                className="relative flex min-h-14 items-center gap-x-1 px-4 py-2.5 transition-colors duration-100 hover:bg-hover sm:gap-x-2"
-                            >
-                                {canManage && (
-                                    // The whole row opens the editor; the eye and copy buttons sit above it.
-                                    <button
-                                        type="button"
-                                        className="tap-compact absolute inset-0 z-0 cursor-pointer rounded-none focus-inset"
-                                        aria-label={`Change ${entry.key}`}
-                                        onClick={() => edit(entry.key)}
-                                    />
-                                )}
-                                <EnvironmentValue entry={entry} siteId={site.id} canManage={canManage} />
-                                {canManage && (
-                                    <ChevronRight
-                                        size={14}
-                                        aria-hidden="true"
-                                        className="pointer-events-none ml-1 shrink-0 text-fg-subtle"
-                                    />
-                                )}
-                            </li>
+                                siteId={site.id}
+                                entry={entry}
+                                canManage={canManage}
+                                onEdit={() => edit(entry.key)}
+                            />
                         ))}
-                    </ul>
+                    </DataTable>
                 </Card>
             )}
         </section>

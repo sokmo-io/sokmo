@@ -22,6 +22,18 @@ Step 1 defines the Ubuntu check used by the panel's connect script, all eight st
 
 Before the first SSH login, the panel pins the Ed25519 host key from the connect report. If you add the server by IP, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the provider console. A team owner pastes the `SHA256:…` fingerprint on the server page. The panel checks it against the result of `ssh-keyscan` before saving the key. Resetting a pin blocks logins until the key is verified again.
 
+### Droplets created by the panel
+
+**Servers → Add a server → Create a droplet** makes the machine in the team's own DigitalOcean account. Owners and admins connect the account once with a personal access token. The panel lists the custom scopes it needs. The token is encrypted in the database and never goes back to the browser, into a job, the logs or the Diary. Replace or remove it on the same page; neither touches a droplet.
+
+- **Connecting.** The droplet gets a short start script as user data. It downloads the normal connect script from a one-time address and runs it, so everything after that is the same as with the install command. User data stays readable on the droplet, so the script holds no secret that lasts: the address works once and ends after an hour. The rest is public SSH keys: an owner's own keys from Settings are added to root.
+- **Host key.** The droplet sends its host key in the connect report over HTTPS, before the first SSH login. The panel only accepts the report if it names the address that DigitalOcean's API gives for that droplet.
+- **One order, one droplet.** The panel saves the order before it asks, and tags the droplet `sokmo-<id>`. If the answer gets lost, it looks for the tag and never asks again by itself. **Try again** looks for the tag first too.
+- **It does not connect.** After 12 minutes the server page offers a new command to run in the droplet's console. `/var/log/cloud-init-output.log` on the droplet shows what the start script did.
+- **Costs.** DigitalOcean bills the account owner. Removing a server from Sokmo does not delete its droplet.
+
+`SOKMO_DIGITALOCEAN_API` points the panel at a stand-in API for development. It is ignored unless `APP_ENV` is `local` or `testing`.
+
 The panel runs steps 1–7 as root using `ProvisionPlan`. Step 8 installs the Sokmo agent and then needs a second SSH connection, as `sokmo`, so the provisioning job runs it separately. A retry resumes at the failed step. A switched server cannot run provisioning through the agent.
 
 Choose a role before setup starts. The panel keeps all eight positions and marks unused steps as skipped. The scripts read `SOKMO_SERVER_ROLE`.

@@ -4,12 +4,13 @@ use laravel::db::Json;
 use laravel::model::{BelongsTo, HasMany, HasOne, model};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
+use laravel::time::civil::Time;
 use laravel::validation::InvalidInput;
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
 use crate::models::{Team, TeamRole, User, team_access};
-use crate::notifications::{Delivery, EventType, transport};
+use crate::notifications::{Delivery, EventType, MinSeverity, transport};
 
 /// Somewhere the team hears from Sokmo. The URL, token or address it needs lives in `secrets`,
 /// encrypted; `target` is a harmless hint for the Notifications page, such as the webhook's host.
@@ -23,6 +24,23 @@ pub struct Channel {
     #[serde(skip)]
     pub secrets: Encrypted<ChannelSecrets>,
     pub events: Json<Vec<EventType>>,
+    #[default]
+    pub min_severity: MinSeverity,
+    /// The zone of the times below, such as `Europe/Berlin`.
+    #[default]
+    pub time_zone: String,
+    /// Quiet hours, when both are set. They may run over midnight.
+    pub quiet_from: Option<Time>,
+    pub quiet_until: Option<Time>,
+    /// Whether even "a site is down" waits for the end of the quiet hours.
+    #[default]
+    pub quiet_holds_down: bool,
+    /// When the daily summary comes, or `None` without one.
+    pub digest_at: Option<Time>,
+    pub next_digest_at: Option<Timestamp>,
+    pub last_digest_at: Option<Timestamp>,
+    /// Tell this channel when something is down this many minutes and nobody reacted.
+    pub escalate_after: Option<i16>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 
@@ -226,18 +244,37 @@ pub fn new_signing_secret() -> String {
     format!("whsec_{}", laravel::str::random(40))
 }
 
-/// A webhook URL anyone may run: `http` or `https`, no credentials, and not an address on the
-/// panel's own network. Names are checked again when the webhook is sent, after they resolve.
 fn webhook_url(raw: &str, allow_private_urls: bool) -> Result<Url, String> {
-    let url = Url::parse(raw).map_err(|_| "Enter a full URL, like https://example.com/hooks/sokmo.".to_owned())?;
+    public_url(raw, allow_private_urls).map_err(|problem| {
+        match problem {
+            UrlProblem::Invalid => "Enter a full URL, like https://example.com/hooks/sokmo.",
+            UrlProblem::Scheme => "The URL must start with https:// or http://.",
+            UrlProblem::Credentials => {
+                "Put credentials in the receiver's settings, not in the URL. Sokmo signs every request."
+            }
+            UrlProblem::Private => "Sokmo doesn't send webhooks to private or local addresses.",
+        }
+        .to_owned()
+    })
+}
+
+pub(super) enum UrlProblem {
+    Invalid,
+    Scheme,
+    Credentials,
+    Private,
+}
+
+/// A URL anyone may run: `http` or `https`, no credentials, and not an address on the panel's own
+/// network. Names are checked again when the request is sent, after they resolve.
+pub(super) fn public_url(raw: &str, allow_private_urls: bool) -> Result<Url, UrlProblem> {
+    let url = Url::parse(raw).map_err(|_| UrlProblem::Invalid)?;
 
     if !matches!(url.scheme(), "http" | "https") {
-        return Err("The URL must start with https:// or http://.".to_owned());
+        return Err(UrlProblem::Scheme);
     }
     if !url.username().is_empty() || url.password().is_some() {
-        return Err(
-            "Put credentials in the receiver's settings, not in the URL. Sokmo signs every request.".to_owned(),
-        );
+        return Err(UrlProblem::Credentials);
     }
     if allow_private_urls {
         return Ok(url);
@@ -250,7 +287,7 @@ fn webhook_url(raw: &str, allow_private_urls: bool) -> Result<Url, String> {
         None => true,
     };
     if is_private {
-        return Err("Sokmo doesn't send webhooks to private or local addresses.".to_owned());
+        return Err(UrlProblem::Private);
     }
 
     Ok(url)

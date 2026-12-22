@@ -5,15 +5,17 @@ use laravel::rate_limit::Limit;
 
 use crate::http::handlers::{
     access_tokens, agents, audit_logs, backup_downloads, backup_keys, backup_runs, backups, confirmations, connections,
-    deployments, github_settings, invitations, oauth, overview, owner_setup, panel_releases, panel_updates,
-    passkey_sessions, passkeys, project_switches, projects, remembered_devices, server_agents, server_host_keys,
-    server_maintenance, server_metric_limits, server_projects, server_provisions, server_root_keys, servers, sessions,
-    settings, site_backups, site_deployments, site_environments, site_favicons, site_logs, site_queue, site_restarts,
-    site_rollbacks, site_setups, site_sources, site_ssh_keys, site_storage, sites, ssh_keys, storage_connection_tests,
-    storage_connections, team_invitations, team_members, team_switches, teams, two_factor, two_factor_challenges,
+    deployments, digitalocean_accounts, droplets, github_settings, invitations, oauth, overview, owner_setup,
+    panel_releases, panel_updates, passkey_sessions, passkeys, project_switches, projects, remembered_devices,
+    server_agents, server_host_keys, server_maintenance, server_metric_limits, server_projects, server_provisions,
+    server_root_keys, servers, sessions, settings, site_backups, site_deployments, site_environments, site_favicons,
+    site_logs, site_queue, site_restarts, site_rollbacks, site_setups, site_sources, site_ssh_keys, site_storage,
+    sites, ssh_keys, storage_connection_tests, storage_connections, team_invitations, team_members, team_switches,
+    teams, two_factor, two_factor_challenges,
 };
 use crate::http::handlers::{incident_notes, incidents, status_page_publications, status_pages};
 use crate::http::handlers::{notification_channel_tests, notification_channels, notification_settings};
+use crate::http::handlers::{outage_reactions, panel_heartbeats};
 use crate::http::middleware::require_confirmation;
 
 pub fn routes(route: &mut Router) {
@@ -61,6 +63,14 @@ pub fn routes(route: &mut Router) {
         // wants the password.
         route.middleware(require_confirmation).group(|route| {
             route.delete("/servers/{server}", servers::destroy);
+            route
+                .middleware(Throttle::per_minute(10).bucket("droplets"))
+                .group(|route| {
+                    route.post("/servers/droplets", droplets::store);
+                    route.post("/servers/{server}/droplet", droplets::retries::store);
+                    route.put("/digitalocean", digitalocean_accounts::update);
+                });
+            route.delete("/digitalocean", digitalocean_accounts::destroy);
             route
                 .post("/servers/{server}/root-keys", server_root_keys::store)
                 .middleware(Throttle::per_minute(10).bucket("server-root-keys"));
@@ -122,6 +132,7 @@ pub fn routes(route: &mut Router) {
 
         route.get("/servers", servers::index);
         route.get("/servers/create", servers::create);
+        route.get("/servers/create/digitalocean", droplets::create);
         route.post("/servers/connect", connections::store);
         route.post("/servers/{server}/connect", connections::update);
         route.post("/servers/{server}/connect/confirm", connections::confirmations::store);
@@ -256,6 +267,10 @@ pub fn routes(route: &mut Router) {
             "/notifications/channels/{channel}/test",
             notification_channel_tests::store,
         );
+        route.put("/notifications/sign-of-life", panel_heartbeats::update);
+        route.delete("/notifications/sign-of-life", panel_heartbeats::destroy);
+        route.post("/outages/{outage}/reaction", outage_reactions::store);
+        route.delete("/outages/{outage}/reaction", outage_reactions::destroy);
 
         route.get("/status-pages", status_pages::index);
         route.get("/status-pages/create", status_pages::create);
