@@ -1,11 +1,14 @@
-import type { ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
+import { useNow } from '@/hooks/useNow';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { cn } from '@/lib/cn';
-import { formatDuration, plural } from '@/lib/format';
+import { formatDuration, plural, pluralWord } from '@/lib/format';
 import { stepStatusLabel } from '@/lib/status';
 import type { StepStatus } from '@/types/models';
 
+import { Elapsed } from './deploy/Elapsed';
+import { NewPill } from './NewPill';
 import { ReleaseMark } from './Release';
 
 export type StepState = StepStatus | 'rolled-back';
@@ -106,6 +109,8 @@ export interface ChecklistItem {
     detail?: ReactNode;
     check?: boolean;
     state: StepState;
+    /** When the running step began. */
+    started_at?: string;
     duration_ms?: number | null;
     /** The step's full output; shown in a disclosure under the row. */
     output?: string | null;
@@ -232,6 +237,8 @@ export function StepChecklist({
                                 >
                                     {formatDuration(item.duration_ms)}
                                 </span>
+                            ) : item.state === 'running' && item.started_at ? (
+                                <Running since={item.started_at} />
                             ) : (
                                 <span aria-hidden="true" className="text-right text-xs text-fg-subtle">
                                     {item.state === 'running' || item.state === 'failed' ? item.state : ''}
@@ -239,7 +246,7 @@ export function StepChecklist({
                             )}
                         </div>
                         {item.output && item.state !== 'skipped' && (
-                            <StepOutput output={item.output} open={item.state === 'failed'} />
+                            <StepOutput output={item.output} state={item.state} />
                         )}
                     </li>
                 );
@@ -263,11 +270,38 @@ export function StepChecklist({
     );
 }
 
-/** A step's output, folded away unless the step failed. */
-function StepOutput({ output, open }: { output: string; open: boolean }) {
-    const lines = output.replace(/\s+$/, '').split('\n').length;
+/** Within this many px of the end counts as being at the end. */
+const NEAR_END = 24;
+
+/**
+ * A step's output. It is open while the step runs, at its newest line, and folds away when the step
+ * is done, unless someone scrolled up to read. A failed step stays open.
+ */
+function StepOutput({ output, state }: { output: string; state: StepState }) {
+    const text = output.replace(/\s+$/, '');
+    const lines = text.split('\n').length;
+    const live = state === 'running';
+    const box = useRef<HTMLPreElement>(null);
+    /** How many lines there were when the reader left the end. */
+    const [held, setHeld] = useState<number | null>(null);
+    const [open, setOpen] = useState(live || state === 'failed');
+    const [before, setBefore] = useState(state);
+    if (state !== before) {
+        setBefore(state);
+        setOpen(live || state === 'failed' || (open && held !== null));
+    }
+
+    useLayoutEffect(() => {
+        if (live && open && held === null && box.current) box.current.scrollTop = box.current.scrollHeight;
+    }, [text, live, open, held]);
+
     return (
-        <details open={open} className="group mt-1 ml-[26px]">
+        <details
+            open={open}
+            onToggle={(event) => setOpen(event.currentTarget.open)}
+            aria-live="off"
+            className="group mt-1 md:ml-[26px]"
+        >
             <summary className="inline-flex min-h-7 cursor-pointer list-none items-center gap-1.5 rounded-md px-1.5 text-xs font-medium text-fg-muted hover:bg-hover hover:text-fg [&::-webkit-details-marker]:hidden">
                 <svg
                     width="12"
@@ -281,14 +315,43 @@ function StepOutput({ output, open }: { output: string; open: boolean }) {
                 </svg>
                 <span className="group-open:hidden">Show output</span>
                 <span className="hidden group-open:inline">Hide output</span>
-                <span className="font-normal text-fg-subtle">({plural(lines, 'line')})</span>
+                <span className="nums font-normal text-fg-subtle">({plural(lines, 'line')})</span>
             </summary>
-            <pre
-                tabIndex={0}
-                className="mt-1.5 max-h-72 overflow-auto rounded-md bg-code px-3 py-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap text-code-fg [overflow-wrap:anywhere]"
-            >
-                {output}
-            </pre>
+            <div className="relative">
+                <pre
+                    ref={box}
+                    tabIndex={0}
+                    onScroll={(event) => {
+                        const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+                        const atEnd = scrollHeight - scrollTop - clientHeight <= NEAR_END;
+                        setHeld((from) => (atEnd ? null : (from ?? lines)));
+                    }}
+                    className="mt-1.5 max-h-72 overflow-auto overscroll-contain rounded-md bg-code px-3 py-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap text-code-fg [overflow-wrap:anywhere]"
+                >
+                    {output}
+                </pre>
+                {live && held !== null && lines > held && (
+                    <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
+                        <NewPill
+                            count={lines - held}
+                            noun={pluralWord(lines - held, 'line')}
+                            to="bottom"
+                            onClick={() => setHeld(null)}
+                            className="pointer-events-auto"
+                        />
+                    </div>
+                )}
+            </div>
         </details>
+    );
+}
+
+/** How long the running step has worked, so a quiet minute still shows that something happens. */
+function Running({ since }: { since: string }) {
+    const now = useNow(1000);
+    return (
+        <span aria-live="off" className="text-right text-xs text-info-fg">
+            <Elapsed since={Date.parse(since)} now={now} />
+        </span>
     );
 }

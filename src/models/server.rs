@@ -246,6 +246,7 @@ pub struct ProvisionStep {
     pub status: StepStatus,
     #[default]
     pub output: String,
+    pub started_at: Option<Timestamp>,
     pub duration_ms: Option<i32>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,

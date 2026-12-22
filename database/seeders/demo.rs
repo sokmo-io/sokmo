@@ -268,6 +268,7 @@ async fn provision_steps(server: &Server) -> laravel::Result<()> {
             command: format!("bash ops/provision/{position:02}-{}.sh", key.replace('_', "-")),
             status,
             output,
+            started_at: (status == StepStatus::Running).then(laravel::now),
             duration_ms,
         })
         .await?;
