@@ -89,7 +89,10 @@ export function SshAccessCard({
                                         <div className="text-[13px]">
                                             {key.name} <span className="text-fg-muted">· {key.owner}</span>
                                         </div>
-                                        <div className="lg:truncate font-mono text-[11px] text-fg-muted">
+                                        <div
+                                            title={key.fingerprint}
+                                            className="lg:truncate font-mono text-[11px] text-fg-muted"
+                                        >
                                             {key.fingerprint}
                                         </div>
                                     </div>

@@ -81,7 +81,7 @@ export function StepTimeline({ steps, deploymentId, onSelect, hasLog }: Timeline
                 const props = {
                     title: [step.label, status, step.command].filter(Boolean).join(' · '),
                     className: cn(
-                        'tap-compact flex h-full w-full items-center gap-2.5 rounded-md px-1.5 py-1.5 text-xs focus-visible:outline-offset-[-2px] lg:flex-col lg:gap-0 lg:px-1 lg:py-2 lg:text-center',
+                        'tap-compact flex h-full w-full items-center gap-2.5 rounded-md px-1.5 py-1.5 text-xs focus-visible:outline-offset-[-2px] max-lg:min-h-11! lg:flex-col lg:gap-0 lg:px-1 lg:py-2 lg:text-center',
                         selectable && 'hover:bg-hover',
                     ),
                 };

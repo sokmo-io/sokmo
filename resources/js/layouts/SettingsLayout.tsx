@@ -37,7 +37,7 @@ export function SettingsLayout({
             <div className="min-w-0 lg:col-start-1 lg:row-span-2 lg:row-start-1 lg:self-stretch">
                 <SettingsNav />
             </div>
-            <div className={column + ' flex flex-col gap-3.5 [&_p]:max-w-[75ch]'}>{children}</div>
+            <div className={column + ' flex flex-col gap-3.5 [&_p]:prose-width'}>{children}</div>
         </div>
     );
 }

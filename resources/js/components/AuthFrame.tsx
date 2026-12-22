@@ -47,8 +47,8 @@ export function AuthFrame({
     panel?: boolean;
 }) {
     return (
-        <div className={cn('grid min-h-dvh grid-cols-1 bg-canvas text-fg', features && 'lg:grid-cols-2')}>
-            <div className="flex min-w-0 flex-col px-4 max-sm:pt-[env(safe-area-inset-top)] max-sm:pb-[env(safe-area-inset-bottom)]">
+        <div className={cn('app-height grid grid-cols-1 bg-canvas text-fg', features && 'lg:grid-cols-2')}>
+            <div className="flex min-w-0 flex-col pt-[env(safe-area-inset-top)] pr-[max(1rem,env(safe-area-inset-right))] pb-[env(safe-area-inset-bottom)] pl-[max(1rem,env(safe-area-inset-left))]">
                 <main
                     className={cn(
                         'mx-auto flex w-full flex-1 flex-col justify-center gap-8 py-12',

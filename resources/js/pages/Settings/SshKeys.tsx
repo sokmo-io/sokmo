@@ -61,7 +61,10 @@ export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
                                 <li key={key.id} className="flex flex-wrap items-center gap-3 px-4 py-2.5">
                                     <div className="min-w-0 flex-[1_1_150px] max-lg:basis-full">
                                         <div className="text-[13px]">{key.name}</div>
-                                        <div className="lg:truncate font-mono text-[11px] text-fg-muted">
+                                        <div
+                                            title={key.fingerprint}
+                                            className="lg:truncate font-mono text-[11px] text-fg-muted"
+                                        >
                                             {key.fingerprint}
                                         </div>
                                     </div>

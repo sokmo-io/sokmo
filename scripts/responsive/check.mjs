@@ -1,0 +1,345 @@
+/*
+ * Opens every page of a local demo panel at phone, tablet, desktop and zoomed sizes and reports
+ * layout problems. It fails when a page scrolls sideways or a box runs past the edge.
+ *
+ *   node scripts/responsive/check.mjs http://localhost:8020 [--page sites] [--view 320] [--json out.json] [--shots folder]
+ *
+ * It needs agent-browser on the PATH and a throwaway panel with the demo data (see docs/responsive.md).
+ * It opens menus and dialogs and never confirms one.
+ */
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parseArgs } from 'node:util';
+
+import { measure } from './measure.mjs';
+import { pages, views } from './pages.mjs';
+
+const { values: options, positionals } = parseArgs({
+    allowPositionals: true,
+    options: {
+        page: { type: 'string' },
+        view: { type: 'string' },
+        json: { type: 'string' },
+        shots: { type: 'string' },
+        browsers: { type: 'string', default: '2' },
+    },
+});
+if (!positionals[0]) {
+    console.error('Give the address of a throwaway panel, such as http://localhost:8020.');
+    process.exit(2);
+}
+const base = new URL(positionals[0]).origin;
+if (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(new URL(base).hostname)) {
+    console.error('Only for a panel on this machine: the check opens every page and dialog.');
+    process.exit(2);
+}
+
+/** What fails the run. The other kinds are listed, to look at. */
+const FAILS = ['sideways', 'past-edge', 'broken'];
+
+const cookies = new Map();
+async function request(path, init = {}) {
+    const response = await fetch(base + path, {
+        redirect: 'manual',
+        ...init,
+        headers: { ...init.headers, cookie: [...cookies].map(([key, value]) => `${key}=${value}`).join('; ') },
+    });
+    for (const line of response.headers.getSetCookie()) {
+        const [, key, value] = /^([^=]+)=([^;]*)/.exec(line);
+        cookies.set(key, value);
+    }
+    return response;
+}
+async function pageProps(path) {
+    const html = await (await request(path)).text();
+    const json = /<script data-page="app" type="application\/json">(.*?)<\/script>/s.exec(html)?.[1];
+    if (!json) throw new Error(`${path} is not a page of the panel.`);
+    return JSON.parse(json).props;
+}
+
+/** Signs in without the browser, so its password warnings stay out of the way, and finds the demo rows. */
+async function signIn() {
+    await request('/login');
+    const answer = await request('/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-xsrf-token': decodeURIComponent(cookies.get('XSRF-TOKEN')) },
+        body: JSON.stringify({
+            email: process.env.SOKMO_CHECK_EMAIL ?? 'asyraf@example.com',
+            password: process.env.SOKMO_CHECK_PASSWORD ?? 'password',
+        }),
+    });
+    if (answer.status >= 400) throw new Error(`Could not sign in: ${answer.status}`);
+    const { sites } = await pageProps('/sites');
+    const { servers } = await pageProps('/servers');
+    const site = (name) => sites.find((row) => row.name === name)?.id;
+    const server = (test) => servers.find(test)?.id;
+    const longSite = site('customer-support-portal-staging');
+    if (!longSite) throw new Error('Load scripts/responsive/long-values.sql into the demo database first.');
+    const deploysOf = async (id) => (await pageProps(`/deployments?site=${id}`)).deployments;
+    const shop = site('shop');
+    return {
+        longSite,
+        shop,
+        longServer: server((row) => row.name.startsWith('acme-logistics')),
+        server: server((row) => row.name === 'sg-prod-1'),
+        provisioning: server((row) => row.status === 'provisioning'),
+        failed: server((row) => row.status === 'failed'),
+        longDeploy: (await deploysOf(longSite))[0].id,
+        deploy: (await deploysOf(shop)).find((row) => row.status === 'rolled_back').id,
+    };
+}
+
+const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+
+/** One browser, driven straight over its debugging address: a command-line call per step would be too slow. */
+async function browser(session) {
+    const cli = (...args) =>
+        execFileSync('agent-browser', ['--session', session, ...args], { encoding: 'utf8', stdio: 'pipe' });
+    cli('open', 'about:blank');
+    const socket = new WebSocket(cli('get', 'cdp-url').trim());
+    await new Promise((done, fail) => {
+        socket.onopen = done;
+        socket.onerror = () => fail(new Error('Could not reach the browser.'));
+    });
+    let last = 0;
+    let target;
+    const waiting = new Map();
+    const listeners = new Map();
+    socket.onmessage = ({ data }) => {
+        const message = JSON.parse(data);
+        if (message.id) {
+            const { done, fail } = waiting.get(message.id);
+            waiting.delete(message.id);
+            if (message.error) fail(new Error(message.error.message));
+            else done(message.result);
+        } else if (message.sessionId === target) listeners.get(message.method)?.(message.params);
+    };
+    const send = (method, params = {}) =>
+        new Promise((done, fail) => {
+            waiting.set(++last, { done, fail });
+            socket.send(JSON.stringify({ id: last, method, params, sessionId: target }));
+        });
+    const { targetInfos } = await send('Target.getTargets');
+    const tab = targetInfos.find((info) => info.type === 'page');
+    target = (await send('Target.attachToTarget', { targetId: tab.targetId, flatten: true })).sessionId;
+    await Promise.all(['Page.enable', 'Runtime.enable', 'Network.enable'].map((method) => send(method)));
+    await send('Emulation.setScrollbarsHidden', { hidden: true });
+    await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+    await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+
+    const evaluate = async (expression) => {
+        const { result, exceptionDetails } = await send('Runtime.evaluate', {
+            expression,
+            returnByValue: true,
+            awaitPromise: true,
+        });
+        if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+        return result.value;
+    };
+    return {
+        send,
+        evaluate,
+        on: (method, listener) => listeners.set(method, listener),
+        close() {
+            socket.close();
+            cli('close');
+        },
+    };
+}
+
+function merge(into, from) {
+    for (const [key, value] of Object.entries(from)) {
+        const nested = value && typeof value === 'object' && !Array.isArray(value) && into[key];
+        into[key] = nested && !Array.isArray(into[key]) ? merge(into[key], value) : value;
+    }
+    return into;
+}
+
+/** Changes the page data in the HTML answer, for pages that ask for it. */
+function rewrite(html, page) {
+    return html.replace(
+        /(<script data-page="app" type="application\/json">)(.*?)(<\/script>)/s,
+        (_, open, json, end) => {
+            const data = JSON.parse(json);
+            if (page.component) data.component = page.component;
+            if (page.flash) data.flash = page.flash;
+            merge(data.props, page.props ?? {});
+            return open + JSON.stringify(data).replaceAll('<', '\\u003c') + end;
+        },
+    );
+}
+
+/** Runs in the page: marks the buttons that open something, one for each kind of thing. */
+function markOpeners(named) {
+    const seen = new Set();
+    return [...document.querySelectorAll('button')]
+        .filter((button) => {
+            if (button.disabled || !button.checkVisibility({ visibilityProperty: true })) return false;
+            const label = (button.getAttribute('aria-label') || button.innerText).replace(/\s+/g, ' ').trim();
+            const kind = button.getAttribute('aria-haspopup');
+            const search = label === 'Search' || label.startsWith('Search sites');
+            const keys = label === 'Keyboard shortcuts and help';
+            if (!kind && !search && !keys && !named.some((name) => label.startsWith(name))) return false;
+            const look = kind + button.className + label.split(' ').slice(0, 2).join(' ');
+            if (seen.has(look)) return false;
+            seen.add(look);
+            button.dataset.opener = String(seen.size);
+            button.dataset.openerLabel = label.slice(0, 40);
+            return true;
+        })
+        .map((button) => ({ mark: button.dataset.opener, label: button.dataset.openerLabel }));
+}
+
+const SHARED = /^(Search|Keyboard shortcuts|More$|.*account|Switch (team|project))/i;
+
+async function checkPage(tab, page, view, found) {
+    const add = (state, problems) =>
+        problems.forEach((problem) => found.push({ page: page.name, state, view: view.name, ...problem }));
+    const measured = () =>
+        tab.evaluate(`(${String(measure)})(${JSON.stringify({ touch: Boolean(view.touch), width: view.width })})`);
+    const picture = async (state) => {
+        if (!options.shots) return;
+        const height = state ? 0 : await tab.evaluate('document.documentElement.scrollHeight');
+        const whole = height > view.height && {
+            captureBeyondViewport: true,
+            clip: { x: 0, y: 0, width: view.width, height, scale: 1 },
+        };
+        // Rows of a long log below the screen are not drawn otherwise.
+        if (whole)
+            await tab.evaluate(
+                "document.head.insertAdjacentHTML('beforeend', '<style>*{content-visibility:visible!important}</style>')",
+            );
+        // Chrome now and then refuses a tall picture. The screen itself will do; the check goes on without one.
+        const { data } = await tab
+            .send('Page.captureScreenshot', whole || {})
+            .catch(() => tab.send('Page.captureScreenshot', {}))
+            .catch(() => ({}));
+        if (!data) return console.error(`No picture of ${page.name} at ${view.name}.`);
+        const file = [page.name, state, view.name]
+            .filter(Boolean)
+            .join('-')
+            .replace(/[^\w-]+/g, '_');
+        writeFileSync(join(options.shots, `${file}.png`), Buffer.from(data, 'base64'));
+    };
+
+    const changed = page.component || page.props || page.flash;
+    tab.page = changed ? page : null;
+    await tab.send(changed ? 'Fetch.enable' : 'Fetch.disable', {
+        ...(changed && { patterns: [{ resourceType: 'Document', requestStage: 'Response' }] }),
+    });
+    await tab.send('Network.clearBrowserCookies');
+    if (!page.guest)
+        for (const [name, value] of cookies) await tab.send('Network.setCookie', { name, value, url: base });
+    const loaded = new Promise((done) => tab.on('Page.loadEventFired', done));
+    await tab.send('Page.navigate', { url: base + page.path });
+    await Promise.race([loaded, wait(15000)]);
+    const ready = await tab.evaluate(`(async () => {
+        for (let i = 0; i < 100 && !document.querySelector('main h1, main h2'); i++) await new Promise((r) => setTimeout(r, 50));
+        await document.fonts.ready;
+        await new Promise((r) => setTimeout(r, 350));
+        return Boolean(document.querySelector('main h1, main h2'));
+    })()`);
+    if (!ready) {
+        add('', [{ kind: 'broken', el: page.path, detail: 'the page did not draw' }]);
+        return;
+    }
+    await picture('');
+    add('', await measured());
+
+    const openers = await tab.evaluate(`(${String(markOpeners)})(${JSON.stringify(page.open ?? [])})`);
+    for (const { mark, label } of openers) {
+        // What every page has (search, account, the More sheet) is opened once, on the overview.
+        if (SHARED.test(label) && page.name !== 'overview') continue;
+        const opened = await tab.evaluate(`(async () => {
+            const button = document.querySelector('[data-opener="${mark}"]');
+            if (!button) return false;
+            document.documentElement.dataset.input = 'pointer';
+            button.click();
+            await new Promise((r) => setTimeout(r, 350));
+            return Boolean(document.querySelector('dialog[open], [role=menu], [role=listbox]'));
+        })()`);
+        if (!opened) continue;
+        await picture(label);
+        add(label, await measured());
+        await tab.evaluate(`(async () => {
+            for (let i = 0; i < 4; i++) {
+                const top = document.querySelector('dialog[open]') ?? document.querySelector('[role=menu], [role=listbox]');
+                if (!top) return;
+                if (top.matches('dialog')) top.dispatchEvent(new Event('cancel', { cancelable: true }));
+                else (top.contains(document.activeElement) ? document.activeElement : top).dispatchEvent(
+                    new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+                );
+                await new Promise((r) => setTimeout(r, 280));
+            }
+        })()`);
+    }
+}
+
+const started = Date.now();
+const all = pages(await signIn()).filter((page) => !options.page || new RegExp(options.page).test(page.name));
+const queue = views
+    .filter((view) => !options.view || options.view.split(',').includes(view.name))
+    .flatMap((view) => all.map((page) => ({ view, page })));
+const jobs = queue.length;
+if (options.shots) mkdirSync(options.shots, { recursive: true });
+const found = [];
+
+async function work(number) {
+    const tab = await browser(`${process.env.AGENT_BROWSER_SESSION ?? 'sokmo-responsive'}-${number}`);
+    tab.on('Fetch.requestPaused', async ({ requestId, responseStatusCode, responseHeaders }) => {
+        const { body, base64Encoded } = await tab.send('Fetch.getResponseBody', { requestId });
+        const html = base64Encoded ? Buffer.from(body, 'base64').toString() : body;
+        await tab.send('Fetch.fulfillRequest', {
+            requestId,
+            responseCode: responseStatusCode,
+            responseHeaders: responseHeaders.filter(({ name }) => !/^content-(length|encoding)$/i.test(name)),
+            body: Buffer.from(tab.page ? rewrite(html, tab.page) : html).toString('base64'),
+        });
+    });
+    try {
+        let current;
+        for (let job = queue.shift(); job; job = queue.shift()) {
+            const { view, page } = job;
+            if (view !== current) {
+                current = view;
+                await tab.send('Emulation.setDeviceMetricsOverride', {
+                    width: view.width,
+                    height: view.height,
+                    deviceScaleFactor: view.ratio ?? 1,
+                    mobile: false,
+                });
+                await tab.send('Emulation.setTouchEmulationEnabled', {
+                    enabled: Boolean(view.touch),
+                    maxTouchPoints: 5,
+                });
+            }
+            await checkPage(tab, page, view, found);
+        }
+    } finally {
+        tab.close();
+    }
+}
+await Promise.all(Array.from({ length: Math.min(4, Number(options.browsers)) }, (_, number) => work(number + 1)));
+
+/** The same thing on one page at five widths is one problem. */
+const problems = new Map();
+for (const { page, state, view, kind, el, detail } of found) {
+    const key = [kind, page, state, el].join('|');
+    const row = problems.get(key) ?? { kind, page, state, el, detail, views: [] };
+    if (!row.views.includes(view)) row.views.push(view);
+    problems.set(key, row);
+}
+const rows = [...problems.values()].sort((a, b) => a.kind.localeCompare(b.kind) || a.page.localeCompare(b.page));
+if (options.json) writeFileSync(options.json, JSON.stringify(rows, null, 1));
+
+const counts = Object.groupBy(rows, (row) => row.kind);
+for (const row of rows.filter((row) => FAILS.includes(row.kind)))
+    console.log(
+        `${row.kind}  ${row.page}${row.state && ` › ${row.state}`}  ${row.el}  ${row.detail}  (${row.views.join(', ')})`,
+    );
+console.log(`\n${jobs} page views in ${Math.round((Date.now() - started) / 1000)} s`);
+for (const [kind, list] of Object.entries(counts)) console.log(`${String(list.length).padStart(5)}  ${kind}`);
+const failures = rows.filter((row) => FAILS.includes(row.kind)).length;
+console.log(failures ? `\n${failures} fail the check.` : '\nNo page scrolls sideways.');
+process.exit(failures ? 1 : 0);

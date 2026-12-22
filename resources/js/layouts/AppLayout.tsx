@@ -130,7 +130,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
 
     return (
         <TopbarSlot.Provider value={crumbSlot}>
-            <div className="min-h-dvh bg-canvas lg:flex">
+            <div className="app-height bg-canvas lg:flex">
                 <a
                     href="#main"
                     className="fixed top-2 left-2 z-50 -translate-y-24 rounded-md bg-overlay px-3 py-2 text-sm font-medium shadow-overlay focus:translate-y-0"
@@ -144,7 +144,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                     className={cn(
                         // Pinned to the viewport at full height: the rule runs top to bottom and the
                         // account menu stays at the bottom while the page scrolls.
-                        'sticky top-0 z-20 hidden h-dvh shrink-0 self-start overflow-y-auto overscroll-contain border-r border-line bg-sunken lg:block',
+                        'sticky top-0 z-20 hidden h-screen supports-[height:100dvh]:h-dvh shrink-0 self-start overflow-y-auto overscroll-contain border-r border-line bg-sunken lg:block',
                         collapsed ? 'w-[52px]' : 'w-[232px]',
                     )}
                 >
@@ -361,7 +361,7 @@ function TopBar({ slotRef, title }: { slotRef: (element: HTMLElement | null) => 
             {team && (
                 <Link
                     href="/"
-                    className="inline-flex h-8 max-w-[220px] items-center gap-[7px] rounded-md border border-accent-line bg-accent-muted px-2.5 text-[12px] whitespace-nowrap text-fg transition-colors duration-[120ms] hover:border-accent-fg"
+                    className="tap-compact inline-flex h-8 max-w-[220px] items-center gap-[7px] rounded-md border border-accent-line bg-accent-muted px-2.5 text-[12px] whitespace-nowrap text-fg transition-colors duration-[120ms] hover:border-accent-fg"
                     aria-label={`${team.name}: ${state}. Open the overview`}
                 >
                     <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', look.dot, look.ring)} />
