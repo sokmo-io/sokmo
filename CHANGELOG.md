@@ -7,6 +7,13 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Tell your visitors whether your sites work with a public status page, under Activity > Status pages. Choose the sites,
+their public names and order, look at the live preview and publish. The page shows the state now, 90 days of uptime and
+the incidents, in light or dark, and there is a JSON address and a badge. Sokmo opens and closes incidents from its own
+checks; members who can deploy add notes or open one by hand. Domains stay hidden unless you show them, and server names,
+addresses, commits and errors are never public. See [status pages](docs/status-pages.md). When the panel itself has no
+internet connection, site checks are now skipped instead of counted as failed.
+
 Invite people to your team under Settings > Team. Each invitation is for one email address and one role, and its link
 works once, for 7 days. The panel shows the link to copy, and also emails it when a mail server is set up. People
 without an account make one from the link. Owners can change every role; admins manage deployers and viewers; a team

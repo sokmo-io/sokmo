@@ -13,7 +13,8 @@ use serde_json::Value;
 use sokmo_mcp::ToolName;
 
 use crate::http::handlers::{
-    agents, deployments, github_settings, notification_settings, servers, site_environments, sites, storage_connections,
+    agents, deployments, github_settings, notification_settings, servers, site_environments, sites, status_pages,
+    storage_connections,
 };
 use crate::models::{
     ActorType, AuditLog, ConnectToken, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_STRIP_LENGTH,
@@ -625,7 +626,7 @@ fn without_email(mut meta: Value) -> Value {
 /// record is found (or the entry names it); `target_url` only while it exists in the team.
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub struct AuditTarget {
-    /// `deployment`, `site`, `server`, `token`, `notification_channel`, `github_app`, `team` or `user`.
+    /// `deployment`, `site`, `server`, `token`, `notification_channel`, `status_page`, `github_app`, `team` or `user`.
     pub target_type: Option<&'static str>,
     /// The target's public ID, for a site, server, deployment or token that still exists.
     pub target_id: Option<Uuid>,
@@ -643,6 +644,7 @@ enum TargetKind {
     Token,
     Channel,
     Storage,
+    StatusPage,
     GitHubApp,
     Team,
     User,
@@ -664,6 +666,7 @@ impl TargetKind {
             Self::Token => "token",
             Self::Channel => "notification_channel",
             Self::Storage => "storage_connection",
+            Self::StatusPage => "status_page",
             Self::GitHubApp => "github_app",
             Self::Team => "team",
             Self::User => "user",
@@ -727,6 +730,11 @@ impl AuditTarget {
         } else {
             Names::default()
         };
+        let status_pages = if wants(&[TargetKind::StatusPage]) {
+            Names::of("status_pages", "name", team_id, true).await?
+        } else {
+            Names::default()
+        };
         let github_app: Option<u64> = if wanted.iter().flatten().any(|(kind, _)| *kind == TargetKind::GitHubApp) {
             GitHubApp::query()
                 .filter(GitHubApp::team_id.eq(team_id))
@@ -755,6 +763,7 @@ impl AuditTarget {
                 TargetKind::Token => tokens.find(&key),
                 TargetKind::Channel => channels.find(&key),
                 TargetKind::Storage => storage.find(&key),
+                TargetKind::StatusPage => status_pages.find(&key),
                 TargetKind::GitHubApp => github_app.map(|_| None),
                 TargetKind::Team | TargetKind::User => None,
             };
@@ -884,6 +893,8 @@ fn target_of(entry: &AuditLog) -> Option<(TargetKind, TargetKey)> {
         _ if action.starts_with("server.") => TargetKind::Server,
         _ if action.starts_with("notification_channel.") => TargetKind::Channel,
         _ if action.starts_with("storage.") => TargetKind::Storage,
+        _ if action.starts_with("status_page.") => TargetKind::StatusPage,
+        _ if action.starts_with("incident.") => TargetKind::Site,
         _ if action.starts_with("github.") => return Some((TargetKind::GitHubApp, TargetKey::Unnamed)),
         _ => return None,
     };
@@ -902,6 +913,7 @@ fn url_for(kind: TargetKind, public_id: Option<Uuid>) -> laravel::Result<Option<
         (TargetKind::Token, _) => route!(agents::index)?,
         (TargetKind::Channel, _) => route!(notification_settings::show)?,
         (TargetKind::Storage, _) => route!(storage_connections::index)?,
+        (TargetKind::StatusPage, Some(id)) => route!(status_pages::show, id)?,
         (TargetKind::GitHubApp, _) => route!(github_settings::show)?,
         _ => return Ok(None),
     };
@@ -1282,6 +1294,17 @@ fn phrase(action: &str) -> Option<(&'static str, &'static str)> {
         "site.queue.forget" => ("deleted a failed job on", "delete a failed job on"),
         "site.update" => ("changed the settings of", "change the settings of"),
         "site_status" => ("checked", "check"),
+        "incident.close" => ("resolved an incident on", "resolve an incident on"),
+        "incident.delete" => ("deleted an incident on", "delete an incident on"),
+        "incident.edit" => ("renamed an incident on", "rename an incident on"),
+        "incident.note" => ("added a note to an incident on", "add a note to an incident on"),
+        "incident.note.edit" => ("changed a note on an incident on", "change a note on an incident on"),
+        "incident.open" => ("opened an incident on", "open an incident on"),
+        "status_page.create" => ("created the status page", "create the status page"),
+        "status_page.delete" => ("deleted the status page", "delete the status page"),
+        "status_page.publish" => ("published the status page", "publish the status page"),
+        "status_page.unpublish" => ("unpublished the status page", "unpublish the status page"),
+        "status_page.update" => ("changed the status page", "change the status page"),
         "storage.create" => ("added the storage connection", "add the storage connection"),
         "storage.delete" => ("removed the storage connection", "remove the storage connection"),
         "storage.test" => ("tested the storage connection", "use the storage connection"),

@@ -21,7 +21,8 @@ export default defineConfig(({ isSsrBuild }) => ({
     },
     plugins: lazyPlugins(() => [
         laravel({
-            input: 'resources/js/app.tsx',
+            // The public status page has its own small files, so visitors load nothing of the panel.
+            input: ['resources/js/app.tsx', 'resources/js/status-page.ts', 'resources/css/status-page.css'],
             refresh: ['resources/views/**'],
             detectTls: false,
         }),

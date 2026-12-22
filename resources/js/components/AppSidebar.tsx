@@ -123,6 +123,13 @@ const groups: NavGroup[] = [
                 match: ['/notifications'],
                 keywords: 'alerts email slack discord telegram webhook notify channels',
             },
+            {
+                label: 'Status pages',
+                href: '/status-pages',
+                icon: 'health',
+                match: ['/status-pages'],
+                keywords: 'public status uptime incidents outage visitors badge',
+            },
         ],
     },
     {

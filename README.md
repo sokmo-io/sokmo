@@ -132,6 +132,7 @@ Every planned feature is an issue on the public [roadmap board](https://github.c
 | Document | What it covers |
 |---|---|
 | [Architecture](docs/architecture.md) | The panel, the agent, the servers and a deploy |
+| [Status pages](docs/status-pages.md) | Public pages with uptime and incidents, and what they never show |
 | [MCP](docs/mcp.md) | Connecting agents and the tools they can use |
 | [Server scripts](ops/README.md) | Every script and template that runs on a server |
 | [Decisions](docs/decisions/) | The design decisions so far, and why |

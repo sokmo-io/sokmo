@@ -32,6 +32,10 @@ import type {
     SiteRow,
     SiteStatus,
     SiteUnit,
+    SiteIncident,
+    StatusPageDetail,
+    StatusPageRow,
+    StatusSiteOption,
     StorageConnection,
     StorageOption,
     Timestamp,
@@ -394,6 +398,25 @@ export interface StorageIndexPageProps {
     connections: StorageConnection[];
     /** Owners and admins add, change, test and remove connections; everyone else reads. */
     can_manage: boolean;
+}
+
+export interface StatusPagesIndexPageProps {
+    pages: StatusPageRow[];
+    can_manage: boolean;
+    has_sites: boolean;
+}
+
+export interface StatusPageFormProps {
+    /** The address before the slug, such as "https://panel.example.com/status/". */
+    address: string;
+    sites: StatusSiteOption[];
+}
+
+export interface StatusPagesShowPageProps {
+    page: StatusPageDetail;
+    incidents: SiteIncident[];
+    can_manage: boolean;
+    can_deploy: boolean;
 }
 
 export interface NotificationsIndexPageProps {

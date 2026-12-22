@@ -4,10 +4,14 @@ use laravel::db;
 use laravel::model::update;
 use laravel::task;
 use laravel::time::{Dates, ToSpan};
-use sokmo_engine::HealthChecker;
+use sokmo_engine::{HealthChecker, HealthError, HealthResponse};
 
+use crate::actions::incidents;
 use crate::models::{HealthCheck, PULSE_LENGTH, Site, SiteStatus};
 use crate::notifications;
+use crate::services::remote::Remote;
+
+type Answer = Result<HealthResponse, HealthError>;
 
 /// How many sites are checked at once.
 const CONCURRENCY: usize = 16;
@@ -17,25 +21,44 @@ const CONCURRENCY: usize = 16;
 /// marks the site up on a `200` and down otherwise. A run of failed checks long enough to count
 /// as an incident alerts the team once, and the first `200` after it says the site is back.
 pub async fn check_all(health: &dyn HealthChecker) -> laravel::Result<()> {
+    record_all(ask_all(health).await?).await;
+    Ok(())
+}
+
+/// [`check_all`], but when no site answers at all and the panel itself is offline, the round is left
+/// out: that time is unknown, and nobody's site was down.
+pub async fn check_all_while_online(remote: &dyn Remote) -> laravel::Result<()> {
+    let answers = ask_all(&*remote.polling_health()).await?;
+    let silent = !answers.is_empty() && answers.iter().all(|(_, answer)| answer.is_err());
+    if silent && !remote.panel_online().await {
+        tracing::warn!("skipped the site checks: the panel has no network connection");
+        return Ok(());
+    }
+    record_all(answers).await;
+    Ok(())
+}
+
+async fn ask_all(health: &dyn HealthChecker) -> laravel::Result<Vec<(Site, Answer)>> {
     let sites = Site::query()
         .filter(Site::status.is_in([SiteStatus::Up, SiteStatus::Down]))
         .filter(Site::current_release_id.is_not_null())
         .get()
         .await?;
 
-    let answers = task::map(sites, CONCURRENCY, async |site| {
+    task::map(sites, CONCURRENCY, async |site| {
         let url = format!("https://{}{}", site.domain, site.health_path);
         let answer = health.check(&url).await;
         Ok::<_, laravel::Error>((site, answer))
     })
-    .await?;
+    .await
+}
 
+async fn record_all(answers: Vec<(Site, Answer)>) {
     for (site, answer) in answers {
         if let Err(error) = record_answer(&site, answer).await {
             tracing::warn!(site_id = site.id, %error, "could not record health check");
         }
     }
-    Ok(())
 }
 
 pub(crate) async fn check_once(site: &Site, health: &dyn HealthChecker) -> laravel::Result<i32> {
@@ -43,10 +66,7 @@ pub(crate) async fn check_once(site: &Site, health: &dyn HealthChecker) -> larav
     record_answer(site, answer).await
 }
 
-async fn record_answer(
-    site: &Site,
-    answer: Result<sokmo_engine::HealthResponse, sokmo_engine::HealthError>,
-) -> laravel::Result<i32> {
+async fn record_answer(site: &Site, answer: Answer) -> laravel::Result<i32> {
     let (status_code, response_ms) = match &answer {
         Ok(response) => (
             i32::from(response.status),
@@ -80,6 +100,7 @@ async fn record_answer(
             .exists()
             .await?
     {
+        incidents::observe(site.id, status_code).await;
         notifications::observe(site, status_code).await;
     }
 
