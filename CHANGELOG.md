@@ -16,6 +16,18 @@ change in the build workflow; the live release stays. A new health path is tried
 finds a site by the domains it had. The main domain changes only on servers with the Sokmo agent, and domains that
 redirect need sokmo-agent 0.13.0.
 
+The first day is easier. Until the first deploy, a site's page shows a short list of what is left (setup, environment, domain,
+first deploy) instead of empty tiles, and there is no deploy button before the setup is done. The setup card says what it
+really waits for: the queue, the server, or you. A message says "Started" for work that only began, and where to follow it;
+"Done" now means done. Create a site begins with the web address, with the temporary address and the DNS record right below.
+When the panel has no HTTPS address yet, Add a server says so as soon as it opens, with the setting, the file and the
+commands. In empty lists the next step is a normal button.
+
+Paste a whole `.env` on a site's Environment tab. It reads comments, quotes, `export`, values of several lines and repeated
+keys, then shows which keys are new, changed or the same before anything is saved, never the values you have. One save, one
+restart. Keys that a live site should rather keep, such as `APP_KEY`, are not ticked, with the reason. Sixteen plain settings
+such as `APP_ENV` and `LOG_LEVEL` show their value; those already marked Secret stay hidden until you choose Show them.
+
 A failed deploy now says first how your site is: up on which commit, down, or nothing live yet. Then the cause, then one
 next step as the main button, such as rolling back, adding the missing key, or the line of the log with the error. It only
 offers what can work now and what you may do; when there is no earlier healthy release to go back to, it says so. The page

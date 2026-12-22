@@ -84,6 +84,7 @@ pub fn routes(route: &mut Router) {
             route.delete("/sites/{site}", sites::destroy);
             route.post("/sites/{site}/ssh-keys", site_ssh_keys::store);
             route.post("/sites/{site}/environment/reveal", site_environments::reveals::store);
+            route.post("/sites/{site}/environment/settings", site_environments::settings::store);
             route.post("/agents/tokens", access_tokens::store);
             route
                 .post("/backups/key", backup_keys::store)
@@ -199,6 +200,14 @@ pub fn routes(route: &mut Router) {
             "/sites/{site}/environment/apply",
             site_environments::applications::store,
         );
+        route.post("/sites/{site}/environment/import", site_environments::imports::store);
+        // It says whether a pasted value is the current one, so nobody may try many.
+        route
+            .post(
+                "/sites/{site}/environment/import/preview",
+                site_environments::imports::previews::store,
+            )
+            .middleware(Throttle::per_minute(10).bucket("environment-preview"));
         route.post("/sites/{site}/storage", site_storage::store);
 
         route

@@ -9,6 +9,7 @@ import { Dialog } from '@/components/Dialog';
 import { DigitalOceanToken } from '@/components/DigitalOceanToken';
 import { Field, Select, TextInput, ValidationMessage } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
+import { MissingAddress } from '@/components/MissingAddress';
 import { PageHeader } from '@/components/PageHeader';
 import { RoleChoices } from '@/components/ServerRole';
 import { ServerSource } from '@/components/ServerSource';
@@ -70,6 +71,7 @@ export default function ServersCreateDroplet(props: CreateDropletPageProps) {
                     </>
                 }
             >
+                {props.missing_address && <MissingAddress address={props.missing_address} />}
                 <ServerSource current="droplet" />
                 {account ? (
                     <Order {...props} onReplaceToken={() => setReplacing(true)} />
@@ -147,6 +149,7 @@ function Order({
     attempt,
     again,
     offer,
+    missing_address,
     postgres_versions,
     postgres_default,
     onReplaceToken,
@@ -367,7 +370,7 @@ function Order({
                 )}
                 <FormAlert messages={[errors.attempt, errors.replaces, errors.price_monthly]} />
                 <ActionBar cancel="/servers" busy={form.processing}>
-                    <Button type="submit" disabled={!catalog}>
+                    <Button type="submit" disabled={!catalog || missing_address !== null}>
                         Create droplet…
                     </Button>
                 </ActionBar>

@@ -339,8 +339,8 @@ export default function SitesCreate({
                             <ol className="grid gap-3">
                                 {[
                                     ['Choose the repository', 'Sokmo reads its branch, build workflow and binary.'],
-                                    ['Add a domain', 'Sokmo checks DNS and shows the record to add.'],
-                                    ['Create the site', 'The first deploy ships the latest build.'],
+                                    ['Choose the web address', 'Sokmo checks DNS and shows the record to add.'],
+                                    ['Create the site', 'Then add your app’s keys and deploy the latest build.'],
                                 ].map(([title, detail], index) => (
                                     <li key={title} className="flex gap-3">
                                         <span
@@ -401,31 +401,11 @@ export default function SitesCreate({
                                 <code>{binary_name}</code>
                             </div>
                         </Context>
-                        <Context icon="domain" title="DNS record">
-                            {!server ? (
-                                <p>Select a server to see the target address.</p>
-                            ) : (
-                                <>
-                                    {checkDomain(values.domain) && (
-                                        <p>
-                                            Enter a domain to check its {ip.includes(':') ? 'AAAA' : 'A'} record against{' '}
-                                            {ip}.
-                                        </p>
-                                    )}
-                                    <DnsHelp
-                                        server={server_id}
-                                        domain={values.domain}
-                                        ip={ip}
-                                        fill={(value) => set('domain', value)}
-                                    />
-                                </>
-                            )}
-                        </Context>
                         <Context icon="deploy" title="After creation">
                             <p>
                                 Sokmo sets up services, Caddy and the scheduler on{' '}
-                                {server?.name || 'the selected server'}. Deploy a successful build from{' '}
-                                {branch || 'the selected branch'} to serve traffic.
+                                {server?.name || 'the selected server'}. The site page then lists what is left: your
+                                app’s keys, the domain and the first deploy.
                             </p>
                             <p>
                                 Health check · <code>{values.health_path}</code>
@@ -447,28 +427,109 @@ export default function SitesCreate({
                     <CardHeader id="site-details-title" title="Site details" icon="site" />
                     <form ref={formRef} onSubmit={submit} className="flex flex-col" noValidate>
                         <div className="flex flex-col gap-5 border-t border-line px-4 pt-4 pb-5">
-                            <SiteNameField
-                                value={draft}
-                                onChange={(value) => set('name', value)}
-                                normalize={slugify}
-                                error={form.errors.name ?? nameError}
+                            <div className="grid gap-2.5">
+                                <Field label="Web address" error={form.errors.domain}>
+                                    {({ id, describedBy, invalid }) => (
+                                        <TextInput
+                                            id={id}
+                                            mono
+                                            autoFocus
+                                            aria-describedby={describedBy}
+                                            aria-invalid={invalid}
+                                            value={form.data.domain}
+                                            onChange={(event) => set('domain', event.target.value.trim().toLowerCase())}
+                                            onBlur={(event) => {
+                                                const domain = domainFrom(event.target.value);
+                                                // setData, not set: re-checking here could remove an error
+                                                // line and move the submit button under the pointer.
+                                                if (domain !== form.data.domain) {
+                                                    form.setData('domain', domain);
+                                                }
+                                            }}
+                                            placeholder="shop.example.com"
+                                            autoComplete="off"
+                                            autoCapitalize="none"
+                                            spellCheck={false}
+                                            required
+                                        />
+                                    )}
+                                </Field>
+                                <DnsHelp
+                                    server={server_id}
+                                    domain={values.domain}
+                                    ip={ip}
+                                    fill={(value) => set('domain', value)}
+                                />
+                            </div>
+                            <Field
+                                label="Server"
+                                error={form.errors.server_id}
                                 hint={
-                                    <span aria-live="polite" className="[overflow-wrap:anywhere]">
-                                        {name && (
-                                            <>
-                                                Site name <code className="text-fg">{name}</code> ·{' '}
-                                            </>
-                                        )}
-                                        {name && !nameError ? (
-                                            <>
-                                                permanent folder <code>{name}/</code> · units <code>{name}-*</code>
-                                            </>
-                                        ) : (
-                                            'Use lowercase letters, digits and single hyphens.'
-                                        )}
-                                    </span>
+                                    ready.length === 0
+                                        ? 'None of your servers is ready yet. Open Servers to finish setup.'
+                                        : undefined
                                 }
-                            />
+                            >
+                                {({ id, describedBy, invalid }) => (
+                                    <Select
+                                        id={id}
+                                        aria-describedby={describedBy}
+                                        aria-invalid={invalid}
+                                        value={form.data.server_id}
+                                        onChange={(event) => {
+                                            const next = event.target.value;
+                                            const address = ready.find((s) => s.id === next)?.ip_address;
+                                            if (ip && address && domain === temporaryAddress(ip))
+                                                set('domain', temporaryAddress(address));
+                                            form.setData((data) => ({ ...data, ...defaults(next) }));
+                                            form.clearErrors('database', 'database_server_id');
+                                            set('server_id', next);
+                                            set('share_with', null);
+                                            form.clearErrors('name', 'share_with', 'user_name');
+                                        }}
+                                        required
+                                    >
+                                        {form.data.server_id === '' && (
+                                            <option value="" disabled>
+                                                Pick a ready server
+                                            </option>
+                                        )}
+                                        {servers.map((server) => (
+                                            <option key={server.id} value={server.id} disabled={!isReady(server)}>
+                                                {showProject &&
+                                                    `${projects.find((p) => p.id === server.project_id)?.name} · `}
+                                                {isReady(server)
+                                                    ? server.name
+                                                    : `${server.name} (${serverState[server.status ?? ''] ?? server.status})`}
+                                            </option>
+                                        ))}
+                                    </Select>
+                                )}
+                            </Field>
+
+                            {showProject && server && (
+                                <Field label="Project" error={errors.project_id}>
+                                    {({ id, describedBy, invalid }) => (
+                                        <Select
+                                            id={id}
+                                            aria-describedby={describedBy}
+                                            aria-invalid={invalid}
+                                            value={project_id}
+                                            onChange={(event) => {
+                                                form.clearErrors('project_id');
+                                                form.setData('project_id', event.target.value);
+                                            }}
+                                        >
+                                            {projects.map((project) => (
+                                                <option key={project.id} value={project.id}>
+                                                    {project.name}
+                                                </option>
+                                            ))}
+                                        </Select>
+                                    )}
+                                </Field>
+                            )}
+
                             <div className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
                                 <span className="font-mono text-fg [overflow-wrap:anywhere]">{repository}</span>
                                 <Button
@@ -603,101 +664,28 @@ export default function SitesCreate({
                                     )}
                                 </>
                             )}
-                            <Field
-                                label="Server"
-                                error={form.errors.server_id}
+                            <SiteNameField
+                                value={draft}
+                                onChange={(value) => set('name', value)}
+                                normalize={slugify}
+                                error={form.errors.name ?? nameError}
                                 hint={
-                                    ready.length === 0
-                                        ? 'None of your servers is ready yet. Open Servers to finish setup.'
-                                        : undefined
-                                }
-                            >
-                                {({ id, describedBy, invalid }) => (
-                                    <Select
-                                        id={id}
-                                        aria-describedby={describedBy}
-                                        aria-invalid={invalid}
-                                        value={form.data.server_id}
-                                        onChange={(event) => {
-                                            const next = event.target.value;
-                                            const address = ready.find((s) => s.id === next)?.ip_address;
-                                            if (ip && address && domain === temporaryAddress(ip))
-                                                set('domain', temporaryAddress(address));
-                                            form.setData((data) => ({ ...data, ...defaults(next) }));
-                                            form.clearErrors('database', 'database_server_id');
-                                            set('server_id', next);
-                                            set('share_with', null);
-                                            form.clearErrors('name', 'share_with', 'user_name');
-                                        }}
-                                        required
-                                    >
-                                        {form.data.server_id === '' && (
-                                            <option value="" disabled>
-                                                Pick a ready server
-                                            </option>
+                                    <span aria-live="polite" className="[overflow-wrap:anywhere]">
+                                        {name && (
+                                            <>
+                                                Site name <code className="text-fg">{name}</code> ·{' '}
+                                            </>
                                         )}
-                                        {servers.map((server) => (
-                                            <option key={server.id} value={server.id} disabled={!isReady(server)}>
-                                                {showProject &&
-                                                    `${projects.find((p) => p.id === server.project_id)?.name} · `}
-                                                {isReady(server)
-                                                    ? server.name
-                                                    : `${server.name} (${serverState[server.status ?? ''] ?? server.status})`}
-                                            </option>
-                                        ))}
-                                    </Select>
-                                )}
-                            </Field>
-
-                            {showProject && server && (
-                                <Field label="Project" error={errors.project_id}>
-                                    {({ id, describedBy, invalid }) => (
-                                        <Select
-                                            id={id}
-                                            aria-describedby={describedBy}
-                                            aria-invalid={invalid}
-                                            value={project_id}
-                                            onChange={(event) => {
-                                                form.clearErrors('project_id');
-                                                form.setData('project_id', event.target.value);
-                                            }}
-                                        >
-                                            {projects.map((project) => (
-                                                <option key={project.id} value={project.id}>
-                                                    {project.name}
-                                                </option>
-                                            ))}
-                                        </Select>
-                                    )}
-                                </Field>
-                            )}
-
-                            <Field label="Domain" error={form.errors.domain}>
-                                {({ id, describedBy, invalid }) => (
-                                    <TextInput
-                                        id={id}
-                                        mono
-                                        aria-describedby={describedBy}
-                                        aria-invalid={invalid}
-                                        value={form.data.domain}
-                                        onChange={(event) => set('domain', event.target.value.trim().toLowerCase())}
-                                        onBlur={(event) => {
-                                            const domain = domainFrom(event.target.value);
-                                            // setData, not set: re-checking here could remove an error
-                                            // line and move the submit button under the pointer.
-                                            if (domain !== form.data.domain) {
-                                                form.setData('domain', domain);
-                                            }
-                                        }}
-                                        placeholder="shop.example.com"
-                                        autoComplete="off"
-                                        autoCapitalize="none"
-                                        spellCheck={false}
-                                        required
-                                    />
-                                )}
-                            </Field>
-
+                                        {name && !nameError ? (
+                                            <>
+                                                permanent folder <code>{name}/</code> · units <code>{name}-*</code>
+                                            </>
+                                        ) : (
+                                            'Use lowercase letters, digits and single hyphens.'
+                                        )}
+                                    </span>
+                                }
+                            />
                             {server && (
                                 <fieldset
                                     className="grid min-w-0 gap-2"

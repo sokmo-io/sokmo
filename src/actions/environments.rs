@@ -1,11 +1,14 @@
 //! A site's `.env`: the panel keeps the source copy (encrypted in `sites.environment`) and writes it
 //! to `shared/.env` on the server.
 
+use std::collections::BTreeMap;
+
 use laravel::db;
 use laravel::model::update;
 use laravel::prelude::*;
 use laravel::rate_limit::{self, Limit};
 use laravel::validation::invalid;
+use serde::Serialize;
 use serde_json::json;
 use sokmo_engine::env_write_command;
 use sokmo_mcp::{EnvKey, EnvType};
@@ -32,6 +35,101 @@ pub struct UpdateEnvironment {
     pub remove: bool,
     #[serde(default)]
     pub restart: bool,
+    /// How `value` is written after the `=`, when it came from a pasted `.env`.
+    #[serde(skip)]
+    pub written: Option<String>,
+}
+
+/// Settings that only pick a mode or a driver. A Config value of these is shown without a look in
+/// the Diary, as long as it also looks like a setting.
+const PLAIN_KEYS: &[&str] = &[
+    "APP_NAME",
+    "APP_ENV",
+    "APP_DEBUG",
+    "APP_URL",
+    "APP_LOCALE",
+    "APP_TIMEZONE",
+    "LOG_CHANNEL",
+    "LOG_LEVEL",
+    "DB_CONNECTION",
+    "CACHE_STORE",
+    "QUEUE_CONNECTION",
+    "SESSION_DRIVER",
+    "SESSION_LIFETIME",
+    "BROADCAST_CONNECTION",
+    "FILESYSTEM_DISK",
+    "MAIL_MAILER",
+];
+
+/// The site's settings that need no hiding, for the people who may change them.
+#[derive(Default, Serialize)]
+pub struct PlainSettings {
+    pub values: BTreeMap<String, String>,
+    /// Marked Secret, and could be shown. Only a person decides that.
+    pub hidden: Vec<String>,
+}
+
+pub fn plain_settings(site: &Site) -> PlainSettings {
+    let mut settings = PlainSettings::default();
+    for (key, value) in plain(contents(site)) {
+        if site.environment_config_keys.contains(&key) {
+            settings.values.insert(key, value);
+        } else {
+            settings.hidden.push(key);
+        }
+    }
+    settings
+}
+
+fn plain(environment: &str) -> impl Iterator<Item = (String, String)> {
+    environment.lines().filter_map(|line| {
+        let key = environment_key(line).filter(|key| PLAIN_KEYS.contains(key))?;
+        let value = unquote(line.split_once('=')?.1);
+        let setting = value.len() <= 100
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b" ._:/-".contains(&byte));
+        setting.then(|| (key.to_owned(), value))
+    })
+}
+
+/// Turns the chosen Secret settings into Config without a new value. Only the ones
+/// [`plain_settings`] offers; every other secret still needs a new value first.
+pub async fn show_settings(user: &User, site: &Site, chosen: &[String]) -> laravel::Result<Vec<String>> {
+    let mut site = site.clone();
+    let mut shown = Vec::new();
+    modify(&mut site, |current, config| {
+        for (key, _) in plain(current) {
+            if chosen.contains(&key) && !config.contains(&key) {
+                config.push(key.clone());
+                shown.push(key);
+            }
+        }
+        Ok(current.to_owned())
+    })
+    .await?;
+    if !shown.is_empty() {
+        AuditLog::for_team(
+            user,
+            site.team_id,
+            "environment.show",
+            &site.domain,
+            "succeeded",
+            Some(json!({"key": diary_keys(&shown)})),
+        )
+        .await?;
+    }
+    Ok(shown)
+}
+
+/// The names for one line of the Diary: a pasted `.env` can hold a hundred.
+pub(crate) fn diary_keys<S: AsRef<str>>(keys: &[S]) -> String {
+    const NAMED: usize = 8;
+    let names: Vec<&str> = keys.iter().take(NAMED).map(AsRef::as_ref).collect();
+    match keys.len().saturating_sub(NAMED) {
+        0 => names.join(", "),
+        more => format!("{} and {more} more", names.join(", ")),
+    }
 }
 
 pub fn default_type(key: &str, value: &str) -> EnvType {
@@ -116,7 +214,21 @@ fn read_config(environment: &str, config: &[String], key: &str) -> Option<String
 
 pub(crate) fn unquote(raw: &str) -> String {
     match raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        Some(inner) => inner.replace("\\\"", "\"").replace("\\\\", "\\"),
+        Some(inner) => {
+            let mut value = String::with_capacity(inner.len());
+            let mut letters = inner.chars();
+            while let Some(letter) = letters.next() {
+                match (letter, letter == '\\') {
+                    (_, true) => match letters.next() {
+                        Some('n') => value.push('\n'),
+                        Some(escaped @ ('"' | '\\' | '$')) => value.push(escaped),
+                        other => value.extend(Some('\\').into_iter().chain(other)),
+                    },
+                    (letter, false) => value.push(letter),
+                }
+            }
+            value
+        }
         None => raw.to_owned(),
     }
 }
@@ -200,6 +312,7 @@ pub async fn save(user: &User, site: &Site, changes: &[UpdateEnvironment]) -> la
                     .iter()
                     .any(|input| input.remove || input.replacement().is_some());
             let names: Vec<&str> = changes.iter().map(|input| input.key.as_str()).collect();
+            let names = diary_keys(&names);
             let removed = changes.iter().all(|input| input.remove);
             AuditLog::for_team(
                 user,
@@ -207,7 +320,7 @@ pub async fn save(user: &User, site: &Site, changes: &[UpdateEnvironment]) -> la
                 "env.update",
                 &latest.domain,
                 if queue { "queued" } else { "succeeded" },
-                Some(json!({"key":names.join(", "), "removed":removed, "restart":queue && restart, "restarted":false})),
+                Some(json!({"key":names, "removed":removed, "restart":queue && restart, "restarted":false})),
             )
             .await?;
             if !queue {
@@ -226,7 +339,7 @@ pub async fn save(user: &User, site: &Site, changes: &[UpdateEnvironment]) -> la
                 "env.update",
                 &latest.domain,
                 "queued",
-                Some(json!({"keys":keys, "key": keys.join(", "), "restart":restart, "restarted":false})),
+                Some(json!({"keys":keys, "key": diary_keys(&keys), "restart":restart, "restarted":false})),
             )
             .await?;
         }
@@ -312,7 +425,10 @@ impl UpdateEnvironment {
         if kind == EnvType::Config {
             config.push(self.key.clone());
         }
-        Ok(with_key(current, key, value))
+        Ok(match &self.written {
+            Some(written) => with_line(current, key, written),
+            None => with_key(current, key, value),
+        })
     }
 }
 
@@ -533,7 +649,11 @@ fn has_value(environment: &str, key: &str) -> bool {
 }
 
 pub fn with_key(environment: &str, key: &str, value: &str) -> String {
-    let line = format!("{key}={}", quote(value));
+    with_line(environment, key, &quote(value))
+}
+
+fn with_line(environment: &str, key: &str, written: &str) -> String {
+    let line = format!("{key}={written}");
     let mut replaced = false;
 
     let mut lines: Vec<String> = environment
@@ -639,6 +759,7 @@ mod tests {
             kind: Some("config".into()),
             remove: false,
             restart: false,
+            written: None,
         };
         let legacy = "COLOR=private\n";
         assert!(change.apply(legacy, &mut config).is_err());
@@ -679,6 +800,25 @@ mod tests {
         for odd in ["", "shop.example.com", "https://", "https://me:pass@shop.example.com"] {
             assert_eq!(split_host(odd), None, "{odd}");
         }
+    }
+
+    #[test]
+    fn only_settings_that_look_like_settings_are_plain() {
+        let environment = "APP_ENV=production\nAPP_NAME=\"Acme Shop\"\nSTRIPE_KEY=sk\nAPP_URL=https://me:pass@shop.test\n\
+                           LOG_LEVEL=\nMAIL_MAILER=\"a#b\"\n";
+        let found: Vec<_> = plain(environment).collect();
+        assert_eq!(
+            found,
+            [("APP_ENV", "production"), ("APP_NAME", "Acme Shop"), ("LOG_LEVEL", "")]
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        );
+    }
+
+    #[test]
+    fn the_diary_names_a_few_keys_and_counts_the_rest() {
+        assert_eq!(diary_keys(&["A", "B"]), "A, B");
+        let many: Vec<String> = (1..=11).map(|n| format!("K{n}")).collect();
+        assert_eq!(diary_keys(&many), "K1, K2, K3, K4, K5, K6, K7, K8 and 3 more");
     }
 
     #[test]

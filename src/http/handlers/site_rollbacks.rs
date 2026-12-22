@@ -36,7 +36,10 @@ pub async fn store(
         result => result?,
     };
 
-    inertia::flash("success", format!("Rolling back to {}.", release.short_sha()))?;
+    inertia::flash(
+        "started",
+        format!("Rolling back to {}. This page shows each step.", release.short_sha()),
+    )?;
 
     Ok(redirect!(deployments::show, &deployment))
 }

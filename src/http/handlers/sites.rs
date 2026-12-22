@@ -13,6 +13,7 @@ use serde::Serialize;
 use serde_json::json;
 use tokio::sync::OnceCell;
 
+use crate::actions::environments::PlainSettings;
 pub use crate::actions::sites::NewSite;
 use crate::actions::sites::{check_hostnames, check_name, check_port};
 use crate::actions::{failed_builds, projects, site_data, sites, status_pages};
@@ -429,15 +430,20 @@ pub async fn store(
     .await?;
 
     // A site on a server that is still provisioning is set up when provisioning ends.
-    let message = if server.status == ServerStatus::Ready {
-        format!("Setting up services, Caddy and the scheduler for {}.", site.domain)
+    if server.status == ServerStatus::Ready {
+        inertia::flash(
+            "started",
+            format!("Setting up {}. This page shows each step.", site.domain),
+        )?;
     } else {
-        format!(
-            "{} is saved. It will be set up once {} is ready.",
-            site.domain, server.name
-        )
-    };
-    inertia::flash("success", message)?;
+        inertia::flash(
+            "success",
+            format!(
+                "{} is saved. Its setup starts once {} is ready.",
+                site.domain, server.name
+            ),
+        )?;
+    }
 
     Ok(redirect!(show, &site))
 }
@@ -528,6 +534,13 @@ pub async fn show(
             })),
             backups => inertia::lazy(page.callback(async |page| SiteBackups::load(&page.site, &page.user).await)),
             domains => inertia::lazy(page.callback(async |page| SiteDomains::load(page.with_server().await?).await)),
+            env_plain => inertia::lazy(page.callback(async |page| {
+                Ok::<_, laravel::Error>(if page.can_manage().await? {
+                    crate::actions::environments::plain_settings(&page.site)
+                } else {
+                    PlainSettings::default()
+                })
+            })),
             env_keys => inertia::lazy(page.callback(async |page| crate::actions::environments::keys(&page.site))),
             database => inertia::optional(page.callback(async move |page| {
                 Ok::<_, laravel::Error>(site_data::database(page.with_server().await?, refresh).await.ok())
@@ -729,7 +742,8 @@ pub async fn update(
         return Ok(redirect!(show, &site));
     }
 
-    if site.setup_status != SetupStatus::Pending {
+    let started = site.setup_status != SetupStatus::Pending;
+    if started {
         SetUpSite { site: site.clone() }.dispatch().await?;
     }
 
@@ -747,10 +761,17 @@ pub async fn update(
         })),
     )
     .await?;
-    inertia::flash(
-        "success",
-        format!("Saved. Updating {} on its server: Caddy and the workers.", site.domain),
-    )?;
+    if started {
+        inertia::flash(
+            "started",
+            format!(
+                "Saved. Updating {} on its server. This page shows when it is done.",
+                site.domain
+            ),
+        )?;
+    } else {
+        inertia::flash("success", "Site settings saved. Its setup uses them.")?;
+    }
 
     Ok(redirect!(show, &site))
 }
@@ -795,6 +816,9 @@ pub async fn destroy(
         return Ok(redirect!(index));
     }
     watch_removal(&session, &site);
-    inertia::flash("success", format!("Removing {}…", site.name))?;
+    inertia::flash(
+        "started",
+        format!("Removing {}. This page shows when it is done.", site.name),
+    )?;
     Ok(redirect!(show, &site))
 }
