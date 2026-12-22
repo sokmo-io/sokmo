@@ -22,6 +22,11 @@ export function measure({ touch, width }) {
         (el) => !el.closest('svg svg, script, style, template') && shown(el) && !forEarsOnly(el),
     );
 
+    // 0. A sheet or dialog shows what it is, also when it opens at a row far down its list.
+    const title = scope.matches('dialog') && scope.querySelector('h2');
+    if (title && title.getBoundingClientRect().top < scope.getBoundingClientRect().top + 4)
+        report('title-gone', scope, `“${title.textContent}” is above what shows`);
+
     function shown(el) {
         if (!el.checkVisibility({ visibilityProperty: true })) return false;
         const box = el.getBoundingClientRect();

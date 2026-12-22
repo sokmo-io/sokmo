@@ -61,6 +61,7 @@ Use a second database for it: the check without `--fleet` counts on the small te
 | `overlap`, `covered` | Two controls lie on each other, or something covers a control |
 | `uneven` | Two controls side by side (buttons, fields, pickers, joined rows) differ in height, or do not share one middle. **Fails the run.** |
 | `off-centre` | The words or icon of a button do not sit in its middle |
+| `title-gone` | A sheet or dialog is open with its title scrolled away. **Fails the run.** |
 | `off-screen`, `bars` | A menu or dialog leaves the screen, or fixed bars take over 40% of its height |
 | `target` | A finger has less than 44 px to hit, counted by where a tap really lands |
 | `small-text` | A field has text under 16 px, so Safari zooms in |

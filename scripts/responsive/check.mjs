@@ -37,7 +37,17 @@ if (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(new URL(base).hostname)) {
 }
 
 /** What fails the run. The other kinds are listed, to look at. */
-const FAILS = ['sideways', 'past-edge', 'outside', 'collide', 'squeezed', 'uneven', 'cut-tails', 'broken'];
+const FAILS = [
+    'sideways',
+    'past-edge',
+    'outside',
+    'collide',
+    'squeezed',
+    'uneven',
+    'cut-tails',
+    'title-gone',
+    'broken',
+];
 
 const cookies = new Map();
 async function request(path, init = {}) {
