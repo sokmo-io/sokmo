@@ -1806,7 +1806,12 @@ fn a_php_site_needs_its_version_and_no_removal_may_pass_it() -> Result<()> {
     assert!(host.files.borrow().is_empty() && !host.shop.get());
     drop(removal);
     crate::apply(&host, php_spec(1), &[])?;
-    assert!(crate::host::try_lock(host.php_lock())?.is_some());
+    // A program that another test starts holds a copy of the lock until it runs.
+    let released = (0..100).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        matches!(crate::host::try_lock(host.php_lock()), Ok(Some(_)))
+    });
+    assert!(released);
 
     let record = registry::Record::decode(&host.config(&registry::path(1))?.unwrap())?;
     assert_eq!(record.installed.len(), 7);
