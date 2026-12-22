@@ -25,6 +25,7 @@ mod server_metric;
 mod server_update;
 mod site;
 mod site_database;
+mod site_domain_change;
 mod site_favicon;
 mod site_incident;
 mod ssh_key;
@@ -63,6 +64,7 @@ pub use server_metric::{METRICS_KEPT_DAYS, MetricAlerts, MetricLimits, ServerMet
 pub use server_update::ServerUpdate;
 pub use site::{Runtime, SetupStatus, Site, SiteFactory, SitePolicy, SiteStatus, environment_key};
 pub use site_database::SiteDatabase;
+pub use site_domain_change::{DomainChangeState, DomainRole, SiteDomainChange};
 pub use site_favicon::{FaviconVersion, SiteFavicon};
 pub use site_incident::{IncidentNote, IncidentState, SiteIncident, SiteIncidentPolicy};
 pub use ssh_key::{ParsedKey, SiteSshKey, SshKey, SshKeyPolicy, parse_public_key};

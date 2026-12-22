@@ -294,7 +294,8 @@ export function DnsAnswer({ answer }: { answer: Answer }) {
     );
 }
 
-function RecordToAdd(answer: Pick<Answer, 'record_type' | 'name' | 'value'>) {
+/** The DNS record as it has to be typed. */
+export function RecordToAdd(answer: Pick<Answer, 'record_type' | 'name' | 'value'>) {
     const record = [answer.record_type, answer.name, answer.value].join(' ');
     return (
         <div className="mt-2 flex flex-wrap items-center gap-3 rounded-md border border-line bg-sunken p-3">
@@ -305,7 +306,7 @@ function RecordToAdd(answer: Pick<Answer, 'record_type' | 'name' | 'value'>) {
             ].map(([label, value]) => (
                 <div key={label} className="min-w-0">
                     <div>{label}</div>
-                    <code className="text-fg">{value}</code>
+                    <code className="text-fg [overflow-wrap:anywhere]">{value}</code>
                 </div>
             ))}
             <CopyButton className="ml-auto" value={record} />

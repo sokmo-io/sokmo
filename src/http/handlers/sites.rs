@@ -25,14 +25,15 @@ use crate::http::fleet_map::went_down_after_deploy;
 use crate::http::handlers::deployments::step_timeline;
 use crate::http::handlers::projects::ProjectFilter;
 use crate::http::handlers::site_backups::SiteBackups;
+use crate::http::handlers::site_domains::SiteDomains;
 use crate::http::handlers::site_ssh_keys::SshAccess;
 use crate::http::outages::OutageRow;
 use crate::http::resources::{ProjectRef, PulseCheck, SiteDetail};
 use crate::jobs::SetUpSite;
 use crate::models::{
     AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_LENGTH, Project, Release,
-    Runtime, Server, ServerStatus, SetupStatus, Site, SitePolicy, SiteStatus, StorageConnection, Team, Trigger, User,
-    short_sha,
+    Runtime, Server, ServerStatus, SetupStatus, Site, SiteDomainChange, SitePolicy, SiteStatus, StorageConnection,
+    Team, Trigger, User, short_sha,
 };
 
 const DEPLOYMENTS_SHOWN: u64 = 20;
@@ -552,6 +553,7 @@ pub async fn show(
                 }
             })),
             backups => inertia::lazy(page.callback(async |page| SiteBackups::load(&page.site, &page.user).await)),
+            domains => inertia::lazy(page.callback(async |page| SiteDomains::load(page.with_server().await?).await)),
             env_plain => inertia::lazy(page.callback(async |page| {
                 Ok::<_, laravel::Error>(if page.can_manage().await? {
                     crate::actions::environments::plain_settings(&page.site)
@@ -703,6 +705,7 @@ pub async fn update(
                 site.team_id,
                 &site.domain,
                 aliases,
+                &site.redirects.0,
                 www_redirect,
             )
             .await?;
@@ -711,6 +714,12 @@ pub async fn update(
             }
             if server.switching_agent {
                 invalid!(domain => "Wait for the server to finish switching to the agent.");
+            }
+            if SiteDomainChange::latest(site.id)
+                .await?
+                .is_some_and(|change| change.unfinished())
+            {
+                invalid!(domain => "Wait for the change of the main domain to finish.");
             }
             if Site::query()
                 .filter(Site::server_id.eq(server.id) & Site::id.ne(site.id) & Site::port.eq(port))

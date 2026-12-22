@@ -285,6 +285,21 @@ function sentence(entry: AuditEntry): string {
     if (entry.action === 'project.renamed' && entry.meta?.previous_name) {
         return `renamed the project ${entry.meta.previous_name} to ${target}.`;
     }
+    if (entry.meta?.from && entry.meta.to) {
+        const { from, to } = entry.meta;
+        if (entry.action === 'site.branch') return `changed the branch of ${target} from ${from} to ${to}.`;
+        if (entry.action === 'site.health_path') return `changed the health path of ${target} from ${from} to ${to}.`;
+        if (entry.result === 'queued') return `asked to make ${to} the main domain instead of ${from}.`;
+        return kind === 'failed'
+            ? `couldn’t make ${to} the main domain instead of ${from}.`
+            : `changed the main domain from ${from} to ${to}.`;
+    }
+    if (entry.action.startsWith('site.domain.') && entry.meta?.domain) {
+        const { domain } = entry.meta;
+        if (entry.action === 'site.domain.add') return `added the domain ${domain} to ${target}.`;
+        if (entry.action === 'site.domain.remove') return `removed the domain ${domain} from ${target}.`;
+        return `changed what the domain ${domain} of ${target} does.`;
+    }
     if (entry.action === 'panel.update' && entry.result === 'cancelled') {
         return `cancelled the update of Sokmo to ${target}.`;
     }

@@ -108,6 +108,7 @@ mod tests {
                 queues: vec![],
                 runtime: None,
                 php: None,
+                redirects: vec![],
             };
             assert!(valid_format(name));
             assert_eq!(spec.target().is_ok(), !RESERVED.contains(&name), "{name}");

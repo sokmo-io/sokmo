@@ -1,0 +1,500 @@
+//! A site's domains: which names it has, what each one does, what Sokmo sees of them, and the change
+//! of the main one.
+
+use std::net::IpAddr;
+use std::time::Duration;
+
+use laravel::db;
+use laravel::http::client::{self, reqwest};
+use laravel::model::{create, update};
+use laravel::task;
+use laravel::validation::invalid;
+use serde::Serialize;
+use serde_json::json;
+use sokmo_engine::target::MAX_ALIASES;
+use sokmo_engine::{HealthChecker, agent, www_counterpart};
+use url::Url;
+
+use crate::actions::{environments, sites};
+use crate::jobs::{ChangeMainDomain, SetUpSite};
+use crate::models::{
+    AuditLog, DomainChangeState, DomainRole, Runtime, Server, SetupStatus, Site, SiteDomainChange, SiteStatus, Team,
+    User,
+};
+use crate::services::remote::Remote;
+use crate::services::{dns, public_http};
+
+const HTTPS: Duration = Duration::from_secs(5);
+const AT_ONCE: usize = 8;
+
+/// The names of a site and what each one does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Domains {
+    pub main: String,
+    pub aliases: Vec<String>,
+    pub redirects: Vec<String>,
+    pub www_redirect: bool,
+}
+
+impl Domains {
+    pub fn of(site: &Site) -> Self {
+        Self {
+            main: site.domain.clone(),
+            aliases: site.aliases.0.clone(),
+            redirects: site.redirects.0.clone(),
+            www_redirect: site.www_redirect,
+        }
+    }
+
+    fn www(&self) -> Option<String> {
+        self.www_redirect.then(|| www_counterpart(&self.main))
+    }
+
+    /// Every name but the main one.
+    pub fn others(&self) -> Vec<(String, DomainRole)> {
+        let served = self.aliases.iter().map(|name| (name.clone(), DomainRole::Serve));
+        let sent = self.redirects.iter().cloned().chain(self.www());
+        served.chain(sent.map(|name| (name, DomainRole::Redirect))).collect()
+    }
+
+    pub fn role(&self, name: &str) -> Option<DomainRole> {
+        self.others()
+            .into_iter()
+            .find_map(|(other, role)| (other == name).then_some(role))
+    }
+
+    pub fn remove(&mut self, name: &str) {
+        if self.www().as_deref() == Some(name) {
+            self.www_redirect = false;
+        }
+        self.aliases.retain(|alias| alias != name);
+        self.redirects.retain(|from| from != name);
+    }
+
+    pub fn set(&mut self, name: &str, role: DomainRole) {
+        self.remove(name);
+        match role {
+            DomainRole::Serve => self.aliases.push(name.to_owned()),
+            DomainRole::Redirect => self.redirects.push(name.to_owned()),
+        }
+    }
+
+    /// The `www` twin of the main domain has its own setting, which every version of the agent knows.
+    fn fold_www(&mut self) {
+        let www = www_counterpart(&self.main);
+        if self.redirects.contains(&www) {
+            self.redirects.retain(|name| *name != www);
+            self.www_redirect = true;
+        }
+    }
+
+    /// `www` follows the main domain by itself, so its old name is written down before it would vanish.
+    pub fn make_main(&mut self, name: &str, old_role: DomainRole) {
+        if let Some(www) = self.www() {
+            self.set(&www, DomainRole::Redirect);
+        }
+        self.remove(name);
+        let old = std::mem::replace(&mut self.main, name.to_owned());
+        self.fold_www();
+        // Never through `www_redirect`: browsers keep that answer, and would go in circles after Undo.
+        self.set(&old, old_role);
+    }
+
+    pub fn apply(&self, site: &mut Site) {
+        site.domain.clone_from(&self.main);
+        site.aliases.0.clone_from(&self.aliases);
+        site.redirects.0.clone_from(&self.redirects);
+        site.www_redirect = self.www_redirect;
+    }
+
+    pub async fn save(&self, site: &mut Site) -> laravel::Result<()> {
+        update!(site {
+            domain: self.main.as_str(),
+            aliases: self.aliases.clone(),
+            redirects: self.redirects.clone(),
+            www_redirect: self.www_redirect,
+        })
+        .await?;
+        Ok(())
+    }
+}
+
+/// The site under the locks every change of a name takes, in the same order as creating a site.
+async fn lock(site: &Site) -> laravel::Result<(Server, Site)> {
+    let server = Server::query().lock_for_update().find_or_fail(site.server_id).await?;
+    let site = Site::query().lock_for_update().find_or_fail(site.id).await?;
+    Team::lock(site.team_id).await?;
+    Ok((server, site))
+}
+
+/// Setup skips a site that something else works on, so a change saved now would never reach the server.
+async fn refuse_busy(server: &Server, site: &Site) -> laravel::Result<()> {
+    if server.switching_agent {
+        invalid!(domain => "Wait for the server to finish switching to the agent.");
+    }
+    if sites::busy(std::slice::from_ref(site)).await? {
+        invalid!(domain => "Wait for the deploy, setup or environment update of this site to finish.");
+    }
+    if SiteDomainChange::latest(site.id)
+        .await?
+        .is_some_and(|change| change.unfinished())
+    {
+        invalid!(domain => "Wait for the change of the main domain to finish.");
+    }
+    Ok(())
+}
+
+/// Adds a name, or gives one of the site's names another role.
+pub async fn set(user: &User, site: &Site, name: &str, role: DomainRole) -> laravel::Result<Site> {
+    db::transaction(async |_| {
+        let (server, mut site) = lock(site).await?;
+        let mut domains = Domains::of(&site);
+        let before = domains.role(name);
+        if name == domains.main {
+            invalid!(domain => "This is the main domain of the site.");
+        }
+        if before == Some(role) {
+            return Ok(site);
+        }
+        refuse_busy(&server, &site).await?;
+        domains.set(name, role);
+        domains.fold_www();
+        if domains.aliases.len() + domains.redirects.len() > MAX_ALIASES {
+            invalid!(domain => format!("A site can have {MAX_ALIASES} domains besides the main one."));
+        }
+        if before.is_none()
+            && !sites::taken_names(Some(site.id), site.server_id, site.team_id, &[name.to_owned()])
+                .await?
+                .is_empty()
+        {
+            invalid!(domain => "This domain is already taken.");
+        }
+        domains.save(&mut site).await?;
+        let action = if before.is_some() {
+            "site.domain.update"
+        } else {
+            "site.domain.add"
+        };
+        record(user, &site, action, json!({ "domain": name, "role": role })).await?;
+        apply_soon(&site).await?;
+        Ok(site)
+    })
+    .await
+}
+
+pub async fn remove(user: &User, site: &Site, name: &str) -> laravel::Result<Site> {
+    db::transaction(async |_| {
+        let (server, mut site) = lock(site).await?;
+        let mut domains = Domains::of(&site);
+        if name == domains.main {
+            invalid!(domain => "Make another domain the main one first.");
+        }
+        if domains.role(name).is_none() {
+            return Err(laravel::abort(404));
+        }
+        refuse_busy(&server, &site).await?;
+        domains.remove(name);
+        domains.save(&mut site).await?;
+        record(user, &site, "site.domain.remove", json!({ "domain": name })).await?;
+        apply_soon(&site).await?;
+        Ok(site)
+    })
+    .await
+}
+
+async fn record(user: &User, site: &Site, action: &str, meta: serde_json::Value) -> laravel::Result<()> {
+    AuditLog::for_team(user, site.team_id, action, &site.domain, "succeeded", Some(meta)).await?;
+    Ok(())
+}
+
+async fn apply_soon(site: &Site) -> laravel::Result<()> {
+    if site.setup_status != SetupStatus::Pending {
+        SetUpSite { site: site.clone() }.dispatch().await?;
+    }
+    Ok(())
+}
+
+pub struct MainDomain<'a> {
+    pub domain: &'a str,
+    /// What the old main domain does afterwards.
+    pub old_role: DomainRole,
+    pub app_url: bool,
+    pub undo: bool,
+}
+
+/// Queues the change-over. The site keeps its old main domain until the new one answered.
+pub async fn make_main(
+    user: &User,
+    site: &Site,
+    choice: &MainDomain<'_>,
+    seen: &DomainCheck,
+) -> laravel::Result<SiteDomainChange> {
+    let to = choice.domain;
+    if let Some(reason) = seen.not_ready() {
+        invalid!(domain => reason);
+    }
+    let mut queued = None;
+    let result = db::transaction(async |_| {
+        let (server, site) = lock(site).await?;
+        let mut domains = Domains::of(&site);
+        let Some(new_role) = domains.role(to) else {
+            invalid!(domain => "Add this domain to the site first.");
+        };
+        refuse_busy(&server, &site).await?;
+        if server.ssh_user != agent::USER {
+            invalid!(domain => "Switch the server to the Sokmo agent before changing the main domain.");
+        }
+        if site.setup_status != SetupStatus::Ok {
+            invalid!(domain => "Finish the setup of this site first.");
+        }
+        domains.make_main(to, choice.old_role);
+        if domains.aliases.len() + domains.redirects.len() > MAX_ALIASES {
+            invalid!(domain => format!("A site can have {MAX_ALIASES} domains besides the main one. Remove one first."));
+        }
+        let change = create!(SiteDomainChange {
+            site_id: site.id,
+            from_domain: &site.domain,
+            to_domain: to,
+            old_role: choice.old_role,
+            new_role,
+            app_url: choice.app_url,
+            undo: choice.undo,
+            state: DomainChangeState::Queued,
+        })
+        .await?;
+        AuditLog::for_team(
+            user,
+            site.team_id,
+            "site.main_domain",
+            &site.domain,
+            "queued",
+            Some(json!({ "from": site.domain, "to": to, "app_url": choice.app_url })),
+        )
+        .await?;
+        ChangeMainDomain { change_id: change.id }.dispatch().await?;
+        queued = Some(change.id);
+        Ok(change)
+    })
+    .await;
+    if let Err(error) = &result
+        && error.is::<db::AfterCommitError>()
+        && let Some(change_id) = queued
+    {
+        let reason = "Could not queue the change. Check the queue and try again.";
+        ChangeMainDomain { change_id }.give_up(reason).await?;
+        invalid!(domain => reason);
+    }
+    result
+}
+
+/// The choice that takes the last change back.
+pub fn undo(change: &SiteDomainChange) -> MainDomain<'_> {
+    MainDomain {
+        domain: &change.from_domain,
+        old_role: change.new_role,
+        app_url: change.app_url,
+        undo: true,
+    }
+}
+
+/// How `APP_URL` relates to the main domain. The page shows this and never the value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppUrl {
+    Main,
+    Other,
+    Missing,
+}
+
+pub fn app_url(site: &Site) -> AppUrl {
+    match environments::app_url_host(site) {
+        None => AppUrl::Missing,
+        Some(host) if host == site.domain => AppUrl::Main,
+        Some(_) => AppUrl::Other,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Seen {
+    /// No DNS record yet.
+    Waiting,
+    /// The record leads to another address.
+    Elsewhere,
+    /// The record leads to a proxy, and the proxy leads here.
+    Proxied,
+    /// DNS is right, but HTTPS does not answer yet.
+    Certificate,
+    /// It leads here, but the app refuses the name.
+    Refused,
+    Live,
+    /// The DNS did not answer.
+    Unknown,
+}
+
+/// What a visitor of one domain would meet, and the record it needs.
+#[derive(Clone, Debug, Serialize)]
+pub struct DomainCheck {
+    pub name: String,
+    pub state: Seen,
+    pub addresses: Vec<IpAddr>,
+    pub record_type: &'static str,
+    pub value: IpAddr,
+}
+
+impl DomainCheck {
+    /// Why this domain cannot be the main one yet.
+    fn not_ready(&self) -> Option<String> {
+        let (name, value) = (&self.name, self.value);
+        Some(match self.state {
+            Seen::Live | Seen::Proxied | Seen::Refused => return None,
+            Seen::Waiting => format!("{name} has no DNS record yet. Add the record to {value} first."),
+            Seen::Elsewhere => {
+                format!("{name} does not lead to this server yet. Point its DNS record to {value} first.")
+            }
+            Seen::Certificate => format!("{name} does not answer over HTTPS yet. Wait for its certificate."),
+            Seen::Unknown => format!("Sokmo could not look up {name}. Try again."),
+        })
+    }
+}
+
+/// Looks at these names of the site, a few at a time.
+pub async fn check_all(
+    site: &Site,
+    names: Vec<String>,
+    server: IpAddr,
+    dns: &dyn dns::Resolver,
+    http: &public_http::Resolver,
+    remote: &dyn Remote,
+) -> laravel::Result<Vec<DomainCheck>> {
+    let health = remote.polling_health();
+    task::map(names, AT_ONCE, async |name| {
+        Ok::<_, laravel::Error>(check(site, name, server, dns, http, &*health).await)
+    })
+    .await
+}
+
+async fn check(
+    site: &Site,
+    name: String,
+    server: IpAddr,
+    dns: &dyn dns::Resolver,
+    http: &public_http::Resolver,
+    health: &dyn HealthChecker,
+) -> DomainCheck {
+    let found = dns::status(dns, &name, server).await.ok();
+    let state = match found.as_ref().map(|found| found.status) {
+        None => Seen::Unknown,
+        Some("missing") => Seen::Waiting,
+        Some("matches") => match health.check(&format!("https://{name}{}", site.health_path)).await {
+            // Laravel for Rust and Go answer 400 to a host they do not trust. PHP takes every host.
+            Ok(answer) if answer.status == 400 && site.runtime != Runtime::Php => Seen::Refused,
+            Ok(_) => Seen::Live,
+            Err(_) => Seen::Certificate,
+        },
+        // Another server can answer too. Only the redirect to the main domain, or its health, shows ours.
+        Some(_) if name == site.domain && site.status == SiteStatus::Up => Seen::Proxied,
+        Some(_)
+            if Domains::of(site).role(&name) == Some(DomainRole::Redirect)
+                && redirects_to(http, &name, &site.domain).await =>
+        {
+            Seen::Proxied
+        }
+        Some(_) => Seen::Elsewhere,
+    };
+    DomainCheck {
+        state,
+        addresses: found.map(|found| found.addresses).unwrap_or_default(),
+        record_type: if server.is_ipv4() { "A" } else { "AAAA" },
+        value: server,
+        name,
+    }
+}
+
+async fn redirects_to(http: &public_http::Resolver, name: &str, main: &str) -> bool {
+    let answer = async {
+        let url = Url::parse(&format!("https://{name}/")).ok()?;
+        let host = http.resolve(&url).await.ok()?;
+        let response = host
+            .pin(client::get(url.as_str()))
+            .timeout(HTTPS)
+            .configure_transport(|transport| transport.no_proxy().redirect(reqwest::redirect::Policy::none()))
+            .stream()
+            .await
+            .ok()?;
+        let location = response.header("location")?;
+        Some(Url::parse(location).ok()?.host_str()? == main)
+    };
+    tokio::time::timeout(HTTPS, answer)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shop() -> Domains {
+        Domains {
+            main: "shop.example.com".into(),
+            aliases: vec!["store.example.org".into()],
+            redirects: vec!["old.example.com".into()],
+            www_redirect: true,
+        }
+    }
+
+    #[test]
+    fn the_old_main_domain_and_its_www_keep_working() {
+        let mut domains = shop();
+        domains.make_main("store.example.org", DomainRole::Redirect);
+        assert_eq!(domains.main, "store.example.org");
+        assert_eq!(domains.aliases, Vec::<String>::new());
+        assert_eq!(
+            domains.redirects,
+            ["old.example.com", "www.shop.example.com", "shop.example.com"]
+        );
+        assert!(!domains.www_redirect);
+    }
+
+    #[test]
+    fn www_and_the_bare_domain_change_places() {
+        let mut domains = shop();
+        domains.make_main("www.shop.example.com", DomainRole::Redirect);
+        assert_eq!(domains.main, "www.shop.example.com");
+        assert_eq!(domains.redirects, ["old.example.com", "shop.example.com"]);
+        assert!(!domains.www_redirect);
+    }
+
+    #[test]
+    fn going_back_leaves_every_name_with_its_role() {
+        let before = shop();
+        for role in [DomainRole::Redirect, DomainRole::Serve] {
+            let mut domains = before.clone();
+            domains.make_main("store.example.org", role);
+            domains.make_main("shop.example.com", DomainRole::Serve);
+            assert_eq!(domains.main, before.main);
+            let sorted = |domains: &Domains| {
+                let mut others = domains.others();
+                others.sort_by(|a, b| a.0.cmp(&b.0));
+                others
+            };
+            assert_eq!(sorted(&domains), sorted(&before));
+            assert!(domains.www_redirect);
+        }
+    }
+
+    #[test]
+    fn a_name_has_one_role() {
+        let mut domains = shop();
+        domains.set("www.shop.example.com", DomainRole::Serve);
+        assert!(!domains.www_redirect);
+        assert_eq!(domains.role("www.shop.example.com"), Some(DomainRole::Serve));
+        domains.set("store.example.org", DomainRole::Redirect);
+        assert_eq!(domains.role("store.example.org"), Some(DomainRole::Redirect));
+        assert_eq!(domains.aliases, ["www.shop.example.com"]);
+        domains.remove("www.shop.example.com");
+        assert_eq!(domains.role("www.shop.example.com"), None);
+    }
+}

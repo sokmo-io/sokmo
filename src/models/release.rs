@@ -12,6 +12,8 @@ pub struct Release {
     pub build_id: Option<u64>,
     pub kept_position: Option<i32>,
     pub message: String,
+    /// The branch it was built from, when known.
+    pub branch: Option<String>,
     pub artifact_size_bytes: Option<i64>,
     pub path: String,
     /// The GitHub App installation, workflow run and artifact the release was built by, when known...
@@ -48,6 +50,7 @@ impl Release {
             create!(Release {
                 path: format!("{}/releases/{folder}", site.base_dir()),
                 message,
+                branch: Some(site.branch.as_str()),
                 github_installation_id: Some(installation_id),
                 github_run_id: Some(run_id),
                 github_artifact_id: Some(artifact.id),

@@ -129,6 +129,7 @@ mod tests {
             binary_name: "shop".into(),
             aliases: vec![],
             www_redirect: false,
+            redirects: Vec::new(),
             workers: Default::default(),
         }
     }

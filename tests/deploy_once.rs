@@ -86,6 +86,7 @@ fn deploy_run(site: &Site, run_attempt: Option<u64>) -> DeployWorkflowRun {
         run_attempt,
         installation_id: 77,
         message: "Build on main".to_owned(),
+        branch: Some("main".to_owned()),
     }
 }
 

@@ -28,7 +28,9 @@ import { FirstDeploy } from '@/components/FirstDeploy';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { PageHeader } from '@/components/PageHeader';
 import { StepChecklist, type ChecklistItem } from '@/components/Steps';
-import { SiteNameField, SiteSettingsFields, type SiteSettingsValue } from '@/components/SiteSettingsFields';
+import { SiteDomainsCard } from '@/components/SiteDomains';
+import { SiteRunsCard } from '@/components/SiteRuns';
+import { SiteNameField, WorkerFields, type WorkerSettingsValue } from '@/components/SiteSettingsFields';
 import { SiteStoryBanner } from '@/components/SiteStoryBanner';
 import { StatusMark } from '@/components/StatusLed';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
@@ -162,6 +164,7 @@ export default function SitesShow({
     database_host,
     queue_status,
     worker_states,
+    domains,
     env_keys = [],
     env_plain,
     storage_connections = [],
@@ -194,9 +197,11 @@ export default function SitesShow({
 
     // Everything a deploy changes: the step list and the kept releases too, and the top bar's
     // fleet summary, so nothing on the page is left showing the deploy as running.
-    const working = Boolean(site.removing) || deploying || setupBusy || environmentPending;
+    const movingDomain = domains?.change?.state === 'queued' || domains?.change?.state === 'running';
+    const working = Boolean(site.removing) || deploying || setupBusy || environmentPending || movingDomain;
     useLivePoll(working, 3000, [
         'env_keys',
+        'domains',
         'ssh_access',
         'site',
         'deployments',
@@ -682,10 +687,12 @@ export default function SitesShow({
                                 <p>
                                     {site.repository} · {site.branch}
                                 </p>
-                                <p>Changing domains, the port or workers updates the server configuration.</p>
+                                <p>A new domain, port or number of workers updates the server right away.</p>
                             </Context>
                         }
                     >
+                        <SiteDomainsCard site={site} domains={domains} canManage={canManage} />
+                        <SiteRunsCard site={site} canManage={canManage} />
                         <SiteSettingsCard
                             onDirty={setDirty}
                             site={site}
@@ -1223,7 +1230,7 @@ function ReleaseLineage({
     );
 }
 
-/** Aliases, the www redirect, workers and queues, saved with PUT /sites/{site}. */
+/** The name, port, workers and queues, saved with PUT /sites/{site}. */
 function SiteSettingsCard({
     onDirty,
     site,
@@ -1235,14 +1242,12 @@ function SiteSettingsCard({
     workerUnit?: string;
     canManage: boolean;
 }) {
-    type Settings = SiteSettingsValue & { name: string; project_id?: PublicId; port: number | '' };
+    type Settings = WorkerSettingsValue & { name: string; project_id?: PublicId; port: number | '' };
     const { projects = [] } = usePage().props;
     const initial: Settings = {
         name: site.name,
         project_id: site.project_id,
         port: site.port ?? '',
-        aliases: site.aliases ?? [],
-        www_redirect: site.www_redirect ?? false,
         workers: site.workers ?? 1,
         queues: site.queues ?? [],
     };
@@ -1255,9 +1260,9 @@ function SiteSettingsCard({
     const focusError = useFocusFirstError(formRef, form.errors);
     const errors = form.errors as Record<string, string | undefined>;
 
-    function change(next: SiteSettingsValue) {
-        // A field the user changes loses its old server errors, including `aliases.3`.
-        const changed = (Object.keys(next) as Array<keyof SiteSettingsValue>).filter(
+    function change(next: WorkerSettingsValue) {
+        // A field the user changes loses its old server errors, including `queues.3`.
+        const changed = (Object.keys(next) as Array<keyof WorkerSettingsValue>).filter(
             (key) => JSON.stringify(next[key]) !== JSON.stringify(form.data[key]),
         );
         const stale = Object.keys(errors).filter((key) =>
@@ -1287,8 +1292,8 @@ function SiteSettingsCard({
             <CardHeader
                 id="site-settings-title"
                 title="Site settings"
-                icon="domain"
-                description="Name, port, aliases, the www redirect, queue workers and their queues."
+                icon="settings"
+                description="Name, port, queue workers and their queues."
             />
             <form ref={formRef} onSubmit={submit} noValidate className="flex flex-col">
                 <fieldset disabled={!canManage} className="flex min-w-0 flex-col gap-6 p-4">
@@ -1350,14 +1355,14 @@ function SiteSettingsCard({
                             />
                         )}
                     </Field>
-                    <SiteSettingsFields
-                        domain={site.domain}
+                    <WorkerFields
                         value={form.data}
                         onChange={change}
                         errors={errors}
                         disabled={form.processing || !canManage}
                         workerUnit={workerUnit}
                     />
+                    <FormAlert messages={[errors.domain]} />
                 </fieldset>
                 {canManage ? (
                     form.isDirty || form.processing ? (
@@ -1794,7 +1799,9 @@ function RemoveSite({
     const form = useForm({ confirmation: '', drop_database: false });
     const confirmed = form.data.confirmation === site.name;
     const error = form.errors.confirmation ?? form.errors.drop_database;
-    const domains = [site.domain, ...(site.aliases ?? []), site.www_redirect_from].filter(Boolean);
+    const domains = [site.domain, ...(site.aliases ?? []), ...(site.redirects ?? []), site.www_redirect_from].filter(
+        Boolean,
+    );
     function close() {
         setOpen(false);
         form.reset();
