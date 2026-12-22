@@ -7,9 +7,11 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
-The menu is shorter to read. Sites, servers, projects, deploys and backups stand at the top without a heading, and what you
-set up once is under **Set up**: storage, GitHub, AI clients, notifications and status pages. "Agents" is now called **AI
-clients**, so nobody takes it for the Sokmo agent on a server. All addresses and shortcuts stay the same.
+The menu is shorter and has no headings, only a thin line between its groups. What Sokmo works with outside your servers
+has one page, **Connections**: GitHub, storage, AI clients and DigitalOcean, each with its state. What needs you comes
+first and says what is wrong, and what is not connected has a Connect button. GitHub, storage and AI clients open from
+there and lead back to it. "Agents" is now called **AI clients**, so nobody takes it for the Sokmo agent on a server. All
+addresses and shortcuts stay the same, and search still finds each page by its name.
 
 While Sokmo sets up a server, the running step shows what the server prints, at the newest line, and counts its time.
 Scroll up to read and it holds still; one press goes back to the newest line. A finished step folds its output away, and

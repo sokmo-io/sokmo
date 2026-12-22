@@ -29,8 +29,8 @@ import { loadsSearchIndex } from '@/lib/searchIndex';
 import type { Tone } from '@/lib/status';
 import { follow, type Trail } from '@/lib/trail';
 
-/** Pages a site, a deploy or the new site form sends you to for one step. */
-const HELPERS = ['/storage', '/github', '/agents', '/notifications'];
+/** Pages of the menu that a site or a deploy sends you to for one step. */
+const HELPERS = ['/notifications'];
 
 const DESKTOP = '(min-width: 1024px)';
 
@@ -236,6 +236,7 @@ const pageTitles: Record<string, string> = {
     'Sites/Create': 'Create a site',
     'Deployments/Index': 'Deploys',
     'Backups/Index': 'Backups',
+    'Connections/Index': 'Connections',
     'Storage/Index': 'Storage',
     'GitHub/Show': 'GitHub',
     'Agents/Index': 'AI clients',

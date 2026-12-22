@@ -67,6 +67,7 @@ it.each([
     ['/projects', 'More'],
     ['/audit?q=deploy', 'More'],
     ['/audit', 'More'],
+    ['/connections', 'More'],
     ['/storage', 'More'],
     ['/notifications', 'More'],
     ['/status-pages/acme', 'More'],
@@ -174,32 +175,28 @@ it.each([
     expect(document.activeElement).toBe(trigger);
 });
 
-const roles = [
-    ['viewer', []],
-    ['deployer', []],
-    ['admin', ['GitHub']],
-    ['owner', ['GitHub']],
-] as const;
+const roles = ['viewer', 'deployer', 'admin', 'owner'];
 
 function groupsOf(nav: Element) {
-    return Array.from(nav.querySelectorAll('ul'), (list) => [
-        document.getElementById(list.getAttribute('aria-labelledby') ?? '')?.textContent ??
-            list.getAttribute('aria-label'),
+    return Array.from(nav.querySelectorAll('ul'), (list) =>
         Array.from(list.querySelectorAll('a'), (link) => link.querySelector('span')?.firstChild?.textContent),
-    ]);
+    );
 }
 
-it.each(roles)('groups the sidebar, folded or not, for the role %s', (role, github) => {
+it.each(roles)('groups the sidebar with lines and no headings, folded or not, for the role %s', (role) => {
     page.url = '/';
     page.props.teams[0].role = role;
     for (const rail of [false, true]) {
         act(() => root.render(<AppSidebar rail={rail} onToggleRail={() => {}} />));
-        expect(groupsOf(document.querySelector('nav[aria-label="Main"]')!)).toEqual([
-            [null, ['Overview']],
-            [null, ['Sites', 'Servers', 'Projects', 'Deploys', 'Backups']],
-            ['Set up', ['Storage', ...github, 'AI clients', 'Notifications', 'Status pages']],
-            [null, ['Diary', 'Settings']],
+        const nav = document.querySelector('nav[aria-label="Main"]')!;
+        expect(groupsOf(nav)).toEqual([
+            ['Overview'],
+            ['Sites', 'Servers', 'Projects', 'Deploys', 'Backups'],
+            ['Status pages', 'Notifications', 'Diary'],
+            ['Connections', 'Settings'],
         ]);
+        expect(nav.querySelectorAll('.lbl, h2, h3, p')).toHaveLength(0);
+        expect(nav.querySelectorAll('.bg-line')).toHaveLength(3);
     }
 });
 
@@ -212,9 +209,10 @@ it.each([
     ['/deployments?result=failed', 'Deploys'],
     ['/audit?q=deploy', 'Diary'],
     ['/backups', 'Backups'],
-    ['/storage', 'Storage'],
-    ['/github?organization=acme-labs', 'GitHub'],
-    ['/agents', 'AI clients'],
+    ['/connections', 'Connections'],
+    ['/storage', 'Connections'],
+    ['/github?organization=acme-labs', 'Connections'],
+    ['/agents', 'Connections'],
     ['/audit', 'Diary'],
     ['/notifications', 'Notifications'],
     ['/status-pages/acme', 'Status pages'],
@@ -228,7 +226,7 @@ it.each([
     expect(current[0].textContent).toContain(label);
 });
 
-it.each(roles)('lists the rest of the menu in More for the role %s and marks one page', (role, github) => {
+it.each(roles)('lists the rest of the menu in More for the role %s and marks one page', (role) => {
     page.url = '/settings/ssh-keys?from=menu';
     page.props.teams[0].role = role;
     act(() => root.render(<MobileNavigation />));
@@ -240,8 +238,7 @@ it.each(roles)('lists the rest of the menu in More for the role %s and marks one
             Array.from(list.querySelectorAll('a'), (link) => link.lastChild?.textContent),
         ]),
     ).toEqual([
-        [undefined, ['Projects', 'Backups', 'Diary']],
-        ['Set up', ['Storage', ...github, 'AI clients', 'Notifications', 'Status pages']],
+        [undefined, ['Projects', 'Backups', 'Status pages', 'Notifications', 'Diary', 'Connections']],
         ['Settings', ['Profile', 'Security', 'SSH keys', 'Team', 'About']],
     ]);
     const current = more.querySelectorAll('[aria-current="page"]');
@@ -249,22 +246,25 @@ it.each(roles)('lists the rest of the menu in More for the role %s and marks one
     expect(current[0].textContent).toBe('SSH keys');
 });
 
-it.each(roles)('lists the menu in the same order in search for the role %s', (role, github) => {
+it.each(roles)('lists the menu in the same order in search for the role %s', (role) => {
     page.props.teams[0].role = role;
     act(() => root.render(<CommandPalette />));
     act(() => openPalette());
     const list = document.querySelector('[role="group"][aria-labelledby$="Go to"]')!;
     expect(Array.from(list.querySelectorAll('[role="option"]'), (row) => row.getAttribute('data-command'))).toEqual(
-        ['/', '/sites', '/servers', '/projects', '/deployments', '/backups', '/storage']
-            .concat(
-                github.length ? '/github' : [],
-                '/agents',
-                '/notifications',
-                '/status-pages',
-                '/audit',
-                '/settings/profile',
-            )
-            .map((href) => `go-${href}`),
+        [
+            '/',
+            '/sites',
+            '/servers',
+            '/projects',
+            '/deployments',
+            '/backups',
+            '/status-pages',
+            '/notifications',
+            '/audit',
+            '/connections',
+            '/settings/profile',
+        ].map((href) => `go-${href}`),
     );
 });
 

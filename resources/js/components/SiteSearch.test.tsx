@@ -180,6 +180,13 @@ it.each([
     ['monitoring', 'go-/notifications'],
     ['2fa', 'go-/settings/security-settings'],
     ['token', 'go-/agents'],
+    ['mcp', 'go-/agents'],
+    ['bucket', 'go-/storage'],
+    ['github', 'go-/github'],
+    ['webhook', 'go-/github'],
+    ['integrations', 'go-/connections'],
+    ['integrations', 'go-/storage'],
+    ['connections', 'go-/connections'],
 ])('leads from the everyday word “%s” to %s', async (word, first, help = '') => {
     fleet(400);
     openSearch();
