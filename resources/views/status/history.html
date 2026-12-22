@@ -8,7 +8,7 @@
 <main class="history">
     {{ ui.masthead(frame) }}
     <header class="top">
-        <a class="more back" href="/status/{{ frame.slug }}">{{ ui.icon("left") }}Status now</a>
+        <a class="more back" href="/status/{{ frame.slug }}">{{ ui.icon("left") }}{{ name }}</a>
         <h1>Incident history</h1>
         <p class="intro">{% if shown %}The newest {{ shown }} incidents of the last {{ days }} days.{% else %}Every incident of the last {{ days }} days.{% endif %} Older ones are not kept.</p>
     </header>
