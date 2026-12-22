@@ -22,7 +22,7 @@ import { ListToolbar } from '@/components/ListToolbar';
 import { lookLines, NeedsALook } from '@/components/NeedsALook';
 import { PageHeader } from '@/components/PageHeader';
 import { Pulse } from '@/components/Pulse';
-import { siteCellState } from '@/components/ServerRack';
+import { cellLabel, siteCellState } from '@/lib/siteState';
 import { Time } from '@/components/Time';
 import { Unknown } from '@/components/Unknown';
 import { previewDeploy } from '@/components/deploy/DeployDialog';
@@ -529,8 +529,8 @@ const SiteLine = memo(function SiteLine({
           ? 'Deletion failed'
           : site.setup_failed
             ? 'Setup failed'
-            : state === 'warn'
-              ? 'Slow'
+            : state === 'warn' || state === 'failed'
+              ? cellLabel[state]
               : look.label;
     const deployable = canDeploy && !site.removing && site.status !== 'deploying';
     return (
@@ -707,6 +707,7 @@ function SiteTile({ site }: { site: SiteRow }) {
 const stateText: Record<CellState, string> = {
     ok: 'text-success-fg',
     warn: 'text-attention-fg',
+    failed: 'text-attention-fg',
     info: 'text-info-fg',
     bad: 'text-danger-fg',
     off: 'text-fg-muted',
@@ -715,6 +716,7 @@ const stateText: Record<CellState, string> = {
 const stateDot: Record<CellState, string> = {
     ok: 'bg-success-fg',
     warn: 'bg-attention-fg',
+    failed: 'bg-attention-fg',
     info: 'bg-info-fg',
     bad: 'bg-danger-fg',
     off: 'bg-fg-subtle',

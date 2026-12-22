@@ -7,7 +7,7 @@
 
 use laravel::auth::{Auth, Authenticatable};
 use laravel::cookie::{Cookie, SameSite};
-use laravel::db;
+use laravel::db::{self, col};
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::str::Uuid;
@@ -185,6 +185,59 @@ pub async fn session_is_valid(request: &Request, user: &User) -> laravel::Result
         .await?;
     }
     Ok(true)
+}
+
+/// The session that opened a response which stays open, to look at it again without its request.
+pub struct OpenSession {
+    id: String,
+    user_id: u64,
+    version: i32,
+    device: Option<SessionDevice>,
+}
+
+impl OpenSession {
+    pub fn new(request: &Request, user: &User) -> laravel::Result<Self> {
+        let session = request.session()?;
+        Ok(Self {
+            id: session.id(),
+            user_id: user.id,
+            version: session.get(VERSION).unwrap_or_default(),
+            device: session.get(DEVICE),
+        })
+    }
+
+    /// The user as they are now, or `None` when this session was signed out or ran out.
+    pub async fn user(&self) -> laravel::Result<Option<User>> {
+        let now = laravel::now();
+        let sessions = &laravel::config().session;
+        if matches!(sessions.driver, laravel::config::session::Driver::Database) {
+            let table = match &sessions.connection {
+                Some(name) => db::connection(name)?.table(sessions.table.as_str()),
+                None => db::table(sessions.table.as_str()),
+            };
+            let idle_since = now.timestamp() - std::time::Duration::from(sessions.lifetime);
+            let row = col("id").eq(self.id.as_str())
+                & col("user_id").eq(self.user_id as i64)
+                & col("last_activity").ge(idle_since);
+            if !table.filter(row).exists().await? {
+                return Ok(None);
+            }
+        }
+        let user = User::find(self.user_id).await?;
+        let Some(user) = user.filter(|user| user.session_version == self.version) else {
+            return Ok(None);
+        };
+        if let Some(device) = self.device {
+            // Its secret changes when the browser starts again, so an old rotation is no sign-out here.
+            let device = RememberedDevice::query()
+                .filter(RememberedDevice::id.eq(device.id) & RememberedDevice::user_id.eq(user.id))
+                .filter(RememberedDevice::expires_at.gt(&now));
+            if !device.exists().await? {
+                return Ok(None);
+            }
+        }
+        Ok(Some(user))
+    }
 }
 
 fn presented(request: &Request) -> Option<(Uuid, String)> {

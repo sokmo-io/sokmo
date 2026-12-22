@@ -6,7 +6,10 @@ mod support;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use app::models::{Deployment, DeploymentStatus, HealthCheck, Server, ServerStatus, Site, SiteStatus, Team, User};
+use app::models::{
+    Deployment, DeploymentStatus, HealthCheck, Server, ServerMetric, ServerStatus, Site, SiteDatabase, SiteStatus,
+    Team, User,
+};
 use app::notifications::SiteMonitor;
 use laravel::db;
 use laravel::model::{create, update};
@@ -253,6 +256,93 @@ async fn the_answer_times_leave_a_gap_where_no_check_was(app: Application) -> la
     assert_eq!(points[27]["typical"], Value::Null);
     assert_eq!(points[27]["failed"], 3);
     assert_eq!(points[10]["checks"], 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn more_than_three_servers_are_marks_and_a_server_measured_long_ago_is_none(
+    app: Application,
+) -> laravel::Result<()> {
+    app.travel_to(now());
+    let (user, team) = support::owner().await?;
+    for number in 1..=5 {
+        let web = server(&team, &format!("web-{number}")).await?;
+        create!(ServerMetric {
+            server_id: web.id,
+            captured_at: ago(if number == 5 { 600 } else { 1 }),
+            root_used_percent: Some(90i16 + number),
+            mem_used_percent: Some(40i16),
+            load_1m: Some(1.0),
+            cpus: Some(2),
+        })
+        .await?;
+        if number == 3 {
+            let usage = overview(&app, &user).await["usage"].clone();
+            assert_eq!(usage, json!([]), "three have their levels beside their names");
+        }
+    }
+    let page = overview(&app, &user).await;
+    let usage = page["usage"].as_array().expect("the levels");
+    assert_eq!(usage.len(), 4);
+    let first = usage.iter().find(|level| level["name"] == "web-1").expect("web-1");
+    assert_eq!(
+        (&first["cpu"], &first["memory"], &first["disk"]),
+        (&json!(50.0), &json!(40), &json!(91))
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_page_of_a_server_counts_only_its_own_sites(app: Application) -> laravel::Result<()> {
+    app.travel_to(now());
+    let (user, team) = support::owner().await?;
+    let (own, releases) = support::site_with_releases(&team, 1).await?;
+    let other = site(&team, &server(&team, "other").await?, "elsewhere", SiteStatus::Up).await?;
+    check(&own, 200, Some(100), 1).await?;
+    check(&other, 200, Some(900), 1).await?;
+    for site in [&own, &own, &other] {
+        Deployment::factory()
+            .recycle(&team)
+            .for_(Deployment::site, site)
+            .for_(Deployment::release, &releases[0])
+            .create()
+            .status(DeploymentStatus::Succeeded)
+            .await?;
+    }
+
+    for site in [&own, &other] {
+        create!(SiteDatabase {
+            site_id: site.id,
+            name: site.slug.as_str(),
+            username: site.slug.as_str(),
+        })
+        .await?;
+    }
+    let mut host = Server::find_or_fail(own.server_id).await?;
+    update!(host {
+        host_key: Some("ssh-ed25519 AAAA"),
+    })
+    .await?;
+    let page = app.get(format!("/servers/{}", host.public_id)).acting_as(&user).await;
+    page.assert_ok();
+    let page = json!(page.assert_inertia().page().props);
+    assert_eq!(page["answer_times"]["typical"], 100.0);
+    assert_eq!(page["deploys_per_day"][13]["succeeded"], 2);
+    let contents = &page["contents"];
+    assert_eq!(contents["databases"], 1);
+    assert_eq!(contents["backed_up"], 0);
+    assert_eq!(contents["latest_deploy"]["site"], own.name.as_str());
+    assert_eq!(contents["others"], json!([]));
+    let access = app
+        .get(format!("/servers/{}/access", host.public_id))
+        .acting_as(&user)
+        .await;
+    access
+        .assert_inertia()
+        .missing("answer_times")
+        .missing("contents")
+        .missing("deploys_per_day");
+    assert_eq!(overview(&app, &user).await["deploys_per_day"][13]["succeeded"], 3);
     Ok(())
 }
 

@@ -169,6 +169,13 @@ impl futures_core::Stream for RunningCommand {
 pub trait Runner: Send + Sync {
     /// Starts the command. Output arrives on the returned [`RunningCommand`] as it is printed.
     async fn run(&self, command: &RemoteCommand) -> Result<RunningCommand, RunnerError>;
+
+    /// Starts a command that goes on until someone stops it, such as one that follows a log. Its
+    /// standard input stays open and ends together with the [`RunningCommand`] or with this program:
+    /// a command that watches its input never stays behind on the server.
+    async fn follow(&self, command: &RemoteCommand) -> Result<RunningCommand, RunnerError> {
+        self.run(command).await
+    }
 }
 
 #[async_trait::async_trait]
@@ -176,11 +183,19 @@ impl<R: Runner + ?Sized> Runner for std::sync::Arc<R> {
     async fn run(&self, command: &RemoteCommand) -> Result<RunningCommand, RunnerError> {
         (**self).run(command).await
     }
+
+    async fn follow(&self, command: &RemoteCommand) -> Result<RunningCommand, RunnerError> {
+        (**self).follow(command).await
+    }
 }
 
 #[async_trait::async_trait]
 impl<R: Runner + ?Sized> Runner for &R {
     async fn run(&self, command: &RemoteCommand) -> Result<RunningCommand, RunnerError> {
         (**self).run(command).await
+    }
+
+    async fn follow(&self, command: &RemoteCommand) -> Result<RunningCommand, RunnerError> {
+        (**self).follow(command).await
     }
 }

@@ -125,7 +125,7 @@ export function TeamSwitcher({ rail, tip }: TeamSwitcherProps) {
                     setOpen(false);
                     setCreating(true);
                 }}
-                className="flex min-h-8 items-center gap-2 rounded-md border-t border-line-muted px-2 pt-1 text-ui text-fg-muted hover:bg-hover hover:text-fg"
+                className="flex min-h-9 items-center gap-2 rounded-md border-t border-line-muted px-2 text-ui text-fg-muted hover:bg-hover hover:text-fg"
             >
                 <Plus size={14} aria-hidden="true" />
                 New workspace

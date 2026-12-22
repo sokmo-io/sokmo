@@ -13,6 +13,15 @@ pub struct LogQuery {
     since: Option<String>,
 }
 
+pub(super) fn kind(source: Option<&str>) -> laravel::Result<DaemonKind> {
+    match source.unwrap_or("web") {
+        "web" => Ok(DaemonKind::Web),
+        "worker" => Ok(DaemonKind::Worker),
+        "scheduler" => Ok(DaemonKind::Scheduler),
+        _ => Err(laravel::abort(422)),
+    }
+}
+
 pub async fn index(
     Authenticated(user): Authenticated<User>,
     site: Site,
@@ -20,12 +29,7 @@ pub async fn index(
     Query(query): Query<LogQuery>,
 ) -> laravel::Result<Response> {
     user.authorize(SitePolicy::view, &site).await?;
-    let kind = match query.source.as_deref().unwrap_or("web") {
-        "web" => DaemonKind::Web,
-        "worker" => DaemonKind::Worker,
-        "scheduler" => DaemonKind::Scheduler,
-        _ => return Err(laravel::abort(422)),
-    };
+    let kind = kind(query.source.as_deref())?;
     let since = query.since.as_deref();
     if since.is_some_and(|cursor| !sokmo_engine::agent::valid_journal_cursor(cursor)) {
         return Err(laravel::abort(422));

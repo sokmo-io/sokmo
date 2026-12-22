@@ -125,7 +125,7 @@ it('says the length of a hole in as many words as fit', () => {
             <LineChart label="CPU" points={[{ t: last, v: 1 }]} from={time(0)} since={last} to={time(1440)} gap={1} />
         );
     };
-    const holes = () => [...place.querySelectorAll('span.num')].map((span) => span.textContent);
+    const holes = () => [...place.querySelectorAll('[data-length]')].map((span) => span.textContent);
     show(chart(305.4));
     expect(holes()).toContain('no data · 5\u00a0h');
     show(chart(200));

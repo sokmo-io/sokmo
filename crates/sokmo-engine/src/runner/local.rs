@@ -5,7 +5,8 @@ use std::path::PathBuf;
 
 use tokio::process::Command;
 
-use super::{RemoteCommand, Runner, RunningCommand, process};
+use super::process::{self, Input};
+use super::{RemoteCommand, Runner, RunningCommand};
 use crate::error::RunnerError;
 
 /// Runs each script with `sh -c` on this machine.
@@ -35,11 +36,8 @@ impl LocalRunner {
         self.dir = Some(dir.into());
         self
     }
-}
 
-#[async_trait::async_trait]
-impl Runner for LocalRunner {
-    async fn run(&self, command: &RemoteCommand) -> Result<RunningCommand, RunnerError> {
+    fn start(&self, command: &RemoteCommand, input: Input) -> Result<RunningCommand, RunnerError> {
         let mut process = Command::new("sh");
         process.arg("-c").arg(&command.script);
         if let Some(path) = &self.path {
@@ -48,7 +46,18 @@ impl Runner for LocalRunner {
         if let Some(dir) = &self.dir {
             process.current_dir(dir);
         }
-        process::spawn(process, "sh", command.stdin.clone(), command.timeout)
+        process::spawn(process, "sh", input, command.timeout)
+    }
+}
+
+#[async_trait::async_trait]
+impl Runner for LocalRunner {
+    async fn run(&self, command: &RemoteCommand) -> Result<RunningCommand, RunnerError> {
+        self.start(command, Input::Whole(command.stdin.clone()))
+    }
+
+    async fn follow(&self, command: &RemoteCommand) -> Result<RunningCommand, RunnerError> {
+        self.start(command, Input::Held)
     }
 }
 

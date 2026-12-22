@@ -63,7 +63,7 @@ export function SshAccessCard({
                 {!access.agent ? (
                     <Banner tone="info">
                         Developer keys need the server to run through the Sokmo agent. Use{' '}
-                        <strong>Switch to the Sokmo agent</strong> on the server page first.
+                        <strong>Switch to the Sokmo agent</strong> first, under Access on the server page.
                     </Banner>
                 ) : (
                     <p className="max-w-2xl text-[12.5px] leading-relaxed text-fg-muted">

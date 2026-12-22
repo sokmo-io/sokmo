@@ -391,6 +391,13 @@ export const Loader = glyph(
         <path d="M8 1.75A6.25 6.25 0 0 1 14.25 8" />
     </>,
 );
+export const Price = glyph(
+    'Price',
+    <>
+        {dial}
+        <path d="M10 5.75C9.6 5.1 8.9 4.75 8 4.75c-1.2 0-2 .6-2 1.55C6 8.5 10 7.4 10 9.7c0 .95-.8 1.55-2 1.55-.9 0-1.6-.35-2-1M8 3.5v9" />
+    </>,
+);
 export const Clock = glyph(
     'Clock',
     <>

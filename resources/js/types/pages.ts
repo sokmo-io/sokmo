@@ -14,6 +14,7 @@ import type {
     DeploymentStatus,
     DeploymentStep,
     DiaryEntry,
+    DiskOutlook,
     EnvKey,
     EventTypeOption,
     FailedBuild,
@@ -30,6 +31,7 @@ import type {
     PublicId,
     ServerDetail,
     Runtime,
+    ServerReading,
     ServerRole,
     ServerStatus,
     ServerMetrics,
@@ -199,6 +201,15 @@ export interface OverviewMap {
     rest: { servers: number; states: SiteStates; unsettled: boolean } | null;
 }
 
+/** The levels in percent. */
+export interface ServerUsage {
+    id: PublicId;
+    name: string;
+    cpu: number | null;
+    memory: number | null;
+    disk: number | null;
+}
+
 export interface AnswerTimes {
     typical: number | null;
     /** The last hour, oldest first. */
@@ -225,6 +236,8 @@ export interface OverviewPageProps {
     sites: SiteRow[];
     /** With a few servers: how full they are. */
     servers: ServerSummary[];
+    /** With more servers: each one that was measured lately. */
+    usage: ServerUsage[];
     answer_times?: AnswerTimes;
     diary: DiaryEntry[];
     /** The last 14 days, oldest first. */
@@ -316,6 +329,23 @@ export interface CreateDropletPageProps {
     };
 }
 
+export type ServerTab = 'overview' | 'sites' | 'access' | 'updates' | 'settings';
+
+/** What a server carries. */
+export interface ServerContents {
+    databases: number;
+    /** Those that keep the databases of its sites, or those whose sites use its databases. */
+    others: Array<{ id: PublicId; name: string }>;
+    workers: number;
+    /** Sites whose queue workers stopped by themselves. */
+    workers_failed: number;
+    backed_up: number;
+    last_backup_at?: Timestamp;
+    latest_deploy?: { id: PublicId; site: string; status: DeploymentStatus; at: Timestamp };
+    /** In US dollars, when Sokmo made the server. */
+    price_monthly?: string;
+}
+
 export interface ServerShowPageProps {
     /** Set while the team was told that it is down. */
     outage?: Outage | null;
@@ -331,17 +361,29 @@ export interface ServerShowPageProps {
         network?: string | null;
     }[];
     server: ServerDetail;
-    steps: ProvisionStep[];
+    /** Which part of the page is open. Missing until the server is set up and its host key is known: then all is one page. */
+    tab?: ServerTab | null;
+    /** On the settings tab. */
+    steps?: ProvisionStep[];
+    /** The overview and the sites tab have the whole rows, the others the names and states. */
     sites: SiteUnit[];
-    /** Missing until the server has been measured once. */
+    /** On the overview. Missing until the server has been measured once. */
     metrics?: ServerMetrics | null;
+    /** The latest reading, on the updates tab. */
+    snapshot?: ServerMetrics['latest'] | null;
+    disk?: DiskOutlook | null;
     /** Sent only when asked for. */
     metrics_week?: MetricsWeek;
     /** What waits and what uses old files. Missing until the server is set up. */
     updates?: ServerUpdates | null;
     metric_limits?: { cpu: number; memory: number; disk: number };
-    /** SOKMO_PANEL_IP is not set, so fail2ban on the server may ban the panel itself. */
-    panel_ip_missing?: boolean;
+    /** On the overview. */
+    contents?: ServerContents;
+    /** On the overview of a server with sites. */
+    answer_times?: AnswerTimes;
+    deploys_per_day?: DeployDay[];
+    /** Missing until the server has been measured once. */
+    reading?: ServerReading | null;
     /** Owners and admins change settings; when false, owner/admin-only actions are hidden. */
     can_manage: boolean;
 }
@@ -425,6 +467,8 @@ export interface SiteShowPageProps {
     failed_build?: FailedBuild | null;
     deployments: DeploymentRow[];
     daemons: Daemon[];
+    /** Whether the server's agent can follow a log, so the Logs tab gets it as one stream. */
+    live_logs?: boolean;
     /** The last 60 health checks, oldest first. */
     pulse: HealthCheck[];
     answers_day: SiteAnswerTimes;
@@ -855,4 +899,6 @@ export interface PanelUpdates {
 export interface AboutPageProps {
     /** Null for everyone but the panel's owner. */
     updates?: PanelUpdates | null;
+    /** SOKMO_PANEL_IP is not set, so fail2ban on the servers may ban the panel itself. Only its owner hears of it. */
+    panel_ip_missing?: boolean;
 }

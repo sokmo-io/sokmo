@@ -1,0 +1,76 @@
+//! What a list needs to know about a server to say the same as the server's own page. `lib/serverState.ts` turns it
+//! into a state, for the page and the lists alike.
+
+use std::collections::HashMap;
+
+use laravel::db;
+use laravel::str::Uuid;
+use laravel::time::Timestamp;
+use serde::Serialize;
+
+use crate::http::disk::DiskOutlook;
+use crate::http::fleet_map::SLOW_MS;
+use crate::models::Server;
+
+#[derive(Default, Serialize)]
+pub struct ServerMarks {
+    /// Each site counts once, by its worst: down, then slow, then a failed last deploy.
+    down: i64,
+    slow: i64,
+    failed: i64,
+    disk_almost_full: bool,
+    /// The last reading, however old.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    measured_at: Option<Timestamp>,
+}
+
+impl ServerMarks {
+    /// By the server's public ID. The servers come with `Server::latest_metric`.
+    pub async fn load(team_id: u64, servers: &[Server]) -> laravel::Result<HashMap<Uuid, Self>> {
+        let team_id = i64::try_from(team_id)?;
+        let sites: Vec<(i64, i64, i64, i64)> = db::query!(
+            "SELECT s.server_id, count(*) FILTER (WHERE s.status = 'down'),
+                count(*) FILTER (WHERE s.status = 'up' AND NOT deploys AND slow),
+                count(*) FILTER (WHERE s.status IN ('up', 'waiting') AND failed AND NOT (s.status = 'up' AND slow))
+             FROM sites s
+             LEFT JOIN LATERAL (
+                SELECT response_ms FROM health_checks WHERE site_id = s.id ORDER BY checked_at DESC, id DESC LIMIT 1
+             ) c ON true
+             LEFT JOIN LATERAL (
+                SELECT status FROM deployments WHERE site_id = s.id ORDER BY id DESC LIMIT 1
+             ) d ON true
+             CROSS JOIN LATERAL (
+                SELECT COALESCE(c.response_ms >= {SLOW_MS}, false) AS slow,
+                    COALESCE(d.status IN ('queued', 'running'), false) AS deploys,
+                    COALESCE(d.status IN ('failed', 'rolled_back'), false) AS failed
+             ) k
+             WHERE s.team_id = {team_id} GROUP BY s.server_id"
+        )
+        .select_as()
+        .await?;
+        let mut sites: HashMap<i64, _> = sites
+            .into_iter()
+            .map(|(id, down, slow, failed)| (id, (down, slow, failed)))
+            .collect();
+        let ids: Vec<i64> = servers
+            .iter()
+            .map(|server| i64::try_from(server.id))
+            .collect::<Result<_, _>>()?;
+        let disks = DiskOutlook::for_servers(&ids).await?;
+        Ok(servers
+            .iter()
+            .zip(ids)
+            .map(|(server, id)| {
+                let (down, slow, failed) = sites.remove(&id).unwrap_or_default();
+                let marks = Self {
+                    down,
+                    slow,
+                    failed,
+                    disk_almost_full: disks.get(&id).is_some_and(DiskOutlook::almost_full),
+                    measured_at: server.latest_metric.as_ref().map(|metric| metric.captured_at),
+                };
+                (server.public_id, marks)
+            })
+            .collect())
+    }
+}

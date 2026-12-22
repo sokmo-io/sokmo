@@ -4,7 +4,7 @@ use crate::models::{
     ServerRole, ServerStatus, SshKey, Team, TeamRole, User, parse_public_key,
 };
 use crate::notifications::is_public_ip;
-use crate::services::ssh_keys;
+use crate::services::{health_report, ssh_keys};
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::str::Uuid;
@@ -655,7 +655,8 @@ pub(crate) async fn record(
             report.ram_mb,
             report.cpus,
             report.disk_mb / 1024
-        )
+        ),
+        os_version: health_report::ubuntu_release(&report.os_name),
     })
     .await?;
     let access = owner_keys(&server).await?.iter().any(|k| report.root_keys.contains(k));

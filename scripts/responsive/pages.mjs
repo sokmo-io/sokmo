@@ -239,12 +239,48 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
         { name: 'servers', path: '/servers' },
         { name: 'servers-project', path: `/servers?project=${longProject}` },
         { name: 'server-create', path: '/servers/create' },
+        { name: 'server-long', path: `/servers/${longServer}` },
+        { name: 'server-sites', path: `/servers/${longServer}/sites` },
+        { name: 'server-access', path: `/servers/${longServer}/access` },
+        { name: 'server-updates', path: `/servers/${longServer}/updates` },
         {
-            name: 'server-long',
-            path: `/servers/${longServer}`,
-            open: ['Delete server', 'Edit', 'Move', 'Move server from', 'Remove server'],
+            name: 'server-settings',
+            path: `/servers/${longServer}/settings`,
+            open: ['Edit provider', 'Move…', 'Remove server'],
         },
         { name: 'server', path: `/servers/${server}` },
+        {
+            name: 'server-silent',
+            path: `/servers/${longServer}`,
+            props: { server: { unreachable_since: before, metrics_error: longText } },
+        },
+        {
+            name: 'server-stale',
+            path: `/servers/${longServer}`,
+            props: { sites: [], reading: { at: before, reboot_required: true } },
+        },
+        {
+            name: 'server-updates-silent',
+            path: `/servers/${longServer}/updates`,
+            props: { server: { unreachable_since: before } },
+        },
+        {
+            name: 'server-disk',
+            path: `/servers/${longServer}`,
+            props: {
+                disk: { used_percent: 94, almost_full: true, grew_bytes: 61e9, over_days: 6, full_at: soon },
+            },
+        },
+        {
+            name: 'server-alerts',
+            path: `/servers/${server}`,
+            props: { server: { open_alerts: ['CPU load', 'Memory', 'Disk'] }, sites: [] },
+        },
+        {
+            name: 'server-unknown',
+            path: `/servers/${server}`,
+            props: { tab: null, server: { host_key_fingerprint: null } },
+        },
         { name: 'server-provisioning', path: `/servers/${provisioning}` },
         { name: 'server-failed', path: `/servers/${failed}` },
         {
@@ -539,6 +575,10 @@ export function fleetPages({ server, project, site }) {
         { name: 'sites-search', path: '/sites?q=shop' },
         { name: 'servers', path: '/servers' },
         { name: 'server', path: `/servers/${server}` },
+        ...['sites', 'access', 'updates', 'settings'].map((tab) => ({
+            name: `server-${tab}`,
+            path: `/servers/${server}/${tab}`,
+        })),
         { name: 'projects', path: '/projects' },
         { name: 'project', path: `/projects/${project}` },
         { name: 'site', path: `/sites/${site}` },

@@ -315,6 +315,8 @@ pub enum JobProblem {
     PackagesFailed,
     /// Something uses the PHP version, so it stays as it is.
     PhpInUse,
+    /// `php` in the server's terminal is this version, and there is another one to choose instead.
+    PhpInTerminal,
     /// apt would remove other packages too, so nothing was removed.
     OtherPackages,
     /// A deploy or another command of the site is at work. Nothing was changed.
@@ -369,6 +371,9 @@ impl JobProblem {
                 "apt stopped with an error. See /var/log/apt/term.log on the server, then try again."
             }
             Self::PhpInUse => "A service or a running process on the server uses this PHP version.",
+            Self::PhpInTerminal => {
+                "This PHP version is the one chosen for the terminal. Choose another one there first."
+            }
             Self::OtherPackages => "Other packages on the server need this PHP version. Nothing was removed.",
             Self::SiteBusy => "A deploy or another command of this site is running. Try again when it is done.",
             Self::SiteChanged => "The site changed since this was asked. Nothing was done. Try again.",

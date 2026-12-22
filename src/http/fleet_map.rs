@@ -14,7 +14,7 @@ use crate::http::resources::METRICS_FRESH_SECONDS;
 use crate::models::{Server, ServerMetric, ServerRole, ServerStatus, SiteStatus};
 
 /// A site that answers slower than this is slow. The pages have the same number in `ServerRack.tsx`.
-const SLOW_MS: i32 = 500;
+pub const SLOW_MS: i32 = 500;
 /// From this many failing sites on one server, the server is the line.
 const FOLD_FROM: usize = 3;
 /// More servers with the same problem than this are one line.
@@ -46,6 +46,8 @@ pub struct FleetMap {
     pub troubles_total: usize,
     pub servers: ServerCounts,
     pub map: ServerMap,
+    /// How full each server is that was measured lately.
+    pub usage: Vec<ServerUsage>,
     /// The sites of the short list, by ID.
     pub listed: Vec<u64>,
 }
@@ -189,6 +191,15 @@ pub struct Levels {
     memory: Option<i16>,
     disk: Option<i16>,
     disk_bytes: Option<(i64, i64)>,
+}
+
+#[derive(Serialize)]
+pub struct ServerUsage {
+    id: Uuid,
+    name: String,
+    cpu: Option<f32>,
+    memory: Option<i16>,
+    disk: Option<i16>,
 }
 
 #[derive(Serialize)]
@@ -414,6 +425,19 @@ impl FleetMap {
             troubles,
             troubles_total,
             servers,
+            usage: hosts
+                .iter()
+                .filter_map(|host| {
+                    let metric = host.metric()?;
+                    Some(ServerUsage {
+                        id: host.server.public_id,
+                        name: host.server.name.clone(),
+                        cpu: metric.cpu_percent(),
+                        memory: metric.mem_used_percent,
+                        disk: metric.disk_used_percent(),
+                    })
+                })
+                .collect(),
             map: ServerMap::new(hosts, troubles_total),
         })
     }
@@ -436,9 +460,9 @@ async fn sites(team_id: u64, project_id: Option<u64>) -> laravel::Result<Vec<Fou
          ) AS c ON true
          LEFT JOIN LATERAL (
             SELECT created_at FROM deployments
-            WHERE site_id = s.id AND release_id = s.current_release_id AND status = 'succeeded'
+            WHERE s.status = 'down' AND release_id = s.current_release_id AND status = 'succeeded'
             ORDER BY id DESC LIMIT 1
-         ) AS live ON s.status = 'down'
+         ) AS live ON true
          WHERE s.team_id = {team_id} AND ({project}::bigint IS NULL OR s.project_id = {project})
          ORDER BY s.name, s.id"
     )

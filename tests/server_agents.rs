@@ -27,7 +27,7 @@ async fn only_managers_can_queue_the_switch(app: Application) -> laravel::Result
     app.post(url)
         .acting_as(&admin)
         .await
-        .assert_redirect_to(format!("/servers/{}", server.public_id));
+        .assert_redirect_to(format!("/servers/{}/access", server.public_id));
     queue.assert_pushed_times::<SwitchServerAgent>(1);
     queue.assert_pushed_where::<SwitchServerAgent>(|job| job.queue() == "maintenance" && job.server.id == server.id);
     app.assert_database_has(
@@ -342,7 +342,7 @@ async fn maintenance_requires_a_manager_and_an_agent(app: Application) -> larave
         .acting_as(&admin)
         .form(on)
         .await
-        .assert_redirect_to(format!("/servers/{}", server.public_id));
+        .assert_redirect_to(format!("/servers/{}/updates", server.public_id));
     assert!(Server::find_or_fail(server.id).await?.reboot_window);
     assert!(runner.history()[0].script.ends_with("reboot-window on"));
     app.assert_database_has(

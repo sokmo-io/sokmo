@@ -30,16 +30,19 @@ import {
     formatServerSize,
     plural,
 } from '@/lib/format';
+import { PlaceName } from '@/components/icons/Flag';
+import { placeOf } from '@/lib/places';
 import { groupingChoices, groupRows, several, type Grouping } from '@/lib/groups';
 import { searchRows } from '@/lib/siteSearch';
 import { sortRows, UNSORTED, type Sorting } from '@/lib/sort';
 import { provisionLabels } from '@/lib/status';
-import { serverState, troubles } from '@/lib/troubles';
+import { troubles } from '@/lib/troubles';
+import { listedLook, listedLooks, listedOf, type ListedState } from '@/lib/serverState';
 import type { PublicId, ServerSummary } from '@/types/models';
 import type { ServersIndexPageProps } from '@/types/pages';
 import type { Project } from '@/types/shared';
 
-import { chosenState, inState, serverFilters, serverStates } from './states';
+import { chosenState, inState, serverFilters } from './states';
 
 /** Up to this many servers, groups start open. A group shows as many rows first. */
 const OPEN_TO = 50;
@@ -50,7 +53,7 @@ const none = { total: 0, down: 0 };
 
 const byName = (a: ServerSummary, b: ServerSummary) => compareText(a.name, b.name);
 
-const stateRank = (server: ServerSummary) => serverStates.findIndex(({ value }) => value === serverState(server));
+const stateRank = (server: ServerSummary) => listedLooks.findIndex(({ value }) => value === listedOf(server));
 
 const serverPage = (_page: string, filters: Record<string, string>) => {
     const query = new URLSearchParams(typeof window === 'undefined' ? '' : window.location.search);
@@ -180,7 +183,10 @@ export function ServerTable({ servers, counts, project, selection }: ServerTable
                     { value: 'all', label: 'All', count: servers.length },
                     ...serverFilters
                         .map((option) => ({ ...option, count: inState(servers, option.value).length }))
-                        .filter(({ count, value }) => (count > 0 && value !== 'restart') || value === state?.value),
+                        .filter(
+                            ({ value }) =>
+                                value === state?.value || servers.some((server) => listedOf(server) === value),
+                        ),
                 ]}
                 onStatus={setStatus}
                 folds
@@ -256,17 +262,17 @@ export function ServerTable({ servers, counts, project, selection }: ServerTable
 
 /** What the line of a project says about its servers. */
 function marksOf(servers: ServerSummary[]) {
-    const count = (value: Parameters<typeof inState>[1]) => inState(servers, value).length;
-    const [unreachable, failed, alerts] = [count('unreachable'), count('failed'), count('alerts')];
+    const count = (...values: ListedState[]) => servers.filter((server) => values.includes(listedOf(server))).length;
+    const bad = count('unreachable', 'failed', 'disk', 'down');
+    const warn = count('alerts', 'look', 'stale');
     return {
         notes: [
-            unreachable > 0 && { text: `${formatNumber(unreachable)} unreachable`, tone: 'bad' as const },
-            failed > 0 && { text: `${formatNumber(failed)} failed`, tone: 'bad' as const },
-            alerts > 0 && { text: `${formatNumber(alerts)} with open alerts`, tone: 'warn' as const },
+            bad > 0 && { text: `${formatNumber(bad)} in trouble`, tone: 'bad' as const },
+            warn > 0 && { text: `${formatNumber(warn)} to look at`, tone: 'warn' as const },
         ],
         bar: [
-            ['bg-cell-bad', unreachable + failed],
-            ['bg-cell-warn', alerts],
+            ['bg-cell-bad', bad],
+            ['bg-cell-warn', warn],
             ['bg-cell-info', count('provisioning')],
             ['cell-hollow', count('waiting')],
             ['bg-cell-quiet', count('ready')],
@@ -288,7 +294,8 @@ const nameLine =
     'stretch-link font-mono text-[12.5px] font-medium text-fg [overflow-wrap:anywhere] @min-[50rem]:truncate';
 
 function ServerLine({ server, sites, picked, onPick, ...keys }: ServerLineProps) {
-    const state = serverStates[stateRank(server)];
+    const state = listedLook(server);
+    const place = placeOf(server.provider, server.region);
     const facts = [server.ip_address, formatServerSize(server.size_label)].filter(Boolean).join(' · ');
     return (
         <Row
@@ -331,6 +338,12 @@ function ServerLine({ server, sites, picked, onPick, ...keys }: ServerLineProps)
                         className="font-mono text-[11px] text-fg-muted [overflow-wrap:anywhere] @min-[50rem]:truncate"
                     >
                         {facts}
+                        {place && (
+                            <>
+                                {' · '}
+                                <PlaceName place={place} />
+                            </>
+                        )}
                     </span>
                 </span>
             </Cell>
@@ -390,8 +403,18 @@ function Note({ server }: { server: ServerSummary }) {
         );
     }
     if (server.status !== 'ready') return null;
-    if (server.open_alerts?.length) return <span className={warn}>{server.open_alerts.join(' · ')}</span>;
-    if (server.reboot_required) return <span className={warn}>Reboot needed</span>;
+    const state = listedOf(server);
+    if (state === 'alerts') return <span className={warn}>{server.open_alerts?.join(' · ')}</span>;
+    if (state === 'look') {
+        const { slow = 0, failed = 0 } = server.marks ?? {};
+        const words = [slow > 0 && `${formatNumber(slow)} slow`, failed > 0 && `${formatNumber(failed)} failed`];
+        return (
+            <span className={warn} title={failed > 0 ? 'Failed: the last deploy' : undefined}>
+                {words.filter(Boolean).join(' · ')}
+            </span>
+        );
+    }
+    if (server.reboot_required) return <span className={warn}>Needs a restart</span>;
     return server.agent_needs_attention ? <span className={warn}>Agent needs a look</span> : null;
 }
 

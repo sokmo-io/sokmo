@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import type { OldFiles, ServerUpdates } from '@/types/models';
-import { OldFilesSummary, RestartOldFiles, ServerUpdatesNote, UpdatesSummary, waitingName } from './ServerUpdates';
+import { OldNames, RestartOldFiles, ServerUpdatesNote, UpdatesSummary, waitingName } from './ServerUpdates';
 
 vi.mock('@inertiajs/react', async (original) => ({
     ...(await original<typeof import('@inertiajs/react')>()),
@@ -40,8 +40,8 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
-it('says up to date only with the time of the look', () => {
-    expect(text({})).toMatch(/^Up to date · looked 40/);
+it('says up to date, and leaves the time to the top of the card', () => {
+    expect(text({})).toBe('Up to date');
     // Ordinary updates are no alarm, but they are not hidden either.
     const others = text({ waiting: [{ kind: 'other', packages: 5 }] });
     expect(others).toContain('No security update waits');
@@ -58,7 +58,7 @@ it('names what waits and who installs it', () => {
             { kind: 'kernel', packages: 3 },
         ],
     });
-    for (const part of ['PHP 8.4.29', 'PostgreSQL 18.8', 'Linux kernel', 'by itself', 'works after a reboot']) {
+    for (const part of ['PHP 8.4.29', 'PostgreSQL 18.8', 'Linux kernel', 'by itself', 'works after a restart']) {
         expect(waits).toContain(part);
     }
     expect(waitingName({ kind: 'php', packages: 1 })).toBe('1 PHP package');
@@ -73,6 +73,10 @@ it('never claims more than it knows', () => {
         expect(unknown).not.toMatch(/up to date|by itself/i);
     }
     expect(text({ state: 'unknown', reason: 'newer', skipped: 1 })).toContain('1 part of the answer is new');
+    // What it did find is listed, so it is not all unknown.
+    const some = text({ state: 'unknown', reason: 'source', waiting: [{ kind: 'kernel', packages: 3 }] });
+    expect(some).toContain('May be incomplete');
+    expect(some).not.toContain('Not known');
     const source = text({
         state: 'unknown',
         reason: 'source',
@@ -91,31 +95,17 @@ it('never claims more than it knows', () => {
     const old = text({ state: 'unknown', reason: 'agent' }, 3);
     expect(old).toContain('Ubuntu counts 3 security updates');
     expect(old).toContain('PHP and PostgreSQL are not in this number');
-    expect(old).toContain('sokmo-agent 0.13.0');
     expect(text({ state: 'unknown', reason: 'agent' }, 0)).toContain('Ubuntu counts no security updates');
     expect(text({ state: 'unknown', reason: 'agent' }, null)).toMatch(/^Not known/);
 });
 
-it('names a few sites on old files and counts the rest', () => {
-    const html = renderToStaticMarkup(
-        <OldFilesSummary
-            rows={[
-                site('shop', 'php_site', true),
-                ...['api', 'search', 'mail', 'wiki', 'stock'].map((name) => site(name)),
-                { kind: 'service', name: 'redis-server.service', php: false },
-                { kind: 'server', name: 'dbus.service', php: false },
-                { kind: 'postgresql', name: 'postgresql@18-main.service', php: false },
-            ]}
-        />,
-    );
+it('names a few sites and counts the rest', () => {
     const box = document.createElement('div');
-    box.innerHTML = html;
-    expect(box.textContent).toContain('shop still runs the older PHP');
-    expect(box.textContent).toContain('api, search, mail and 2 more still use older system files');
-    expect(box.textContent).toContain('redis-server still uses older files');
-    expect(box.textContent).toContain('1 system service will load new files at the next reboot');
-    expect(box.textContent).toContain('PostgreSQL still uses older files');
-    expect(box.querySelector('a[href="/sites/shop"]')).not.toBeNull();
+    box.innerHTML = renderToStaticMarkup(
+        <OldNames rows={['api', 'search', 'mail', 'wiki', 'stock'].map((name) => site(name))} />,
+    );
+    expect(box.textContent).toBe('api, search, mail and 2 more');
+    expect(box.querySelector('a[href="/sites/api"]')).not.toBeNull();
 });
 
 it('restarts only what can restart, after saying what that does', () => {

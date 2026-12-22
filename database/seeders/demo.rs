@@ -54,7 +54,8 @@ pub async fn demo() -> laravel::Result<()> {
         name: "sg-prod-1",
         ip_address: IpAddr::from([203, 0, 113, 10]),
         provider: Provider::Digitalocean,
-        size_label: "2 GB · 1 vCPU · SGP1",
+        size_label: "2 GB · 1 vCPU · 50 GB",
+        region: Some("sgp1"),
         status: ServerStatus::Ready,
         provision_step: PROVISION_STEPS.len() as i16,
         created_at: now.minus(3.days()),
@@ -65,7 +66,8 @@ pub async fn demo() -> laravel::Result<()> {
         name: "sg-prod-2",
         ip_address: IpAddr::from([203, 0, 113, 24]),
         provider: Provider::Digitalocean,
-        size_label: "4 GB · 2 vCPU · SGP1",
+        size_label: "4 GB · 2 vCPU · 80 GB",
+        region: Some("sgp1"),
         status: ServerStatus::Provisioning,
         provision_step: 4,
         created_at: now.minus(6.minutes()),
@@ -79,6 +81,12 @@ pub async fn demo() -> laravel::Result<()> {
         })
         .await?;
     }
+    laravel::model::update!(Server::query().filter(Server::id.eq(sg1.id)) {
+        host_key: "ssh-ed25519 AAAAexample",
+        host_key_fingerprint: "SHA256:example",
+        host_key_trusted_at: now.minus(3.days()),
+    })
+    .await?;
     provision_steps(&sg2).await?;
 
     let shop = site(&team, &sg1, "shop.example.com", Runtime::Rust, "shop", 8001, &now).await?;

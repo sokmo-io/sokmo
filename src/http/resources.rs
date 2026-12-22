@@ -17,6 +17,7 @@ use crate::http::handlers::{
     agents, deployments, github_settings, notification_settings, servers, site_environments, sites, status_pages,
     storage_connections,
 };
+use crate::http::server_marks::ServerMarks;
 use crate::models::{
     ActorType, AuditLog, Backup, BackupEvery, BackupStatus, BackupTrigger, ConnectToken, Deployment, DeploymentStatus,
     Droplet, DropletState, GitHubApp, HealthCheck, METRICS_KEPT_DAYS, Project, Provider, Runtime, Server, ServerMetric,
@@ -107,6 +108,8 @@ pub struct ServerCard {
     pub ip_address: String,
     pub size_label: String,
     pub provider: Provider,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
     pub role: ServerRole,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub database_count: Option<usize>,
@@ -122,6 +125,9 @@ pub struct ServerCard {
     pub provision_step: i16,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command_expires_at: Option<Timestamp>,
+    /// On the servers page, whose rows say the same as the server's own page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marks: Option<ServerMarks>,
     /// How far creating its droplet is, while the server has not connected.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub droplet_state: Option<DropletState>,
@@ -238,6 +244,26 @@ pub struct MetricsSnapshot {
     pub errors: Vec<String>,
 }
 
+/// Of the last reading, what every tab of a server says.
+#[derive(Serialize)]
+pub struct ServerReading {
+    pub at: Timestamp,
+    pub reboot_required: Option<bool>,
+    pub services_need_restart: Option<i32>,
+    pub uptime_seconds: Option<i64>,
+}
+
+impl From<&MetricsSnapshot> for ServerReading {
+    fn from(latest: &MetricsSnapshot) -> Self {
+        Self {
+            at: latest.captured_at,
+            reboot_required: latest.reboot_required,
+            services_need_restart: latest.services_need_restart,
+            uptime_seconds: latest.uptime_seconds,
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub struct MetricsPoint {
     pub captured_at: Timestamp,
@@ -248,16 +274,22 @@ pub struct MetricsPoint {
     pub swap_used_percent: Option<i16>,
 }
 
-impl ServerMetrics {
-    /// The latest snapshot and the last 24 hours, or `None` before the first snapshot.
-    pub async fn for_server(server_id: u64) -> laravel::Result<Option<Self>> {
-        let Some(latest) = ServerMetric::query()
+impl MetricsSnapshot {
+    pub async fn latest(server_id: u64) -> laravel::Result<Option<Self>> {
+        Ok(ServerMetric::query()
             .filter(ServerMetric::server_id.eq(server_id))
             .order_by(ServerMetric::captured_at.desc())
             .order_by(ServerMetric::id.desc())
             .first()
             .await?
-        else {
+            .map(Self::from))
+    }
+}
+
+impl ServerMetrics {
+    /// The latest snapshot and the last 24 hours, or `None` before the first snapshot.
+    pub async fn for_server(server_id: u64) -> laravel::Result<Option<Self>> {
+        let Some(latest) = MetricsSnapshot::latest(server_id).await? else {
             return Ok(None);
         };
 
@@ -280,7 +312,7 @@ impl ServerMetrics {
 
         Ok(Some(Self {
             since: oldest.unwrap_or(latest.captured_at),
-            latest: MetricsSnapshot::from(latest),
+            latest,
             series,
             at,
         }))
@@ -420,6 +452,22 @@ pub struct SiteCard {
     pub deployed_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checked_at: Option<Timestamp>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub deploy_failed: bool,
+}
+
+/// A site by name and state, for the tabs of its server that do not list the sites.
+#[derive(Serialize)]
+pub struct SiteState {
+    pub id: Uuid,
+    pub name: String,
+    pub domain: String,
+    pub runtime: Runtime,
+    pub status: SiteStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response_ms: Option<i32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub deploy_failed: bool,
 }
 
 /// One health check, for the site page's chart.
@@ -581,6 +629,15 @@ impl ServerCard {
     /// These servers of the team, as the overview and the servers page show them. Their sites are
     /// [`SiteCard`]s of their own, so that a page can ask for the sites that changed.
     pub async fn load(team_id: u64, servers: Builder<Server>) -> laravel::Result<Vec<ServerCard>> {
+        Self::list(team_id, servers, false).await
+    }
+
+    /// The same, each with the marks that decide its state.
+    pub async fn with_marks(team_id: u64, servers: Builder<Server>) -> laravel::Result<Vec<ServerCard>> {
+        Self::list(team_id, servers, true).await
+    }
+
+    async fn list(team_id: u64, servers: Builder<Server>, marked: bool) -> laravel::Result<Vec<ServerCard>> {
         let servers = servers
             .with(Server::project)
             .order_by(Server::name)
@@ -591,6 +648,11 @@ impl ServerCard {
             .await?;
 
         let mut notes = Box::pin(updates::notes(&servers)).await?;
+        let mut marks = if marked {
+            Box::pin(ServerMarks::load(team_id, &servers)).await?
+        } else {
+            HashMap::new()
+        };
         let mut expiries = HashMap::new();
         let mut droplets = HashMap::new();
         if servers.iter().any(|server| server.status == ServerStatus::Waiting) {
@@ -617,7 +679,11 @@ impl ServerCard {
                 let expires_at = expiries.remove(&server.id);
                 let droplet_state = droplets.remove(&server.id);
                 let updates = notes.remove(&server.id);
-                Self::new(server, expires_at, droplet_state, updates)
+                let marks = marks.remove(&server.public_id);
+                Self {
+                    marks,
+                    ..Self::new(server, expires_at, droplet_state, updates)
+                }
             })
             .collect())
     }
@@ -657,12 +723,14 @@ impl ServerCard {
             },
             size_label: server.size_label,
             provider: server.provider,
+            region: server.region,
             role: server.role,
             database_count: hosted.as_ref().map(Vec::len),
             hosted,
             status: server.status,
             provision_step: server.provision_step,
             command_expires_at,
+            marks: None,
             droplet_state,
             cpu_percent: fresh.and_then(ServerMetric::cpu_percent),
             disk_used_percent: fresh.and_then(ServerMetric::disk_used_percent),
@@ -698,6 +766,46 @@ impl SiteCard {
     }
 }
 
+impl SiteState {
+    pub async fn list(sites: db::Builder<Site>) -> laravel::Result<Vec<Self>> {
+        let sites = sites
+            .order_by(Site::domain)
+            .with((Site::latest_check, Site::latest_deployment))
+            .get()
+            .await?;
+        Ok(sites
+            .iter()
+            .map(|site| Self {
+                id: site.public_id,
+                name: site.name.clone(),
+                domain: site.domain.clone(),
+                runtime: site.runtime,
+                status: status_now(site),
+                response_ms: site.latest_check.as_ref().and_then(|check| check.response_ms),
+                deploy_failed: deploy_failed(site),
+            })
+            .collect())
+    }
+}
+
+/// Its status, or that a deploy waits or runs.
+fn status_now(site: &Site) -> SiteStatus {
+    site.status.with_deploy(
+        site.latest_deployment.as_ref().is_some_and(|deployment| {
+            matches!(deployment.status, DeploymentStatus::Queued | DeploymentStatus::Running)
+        }),
+    )
+}
+
+fn deploy_failed(site: &Site) -> bool {
+    site.latest_deployment.as_ref().is_some_and(|deployment| {
+        matches!(
+            deployment.status,
+            DeploymentStatus::Failed | DeploymentStatus::RolledBack
+        )
+    })
+}
+
 impl From<&Site> for SiteCard {
     fn from(site: &Site) -> Self {
         Self {
@@ -707,11 +815,7 @@ impl From<&Site> for SiteCard {
             name: site.name.clone(),
             domain: site.domain.clone(),
             runtime: site.runtime,
-            status: site
-                .status
-                .with_deploy(site.latest_deployment.as_ref().is_some_and(|deployment| {
-                    matches!(deployment.status, DeploymentStatus::Queued | DeploymentStatus::Running)
-                })),
+            status: status_now(site),
             release_sha: release_sha(site),
             response_ms: site.latest_check.as_ref().and_then(|check| check.response_ms),
             note: note(site),
@@ -721,6 +825,7 @@ impl From<&Site> for SiteCard {
                 .filter(|deployment| deployment.status == DeploymentStatus::Succeeded)
                 .map(|deployment| deployment.created_at),
             checked_at: site.latest_check.as_ref().map(|check| check.checked_at),
+            deploy_failed: deploy_failed(site),
         }
     }
 }

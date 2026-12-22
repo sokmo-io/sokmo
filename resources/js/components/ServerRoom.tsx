@@ -1,6 +1,5 @@
 import { MeterBar } from '@/components/Meters';
-import { formatBytes, timeAgo } from '@/lib/format';
-import { memoryInGb } from '@/lib/serverRoom';
+import { formatBytes, formatMemory, timeAgo } from '@/lib/format';
 import type { ServerOption } from '@/types/models';
 
 /** The free memory and disk of a server in one line, or why Sokmo does not know. */
@@ -21,7 +20,7 @@ export function ServerRoom({ server }: { server: ServerOption }) {
         <span className="grid grid-cols-2 gap-4 text-[11.5px] leading-4 text-fg-muted">
             {(
                 [
-                    ['Memory', room.memory, memoryInGb],
+                    ['Memory', room.memory, formatMemory],
                     ['Disk', room.disk, formatBytes],
                 ] as const
             ).map(([label, space, format]) => (

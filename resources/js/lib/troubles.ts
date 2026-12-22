@@ -1,15 +1,13 @@
 import { compareText } from '@/lib/format';
-import type { PublicId, ServerSummary } from '@/types/models';
+import type { PublicId, ServerStatus, ServerSummary } from '@/types/models';
 import type { FailingSite, ServerProblem } from '@/types/pages';
 
 import { groupRows } from './groups';
 
-/** Each server is in one state, the worst that is true. */
-export type ServerState = 'unreachable' | 'failed' | 'alerts' | 'provisioning' | 'waiting' | 'ready';
-
+/** What to say about a server above a list. The sites that are down have lines of their own there. */
 export function serverState(
     server: Pick<ServerSummary, 'status' | 'open_alerts'> & { unreachable_since?: string | null },
-): ServerState {
+): ProblemState | ServerStatus {
     if (server.unreachable_since) return 'unreachable';
     if (server.status !== 'ready') return server.status;
     return server.open_alerts?.length ? 'alerts' : 'ready';

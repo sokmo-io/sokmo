@@ -5,6 +5,7 @@ import { FirstRunChecklist, SitesEmpty, useFirstRun } from '@/components/FirstRu
 import { Plus } from '@/components/icons';
 import { LOOK_LINES, LookCard } from '@/components/overview/LookCard';
 import { FewServers, ServerMap } from '@/components/overview/ServersCard';
+import { ServerUsageCard } from '@/components/overview/ServerUsage';
 import { SitesCard } from '@/components/overview/SitesCard';
 import { StateCard } from '@/components/overview/StateCard';
 import { AnswerTimeCard, DeploysCard, LatestCard } from '@/components/overview/Trends';
@@ -30,6 +31,7 @@ const liveProps = [
     'map',
     'sites',
     'servers',
+    'usage',
     'answer_times',
     'diary',
     'deploys_per_day',
@@ -46,6 +48,7 @@ export default function Overview({
     map,
     sites,
     servers,
+    usage,
     answer_times,
     diary,
     deploys_per_day,
@@ -96,6 +99,7 @@ export default function Overview({
         ? [
               <AnswerTimeCard key="answer" times={answer_times} sites={total} />,
               <DeploysCard key="deploys" days={deploys_per_day} />,
+              ...(usage.length > 0 ? [<ServerUsageCard key="usage" servers={usage} />] : []),
           ]
         : [];
     const below = trends.slice(charts);
@@ -118,7 +122,7 @@ export default function Overview({
                         </>
                     )
                 }
-                actionsClassName="max-sm:[&>*]:flex-1"
+                actionsClassName="max-sm:[&>*]:flex-1!"
                 actions={
                     <>
                         <ProjectFilter project={project} className="self-auto" />
@@ -194,7 +198,12 @@ export default function Overview({
                     )}
                 >
                     {below}
-                    <LatestCard entries={diary} className={below.length > 1 ? 'md:max-xl:col-span-2' : undefined} />
+                    <LatestCard
+                        entries={diary}
+                        className={
+                            below.length > 2 ? 'xl:col-span-3' : below.length > 1 ? 'md:max-xl:col-span-2' : undefined
+                        }
+                    />
                 </div>
             )}
         </>

@@ -87,8 +87,8 @@ describe('numbers', () => {
         const gib = 1024 ** 3;
         expect(plain(formatDiskUse([10_120_000_000, 25_200_000_000]))).toBe('10.1 / 25.2 GB');
         expect(plain(formatDiskUse([900_000_000, 640_000_000_000]))).toBe('0.9 / 640 GB');
-        expect(plain(formatMemoryUse([1.44 * gib, 1.9 * gib]))).toBe('1.4 / 1.9 GiB');
-        expect(plain(formatMemoryUse([385 * 1024 ** 2, 961 * 1024 ** 2]))).toBe('385 / 961 MiB');
+        expect(plain(formatMemoryUse([1.44 * gib, 1.9 * gib]))).toBe('1.4 / 1.9 GB');
+        expect(plain(formatMemoryUse([385 * 1024 ** 2, 961 * 1024 ** 2]))).toBe('385 / 961 MB');
     });
 
     it('picks the plural by rule', () => {
@@ -112,15 +112,15 @@ describe('sizes', () => {
         expect(exactBytes(41_943_040)).toBe('41,943,040 bytes');
     });
 
-    it('counts memory in 1024s and says so', () => {
+    it('counts memory in 1024s, as it is sold', () => {
         const mib = 1024 ** 2;
         expect([985, 1023, 1967, 3915, 4096, 64208].map((v) => plain(formatMemory(v * mib)))).toEqual([
-            '985 MiB',
-            '1 GiB',
-            '1.9 GiB',
-            '3.8 GiB',
-            '4 GiB',
-            '62.7 GiB',
+            '985 MB',
+            '1 GB',
+            '1.9 GB',
+            '3.8 GB',
+            '4 GB',
+            '62.7 GB',
         ]);
     });
 
@@ -132,7 +132,7 @@ describe('sizes', () => {
     });
 
     it('rewrites the measured server size and leaves a typed one alone', () => {
-        expect(plain(formatServerSize('3915 MB · 2 vCPU · 78 GB'))).toBe('3.8 GiB · 2 vCPU · 84 GB');
+        expect(plain(formatServerSize('3915 MB · 2 vCPU · 78 GB'))).toBe('3.8 GB · 2 vCPU · 84 GB');
         expect(formatServerSize('4 GB · 2 vCPU · FRA1')).toBe('4 GB · 2 vCPU · FRA1');
         expect(formatServerSize(null)).toBe('');
     });
