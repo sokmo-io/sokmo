@@ -1,3 +1,4 @@
+use laravel::db;
 use laravel::head::{self, Head};
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
@@ -7,7 +8,7 @@ use serde::Serialize;
 use crate::actions::team_members::role_of;
 use crate::http::daily;
 use crate::http::resources::{AuditDetail, AuditTarget};
-use crate::models::{ActorType, AuditLog, Site, SiteDomainChange, Team, User};
+use crate::models::{ActorType, AuditLog, Team, User};
 
 #[laravel::query]
 pub struct Filters {
@@ -31,6 +32,20 @@ struct Entry {
     meta: Option<AuditDetail>,
 }
 
+/// An entry keeps the domain of its site, and people search for the name.
+async fn domains_of(team_id: u64, name: &str) -> laravel::Result<Vec<String>> {
+    let team = i64::try_from(team_id)?;
+    db::query!(
+        "SELECT domain FROM sites WHERE team_id = {team} AND name ILIKE {name}
+         UNION
+         SELECT site_domain_changes.from_domain FROM site_domain_changes
+         JOIN sites ON sites.id = site_domain_changes.site_id
+         WHERE sites.team_id = {team} AND sites.name ILIKE {name}"
+    )
+    .select_as()
+    .await
+}
+
 pub async fn index(
     Authenticated(user): Authenticated<User>,
     Query(filters): Query<Filters>,
@@ -50,30 +65,14 @@ pub async fn index(
         _ => logs,
     };
     for word in filters.q.as_deref().unwrap_or_default().split_whitespace() {
-        // An entry keeps the domain of its site, and people search for the name.
-        let named = Site::query()
-            .filter(Site::team_id.eq(team_id) & Site::name.contains(word))
-            .select_column(Site::domain);
-        let once_named = SiteDomainChange::query()
-            .filter(
-                SiteDomainChange::site_id.is_in(
-                    Site::query()
-                        .filter(Site::team_id.eq(team_id) & Site::name.contains(word))
-                        .select_column(Site::id),
-                ),
-            )
-            .select_column(SiteDomainChange::from_domain);
+        let pattern = format!(
+            "%{}%",
+            word.replace('\\', r"\\").replace('%', r"\%").replace('_', r"\_")
+        );
+        // The same expression as the index `audit_logs_words`.
         logs = logs.filter(
-            AuditLog::actor_name.contains(word)
-                | AuditLog::target.is_in(named)
-                | AuditLog::target.is_in(once_named)
-                | AuditLog::action.contains(word)
-                | AuditLog::target.contains(word)
-                | AuditLog::result.contains(word)
-                | laravel::db::col("meta->call->token_name").contains(word)
-                | laravel::db::col("meta->key").contains(word)
-                | laravel::db::col("meta->project").contains(word)
-                | laravel::db::col("meta->names").contains(word),
+            db::raw!("audit_log_words(actor_name, action, target, result, meta) ILIKE {pattern}")
+                | AuditLog::target.is_in(domains_of(team_id, &pattern).await?),
         );
     }
 

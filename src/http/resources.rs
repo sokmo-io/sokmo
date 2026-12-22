@@ -638,14 +638,14 @@ impl ServerCard {
     }
 
     async fn list(team_id: u64, servers: Builder<Server>, marked: bool) -> laravel::Result<Vec<ServerCard>> {
-        let servers = servers
+        let mut servers = servers
             .with(Server::project)
             .order_by(Server::name)
             .order_by(Server::id)
             .with(Server::hosted_databases.query(|sites| sites.filter(Site::team_id.eq(team_id)).order_by(Site::name)))
-            .with(Server::latest_metric)
             .get()
             .await?;
+        Server::load_latest_metric(&mut servers).await?;
 
         let mut notes = Box::pin(updates::notes(&servers)).await?;
         let mut marks = if marked {
@@ -751,28 +751,25 @@ impl ServerCard {
 
 impl SiteCard {
     pub async fn list(sites: db::Builder<Site>) -> laravel::Result<Vec<Self>> {
-        let sites = sites
+        let mut sites = sites
             .order_by(Site::domain)
             .with((
                 Site::server,
                 Site::favicon_version,
                 Site::current_release,
                 Site::latest_check,
-                Site::latest_deployment.with(Deployment::release),
             ))
             .get()
             .await?;
+        Site::load_latest_deployment(&mut sites).await?;
         Ok(sites.iter().map(Self::from).collect())
     }
 }
 
 impl SiteState {
     pub async fn list(sites: db::Builder<Site>) -> laravel::Result<Vec<Self>> {
-        let sites = sites
-            .order_by(Site::domain)
-            .with((Site::latest_check, Site::latest_deployment))
-            .get()
-            .await?;
+        let mut sites = sites.order_by(Site::domain).with(Site::latest_check).get().await?;
+        Site::load_latest_deployment(&mut sites).await?;
         Ok(sites
             .iter()
             .map(|site| Self {

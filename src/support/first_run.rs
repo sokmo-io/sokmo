@@ -154,7 +154,7 @@ impl Progress {
                     latest.public_id AS deployment_id, latest.status AS deployment_status
                 FROM sites
                 LEFT JOIN LATERAL (
-                    SELECT public_id, status FROM deployments WHERE site_id = sites.id ORDER BY id DESC LIMIT 1
+                    SELECT public_id, status FROM deployments WHERE site_id = sites.id ORDER BY created_at DESC, id DESC LIMIT 1
                 ) AS latest ON true
                 WHERE sites.team_id = {team_id} AND sites.removing_at IS NULL
                 ORDER BY COALESCE(latest.status IN ('queued', 'running'), false) DESC,

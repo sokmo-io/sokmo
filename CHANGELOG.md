@@ -7,6 +7,12 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+The panel stays fast when it gets old. With 400 sites, 100,000 deploys and 82,000 backups, Backups, Storage, Deploys, the
+search in the Diary, the server pages and the job that finishes GitHub builds read whole tables; now they read what they
+show. A test opens every page with a year of history and fails when one reads more. Releases that nothing needs any more
+and failed backups go after a year, failed background jobs after 30 days. `docs/data.md` says what is kept and for how
+long. The search in the Diary uses `pg_trgm`, a part of PostgreSQL; where that is not allowed it still works, only slower.
+
 A server now has pages, each with an address of its own: **Overview**, **Sites** (with more than five), **Access**,
 **Updates** and **Settings**. On a wide screen they are a menu beside the main menu, under the name and state of the
 server, with a number only where something needs a look; the main menu folds to its icons there and opens again on the
