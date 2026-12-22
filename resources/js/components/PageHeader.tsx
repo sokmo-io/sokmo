@@ -46,8 +46,14 @@ interface PageHeaderProps {
     className?: string;
 }
 
-/** Says where it goes. On a phone it is an arrow in the top bar, beside the name of the page. */
-function BackButton({ to, mobile }: { to: { href: string; label: string; scroll?: number }; mobile?: boolean }) {
+interface BackTo {
+    href: string;
+    label: string;
+    scroll?: number;
+}
+
+/** An arrow at the start of the top bar. `named` says where it goes, when the breadcrumb beside it does not. */
+function BackButton({ to, mobile, named }: { to: BackTo; mobile?: boolean; named?: boolean }) {
     const { href, label, scroll } = to;
     const frame = 'rounded-md border border-line-strong bg-control text-fg';
     return (
@@ -65,7 +71,8 @@ function BackButton({ to, mobile }: { to: { href: string; label: string; scroll?
                     ? 'group grid size-11 shrink-0 place-items-center'
                     : cn(
                           frame,
-                          'ui-press mb-2 inline-flex h-8 max-w-[280px] items-center gap-[7px] self-start pr-3 pl-2.5 text-[12.5px] font-medium hover:bg-control-hover max-lg:hidden',
+                          'ui-press inline-flex h-8 min-w-8 shrink-0 items-center justify-center gap-[7px] text-[12.5px] font-medium hover:bg-control-hover',
+                          named && 'xl:max-w-40 xl:pr-3 xl:pl-2.5',
                       )
             }
         >
@@ -76,7 +83,7 @@ function BackButton({ to, mobile }: { to: { href: string; label: string; scroll?
             ) : (
                 <>
                     <Icon name="arrow-left" size={16} />
-                    <span className="trim-text truncate py-1">{label}</span>
+                    {named && <span className="trim-text truncate py-1 max-xl:hidden">{label}</span>}
                 </>
             )}
         </Link>
@@ -85,7 +92,7 @@ function BackButton({ to, mobile }: { to: { href: string; label: string; scroll?
 
 function Crumbs({ crumbs, plain }: { crumbs: Crumb[]; plain: boolean }) {
     return (
-        <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-2 max-lg:hidden">
+        <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-2">
             <ol className="flex min-w-0 items-center gap-x-2 text-[13px] text-fg-muted">
                 {crumbs.map((crumb, index) => (
                     <li
@@ -130,9 +137,9 @@ function Crumbs({ crumbs, plain }: { crumbs: Crumb[]; plain: boolean }) {
 /**
  * The top of every page, as direction E: a 21px title with its state beside
  * it and the page's actions on the right (they drop below on a phone), then
- * one muted line. A page below another one has a Back button over its title;
- * the breadcrumb goes up into the desktop top bar. On smaller screens there is
- * no breadcrumb, and the Back button goes into the top bar.
+ * one muted line. A page below another one has a Back button and a breadcrumb,
+ * both in the top bar, so they take no room here and stay in reach. On smaller
+ * screens there is no breadcrumb.
  * `icon` is accepted for older call sites and not drawn: the title says it.
  */
 export function PageHeader({
@@ -164,6 +171,12 @@ export function PageHeader({
     // On a phone the state then has a line of its own, so the buttons stay beside every name.
     const buttons = Boolean(menu) || inPlace;
     const hasCrumbs = crumbs !== undefined && crumbs.length > 0;
+    const path = hasCrumbs && (
+        <div className="flex min-w-0 items-center gap-3 max-lg:hidden">
+            {back && !inPlace && <BackButton to={back} named={back.label !== above?.label} />}
+            <Crumbs crumbs={crumbs} plain={inPlace} />
+        </div>
+    );
     return (
         <header
             className={cn(
@@ -172,10 +185,8 @@ export function PageHeader({
                 className,
             )}
         >
-            {hasCrumbs && !slot && <Crumbs crumbs={crumbs} plain={inPlace} />}
-            {hasCrumbs && slot && createPortal(<Crumbs crumbs={crumbs} plain={inPlace} />, slot)}
+            {slot ? createPortal(path, slot) : path}
             {back && mobileSlot && createPortal(<BackButton mobile to={back} />, mobileSlot)}
-            {back && !inPlace && <BackButton to={back} />}
             <div
                 className={cn(
                     'flex flex-wrap items-end justify-between gap-x-4 gap-y-3',

@@ -82,13 +82,24 @@ it('keeps list filters on the back link and the unfiltered breadcrumb available'
             <PageHeader title="Shop" crumbs={[{ label: 'Sites', href: '/sites' }, { label: 'Shop' }]} />
         </CameFrom.Provider>,
     );
-    expect(html).toMatch(/href="\/sites" title="Sites".*?href="\/sites\?status=down" aria-label="Back to Sites"/s);
+    expect(html).toMatch(/href="\/sites\?status=down" aria-label="Back to Sites".*?href="\/sites" title="Sites"/s);
 });
 
 it('shows Back on a page below another one, also after a direct visit, and never on a page of the menu', () => {
     const below = render(<PageHeader title="Shop" crumbs={[{ label: 'Sites', href: '/sites' }, { label: 'Shop' }]} />);
     expect(below).toMatch(/href="\/sites" aria-label="Back to Sites".*?<h1/s);
+    // The breadcrumb beside the arrow says "Sites" already.
+    expect(below.match(/>Sites</g)).toHaveLength(1);
     expect(render(<PageHeader title="Sites" />)).not.toContain('Back to');
+});
+
+it('names where Back goes when the breadcrumb beside it says something else', () => {
+    const html = render(
+        <CameFrom.Provider value={{ href: '/', label: 'Overview', scroll: 0 }}>
+            <PageHeader title="Shop" crumbs={[{ label: 'Sites', href: '/sites' }, { label: 'Shop' }]} />
+        </CameFrom.Provider>,
+    );
+    expect(html).toMatch(/aria-label="Back to Overview".*?>Overview<.*?aria-label="Breadcrumb"/s);
 });
 
 it('keeps the settings breadcrumb separate from the filtered app page behind the back arrow', () => {

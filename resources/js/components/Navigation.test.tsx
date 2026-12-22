@@ -81,7 +81,7 @@ it.each([
     const html = renderToStaticMarkup(component);
     expect(html).toMatch(
         new RegExp(
-            `href="/connections" title="Connections".*?aria-current="page"[^>]*>${title}<.*?href="/connections" aria-label="Back to Connections".*?<h1[^>]*>${title}</h1>`,
+            `href="/connections" aria-label="Back to Connections".*?href="/connections" title="Connections".*?aria-current="page"[^>]*>${title}<.*?<h1[^>]*>${title}</h1>`,
             's',
         ),
     );
@@ -101,7 +101,7 @@ it('shows Notifications as a page of the main menu, with a way back only to unfi
 
     const from = { href: '/sites/shop?tab=environment', label: 'shop', scroll: 0 };
     expect(renderToStaticMarkup(<ReturnLink.Provider value={from}>{component}</ReturnLink.Provider>)).toMatch(
-        />shop<\/a>.*?aria-current="page"[^>]*>Notifications<.*?href="\/sites\/shop\?tab=environment" aria-label="Back to shop"/s,
+        /href="\/sites\/shop\?tab=environment" aria-label="Back to shop".*?>shop<\/a>.*?aria-current="page"[^>]*>Notifications</s,
     );
 });
 
