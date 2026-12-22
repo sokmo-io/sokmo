@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
 import { Passkeys } from '@/components/Passkeys';
+import { RememberedDevices } from '@/components/RememberedDevices';
 import { Dialog } from '@/components/Dialog';
 import { Field, TextInput } from '@/components/Field';
 import { Card, CardHeader } from '@/components/Card';
@@ -23,7 +24,7 @@ import type { SettingsSecurityPageProps, TwoFactorState } from '@/types/pages';
 /** Few enough recovery codes left that it is time to make new ones. */
 const LOW_CODES = 3;
 
-export default function SettingsSecurity({ two_factor, passkeys }: SettingsSecurityPageProps) {
+export default function SettingsSecurity({ two_factor, passkeys, devices }: SettingsSecurityPageProps) {
     const totp = two_factor.totp ?? two_factor.enabled;
     const { recovery_codes } = useFlash();
 
@@ -55,6 +56,7 @@ export default function SettingsSecurity({ two_factor, passkeys }: SettingsSecur
                 ) : (
                     <Off />
                 )}
+                <RememberedDevices devices={devices} />
             </FormLayout>
         </SettingsLayout>
     );

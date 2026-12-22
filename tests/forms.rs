@@ -2,6 +2,7 @@ mod support;
 
 use app::models::{Daemon, DaemonKind, Server, ServerRole, ServerStatus, Site, Team, TeamRole};
 use laravel::testing::prelude::*;
+use support::SignsIn as _;
 
 #[path = "../database/migrations/2026_12_21_040002_add_role_to_servers_table.rs"]
 mod server_roles;
@@ -547,7 +548,7 @@ async fn reveals_are_explicit_audited_and_never_cached(app: Application) -> lara
     let reveal = format!("{path}/reveal");
     for key in ["LEGACY", "UNKNOWN"] {
         app.post(&reveal)
-            .acting_as(&user)
+            .signed_in_as(&user)
             .json(json!({"key": key}))
             .await
             .assert_forbidden()
@@ -573,7 +574,11 @@ async fn reveals_are_explicit_audited_and_never_cached(app: Application) -> lara
     .equals("env_keys.0.type", "secret")
     .equals("env_keys.1.type", "config");
 
-    let response = app.post(&reveal).acting_as(&user).json(json!({"key":"APP_ENV"})).await;
+    let response = app
+        .post(&reveal)
+        .signed_in_as(&user)
+        .json(json!({"key":"APP_ENV"}))
+        .await;
     response.assert_ok().assert_header("cache-control", "no-store");
     assert_eq!(response.json(), json!({"value":value}));
     let logs = app::models::AuditLog::query()
@@ -598,13 +603,13 @@ async fn non_managers_cannot_reveal_even_config(app: Application) -> laravel::Re
     .await?;
     let path = format!("/sites/{}/environment/reveal", site.public_id);
     app.post(&path)
-        .acting_as(&user)
+        .signed_in_as(&user)
         .json(json!({"key":"APP_ENV"}))
         .await
         .assert_forbidden();
     let (other, _) = support::owner().await?;
     app.post(&path)
-        .acting_as(&other)
+        .signed_in_as(&other)
         .json(json!({"key":"APP_ENV"}))
         .await
         .assert_not_found();
@@ -639,7 +644,7 @@ async fn secrets_require_a_replacement_to_become_config(app: Application) -> lar
         app.post(&path).acting_as(&user).json(body).await.assert_status(422);
     }
     app.post(format!("{path}/reveal"))
-        .acting_as(&user)
+        .signed_in_as(&user)
         .json(json!({"key":"COLOR"}))
         .await
         .assert_forbidden();
@@ -651,7 +656,7 @@ async fn secrets_require_a_replacement_to_become_config(app: Application) -> lar
         .assert_redirect_to(&path);
     let result = app
         .post(format!("{path}/reveal"))
-        .acting_as(&user)
+        .signed_in_as(&user)
         .json(json!({"key":"COLOR"}))
         .await;
     assert_eq!(result.json(), json!({"value":"green"}));
@@ -673,7 +678,7 @@ async fn reveal_limit_is_shared_across_sites_for_the_user(app: Application) -> l
     for attempt in 0..31 {
         let id = if attempt < 30 { site.public_id } else { second.public_id };
         app.post(format!("/sites/{id}/environment/reveal"))
-            .acting_as(&user)
+            .signed_in_as(&user)
             .json(json!({"key":"UNKNOWN"}))
             .await
             .assert_status(if attempt < 30 { 403 } else { 429 });

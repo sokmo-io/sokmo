@@ -1,6 +1,7 @@
 import { Tip } from '@/components/Tip';
 import { ActionBar } from '@/components/ActionBar';
 import { usePermissions } from '@/hooks/usePermissions';
+import { HttpCancelledError } from '@inertiajs/core';
 import { http, router, useForm } from '@inertiajs/react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 
@@ -8,6 +9,7 @@ import { ChevronRight, Lock, Plus, glyph } from '@/components/icons';
 import { Dialog } from '@/components/Dialog';
 import { notify } from '@/components/Toast';
 import { cn } from '@/lib/cn';
+import { currentQuestion } from '@/lib/confirmIdentity';
 import type { EnvKey } from '@/types/models';
 import { ConfirmButton, CopyButton } from '@/components/Actions';
 import { CheckboxCard } from '@/components/Checkbox';
@@ -56,7 +58,8 @@ function EnvironmentValue({ siteId, entry, canManage }: { siteId: string; entry:
     useEffect(() => {
         if (!shown && !pending) return;
         function onVisibility() {
-            if (document.hidden) hide();
+            // Fetching a code from another app hides the page, and must not call off the question.
+            if (document.hidden && !currentQuestion()) hide();
         }
         document.addEventListener('visibilitychange', onVisibility);
         window.addEventListener('pagehide', hide);
@@ -93,8 +96,9 @@ function EnvironmentValue({ siteId, entry, canManage }: { siteId: string; entry:
                 throw new Error('Invalid reveal response');
             }
             setValue(data.value);
-        } catch {
-            if (!controller.signal.aborted) notify('error', `Couldn’t show ${entry.key}. Try again later.`);
+        } catch (error) {
+            if (!controller.signal.aborted && !(error instanceof HttpCancelledError))
+                notify('error', `Couldn’t show ${entry.key}. Try again later.`);
         } finally {
             if (request.current === controller) {
                 request.current = null;

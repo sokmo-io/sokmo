@@ -79,3 +79,11 @@ The web server stops gracefully on `SIGTERM`. `SERVER_SHUTDOWN_TIMEOUT` defaults
 - **Long operations** are Workflows. Provisioning a server and deploying a site are made of steps, and each step is an SSH command. A restart of the panel resumes at the step that had not finished.
 - **Live output:** the Processes API reads output as it arrives. Each line is stored in the deployment log and broadcast to the page.
 - **Secrets:** SSH keys and `.env` contents are encrypted with the panel's `APP_KEY`.
+
+### Sign-in and sessions
+
+- **Sessions** end after two idle hours by default, or earlier when the password, the authenticator app or a passkey changes: that ends every other session of the account. Access tokens and connected apps are separate and keep working.
+- **Stay signed in for 30 days** is off by default. It gives this browser its own token, which starts a new session when the old one has ended. It is created only after the second factor is accepted, so a new device always goes through the full sign-in. The 30 days count from the sign-in and are never extended.
+- **The token** is random and stored as a SHA-256 hash. Its cookie is encrypted, `Secure`, `HttpOnly`, `SameSite=Lax` and bound to the exact host (`__Host-`) on HTTPS. It is replaced each time it starts a session. For 60 seconds the previous one still works, for tabs that open together. An older one used after that signs the device out and adds a Diary entry.
+- **Remembered devices** are listed on the Security page and can be signed out one by one, or all together. Signing out, or changing the password or a second factor, forgets them too. Someone who is in no team any more is not let back in by a device.
+- **Sensitive actions** ask for the password, an authenticator code or a passkey again if the last confirmation is older than 15 minutes: showing an environment value, adding SSH keys, changing two-factor sign-in or passkeys, creating a token or connecting an app, and deleting a site or server. The `require_confirmation` middleware in `src/routes/web.rs` answers `423` until then; the panel asks once and sends the same request again. A session started by a remembered device does not count as a confirmation.

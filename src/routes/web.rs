@@ -1,15 +1,17 @@
 use laravel::auth::{Authenticate, RedirectIfAuthenticated};
 use laravel::http::middleware::Throttle;
 use laravel::prelude::*;
+use laravel::rate_limit::Limit;
 
 use crate::http::handlers::{
-    access_tokens, agents, audit_logs, connections, deployments, github_settings, oauth, overview, owner_setup,
-    passkey_sessions, passkeys, server_agents, server_host_keys, server_maintenance, server_provisions,
-    server_root_keys, servers, sessions, settings, site_deployments, site_environments, site_favicons, site_logs,
-    site_queue, site_restarts, site_rollbacks, site_setups, site_sources, site_ssh_keys, sites, ssh_keys,
-    team_switches, teams, two_factor, two_factor_challenges,
+    access_tokens, agents, audit_logs, confirmations, connections, deployments, github_settings, oauth, overview,
+    owner_setup, passkey_sessions, passkeys, remembered_devices, server_agents, server_host_keys, server_maintenance,
+    server_provisions, server_root_keys, servers, sessions, settings, site_deployments, site_environments,
+    site_favicons, site_logs, site_queue, site_restarts, site_rollbacks, site_setups, site_sources, site_ssh_keys,
+    sites, ssh_keys, team_switches, teams, two_factor, two_factor_challenges,
 };
 use crate::http::handlers::{notification_channel_tests, notification_channels, notification_settings};
+use crate::http::middleware::require_confirmation;
 
 pub fn routes(route: &mut Router) {
     route.middleware(RedirectIfAuthenticated).group(|route| {
@@ -30,6 +32,47 @@ pub fn routes(route: &mut Router) {
 
     route.middleware(Authenticate).group(|route| {
         route.post("/logout", sessions::destroy);
+        route.post("/confirm", confirmations::store);
+        route
+            .post("/confirm/passkey/options", confirmations::passkey::create)
+            .middleware(Throttle::per_minute(10).bucket("passkey-options"));
+        route
+            .post("/confirm/passkey", confirmations::passkey::store)
+            .middleware(Throttle::per_minute(5).bucket("passkey-confirm"));
+
+        // Sensitive actions: each asks to confirm it's you when the last time is too long ago. The
+        // check comes first, so an unconfirmed try does not use up a limit. Two more ask elsewhere:
+        // allowing an app in oauth::authorizations, and removing a sign-in method, which always
+        // wants the password.
+        route.middleware(require_confirmation).group(|route| {
+            route.delete("/servers/{server}", servers::destroy);
+            route
+                .post("/servers/{server}/root-keys", server_root_keys::store)
+                .middleware(Throttle::per_minute(10).bucket("server-root-keys"));
+            route
+                .post("/servers/{server}/root-keys/claim", server_root_keys::claims::store)
+                .middleware(Throttle::per_minute(10).bucket("server-root-keys"));
+            route.delete("/sites/{site}", sites::destroy);
+            route.post("/sites/{site}/ssh-keys", site_ssh_keys::store);
+            route.post("/sites/{site}/environment/reveal", site_environments::reveals::store);
+            route.post("/agents/tokens", access_tokens::store);
+            route.post("/settings/ssh-keys", ssh_keys::store);
+            route.post("/settings/two-factor", two_factor::store);
+            route.post("/settings/two-factor/confirm", two_factor::confirm);
+            route
+                .post("/settings/security/passkeys/options", passkeys::create)
+                .middleware(Throttle::per_minute(5).bucket("passkey-registration"));
+            route
+                .middleware(
+                    Throttle::per_minute(5)
+                        .and(Limit::per_hour(20))
+                        .bucket("passkey-management"),
+                )
+                .group(|route| {
+                    route.post("/settings/security/passkeys", passkeys::store);
+                    route.patch("/settings/security/passkeys/{passkey}", passkeys::update);
+                });
+        });
 
         route.get("/", overview::show);
 
@@ -44,16 +87,9 @@ pub fn routes(route: &mut Router) {
         route.post("/servers", servers::store);
         route.get("/servers/{server}", servers::show);
         route.put("/servers/{server}", servers::update);
-        route.delete("/servers/{server}", servers::destroy);
         route.post("/servers/{server}/agent", server_agents::store);
         route.post("/servers/{server}/maintenance", server_maintenance::store);
         route.post("/servers/{server}/provision", server_provisions::store);
-        route
-            .post("/servers/{server}/root-keys", server_root_keys::store)
-            .middleware(Throttle::per_minute(10).bucket("server-root-keys"));
-        route
-            .post("/servers/{server}/root-keys/claim", server_root_keys::claims::store)
-            .middleware(Throttle::per_minute(10).bucket("server-root-keys"));
         route
             .post("/servers/{server}/host-key", server_host_keys::store)
             .middleware(Throttle::per_minute(10).bucket("server-host-keys"));
@@ -74,14 +110,12 @@ pub fn routes(route: &mut Router) {
             .get("/sites/{site}/logs", site_logs::index)
             .middleware(Throttle::per_minute(60).bucket("site-logs"));
         route.put("/sites/{site}", sites::update);
-        route.delete("/sites/{site}", sites::destroy);
         route.get("/sites/{site}/deploy", site_deployments::show);
         route.post("/sites/{site}/deploy", site_deployments::store);
         route.post("/sites/{site}/rollback", site_rollbacks::store);
         route.post("/sites/{site}/queue", site_queue::store);
         route.post("/sites/{site}/restart", site_restarts::store);
         route.post("/sites/{site}/setup", site_setups::store);
-        route.post("/sites/{site}/ssh-keys", site_ssh_keys::store);
         route.delete("/sites/{site}/ssh-keys/{ssh_key}", site_ssh_keys::destroy);
         route.get("/sites/{site}/environment", site_environments::edit);
         route.post("/sites/{site}/environment", site_environments::update);
@@ -89,7 +123,6 @@ pub fn routes(route: &mut Router) {
             "/sites/{site}/environment/apply",
             site_environments::applications::store,
         );
-        route.post("/sites/{site}/environment/reveal", site_environments::reveals::store);
 
         route.get("/deployments/{deployment}", deployments::show);
 
@@ -99,7 +132,6 @@ pub fn routes(route: &mut Router) {
         });
         route.get("/agents", agents::index);
         route.delete("/agents/grants/{o_auth_grant}", oauth::grants::destroy);
-        route.post("/agents/tokens", access_tokens::store);
         route.delete("/agents/tokens/{access_token}", access_tokens::destroy);
 
         route.get("/audit", audit_logs::index);
@@ -107,30 +139,28 @@ pub fn routes(route: &mut Router) {
         route.get("/settings", settings::index);
         route.get("/settings/profile", settings::show);
         route.patch("/settings/profile", settings::update);
-        route.put("/settings/password", settings::password::update);
         route.get("/settings/about", settings::about::show);
         route.get("/settings/team", teams::show);
         route.get("/settings/security", two_factor::show);
-        route
-            .post("/settings/security/passkeys/options", passkeys::create)
-            .middleware(Throttle::per_minute(5).bucket("passkey-registration"));
+        route.delete(
+            "/settings/security/devices/{remembered_device}",
+            remembered_devices::destroy,
+        );
+        route.delete("/settings/security/sessions", remembered_devices::everywhere::destroy);
+        // These ask for the current password themselves, so guesses are limited here.
         route
             .middleware(
                 Throttle::per_minute(5)
-                    .and(laravel::rate_limit::Limit::per_hour(20))
-                    .bucket("passkey-management"),
+                    .and(Limit::per_hour(20))
+                    .bucket("password-check"),
             )
             .group(|route| {
-                route.post("/settings/security/passkeys", passkeys::store);
-                route.patch("/settings/security/passkeys/{passkey}", passkeys::update);
+                route.put("/settings/password", settings::password::update);
+                route.delete("/settings/two-factor", two_factor::destroy);
                 route.delete("/settings/security/passkeys/{passkey}", passkeys::destroy);
             });
-        route.post("/settings/two-factor", two_factor::store);
-        route.post("/settings/two-factor/confirm", two_factor::confirm);
-        route.delete("/settings/two-factor", two_factor::destroy);
 
         route.get("/settings/ssh-keys", ssh_keys::index);
-        route.post("/settings/ssh-keys", ssh_keys::store);
         route.delete("/settings/ssh-keys/{ssh_key}", ssh_keys::destroy);
 
         route.get("/settings/github", github_settings::show);

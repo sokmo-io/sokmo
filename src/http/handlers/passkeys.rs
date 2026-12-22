@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::config::sokmo::Sokmo;
 use crate::http::handlers::two_factor;
 use crate::models::{AuditLog, Passkey, User};
-use crate::services::{passkeys, two_factor::recovery_codes};
+use crate::services::{passkeys, trusted_devices, two_factor::recovery_codes};
 
 const MAX_PASSKEYS: usize = 10;
 
@@ -37,11 +37,11 @@ pub async fn store(
     Authenticated(user): Authenticated<User>,
     session: Session,
     Valid(input): Valid<Registration>,
-) -> laravel::Result<Redirect> {
+) -> laravel::Result<Response> {
     let (handle, id, key) = passkeys::register(&session, user.id, &input.credential).await?;
-    save(&user, handle, input.name, id, key).await?;
+    let user = save(&user, handle, input.name, id, key).await?;
     inertia::flash("success", "Passkey added.")?;
-    Ok(redirect!(two_factor::show))
+    trusted_devices::keep_this_session(&session, &user, redirect!(two_factor::show))
 }
 
 #[laravel::input]
@@ -74,10 +74,11 @@ pub async fn update(
 pub async fn destroy(
     Authenticated(user): Authenticated<User>,
     passkey: Passkey,
+    session: Session,
     config: Section<Sokmo>,
     Valid(_input): Valid<Remove>,
-) -> laravel::Result<Redirect> {
-    db::transaction(async |_| {
+) -> laravel::Result<Response> {
+    let user = db::transaction(async |_| {
         let mut user = user.lock_for_security().await?;
         let key = Passkey::query()
             .filter(Passkey::user_id.eq(user.id) & Passkey::id.eq(passkey.id))
@@ -101,12 +102,13 @@ pub async fn destroy(
             .await?;
         }
         AuditLog::user(&user, "passkey.remove", &name, "succeeded", None).await?;
-        Ok(())
+        trusted_devices::sign_out_everywhere(&mut user).await?;
+        Ok(user)
     })
     .await?;
 
     inertia::flash("success", "Passkey removed.")?;
-    Ok(redirect!(two_factor::show))
+    trusted_devices::keep_this_session(&session, &user, redirect!(two_factor::show))
 }
 
 async fn save(
@@ -115,7 +117,7 @@ async fn save(
     name: String,
     credential_id: String,
     credential: Value,
-) -> laravel::Result<()> {
+) -> laravel::Result<User> {
     db::transaction(async |_| {
         let mut user = user.lock_for_security().await?;
         if user.passkey_handle.is_some_and(|current| current != handle) {
@@ -151,7 +153,8 @@ async fn save(
         })
         .await?;
         AuditLog::user(&user, "passkey.add", &key.name, "succeeded", None).await?;
-        Ok(())
+        trusted_devices::sign_out_everywhere(&mut user).await?;
+        Ok(user)
     })
     .await
 }

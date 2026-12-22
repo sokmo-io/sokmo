@@ -2,6 +2,7 @@ mod support;
 
 use app::models::{AccessToken, TeamRole, TokenScope};
 use laravel::testing::prelude::*;
+use support::SignsIn as _;
 
 #[laravel::test]
 async fn a_new_token_is_stored_hashed_and_shown_once(app: Application) -> laravel::Result<()> {
@@ -9,7 +10,7 @@ async fn a_new_token_is_stored_hashed_and_shown_once(app: Application) -> larave
 
     let created = app
         .post("/agents/tokens")
-        .acting_as(&user)
+        .signed_in_as(&user)
         .form([("name", "Claude Code"), ("scope", "deploy")])
         .await;
     created.assert_redirect_to("/agents");
@@ -76,7 +77,7 @@ async fn a_token_needs_a_name_and_a_known_scope(app: Application) -> laravel::Re
     let (user, _) = support::owner().await?;
 
     app.post("/agents/tokens")
-        .acting_as(&user)
+        .signed_in_as(&user)
         .from("/agents")
         .form([("name", ""), ("scope", "root")])
         .await
@@ -117,7 +118,7 @@ async fn token_lifetimes_are_limited_to_the_offered_choices(app: Application) ->
     let (user, _) = support::owner().await?;
     let post = |days: &str| {
         app.post("/agents/tokens")
-            .acting_as(&user)
+            .signed_in_as(&user)
             .json(json!({"name":days,"scope":"read","expires_in":days}))
     };
     post("365").await.assert_status(422).assert_invalid(&["expires_in"]);
@@ -138,7 +139,7 @@ async fn a_token_can_be_limited_to_sites_of_its_own_team(app: Application) -> la
     let other = app::models::Site::factory().create().await?;
     let post = |sites: serde_json::Value| {
         app.post("/agents/tokens")
-            .acting_as(&user)
+            .signed_in_as(&user)
             .json(json!({ "name": "ci", "scope": "read", "sites": sites }))
     };
 

@@ -1,7 +1,11 @@
+mod confirmed_recently;
 mod handle_inertia_requests;
+mod trusted_device;
 mod two_factor_required;
 
+pub use confirmed_recently::require_confirmation;
 pub use handle_inertia_requests::HandleInertiaRequests;
+pub use trusted_device::check_trusted_device;
 pub use two_factor_required::require_two_factor;
 
 use laravel::http::{Next, Request, Response, middleware};

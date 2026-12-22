@@ -821,7 +821,9 @@ fn target_of(entry: &AuditLog) -> Option<(TargetKind, TargetKey)> {
         "token.create" | "token.revoke" => TargetKind::Token,
         "team.create" => return Some((TargetKind::Team, TargetKey::Unnamed)),
         // The target is the member's email address, which other members need not see linked.
-        "two_factor.enable" | "two_factor.disable" | "login" => return Some((TargetKind::User, TargetKey::Unnamed)),
+        "two_factor.enable" | "two_factor.disable" | "login" | "sessions.revoke" => {
+            return Some((TargetKind::User, TargetKey::Unnamed));
+        }
         _ if action.starts_with("site.") => TargetKind::Site,
         "server.connect.expire" => return Some((TargetKind::Server, TargetKey::Unnamed)),
         _ if action.starts_with("server.") => TargetKind::Server,
@@ -1017,6 +1019,10 @@ fn describe(entry: &AuditLog) -> String {
         ("login", _) if entry.meta.as_ref().is_some_and(|meta| meta["method"] == "passkey") => {
             "signed in with a passkey.".to_owned()
         }
+        ("device.remember", _) => format!("chose to stay signed in on {target}."),
+        ("device.forget", _) => format!("signed out {target}."),
+        ("device.reuse", _) => format!("signed out {target}, because an old copy of its sign-in was used."),
+        ("sessions.revoke", _) => "signed out everywhere.".to_owned(),
         ("two_factor.enable", _) => "turned on two-factor sign-in.".to_owned(),
         ("two_factor.disable", _) => "turned off two-factor sign-in.".to_owned(),
         ("github.register", "succeeded") => format!("registered the GitHub App {target}."),

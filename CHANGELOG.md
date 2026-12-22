@@ -35,6 +35,14 @@ Server setup and agent maintenance now run on a separate worker. Two sites can d
 Deploys waiting in the queue keep their place, including builds from GitHub. The panel still
 detects lost deploys. Upgrades let workers finish their current jobs and SSH commands.
 
+Choose “Stay signed in for 30 days” when you sign in, and this browser does not ask again until then. The Security
+page lists your remembered devices, with “Sign out” for each and “Sign out everywhere”. Changing your password,
+authenticator app or passkeys forgets them all and ends your other sessions.
+
+Sensitive actions ask for your password, a code or a passkey again if you last confirmed more than 15 minutes ago:
+showing an environment value, adding SSH keys, changing two-factor sign-in or passkeys, creating tokens, connecting an
+app, and deleting sites or servers.
+
 The Overview shows why a site or server needs a look without cutting the text off, and the Diary beside it fills the
 space it has. Every Diary entry reads as a sentence; some showed an internal name such as `server.update`.
 

@@ -3,13 +3,12 @@ use laravel::db;
 use laravel::model::update;
 use laravel::prelude::*;
 use laravel::rate_limit::{self, Limit};
-use laravel::validation::invalid;
+use laravel::validation::{ValidRequest, invalid};
 use serde_json::{Value, json};
 
-use crate::http::handlers::overview;
 use crate::http::handlers::two_factor_challenges::{PENDING, PendingLogin};
 use crate::models::{AuditLog, Passkey, User};
-use crate::services::passkeys;
+use crate::services::{passkeys, trusted_devices};
 
 #[laravel::input]
 #[validate(anyone)]
@@ -23,6 +22,9 @@ pub struct Options {
 pub struct Assertion {
     #[validate(required, max_length(65536))]
     credential: String,
+    /// "Stay signed in" on the sign-in page. As a second factor, the password form already said.
+    #[serde(default)]
+    remember: bool,
 }
 
 pub async fn create(session: Session, Valid(input): Valid<Options>) -> laravel::Result<Json<Value>> {
@@ -37,23 +39,33 @@ pub async fn create(session: Session, Valid(input): Valid<Options>) -> laravel::
     Ok(Json(passkeys::authentication(&session, expected).await?))
 }
 
-pub async fn store(auth: Auth<User>, session: Session, Valid(input): Valid<Assertion>) -> laravel::Result<Redirect> {
-    let assertion = passkeys::identify(&session, &input.credential).await?;
+pub async fn store(auth: Auth<User>, input: ValidRequest<Assertion>) -> laravel::Result<Response> {
+    let (input, request) = input.into_parts();
+    let session = request.session()?;
+    let assertion = passkeys::identify(session, &input.credential).await?;
     let remember = if let Some(id) = assertion.expected {
         let Some(pending) = session.get::<PendingLogin>(PENDING).filter(|login| login.user_id == id) else {
             invalid!(passkey => "Sign in with your password again.");
         };
         pending.remember
     } else {
-        false
+        input.remember
     };
 
+    let user = verify(assertion, true).await?;
+
+    session.forget(PENDING);
+    trusted_devices::sign_in(&auth, &request, &user, remember).await
+}
+
+/// Checks the signature and returns the passkey's owner. Only a sign-in goes in the Diary.
+pub async fn verify(assertion: passkeys::Assertion, signs_in: bool) -> laravel::Result<User> {
     let limit = format!("passkey:{}", assertion.handle);
     if rate_limit::attempt(&limit, Limit::per_hour(20)).await?.is_err() {
         invalid!(passkey => "Too many attempts. Please try again later.");
     }
 
-    let user = db::transaction(async |_| {
+    db::transaction(async |_| {
         let Some(user) = User::query()
             .filter(User::passkey_handle.eq(assertion.handle))
             .lock_for_update()
@@ -77,19 +89,17 @@ pub async fn store(auth: Auth<User>, session: Session, Valid(input): Valid<Asser
             last_used_at: laravel::now()
         })
         .await?;
-        AuditLog::user(
-            &user,
-            "login",
-            &user.email,
-            "succeeded",
-            Some(json!({"method": "passkey"})),
-        )
-        .await?;
+        if signs_in {
+            AuditLog::user(
+                &user,
+                "login",
+                &user.email,
+                "succeeded",
+                Some(json!({"method": "passkey"})),
+            )
+            .await?;
+        }
         Ok(user)
     })
-    .await?;
-
-    session.forget(PENDING);
-    auth.login(&user).remember(remember).await?;
-    Ok(Redirect::intended(overview::show, ()))
+    .await
 }

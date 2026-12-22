@@ -9,6 +9,7 @@ use laravel::model::{create, joined, update};
 use laravel::queue;
 use laravel::testing::prelude::*;
 use serde_json::Value;
+use support::SignsIn as _;
 
 fn panel() -> Application {
     app::testing::configure()
@@ -699,7 +700,7 @@ async fn claiming_a_reported_key_verifies_access_without_ssh_and_matches_the_nex
         json!([{"comment":"dev@laptop","kind":"ED25519","fingerprint":OWNER_FP}]),
     );
     app.post(format!("{path}/root-keys/claim"))
-        .acting_as(&user)
+        .signed_in_as(&user)
         .json(json!({"fingerprint":OWNER_FP}))
         .await
         .assert_redirect_to(&path);
@@ -740,7 +741,7 @@ async fn a_key_without_a_comment_uses_the_server_name_and_cannot_be_claimed_afte
     let line = OWNER_KEY.strip_suffix(" dev@laptop").unwrap();
     let mut server = connected_with_keys(&app, &user, &[OWNER_FP], &[line]).await?;
     let url = format!("/servers/{}/root-keys/claim", server.public_id);
-    let claim = || app.post(&url).acting_as(&user).json(json!({"fingerprint":OWNER_FP}));
+    let claim = || app.post(&url).signed_in_as(&user).json(json!({"fingerprint":OWNER_FP}));
     claim().await.assert_redirect();
     let key = SshKey::first_where(SshKey::user_id.eq(user.id)).await?.unwrap();
     assert_eq!(key.name, "Key on node1");
@@ -756,7 +757,7 @@ async fn claiming_an_already_saved_key_keeps_its_name_and_marks_it_once(app: App
     let key = saved_key(&user).await?;
     for _ in 0..2 {
         app.post(format!("/servers/{}/root-keys/claim", server.public_id))
-            .acting_as(&user)
+            .signed_in_as(&user)
             .json(json!({"fingerprint":OWNER_FP}))
             .await
             .assert_redirect();
@@ -787,12 +788,12 @@ async fn claims_require_an_owner_and_a_plain_key_in_this_servers_latest_report(
         .missing("server.connection.found_keys");
     app.post(&url).json(input.clone()).await.assert_status(401);
     app.post(&url)
-        .acting_as(&admin)
+        .signed_in_as(&admin)
         .json(input.clone())
         .await
         .assert_forbidden();
     app.post(&url)
-        .acting_as(&user)
+        .signed_in_as(&user)
         .json(input.clone())
         .await
         .assert_not_found();
@@ -801,7 +802,7 @@ async fn claims_require_an_owner_and_a_plain_key_in_this_servers_latest_report(
     let token = ConnectToken::for_server(server.id).await?.unwrap();
     assert_eq!(token.report.unwrap()["facts"]["root_public_keys"], json!([]));
     app.post(format!("/servers/{}/root-keys/claim", server.public_id))
-        .acting_as(&user)
+        .signed_in_as(&user)
         .json(input.clone())
         .await
         .assert_invalid(&["fingerprint"]);
@@ -811,7 +812,7 @@ async fn claims_require_an_owner_and_a_plain_key_in_this_servers_latest_report(
     let url = format!("{path}/root-keys/claim");
     let other = ssh_keys::generate("other")?.public_key;
     app.post(&url)
-        .acting_as(&user)
+        .signed_in_as(&user)
         .json(json!({"fingerprint":ssh_keys::fingerprint(&other),"public_key":other}))
         .await
         .assert_invalid(&["fingerprint"]);
@@ -821,7 +822,7 @@ async fn claims_require_an_owner_and_a_plain_key_in_this_servers_latest_report(
         .await
         .assert_ok();
     app.post(&url)
-        .acting_as(&user)
+        .signed_in_as(&user)
         .json(input)
         .await
         .assert_invalid(&["fingerprint"]);
@@ -861,7 +862,7 @@ async fn owner_can_add_a_saved_or_new_key_then_start_without_console_access(app:
             json!({"ssh_key_id":key.public_id})
         };
         app.post(format!("{path}/root-keys"))
-            .acting_as(&user)
+            .signed_in_as(&user)
             .json(input)
             .await
             .assert_redirect_to(&path);
@@ -888,7 +889,7 @@ async fn owner_can_add_a_saved_or_new_key_then_start_without_console_access(app:
         assert_eq!(entry.target, server.name);
         assert_eq!(entry.meta, Some(json!({"key":"MacBook","fingerprint":OWNER_FP})));
         app.post(format!("{path}/root-keys"))
-            .acting_as(&user)
+            .signed_in_as(&user)
             .json(json!({"ssh_key_id":key.public_id}))
             .await
             .assert_redirect_to(&path);
@@ -938,12 +939,12 @@ async fn root_keys_are_only_for_owners_on_their_current_team_before_setup(app: A
         .missing("server.root_key_choices");
     let input = json!({"name":"MacBook","public_key":OWNER_KEY});
     app.post(format!("{path}/root-keys"))
-        .acting_as(&admin)
+        .signed_in_as(&admin)
         .json(input.clone())
         .await
         .assert_forbidden();
     app.post(format!("{path}/root-keys"))
-        .acting_as(&owner)
+        .signed_in_as(&owner)
         .json(input.clone())
         .await
         .assert_not_found();
@@ -953,7 +954,7 @@ async fn root_keys_are_only_for_owners_on_their_current_team_before_setup(app: A
     app.post(&url).json(input.clone()).await.assert_status(401);
     let other = saved_key(&admin).await?;
     app.post(&url)
-        .acting_as(&owner)
+        .signed_in_as(&owner)
         .json(json!({"ssh_key_id":other.public_id}))
         .await
         .assert_invalid(&["ssh_key_id"]);
@@ -964,7 +965,7 @@ async fn root_keys_are_only_for_owners_on_their_current_team_before_setup(app: A
     ] {
         update!(server { status, provision_step }).await?;
         app.post(&url)
-            .acting_as(&owner)
+            .signed_in_as(&owner)
             .json(input.clone())
             .await
             .assert_invalid(&["ssh_key_id"]);
@@ -992,14 +993,14 @@ async fn root_key_validation_and_remote_readback_are_required(app: Application) 
         format!("{OWNER_KEY}\n{OWNER_KEY}"),
     ] {
         app.post(&url)
-            .acting_as(&user)
+            .signed_in_as(&user)
             .json(json!({"name":"MacBook","public_key":bad}))
             .await
             .assert_invalid(&["public_key"]);
     }
     assert!(runner.history().is_empty());
     app.post(&url)
-        .acting_as(&user)
+        .signed_in_as(&user)
         .json(json!({"name":"MacBook","public_key":OWNER_KEY}))
         .await
         .assert_invalid(&["ssh_key_id"]);
@@ -1042,7 +1043,7 @@ async fn root_key_pastes_share_the_settings_limit_and_are_throttled(app: Applica
     for attempt in 1..=11 {
         let response = app
             .post(&path)
-            .acting_as(&owner)
+            .signed_in_as(&owner)
             .json(json!({"name":"MacBook", "public_key":OWNER_KEY}))
             .await;
         if attempt <= 10 {
@@ -1068,7 +1069,7 @@ async fn a_slow_root_key_check_releases_the_server_row_and_excludes_another_add(
     let path = format!("/servers/{}/root-keys", server.public_id);
     let add = async {
         app.post(&path)
-            .acting_as(&user)
+            .signed_in_as(&user)
             .json(json!({"name":"MacBook","public_key":OWNER_KEY}))
             .await
     };
@@ -1085,7 +1086,7 @@ async fn a_slow_root_key_check_releases_the_server_row_and_excludes_another_add(
     })
     .await?;
     app.post(&path)
-        .acting_as(&user)
+        .signed_in_as(&user)
         .json(json!({"name":"Another","public_key":OWNER_KEY}))
         .await
         .assert_status(423);

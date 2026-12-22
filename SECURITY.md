@@ -19,6 +19,15 @@ ask us not to.
 Sokmo is in early development. Fixes go into the latest panel release and the latest `sokmo-agent`
 package on apt.sokmo.io; please update to them.
 
+## Signing in to the panel
+
+If a browser with access to your panel is lost or stolen, open **Settings → Security** on another
+one, choose **Sign out everywhere**, then change your password. Changing the password alone also
+ends every other session and forgets every remembered device. Access tokens and connected apps are
+separate: revoke those on the Agents page.
+
+[How sessions, remembered devices and confirmations work](docs/architecture.md#sign-in-and-sessions).
+
 ## Panel release signatures
 
 The installer embeds the [Sokmo APT Signing Key](ops/provision/sokmo-archive-keyring.asc).

@@ -1,3 +1,5 @@
+import { HttpCancelledError } from '@inertiajs/core';
+
 import { panelJson, responseStatus } from './panelHttp';
 import { useEffect, useState } from 'react';
 
@@ -82,7 +84,7 @@ async function options<T>(url: string, signal: AbortSignal, secondFactor = false
         if (!publicKey) throw new Error();
         return publicKey;
     } catch (error) {
-        if (signal.aborted) throw error;
+        if (signal.aborted || error instanceof HttpCancelledError) throw error;
         if (responseStatus(error) === 429) throw new Error('Too many attempts. Please try again later.');
         throw new Error('Couldn’t start verification. Refresh the page and try again.');
     }
@@ -93,9 +95,9 @@ export async function addPasskey(signal: AbortSignal) {
     return serialize(await navigator.credentials.create({ publicKey: creation(json), signal }));
 }
 
-export async function getPasskey(signal: AbortSignal, mode: 'login' | 'conditional' | 'second') {
+export async function getPasskey(signal: AbortSignal, mode: 'login' | 'conditional' | 'second' | 'confirm') {
     const json = await options<PublicKeyCredentialRequestOptionsJSON>(
-        '/login/passkey/options',
+        mode === 'confirm' ? '/confirm/passkey/options' : '/login/passkey/options',
         signal,
         mode === 'second',
     );

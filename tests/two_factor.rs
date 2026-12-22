@@ -3,6 +3,7 @@ mod support;
 use app::models::{TeamRole, User};
 use laravel::model::update;
 use laravel::testing::prelude::*;
+use support::SignsIn as _;
 use totp_rs::{Builder, Secret};
 
 fn code_for(secret: &str, time: u64) -> String {
@@ -41,7 +42,7 @@ async fn turning_two_factor_on_needs_a_working_code(app: Application) -> laravel
     let user = User::factory().with_role(TeamRole::Owner).create().await?;
 
     app.post("/settings/two-factor")
-        .acting_as(&user)
+        .signed_in_as(&user)
         .await
         .assert_redirect_to("/settings/security");
     let started = User::find_or_fail(user.id).await?;
@@ -60,7 +61,7 @@ async fn turning_two_factor_on_needs_a_working_code(app: Application) -> laravel
         .etc();
 
     app.post("/settings/two-factor/confirm")
-        .acting_as(&started)
+        .signed_in_as(&started)
         .from("/settings/security")
         .form([("code", "invalid")])
         .await
@@ -68,14 +69,15 @@ async fn turning_two_factor_on_needs_a_working_code(app: Application) -> laravel
 
     let confirmed = app
         .post("/settings/two-factor/confirm")
-        .acting_as(&started)
+        .signed_in_as(&started)
         .form([("code", code_for(&secret, now()).as_str())])
         .await;
     confirmed.assert_redirect_to("/settings/security");
 
+    let enabled = User::find_or_fail(user.id).await?;
     let shown = app
         .get("/settings/security")
-        .acting_as(&started)
+        .acting_as(&enabled)
         .with_cookies_from(&confirmed)
         .await;
     let page = shown.assert_ok().assert_inertia();
@@ -87,7 +89,6 @@ async fn turning_two_factor_on_needs_a_working_code(app: Application) -> laravel
         .map_or(0, Vec::len);
     assert_eq!(codes, 8, "the recovery codes are shown once");
 
-    let enabled = User::find_or_fail(user.id).await?;
     assert!(enabled.has_two_factor());
     assert_eq!(enabled.two_factor_recovery_codes.as_deref().map_or(0, Vec::len), 8);
 

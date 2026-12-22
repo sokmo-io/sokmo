@@ -295,8 +295,18 @@ export interface SavedPasskey {
     last_used_at: Timestamp | null;
 }
 
+export interface RememberedDevice {
+    id: string;
+    name: string;
+    ip_address: string | null;
+    last_used_at: Timestamp;
+    expires_at: Timestamp;
+    is_current: boolean;
+}
+
 export interface SettingsSecurityPageProps {
     passkeys: SavedPasskey[];
+    devices: RememberedDevice[];
     two_factor: TwoFactorState;
     errors?: Partial<Record<'code' | 'password', string>>;
 }

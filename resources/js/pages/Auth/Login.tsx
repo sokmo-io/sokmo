@@ -3,6 +3,7 @@ import { router, useForm } from '@inertiajs/react';
 import { useEffect, useRef, type FormEvent } from 'react';
 
 import { Button } from '@/components/Button';
+import { Checkbox } from '@/components/Checkbox';
 import { Field, TextInput } from '@/components/Field';
 import { Banner } from '@/components/FormAlert';
 import { AuthFrame } from '@/components/AuthFrame';
@@ -14,6 +15,7 @@ import type { LoginPageProps } from '@/types/pages';
 interface LoginForm {
     email: string;
     password: string;
+    remember: boolean;
 }
 
 export default function Login({ errors }: LoginPageProps) {
@@ -25,7 +27,7 @@ export default function Login({ errors }: LoginPageProps) {
     }, []);
     const { success } = useFlash();
 
-    const form = useForm<LoginForm>({ email: '', password: '' });
+    const form = useForm<LoginForm>({ email: '', password: '', remember: false });
     const formRef = useRef<HTMLFormElement>(null);
     const focusError = useFocusFirstError(formRef, form.errors);
 
@@ -106,13 +108,21 @@ export default function Login({ errors }: LoginPageProps) {
                             />
                         )}
                     </Field>
+                    <label className="-my-1 flex min-h-8 cursor-pointer items-center gap-2.5 self-start text-[12.5px] pointer-coarse:min-h-11">
+                        <Checkbox
+                            name="remember"
+                            checked={form.data.remember}
+                            onCheckedChange={(checked) => form.setData('remember', checked)}
+                        />
+                        Stay signed in for 30 days
+                    </label>
                     <ActionBar>
                         <Button type="submit" loading={form.processing} loadingText="Signing in…">
                             Sign in
                         </Button>
                     </ActionBar>
                 </form>
-                <PasskeyButton login disabled={form.processing} />
+                <PasskeyButton login remember={form.data.remember} disabled={form.processing} />
             </div>
         </AuthFrame>
     );

@@ -1,7 +1,8 @@
 import '../css/app.css';
-import { createInertiaApp, router } from '@inertiajs/react';
+import { createInertiaApp, http, router } from '@inertiajs/react';
 
 import AppLayout from './layouts/AppLayout';
+import { confirmingClient } from './lib/confirmIdentity';
 import { trackInputModality } from './lib/motion';
 
 import { watchPanelConnection } from './lib/panelConnection';
@@ -19,6 +20,7 @@ if (typeof window !== 'undefined') {
 const standalonePages = new Set(['OAuth/Authorize', 'Auth/Login', 'Auth/Owner', 'Auth/TwoFactorChallenge', 'Error']);
 
 void createInertiaApp({
+    http: confirmingClient(http.getClient()),
     serverHead: true,
     layout: (name) => (standalonePages.has(name) ? undefined : AppLayout),
     progress: {

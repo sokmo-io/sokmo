@@ -150,6 +150,9 @@ const verbs: Record<string, Verb> = {
     'passkey.add': verb('added the passkey', 'add the passkey'),
     'passkey.remove': verb('removed the passkey', 'remove the passkey'),
     login: verb('signed in', 'sign in'),
+    'device.remember': verb('chose to stay signed in on', 'stay signed in on'),
+    'device.forget': verb('signed out', 'sign out'),
+    'sessions.revoke': verb('signed out everywhere', 'sign out everywhere'),
     deploy: verb('deployed', 'deploy'),
     'environment.push': verb('pushed the environment to', 'push the environment to'),
     get_env: verb('revealed a Config value on', 'reveal a Config value on'),
@@ -180,7 +183,14 @@ const verbs: Record<string, Verb> = {
 };
 
 /** Actions whose target would only repeat the person or the sentence. */
-const untargeted = new Set(['two_factor.enable', 'two_factor.disable', 'login', 'profile.update', 'password.update']);
+const untargeted = new Set([
+    'two_factor.enable',
+    'two_factor.disable',
+    'login',
+    'sessions.revoke',
+    'profile.update',
+    'password.update',
+]);
 
 /** An agent can name a site this workspace doesn't have; the panel then keeps its raw id ("site:4"). */
 function readableTarget(target: string | null | undefined): string {
@@ -195,6 +205,9 @@ function sentence(entry: AuditEntry): string {
     }
     if (entry.action === 'oauth.refresh_reuse') {
         return `blocked a reused refresh token for ${entry.target} and disconnected the app.`;
+    }
+    if (entry.action === 'device.reuse') {
+        return `signed out ${entry.target}, because an old copy of its sign-in was used.`;
     }
     const known = verbs[entry.action];
     const target = untargeted.has(entry.action) ? '' : readableTarget(entry.target);

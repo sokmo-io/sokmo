@@ -6,15 +6,21 @@ import { getPasskey, passkeyError, usePasskeySupport } from '@/lib/passkeys';
 
 export function PasskeyButton({
     login = false,
+    remember = false,
     disabled = false,
     primary = false,
 }: {
     login?: boolean;
+    /** Stay signed in on this device; only for a sign-in with the passkey alone. */
+    remember?: boolean;
     disabled?: boolean;
     primary?: boolean;
 }) {
     const supported = usePasskeySupport();
     const active = useRef<AbortController | null>(null);
+    // The browser's own passkey prompt can wait open while the checkbox changes.
+    const remembering = useRef(remember);
+    remembering.current = remember;
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
 
@@ -31,14 +37,10 @@ export function PasskeyButton({
             );
             if (controller.signal.aborted) return;
             setBusy(true);
-            router.post(
-                '/login/passkey',
-                { credential },
-                {
-                    onError: (errors) => setError(errors.passkey ?? 'Couldn’t verify that passkey. Try again.'),
-                    onFinish: () => setBusy(false),
-                },
-            );
+            router.post('/login/passkey', login ? { credential, remember: remembering.current } : { credential }, {
+                onError: (errors) => setError(errors.passkey ?? 'Couldn’t verify that passkey. Try again.'),
+                onFinish: () => setBusy(false),
+            });
         } catch (reason) {
             if (controller.signal.aborted) return;
             if (!conditional) setError(passkeyError(reason));

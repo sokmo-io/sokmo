@@ -1,8 +1,11 @@
-use app::models::{AuditLog, Passkey, TeamRole, User};
+mod support;
+
+use app::models::{AuditLog, Passkey, RememberedDevice, TeamRole, User};
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::Value;
+use support::SignsIn as _;
 use url::Url;
 use webauthn_authenticator_rs::{WebauthnAuthenticator, softpasskey::SoftPasskey};
 
@@ -30,7 +33,7 @@ struct Device {
 
 impl Device {
     async fn enroll(app: &Application, user: &User) -> Self {
-        let start = app.post(format!("{KEYS}/options")).acting_as(user).await;
+        let start = app.post(format!("{KEYS}/options")).signed_in_as(user).await;
         let mut options = start.assert_ok().json();
         assert_eq!(options["publicKey"]["rp"]["id"], "panel.example.com");
         let handle = options["publicKey"]["user"]["id"].clone();
@@ -48,7 +51,7 @@ impl Device {
             .unwrap();
         let credential = serde_json::to_string(&made).unwrap();
         app.post(KEYS)
-            .acting_as(user)
+            .signed_in_as(user)
             .with_cookies_from(&start)
             .form([("name", "Laptop"), ("credential", credential.as_str())])
             .await
@@ -203,23 +206,23 @@ async fn the_last_factor_is_protected_in_both_directions(app: Application) -> la
     let user = owner().await?;
     Device::enroll(&app, &user).await;
     let mut user = User::find_or_fail(user.id).await?;
-    app.get("/").acting_as(&user).await.assert_ok();
+    app.get("/").signed_in_as(&user).await.assert_ok();
     let key = Passkey::query().first_or_fail().await?;
     let path = format!("{KEYS}/{}", key.id);
     app.delete(&path)
-        .acting_as(&user)
+        .signed_in_as(&user)
         .form([("password", "password")])
         .await
         .assert_invalid(&["password"]);
     app.assert_model_exists(&key).await;
     enable_totp(&mut user).await?;
     app.delete(&path)
-        .acting_as(&user)
+        .signed_in_as(&user)
         .form([("password", "wrong")])
         .await
         .assert_invalid(&["password"]);
     app.delete(&path)
-        .acting_as(&user)
+        .signed_in_as(&user)
         .form([("password", "password")])
         .await
         .assert_redirect_to("/settings/security");
@@ -227,7 +230,7 @@ async fn the_last_factor_is_protected_in_both_directions(app: Application) -> la
     let user = User::find_or_fail(user.id).await?;
     assert!(user.passkey_handle.is_none());
     app.delete("/settings/two-factor")
-        .acting_as(&user)
+        .signed_in_as(&user)
         .form([("password", "password")])
         .await
         .assert_invalid(&["password"]);
@@ -244,7 +247,7 @@ async fn passkeys_are_private_to_the_owner_and_limited_to_ten(app: Application) 
     let key = Passkey::query().first_or_fail().await?;
     let path = format!("{KEYS}/{}", key.id);
     app.patch(&path)
-        .acting_as(&other)
+        .signed_in_as(&other)
         .form([("name", "Phone")])
         .await
         .assert_not_found();
@@ -254,12 +257,12 @@ async fn passkeys_are_private_to_the_owner_and_limited_to_ten(app: Application) 
         .await
         .assert_not_found();
     app.patch(&path)
-        .acting_as(&user)
+        .signed_in_as(&user)
         .form([("name", "Phone")])
         .await
         .assert_redirect_to("/settings/security");
     app.get("/settings/security")
-        .acting_as(&user)
+        .signed_in_as(&user)
         .await
         .assert_inertia()
         .equals("passkeys.0.name", "Phone")
@@ -276,7 +279,7 @@ async fn passkeys_are_private_to_the_owner_and_limited_to_ten(app: Application) 
         .await?;
     }
     app.post(format!("{KEYS}/options"))
-        .acting_as(&user)
+        .signed_in_as(&user)
         .json(json!({}))
         .await
         .assert_invalid(&["passkey"]);
@@ -311,7 +314,7 @@ async fn registration_is_session_bound_and_passkey_login_is_throttled(app: Appli
     app.post(format!("{KEYS}/options")).await.assert_redirect_to("/login");
     let owner = owner().await?;
     app.post(KEYS)
-        .acting_as(&owner)
+        .signed_in_as(&owner)
         .json(json!({"name":"Laptop", "credential":"{}"}))
         .await
         .assert_invalid(&["passkey"]);
@@ -330,5 +333,124 @@ async fn registration_is_session_bound_and_passkey_login_is_throttled(app: Appli
         .await
         .assert_status(429)
         .assert_guest();
+    Ok(())
+}
+
+#[laravel::test(app = panel)]
+async fn a_passkey_confirms_for_its_owner_only(app: Application) -> laravel::Result<()> {
+    const CONFIRM: &str = "/confirm/passkey";
+    let user = owner().await?;
+    let mut device = Device::enroll(&app, &user).await;
+    let user = User::find_or_fail(user.id).await?;
+    let other = owner().await?;
+    let mut strangers = Device::enroll(&app, &other).await;
+    let visit = app
+        .post("/login")
+        .json(json!({"email": user.email, "password": "password"}))
+        .await;
+    let sign_in = app
+        .post(OPTIONS)
+        .with_cookies_from(&visit)
+        .json(json!({"second_factor": true}))
+        .await;
+    let browser = app
+        .post(LOGIN)
+        .with_cookies_from(&sign_in)
+        .json(json!({"credential": device.sign(&sign_in, ORIGIN)}))
+        .await;
+    browser.assert_authenticated_as(&user);
+    app.travel(16.minutes());
+    let ask = async || {
+        app.post("/settings/ssh-keys")
+            .with_cookies_from(&browser)
+            .json(json!({}))
+            .await
+    };
+    ask()
+        .await
+        .assert_status(423)
+        .assert_header("x-sokmo-confirm", "password passkey");
+
+    let start = async || app.post(format!("{CONFIRM}/options")).with_cookies_from(&browser).await;
+    let answer = async |credential: String| {
+        app.post(CONFIRM)
+            .with_cookies_from(&browser)
+            .json(json!({"credential": credential}))
+            .await
+    };
+    let options = start().await;
+    answer(strangers.sign(&options, ORIGIN))
+        .await
+        .assert_invalid(&["passkey"]);
+    ask().await.assert_status(423);
+
+    let options = start().await;
+    let credential = device.sign(&options, ORIGIN);
+    answer(credential.clone()).await.assert_no_content();
+    ask().await.assert_status(422);
+    answer(credential).await.assert_invalid(&["passkey"]);
+    let logins = AuditLog::query().filter(AuditLog::action.eq("login")).count().await?;
+    assert_eq!(logins, 1, "confirming is not a sign-in");
+    Ok(())
+}
+
+#[laravel::test(app = panel)]
+async fn passkey_sign_in_can_remember_the_device_and_passkey_changes_forget_it(
+    app: Application,
+) -> laravel::Result<()> {
+    const COOKIE: &str = "__Host-sokmo_device";
+    let user = owner().await?;
+    let mut device = Device::enroll(&app, &user).await;
+    let sign_in = async |device: &mut Device, remember: bool| {
+        let start = app.post(OPTIONS).json(json!({})).await;
+        app.post(LOGIN)
+            .with_cookies_from(&start)
+            .json(json!({"credential": device.sign(&start, ORIGIN), "remember": remember}))
+            .await
+    };
+    sign_in(&mut device, false).await.assert_cookie_expired(COOKIE);
+    assert_eq!(RememberedDevice::query().count().await?, 0);
+    let here = sign_in(&mut device, true).await;
+    let there = sign_in(&mut device, true).await;
+    there.assert_cookie_present(COOKIE);
+    assert_eq!(RememberedDevice::query().count().await?, 2);
+
+    let start = app.post(format!("{KEYS}/options")).with_cookies_from(&here).await;
+    let mut options = start.assert_ok().json();
+    options["publicKey"]["authenticatorSelection"]["requireResidentKey"] = json!(false);
+    options["publicKey"]["authenticatorSelection"]["residentKey"] = json!("discouraged");
+    options["publicKey"]["excludeCredentials"] = json!([]);
+    let made = SoftPasskey::new(true)
+        .do_registration(Url::parse(ORIGIN).unwrap(), serde_json::from_value(options).unwrap())
+        .unwrap();
+    let added = app
+        .post(KEYS)
+        .with_cookies_from(&here)
+        .form([
+            ("name", "Phone".to_owned()),
+            ("credential", serde_json::to_string(&made).unwrap()),
+        ])
+        .await;
+    added
+        .assert_redirect_to("/settings/security")
+        .assert_cookie_expired(COOKIE);
+    assert_eq!(RememberedDevice::query().count().await?, 0);
+    app.get("/settings/security")
+        .with_cookies_from(&added)
+        .await
+        .assert_ok();
+    app.get("/settings/security")
+        .with_cookies_from(&there)
+        .await
+        .assert_redirect_to("/login");
+
+    sign_in(&mut device, true).await.assert_cookie_present(COOKIE);
+    let key = Passkey::query().order_by(Passkey::id.desc()).first_or_fail().await?;
+    app.delete(format!("{KEYS}/{}", key.id))
+        .with_cookies_from(&added)
+        .form([("password", "password")])
+        .await
+        .assert_redirect_to("/settings/security");
+    assert_eq!(RememberedDevice::query().count().await?, 0);
     Ok(())
 }
