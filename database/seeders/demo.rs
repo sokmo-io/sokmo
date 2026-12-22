@@ -438,7 +438,7 @@ async fn update_current(site: &mut Site, release: &Release) -> laravel::Result<(
     Ok(())
 }
 
-/// Sixty checks a minute apart. `failing` marks the minutes ago that answered 500...
+/// Sixty checks a minute apart, and the hours of the three days before. `failing` marks the minutes ago that answered 500...
 async fn pulse(
     site: &Site,
     now: &ZonedDateTime,
@@ -460,6 +460,26 @@ async fn pulse(
         })
         .await?;
     }
+
+    let site_id = i64::try_from(site.id)?;
+    let at = now.timestamp();
+    laravel::db::query!(
+        "INSERT INTO site_answer_hours (site_id, hour, checks, times)
+         SELECT {site_id}, date_trunc('hour', at), COUNT(*),
+            COALESCE(array_agg(ms::smallint) FILTER (WHERE ms IS NOT NULL), '{{}}')
+         FROM (
+            SELECT checked_at AS at, CASE WHEN status_code = 200 THEN response_ms END AS ms
+            FROM health_checks WHERE site_id = {site_id}
+            UNION ALL
+            SELECT {at}::timestamp - m * interval '1 minute',
+                {base_ms}::int + (m * 7) % 23 + (6 * sin(m / 229.0))::int
+                    + CASE WHEN m % 19 = 0 THEN {base_ms}::int ELSE 0 END
+            FROM generate_series(61, 4320) m
+         ) checks
+         GROUP BY date_trunc('hour', at)"
+    )
+    .statement()
+    .await?;
 
     Ok(())
 }

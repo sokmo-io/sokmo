@@ -171,10 +171,19 @@ SELECT d.id, p.i, p.k, p.l, p.k, CASE WHEN d.status = 'queued' THEN 'pending' WH
 FROM deployments d, t0, unnest(ARRAY['download','link_shared','migrate','switch','restart','health_check'], ARRAY['Download the release','Link .env and storage','Run migrations','Switch to the new release','Restart the app and workers','Check the site is up']) WITH ORDINALITY p(k, l, i)
 WHERE d.team_id = team AND d.created_at > n - interval '3 days';
 
--- Health: the 60 checks the panel keeps, and 90 days of uptime
+-- Health: the 60 checks the panel keeps, 30 days of answer times and 90 days of uptime
 INSERT INTO health_checks(site_id, status_code, response_ms, checked_at)
 SELECT s.id, CASE WHEN s.status = 'down' AND g < 17 THEN 502 ELSE 200 END, CASE WHEN s.status = 'down' AND g < 17 THEN NULL WHEN s.id % 37 = 0 THEN 1800 + (g * 31) % 400 ELSE 30 + s.id % 160 + (g * 17) % 25 END, n - (g || ' minutes')::interval
 FROM my_sites s, t0, generate_series(59, 0, -1) g WHERE s.status <> 'waiting';
+-- 41 kinds of day, the last one slow, so that 288,000 hours take seconds.
+CREATE TEMP TABLE hours ON COMMIT DROP AS
+SELECT kind, h, array_agg((CASE WHEN kind = 40 THEN 1800 + (m * 31 + h * 7) % 400 ELSE 30 + kind * 4 + (m * 17 + h) % 25 + abs(h - 12) END + CASE WHEN m % 19 = 0 THEN 40 + h * 5 ELSE 0 END)::smallint) AS times
+FROM generate_series(0, 40) kind, generate_series(0, 23) h, generate_series(1, 60) m GROUP BY kind, h;
+INSERT INTO site_answer_hours(site_id, hour, checks, times)
+SELECT s.id, at, 60, times FROM t0, generate_series(date_trunc('hour', n - interval '30 days'), date_trunc('hour', n - interval '59 minutes') - interval '1 hour', interval '1 hour') at,
+  my_sites s JOIN hours ON kind = CASE WHEN s.id % 37 = 0 THEN 40 ELSE s.id % 160 / 4 END WHERE h = extract(hour FROM at) AND s.status <> 'waiting';
+INSERT INTO site_answer_hours(site_id, hour, checks, times)
+SELECT site_id, date_trunc('hour', checked_at), count(*), coalesce(array_agg(response_ms::smallint) FILTER (WHERE status_code = 200), '{}') FROM health_checks JOIN my_sites s ON s.id = site_id GROUP BY 1, 2;
 INSERT INTO site_uptime_days(site_id, day, checks, passed)
 SELECT s.id, (n - (g || ' days')::interval)::date, 1440, CASE WHEN (s.id + g) % 53 = 0 THEN 1405 ELSE 1440 END FROM my_sites s, t0, generate_series(0, 89) g WHERE s.status <> 'waiting';
 INSERT INTO site_monitors(site_id, consecutive_failures, failing_since, down_since, created_at, updated_at)

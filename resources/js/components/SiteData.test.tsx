@@ -30,6 +30,14 @@ const site = {
     queues: ['high', 'default'],
 } as const;
 const props: SiteShowPageProps = {
+    answers_day: {
+        from: '2026-12-21T12:00:00Z',
+        at: '2026-12-22T11:30:00Z',
+        every: 3600,
+        since: null,
+        steps: [],
+        deploys: [],
+    },
     site: { ...site, queues: [...site.queues] },
     deployments: [],
     releases_kept: 0,

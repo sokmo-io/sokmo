@@ -5,7 +5,7 @@ import { Card, CardHeader } from '@/components/Card';
 import { Bars, LineChart } from '@/components/charts';
 import { Time } from '@/components/Time';
 import { cn } from '@/lib/cn';
-import { calendarDay, formatLatency, formatNumber, formatTime, plural } from '@/lib/format';
+import { calendarDay, formatLatency, formatNumber, plural } from '@/lib/format';
 import type { DiaryEntry } from '@/types/models';
 import type { AnswerTimes, DeployDay } from '@/types/pages';
 
@@ -75,6 +75,9 @@ function Quiet({ children }: { children: ReactNode }) {
 
 const Loading = () => <div className="flex-1 rounded-md bg-hover" style={{ minHeight: HEIGHT + AXIS }} />;
 
+/** Each point of the hour has the checks of two minutes. */
+const POINT = 120_000;
+
 /** With fewer sites the slowest 5% is not even one answer. */
 const SHARES_FROM = 10;
 
@@ -88,7 +91,7 @@ export function AnswerTimeCard({ times, sites }: { times?: AnswerTimes; sites: n
             title="Answer time"
             range="last hour"
             figure={typical === null ? (times ? 'None' : ' ') : formatLatency(Math.round(typical))}
-            note={typical !== null && 'typical'}
+            note={typical !== null && (shares ? 'typical, band to the slowest 5%' : 'typical')}
         >
             {!times ? (
                 <Loading />
@@ -104,6 +107,7 @@ export function AnswerTimeCard({ times, sites }: { times?: AnswerTimes; sites: n
                                 lo: shares ? point.typical : null,
                                 hi: shares ? point.slowest : null,
                                 missing: point.checks > 0 ? 'no answer' : 'no check',
+                                fault: point.checks > 0,
                                 status: point.failed > 0 ? `${plural(point.failed, 'check')} failed` : undefined,
                             }))}
                             label={`Typical answer time in the last hour, ${formatLatency(Math.round(typical))}`}
@@ -113,13 +117,9 @@ export function AnswerTimeCard({ times, sites }: { times?: AnswerTimes; sites: n
                             yAtLeast={100}
                             grid
                             format={(ms) => formatLatency(Math.round(ms))}
-                            axis={[
-                                <span key="from" suppressHydrationWarning>
-                                    {formatTime(points[0]?.at)}
-                                </span>,
-                                shares && 'band: slowest 5%',
-                                'now',
-                            ]}
+                            every={POINT}
+                            since={points.find((point) => point.checks > 0)?.at}
+                            axis="time"
                         />
                     )}
                 </Plot>

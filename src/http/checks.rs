@@ -100,6 +100,7 @@ pub struct AnswerTimes {
 
 #[derive(Serialize)]
 struct AnswerPoint {
+    /// When its two minutes began.
     at: Timestamp,
     typical: Option<f64>,
     /// 5% of the answers were slower than this.
@@ -155,7 +156,7 @@ impl AnswerTimes {
             .map(|slot| {
                 let group = by_slot.remove(&slot);
                 AnswerPoint {
-                    at: now.minus(i64::from(slot * POINT_SECONDS).seconds()),
+                    at: now.minus(i64::from((slot + 1) * POINT_SECONDS).seconds()),
                     typical: group.as_ref().and_then(|group| group.typical),
                     slowest: group.as_ref().and_then(|group| group.slowest),
                     checks: group.as_ref().map_or(0, |group| group.checks),

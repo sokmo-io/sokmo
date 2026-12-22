@@ -7,6 +7,13 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+The charts tell the truth about time. A server that did not answer for five hours used to look like a small step in the
+line; now those hours are hatched, as wide as they were long, and say how long. The lines go straight from reading to
+reading, the values and the alert limit stand beside them, and the arrow keys and a table give the same numbers. A
+server's page shows the 7 days that Sokmo keeps, next to the last hour and 24 hours. A site's page shows its answer time
+for an hour, 24 hours, 7 and 30 days: the typical time, a band up to the slowest 5%, and a mark for each deploy, red
+when it went back. Sokmo keeps these times from this update on, from the checks it already makes, for 30 days.
+
 A failed deploy now says first how your site is: up on which commit, down, or nothing live yet. Then the cause, then one
 next step as the main button, such as rolling back, adding the missing key, or the line of the log with the error. It only
 offers what can work now and what you may do; when there is no earlier healthy release to go back to, it says so. The page

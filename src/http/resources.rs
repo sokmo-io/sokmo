@@ -19,8 +19,8 @@ use crate::http::handlers::{
 };
 use crate::models::{
     ActorType, AuditLog, Backup, BackupStatus, ConnectToken, Deployment, DeploymentStatus, Droplet, DropletState,
-    GitHubApp, HealthCheck, Project, Provider, Runtime, Server, ServerMetric, ServerRole, ServerStatus, SetupStatus,
-    Site, SiteStatus, TeamRole, short_sha,
+    GitHubApp, HealthCheck, METRICS_KEPT_DAYS, Project, Provider, Runtime, Server, ServerMetric, ServerRole,
+    ServerStatus, SetupStatus, Site, SiteStatus, TeamRole, short_sha,
 };
 use crate::support::counted;
 
@@ -162,6 +162,29 @@ pub struct ServerMetrics {
     pub latest: MetricsSnapshot,
     /// Oldest first, one point per snapshot (every 5 minutes).
     pub series: Vec<MetricsPoint>,
+    /// When the series ends, which is later than its last point while the server does not answer.
+    pub at: Timestamp,
+    /// The oldest snapshot that is kept.
+    pub since: Timestamp,
+}
+
+/// The snapshots of the days that are kept, by the hour.
+#[derive(Serialize)]
+pub struct MetricsWeek {
+    pub from: Timestamp,
+    pub at: Timestamp,
+    pub since: Option<Timestamp>,
+    /// One entry for each hour from `from` to now. `null` when there is no snapshot of it.
+    pub hours: Vec<Option<MetricsHour>>,
+}
+
+/// The average and the highest value of an hour.
+#[derive(Serialize)]
+pub struct MetricsHour {
+    pub cpu_percent: Option<(f64, f64)>,
+    pub load_1m: Option<(f64, f64)>,
+    pub disk_used_percent: Option<(f64, f64)>,
+    pub mem_used_percent: Option<(f64, f64)>,
 }
 
 /// One snapshot. A value is `null` when its script failed (see `errors`); the update counts are
@@ -228,7 +251,13 @@ impl ServerMetrics {
             return Ok(None);
         };
 
-        let since = laravel::now().minus(24.hours());
+        let at = laravel::now().timestamp();
+        let oldest = ServerMetric::query()
+            .filter(ServerMetric::server_id.eq(server_id))
+            .order_by(ServerMetric::captured_at)
+            .value(ServerMetric::captured_at)
+            .await?;
+        let since = at.minus(24.hours());
         let series = ServerMetric::query()
             .filter(ServerMetric::server_id.eq(server_id) & ServerMetric::captured_at.ge(since))
             .order_by(ServerMetric::captured_at)
@@ -240,9 +269,61 @@ impl ServerMetrics {
             .collect();
 
         Ok(Some(Self {
+            since: oldest.unwrap_or(latest.captured_at),
             latest: MetricsSnapshot::from(latest),
             series,
+            at,
         }))
+    }
+}
+
+impl MetricsWeek {
+    pub async fn load(server_id: u64) -> laravel::Result<Self> {
+        const HOUR: i64 = 3600;
+        let at = laravel::now().timestamp();
+        let hours = METRICS_KEPT_DAYS * 24;
+        let start = (at.as_second().div_euclid(HOUR) - hours + 1) * HOUR;
+        let from = Timestamp::from_second(start)?;
+        let points: Vec<MetricsPoint> = ServerMetric::query()
+            .filter(ServerMetric::server_id.eq(server_id) & ServerMetric::captured_at.ge(from))
+            .order_by(ServerMetric::captured_at)
+            .get()
+            .await?
+            .iter()
+            .map(MetricsPoint::from)
+            .collect();
+
+        let hour = |point: &MetricsPoint| (point.captured_at.as_second() - start) / HOUR;
+        Ok(Self {
+            from,
+            at,
+            since: points.first().map(|point| point.captured_at),
+            hours: (0..hours)
+                .map(|place| {
+                    let first = points.partition_point(|point| hour(point) < place);
+                    let after = points.partition_point(|point| hour(point) <= place);
+                    (first < after).then(|| MetricsHour::of(&points[first..after]))
+                })
+                .collect(),
+        })
+    }
+}
+
+impl MetricsHour {
+    fn of(points: &[MetricsPoint]) -> Self {
+        fn sum_up(values: impl Iterator<Item = Option<f64>>) -> Option<(f64, f64)> {
+            let values: Vec<f64> = values.flatten().collect();
+            let highest = values.iter().copied().reduce(f64::max)?;
+            let average = values.iter().sum::<f64>() / values.len() as f64;
+            Some(((average * 100.0).round() / 100.0, highest))
+        }
+
+        Self {
+            cpu_percent: sum_up(points.iter().map(|point| point.cpu_percent.map(f64::from))),
+            load_1m: sum_up(points.iter().map(|point| point.load_1m)),
+            disk_used_percent: sum_up(points.iter().map(|point| point.disk_used_percent.map(f64::from))),
+            mem_used_percent: sum_up(points.iter().map(|point| point.mem_used_percent.map(f64::from))),
+        }
     }
 }
 
