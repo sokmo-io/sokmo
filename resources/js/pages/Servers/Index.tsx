@@ -11,40 +11,36 @@ import { byUrgency, ServerGroups, useRack, useServerGroups, siteRank } from '@/c
 import { SelectButton, SelectionBar } from '@/components/MoveToProject';
 import { ProjectFilter } from '@/components/ProjectFilter';
 import { useListNav } from '@/hooks/useHotkeys';
-import { useSelection } from '@/hooks/useSelection';
+import { useSelection, type Selection } from '@/hooks/useSelection';
 import { useSitesPoll } from '@/hooks/useSitesPoll';
+import { useUrlState } from '@/hooks/useUrlState';
 import { whoCan } from '@/lib/firstRun';
-import { plural } from '@/lib/format';
-import type { ServerSummary } from '@/types/models';
+import { formatNumber, plural } from '@/lib/format';
+import type { ServerState } from '@/lib/troubles';
+import type { ServerSummary, SiteUnit } from '@/types/models';
 import type { ServersIndexPageProps } from '@/types/pages';
+import type { Project } from '@/types/shared';
 
-function state(server: ServerSummary) {
-    return server.unreachable_since ? 'unreachable' : server.status;
-}
+import { ServerTable } from './ServerTable';
+import { chosenState, inState } from './states';
 
-/**
- * Every server as a card (direction E): its state, size and address, CPU,
- * memory and disk as level bars, and its sites. Problems first, then by name.
- */
-export default function ServersIndex({ servers, sites, project }: ServersIndexPageProps) {
+/** Up to a dozen servers are cards with their sites. More are a table. */
+export default function ServersIndex({ servers, sites, site_counts: counts, project }: ServersIndexPageProps) {
     const { manage } = usePermissions();
     const { projects = [] } = usePage().props;
     const run = useFirstRun();
     const settingUp = servers.some((server) => server.status === 'provisioning');
-    const groups = useServerGroups(byUrgency(useRack(servers, sites)), !project);
-    const ordered = groups.flatMap((group) => group.servers);
 
-    useSitesPoll(settingUp, 4000, ['servers', 'fleet']);
+    useSitesPoll(settingUp, 4000, ['servers', 'site_counts', 'fleet']);
     const selection = useSelection(useMemo(() => servers.map((server) => server.id), [servers]));
     // Projects come up once there is something to sort: a second project or a long list.
     const canMove = manage && servers.length > 1 && (projects.length > 1 || servers.length > 10);
-    const nav = useListNav(ordered.map((server) => `/servers/${server.id}`));
-
-    const counts = { waiting: 0, ready: 0, provisioning: 0, failed: 0, unreachable: 0 };
-    servers.forEach((server) => {
-        counts[state(server)] += 1;
-    });
-    const down = sites.filter((site) => siteRank(site) === 0).length;
+    const total = counts
+        ? servers.reduce((sum, server) => sum + (counts[server.id]?.total ?? 0), 0)
+        : (sites?.length ?? 0);
+    const down = counts
+        ? servers.reduce((sum, server) => sum + (counts[server.id]?.down ?? 0), 0)
+        : (sites ?? []).filter((site) => siteRank(site) === 0).length;
 
     return (
         <>
@@ -52,7 +48,7 @@ export default function ServersIndex({ servers, sites, project }: ServersIndexPa
                 title="Servers"
                 description={
                     servers.length > 0
-                        ? `${plural(servers.length, 'server')} · ${plural(sites.length, 'site')}${down > 0 ? ` · ${down} down` : ''}`
+                        ? `${plural(servers.length, 'server')} · ${plural(total, 'site')}${down > 0 ? ` · ${down} down` : ''}`
                         : undefined
                 }
                 actions={
@@ -90,49 +86,77 @@ export default function ServersIndex({ servers, sites, project }: ServersIndexPa
                         ? 'Connect a fresh Ubuntu 24.04 or 26.04 LTS server for sites, PostgreSQL or both.'
                         : `Ask ${whoCan(run?.managers)} to connect a server.`}
                 </EmptyState>
+            ) : counts ? (
+                <ServerTable servers={servers} counts={counts} project={project} selection={selection} />
             ) : (
-                <Card as="section" aria-labelledby="servers-title">
-                    <CardHeader
-                        id="servers-title"
-                        title={project ? 'Servers' : 'All servers'}
-                        icon="server"
-                        description="Problems first"
-                        actions={
-                            servers.length > 1 && (
-                                <SegBar
-                                    label="Servers by state"
-                                    className="w-56 max-sm:hidden"
-                                    height={5}
-                                    segments={[
-                                        { key: 'ready', label: 'Ready', value: counts.ready, tone: 'ok' },
-                                        {
-                                            key: 'waiting',
-                                            label: 'Waiting for setup',
-                                            value: counts.waiting,
-                                            tone: 'off',
-                                        },
-                                        { key: 'setup', label: 'Setting up', value: counts.provisioning, tone: 'info' },
-                                        { key: 'failed', label: 'Failed', value: counts.failed, tone: 'bad' },
-                                        {
-                                            key: 'unreachable',
-                                            label: 'Unreachable',
-                                            value: counts.unreachable,
-                                            tone: 'bad',
-                                        },
-                                    ]}
-                                />
-                            )
-                        }
-                    />
-                    <ServerGroups groups={groups} rowProps={nav.rowProps} offset={0} selection={selection} />
-                    <SelectionBar
-                        selection={selection}
-                        kind="server"
-                        items={servers}
-                        shown={ordered.map((server) => server.id)}
-                    />
-                </Card>
+                <ServerCards servers={servers} sites={sites ?? []} project={project} selection={selection} />
             )}
         </>
+    );
+}
+
+/**
+ * Every server as a card (direction E): its state, size and address, CPU,
+ * memory and disk as level bars, and its sites. Problems first, then by name.
+ */
+function ServerCards({
+    servers,
+    sites,
+    project,
+    selection,
+}: {
+    servers: ServerSummary[];
+    sites: SiteUnit[];
+    project?: Project | null;
+    selection: Selection;
+}) {
+    const [status, setStatus] = useUrlState('status', 'all');
+    const state = chosenState(status);
+    const rack = useRack(state ? inState(servers, state.value) : servers, sites);
+    const groups = useServerGroups(byUrgency(rack), !project);
+    const ordered = groups.flatMap((group) => group.servers);
+    const nav = useListNav(ordered.map((server) => `/servers/${server.id}`));
+    const count = (value: ServerState) => inState(servers, value).length;
+
+    return (
+        <Card as="section" aria-labelledby="servers-title">
+            <CardHeader
+                id="servers-title"
+                title={project ? 'Servers' : 'All servers'}
+                icon="server"
+                description="Problems first"
+                actions={
+                    servers.length > 1 && (
+                        <SegBar
+                            label="Servers by state"
+                            className="w-56 max-sm:hidden"
+                            height={5}
+                            segments={[
+                                { key: 'ready', label: 'Ready', value: count('ready') + count('alerts'), tone: 'ok' },
+                                { key: 'waiting', label: 'Waiting for setup', value: count('waiting'), tone: 'off' },
+                                { key: 'setup', label: 'Setting up', value: count('provisioning'), tone: 'info' },
+                                { key: 'failed', label: 'Failed', value: count('failed'), tone: 'bad' },
+                                { key: 'unreachable', label: 'Unreachable', value: count('unreachable'), tone: 'bad' },
+                            ]}
+                        />
+                    )
+                }
+            />
+            {state && (
+                <p className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-line px-4 py-2 text-ui text-fg-2">
+                    {state.label}: {formatNumber(rack.length)} of {plural(servers.length, 'server')}
+                    <Button size="sm" variant="default" onClick={() => setStatus('all')}>
+                        Show all
+                    </Button>
+                </p>
+            )}
+            <ServerGroups groups={groups} rowProps={nav.rowProps} offset={0} selection={selection} />
+            <SelectionBar
+                selection={selection}
+                kind="server"
+                items={servers}
+                shown={ordered.map((server) => server.id)}
+            />
+        </Card>
     );
 }

@@ -21,17 +21,19 @@ use crate::http::answers::{AnswerTimes, Range};
 use crate::http::changes::Changes;
 use crate::http::checks::{self, PulseStrip};
 use crate::http::daily;
+use crate::http::fleet_map::went_down_after_deploy;
 use crate::http::handlers::deployments::step_timeline;
 use crate::http::handlers::projects::ProjectFilter;
 use crate::http::handlers::site_backups::SiteBackups;
+use crate::http::handlers::site_domains::SiteDomains;
 use crate::http::handlers::site_ssh_keys::SshAccess;
 use crate::http::outages::OutageRow;
 use crate::http::resources::{ProjectRef, PulseCheck, SiteDetail};
 use crate::jobs::SetUpSite;
 use crate::models::{
     AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_LENGTH, Project, Release,
-    Runtime, Server, ServerStatus, SetupStatus, Site, SitePolicy, SiteStatus, StorageConnection, Team, Trigger, User,
-    short_sha,
+    Runtime, Server, ServerStatus, SetupStatus, Site, SiteDomainChange, SitePolicy, SiteStatus, StorageConnection,
+    Team, Trigger, User, short_sha,
 };
 
 const DEPLOYMENTS_SHOWN: u64 = 20;
@@ -78,7 +80,7 @@ pub struct SiteSettings {
 }
 
 #[derive(Serialize)]
-struct SiteRow {
+pub(crate) struct SiteRow {
     id: Uuid,
     name: String,
     domain: String,
@@ -94,6 +96,8 @@ struct SiteRow {
     status: SiteStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     down_since: Option<Timestamp>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    after_deploy: bool,
     setup_failed: bool,
     removing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -188,6 +192,7 @@ struct RowDetails {
     /// Only the deploy that made the current release live.
     last_deploy_at: Option<Timestamp>,
     down_since: Option<Timestamp>,
+    deploying: bool,
 }
 
 async fn row_details(sites: &[i64]) -> laravel::Result<HashMap<i64, RowDetails>> {
@@ -197,7 +202,11 @@ async fn row_details(sites: &[i64]) -> laravel::Result<HashMap<i64, RowDetails>>
     let rows: Vec<RowDetails> = db::query!(
         "SELECT sites.id, projects.public_id AS project_id, site_favicons.version AS favicon_version,
             releases.sha AS release_sha, releases.message AS release_message,
-            live.created_at AS last_deploy_at, site_monitors.down_since
+            live.created_at AS last_deploy_at, site_monitors.down_since,
+            EXISTS (
+                SELECT 1 FROM deployments
+                WHERE deployments.site_id = sites.id AND deployments.status IN ('queued', 'running')
+            ) AS deploying
          FROM sites
          JOIN projects ON projects.id = sites.project_id
          LEFT JOIN site_favicons ON site_favicons.site_id = sites.id
@@ -216,7 +225,7 @@ async fn row_details(sites: &[i64]) -> laravel::Result<HashMap<i64, RowDetails>>
 }
 
 /// The rows of these sites. A list of any length takes the same few queries.
-async fn site_rows(sites: Vec<Site>, servers: &HashMap<u64, Server>) -> laravel::Result<Vec<SiteRow>> {
+pub(crate) async fn site_rows(sites: Vec<Site>, servers: &HashMap<u64, Server>) -> laravel::Result<Vec<SiteRow>> {
     let ids: Vec<i64> = sites.iter().map(|site| site.id.cast_signed()).collect();
     let mut details = row_details(&ids).await?;
     let mut strips = checks::strips(&ids).await?;
@@ -234,6 +243,7 @@ async fn site_rows(sites: Vec<Site>, servers: &HashMap<u64, Server>) -> laravel:
                 removing: site.removing(),
                 removal_error: site.removal_error,
                 setup_failed: site.setup_status == SetupStatus::Failed,
+                after_deploy: went_down_after_deploy(details.last_deploy_at, details.down_since),
                 down_since: details.down_since,
                 response_ms: pulse.as_ref().and_then(PulseStrip::last_response_ms),
                 pulse,
@@ -246,7 +256,7 @@ async fn site_rows(sites: Vec<Site>, servers: &HashMap<u64, Server>) -> laravel:
                 name: site.name,
                 domain: site.domain,
                 runtime: site.runtime,
-                status: site.status,
+                status: site.status.with_deploy(details.deploying),
             })
         })
         .collect())
@@ -543,6 +553,7 @@ pub async fn show(
                 }
             })),
             backups => inertia::lazy(page.callback(async |page| SiteBackups::load(&page.site, &page.user).await)),
+            domains => inertia::lazy(page.callback(async |page| SiteDomains::load(page.with_server().await?).await)),
             env_plain => inertia::lazy(page.callback(async |page| {
                 Ok::<_, laravel::Error>(if page.can_manage().await? {
                     crate::actions::environments::plain_settings(&page.site)
@@ -694,6 +705,7 @@ pub async fn update(
                 site.team_id,
                 &site.domain,
                 aliases,
+                &site.redirects.0,
                 www_redirect,
             )
             .await?;
@@ -702,6 +714,12 @@ pub async fn update(
             }
             if server.switching_agent {
                 invalid!(domain => "Wait for the server to finish switching to the agent.");
+            }
+            if SiteDomainChange::latest(site.id)
+                .await?
+                .is_some_and(|change| change.unfinished())
+            {
+                invalid!(domain => "Wait for the change of the main domain to finish.");
             }
             if Site::query()
                 .filter(Site::server_id.eq(server.id) & Site::id.ne(site.id) & Site::port.eq(port))

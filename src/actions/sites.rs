@@ -336,6 +336,7 @@ pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Serv
             team_id,
             &input.domain,
             &input.aliases,
+            &[],
             input.www_redirect,
         )
         .await?;
@@ -455,6 +456,7 @@ pub(crate) async fn check_hostnames(
     team_id: u64,
     domain: &str,
     aliases: &[String],
+    redirects: &[String],
     www_redirect: bool,
 ) -> laravel::Result<()> {
     if let Some(index) = aliases.iter().position(|alias| alias == domain) {
@@ -468,22 +470,21 @@ pub(crate) async fn check_hostnames(
         if aliases.contains(from) {
             invalid!(www_redirect => format!("{from} is an alias, so it cannot also redirect."));
         }
+        if redirects.contains(from) {
+            invalid!(www_redirect => format!("{from} redirects already."));
+        }
+    }
+    if let Some(index) = aliases.iter().position(|alias| redirects.contains(alias)) {
+        invalid!(format!("aliases.{index}") => "This domain redirects. Change what it does in the list of domains.");
+    }
+    if aliases.len() + redirects.len() > sokmo_engine::target::MAX_ALIASES {
+        invalid!(aliases => "A site can have 20 domains besides the main one.");
     }
 
-    let mut others = Site::query().filter(Site::server_id.eq(server_id) | Site::team_id.eq(team_id));
-    if let Some(id) = site_id {
-        others = others.filter(Site::id.ne(id));
-    }
-    let mut used: Vec<String> = others.get().await?.iter().flat_map(Site::hostnames).collect();
     let mut names = vec![domain.to_owned()];
     names.extend(aliases.iter().cloned());
     names.extend(redirect.clone());
-    // A status page's own domain leads to the panel, so no site can answer there.
-    let pages = StatusPage::query()
-        .filter(StatusPage::domain.is_in(names))
-        .get()
-        .await?;
-    used.extend(pages.into_iter().filter_map(|page| page.domain));
+    let used = taken_names(site_id, server_id, team_id, &names).await?;
 
     if site_id.is_none() && used.iter().any(|name| name == domain) {
         invalid!(domain => "This domain is already taken.");
@@ -496,6 +497,28 @@ pub(crate) async fn check_hostnames(
     }
 
     Ok(())
+}
+
+/// Which of these names another site on the same server or in the same team, or any status page, has.
+pub(super) async fn taken_names(
+    site_id: Option<u64>,
+    server_id: u64,
+    team_id: u64,
+    names: &[String],
+) -> laravel::Result<Vec<String>> {
+    let mut others = Site::query().filter(Site::server_id.eq(server_id) | Site::team_id.eq(team_id));
+    if let Some(id) = site_id {
+        others = others.filter(Site::id.ne(id));
+    }
+    let mut used: Vec<String> = others.get().await?.iter().flat_map(Site::hostnames).collect();
+    // A status page's own domain leads to the panel, so no site can answer there.
+    let pages = StatusPage::query()
+        .filter(StatusPage::domain.is_in(names.to_vec()))
+        .get()
+        .await?;
+    used.extend(pages.into_iter().filter_map(|page| page.domain));
+    used.retain(|name| names.contains(name));
+    Ok(used)
 }
 
 pub(crate) fn check_port(port: i32) -> laravel::Result<()> {
@@ -520,7 +543,7 @@ async fn next_free_port(server_id: u64) -> laravel::Result<i32> {
 }
 
 /// Whether a job is working on any of these sites.
-pub(super) async fn busy(sites: &[Site]) -> laravel::Result<bool> {
+pub(crate) async fn busy(sites: &[Site]) -> laravel::Result<bool> {
     use crate::models::{Deployment, DeploymentStatus, SetupStatus};
     if sites.iter().any(|site| {
         site.removing()

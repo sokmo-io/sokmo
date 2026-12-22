@@ -107,12 +107,13 @@ pub async fn audit_activity(team_id: u64, now: &ZonedDateTime) -> laravel::Resul
         .collect())
 }
 
-/// One day of the overview's deploy chart. Failed and rolled-back deploys count as failed; queued
-/// and running ones are not counted yet.
+/// One day of the overview's deploy chart. Queued and running deploys are not counted yet.
 #[derive(Debug, Serialize)]
 pub struct DeployDay {
     pub date: Date,
     pub succeeded: i64,
+    /// Failed, and the last release was put back.
+    pub went_back: i64,
     pub failed: i64,
 }
 
@@ -120,6 +121,7 @@ pub struct DeployDay {
 struct DeployCount {
     day: i32,
     succeeded: i64,
+    went_back: i64,
     failed: i64,
 }
 
@@ -137,7 +139,8 @@ pub async fn deploys_per_day(
     let counts = db::query!(
         "SELECT width_bucket(created_at, {bounds}::timestamp[]) AS day,
             COUNT(*) FILTER (WHERE status = 'succeeded') AS succeeded,
-            COUNT(*) FILTER (WHERE status IN ('failed', 'rolled_back')) AS failed
+            COUNT(*) FILTER (WHERE status = 'rolled_back') AS went_back,
+            COUNT(*) FILTER (WHERE status = 'failed') AS failed
         FROM deployments
         WHERE team_id = {team_id} AND created_at >= {since}
           AND ({project}::bigint IS NULL OR site_id IN (SELECT id FROM sites WHERE project_id = {project}))
@@ -151,6 +154,7 @@ pub async fn deploys_per_day(
         .map(|(date, count)| DeployDay {
             date,
             succeeded: count.as_ref().map_or(0, |count| count.succeeded),
+            went_back: count.as_ref().map_or(0, |count| count.went_back),
             failed: count.map_or(0, |count| count.failed),
         })
         .collect())

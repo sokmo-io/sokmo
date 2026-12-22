@@ -35,7 +35,7 @@ it('refreshes the overview once after storing the browser zone', () => {
     expect(document.cookie).toBe('sokmo_timezone=Asia%2FKuala_Lumpur; Path=/; Max-Age=31536000; SameSite=Lax; Secure');
     visit('Overview');
     window.dispatchEvent(new Event('focus'));
-    expect(reload).toHaveBeenCalledExactlyOnceWith({ only: ['summary', 'deploys_per_day'] });
+    expect(reload).toHaveBeenCalledExactlyOnceWith({ only: ['deploys_per_day'] });
 });
 
 it.each([

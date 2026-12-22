@@ -92,7 +92,11 @@ pub async fn deploy_target(site: &Site) -> laravel::Result<Option<Release>> {
         .deployments()
         .filter(Deployment::id.is_in(latest) & Deployment::status.ne(DeploymentStatus::Succeeded))
         .select_column(Deployment::release_id);
-    let eligible = site.releases().filter(Release::id.is_not_in(unavailable));
+    // After the site changed to another branch, the old one's builds are only for going back.
+    let eligible = site
+        .releases()
+        .filter(Release::id.is_not_in(unavailable))
+        .filter(Release::branch.eq(site.branch.as_str()) | Release::branch.is_null());
 
     let newest = eligible
         .order_by(Release::created_at.desc())

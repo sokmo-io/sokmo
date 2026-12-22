@@ -7,7 +7,6 @@ import {
     exactBytes,
     formatAbsolute,
     formatBytes,
-    formatChange,
     formatClock,
     formatCompact,
     formatDate,
@@ -59,13 +58,6 @@ describe('numbers', () => {
         ]);
     });
 
-    it('signs a change unless it is zero', () => {
-        expect(plain(formatChange(12, 'ms'))).toBe('+12 ms');
-        expect(plain(formatChange(-4.26, 'pt', 1))).toBe('\u22124.3 pt');
-        expect(plain(formatChange(-0.04, 'pt', 1))).toBe('<0.1 pt');
-        expect([0, -0, 0.3, -0.3].map((v) => formatChange(v, 'ms'))).toEqual(['0', '0', '0', '0']);
-    });
-
     it('shows an unknown value as a dash, never as zero', () => {
         for (const format of [
             formatNumber,
@@ -76,7 +68,6 @@ describe('numbers', () => {
             formatMemory,
             formatLatency,
             formatDuration,
-            (value: null | undefined) => formatChange(value, 'ms'),
         ]) {
             expect(format(null)).toBe(UNKNOWN);
             expect(format(undefined)).toBe(UNKNOWN);

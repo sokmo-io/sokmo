@@ -285,6 +285,21 @@ function sentence(entry: AuditEntry): string {
     if (entry.action === 'project.renamed' && entry.meta?.previous_name) {
         return `renamed the project ${entry.meta.previous_name} to ${target}.`;
     }
+    if (entry.meta?.from && entry.meta.to) {
+        const { from, to } = entry.meta;
+        if (entry.action === 'site.branch') return `changed the branch of ${target} from ${from} to ${to}.`;
+        if (entry.action === 'site.health_path') return `changed the health path of ${target} from ${from} to ${to}.`;
+        if (entry.result === 'queued') return `asked to make ${to} the main domain instead of ${from}.`;
+        return kind === 'failed'
+            ? `couldn’t make ${to} the main domain instead of ${from}.`
+            : `changed the main domain from ${from} to ${to}.`;
+    }
+    if (entry.action.startsWith('site.domain.') && entry.meta?.domain) {
+        const { domain } = entry.meta;
+        if (entry.action === 'site.domain.add') return `added the domain ${domain} to ${target}.`;
+        if (entry.action === 'site.domain.remove') return `removed the domain ${domain} from ${target}.`;
+        return `changed what the domain ${domain} of ${target} does.`;
+    }
     if (entry.action === 'panel.update' && entry.result === 'cancelled') {
         return `cancelled the update of Sokmo to ${target}.`;
     }
@@ -422,14 +437,14 @@ function metaLine(entry: AuditEntry): string {
 
 const DAYS = 14;
 
-/** Entries per day for the last 14 days, ending today: ok in the cell green, failed or denied in red. */
+/** Entries per day for the last 14 days, ending today, failed or denied in red. */
 function activityDays(days: AuditIndexPageProps['activity']) {
     const data: BarDatum[] = days.map(({ date, total, bad }) => ({
         id: date,
         label: calendarDay(date),
         detail: dayHeading(`${date}T12:00:00`),
         parts: [
-            { value: total - bad, tone: 'ok', name: 'done' },
+            { value: total - bad, tone: 'neutral', name: 'done' },
             { value: bad, tone: 'bad', name: 'failed or denied' },
         ],
     }));

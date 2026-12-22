@@ -1832,6 +1832,41 @@ fn a_php_site_needs_its_version_and_no_removal_may_pass_it() -> Result<()> {
 }
 
 #[test]
+fn a_new_main_domain_reaches_caddy_right_before_the_app_restarts() -> Result<()> {
+    let host = Machine::default();
+    let site = || sokmo_engine::agent::SiteSpec {
+        user: Some("shop".into()),
+        database: Some("shop".into()),
+        ..crate::tests::spec(1)
+    };
+    crate::apply(&host, site(), &[])?;
+    let record = registry::Record::decode(&host.config(&registry::path(1))?.unwrap())?;
+    let files = host.files.borrow().clone();
+    host.calls.take();
+
+    let mut moved = site();
+    moved.redirects = vec![std::mem::replace(&mut moved.domain, "store.example.org".into())];
+    // Whatever fails, the site keeps its files, and the panel can apply the old domain again.
+    for step in ["caddy validate", "daemon-reload", "reload caddy"] {
+        host.reject.set(step);
+        assert!(crate::apply(&host, moved.clone(), std::slice::from_ref(&record)).is_err());
+        assert_eq!(*host.files.borrow(), files, "{step}");
+        host.reject.set("");
+        host.calls.take();
+    }
+
+    crate::apply(&host, moved, &[record])?;
+    let calls = host.calls.take();
+    let steps = ["caddy validate", "daemon-reload", "reload caddy", "try-restart"];
+    let order: Vec<_> = calls
+        .iter()
+        .filter_map(|call| steps.into_iter().find(|step| call.contains(step)))
+        .collect();
+    assert_eq!(order, steps);
+    Ok(())
+}
+
+#[test]
 fn stopping_a_php_site_also_stops_its_socket_and_a_restart_keeps_it_open() -> Result<()> {
     let host = Machine::default();
     let web = "app-1-web.service";

@@ -66,22 +66,6 @@ export function formatPercent(value: Maybe<number>, decimals = 0): string {
     return known(value) ? `${percentDigits(value, decimals)}%` : UNKNOWN;
 }
 
-/** "+12 ms", "−0.4 pt", "0": a change, signed except when it is zero. */
-export function formatChange(value: Maybe<number>, unit: string, decimals = 0): string {
-    if (!known(value)) {
-        return UNKNOWN;
-    }
-    if (decimals > 0 && value !== 0 && Math.abs(value) < 10 ** -decimals) {
-        return `<${formatNumber(10 ** -decimals, decimals)}${NBSP}${unit}`;
-    }
-    const shown = digits(value, {
-        signDisplay: 'exceptZero',
-        minimumFractionDigits: decimals,
-        maximumFractionDigits: decimals,
-    });
-    return /[1-9]/.test(shown) ? `${shown}${NBSP}${unit}` : '0';
-}
-
 // ---------------------------------------------------------------- plurals
 
 const pluralRules = new Intl.PluralRules('en');

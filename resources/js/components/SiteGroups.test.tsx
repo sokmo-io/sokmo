@@ -204,3 +204,24 @@ it('survives a poll that adds a site to a server that needs a look', () => {
     show([...many(60), down(61), down(62), down(63)], { unreachable_servers: unreachable });
     expect(look()[1]).toContain('3 sites on web-1 are down');
 });
+
+it('shows exactly the sites that a line of the Overview counts', () => {
+    const answered = (code: number) => ({ at: 0, ms: [null], codes: { 0: code } });
+    const sites = many(12).map((row, n) => {
+        if (n < 3) return { ...row, status: 'down' as const, pulse: answered(502) };
+        if (n === 3) return { ...row, status: 'down' as const, pulse: answered(0), after_deploy: true };
+        return row;
+    });
+    for (const [status, count] of [
+        ['answer-502', 3],
+        ['answer-0', 1],
+        ['after-deploy', 1],
+        ['problem', 4],
+    ] as const) {
+        act(() => root.unmount());
+        window.history.replaceState(null, '', `/sites?group=none&status=${status}`);
+        mount();
+        show(sites);
+        expect([status, rows()]).toEqual([status, count]);
+    }
+});

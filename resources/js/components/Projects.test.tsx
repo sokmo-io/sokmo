@@ -87,21 +87,27 @@ const servers: ServerSummary[] = Array.from({ length: 7 }, (_, i) => ({
     role: 'app_database',
     provision_step: 0,
 }));
+const states = { down: 0, slow: 0, deploying: 0, waiting: 0, up: 0 };
 const overview = (
     <Overview
-        servers={servers}
+        servers={[]}
         sites={[]}
-        check_rounds={[]}
         diary={[]}
         deploys_per_day={[]}
-        summary={{
-            sites_up: 0,
-            sites_total: 0,
-            servers_total: 7,
-            servers_provisioning: 0,
-            deploys_today: 0,
-            rollbacks_today: 0,
+        troubles={[]}
+        troubles_total={0}
+        map={{
+            servers: servers.slice(0, 6).map(({ id, name, status }) => ({
+                id,
+                name,
+                status,
+                states: { ...states, up: 2 },
+                failing: 0,
+                sites: [],
+            })),
+            rest: { servers: 1, states: { ...states, up: 2 }, unsettled: false },
         }}
+        summary={{ sites: { ...states, up: 14 }, servers: { total: 7, waiting: 0, unreachable: 0, failed: 0 } }}
     />
 );
 const add = <Create missing_address={null} postgres_default={18} postgres_versions={[18]} />;
@@ -167,18 +173,13 @@ it('shows nothing about projects to a small team', () => {
     expect(text()).not.toMatch(/Shop|project/i);
 });
 
-it('takes the six most urgent before grouping on the overview and groups all servers on Servers', () => {
-    for (const page of [overview, <Servers key="all" servers={servers} sites={[]} />]) {
-        act(() => root.render(page));
-        const section = document.querySelector('[aria-labelledby="servers-title"]')!;
-        expect(
-            Array.from(section.querySelectorAll('h3'), (h) => h.textContent).filter(
-                (t) => t === 'Blog' || t === 'Shop',
-            ),
-        ).toEqual(['Blog', 'Shop']);
-        expect(section.querySelector('[href="/servers/6"]')).not.toBeNull();
-        expect(!!section.querySelector('[href="/servers/5"]')).toBe(page !== overview);
-    }
+it('groups the servers by project', () => {
+    act(() => root.render(<Servers servers={servers} sites={[]} />));
+    const section = document.querySelector('[aria-labelledby="servers-title"]')!;
+    expect(
+        Array.from(section.querySelectorAll('h3'), (h) => h.textContent).filter((t) => t === 'Blog' || t === 'Shop'),
+    ).toEqual(['Blog', 'Shop']);
+    expect(section.querySelector('[href="/servers/6"]')).not.toBeNull();
     const shop = { id: '1', name: 'Shop' };
     act(() => root.render(<Servers project={shop} servers={servers.filter((s) => s.project_id === '1')} sites={[]} />));
     expect(Array.from(document.querySelectorAll('h3'), (h) => h.textContent)).not.toContain('Shop');

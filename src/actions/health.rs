@@ -7,7 +7,7 @@ use laravel::time::{Dates, ToSpan};
 use sokmo_engine::{HealthChecker, HealthError, HealthResponse};
 
 use crate::actions::incidents;
-use crate::models::{ANSWER_DAYS, HealthCheck, PULSE_LENGTH, Site, SiteStatus};
+use crate::models::{ANSWER_DAYS, DomainChangeState, HealthCheck, PULSE_LENGTH, Site, SiteDomainChange, SiteStatus};
 use crate::notifications;
 use crate::services::remote::Remote;
 
@@ -39,9 +39,14 @@ pub async fn check_all_while_online(remote: &dyn Remote) -> laravel::Result<()> 
 }
 
 async fn ask_all(health: &dyn HealthChecker) -> laravel::Result<Vec<(Site, Answer)>> {
+    // Between its old and its new main domain a site has no address to judge it by.
+    let moving = SiteDomainChange::query()
+        .filter(SiteDomainChange::state.eq(DomainChangeState::Running))
+        .select_column(SiteDomainChange::site_id);
     let sites = Site::query()
         .filter(Site::status.is_in([SiteStatus::Up, SiteStatus::Down]))
         .filter(Site::current_release_id.is_not_null())
+        .filter(Site::id.is_not_in(moving))
         .get()
         .await?;
 

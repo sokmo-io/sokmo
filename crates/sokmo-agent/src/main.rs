@@ -333,14 +333,28 @@ fn apply(host: &impl Host, spec: SiteSpec, records: &[Record]) -> Result<()> {
     if site.php.is_some() {
         close_folders(host, &site)?;
     }
-    caddy(host, &files.caddy, true)?;
-    for file in registry::units(&files) {
-        if host.config(&file.path)?.as_ref() != Some(&file.contents) {
-            host.install(&file.path, Some(&file.contents))?;
+    let caddy = &files.caddy;
+    let visible = host.config(&caddy.path)?.as_ref() != Some(&caddy.contents);
+    let all = std::iter::once(caddy).chain(registry::units(&files));
+    let installed = system::install_files(host, all.map(|f| (&*f.path, Some(&*f.contents))), |_| {
+        // First, so that a configuration Caddy refuses changes nothing else.
+        if visible {
+            validate_caddy(host)?;
         }
+        host.exec(SYSTEMCTL, &["daemon-reload"])?;
+        enable_site(host, &site, legacy.as_deref())?;
+        // Last, right before the restart: an app answers only the domain in the `.env` it started
+        // with, so until then it refuses visitors of a new main domain.
+        if visible {
+            host.exec(SYSTEMCTL, &["reload", "caddy"])?;
+        }
+        Ok(())
+    });
+    if installed.is_err() {
+        // The units of before are back on disk.
+        let _ = host.exec(SYSTEMCTL, &["daemon-reload"]);
     }
-    host.exec(SYSTEMCTL, &["daemon-reload"])?;
-    enable_site(host, &site, legacy.as_deref())?;
+    installed?;
     record.remember(&files);
     record.save(host)?;
     let units = site.app_units();
@@ -813,11 +827,16 @@ fn caddy(host: &impl Host, file: &SiteFile, install: bool) -> Result<()> {
     })
 }
 
-fn reload_caddy(host: &impl Host) -> Result<()> {
+fn validate_caddy(host: &impl Host) -> Result<()> {
     host.exec(
         "/usr/bin/caddy",
         &["validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"],
     )?;
+    Ok(())
+}
+
+fn reload_caddy(host: &impl Host) -> Result<()> {
+    validate_caddy(host)?;
     host.exec(SYSTEMCTL, &["reload", "caddy"])?;
     Ok(())
 }

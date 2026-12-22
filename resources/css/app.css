@@ -106,7 +106,9 @@
     --color-cell-bad: var(--s-cell-bad);
     --color-cell-info: var(--s-cell-info);
     --color-cell-info-2: var(--s-cell-info-2);
-    --color-cell-off: var(--s-cell-off);
+    --color-cell-quiet: var(--s-cell-quiet);
+    --color-cell-neutral: var(--s-cell-neutral);
+    --color-on-cell: var(--s-on-cell);
     --color-track: var(--s-line);
 
     /* Code and logs */
@@ -281,18 +283,15 @@
         transform: translateX(8.5px);
     }
 }
-@keyframes sheen {
+/* A state changed: one ring leaves the mark. */
+@keyframes state-ring {
     from {
-        transform: translateX(-100%);
+        transform: scale(1);
+        opacity: 0.9;
     }
     to {
-        transform: translateX(100%);
-    }
-}
-/* The down cell's glow: an opacity loop on a ring, not an animated box-shadow. */
-@keyframes breathe {
-    50% {
-        opacity: 1;
+        transform: scale(1.9);
+        opacity: 0;
     }
 }
 @keyframes flash-out {
@@ -362,12 +361,17 @@
     --s-done-emphasis: #8b93a3;
     --s-neutral-emphasis: #353a45;
 
-    --s-cell-ok: #2b9464;
-    --s-cell-warn: #b98a2f;
-    --s-cell-bad: #d04a50;
-    --s-cell-info: #3e74d0;
-    --s-cell-info-2: #5288e0;
-    --s-cell-off: #232731;
+    /* The states of a site. Each pair stays apart for colour-blind eyes and on every tone's panel, and each
+       state has a shape too (.ui-cell, StateShape). "quiet" is up in grids and strips, "ok" up in one bar
+       that sums up, "neutral" what is no state, such as a deploy. No data is hollow, never a grey fill. */
+    --s-cell-ok: #36a980;
+    --s-cell-quiet: #1a4736;
+    --s-cell-warn: #e3b055;
+    --s-cell-bad: #ff5f64;
+    --s-cell-info: #5f93f0;
+    --s-cell-info-2: #85adf5;
+    --s-cell-neutral: #656d7d;
+    --s-on-cell: #0e1014;
 
     --s-code: var(--s-sunken);
     --s-code-fg: #d7dce7;
@@ -400,6 +404,8 @@
     --s-line: #373e47;
     --s-line-muted: #30363d;
     --s-line-strong: #444c56;
+    --s-cell-quiet: #2b6b50;
+    --s-cell-neutral: #6f7888;
     --s-on-accent: #1c2128;
 }
 
@@ -473,11 +479,13 @@
     --s-neutral-emphasis: #2a2f38;
 
     --s-cell-ok: #2f9467;
+    --s-cell-quiet: #a8d2bf;
     --s-cell-warn: #b07b12;
-    --s-cell-bad: #d4434a;
+    --s-cell-bad: #b3202c;
     --s-cell-info: #3e74d0;
     --s-cell-info-2: #6b97e4;
-    --s-cell-off: #dfe2e7;
+    --s-cell-neutral: #9aa1ae;
+    --s-on-cell: #ffffff;
 
     --s-code: #f7f8fa;
     --s-code-fg: #12151a;
@@ -1192,8 +1200,7 @@
         overflow: hidden;
         background-color: var(--color-cell-info);
     }
-    .ui-stripes::before,
-    .ui-cell[data-state='info']::before {
+    .ui-stripes::before {
         content: '';
         position: absolute;
         inset: 0 0 0 -8.5px;
@@ -1215,7 +1222,7 @@
 
     /* ---------------------------------------------------------------- cells */
 
-    /* A site cell: one square per site, coloured by its state. */
+    /* A site cell: one square per site, with a colour and a shape for its state. */
     .ui-cell {
         position: relative;
         display: block;
@@ -1224,17 +1231,13 @@
         border: 0;
         padding: 0;
         border-radius: 4px;
-        background: var(--color-cell-ok);
-        transition: transform 120ms var(--ease-out);
-    }
-    .ui-cell[data-hl] {
-        box-shadow:
-            0 0 0 2px var(--color-panel),
-            0 0 0 3px var(--color-fg-2);
-        z-index: 2;
+        background: var(--color-cell-quiet);
+        transition:
+            transform 120ms var(--ease-out),
+            background-color 200ms ease;
     }
     @media (hover: hover) and (pointer: fine) {
-        .ui-cell:hover {
+        button.ui-cell:hover {
             transform: scale(calc(1 + 0.1 * var(--motion)));
             box-shadow:
                 0 0 0 2px var(--color-panel),
@@ -1247,29 +1250,119 @@
         outline-offset: 2px;
         z-index: 3;
     }
-    .ui-cell[data-state='warn'] {
-        background: var(--color-cell-warn);
-    }
-    .ui-cell[data-state='bad'] {
-        background: var(--color-cell-bad);
-    }
-    .ui-cell[data-state='bad']::before {
+    .ui-cell[data-state]::after {
         content: '';
         position: absolute;
         inset: 0;
-        border-radius: inherit;
-        box-shadow: 0 0 0 3px var(--s-danger-glow);
-        opacity: 0;
-        pointer-events: none;
-        animation: breathe 2.4s var(--ease-in-out) infinite;
+        margin: auto;
+        border-radius: 1px;
+        background: var(--color-on-cell);
     }
+    /* Down: a diamond. */
+    .ui-cell[data-state='bad'] {
+        background: var(--color-cell-bad);
+    }
+    .ui-cell[data-state='bad']::after {
+        width: 38%;
+        height: 38%;
+        transform: rotate(45deg);
+    }
+    /* Slow: a bar. */
+    .ui-cell[data-state='warn'] {
+        background: var(--color-cell-warn);
+    }
+    .ui-cell[data-state='warn']::after {
+        width: 56%;
+        height: max(2px, 14%);
+    }
+    /* Deploying: a half disc. */
     .ui-cell[data-state='info'] {
-        isolation: isolate;
-        overflow: hidden;
         background: var(--color-cell-info);
     }
-    .ui-cell[data-state='off'] {
-        background: var(--color-cell-off);
+    .ui-cell[data-state='info']::after {
+        width: 50%;
+        height: 25%;
+        border-radius: 99px 99px 0 0;
+    }
+    /* No data: hollow. Grey beside the quiet green would look fine. */
+    .ui-cell[data-state='off'],
+    .cell-hollow {
+        background: var(--color-panel);
+        box-shadow: inset 0 0 0 1px var(--color-line-strong);
+    }
+    .ui-cell[data-state='off']::after {
+        content: none;
+    }
+
+    /*
+     * A mark of a few px for one site, too small for a shape inside: down is taller than the others, slow
+     * lower, deploying half full and no data hollow. Its box keeps one size, so that nothing around it moves.
+     */
+    .ui-mark {
+        position: relative;
+        display: block;
+        height: 14px;
+        color: var(--color-cell-quiet);
+        transition: color 200ms ease;
+    }
+    .ui-mark::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        border-radius: 2px;
+        background: currentColor;
+        transform: scaleY(0.714);
+        transition: transform 200ms var(--ease-in-out);
+    }
+    .ui-mark[data-state='down'] {
+        color: var(--color-cell-bad);
+    }
+    .ui-mark[data-state='down']::after {
+        transform: none;
+    }
+    .ui-mark[data-state='slow'] {
+        color: var(--color-cell-warn);
+    }
+    .ui-mark[data-state='slow']::after {
+        transform: scaleY(0.36);
+    }
+    .ui-mark[data-state='deploying'] {
+        color: var(--color-cell-info);
+    }
+    .ui-mark[data-state='deploying']::after {
+        background: linear-gradient(transparent 50%, currentColor 50%);
+        box-shadow: inset 0 0 0 1px currentColor;
+    }
+    .ui-mark[data-state='waiting'] {
+        color: var(--color-fg-subtle);
+    }
+    .ui-mark[data-state='waiting']::after {
+        background: none;
+        box-shadow: inset 0 0 0 1px currentColor;
+    }
+
+    /* The state changed on a poll: one ring in the new colour, then rest. */
+    .ui-changed::before {
+        content: '';
+        position: absolute;
+        inset: 0;
+        border-radius: 3px;
+        box-shadow: 0 0 0 2px var(--ring-colour, currentColor);
+        opacity: 0;
+        pointer-events: none;
+        animation: state-ring 600ms var(--ease-out);
+    }
+    .ui-cell[data-state='bad'] {
+        --ring-colour: var(--color-cell-bad);
+    }
+    .ui-cell[data-state='warn'] {
+        --ring-colour: var(--color-cell-warn);
+    }
+    .ui-cell[data-state='info'] {
+        --ring-colour: var(--color-cell-info);
+    }
+    .ui-cell {
+        --ring-colour: var(--color-cell-ok);
     }
     /*
      * A page's first visit: cells fade in from 95%, row by row (--row, 40 ms
@@ -1279,20 +1372,6 @@
         animation: cell-in 200ms var(--ease-out) backwards;
         animation-delay: calc(min(var(--row, 0), 6) * 40ms);
     }
-    /* A new check arrived on a poll: one sheen across the cell (transform, 280 ms). */
-    .ui-cell[data-fresh] {
-        overflow: hidden;
-    }
-    .ui-cell[data-fresh]::after {
-        content: '';
-        position: absolute;
-        inset: 0;
-        border-radius: inherit;
-        background: linear-gradient(110deg, transparent 30%, rgb(255 255 255 / 0.35) 50%, transparent 70%);
-        pointer-events: none;
-        animation: sheen var(--dur-reveal) var(--ease-in-out) both;
-    }
-
     /* ---------------------------------------------------------------- charts and meters */
 
     /*
@@ -1349,8 +1428,7 @@
     /* Movement goes; fades and colour stay. */
     @media (prefers-reduced-motion: reduce) {
         .ui-stripes::before,
-        .ui-cell[data-state='info']::before,
-        .ui-cell[data-fresh]::after,
+        .ui-changed::before,
         .ui-art-float,
         .ui-art-orbit {
             animation: none;
@@ -1543,7 +1621,7 @@ html[data-input='keyboard'] .ui-press:active {
         [role='tab'],
         button[aria-pressed],
         [role='radiogroup'] label,
-        [role='group'] > button,
+        [role='group'] > button:not(.ui-cell),
         [role='toolbar'] > button
     ) {
         min-height: 0;
@@ -1600,7 +1678,7 @@ html:has(.table-head) {
         [role='tab'],
         button[aria-pressed],
         [role='radiogroup'] label,
-        [role='group'] > button,
+        [role='group'] > button:not(.ui-cell),
         [role='toolbar'] > button
     ) {
         min-height: 44px;
@@ -1641,7 +1719,7 @@ html:has(.table-head) {
         [role='tab'],
         button[aria-pressed],
         [role='radiogroup'] label,
-        [role='group'] > button,
+        [role='group'] > button:not(.ui-cell),
         [role='toolbar'] > button
     ) {
         &:not(.absolute, .fixed, .sticky) {
