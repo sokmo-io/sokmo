@@ -142,7 +142,7 @@ Step 2 writes only its own files, each marked `Managed by Sokmo` and replaced on
 |---|---|
 | `/etc/apt/apt.conf.d/20auto-upgrades` | Package lists and unattended upgrades daily, autoclean weekly. |
 | `/etc/apt/apt.conf.d/52-sokmo-unattended-upgrades` | `Automatic-Reboot "false"`, and removal of unused kernels and new unused dependencies (so `/boot` does not fill). Ubuntu's own `50unattended-upgrades` keeps the origins to the security pocket. The step checks with `apt-config dump` that apt reads the settings, and exits 3 when a later file overrides them. |
-| `/etc/needrestart/conf.d/50-sokmo.conf` | Automatically restarts services using replaced libraries, excluding PostgreSQL and Sokmo web, worker and scheduler units. |
+| `/etc/needrestart/conf.d/50-sokmo.conf` | Automatically restarts services using replaced libraries, excluding PostgreSQL, the web, worker and scheduler units of sites, and every unit of the panel. |
 | `/etc/systemd/journald.conf.d/60-sokmo.conf` | `SystemMaxUse=500M`, `SystemMaxFileSize=50M`, `ForwardToSyslog=no`. journald is restarted only when the file changes. `logrotate.timer` is turned on for `/var/log` (auth, fail2ban). |
 | `/etc/sysctl.d/60-sokmo-swap.conf` | `vm.swappiness = 10`: swap only under real memory pressure. |
 | `/swapfile` and its `/etc/fstab` line | Only when the server has **no active swap**. Allocate 1 GiB for 1500–2999 MiB of RAM, otherwise 2 GiB. Keep existing swap at its original size. Skipped, with a `[warn]`, when fewer than swap + 2 GB would stay free on `/`, or when the kernel refuses it (containers). It is built as `/swapfile.sokmo-new` (mode 600) and renamed after `mkswap`, so a cut-off run never leaves a half-made swap file. An existing `/swapfile` that is not a swap file is left alone. |

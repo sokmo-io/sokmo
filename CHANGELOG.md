@@ -7,6 +7,8 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Automatic security updates no longer restart the panel's own workers in the middle of a deploy or server setup.
+
 Storage, GitHub, Agents and Notifications are now in the main menu, under Connect and Activity, and Settings keeps your
 account, the team and About. The phone's More menu and search use the same groups and order. The pages moved to
 `/storage`, `/github` and `/notifications`; old links still open them. A page you open from a site, a deploy or the new
