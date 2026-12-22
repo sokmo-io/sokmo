@@ -1,12 +1,18 @@
 import { panelJson } from '@/lib/panelHttp';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 
 import { Button } from '@/components/Button';
 import { Roll } from '@/components/charts';
 import { LogViewer, parseLineHash } from '@/components/deploy/LogViewer';
+import { Pause, Play } from '@/components/icons';
+import { Tip } from '@/components/Tip';
+import { useLogStream } from '@/hooks/useLogStream';
 import { useRovingFocus } from '@/hooks/useRovingFocus';
+import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
-import type { LogKind, LogLine } from '@/types/models';
+import { logKind } from '@/lib/logKind';
+import type { StreamState } from '@/lib/logStream';
+import type { LogLine } from '@/types/models';
 
 const sources = { web: 'Web', worker: 'Worker', scheduler: 'Scheduler' };
 type Source = keyof typeof sources;
@@ -21,91 +27,219 @@ interface Journal {
     missing: boolean;
 }
 
-function logKind(message: string): LogKind {
-    const text = message.replace(/^@\d+ /, '').trim();
-    // Laravel's tracing and slog text formats, plus their JSON channels.
-    const structured = /(?:^|\s)level=(\w+)|"level"\s*:\s*"(\w+)"/i.exec(text);
-    const plain = /^(?:\d{4}-\d\d-\d\dT\S+\s+)?\[?(\w+)\b/.exec(text);
-    const name = (structured?.[1] ?? structured?.[2] ?? plain?.[1])?.toLowerCase();
-    if (name === 'warn' || name === 'warning') return 'warn';
-    if (name === 'error' || name === 'fatal') return 'err';
-    if (name === 'info' || name === 'debug' || name === 'trace') return 'info';
-    if (
-        /\b(?:error|err|fatal|panic|panicked|exception|stack (?:back)?trace)\b|^(?:goroutine \d+ |at |#?\d+: |.*\.(?:go|rs):\d+)/i.test(
-            text,
-        )
-    ) {
-        return 'err';
-    }
-    if (/\bwarn(?:ing)?\b/i.test(text)) return 'warn';
-    return 'info';
-}
-
 interface LogsProps {
     siteId: string;
     name: string;
 }
 
 export function LogsPanel({
-    siteId,
-    name,
     source: requested,
     onSourceChange,
-}: LogsProps & { source: string; onSourceChange: (next: Source) => void }) {
+    streams,
+    ...props
+}: LogsProps & {
+    source: string;
+    onSourceChange: (next: Source) => void;
+    /** The server's agent can follow a log. Without it the page asks again and again. */
+    streams: boolean;
+}) {
     const source = requested === 'worker' || requested === 'scheduler' ? requested : 'web';
-    const [live, setLive] = useState(false);
-    const { row, item } = useRovingFocus(source);
+    const View = streams ? StreamView : JournalView;
     return (
         <section aria-label="Application logs" className="flex w-full min-w-0 flex-col gap-3">
-            <div className="flex items-center justify-between gap-2">
-                <div
-                    {...row}
-                    role="toolbar"
-                    aria-label="Log source"
-                    className="flex min-w-0 gap-0.5 rounded-lg border border-line bg-sunken p-0.5 max-sm:flex-1"
-                >
-                    {(Object.keys(sources) as Source[]).map((key) => (
-                        <button
-                            key={key}
-                            {...item(key)}
-                            type="button"
-                            aria-pressed={source === key}
-                            className="tap-compact focus-inset trim-text h-[26px] rounded-md px-3 text-xs font-medium text-fg-muted hover:text-fg aria-pressed:bg-raised aria-pressed:text-fg aria-pressed:shadow-sm max-sm:flex-auto pointer-coarse:h-[30px]"
-                            onClick={() => {
-                                if (source !== key && parseLineHash(location.hash)) {
-                                    history.replaceState(history.state, '', location.pathname + location.search);
-                                }
-                                onSourceChange(key);
-                            }}
-                        >
-                            {sources[key]}
-                        </button>
-                    ))}
-                </div>
-                {/* A quiet toggle, not a primary button: a dot that breathes while new lines stream in. */}
-                <button
-                    type="button"
-                    aria-pressed={live}
-                    onClick={() => setLive(!live)}
-                    className="tap-compact focus-inset inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-line px-2.5 text-xs font-medium text-fg-muted hover:text-fg aria-pressed:border-success-line aria-pressed:text-success-fg pointer-coarse:h-9"
-                >
-                    <span
-                        aria-hidden="true"
-                        className={
-                            live
-                                ? 'live-dot size-1.5 rounded-full bg-success-fg text-success-fg'
-                                : 'size-1.5 rounded-full bg-fg-subtle'
-                        }
-                    />
-                    <span className="trim-text">Live</span>
-                </button>
-            </div>
-            <JournalView key={source} siteId={siteId} name={name} source={source} live={live} />
+            <View key={source} {...props} source={source} picker={<SourcePicker {...{ source, onSourceChange }} />} />
         </section>
     );
 }
 
-function JournalView({ siteId, name, source, live }: LogsProps & { source: Source; live: boolean }) {
+function SourcePicker({ source, onSourceChange }: { source: Source; onSourceChange: (next: Source) => void }) {
+    const { row, item } = useRovingFocus(source);
+    return (
+        <div
+            {...row}
+            role="toolbar"
+            aria-label="Log source"
+            className="flex min-w-0 gap-0.5 rounded-lg border border-line bg-sunken p-0.5 max-sm:flex-1"
+        >
+            {(Object.keys(sources) as Source[]).map((key) => (
+                <button
+                    key={key}
+                    {...item(key)}
+                    type="button"
+                    aria-pressed={source === key}
+                    className="tap-compact focus-inset trim-text h-[26px] rounded-md px-3 text-xs font-medium whitespace-nowrap text-fg-muted hover:text-fg aria-pressed:bg-raised aria-pressed:text-fg aria-pressed:shadow-sm max-sm:flex-auto max-sm:px-1.5 pointer-coarse:h-[30px]"
+                    onClick={() => {
+                        if (source !== key && parseLineHash(location.hash)) {
+                            history.replaceState(history.state, '', location.pathname + location.search);
+                        }
+                        onSourceChange(key);
+                    }}
+                >
+                    {sources[key]}
+                </button>
+            ))}
+        </div>
+    );
+}
+
+interface ViewProps extends LogsProps {
+    source: Source;
+    picker: ReactNode;
+}
+
+const liveButton =
+    'tap-compact focus-inset inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium hover:text-fg pointer-coarse:h-9';
+const quietButton = 'border-line text-fg-muted';
+
+/** A dot that breathes while new lines stream in. */
+function LiveDot({ colour }: { colour: 'live' | 'waiting' | 'off' }) {
+    const colours = {
+        live: 'live-dot bg-success-fg text-success-fg',
+        waiting: 'bg-attention-fg',
+        off: 'bg-fg-subtle',
+    };
+    return <span aria-hidden="true" className={cn('size-1.5 rounded-full', colours[colour])} />;
+}
+
+/** The state in a word, and what there is to say about it. */
+const states: Record<StreamState, { word: string; text?: string; action?: string }> = {
+    opening: { word: 'Opening' },
+    live: { word: 'Live' },
+    reconnecting: { word: 'Offline', text: 'The connection to the panel is lost. Reconnecting…' },
+    silent: { word: 'No answer', text: 'The server does not answer. Trying again…' },
+    unreadable: { word: 'No answer', text: 'The server could not read this log. Trying again…' },
+    missing: { word: 'Waiting' },
+    stopped: { word: 'Stopped', text: 'Stopped after 30 minutes without use.', action: 'Continue' },
+    'signed-out': { word: 'Stopped', text: 'You are signed out. Reload the page to sign in again.' },
+    access: { word: 'Stopped', text: 'You can no longer read this log.' },
+    removed: { word: 'Stopped', text: 'This site was removed.' },
+    agent: { word: 'Stopped', text: 'This server’s agent is too old for live logs. Reload the page.' },
+    'limit-logs': {
+        word: 'Stopped',
+        text: 'The panel cannot follow more logs. Close another one first.',
+        action: 'Try again',
+    },
+    'limit-person': {
+        word: 'Stopped',
+        text: 'You have too many logs open. Close another one first.',
+        action: 'Try again',
+    },
+};
+
+const gaps = {
+    gone: 'Older lines are gone from the server. Showing the newest.',
+    behind: 'Too many lines came in the meantime. Showing the newest.',
+};
+
+function StreamView({ siteId, name, source, picker }: ViewProps) {
+    const [paused, setPaused] = useState(false);
+    const log = useLogStream(siteId, source, paused);
+    const { state, lines, waiting } = log;
+    const { word, text, action } = states[state];
+    const over = word === 'Stopped';
+    const troubled = !over && text !== undefined;
+    const live = !paused && word === 'Live';
+    const said =
+        text ??
+        (paused
+            ? waiting > 0
+                ? `Paused. ${plural(waiting, 'new line')} ${waiting === 1 ? 'waits' : 'wait'}.`
+                : 'Paused. New lines wait here.'
+            : log.gap && gaps[log.gap]);
+    const hint = over ? null : paused ? 'Show new lines' : 'Pause new lines';
+    const shown = over ? (action ?? word) : paused ? 'Paused' : word;
+    const Act = over || paused ? Play : Pause;
+
+    const button = (
+        <button
+            type="button"
+            aria-label={hint ? `${shown}. ${hint}` : shown}
+            disabled={over && !action}
+            onClick={() => (over ? log.resume() : setPaused(!paused))}
+            className={cn(
+                liveButton,
+                // One width for every state, so that nothing beside it moves.
+                'w-[116px] disabled:opacity-60',
+                live
+                    ? 'border-success-line text-success-fg'
+                    : over && action
+                      ? 'border-line-strong text-fg'
+                      : quietButton,
+            )}
+        >
+            {!over && <LiveDot colour={live ? 'live' : troubled ? 'waiting' : 'off'} />}
+            <span className="trim-text">{shown}</span>
+            {(!over || action) && <Act aria-hidden="true" className="ml-auto size-3.5 text-fg-subtle" />}
+        </button>
+    );
+    const saying = (className: string) => (
+        <span role="status" className={cn('text-xs', troubled ? 'text-attention-fg' : 'text-fg-muted', className)}>
+            {said}
+        </span>
+    );
+    return (
+        <>
+            <div className="flex items-center justify-between gap-2">
+                {picker}
+                <div className="flex min-w-0 items-center gap-3">
+                    {lines.length > 0 && saying('-my-1 hidden truncate py-1 lg:block')}
+                    {hint ? <Tip text={hint}>{button}</Tip> : button}
+                </div>
+            </div>
+            {lines.length > 0 ? (
+                <LogViewer
+                    lines={lines}
+                    label={`${sources[source]} log`}
+                    live={live}
+                    onHold={log.onHold}
+                    startAtEnd
+                    fileName={`${name}-${source}-${new Date().toISOString().slice(0, 10)}.log`}
+                    className="w-full border border-code-line"
+                />
+            ) : (
+                <p
+                    role="status"
+                    className="rounded-lg border border-code-line bg-code px-4 py-8 text-center text-ui text-code-muted"
+                >
+                    {text ??
+                        (state === 'opening'
+                            ? 'Reading logs…'
+                            : state === 'missing'
+                              ? `No ${source} unit is installed for this site.`
+                              : 'No log lines yet')}
+                </p>
+            )}
+            {/* Under the log, so that nothing here moves the lines. */}
+            <div className="flex min-h-8 flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs text-fg-muted">
+                <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+                    {lines.length > 0 && (
+                        <span className="nums">
+                            <Roll value={lines.length} text={plural(lines.length, 'line')} />
+                        </span>
+                    )}
+                    {log.skipped > 0 && <span className="nums">{plural(log.skipped, 'line')} skipped</span>}
+                    {lines.length > 0 && saying('lg:hidden')}
+                </span>
+                {log.more && (
+                    <span className="flex items-center gap-2">
+                        {log.failed && (
+                            <span role="alert" className="text-danger-fg">
+                                Couldn’t read older lines.
+                            </span>
+                        )}
+                        <Button size="sm" loading={log.loading} onClick={() => void log.loadOlder()}>
+                            Load more
+                        </Button>
+                    </span>
+                )}
+            </div>
+        </>
+    );
+}
+
+/** For servers whose agent cannot follow a log yet: a new read every 3 seconds while Live is on. */
+function JournalView({ siteId, name, source, picker }: ViewProps) {
+    const [live, setLive] = useState(false);
     const [lines, setLines] = useState<LogLine[]>([]);
     const [missing, setMissing] = useState(false);
     const [busy, setBusy] = useState(true);
@@ -186,6 +320,22 @@ function JournalView({ siteId, name, source, live }: LogsProps & { source: Sourc
 
     return (
         <>
+            <div className="flex items-center justify-between gap-2">
+                {picker}
+                <button
+                    type="button"
+                    aria-pressed={live}
+                    onClick={() => setLive(!live)}
+                    className={cn(
+                        liveButton,
+                        quietButton,
+                        'aria-pressed:border-success-line aria-pressed:text-success-fg',
+                    )}
+                >
+                    <LiveDot colour={live ? 'live' : 'off'} />
+                    <span className="trim-text">Live</span>
+                </button>
+            </div>
             {lines.length > 0 ? (
                 <>
                     <LogViewer

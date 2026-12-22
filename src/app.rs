@@ -49,7 +49,7 @@ pub fn configure() -> ApplicationBuilder {
                 .prepend(SecurityHeaders);
             middleware.replace(EncryptCookies::except([crate::http::daily::ZONE_COOKIE]));
             middleware.web(|web| {
-                web.prepend(crate::http::middleware::favicon_request)
+                web.prepend(crate::http::middleware::background_request)
                     .append(check_trusted_device)
                     .append(inertia::middleware(HandleInertiaRequests))
                     .append(require_two_factor)

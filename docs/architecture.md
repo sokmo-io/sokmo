@@ -134,7 +134,19 @@ The web server stops gracefully on `SIGTERM`. `SERVER_SHUTDOWN_TIMEOUT` defaults
 
 - **Long operations** are Workflows. Provisioning a server and deploying a site are made of steps, and each step is an SSH command. A restart of the panel resumes at the step that had not finished.
 - **Live output:** the Processes API reads output as it arrives. Each line is stored in the deployment log and broadcast to the page.
+- **Site logs:** see [Live logs](#live-logs).
 - **Secrets:** SSH keys and `.env` contents are encrypted with the panel's `APP_KEY`.
+
+### Live logs
+
+`GET /sites/{site}/logs/stream` sends a site's log as server-sent events. It needs sokmo-agent 0.15.0; with an older agent the page reads `GET /sites/{site}/logs` every 3 seconds.
+
+- **One program for each log.** `services/live_logs.rs` starts `sokmo-agent journal … follow` for the first watcher and keeps the last 2,000 lines, or 2 MB, in memory. Everybody who watches the log reads from there. The program ends 10 seconds after the last watcher left.
+- **Nothing stays behind on the server.** The panel keeps the program's input open and never writes to it. When the panel, its `ssh` or the connection ends, the input closes and the agent stops `journalctl`. When a machine vanishes without a word, the agent stops after 30 minutes. The panel starts it again from the last entry if somebody still watches.
+- **The place in the log** is the journal's cursor, sent as the event ID. A page that comes back continues after it, from the buffer or with one short read of what it missed. A new page gets the newest 200 lines; when the buffer has fewer, one short read adds the older ones. When the entry is no longer in the journal, or more than 2,000 came after it, the page starts at the newest lines and says so.
+- **Access** is that of the site's page. It is checked when the stream opens and every 30 seconds after that: the session, the remembered device, the user, their team and the site. A stream lasts 30 minutes at most; then the page opens the next one.
+- **Secrets** of the site are hidden in every line before it enters the buffer. A line that ends like the start of a secret waits up to 250 ms for the next line of the same process, so a secret in two pieces is hidden too.
+- **Limits:** 20 logs for each panel and 6 streams for each person. A slow browser costs no memory: it has only a place in the buffer. The lines it missed are counted and shown.
 
 ### Sign-in and sessions
 
