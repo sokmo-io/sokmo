@@ -9,6 +9,11 @@ refuses an agent version without one.
 
 Automatic security updates no longer restart the panel's own workers in the middle of a deploy or server setup.
 
+A server now sends one alert when CPU load, memory or disk use stays high, and one message when it is back to normal.
+This replaces the disk reminder that came every six hours. Open alerts show on the overview and the server page, where
+owners and admins can change a limit or turn it off. Channels that already hear about a low disk get the new messages
+too, and each can be turned off under Notifications.
+
 Storage, GitHub, Agents and Notifications are now in the main menu, under Connect and Activity, and Settings keeps your
 account, the team and About. The phone's More menu and search use the same groups and order. The pages moved to
 `/storage`, `/github` and `/notifications`; old links still open them. A page you open from a site, a deploy or the new

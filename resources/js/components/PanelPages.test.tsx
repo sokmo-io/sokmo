@@ -630,3 +630,41 @@ it('shows a waiting GitHub deploy and the reason it gave up in the Diary', () =>
     act(() => document.querySelector<HTMLButtonElement>('[aria-controls="diary-2-details"]')!.click());
     expect(document.body.textContent).toContain('The site stayed busy.');
 });
+
+it('shows saved server alerts in Needs a look and on the server card', () => {
+    page.url = '/';
+    const server = {
+        id: 'web',
+        name: 'web',
+        role: 'app_database' as const,
+        status: 'ready' as const,
+        provider: 'custom' as const,
+        ip_address: '',
+        size_label: null,
+        provision_step: 8,
+        sites: [listedSite],
+        open_alerts: ['Memory', 'Disk'],
+    };
+    act(() =>
+        root.render(
+            <Overview
+                servers={[server]}
+                diary={[]}
+                summary={{
+                    sites_up: 1,
+                    sites_total: 1,
+                    servers_total: 1,
+                    servers_provisioning: 0,
+                    deploys_today: 0,
+                    rollbacks_today: 0,
+                }}
+                deploys_per_day={[]}
+            />,
+        ),
+    );
+    for (const id of ['look-title', 'servers-title']) {
+        const section = document.querySelector(`[aria-labelledby="${id}"]`)!;
+        expect(section.textContent).toContain('Open alerts · Memory · Disk');
+        expect(section.querySelector('a[href="/servers/web"]')).not.toBeNull();
+    }
+});

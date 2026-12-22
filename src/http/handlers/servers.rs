@@ -83,6 +83,7 @@ struct ServerDetail {
     unreachable_since: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     metrics_error: Option<String>,
+    open_alerts: Vec<&'static str>,
     provision_step: i16,
     postgres_version: i16,
     /// The line to add to `root`'s `authorized_keys` before provisioning starts...
@@ -387,6 +388,7 @@ pub async fn show(
     Ok(inertia::render(
         "Servers/Show",
         props! {
+            metric_limits => server.metric_alerts.limits(config.disk_alert_percent),
             server => ServerDetail::new(server, required, provision_started, connection, root_key_choices),
             steps,
             sites,
@@ -450,6 +452,7 @@ impl ServerDetail {
         root_key_choices: Option<Vec<RootKeyRow>>,
     ) -> Self {
         Self {
+            open_alerts: server.metric_alerts.open(),
             unreachable_since: server.unreachable_since(),
             metrics_error: server.unreachable_since().and(server.metrics_error),
             root_key_choices,

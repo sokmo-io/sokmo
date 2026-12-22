@@ -19,10 +19,12 @@ use serde::{Deserialize, Serialize};
 
 pub use channel::{Channel, ChannelKind, ChannelPolicy, ChannelSecrets, ChannelSettings};
 pub use config::NotificationSettings;
+pub(crate) use delivery::retry_unqueued;
 pub use delivery::{DeliverNotification, Delivery, DeliveryStatus, MAX_ATTEMPTS, backoff};
+pub(crate) use events::metric_notice;
 pub use events::{
-    deploy_finished, deploy_start_failed, environment_failed, provision_finished, scheduler_status, server_disk_low,
-    site_down, site_recovered, site_removal_failed, test_message,
+    deploy_finished, deploy_start_failed, environment_failed, provision_finished, scheduler_status, site_down,
+    site_recovered, site_removal_failed, test_message,
 };
 pub use monitor::{SiteMonitor, observe};
 pub(crate) use transport::is_local_name;
@@ -42,7 +44,12 @@ pub enum EventType {
     DeployRolledBack,
     ProvisionSucceeded,
     ProvisionFailed,
+    CpuHigh,
+    CpuRecovered,
+    MemoryHigh,
+    MemoryRecovered,
     DiskLow,
+    DiskRecovered,
     /// A deploy or rollback an AI agent started through MCP, whatever its outcome.
     AgentDeploy,
     /// A message sent from the Notifications page to check a channel. Nothing subscribes to it.
@@ -51,7 +58,7 @@ pub enum EventType {
 
 impl EventType {
     /// The events a channel may subscribe to, in the order the Notifications page lists them.
-    pub const SUBSCRIBABLE: [EventType; 12] = [
+    pub const SUBSCRIBABLE: [EventType; 17] = [
         Self::SiteDown,
         Self::SiteRecovered,
         Self::SchedulerStopped,
@@ -62,7 +69,12 @@ impl EventType {
         Self::DeployRolledBack,
         Self::ProvisionSucceeded,
         Self::ProvisionFailed,
+        Self::CpuHigh,
+        Self::CpuRecovered,
+        Self::MemoryHigh,
+        Self::MemoryRecovered,
         Self::DiskLow,
+        Self::DiskRecovered,
         Self::AgentDeploy,
     ];
 
@@ -78,7 +90,12 @@ impl EventType {
             Self::DeployRolledBack => "Deploy rolled back",
             Self::ProvisionSucceeded => "Server ready",
             Self::ProvisionFailed => "Provisioning failed",
+            Self::CpuHigh => "High CPU load",
+            Self::CpuRecovered => "CPU load recovered",
+            Self::MemoryHigh => "High memory use",
+            Self::MemoryRecovered => "Memory recovered",
             Self::DiskLow => "Disk low",
+            Self::DiskRecovered => "Disk recovered",
             Self::AgentDeploy => "Agent deploy",
             Self::Test => "Test message",
         }
@@ -96,7 +113,12 @@ impl EventType {
             Self::DeployRolledBack => "Sokmo restored a previous release and checked its health.",
             Self::ProvisionSucceeded => "A server finished provisioning and is ready for sites.",
             Self::ProvisionFailed => "Provisioning a server stopped at a step.",
-            Self::DiskLow => "A server is running out of disk space.",
+            Self::CpuHigh => "Load per CPU stays high for about 10 minutes.",
+            Self::CpuRecovered => "CPU load is back to normal.",
+            Self::MemoryHigh => "Memory use stays high for about 10 minutes.",
+            Self::MemoryRecovered => "Memory use is back to normal.",
+            Self::DiskLow => "Disk space stays low for about 5 minutes.",
+            Self::DiskRecovered => "The server has enough disk space again.",
             Self::AgentDeploy => "An AI agent deployed or rolled back a site through MCP.",
             Self::Test => "A test message from the Notifications page.",
         }
@@ -203,11 +225,14 @@ pub async fn deliver(channel: &Channel, event: EventType, message: &Message) -> 
     })
     .await?;
 
-    DeliverNotification {
+    let job = DeliverNotification {
         delivery: delivery.clone(),
+    };
+    if laravel::db::in_transaction()? {
+        laravel::db::after_commit(async move || job.enqueue().await).await?;
+    } else {
+        job.dispatch().await?;
     }
-    .dispatch()
-    .await?;
 
     Ok(delivery)
 }

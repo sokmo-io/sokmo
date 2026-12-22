@@ -122,6 +122,35 @@ impl DeliverNotification {
     }
 }
 
+impl DeliverNotification {
+    // A failed push after commit cannot roll back the incident. Retry only this delivery.
+    pub(super) async fn enqueue(self) -> laravel::Result<()> {
+        let id = self.delivery.id;
+        if let Err(error) = self.dispatch().await {
+            tracing::error!(delivery_id = id, %error, "could not queue notification");
+            update!(Delivery::query().filter(Delivery::id.eq(id) & Delivery::status.eq(DeliveryStatus::Pending)) {
+                status: DeliveryStatus::Retrying,
+            })
+            .await?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) async fn retry_unqueued() -> laravel::Result<()> {
+    // Once a channel has been tried, the job owns its retries.
+    let unqueued = Delivery::query().filter(Delivery::status.eq(DeliveryStatus::Retrying) & Delivery::attempts.eq(0));
+    for mut delivery in unqueued.clone().order_by(Delivery::id).limit(100).get().await? {
+        if update!(unqueued.clone().filter(Delivery::id.eq(delivery.id)) { status: DeliveryStatus::Pending }).await?
+            == 1
+        {
+            delivery.status = DeliveryStatus::Pending;
+            DeliverNotification { delivery }.enqueue().await?;
+        }
+    }
+    Ok(())
+}
+
 async fn prune(channel_id: u64) -> laravel::Result<()> {
     let oldest_kept: Option<u64> = Delivery::query()
         .filter(Delivery::channel_id.eq(channel_id))

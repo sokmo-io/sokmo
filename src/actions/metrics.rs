@@ -1,6 +1,6 @@
 //! The health scripts in `ops/provision/health` normally run every five minutes and report disk,
 //! memory and load, and pending reboots and updates. Each run is one `server_metrics` row, kept
-//! for [`METRICS_KEPT_DAYS`] days, and a disk that is filling up alerts the team.
+//! for [`METRICS_KEPT_DAYS`] days, and can start or settle a resource alert.
 
 use laravel::model::{create, update};
 use laravel::time::{Dates, ToSpan};
@@ -9,13 +9,8 @@ use crate::actions;
 use crate::config::sokmo::Sokmo;
 use crate::jobs::{CollectServerMetrics, ServerUpkeep};
 use crate::models::{METRICS_KEPT_DAYS, Server, ServerMetric, ServerStatus, Site};
-use crate::notifications;
-use crate::services::health_report::{self, Disk, FileSystem, Memory, Reboot, ReportError};
+use crate::services::health_report::{self, Disk, Memory, Reboot, ReportError};
 use crate::services::remote::Remote;
-
-/// Less free space than this alerts whatever the percent: a deploy unpacks a release and keeps
-/// five.
-pub const LOW_FREE_BYTES: i64 = 2_000_000_000;
 
 /// Deletes snapshots older than [`METRICS_KEPT_DAYS`] and queues a collection for each ready
 /// server.
@@ -106,8 +101,10 @@ pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> la
         Some(store(server, disk.as_ref(), memory.as_ref(), reboot.as_ref(), &errors).await?)
     };
 
-    if let Some(disk) = &disk {
-        Box::pin(alert_if_disk_low(server, disk, config.disk_alert_percent)).await;
+    if let Some(reading) = &metric
+        && let Err(error) = Box::pin(actions::metric_alerts::observe(reading, config.disk_alert_percent)).await
+    {
+        tracing::error!(server_id = server.id, %error, "could not record metric alerts");
     }
 
     let upkeep = ServerUpkeep { server_id: server.id };
@@ -211,31 +208,6 @@ async fn store(
         errors: (!errors.is_empty()).then(|| errors.join("\n")),
     })
     .await
-}
-
-/// Alerts when `/` (or `/home`, on a file system of its own) is at least `threshold` percent full
-/// or has less than [`LOW_FREE_BYTES`] free. The alert names the fuller of the two. A failed alert
-/// is logged; the snapshot is already stored.
-async fn alert_if_disk_low(server: &Server, disk: &Disk, threshold: u8) {
-    let threshold = i16::from(threshold.clamp(1, 100));
-    let mut file_systems: Vec<&FileSystem> = vec![&disk.root];
-    if !disk.home_same_fs {
-        file_systems.push(&disk.home);
-    }
-
-    let low = file_systems
-        .into_iter()
-        .filter(|fs| fs.used_percent >= threshold || fs.free_bytes < LOW_FREE_BYTES)
-        .max_by_key(|fs| (fs.used_percent, -fs.free_bytes));
-    let Some(fs) = low else {
-        return;
-    };
-
-    let used_percent = u8::try_from(fs.used_percent).unwrap_or(100);
-    let free_bytes = u64::try_from(fs.free_bytes).unwrap_or_default();
-    if let Err(error) = notifications::server_disk_low(server, used_percent, free_bytes).await {
-        tracing::error!(server_id = server.id, %error, "could not queue the disk alert");
-    }
 }
 
 #[cfg(test)]

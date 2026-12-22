@@ -1,4 +1,4 @@
-//! Which events reach which channels: deploys, provisioning, site incidents and low disk.
+//! Which events reach which channels: deploys, provisioning, site incidents and server alerts.
 
 mod support;
 
@@ -7,6 +7,7 @@ use std::sync::Arc;
 use app::actions;
 use app::actions::deployments::Actor;
 use app::actions::health;
+use app::actions::metric_alerts::observe;
 use app::jobs::{FetchFavicon, ProvisionServer, RunDeployment};
 use app::models::{Deployment, DeploymentStatus, Release, Server, Site, Team, TeamRole, Trigger, User};
 use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, DeliveryStatus, EventType, Severity};
@@ -424,36 +425,6 @@ async fn the_threshold_comes_from_config(app: Application) -> laravel::Result<()
 }
 
 #[laravel::test]
-async fn disk_low_alerts_once_every_six_hours(app: Application) -> laravel::Result<()> {
-    let (_, team) = support::owner().await?;
-    let server = Server::factory().recycle(&team).create().await?;
-    let channel = slack_channel(&team, "disk", vec![EventType::DiskLow]).await?;
-    let _http = slack_fake();
-
-    assert_eq!(
-        app::notifications::server_disk_low(&server, 93, 2_500_000_000).await?,
-        1
-    );
-    assert_eq!(
-        app::notifications::server_disk_low(&server, 95, 1_000_000_000).await?,
-        0
-    );
-
-    let sent = deliveries(&channel).await?;
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].title, format!("{} is running out of disk", server.name));
-    assert!(sent[0].message.text.contains("93% full, with 2.5 GB left"));
-
-    app.travel(7.hours());
-    assert_eq!(
-        app::notifications::server_disk_low(&server, 95, 1_000_000_000).await?,
-        1
-    );
-
-    Ok(())
-}
-
-#[laravel::test]
 async fn a_server_problem_notification_includes_findings_and_next_steps(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);
     let (_, team, site, releases, deployment) = queued_deploy(&app, Trigger::Push).await?;
@@ -614,22 +585,189 @@ async fn environment_failure_notifies_subscribers_without_ssh_output(app: Applic
     Ok(())
 }
 
-#[laravel::test(app = support::unavailable_queue)]
-async fn a_disk_alert_can_be_retried_as_soon_as_the_queue_recovers(_app: Application) -> laravel::Result<()> {
-    use app::notifications::{DeliverNotification, server_disk_low};
+async fn reading(
+    server: &Server,
+    cpu: Option<i16>,
+    memory: Option<i16>,
+    disk: Option<i16>,
+) -> laravel::Result<app::models::ServerMetric> {
+    use app::models::ServerMetric;
+    create!(ServerMetric {
+        server_id: server.id,
+        captured_at: laravel::now(),
+        cpus: Some(2),
+        load_1m: cpu.map(|percent| f64::from(percent) / 50.0),
+        mem_used_percent: memory,
+        root_used_percent: disk,
+        root_free_bytes: disk.map(|_| 4_000_000_000_i64),
+        home_same_fs: Some(true),
+    })
+    .await
+}
 
+#[laravel::test]
+async fn sustained_pressure_and_recovery_reach_only_subscribers(app: Application) -> laravel::Result<()> {
+    use EventType::{CpuHigh, CpuRecovered, MemoryHigh, MemoryRecovered};
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    let cpu = slack_channel(&team, "cpu", vec![CpuHigh, CpuRecovered]).await?;
+    let memory = slack_channel(&team, "memory", vec![MemoryHigh]).await?;
+    let back = slack_channel(&team, "back", vec![MemoryRecovered]).await?;
+    let (_, other) = support::owner().await?;
+    let elsewhere = slack_channel(&other, "other", vec![CpuHigh, MemoryHigh]).await?;
+
+    app.freeze_second();
+    for elapsed in [0, 5, 3] {
+        app.travel(elapsed.minutes());
+        observe(&reading(&server, Some(96), Some(90), None).await?, 85).await?;
+        app.assert_database_count("notification_deliveries", 0).await;
+    }
+    app.travel(1.minute());
+    observe(&reading(&server, Some(96), Some(91), None).await?, 85).await?;
+    let raised = deliveries(&cpu).await?;
+    assert_eq!(raised.len(), 1);
+    assert_eq!(raised[0].event, CpuHigh);
+    let text = &raised[0].message.text;
+    for part in [server.name.as_str(), "CPU load", "96%", "90%", "Check"] {
+        assert!(text.contains(part));
+    }
+    assert_eq!(deliveries(&memory).await?[0].event, MemoryHigh);
+
+    for percent in [Some(95), Some(89), Some(91), None, Some(86)] {
+        app.travel(5.minutes());
+        observe(&reading(&server, percent, percent, None).await?, 85).await?;
+    }
+    app.assert_database_count("notification_deliveries", 2).await;
+    for (url, key) in [
+        (format!("/servers/{}", server.public_id), "server"),
+        ("/".into(), "servers.0"),
+    ] {
+        app.get(url)
+            .acting_as(&owner)
+            .await
+            .assert_inertia()
+            .equals(&format!("{key}.open_alerts"), json!(["CPU load", "Memory"]));
+    }
+
+    app.travel(5.minutes());
+    observe(&reading(&server, Some(84), None, None).await?, 85).await?;
+    assert!(deliveries(&back).await?.is_empty());
+    for _ in 0..2 {
+        app.travel(5.minutes());
+        observe(&reading(&server, Some(70), Some(82), None).await?, 85).await?;
+    }
+    let sent = deliveries(&cpu).await?;
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1].event, CpuRecovered);
+    assert_eq!(sent[1].message.severity, Severity::Success);
+    assert!(!sent[1].message.text.contains("Check"));
+    assert_eq!(deliveries(&memory).await?.len(), 1);
+    assert_eq!(deliveries(&back).await?[0].event, MemoryRecovered);
+    assert!(deliveries(&elsewhere).await?.is_empty());
+    app.assert_database_count("notification_deliveries", 4).await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn concurrent_checks_open_and_close_one_disk_incident_even_after_hours(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
     let (_, team) = support::owner().await?;
     let server = Server::factory().recycle(&team).create().await?;
-    slack_channel(&team, "disk", vec![EventType::DiskLow]).await?;
-    assert!(server_disk_low(&server, 93, 1_000_000_000).await.is_err());
+    let channel = slack_channel(&team, "disk", vec![EventType::DiskLow, EventType::DiskRecovered]).await?;
+    app.freeze_second();
+    let first = reading(&server, None, None, Some(93)).await?;
+    observe(&first, 85).await?;
+    app.travel(3.minutes());
+    observe(&reading(&server, None, None, Some(95)).await?, 85).await?;
+    assert!(deliveries(&channel).await?.is_empty());
 
+    for (elapsed, value, expected) in [(1, 93, 1), (420, 99, 1), (5, 83, 1), (5, 78, 2)] {
+        app.travel(elapsed.minutes());
+        let sample = reading(&server, None, None, Some(value)).await?;
+        let (a, b) = tokio::join!(observe(&sample, 85), observe(&sample, 85));
+        a?;
+        b?;
+        assert_eq!(deliveries(&channel).await?.len(), expected);
+    }
+    observe(&first, 85).await?;
+    let sent = deliveries(&channel).await?;
+    assert_eq!(sent[0].event, EventType::DiskLow);
+    assert_eq!(sent[1].event, EventType::DiskRecovered);
+    assert!(Server::find_or_fail(server.id).await?.metric_alerts.open().is_empty());
+    queue.assert_pushed_times::<app::notifications::DeliverNotification>(2);
+    Ok(())
+}
+
+#[laravel::test]
+async fn gaps_do_not_count_as_time_above_a_limit(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    let channel = slack_channel(&team, "cpu", vec![EventType::CpuHigh]).await?;
+    for value in [Some(99), None, Some(99), Some(99), Some(89), Some(99), Some(99)] {
+        observe(&reading(&server, value, None, None).await?, 85).await?;
+        assert!(deliveries(&channel).await?.is_empty());
+        app.travel(5.minutes());
+    }
+    observe(&reading(&server, Some(99), None, None).await?, 85).await?;
+    assert_eq!(deliveries(&channel).await?.len(), 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn changing_or_disabling_one_limit_restarts_only_that_check_in_silence(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (admin, team) = support::member(TeamRole::Admin).await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    let url = format!("/servers/{}", server.public_id);
+    let channel = slack_channel(&team, "ops", EventType::SUBSCRIBABLE.to_vec()).await?;
+    for _ in 0..3 {
+        observe(&reading(&server, Some(92), Some(96), Some(93)).await?, 85).await?;
+        app.travel(5.minutes());
+    }
+    assert_eq!(deliveries(&channel).await?.len(), 3);
+    app.put(format!("{url}/metric-limits"))
+        .acting_as(&admin)
+        .json(json!({"cpu": 95, "memory": 90, "disk": 0}))
+        .await
+        .assert_redirect_to(&url);
+    app.get(&url)
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .equals("metric_limits", json!({"cpu":95, "memory":90, "disk":0}))
+        .equals("server.open_alerts", json!(["Memory"]));
+    for _ in 0..3 {
+        app.travel(5.minutes());
+        observe(&reading(&server, Some(92), Some(96), Some(99)).await?, 85).await?;
+    }
+    assert_eq!(deliveries(&channel).await?.len(), 3);
+    app.travel(5.minutes());
+    observe(&reading(&server, Some(50), Some(70), Some(30)).await?, 85).await?;
+    let sent = deliveries(&channel).await?;
+    assert_eq!(sent.len(), 4);
+    assert_eq!(sent[3].event, EventType::MemoryRecovered);
+    Ok(())
+}
+
+#[laravel::test(app = support::unavailable_queue)]
+async fn a_failed_push_retries_only_the_saved_delivery(app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    let channel = slack_channel(&team, "disk", vec![EventType::DiskLow]).await?;
+    for _ in 0..2 {
+        observe(&reading(&server, None, None, Some(95)).await?, 85).await?;
+        app.travel(5.minutes());
+    }
+    let delivery = &deliveries(&channel).await?[0];
+    assert_eq!(delivery.status, DeliveryStatus::Retrying);
     let queue = queue::fake();
-    let (first, second) = tokio::join!(
-        server_disk_low(&server, 94, 1_000_000_000),
-        server_disk_low(&server, 95, 1_000_000_000),
-    );
-    assert_eq!(first? + second?, 1);
-    assert_eq!(server_disk_low(&server, 96, 1_000_000_000).await?, 0);
-    queue.assert_pushed_times::<DeliverNotification>(1);
+    for _ in 0..2 {
+        Box::pin(actions::recovery::recover_lost_runs()).await?;
+    }
+    queue.assert_pushed_times::<app::notifications::DeliverNotification>(1);
+    queue.assert_pushed_where::<app::notifications::DeliverNotification>(|job| job.delivery.id == delivery.id);
+    assert_eq!(deliveries(&channel).await?.len(), 1);
     Ok(())
 }

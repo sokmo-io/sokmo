@@ -95,6 +95,7 @@ export default function ServersShow({
     databases = [],
     database_sizes,
     metrics,
+    metric_limits,
     panel_ip_missing,
     can_manage,
 }: ServerShowPageProps) {
@@ -428,6 +429,12 @@ export default function ServersShow({
                     </>
                 }
             />
+
+            {Boolean(server.open_alerts?.length) && (
+                <Banner tone="warning" title="Open alerts">
+                    {server.open_alerts?.join(' · ')}
+                </Banner>
+            )}
 
             {server.unreachable_since && (
                 <div className="flex flex-wrap items-center gap-3 rounded-lg border border-danger-line bg-danger-muted px-4 py-3 text-ui text-danger-fg">
@@ -790,7 +797,15 @@ export default function ServersShow({
             )}
 
             {(available || (ready && metrics)) && (
-                <Health metrics={metrics} onFix={canManage ? setFix : undefined} siteCount={sites.length} />
+                <Health
+                    metrics={metrics}
+                    limits={metric_limits}
+                    onFix={canManage ? setFix : undefined}
+                    siteCount={sites.length}
+                />
+            )}
+            {ready && canManage && metric_limits && (
+                <AlertLimits key={server.id} id={server.id} limits={metric_limits} />
             )}
             {ready && <Maintenance server={server} canManage={canManage} sites={sites} />}
 
@@ -1227,6 +1242,91 @@ const lineTone: Record<Tone, LineTone> = {
     neutral: 'neutral',
 };
 
+const measures = [
+    ['cpu', 'CPU load'],
+    ['memory', 'Memory'],
+    ['disk', 'Disk'],
+] as const;
+
+function AlertLimits({ id, limits }: { id: string; limits: NonNullable<ServerShowPageProps['metric_limits']> }) {
+    const form = useForm({
+        cpu: String(limits.cpu),
+        memory: String(limits.memory),
+        disk: String(limits.disk),
+    });
+    return (
+        <Card>
+            <details>
+                <summary className="min-h-11 cursor-pointer px-4 py-3 text-ui font-medium">
+                    Alert limits
+                    <span className="ml-2 inline-flex flex-wrap gap-x-3 text-xs font-normal text-fg-muted">
+                        {measures.map(([key, label]) => (
+                            <span key={key}>
+                                {label} {limits[key] ? `${limits[key]}%` : 'off'}
+                            </span>
+                        ))}
+                    </span>
+                </summary>
+                <form
+                    className="grid gap-3 border-t border-line p-4 text-ui"
+                    onSubmit={(event) => {
+                        event.preventDefault();
+                        form.put(`/servers/${id}/metric-limits`, { preserveScroll: true });
+                    }}
+                >
+                    <p>
+                        Use 10 to 100, or 0 to turn an alert off. Changing a limit closes its alert without sending a
+                        recovery message.
+                    </p>
+                    <div className="grid min-w-0 gap-3 sm:grid-cols-3">
+                        {measures.map(([key, label]) => (
+                            <Field key={key} label={`${label} (%)`} error={form.errors[key]} className="min-w-0">
+                                {({ id, describedBy, invalid }) => (
+                                    <TextInput
+                                        id={id}
+                                        name={key}
+                                        aria-describedby={describedBy}
+                                        aria-invalid={invalid}
+                                        className="min-h-11 min-w-0 motion-reduce:transition-none"
+                                        type="number"
+                                        inputMode="numeric"
+                                        required
+                                        min={0}
+                                        max={100}
+                                        value={form.data[key]}
+                                        onChange={(event) => form.setData(key, event.target.value)}
+                                    />
+                                )}
+                            </Field>
+                        ))}
+                    </div>
+                    <div className="space-y-1 text-xs text-fg-muted">
+                        <p>
+                            CPU load per core and memory use must stay high for about 10 minutes. Disk takes about 5
+                            minutes.
+                        </p>
+                        <p>
+                            Alerts clear 5 points below the limit. Disk also warns below 2 GB free and needs 3 GB free
+                            to clear.
+                        </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <Link
+                            href="/notifications"
+                            className="inline-flex min-h-11 items-center text-accent-fg hover:underline"
+                        >
+                            Notification channels
+                        </Link>
+                        <Button type="submit" variant="primary" className="min-h-11" loading={form.processing}>
+                            Save limits
+                        </Button>
+                    </div>
+                </form>
+            </details>
+        </Card>
+    );
+}
+
 /**
  * The server's latest measurements (direction E): five KPI tiles, then CPU,
  * memory, disk and load as 24-hour lines, then the system rows with the
@@ -1235,10 +1335,12 @@ const lineTone: Record<Tone, LineTone> = {
  */
 function Health({
     metrics,
+    limits,
     onFix,
     siteCount,
 }: {
     metrics?: ServerMetrics | null;
+    limits?: ServerShowPageProps['metric_limits'];
     /** Opens the command dialog for a fix; missing when the viewer can't act on the server. */
     onFix?: (kind: FixKind) => void;
     siteCount: number;
@@ -1254,7 +1356,7 @@ function Health({
                     title="Not measured yet"
                     level="h3"
                     action={
-                        <EmptyStateAction onClick={() => router.reload({ only: ['metrics'] })}>
+                        <EmptyStateAction onClick={() => router.reload({ only: ['metrics', 'server'] })}>
                             Refresh readings
                         </EmptyStateAction>
                     }
@@ -1352,24 +1454,29 @@ function Health({
                         />
                     }
                     actions={
-                        <div className="flex items-center gap-3">
-                            <span className="lbl tracking-[0.06em] max-sm:hidden">dashed 80% · 90%</span>
-                            {canZoom && (
-                                <RangeControl
-                                    label="Server history"
-                                    options={serverRanges}
-                                    value={range}
-                                    onChange={setRange}
-                                />
-                            )}
-                        </div>
+                        canZoom && (
+                            <RangeControl
+                                label="Server history"
+                                options={serverRanges}
+                                value={range}
+                                onChange={setRange}
+                            />
+                        )
                     }
                 />
                 <div className="grid grid-cols-1 gap-px rounded-b-lg border-t border-line bg-line md:grid-cols-2">
-                    <Trend label="CPU" points={points} pick="cpu_percent" tone={cpuTone} now={m.cpu_percent} />
+                    <Trend
+                        label="CPU load"
+                        limit={limits?.cpu}
+                        points={points}
+                        pick="cpu_percent"
+                        tone={cpuTone}
+                        now={m.cpu_percent}
+                    />
                     <Trend
                         label="Memory"
                         points={points}
+                        limit={limits?.memory}
                         pick="mem_used_percent"
                         tone={memTone}
                         now={m.mem_used_percent}
@@ -1382,9 +1489,10 @@ function Health({
                     <Trend
                         label="Disk"
                         points={points}
+                        limit={limits?.disk}
                         pick="disk_used_percent"
-                        tone={diskTone}
-                        now={disk}
+                        tone={meterTone(m.disk_used_percent)}
+                        now={m.disk_used_percent}
                         note={`inodes ${formatPercent(m.root_inodes_used_percent)}${
                             m.home_same_fs === false
                                 ? ` · /home ${formatPercent(m.home_used_percent)}, ${formatBytes(m.home_free_bytes)} free`
@@ -1546,11 +1654,6 @@ function MetricKpi({
 const CHART_H = 72;
 const CHART_PAD = 8;
 
-/** Where a value sits on a 0–100 chart, from the top, matching LineChart's own scale. */
-function chartY(value: number): number {
-    return CHART_PAD + (1 - value / 100) * (CHART_H - CHART_PAD - 2);
-}
-
 function peakOf(values: Array<number | null | undefined>, times: string[]) {
     let at = -1;
     values.forEach((v, i) => {
@@ -1581,14 +1684,14 @@ function TrendCell({
                 {peak && <span className="num ml-auto text-[11px] text-fg-subtle">{peak}</span>}
             </div>
             {children}
-            {note && <p className="num truncate text-[11px] text-fg-muted">{note}</p>}
+            {note && <p className="num text-[11px] text-fg-muted">{note}</p>}
         </div>
     );
 }
 
-/** A percentage over 24 hours: dashed lines at 80 % (amber) and 90 % (red). Hidden without two readings. */
 function Trend({
     label,
+    limit,
     points,
     pick,
     tone,
@@ -1597,6 +1700,7 @@ function Trend({
 }: {
     label: string;
     points: MetricsPoint[];
+    limit?: number;
     pick: 'cpu_percent' | 'mem_used_percent' | 'disk_used_percent';
     tone: Tone;
     now: number | null | undefined;
@@ -1617,28 +1721,21 @@ function Trend({
             label={label}
             now={typeof now === 'number' ? nowText : <Unknown label="Not measured" />}
             peak={peak && finite >= 2 ? `peak ${formatPercent(peak.value)} ${formatTime(peak.time)}` : undefined}
-            note={note}
+            note={[limit ? `Alert at ${limit}%` : undefined, note].filter(Boolean).join(' · ')}
         >
             {finite >= 2 ? (
-                <div className="relative">
-                    <span
-                        aria-hidden="true"
-                        className="pointer-events-none absolute inset-x-0 border-t border-dashed border-attention-fg/45"
-                        style={{ top: chartY(80) }}
-                    />
-                    <LineChart
-                        points={line}
-                        label={`${label} from ${formatTime(times[0])} to ${formatTime(times.at(-1))}: now ${nowText}${peak ? `, peak ${formatPercent(peak.value)} at ${formatTime(peak.time)}` : ''}.`}
-                        height={CHART_H}
-                        padTop={CHART_PAD}
-                        yMin={0}
-                        yMax={100}
-                        tone={lineTone[tone]}
-                        threshold={{ value: 90, label: '90%', tone: 'bad' }}
-                        format={formatPercent}
-                        axis={[formatTime(times[0]), formatTime(times.at(-1))]}
-                    />
-                </div>
+                <LineChart
+                    points={line}
+                    label={`${label} from ${formatTime(times[0])} to ${formatTime(times.at(-1))}: now ${nowText}${peak ? `, peak ${formatPercent(peak.value)} at ${formatTime(peak.time)}` : ''}.`}
+                    height={CHART_H}
+                    padTop={CHART_PAD}
+                    yMin={0}
+                    yMax={100}
+                    tone={lineTone[tone]}
+                    threshold={limit ? { value: limit, tone: 'bad' } : undefined}
+                    format={formatPercent}
+                    axis={[formatTime(times[0]), formatTime(times.at(-1))]}
+                />
             ) : (
                 <p className="flex h-[72px] items-center text-[12px] text-fg-subtle">
                     Not enough history for a trend yet.

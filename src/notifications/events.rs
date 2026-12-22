@@ -3,14 +3,12 @@
 
 use std::time::Duration;
 
-use laravel::cache;
-use laravel::prelude::*;
 use laravel::time::Timestamp;
 use sokmo_engine::ProvisionOutcome;
 
 use crate::actions::deployments::{DEPLOY_STEPS, ROLLBACK_STEPS};
 use crate::models::{Deployment, DeploymentStatus, PROVISION_STEPS, Release, Server, Site, SiteStatus, Trigger};
-use crate::notifications::{EventType, Fact, Message, Notice, Severity, notify, notify_quietly, panel_url, truncate};
+use crate::notifications::{EventType, Fact, Message, Notice, Severity, notify_quietly, panel_url, truncate};
 use crate::support::redact::Redactor;
 
 pub async fn environment_failed(site: &Site, reason: &str) {
@@ -302,41 +300,63 @@ pub async fn scheduler_status(site: &Site, stopped: bool, last_run_at: Option<Ti
     .await;
 }
 
-/// Tells the team a server is running out of disk. One alert per server every 6 hours at most,
-/// so a check that runs every few minutes can call this each time it sees the disk low. Returns
-/// how many deliveries were queued.
-pub async fn server_disk_low(server: &Server, used_percent: u8, free_bytes: u64) -> laravel::Result<usize> {
-    let key = format!("notifications:disk-low:{}", server.id);
-    let free_gb = free_bytes as f64 / 1_000_000_000.0;
-    let notice = Notice {
+pub(crate) fn metric_notice(
+    server: &Server,
+    event: EventType,
+    used: u8,
+    limit: u8,
+    disk: Option<(&str, i64)>,
+) -> Notice {
+    let recovered = matches!(
+        event,
+        EventType::CpuRecovered | EventType::MemoryRecovered | EventType::DiskRecovered
+    );
+    let name = &server.name;
+    let mut facts = vec![
+        Fact::new("Server", name),
+        Fact::new("Now", format!("{used}%")),
+        Fact::new("Limit", format!("{limit}%")),
+    ];
+    let (mut text, next) = if let Some((mount, free)) = disk {
+        let gb = free as f64 / 1_000_000_000.0;
+        facts.push(Fact::new("Free", format!("{gb:.1} GB")));
+        (
+            format!(
+                "Disk {mount} on {name} is {used}% full, with {gb:.1} GB left. It alerts at {limit}% or below 2 GB free."
+            ),
+            "Check logs and old releases.",
+        )
+    } else if matches!(event, EventType::CpuHigh | EventType::CpuRecovered) {
+        (
+            format!("CPU load on {name} is {used}% (limit {limit}%)."),
+            "Check busy processes and disk waits.",
+        )
+    } else {
+        (
+            format!("Memory use on {name} is {used}% (limit {limit}%)."),
+            "Check which processes use the most memory.",
+        )
+    };
+    if !recovered {
+        text = format!("{text} {next}");
+    }
+
+    Notice {
         team_id: server.team_id,
-        event: EventType::DiskLow,
+        event,
         also: None,
         message: Message {
-            title: format!("{} is running out of disk", server.name),
-            text: format!(
-                "The disk is {used_percent}% full, with {free_gb:.1} GB left. Clear old logs before deploys start failing."
-            ),
-            severity: Severity::Warning,
+            title: format!("{} on {name}", event.label()),
+            text,
+            severity: if recovered {
+                Severity::Success
+            } else {
+                Severity::Warning
+            },
             url: Some(panel_url(&format!("/servers/{}", server.public_id))),
-            facts: vec![
-                Fact::new("Server", server.name.as_str()),
-                Fact::new("Used", format!("{used_percent}%")),
-                Fact::new("Free", format!("{free_gb:.1} GB")),
-            ],
+            facts,
         },
-    };
-    let queued = cache::lock(&format!("{key}:sending"), 5.minutes())?
-        .get(async || {
-            if cache::has(&key).await? {
-                return Ok(0);
-            }
-            let queued = notify(notice).await?;
-            cache::put(&key, true, 6.hours()).await?;
-            Ok(queued)
-        })
-        .await?;
-    Ok(queued.unwrap_or_default())
+    }
 }
 
 /// The message the Notifications page's "Send test" button sends.

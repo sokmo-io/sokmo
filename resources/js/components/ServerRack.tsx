@@ -379,6 +379,11 @@ export function ServerCard({
                     </span>
                 )}
             </p>
+            {Boolean(server.open_alerts?.length) && (
+                <p className="mt-2.5 text-xs font-medium text-attention-fg">
+                    Open alerts · {server.open_alerts?.join(' · ')}
+                </p>
+            )}
             {server.unreachable_since && (
                 <div className="mt-2.5 text-[12px] text-danger-fg">
                     <strong>
