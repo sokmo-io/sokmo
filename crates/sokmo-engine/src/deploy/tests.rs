@@ -22,6 +22,7 @@ fn site(runtime: Runtime) -> SiteTarget {
     SiteTarget {
         domain: "example.com".into(),
         runtime,
+        php: (runtime == Runtime::Php).then_some(crate::php::PhpVersion::V8_5),
         binary_name: "example-app".into(),
         id: 1,
         database: "site_1".into(),

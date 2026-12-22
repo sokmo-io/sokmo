@@ -4,9 +4,10 @@ use std::os::unix::fs::MetadataExt;
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use sokmo_engine::{SiteFiles, SiteTarget, SiteTemplates, WORKER_STOP_SECS, agent::SiteSpec};
+use sokmo_engine::{SiteFile, SiteFiles, SiteTarget, SiteTemplates, WORKER_STOP_SECS, agent::SiteSpec};
 
 use crate::host::{Host, read};
+use crate::system::Tuning;
 
 pub const DIR: &str = "/var/lib/sokmo/sites";
 
@@ -36,7 +37,10 @@ impl Record {
     }
 
     pub fn remember(&mut self, files: &SiteFiles) {
-        self.installed = all(files).map(|f| (f.path.clone(), f.contents.clone())).into();
+        self.installed = all(files)
+            .into_iter()
+            .map(|f| (f.path.clone(), f.contents.clone()))
+            .collect();
     }
 
     pub fn save(&self, host: &impl Host) -> Result<()> {
@@ -121,6 +125,10 @@ pub fn validate(spec: &SiteSpec, records: &[Record], panel_port: Option<u16>) ->
                     && spec.share_with == bound.share_with,
                 "Site identity changed"
             );
+            ensure!(
+                site.php == bound.php,
+                "Changing the PHP version or the kind of a site is not supported yet"
+            );
         } else {
             ensure!(
                 site.database != bound.database_name()
@@ -149,8 +157,22 @@ pub fn panel_port() -> Result<Option<u16>> {
     Ok(Some(port.parse()?))
 }
 
-pub fn render(site: &SiteTarget) -> Result<SiteFiles> {
-    templates().render(site, WORKER_STOP_SECS).map_err(Into::into)
+pub fn render(host: &impl Host, site: &SiteTarget) -> Result<SiteFiles> {
+    let processes = match site.php {
+        Some(_) => Some(php_processes(Tuning::memory(host)?)),
+        None => None,
+    };
+    Ok(templates().render(site, WORKER_STOP_SECS, processes)?)
+}
+
+/// How many requests a PHP site answers at once, by the server's memory in MiB.
+pub fn php_processes(memory: u64) -> u8 {
+    // The kernel keeps a part of the memory, so a 4 GB server reports less.
+    match (memory + 512) / 1024 {
+        0..=1 => 4,
+        2..=3 => 8,
+        _ => 16,
+    }
 }
 
 fn templates() -> SiteTemplates {
@@ -160,6 +182,10 @@ fn templates() -> SiteTemplates {
         scheduler: include_str!("../../../ops/templates/site-scheduler.service").into(),
         timer: include_str!("../../../ops/templates/site-scheduler.timer").into(),
         caddy: include_str!("../../../ops/templates/Caddyfile.site").into(),
+        php_web: include_str!("../../../ops/templates/site-php-web.service").into(),
+        php_socket: include_str!("../../../ops/templates/site-php-web.socket").into(),
+        php_pool: include_str!("../../../ops/templates/site-php-web.conf").into(),
+        php_caddy: include_str!("../../../ops/templates/Caddyfile.php").into(),
     }
 }
 
@@ -183,8 +209,19 @@ pub fn check_parents() -> Result<()> {
     Ok(())
 }
 
-pub fn all(files: &SiteFiles) -> [&sokmo_engine::SiteFile; 5] {
-    [&files.web, &files.worker, &files.scheduler, &files.timer, &files.caddy]
+pub fn all(files: &SiteFiles) -> Vec<&SiteFile> {
+    let mut all = units(files);
+    all.push(&files.caddy);
+    all
+}
+
+/// Everything in /etc/systemd/system.
+pub fn units(files: &SiteFiles) -> Vec<&SiteFile> {
+    let mut units = vec![&files.web, &files.worker, &files.scheduler, &files.timer];
+    if let Some(php) = &files.php {
+        units.extend([&php.socket, &php.pool]);
+    }
+    units
 }
 
 // 0.4.0 did not store its renderings. Keep its two units frozen for in-place upgrades.
@@ -194,7 +231,7 @@ pub fn previous(site: &SiteTarget) -> Result<SiteFiles> {
         worker: include_str!("legacy/site-worker.service").into(),
         ..templates()
     }
-    .render(site, WORKER_STOP_SECS)?)
+    .render(site, WORKER_STOP_SECS, None)?)
 }
 
 pub enum Access<'a> {
@@ -220,11 +257,13 @@ pub fn check_files(
             cron.path
         );
     }
-    let old = previous(site)?;
+    // PHP sites came later.
+    let old = site.php.is_none().then(|| previous(site)).transpose()?;
+    let old = old.as_ref().map(all).unwrap_or_default();
     let mut current = legacy.is_none();
     let mut installed = legacy.is_none();
     let mut pre_timer = legacy.is_some();
-    for (file, prior) in all(files).into_iter().zip(all(&old)) {
+    for file in all(files) {
         let content = host.config(&file.path)?;
         let timer_file = file.path == files.scheduler.path || file.path == files.timer.path;
         let Some(text) = content else {
@@ -239,7 +278,7 @@ pub fn check_files(
                 _ => anyhow::bail!("Missing managed file {}", file.path),
             }
         };
-        let previous = prior.contents == text;
+        let previous = old.iter().any(|f| f.path == file.path && f.contents == text);
         let managed = match access {
             Access::Create => false,
             Access::Registered(record) => {
@@ -267,6 +306,7 @@ pub fn check_files(
         site.worker_template_unit(),
         format!("{slug}-worker.service"),
     ];
+    names.extend(site.socket_unit());
     names.extend((1..=sokmo_engine::MAX_WORKERS).map(|i| format!("{slug}-worker@{i}.service")));
     for name in names {
         for dir in [

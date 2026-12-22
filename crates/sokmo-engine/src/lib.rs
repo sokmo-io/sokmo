@@ -19,6 +19,7 @@
 //!     id: 1, database: "site_1".into(),
 //!     domain: "example.com".into(),
 //!     runtime: Runtime::Rust,
+//!     php: None,
 //!     binary_name: "example-app".into(),
 //!     user: "site_1".into(),
 //!     base_dir: "/home/site_1/example-com".into(),
@@ -51,6 +52,7 @@ pub mod diagnosis;
 pub mod error;
 pub mod health;
 pub mod job;
+pub mod laravel_php;
 pub mod php;
 pub mod provision;
 pub mod runner;

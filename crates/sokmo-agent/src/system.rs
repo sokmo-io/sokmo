@@ -20,7 +20,7 @@ pub(crate) mod postgres_config;
 mod tuning;
 pub use guard::guard;
 pub use postgres_config::{peer, pending, restart};
-use tuning::Tuning;
+pub(crate) use tuning::Tuning;
 
 /// sshd reads the agent's and site users' keys only from root-owned files.
 pub const SSHD_CONF_PATH: &str = "/etc/ssh/sshd_config.d/90-sokmo.conf";
@@ -625,7 +625,7 @@ fn reconcile(
     let site = registry::validate(&record.site, records, port)?;
     account(host, &site.user, Some(record.uid), None, false)?;
     crate::upgrade_site_keys(host, record, records)?;
-    let files = registry::render(&site)?;
+    let files = registry::render(host, &site)?;
     let legacy = registry::check_files(host, &site, &files, registry::Access::Update(record, &files))?;
     if role(host)?.needs("postgresql") {
         postgres(
@@ -639,9 +639,10 @@ fn reconcile(
     let mut reloaded = false;
     let mut caddy_reloaded = false;
     let caddy_changed = host.config(&files.caddy.path)?.as_ref() != Some(&files.caddy.contents);
-    let managed = registry::all(&files).map(|f| (f.path.as_str(), Some(f.contents.as_str())));
+    let managed = registry::all(&files);
+    let managed = managed.iter().map(|f| (f.path.as_str(), Some(f.contents.as_str())));
     let cron = legacy.as_deref().map(|path| (path, None));
-    let result = install_files(host, managed.into_iter().chain(cron), |changed| {
+    let result = install_files(host, managed.chain(cron), |changed| {
         if changed {
             host.exec(SYSTEMCTL, &["daemon-reload"])?;
             reloaded = true;

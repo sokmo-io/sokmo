@@ -1,0 +1,17 @@
+# Managed by Sokmo: {{domain}}. Edits are overwritten when the site changes.
+# Installed as /etc/systemd/system/{{site}}-web.socket
+# systemd holds the socket, so requests wait during a restart instead of failing. A request also
+# starts a stopped web server: to stop the site, stop this unit too.
+[Unit]
+Description={{domain}} web socket (Sokmo)
+ConditionPathExists={{base_dir}}/current
+
+[Socket]
+ListenStream=/run/{{site}}-web.sock
+# FastCGI has no login: who can connect can run code as the site.
+SocketUser=caddy
+SocketMode=0600
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

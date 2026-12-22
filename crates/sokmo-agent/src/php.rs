@@ -49,6 +49,9 @@ DPkg::Post-Invoke { "if [ -x /usr/sbin/sokmo-agent ]; then /usr/bin/systemd-run 
 const APT_GET: &str = "/usr/bin/apt-get";
 const UNITS: &str = "/etc/systemd/system";
 
+/// Closes a PHP site's folders to Caddy. From Ubuntu; it is not always there.
+pub const SETFACL: &str = "/usr/bin/setfacl";
+
 pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
     ensure!(data.is_empty(), "Unexpected input");
     let php = Php::new(&System, Duration::ZERO);
@@ -168,6 +171,7 @@ impl<'a, H: Host> Php<'a, H> {
         let packages = version.packages();
         let mut args = vec!["install", "-y", "--no-remove", "--no-install-recommends"];
         args.extend(packages.iter().map(String::as_str));
+        args.push("acl");
         // A download can be stopped at any moment, so it does not belong in the part that cannot.
         let download: Vec<_> = args.iter().copied().chain(["--download-only"]).collect();
         ensure!(self.apt_get(&download)?, JobProblem::PackagesFailed);
@@ -178,6 +182,7 @@ impl<'a, H: Host> Php<'a, H> {
     }
 
     fn take_away(&self, version: PhpVersion) -> Result<()> {
+        let _use = host::lock(self.host.php_lock())?;
         ensure!(!self.in_use(version)?, JobProblem::PhpInUse);
         self.repair()?;
         let installed = self.installed(version)?;
@@ -213,7 +218,7 @@ impl<'a, H: Host> Php<'a, H> {
                     .iter()
                     .find(|package| package.name.ends_with("-common"))
                     .and_then(|package| Some(package.release.split(['-', '+', '~']).next()?.into())),
-                ready: has_all(version, &installed),
+                ready: self.has_all(version, &installed)?,
                 sites: sites(records, &units)?,
                 in_use: !units.is_empty() || processes.iter().any(|process| process.version == version),
             });
@@ -262,7 +267,7 @@ impl<'a, H: Host> Php<'a, H> {
                 return Ok(false);
             }
         }
-        if !has_all(version, &self.installed(version)?) || !self.masked(version)? {
+        if !self.has_all(version, &self.installed(version)?)? || !self.masked(version)? {
             return Ok(false);
         }
         for program in ["/usr/bin/php", "/usr/sbin/php-fpm"] {
@@ -273,6 +278,27 @@ impl<'a, H: Host> Php<'a, H> {
             }
         }
         Ok(true)
+    }
+
+    /// Lets a site use the version. No removal can start before the returned lock is dropped.
+    pub fn reserve(&self, version: PhpVersion) -> Result<File> {
+        // A removal takes minutes, and whoever applies the site waits for an answer.
+        let lock = host::try_lock(self.host.php_lock())?
+            .context("A PHP version is being removed from this server. Try again in a few minutes")?;
+        ensure!(
+            self.has_all(version, &self.installed(version)?)?,
+            "PHP {version} is not installed on this server. Install it first"
+        );
+        Ok(lock)
+    }
+
+    fn has_all(&self, version: PhpVersion, installed: &[Package]) -> Result<bool> {
+        Ok(installed.iter().all(|package| package.finished)
+            && version
+                .packages()
+                .iter()
+                .all(|wanted| installed.iter().any(|package| package.name == *wanted))
+            && self.host.exists(SETFACL)?)
     }
 
     fn masked(&self, version: PhpVersion) -> Result<bool> {
@@ -314,13 +340,17 @@ impl<'a, H: Host> Php<'a, H> {
         Ok(!self.units(version)?.is_empty() || self.processes()?.iter().any(|process| process.version == version))
     }
 
-    /// Unit files that name the version, also of stopped services.
+    /// Unit files that name the version, also of stopped services, and registered sites: the units of
+    /// one can still be missing.
     fn units(&self, version: PhpVersion) -> Result<Vec<String>> {
         let cli = format!("bin/php{version}");
         let fpm = format!("bin/php-fpm{version}");
-        let found = self
-            .host
-            .run("/usr/bin/grep", &["-rlsF", "-e", &cli, "-e", &fpm, UNITS], &[], &[0, 1])?;
+        let site = format!(r#""php":"{version}""#);
+        let mut args = vec!["-rlsF", "-e", &cli, "-e", &fpm, "-e", &site, UNITS];
+        if self.host.exists(registry::DIR)? {
+            args.push(registry::DIR);
+        }
+        let found = self.host.run("/usr/bin/grep", &args, &[], &[0, 1])?;
         Ok(found.lines().map(String::from).collect())
     }
 
@@ -449,20 +479,13 @@ fn own_unit(version: PhpVersion) -> String {
     format!("php{version}-fpm.service")
 }
 
-fn has_all(version: PhpVersion, installed: &[Package]) -> bool {
-    installed.iter().all(|package| package.finished)
-        && version
-            .packages()
-            .iter()
-            .all(|wanted| installed.iter().any(|package| package.name == *wanted))
-}
-
 fn sites(records: &[Record], units: &[String]) -> Result<Vec<u64>> {
     let mut ids = Vec::new();
     for record in records {
         let site = record.site.target()?;
         let own = [site.web_unit(), site.worker_template_unit(), site.scheduler_unit()];
-        if own.iter().any(|name| units.contains(&format!("{UNITS}/{name}"))) {
+        if units.contains(&registry::path(site.id)) || own.iter().any(|name| units.contains(&format!("{UNITS}/{name}")))
+        {
             ids.push(site.id);
         }
     }
