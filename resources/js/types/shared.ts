@@ -76,6 +76,10 @@ export interface SharedProps {
     projects?: Project[];
     current_project?: PublicId | null;
     panel_version?: string;
+    /** An update of the panel waits or runs: new deploys and setups wait for it. */
+    panel_updating?: boolean;
+    /** A newer panel release, only for the panel's owner and until they dismiss it. */
+    panel_release?: string | null;
     auth: { user: AuthUser | null };
     team: Team | null;
     /** Every team the user belongs to, by name. */

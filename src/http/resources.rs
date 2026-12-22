@@ -1069,6 +1069,11 @@ fn describe(entry: &AuditLog) -> String {
                 .and_then(|m| m["project"].as_str())
                 .unwrap_or("another project")
         ),
+        ("panel.update", "succeeded") => format!("updated Sokmo to {target}."),
+        ("panel.update", "cancelled") => format!("cancelled the update of Sokmo to {target}."),
+        ("panel.update", _) => format!("tried to update Sokmo to {target}."),
+        ("panel.checks.on", _) => "turned on the daily check for new versions.".to_owned(),
+        ("panel.checks.off", _) => "turned off the daily check for new versions.".to_owned(),
         ("team.create", _) => format!("created the team {target}."),
         ("server.agent", "succeeded") => format!("switched {target} to the Sokmo agent."),
         ("server.agent", "failed") => format!("couldn’t switch {target} to the Sokmo agent."),

@@ -10,6 +10,7 @@ mod revoke_database_access;
 mod run_deployment;
 mod server_upkeep;
 mod set_up_site;
+mod start_panel_update;
 mod switch_server_agent;
 
 pub use check_live_release::CheckLiveRelease;
@@ -24,6 +25,7 @@ pub use revoke_database_access::RevokeDatabaseAccess;
 pub use run_deployment::RunDeployment;
 pub use server_upkeep::ServerUpkeep;
 pub use set_up_site::SetUpSite;
+pub use start_panel_update::StartPanelUpdate;
 pub use switch_server_agent::SwitchServerAgent;
 
 #[cfg(test)]
@@ -70,6 +72,7 @@ mod tests {
             CollectServerMetrics::options(),
             CheckSites::options(),
             FetchFavicon::options(),
+            StartPanelUpdate::options(),
         ] {
             assert_eq!(job.queue, Some("background"));
         }

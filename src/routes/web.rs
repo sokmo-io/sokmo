@@ -5,11 +5,12 @@ use laravel::rate_limit::Limit;
 
 use crate::http::handlers::{
     access_tokens, agents, audit_logs, confirmations, connections, deployments, github_settings, oauth, overview,
-    owner_setup, passkey_sessions, passkeys, project_switches, projects, remembered_devices, server_agents,
-    server_host_keys, server_maintenance, server_metric_limits, server_projects, server_provisions, server_root_keys,
-    servers, sessions, settings, site_deployments, site_environments, site_favicons, site_logs, site_queue,
-    site_restarts, site_rollbacks, site_setups, site_sources, site_ssh_keys, site_storage, sites, ssh_keys,
-    storage_connection_tests, storage_connections, team_switches, teams, two_factor, two_factor_challenges,
+    owner_setup, panel_releases, panel_updates, passkey_sessions, passkeys, project_switches, projects,
+    remembered_devices, server_agents, server_host_keys, server_maintenance, server_metric_limits, server_projects,
+    server_provisions, server_root_keys, servers, sessions, settings, site_deployments, site_environments,
+    site_favicons, site_logs, site_queue, site_restarts, site_rollbacks, site_setups, site_sources, site_ssh_keys,
+    site_storage, sites, ssh_keys, storage_connection_tests, storage_connections, team_switches, teams, two_factor,
+    two_factor_challenges,
 };
 use crate::http::handlers::{notification_channel_tests, notification_channels, notification_settings};
 use crate::http::middleware::require_confirmation;
@@ -58,6 +59,7 @@ pub fn routes(route: &mut Router) {
             route.post("/sites/{site}/environment/reveal", site_environments::reveals::store);
             route.post("/agents/tokens", access_tokens::store);
             route.post("/settings/ssh-keys", ssh_keys::store);
+            route.post("/settings/about/update", panel_updates::store);
             route.post("/settings/two-factor", two_factor::store);
             route.post("/settings/two-factor/confirm", two_factor::confirm);
             route
@@ -154,6 +156,15 @@ pub fn routes(route: &mut Router) {
         route.get("/settings/profile", settings::show);
         route.patch("/settings/profile", settings::update);
         route.get("/settings/about", settings::about::show);
+        route
+            .get("/settings/about/update", panel_updates::show)
+            .without_middleware::<crate::http::middleware::HandleInertiaRequests>();
+        route.delete("/settings/about/update", panel_updates::destroy);
+        route
+            .post("/settings/about/checks", panel_releases::store)
+            .middleware(Throttle::per_minute(5).bucket("panel-releases"));
+        route.put("/settings/about/checks", panel_releases::update);
+        route.post("/settings/about/dismissals", panel_releases::dismissals::store);
         route.get("/settings/team", teams::show);
         route.get("/settings/security", two_factor::show);
         route.delete(

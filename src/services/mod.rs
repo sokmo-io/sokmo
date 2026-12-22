@@ -5,6 +5,7 @@ pub mod github;
 pub mod health_report;
 pub mod oauth_clients;
 pub mod object_storage;
+pub mod panel_updater;
 pub mod passkeys;
 pub mod public_http;
 pub mod remote;

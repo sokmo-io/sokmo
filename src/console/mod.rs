@@ -1,10 +1,12 @@
 mod install;
 
+use laravel::container::Inject;
 use laravel::schedule::{self, Schedule};
 use laravel::time::ToSpan;
 
-use crate::actions::{builds, connect, favicons, health, metrics, recovery, retention};
+use crate::actions::{builds, connect, favicons, health, metrics, panel_updates, recovery, retention};
 use crate::jobs::CheckSites;
+use crate::services::panel_updater::PanelUpdater;
 
 #[schedule::tasks]
 fn schedule(schedule: &mut Schedule) {
@@ -27,6 +29,18 @@ fn schedule(schedule: &mut Schedule) {
         .name("panel.delete-old-history")
         .daily()
         .without_overlapping_for(1.hour());
+
+    schedule
+        .call(panel_updates::check_daily)
+        .name("panel.look-for-release")
+        .daily()
+        .without_overlapping_for(5.minutes());
+
+    schedule
+        .call(follow_panel_update)
+        .name("panel.follow-update")
+        .every_minute()
+        .without_overlapping_for(5.minutes());
 
     schedule
         .call(check_sites)
@@ -78,4 +92,9 @@ pub async fn recover_lost_runs() -> laravel::Result<()> {
         tracing::warn!(?recovered, "marked runs the panel lost track of as failed");
     }
     Ok(())
+}
+
+/// Starts a panel update that waits, and records one that ended.
+pub async fn follow_panel_update(updater: Inject<PanelUpdater>) -> laravel::Result<()> {
+    Box::pin(panel_updates::follow_up(&updater)).await
 }

@@ -1,9 +1,19 @@
-import { usePage } from '@inertiajs/react';
-import { Card, CardHeader } from '@/components/Card';
-import { SettingsLayout } from '@/layouts/SettingsLayout';
-import { FormLayout, Context } from '@/layouts/FormLayout';
+import { router, useForm, usePage } from '@inertiajs/react';
 
-export default function About() {
+import { Button } from '@/components/Button';
+import { Card, CardHeader } from '@/components/Card';
+import { FormAlert } from '@/components/FormAlert';
+import { NewReleaseCard, PanelUpdateCard, usePanelUpdate } from '@/components/PanelUpdate';
+import { StatusChip } from '@/components/SettingsNav';
+import { Switch } from '@/components/SiteSettingsFields';
+import { Time } from '@/components/Time';
+import { Context, FormLayout } from '@/layouts/FormLayout';
+import { SettingsLayout } from '@/layouts/SettingsLayout';
+import type { AboutPageProps, PanelUpdates } from '@/types/pages';
+
+const CHECKS = '/settings/about/checks';
+
+export default function About({ updates }: AboutPageProps) {
     const { panel_version } = usePage().props;
     return (
         <SettingsLayout title="About">
@@ -26,11 +36,84 @@ export default function About() {
                     </Context>
                 }
             >
-                <Card>
-                    <CardHeader title="Panel" icon="system" description="Running version" />
-                    <p className="p-4 font-mono text-ui">Sokmo v{panel_version}</p>
-                </Card>
+                {updates ? (
+                    <Updates updates={updates} />
+                ) : (
+                    <Card>
+                        <CardHeader title="Panel" icon="system" description="Running version" />
+                        <p className="p-4 font-mono text-ui">Sokmo v{panel_version}</p>
+                    </Card>
+                )}
             </FormLayout>
         </SettingsLayout>
+    );
+}
+
+function Updates({ updates }: { updates: PanelUpdates }) {
+    const { panel_version } = usePage().props;
+    const { update, active, away } = usePanelUpdate(updates.last);
+    const check = useForm({});
+    const { release } = updates;
+    // An older failure says nothing once a newer version is out or runs.
+    const failed = update?.status === 'failed' && update.to_version === release?.version;
+    return (
+        <>
+            {update && active && <PanelUpdateCard update={update} away={away} />}
+            {release && !active && (
+                <NewReleaseCard key={release.version} updates={{ ...updates, release }} failed={failed} />
+            )}
+            {update && failed && <PanelUpdateCard update={update} away={false} />}
+            <Card>
+                <CardHeader
+                    title="Panel"
+                    icon="system"
+                    actions={
+                        <Button
+                            size="sm"
+                            variant="default"
+                            onClick={() => check.post(CHECKS, { preserveScroll: true })}
+                            loading={check.processing}
+                            loadingText="Checking…"
+                            disabled={active}
+                        >
+                            Check now
+                        </Button>
+                    }
+                />
+                <div className="flex flex-col gap-4 px-4 pt-1 pb-4">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                        <span className="font-mono text-ui">Sokmo v{panel_version}</span>
+                        {active ? (
+                            <StatusChip tone="info">updating</StatusChip>
+                        ) : release ? (
+                            <StatusChip tone="info">{release.version} is ready</StatusChip>
+                        ) : (
+                            updates.checked_at && !updates.check_error && <StatusChip tone="ok">up to date</StatusChip>
+                        )}
+                        <span className="text-[12px] text-fg-muted sm:ml-auto">
+                            {updates.checked_at ? (
+                                <>
+                                    Checked <Time at={updates.checked_at} />
+                                </>
+                            ) : (
+                                'Not checked yet'
+                            )}
+                        </span>
+                    </div>
+                    {update?.status === 'succeeded' && update.finished_at && (
+                        <p className="text-[12.5px] text-fg-muted">
+                            Updated from {update.from_version} to {update.to_version} <Time at={update.finished_at} />.
+                        </p>
+                    )}
+                    <FormAlert messages={[updates.check_error]} />
+                    <Switch
+                        label="Look for a new version every day"
+                        description="Sokmo asks GitHub for its newest release. Nothing about your servers or sites is sent, and nothing installs by itself."
+                        checked={updates.check_daily}
+                        onChange={(check_daily) => router.put(CHECKS, { check_daily }, { preserveScroll: true })}
+                    />
+                </div>
+            </Card>
+        </>
     );
 }

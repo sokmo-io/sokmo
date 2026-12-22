@@ -22,6 +22,8 @@ interface ConfirmButtonProps {
     /** The confirm button's label while the request runs, e.g. "Rolling back…". */
     busyLabel?: string;
     onConfirm: () => void;
+    /** `primary` for an action that destroys nothing. */
+    confirmVariant?: ButtonVariant;
     icon?: IconSource;
     /** The picture in the dialog; defaults to the trigger's icon. */
     dialogIcon?: IconSource;
@@ -59,6 +61,7 @@ export function ConfirmButton({
     confirmLabel,
     busyLabel,
     onConfirm,
+    confirmVariant = 'destructive',
     icon,
     dialogIcon,
     variant = 'default',
@@ -135,7 +138,7 @@ export function ConfirmButton({
             >
                 <ActionBar cancel={() => setOpen(false)} busy={Boolean(busy)} focusCancel>
                     <Button
-                        variant="destructive"
+                        variant={confirmVariant}
                         onClick={confirm}
                         loading={Boolean(busy)}
                         loadingText={busyLabel ?? `${confirmLabel}…`}

@@ -24,7 +24,7 @@ const row = 'flex h-8 w-full items-center gap-2.5 rounded-md px-2 text-fg-2 hove
 
 export function AccountMenu({ user, rail, tip }: { user: AuthUser; rail: boolean; tip: object }) {
     const id = useId();
-    const { panel_version } = usePage().props;
+    const { panel_version, panel_release } = usePage().props;
     const menu = useRef<HTMLDivElement>(null);
     const close = () => menu.current?.hidePopover();
     return (
@@ -85,10 +85,11 @@ export function AccountMenu({ user, rail, tip }: { user: AuthUser; rail: boolean
                     <Link
                         href="/settings/about"
                         onClick={close}
-                        className="tap-compact shrink-0 rounded-md px-2 py-1 font-mono text-[11px] text-fg-muted hover:text-fg"
-                        aria-label={`About Sokmo v${panel_version}`}
+                        className="tap-compact inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 font-mono text-[11px] text-fg-muted hover:text-fg"
+                        aria-label={`About Sokmo v${panel_version}${panel_release ? `, ${panel_release} is ready` : ''}`}
                     >
-                        v{panel_version}
+                        {panel_release && <i aria-hidden="true" className="size-1.5 rounded-full bg-accent-fg" />}v
+                        {panel_version}
                     </Link>
                 </div>
             </div>

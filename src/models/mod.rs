@@ -8,6 +8,8 @@ mod health_check;
 mod oauth;
 mod owner_setup;
 pub use owner_setup::OwnerSetup;
+mod panel_update;
+pub use panel_update::{PanelRelease, PanelUpdate, PanelUpdateStatus};
 mod passkey;
 mod project;
 pub use project::{Project, ProjectPolicy};

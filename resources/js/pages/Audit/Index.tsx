@@ -119,6 +119,12 @@ const verbs: Record<string, Verb> = {
     'site.delete': verb('removed the site', 'remove the site'),
     'server.update': verb('changed the settings of', 'change the settings of'),
     'server.reboot_window': verb('changed the reboot window of', 'change the reboot window of'),
+    'panel.update': verb('updated Sokmo to', 'update Sokmo to'),
+    'panel.checks.on': { done: () => 'turned on the daily check for new versions', tried: () => 'turn on the check' },
+    'panel.checks.off': {
+        done: () => 'turned off the daily check for new versions',
+        tried: () => 'turn off the check',
+    },
     'agent.configure': verb('configured the agent on', 'configure the agent on'),
     'notification_channel.create': verb('added the notification channel', 'add the notification channel'),
     'notification_channel.update': verb('changed the notification channel', 'change the notification channel'),
@@ -226,6 +232,9 @@ function sentence(entry: AuditEntry): string {
     const kind = resultKind(entry.result);
     if (entry.action === 'project.renamed' && entry.meta?.previous_name) {
         return `renamed the project ${entry.meta.previous_name} to ${target}.`;
+    }
+    if (entry.action === 'panel.update' && entry.result === 'cancelled') {
+        return `cancelled the update of Sokmo to ${target}.`;
     }
     if (entry.action === 'server.moved' && entry.meta?.project) {
         return `moved the server ${target} to ${entry.meta.project}.`;
