@@ -48,32 +48,16 @@
 - Server roles: **App + database** on one machine, or separate **App** and **Database** servers on a private network.
 - CPU, memory and disk measured on every server, with an alert when a disk fills up.
 
-<p align="center">
-  <img src="docs/images/server.png" alt="A server page: CPU, memory, disk, load and uptime, with charts of the last 24 hours" width="900">
-</p>
-
 **Sites**
 - Pick a repository and branch from GitHub. The site's name, such as `shop-api`, also names its folder and services.
 - Every site has its own Unix user, memory limits, web service, queue workers, scheduler and database.
 - Tabs for **Logs** (live, for the web server, workers and scheduler), **Environment** (Config values you can reveal, Secrets that stay hidden), **Database** (size, tables and an SSH tunnel) and **Queue** (pending, running and failed jobs, with retry).
 - SSH access per site for team members, revoked from every server at once.
 
-<p align="center">
-  <img src="docs/images/sites.png" alt="The site list: nine sites with their status, recent health checks, response time, last deploy and server; one is down" width="900">
-</p>
-
-<p align="center">
-  <img src="docs/images/site.png" alt="A site page: the last 60 health checks, 90 days of uptime, a deploy that was rolled back, the releases, and the web, worker and scheduler processes" width="900">
-</p>
-
 **Deploys**
 - Push to deploy: GitHub Actions builds the release, and Sokmo deploys it through a GitHub App after checking the artifact's digest.
 - Each deploy is a timeline of steps with live output, a health check and an automatic rollback.
 - Deploy, roll back or restart by hand, from a desktop or a phone.
-
-<p align="center">
-  <img src="docs/images/phone.png" alt="Sokmo on a phone: the site list, a deploy that was rolled back, and a server page" width="900">
-</p>
 
 **Agents (MCP)**
 - Read, Deploy and Admin access, by OAuth sign-in or an access token.
