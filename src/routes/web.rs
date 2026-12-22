@@ -12,6 +12,7 @@ use crate::http::handlers::{
     site_storage, sites, ssh_keys, storage_connection_tests, storage_connections, team_invitations, team_members,
     team_switches, teams, two_factor, two_factor_challenges,
 };
+use crate::http::handlers::{incident_notes, incidents, status_page_publications, status_pages};
 use crate::http::handlers::{notification_channel_tests, notification_channels, notification_settings};
 use crate::http::middleware::require_confirmation;
 
@@ -240,6 +241,29 @@ pub fn routes(route: &mut Router) {
         route.post(
             "/notifications/channels/{channel}/test",
             notification_channel_tests::store,
+        );
+
+        route.get("/status-pages", status_pages::index);
+        route.get("/status-pages/create", status_pages::create);
+        route.post("/status-pages", status_pages::store);
+        route
+            .post("/status-pages/preview", status_pages::previews::store)
+            .middleware(Throttle::per_minute(60).bucket("status-page-previews"));
+        route.get("/status-pages/{status_page}", status_pages::show);
+        route.get("/status-pages/{status_page}/edit", status_pages::edit);
+        route.put("/status-pages/{status_page}", status_pages::update);
+        route.delete("/status-pages/{status_page}", status_pages::destroy);
+        route.put(
+            "/status-pages/{status_page}/publication",
+            status_page_publications::update,
+        );
+        route.post("/status-pages/{status_page}/incidents", incidents::store);
+        route.put("/incidents/{site_incident}", incidents::update);
+        route.delete("/incidents/{site_incident}", incidents::destroy);
+        route.post("/incidents/{site_incident}/notes", incident_notes::store);
+        route.put(
+            "/incidents/{site_incident}/notes/{incident_note}",
+            incident_notes::update,
         );
     });
 
