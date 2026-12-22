@@ -11,6 +11,7 @@ use laravel::validation::invalid;
 use serde::Serialize;
 
 use crate::actions::droplets::STALLED_MINUTES;
+use crate::actions::updates::ServerUpdates;
 use crate::actions::{connect, server_removal};
 use crate::config::sokmo::Sokmo;
 use crate::http::changes::Changes;
@@ -373,6 +374,11 @@ pub async fn show(
     };
 
     let metrics = ServerMetrics::for_server(server.id).await?;
+    let updates = if server.status == ServerStatus::Ready {
+        Some(Box::pin(ServerUpdates::for_server(&server)).await?)
+    } else {
+        None
+    };
     let panel_ip_missing = config.panel_ip().is_none();
     let can_manage = user.can(ServerPolicy::provision, &server).await?;
 
@@ -491,6 +497,9 @@ pub async fn show(
             }
             if let Some(metrics) = &metrics {
                 metrics,
+            }
+            if let Some(updates) = &updates {
+                updates,
             }
             panel_ip_missing,
             can_manage,

@@ -20,6 +20,7 @@ mod release;
 mod remembered_device;
 mod server;
 mod server_metric;
+mod server_update;
 mod site;
 mod site_database;
 mod site_favicon;
@@ -53,6 +54,7 @@ pub use server::{
 };
 pub(crate) use server_metric::MetricAlert;
 pub use server_metric::{METRICS_KEPT_DAYS, MetricAlerts, MetricLimits, ServerMetric};
+pub use server_update::ServerUpdate;
 pub use site::{Runtime, SetupStatus, Site, SiteFactory, SitePolicy, SiteStatus, environment_key};
 pub use site_database::SiteDatabase;
 pub use site_favicon::{FaviconVersion, SiteFavicon};

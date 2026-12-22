@@ -33,3 +33,4 @@ pub mod status_report;
 pub mod storage;
 pub mod team_invitations;
 pub mod team_members;
+pub mod updates;

@@ -105,6 +105,25 @@ select servers.id, now() at time zone 'utc' - n * interval '5 minutes', 51539607
     E'linux-image-6.17.0-35-generic\nlibssl3t64\nsystemd', '6.17.0-35-generic', 143, 27, 12, 7776000
 from servers, generate_series(0, 287) n where servers.status = 'ready';
 
+update servers set ssh_user = 'sokmo', agent_version = '0.13.0' where id in (select id from long_server);
+insert into server_updates (server_id, report, answered_at, created_at, updated_at)
+select s.id, jsonb_build_object('now', clock.now,
+    'sources', jsonb_build_array(
+        jsonb_build_object('kind', 'ubuntu', 'name', 'security.ubuntu.com', 'read_at', clock.now - 2400, 'problem', null),
+        jsonb_build_object('kind', 'other', 'name', 'packages-mirror.eu-central.acme-logistics.example.com',
+            'read_at', clock.now - 900000, 'problem', 'missing')),
+    'waiting', '[{"kind": "php", "program": "8.4", "release": "8.4.29", "packages": 14},
+        {"kind": "php", "program": "8.5", "release": "8.5.14", "packages": 13},
+        {"kind": "postgresql", "program": "18", "release": "18.8", "packages": 2},
+        {"kind": "ubuntu_security", "packages": 127}, {"kind": "kernel", "packages": 3}, {"kind": "other", "packages": 143}]'::jsonb,
+    'old_files', (select jsonb_agg(jsonb_build_object('kind', case when id % 2 = 0 then 'php_site' else 'site' end, 'site', id,
+        'php', id % 4 = 0)) from sites where server_id = s.id)
+        || '[{"kind": "postgresql", "unit": "postgresql@18-main.service"}, {"kind": "server", "unit": "dbus.service"},
+        {"kind": "service", "unit": "acme-logistics-warehouse-label-printer-connection.service"},
+        {"kind": "service", "unit": "redis-server.service"}]'::jsonb),
+    now() at time zone 'utc', now() at time zone 'utc', now() at time zone 'utc'
+from long_server s, lateral (select extract(epoch from now())::bigint as now) clock;
+
 insert into audit_logs (team_id, actor_type, actor_name, action, target, result, meta, created_at, updated_at)
 select team_id, 'user', 'Alexandra Featherstone-Richardson', 'environment.update',
     'customer-support-portal.eu-central.staging.acme-logistics.example.com', 'succeeded',

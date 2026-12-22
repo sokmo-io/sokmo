@@ -497,6 +497,7 @@ fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<re
         ),
     );
     report.step("PHP source", crate::php::configure(host));
+    report.step("updates", crate::updates::configure(host));
     if role.needs("caddy") {
         report.step("Caddy", tune_caddy(host));
         report.step(

@@ -25,6 +25,15 @@ start with your words first. The menu next to a site's name lists the sites of t
 more there are. With more than ten sites, the site filter on Deploys is a field you type in. Search in the Diary also
 finds a site by its name.
 
+The server page says truthfully which updates wait: PHP and PostgreSQL with their versions, Ubuntu security fixes and the
+kernel, and when the server last looked. "Up to date" now needs a good look at every package source in the last 48
+hours. If a source cannot be read, the page names it and the reason, and says "not known". It also names what still
+uses files from before an update. PHP sites get the new files by themselves without losing a request, for libraries
+such as OpenSSL too. Rust and Go sites and PostgreSQL are named and never restarted by surprise. "Restart" on the
+server page now does it from Sokmo, without SSH. The Servers list shows a short note only when there is something to
+say. This needs sokmo-agent 0.13.0, which servers install by themselves within a day; until then the page says what it
+does not know.
+
 See which Rust or Go version built a release: on the deploy page, on the site page for the live release, before a rollback
 and over MCP. The build workflow now writes it into the release. Workflows you already use keep working and show no
 version until you add one line. See [Rust, Go and PHP versions](docs/build-versions.md), which also says how to pin and
@@ -377,6 +386,18 @@ is older than the version it needs and records each update in the Diary.
 - `unit <id> reload web` gives a PHP site new processes without losing a request. `restart environment` does the same
   for its web server.
 - Installing a PHP version also installs Ubuntu's `acl` package.
+- `updates status` says which updates wait, by origin, when each package source was last read without an error, and
+  what still runs files that an update replaced. It changes nothing.
+- `sokmo-updates.timer` looks every 3 hours, at a minute that stays the same on one server. A look waits for apt's own
+  daily work and installs nothing.
+- After every update, PHP sites that use any replaced file under `/usr`, such as OpenSSL, are reloaded, and their
+  workers restarted. Before, only PHP's own files and `libpcre2` counted. The hook moved from `54sokmo-php` to
+  `55sokmo-updates`; the older one works until PHP is installed again.
+- `updates restart` also restarts other services on old files. It never touches PostgreSQL, a Rust or Go site, or
+  services that must wait for a restart of the server.
+- `postgres restart` also works when PostgreSQL runs replaced files.
+- `php refresh` still works and is now `updates refresh`.
+- Purging the package also removes the timer and the hook.
 - The files of Rust and Go sites did not change.
 
 ### 0.12.0 — 2026-12-22

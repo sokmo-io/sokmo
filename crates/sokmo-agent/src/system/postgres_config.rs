@@ -192,7 +192,10 @@ pub fn pending(host: &impl Host) -> Result<bool> {
 
 pub fn restart(host: &impl Host) -> Result<()> {
     let v = version(host)?;
-    ensure!(pending(host)?, "No PostgreSQL restart pending");
+    ensure!(
+        pending(host)? || crate::updates::postgres_is_old(host).unwrap_or(false),
+        "No PostgreSQL restart pending"
+    );
     ensure!(check(host, &v)?, OVERRIDDEN);
     host.exec("/usr/bin/pg_ctlcluster", &[&v, "main", "restart"])?;
     ensure!(!pending(host)?, "PostgreSQL still requires a restart");

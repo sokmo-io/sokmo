@@ -15,7 +15,6 @@ struct Server {
     own_fpm: Cell<&'static str>,
     fingerprint: Cell<&'static str>,
     units: Cell<&'static str>,
-    main_pid: Cell<&'static str>,
     also_removed: Cell<&'static str>,
     /// Another program holds a lock for this many attempts.
     busy: Cell<u32>,
@@ -69,11 +68,6 @@ impl Host for Server {
             (SYSTEMCTL, "is-enabled") => if self.masked.get() { "masked\n" } else { "enabled\n" }.into(),
             (SYSTEMCTL, "mask" | "unmask") => {
                 self.masked.set(args[0] == "mask");
-                String::new()
-            }
-            (SYSTEMCTL, "show") => self.main_pid.get().into(),
-            (SYSTEMCTL, "reload" | "--no-block") => {
-                ensure!(self.broken.get() != "reload", "no reload");
                 String::new()
             }
             ("/usr/bin/dpkg-query", _) => self
@@ -142,7 +136,6 @@ impl Fixture {
                 own_fpm: Cell::new("inactive\n"),
                 fingerprint: Cell::new(FINGERPRINT),
                 units: Cell::new(""),
-                main_pid: Cell::new("0"),
                 also_removed: Cell::new(""),
                 busy: Cell::new(0),
                 broken: Cell::new(""),
@@ -217,10 +210,7 @@ fn the_files_are_exactly_these() {
     let lines: Vec<_> = apt.1.lines().collect();
     assert_eq!(
         lines[1..],
-        [
-            r#"Unattended-Upgrade::Origins-Pattern { "origin=deb.sury.org,codename=${distro_codename}"; };"#,
-            r#"DPkg::Post-Invoke { "if [ -x /usr/sbin/sokmo-agent ]; then /usr/bin/systemd-run --quiet --no-block --collect /usr/sbin/sokmo-agent php refresh </dev/null >/dev/null 2>&1 || true; fi"; };"#,
-        ]
+        [r#"Unattended-Upgrade::Origins-Pattern { "origin=deb.sury.org,codename=${distro_codename}"; };"#,]
     );
 }
 
@@ -393,73 +383,17 @@ fn a_used_version_is_not_removed() {
 }
 
 #[test]
-fn deleted_files_show_that_a_process_is_old() {
-    let read = |files: &[&str]| {
-        let maps: String = files
-            .iter()
-            .map(|file| format!("7f-7f r-xp 0 fc:01 1  {file}\n"))
-            .collect();
-        Process::read(1, &maps).map(|process| (process.version, process.stale))
-    };
-    let fpm = "/usr/sbin/php-fpm8.4";
-    assert_eq!(read(&["/usr/bin/caddy", "/usr/lib/php/20240924/redis.so"]), None);
-    assert_eq!(read(&["/home/shop/shop/current/php8.4"]), None);
-    assert_eq!(read(&["/usr/lib/apache2/modules/libphp8.4.so"]), Some((NOW, false)));
-    // OPcache's shared memory, and a file of the app.
-    let memory = [
-        "/dev/zero (deleted)",
-        "/tmp/.ZendSem.x (deleted)",
-        "/home/shop/x.so (deleted)",
-    ];
-    assert_eq!(read(&[&[fpm], &memory[..]].concat()), Some((NOW, false)));
-    assert_eq!(read(&["/usr/sbin/php-fpm8.4 (deleted)"]), Some((NOW, true)));
-    for old in [
-        "/usr/lib/php/20240924/mbstring.so (deleted)",
-        "/usr/lib/x86_64-linux-gnu/libpcre2-8.so.0.15.0 (deleted)",
+fn a_process_uses_a_version_also_after_its_files_were_replaced() {
+    let read = |file: &str| running(&format!("7f-7f r-xp 0 fc:01 1  {file}\n"));
+    for file in [
+        "/usr/sbin/php-fpm8.4",
+        "/usr/bin/php8.4 (deleted)",
+        "/usr/lib/apache2/modules/libphp8.4.so",
     ] {
-        assert_eq!(read(&[fpm, old]), Some((NOW, true)), "{old}");
+        assert_eq!(read(file), Some(NOW), "{file}");
     }
-}
-
-#[test]
-fn a_refresh_reloads_sites_and_restarts_workers_and_nothing_else() {
-    let old = &["/usr/sbin/php-fpm8.4 (deleted)"][..];
-    let slice = "sokmo.slice/sokmo-sites.slice";
-    for (unit, main, expected) in [
-        ("shop-web.service", "50", Some("reload shop-web.service")),
-        (
-            "shop-worker@2.service",
-            "50",
-            Some("--no-block restart shop-worker@2.service"),
-        ),
-        ("shop-scheduler.service", "50", None),
-        // Only an old child is left, or a site in another language started PHP.
-        ("shop-web.service", "51", None),
-    ] {
-        let fixture = Fixture::new();
-        fixture.server.main_pid.set(main);
-        fixture.process(50, &format!("{slice}/{unit}"), old);
-        fixture.php().refresh().unwrap();
-        let calls: Vec<_> = fixture
-            .calls()
-            .into_iter()
-            .filter(|call| !call.contains(" show "))
-            .collect();
-        let expected: Vec<_> = expected.iter().map(|call| format!("{SYSTEMCTL} {call}")).collect();
-        assert_eq!(calls, expected, "{unit} {main}");
-    }
-
-    let fixture = Fixture::new();
-    fixture.process(50, &format!("{slice}/shop-web.service"), &["/usr/sbin/php-fpm8.4"]);
-    fixture.process(51, "system.slice/php-daemon.service", old);
-    fixture.process(52, "user.slice/session-1.scope", old);
-    fixture.php().refresh().unwrap();
-    assert!(fixture.calls().is_empty());
-
-    fixture.process(50, &format!("{slice}/shop-web.service"), old);
-    fixture.server.main_pid.set("50\n");
-    fixture.server.broken.set("reload");
-    assert!(fixture.php().refresh().is_err());
+    assert_eq!(read("/usr/lib/php/20240924/redis.so"), None);
+    assert_eq!(read("/home/shop/shop/current/php8.4"), None);
 }
 
 #[test]
