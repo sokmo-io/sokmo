@@ -20,6 +20,7 @@ use sokmo_engine::job::{
 
 use crate::SYSTEMCTL;
 use crate::host::{self, Host, System, private_dir};
+use crate::php::{self, Php};
 use crate::remote_db::query;
 use crate::system::postgres_config::version;
 
@@ -30,6 +31,8 @@ const LOCK: &str = "/run/sokmo-jobs.lock";
 const KEEP: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const HANDOVER: Duration = Duration::from_secs(15);
 const PROGRESS: Duration = Duration::from_secs(5);
+/// Far below the time limit of such a job, so it can still do its work after the wait.
+const APT_WAIT: Duration = Duration::from_secs(10 * 60);
 
 /// `finish` is called by units an older version started, so its arguments must not change.
 pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
@@ -138,15 +141,22 @@ impl<H: Host> Jobs<'_, H> {
         let request = self.receive(id)?;
         let mut status = self.read(id)?.context("Unknown job")?;
         ensure!(status.state == JobState::Running, "The job has ended");
-        status.step = JobStep::Dumping;
+        status.step = match request.work {
+            JobWork::MeasureDump { .. } => JobStep::Dumping,
+            JobWork::InstallPhp { .. } => JobStep::Installing,
+            JobWork::RemovePhp { .. } => JobStep::Removing,
+        };
         self.write(&mut status)?;
-        let JobWork::MeasureDump { database } = &request.work;
-        let problem = match version(self.host) {
-            Ok(version) => dump(pg_dump(&version, &database.name), |bytes| {
-                status.bytes = bytes;
-                self.write(&mut status)
-            })?,
-            Err(_) => Some(JobProblem::DumpFailed),
+        let problem = match &request.work {
+            JobWork::MeasureDump { database } => match version(self.host) {
+                Ok(version) => dump(pg_dump(&version, &database.name), |bytes| {
+                    status.bytes = bytes;
+                    self.write(&mut status)
+                })?,
+                Err(_) => Some(JobProblem::DumpFailed),
+            },
+            JobWork::InstallPhp { version } => problem(Php::new(self.host, APT_WAIT).install(*version))?,
+            JobWork::RemovePhp { version } => problem(Php::new(self.host, APT_WAIT).remove(*version))?,
         };
         let state = if problem.is_some() {
             JobState::Failed
@@ -164,6 +174,10 @@ impl<H: Host> Jobs<'_, H> {
         };
         if status.state != JobState::Running {
             return Ok(());
+        }
+        if status.kind.changes_packages() {
+            // The result matters more than the repair, which the next PHP job tries again.
+            let _ = Php::new(self.host, Duration::ZERO).repair();
         }
         self.cut_off(
             &mut status,
@@ -221,9 +235,11 @@ impl<H: Host> Jobs<'_, H> {
         Ok(None)
     }
 
-    /// The same mark that guards a site's database everywhere else.
     fn check(&self, work: &JobWork) -> Result<()> {
-        let JobWork::MeasureDump { database } = work;
+        let JobWork::MeasureDump { database } = work else {
+            return php::supported(self.host);
+        };
+        // The same mark that guards a site's database everywhere else.
         let (name, owner) = (&database.name, &database.owner);
         let sql = format!(
             "SELECT count(*) FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba \
@@ -320,6 +336,14 @@ impl<H: Host> Jobs<'_, H> {
     }
 }
 
+/// The reason a PHP job failed. Any other error means that it was stopped from outside.
+fn problem(result: Result<()>) -> Result<Option<JobProblem>> {
+    match result {
+        Ok(()) => Ok(None),
+        Err(error) => Ok(Some(error.downcast()?)),
+    }
+}
+
 fn now() -> Duration {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()
 }
@@ -342,7 +366,6 @@ fn unit_args(request: &JobRequest, dir: &Path) -> Vec<String> {
         [
             format!("ExecStopPost=/usr/sbin/sokmo-agent job finish {id} ${{SERVICE_RESULT}}"),
             format!("RuntimeMaxSec={}", limits.seconds),
-            "TimeoutStopSec=20".into(),
             format!("MemoryMax={}M", limits.memory_mib),
             "MemorySwapMax=0".into(),
             // All at once, so nothing is left to report the wrong reason.
@@ -350,10 +373,6 @@ fn unit_args(request: &JobRequest, dir: &Path) -> Vec<String> {
             format!("LimitFSIZE={}M", limits.file_mib),
             // A core file would hold the request and data.
             "LimitCORE=0".into(),
-            "TasksMax=32".into(),
-            "ProtectSystem=strict".into(),
-            format!("ReadWritePaths={}", dir.display()),
-            "ProtectHome=yes".into(),
             "Nice=10".into(),
             "CPUWeight=20".into(),
             "IOWeight=20".into(),
@@ -363,6 +382,24 @@ fn unit_args(request: &JobRequest, dir: &Path) -> Vec<String> {
             // At shutdown the job ends first, so it is not reported as a PostgreSQL error.
             "After=postgresql.service".into(),
         ]
+        .into_iter()
+        .chain(if request.work.kind().changes_packages() {
+            // apt gets the same rights as from unattended-upgrades: packages write everywhere and
+            // run their own scripts. Only the agent hears of a stop, and lets dpkg finish.
+            vec![
+                "KillMode=mixed".into(),
+                "TimeoutStopSec=600".into(),
+                "TasksMax=512".into(),
+            ]
+        } else {
+            vec![
+                "TimeoutStopSec=20".into(),
+                "TasksMax=32".into(),
+                "ProtectSystem=strict".into(),
+                format!("ReadWritePaths={}", dir.display()),
+                "ProtectHome=yes".into(),
+            ]
+        })
         .map(|property: String| format!("--property={property}")),
     );
     args.extend(["/usr/sbin/sokmo-agent", "job", "run", id].map(String::from));

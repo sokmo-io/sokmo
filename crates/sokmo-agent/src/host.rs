@@ -97,6 +97,26 @@ pub trait Host {
     fn exec(&self, program: &str, args: &[&str]) -> Result<String> {
         self.run(program, args, &[], &[0])
     }
+
+    /// Runs apt or dpkg without questions. Returns whether it ended well, and its errors in English.
+    fn packages(&self, program: &str, args: &[&str]) -> Result<(bool, String)> {
+        let output = Command::new(program)
+            .args(args)
+            .env("LC_ALL", "C.UTF-8")
+            .env("DEBIAN_FRONTEND", "noninteractive")
+            .env("UCF_FORCE_CONFFOLD", "1")
+            // Only list services that use old libraries. The next automatic update restarts them.
+            .env("NEEDRESTART_MODE", "l")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .with_context(|| format!("starting {program}"))?;
+        Ok((
+            output.status.success(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        ))
+    }
 }
 
 pub struct System;

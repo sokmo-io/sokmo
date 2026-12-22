@@ -313,6 +313,13 @@ is older than the version it needs and records each update in the Diary.
 - An ID runs once, a server runs one job at a time, and systemd holds each job to its limits of time, memory and
   file size. The state files hold only numbers and fixed words, and are removed after 7 days.
 - needrestart leaves running jobs alone.
+- Two more kinds of job install and remove a PHP version: 8.3, 8.4, 8.5 or 8.6, beside each other, on Ubuntu 24.04
+  and 26.04. The packages come from packages.sury.org. The agent carries that source's key, and an apt pin lets in
+  only PHP and the `libpcre2` it needs. The packages' own FPM service never starts. An install that was cut off can
+  run again, a stop waits until dpkg is done, and a version that something uses is not removed.
+- `php status` lists the installed versions, the sites on each and whether one is in use.
+- unattended-upgrades keeps PHP current. After each update, `php refresh` reloads sites and restarts workers that
+  still run replaced files. Nothing about PHP is set up until the first install.
 
 ### 0.10.0 — 2026-12-22
 

@@ -340,7 +340,7 @@ pub fn change<'a>(
     install_files(host, files, |changed| if changed { apply() } else { Ok(()) })
 }
 
-fn install_files<'a>(
+pub(crate) fn install_files<'a>(
     host: &impl Host,
     files: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
     apply: impl FnOnce(bool) -> Result<()>,
@@ -496,6 +496,7 @@ fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<re
             },
         ),
     );
+    report.step("PHP source", crate::php::configure(host));
     if role.needs("caddy") {
         report.step("Caddy", tune_caddy(host));
         report.step(

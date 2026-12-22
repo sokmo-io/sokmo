@@ -11,6 +11,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{DatabaseIdentity, HELPER};
+use crate::php::PhpVersion;
 use crate::{RemoteCommand, ValidationError};
 
 /// The first sokmo-agent that runs jobs. An older one answers "Unknown operation".
@@ -41,6 +42,16 @@ pub enum JobWork {
         /// The site's database on this server.
         database: DatabaseIdentity,
     },
+    /// Install a PHP version, or repair it. Does nothing when it is complete.
+    InstallPhp {
+        /// The version to have afterwards.
+        version: PhpVersion,
+    },
+    /// Remove a PHP version that nothing uses.
+    RemovePhp {
+        /// The version to remove.
+        version: PhpVersion,
+    },
 }
 
 /// The kind of a job, without its settings.
@@ -49,6 +60,17 @@ pub enum JobWork {
 pub enum JobKind {
     /// See [`JobWork::MeasureDump`].
     MeasureDump,
+    /// See [`JobWork::InstallPhp`].
+    InstallPhp,
+    /// See [`JobWork::RemovePhp`].
+    RemovePhp,
+}
+
+impl JobKind {
+    /// Whether it runs apt. Such a job needs the whole system, and a stop waits until dpkg is done.
+    pub fn changes_packages(self) -> bool {
+        matches!(self, Self::InstallPhp | Self::RemovePhp)
+    }
 }
 
 impl JobWork {
@@ -56,6 +78,8 @@ impl JobWork {
     pub fn kind(&self) -> JobKind {
         match self {
             Self::MeasureDump { .. } => JobKind::MeasureDump,
+            Self::InstallPhp { .. } => JobKind::InstallPhp,
+            Self::RemovePhp { .. } => JobKind::RemovePhp,
         }
     }
 }
@@ -68,7 +92,8 @@ pub struct JobLimits {
     pub seconds: u32,
     /// Memory for all its processes together. PostgreSQL's own processes are not part of the job.
     pub memory_mib: u32,
-    /// The largest file it may write. It can only write in the agent's job folder.
+    /// The largest file it may write. Only a job that changes packages can write outside the
+    /// agent's job folder.
     pub file_mib: u32,
 }
 
@@ -78,6 +103,13 @@ impl JobLimits {
         seconds: 6 * 60 * 60,
         memory_mib: 512,
         file_mib: 1,
+    };
+
+    /// For apt, which can first wait 10 minutes for another program that uses it.
+    pub const PACKAGES: Self = Self {
+        seconds: 30 * 60,
+        memory_mib: 1024,
+        file_mib: 1024,
     };
 }
 
@@ -89,13 +121,22 @@ impl JobRequest {
             memory_mib,
             file_mib,
         } = self.limits;
-        let JobWork::MeasureDump { database } = &self.work;
+        let work = match &self.work {
+            JobWork::MeasureDump { database } => {
+                crate::database::is_identifier(&database.name) && crate::database::valid_owner(&database.owner)
+            }
+            // A limit that is reached while dpkg works leaves apt broken.
+            JobWork::InstallPhp { .. } | JobWork::RemovePhp { .. } => {
+                seconds >= JobLimits::PACKAGES.seconds
+                    && memory_mib >= JobLimits::PACKAGES.memory_mib
+                    && file_mib >= JobLimits::PACKAGES.file_mib
+            }
+        };
         let valid = job_id_time(&self.id).is_some()
             && (60..=24 * 60 * 60).contains(&seconds)
             && (64..=4096).contains(&memory_mib)
             && (1..=1024).contains(&file_mib)
-            && crate::database::is_identifier(&database.name)
-            && crate::database::valid_owner(&database.owner);
+            && work;
         if valid { Ok(()) } else { Err(ValidationError::Job) }
     }
 }
@@ -136,6 +177,10 @@ pub enum JobStep {
     Starting,
     /// Reading from `pg_dump`.
     Dumping,
+    /// Adding packages, or waiting for another program that uses apt.
+    Installing,
+    /// Removing packages, or waiting for another program that uses apt.
+    Removing,
 }
 
 /// Why a job failed. A fixed list: error text from other programs can hold names and data.
@@ -148,6 +193,18 @@ pub enum JobProblem {
     DumpFailed,
     /// Another session held a lock on a table for too long.
     TableLocked,
+    /// The built-in key of the PHP packages is not the expected one. Nothing was changed.
+    WrongKey,
+    /// apt cannot read the source of the PHP packages.
+    PackageSource,
+    /// Another program used apt for too long.
+    PackagesBusy,
+    /// apt or dpkg ended with an error, or PHP does not start.
+    PackagesFailed,
+    /// Something uses the PHP version, so it stays as it is.
+    PhpInUse,
+    /// apt would remove other packages too, so nothing was removed.
+    OtherPackages,
     /// It reached [`JobLimits::seconds`].
     TimeLimit,
     /// It reached [`JobLimits::memory_mib`].
@@ -163,12 +220,31 @@ impl JobProblem {
             Self::NotStarted => "The server could not start the job.",
             Self::DumpFailed => "pg_dump stopped with an error. Check that PostgreSQL is running.",
             Self::TableLocked => "A table stayed locked by another session, such as a migration.",
+            Self::WrongKey => "The signing key for the PHP packages is not the expected one. Nothing was changed.",
+            Self::PackageSource => {
+                "The server could not read packages.sury.org. Check its internet connection, and that no other \
+                 source for PHP is set up."
+            }
+            Self::PackagesBusy => "Another program is installing packages on the server. Try again when it is done.",
+            Self::PackagesFailed => {
+                "apt stopped with an error. See /var/log/apt/term.log on the server, then try again."
+            }
+            Self::PhpInUse => "A service or a running process on the server uses this PHP version.",
+            Self::OtherPackages => "Other packages on the server need this PHP version. Nothing was removed.",
             Self::TimeLimit => "It took longer than its time limit.",
             Self::MemoryLimit => "It needed more memory than its limit.",
             Self::Interrupted => "It was cut off, for example by a server restart.",
         }
     }
 }
+
+impl std::fmt::Display for JobProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl std::error::Error for JobProblem {}
 
 /// What the agent keeps and reports about a job.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,7 +309,8 @@ pub fn status(id: &str) -> Result<RemoteCommand, ValidationError> {
     about("status", id, 30)
 }
 
-/// Stops a job and waits until it ended. A job that already ended keeps its result.
+/// Stops a job and waits until it ended. A job that already ended keeps its result, and one that
+/// is changing packages finishes that first.
 pub fn stop(id: &str) -> Result<RemoteCommand, ValidationError> {
     about("stop", id, 90)
 }
@@ -305,13 +382,51 @@ mod tests {
         assert!(change(|r| r.limits.memory_mib = 0));
         assert!(change(|r| r.limits.file_mib = 1025));
         assert!(change(|r| {
-            let JobWork::MeasureDump { database } = &mut r.work;
-            database.name = "shop host=203.0.113.9".into();
+            r.work = JobWork::MeasureDump {
+                database: DatabaseIdentity {
+                    name: "shop host=203.0.113.9".into(),
+                    owner: "owner-1".into(),
+                },
+            };
         }));
         assert!(change(|r| {
-            let JobWork::MeasureDump { database } = &mut r.work;
-            database.owner = "'".into();
+            r.work = JobWork::MeasureDump {
+                database: DatabaseIdentity {
+                    name: "shop".into(),
+                    owner: "'".into(),
+                },
+            };
         }));
+    }
+
+    #[test]
+    fn a_php_job_names_a_known_version_and_has_room_to_finish() {
+        let install = JobRequest {
+            work: JobWork::InstallPhp {
+                version: PhpVersion::V8_4,
+            },
+            limits: JobLimits::PACKAGES,
+            ..request()
+        };
+        let sent = String::from_utf8(start(&install).unwrap().stdin.unwrap()).unwrap();
+        assert!(
+            sent.contains(r#""work":{"kind":"install_php","version":"8.4"}"#),
+            "{sent}"
+        );
+        for bad in ["8.2", "8.4-fpm", "../8.4"] {
+            assert!(serde_json::from_str::<JobRequest>(&sent.replace("8.4", bad)).is_err());
+        }
+        let smaller: [fn(&mut JobLimits); 3] = [
+            |limits| limits.seconds -= 1,
+            |limits| limits.memory_mib -= 1,
+            |limits| limits.file_mib -= 1,
+        ];
+        for edit in smaller {
+            let mut request = install.clone();
+            edit(&mut request.limits);
+            assert!(start(&request).is_err());
+        }
+        assert!(install.work.kind().changes_packages() && !request().work.kind().changes_packages());
     }
 
     #[test]
