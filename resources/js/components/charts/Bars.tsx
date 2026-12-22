@@ -1,11 +1,17 @@
+import { useRef } from 'react';
+
 import { cn } from '@/lib/cn';
 import { formatNumber } from '@/lib/format';
 
 import { Tooltip } from '../Tooltip';
 
+import { niceTop } from './domain';
+import { useMorph, type Frame, type Series } from './morph';
 import { useScrub } from './Scrub';
 
 export interface BarDatum {
+    /** What the bar stands for (a day, a check), so that it is the same bar when the data changes. */
+    id?: string | number;
     label: string;
     /** Segments bottom to top. */
     parts: Array<{ value: number; tone: 'ok' | 'bad' | 'warn' | 'info' | 'neutral'; name: string; display?: string }>;
@@ -23,6 +29,32 @@ const fill: Record<string, string> = {
     neutral: 'var(--color-fg-muted)',
 };
 
+const total = (bar: BarDatum) => bar.parts.reduce((sum, part) => sum + part.value, 0);
+
+const series: Series<BarDatum> = {
+    key: (bar) => bar.id,
+    blend: (from, to, k) => ({
+        ...to,
+        parts: to.parts.map((part, i) => {
+            const before = from.parts[i]?.value ?? 0;
+            return { ...part, value: before + (part.value - before) * k };
+        }),
+    }),
+};
+
+function sameBars(a: Frame<BarDatum>, b: Frame<BarDatum>): boolean {
+    return (
+        a.items.length === b.items.length &&
+        a.scale[0] === b.scale[0] &&
+        a.items.every(
+            (bar, i) =>
+                bar.id === b.items[i].id &&
+                bar.parts.length === b.items[i].parts.length &&
+                bar.parts.every((part, k) => part.value === b.items[i].parts[k].value),
+        )
+    );
+}
+
 export function Bars({
     data,
     label,
@@ -32,6 +64,7 @@ export function Bars({
     className,
     gap = 3,
     barMax,
+    range = '',
 }: {
     data: BarDatum[];
     label: string;
@@ -42,6 +75,8 @@ export function Bars({
     gap?: number;
     /** The widest a bar may get, in px (few bars stay slim). */
     barMax?: number;
+    /** The range on show. The scale fits the data again when it changes. */
+    range?: string;
 }) {
     const { hover, setHover, controls } = useScrub(data.length, label, (i) => {
         const d = data[i];
@@ -49,7 +84,19 @@ export function Bars({
             .filter(Boolean)
             .join(', ');
     });
-    const max = Math.max(1, ...data.map((d) => (d.fullHeight ? 0 : d.parts.reduce((sum, p) => sum + p.value, 0))));
+    const held = useRef<{ range: string; top: number } | null>(null);
+    const top = niceTop(
+        Math.max(0, ...data.map((bar) => (bar.fullHeight ? 0 : total(bar)))),
+        held.current?.range === range ? held.current.top : null,
+    );
+    held.current = { range, top };
+    const { frame, place, moving } = useMorph(
+        { items: data, start: 0, end: data.length, scale: [top] },
+        series,
+        sameBars,
+    );
+    const slots = Math.max(frame.end - frame.start, 1);
+    const max = frame.scale[0];
 
     const hd = hover !== null ? data[hover] : null;
 
@@ -65,33 +112,46 @@ export function Bars({
                     setHover(Math.max(0, Math.min(index, data.length - 1)));
                 }}
                 className="relative flex touch-pan-y items-end rounded-sm"
-                style={{ height, gap, maxWidth: barMax && (barMax + gap) * data.length - gap }}
+                style={{
+                    height,
+                    gap,
+                    maxWidth: barMax && (barMax + gap) * slots - gap,
+                    overflowX: moving ? 'clip' : undefined,
+                }}
             >
-                {data.map((d, i) => {
-                    const total = d.parts.reduce((sum, p) => sum + p.value, 0);
+                {frame.items.map((d, i) => {
+                    const sum = total(d);
+                    const hovered = hover !== null && place(hover) === i;
                     return (
                         <div
-                            key={i}
-                            style={barMax ? { maxWidth: barMax } : undefined}
+                            key={d.id ?? i}
+                            style={{
+                                flex: `0 0 calc((100% + ${gap}px) / ${slots} - ${gap}px)`,
+                                // The first bars slide out on the left while the chart moves.
+                                marginLeft:
+                                    i === 0 && frame.start > 0
+                                        ? `calc((100% + ${gap}px) * ${-frame.start / slots})`
+                                        : undefined,
+                            }}
                             className={cn(
-                                'relative flex h-full min-w-0 flex-1 flex-col-reverse justify-start',
-                                hover === i && 'brightness-125',
+                                'relative flex h-full min-w-0 flex-col-reverse justify-start',
+                                hovered && 'brightness-125',
                             )}
                         >
                             {d.deploy && (
                                 <i className="absolute -top-2 left-1/2 h-1.5 w-0.5 -translate-x-1/2 bg-fg-muted" />
                             )}
-                            {hover === i && (
+                            {hovered && (
                                 <i className="pointer-events-none absolute inset-y-0 left-1/2 z-10 w-px bg-fg ring-1 ring-panel/60" />
                             )}
                             {d.fullHeight ? (
                                 <span className="block h-full rounded-[2px] bg-cell-bad" />
-                            ) : total === 0 ? (
+                            ) : sum === 0 ? (
                                 <span className="block h-[2px] rounded-[1px] bg-line" />
                             ) : (
                                 <span
                                     className="flex flex-col-reverse overflow-hidden rounded-[2px]"
-                                    style={{ height: `${Math.max(6, (total / max) * 100)}%` }}
+                                    style={{ height: `${Math.max(6, (sum / max) * 100)}%` }}
                                 >
                                     {d.parts.map((p, k) =>
                                         p.value > 0 ? (
