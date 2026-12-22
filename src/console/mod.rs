@@ -41,6 +41,8 @@ fn schedule(schedule: &mut Schedule) {
         .daily()
         .without_overlapping_for(1.hour());
 
+    schedule.command("queue:flush --hours=720").daily();
+
     schedule
         .call(panel_updates::check_daily)
         .name("panel.look-for-release")

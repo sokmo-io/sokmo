@@ -94,7 +94,7 @@ impl ServerContents {
         let latest_deploy = db::query!(
             "SELECT d.public_id AS id, s.name AS site, d.status, COALESCE(d.finished_at, d.started_at, d.created_at) AS at
             FROM sites s CROSS JOIN LATERAL (
-                SELECT * FROM deployments WHERE site_id = s.id ORDER BY id DESC LIMIT 1
+                SELECT * FROM deployments WHERE site_id = s.id ORDER BY created_at DESC, id DESC LIMIT 1
             ) AS d
             WHERE s.team_id = {team_id} AND s.server_id = {id}
             ORDER BY d.id DESC LIMIT 1"

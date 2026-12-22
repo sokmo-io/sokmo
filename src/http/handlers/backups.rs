@@ -121,9 +121,14 @@ async fn plan_storage(team_id: u64) -> laravel::Result<Vec<StorageOption>> {
     let team = i64::try_from(team_id)?;
     let used: Vec<Uuid> = db::query!(
         "SELECT storage.public_id FROM storage_connections storage
+         LEFT JOIN (
+            SELECT storage_connection_id AS id, count(*) AS plans FROM backup_plans GROUP BY storage_connection_id
+         ) AS planned ON planned.id = storage.id
+         LEFT JOIN (
+            SELECT storage_connection_id AS id FROM backups WHERE team_id = {team} ORDER BY id DESC LIMIT 1
+         ) AS latest ON latest.id = storage.id
          WHERE storage.team_id = {team}
-         ORDER BY (SELECT count(*) FROM backup_plans WHERE storage_connection_id = storage.id) DESC,
-            (SELECT max(id) FROM backups WHERE storage_connection_id = storage.id) DESC NULLS LAST, storage.name, storage.id"
+         ORDER BY COALESCE(planned.plans, 0) DESC, latest.id IS NULL, storage.name, storage.id"
     )
     .select_as()
     .await?;
@@ -163,14 +168,13 @@ pub struct OldServer {
 }
 
 impl OldServer {
-    /// The server that keeps this site from having backups.
-    pub async fn of(site: &Site) -> laravel::Result<Option<Self>> {
-        let server = Server::find_or_fail(site.database_server_id.unwrap_or(site.server_id)).await?;
-        Ok((!server.on_agent()).then_some(Self {
+    /// `server` holds the database, and may keep its sites from having backups.
+    pub fn from_server(server: &Server) -> Option<Self> {
+        (!server.on_agent()).then(|| Self {
             id: server.public_id,
             switching: server.switching_agent,
-            name: server.name,
-        }))
+            name: server.name.clone(),
+        })
     }
 }
 
@@ -205,7 +209,9 @@ impl Summary {
 async fn stored(team_id: u64) -> laravel::Result<i64> {
     let team = i64::try_from(team_id)?;
     let (bytes,): (i64,) = db::query!(
-        "SELECT COALESCE(sum(bytes), 0)::bigint FROM backups WHERE team_id = {team} AND status = 'succeeded'"
+        "SELECT COALESCE(sum(bytes), 0)::bigint FROM backups
+         WHERE storage_connection_id IN (SELECT id FROM storage_connections WHERE team_id = {team})
+            AND status NOT IN ('failed', 'stopped') AND status = 'succeeded'"
     )
     .select_one_as()
     .await?

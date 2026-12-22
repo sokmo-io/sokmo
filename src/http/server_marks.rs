@@ -37,7 +37,7 @@ impl ServerMarks {
                 SELECT response_ms FROM health_checks WHERE site_id = s.id ORDER BY checked_at DESC, id DESC LIMIT 1
              ) c ON true
              LEFT JOIN LATERAL (
-                SELECT status FROM deployments WHERE site_id = s.id ORDER BY id DESC LIMIT 1
+                SELECT status FROM deployments WHERE site_id = s.id ORDER BY created_at DESC, id DESC LIMIT 1
              ) d ON true
              CROSS JOIN LATERAL (
                 SELECT COALESCE(c.response_ms >= {SLOW_MS}, false) AS slow,

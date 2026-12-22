@@ -10,6 +10,8 @@ use serde::Serialize;
 use crate::http::resources::METRICS_FRESH_SECONDS;
 use crate::models::METRICS_KEPT_DAYS;
 
+/// One reading in this many hours is enough for a line through a week.
+const READING_HOURS: i64 = 3;
 const DAY: f64 = 86_400.0;
 /// Shorter than this, one deploy or one night of logs looks like a trend.
 const TREND_DAYS: f64 = 3.0;
@@ -66,6 +68,7 @@ impl DiskOutlook {
         let ids = format!("{{{ids}}}");
         let now = laravel::now().timestamp();
         let from = now.minus(METRICS_KEPT_DAYS.days());
+        let step = READING_HOURS;
         let readings: Vec<Readings> = db::query!(
             "WITH latest AS (
                 SELECT s.id AS server_id, m.home FROM servers s CROSS JOIN LATERAL (
@@ -73,11 +76,26 @@ impl DiskOutlook {
                     WHERE server_id = s.id ORDER BY captured_at DESC, id DESC LIMIT 1
                 ) m WHERE s.id = ANY({ids}::bigint[])
             ), readings AS (
-                SELECT server_id, EXTRACT(EPOCH FROM captured_at)::float8 AS at,
+                SELECT kept.server_id, EXTRACT(EPOCH FROM captured_at)::float8 AS at,
                     CASE WHEN home THEN home_used_percent ELSE root_used_percent END AS percent,
                     CASE WHEN home THEN home_used_bytes ELSE root_used_bytes END AS used,
                     CASE WHEN home THEN home_free_bytes ELSE root_free_bytes END AS free
-                FROM server_metrics JOIN latest USING (server_id)
+                FROM latest CROSS JOIN LATERAL (
+                    (SELECT server_id, captured_at, root_used_percent, root_used_bytes, root_free_bytes,
+                        home_used_percent, home_used_bytes, home_free_bytes
+                     FROM server_metrics WHERE server_id = latest.server_id
+                     ORDER BY captured_at DESC, id DESC LIMIT 1)
+                    UNION
+                    SELECT reading.* FROM generate_series({from}::timestamp, {now}::timestamp, {step} * interval '1 hour') AS slot
+                    CROSS JOIN LATERAL (
+                        SELECT server_id, captured_at, root_used_percent, root_used_bytes, root_free_bytes,
+                        home_used_percent, home_used_bytes, home_free_bytes
+                        FROM server_metrics
+                        WHERE server_id = latest.server_id
+                            AND captured_at >= slot AND captured_at < slot + {step} * interval '1 hour'
+                        ORDER BY captured_at LIMIT 1
+                    ) AS reading
+                ) AS kept
                 WHERE captured_at >= {from}
             )
             SELECT server_id, (array_agg(percent ORDER BY at DESC))[1] AS used_percent,

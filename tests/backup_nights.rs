@@ -237,13 +237,20 @@ async fn a_copy_says_how_far_it_came_and_what_a_restore_needs(app: Application) 
     assert_eq!(shown["rows"][0]["room_needed"], 48_000_000 + 512 * 1024 * 1024);
 
     tested(site, &mut good, at(23, "09:00")).await?;
-    create!(ServerMetric {
-        server_id: site.server_id,
-        captured_at: at(23, "09:58"),
-        root_total_bytes: Some(80_000_000_000_i64),
-        root_free_bytes: Some(30_000_000_000_i64),
-    })
-    .await?;
+    // Only the newest reading counts.
+    for (time, free) in [
+        ("09:53", 50_000_000_000_i64),
+        ("09:58", 30_000_000_000),
+        ("09:48", 70_000_000_000),
+    ] {
+        create!(ServerMetric {
+            server_id: site.server_id,
+            captured_at: at(23, time),
+            root_total_bytes: Some(80_000_000_000_i64),
+            root_free_bytes: Some(free),
+        })
+        .await?;
+    }
     let shown = tab(&world).await;
     let row = &shown["rows"][0];
     assert_eq!((&row["tested_tables"], &row["tested_rows"]), (&json!(64), &json!(1200)));

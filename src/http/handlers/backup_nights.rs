@@ -238,7 +238,7 @@ async fn runs(team_id: u64, site_id: Option<u64>) -> laravel::Result<Vec<Run>> {
             backups.created_at, backups.started_at, backups.finished_at
          FROM backups JOIN sites ON sites.id = backups.site_id
          WHERE backups.team_id = {team} AND backups.created_at > {since} AND ({site}::bigint IS NULL OR backups.site_id = {site})
-         ORDER BY backups.id DESC"
+         ORDER BY backups.created_at DESC, backups.id DESC"
     )
     .select_as()
     .await

@@ -10,7 +10,7 @@ use crate::actions::{backup_retention, backups, restores};
 use crate::http::resources::{BackupRow, METRICS_FRESH_SECONDS, RestoreState};
 use crate::models::{
     Backup, BackupEvery, BackupKeyPolicy, BackupPlan, BackupRestore, BackupStatus, Server, Site, SitePolicy,
-    StorageConnection, StorageOption, TeamRole, User, team_access,
+    StorageConnection, StorageOption, User,
 };
 
 const SHOWN: u64 = 100;
@@ -43,9 +43,10 @@ pub struct Disk {
 }
 
 impl Disk {
-    async fn of(site: &Site) -> laravel::Result<Option<Self>> {
-        let mut server = Server::find_or_fail(backups::database_server(site)).await?;
-        server.load(Server::latest_metric).await?;
+    async fn of(server: Server) -> laravel::Result<Option<Self>> {
+        let mut servers = [server];
+        Server::load_latest_metric(&mut servers).await?;
+        let [server] = servers;
         let unreachable = server.unreachable_since().is_some();
         Ok(server.latest_metric.as_ref().and_then(|metric| {
             let age = metric.captured_at.diff_in_seconds(&laravel::now().timestamp());
@@ -90,7 +91,7 @@ pub struct SiteBackups {
 
 impl SiteBackups {
     /// `None` for a site without a database.
-    pub async fn load(site: &Site, user: &User) -> laravel::Result<Option<Self>> {
+    pub async fn load(site: &Site, user: &User, can_start: bool, can_manage: bool) -> laravel::Result<Option<Self>> {
         if site.database == "none" {
             return Ok(None);
         }
@@ -159,11 +160,11 @@ impl SiteBackups {
         for row in rows.iter_mut().chain(&mut last_good) {
             row.room_needed = row.bytes.map(|bytes| restores::room_needed(bytes, live_bytes));
         }
+        let server = Server::find_or_fail(backups::database_server(site)).await?;
         Ok(Some(Self {
             plan,
             nights,
             last_tested_at,
-            disk: Disk::of(site).await?,
             restore,
             total: Backup::query().filter(Backup::site_id.eq(site.id)).count().await?,
             rows,
@@ -171,9 +172,10 @@ impl SiteBackups {
             backup_key: KeyState::of(site.team_id).await?,
             can_download_key: user.can(BackupKeyPolicy::download, ()).await?,
             storage,
-            needs_agent: Box::pin(OldServer::of(site)).await?,
-            can_start: user.can(SitePolicy::deploy, site).await?,
-            can_manage: team_access(user, site.team_id, TeamRole::can_manage).await?.allowed(),
+            needs_agent: OldServer::from_server(&server),
+            disk: Disk::of(server).await?,
+            can_start,
+            can_manage,
         }))
     }
 }
