@@ -74,7 +74,13 @@ export function PickSurface({ open, title, tall, trigger, onClose, children }: P
         // The choices can come after it opened.
         const observer = new ResizeObserver(() => keep(element, start, element.style.top === 'auto'));
         observer.observe(element);
-        return () => observer.disconnect();
+        // From the first letter on, a longer name among the matches does not widen it either.
+        const type = () => (element.style.maxWidth = `${element.offsetWidth}px`);
+        element.addEventListener('input', type);
+        return () => {
+            observer.disconnect();
+            element.removeEventListener('input', type);
+        };
     }, [menu, trigger]);
 
     const close = useRef(onClose);

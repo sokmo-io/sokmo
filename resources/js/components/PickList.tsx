@@ -242,7 +242,9 @@ export function PickList({ label, placeholder, searchable, sheet, find, status, 
                                     <span
                                         title={item.label}
                                         className={cn(
-                                            sheet ? '[overflow-wrap:anywhere]' : 'min-w-0 truncate',
+                                            sheet ? '[overflow-wrap:anywhere]' : 'truncate',
+                                            // The name is what people read, so the hint gives way first.
+                                            !sheet && item.hint && 'max-w-[calc(100%-3.75rem)] shrink-0',
                                             item.current && 'font-medium',
                                         )}
                                     >
@@ -255,8 +257,7 @@ export function PickList({ label, placeholder, searchable, sheet, find, status, 
                                                 'text-fg-muted',
                                                 sheet
                                                     ? 'text-[12.5px] [overflow-wrap:anywhere]'
-                                                    : // The name is what people read: this gives way first.
-                                                      'min-w-12 flex-[1_9999_auto] truncate text-right text-[11.5px]',
+                                                    : 'min-w-0 flex-1 truncate text-right text-[11.5px]',
                                             )}
                                         >
                                             {item.hint}
