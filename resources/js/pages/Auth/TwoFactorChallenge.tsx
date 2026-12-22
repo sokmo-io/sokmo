@@ -3,14 +3,13 @@ import { useRef, useState } from 'react';
 
 import { AuthFrame } from '@/components/AuthFrame';
 import { Button } from '@/components/Button';
+import { CodeInput, EMPTY_CODE } from '@/components/CodeInput';
 import { Field, TextInput } from '@/components/Field';
 import { PasskeyButton } from '@/components/PasskeyButton';
 import { EmptyArt } from '@/components/illustrations';
-import { cn } from '@/lib/cn';
 import type { TwoFactorChallengePageProps } from '@/types/pages';
 
 type Mode = 'code' | 'passkey' | 'another' | 'recovery';
-const empty = ['', '', '', '', '', ''];
 
 export default function TwoFactorChallenge({
     errors,
@@ -20,7 +19,7 @@ export default function TwoFactorChallenge({
 }: TwoFactorChallengePageProps) {
     const first = has_totp ? 'code' : 'passkey';
     const [mode, setMode] = useState<Mode>(errors?.recovery_code ? 'recovery' : first);
-    const [digits, setDigits] = useState(empty);
+    const [digits, setDigits] = useState(EMPTY_CODE);
     const [error, setError] = useState(errors?.recovery_code ?? errors?.code);
     const inputs = useRef<Array<HTMLInputElement | null>>([]);
     const form = useForm({ code: '', recovery_code: '' });
@@ -28,7 +27,7 @@ export default function TwoFactorChallenge({
     function changeMode(next: Mode) {
         setMode(next);
         setError(undefined);
-        setDigits(empty);
+        setDigits(EMPTY_CODE);
         form.reset();
     }
 
@@ -48,29 +47,11 @@ export default function TwoFactorChallenge({
         form.post('/two-factor-challenge', {
             onError: (messages) => {
                 setError(messages.recovery_code ?? messages.code);
-                setDigits(empty);
+                setDigits(EMPTY_CODE);
                 form.reset();
                 inputs.current[0]?.focus();
             },
         });
-    }
-
-    function enter(index: number, value: string) {
-        if (form.processing) return;
-        const text = value.replace(/\s/g, '');
-        if (/^\d{6}$/.test(text)) {
-            setError(undefined);
-            setDigits(text.split(''));
-            inputs.current[5]?.focus();
-            verify(text);
-        } else if (/^\d?$/.test(text)) {
-            setError(undefined);
-            const next = digits.map((digit, i) => (i === index ? text : digit));
-            setDigits(next);
-            if (text) inputs.current[index + 1]?.focus();
-            // The sixth digit sends the code, as a paste does: no extra tap on Verify.
-            if (text && next.every(Boolean)) verify(next.join(''));
-        }
     }
 
     const code = mode === 'code';
@@ -110,51 +91,18 @@ export default function TwoFactorChallenge({
                     >
                         {code ? (
                             <div className="flex flex-col gap-2">
-                                <div
-                                    role="group"
-                                    aria-label="Authenticator code"
-                                    className={cn('flex items-center gap-1.5 sm:gap-2', error && 'otp-error')}
-                                >
-                                    {digits.map((digit, index) => (
-                                        <input
-                                            key={index}
-                                            ref={(el) => {
-                                                inputs.current[index] = el;
-                                            }}
-                                            aria-label={`Digit ${index + 1} of 6`}
-                                            aria-describedby={error ? 'code-error' : undefined}
-                                            aria-invalid={Boolean(error)}
-                                            className={cn(
-                                                'h-12 min-w-0 flex-1 rounded-md border border-line-strong bg-control text-center font-mono text-xl text-fg focus:border-accent-line focus:outline-2 focus:outline-offset-1 focus:outline-accent-line aria-invalid:border-danger-line',
-                                                index === 3 && 'ml-2',
-                                            )}
-                                            inputMode="numeric"
-                                            autoComplete={index === 0 ? 'one-time-code' : 'off'}
-                                            autoFocus={index === 0}
-                                            value={digit}
-                                            readOnly={form.processing}
-                                            onFocus={(event) => event.currentTarget.select()}
-                                            onChange={(event) => enter(index, event.target.value)}
-                                            onPaste={(event) => {
-                                                event.preventDefault();
-                                                enter(index, event.clipboardData.getData('text'));
-                                            }}
-                                            onKeyDown={(event) => {
-                                                if (event.key === 'Backspace') {
-                                                    event.preventDefault();
-                                                    const previous = digit ? index : Math.max(0, index - 1);
-                                                    enter(previous, '');
-                                                    inputs.current[previous]?.focus();
-                                                } else if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
-                                                    event.preventDefault();
-                                                    inputs.current[
-                                                        index + (event.key === 'ArrowLeft' ? -1 : 1)
-                                                    ]?.focus();
-                                                }
-                                            }}
-                                        />
-                                    ))}
-                                </div>
+                                <CodeInput
+                                    digits={digits}
+                                    inputs={inputs}
+                                    invalid={Boolean(error)}
+                                    describedBy={error ? 'code-error' : undefined}
+                                    readOnly={form.processing}
+                                    onDigits={(next) => {
+                                        setError(undefined);
+                                        setDigits(next);
+                                    }}
+                                    onComplete={verify}
+                                />
                                 {error && (
                                     <p id="code-error" role="alert" className="text-xs text-danger-fg">
                                         {error}

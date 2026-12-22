@@ -105,7 +105,7 @@ it('asks once, then sends the held-back requests again unchanged', async () => {
 
 it('calls the action off on cancel, and asks again the next time', async () => {
     const { sent } = await start();
-    await act(async () => button('Cancel')!.click());
+    await act(async () => dialog().querySelector<HTMLButtonElement>('[aria-label=Close]')!.click());
     await expect(sent).rejects.toBeInstanceOf(HttpCancelledError);
     expect(dialog().open).toBe(false);
     expect(confirmed).toBe(false);
@@ -118,12 +118,13 @@ it('takes a code when the account has an authenticator app', async () => {
     methods = 'password code passkey';
     const { sent } = await start();
     expect(button('Use a passkey')).toBeUndefined();
-    act(() => button('Use a code')!.click());
+    act(() => button('Use your authenticator app')!.click());
     await answerWith('12');
     expect(dialog().textContent).toContain('Enter the six-digit code');
     await answerWith('123 456');
     await expect(sent).resolves.toMatchObject({ status: 200 });
-    expect(send).toHaveBeenCalledWith(expect.objectContaining({ url: '/confirm', data: { code: '123456' } }));
+    const checks = send.mock.calls.filter(([config]) => config.url === '/confirm');
+    expect(checks.map(([config]) => config.data)).toEqual([{ code: '123456' }]);
 });
 
 it('takes a passkey, and stays open when the browser prompt is dismissed', async () => {
@@ -136,7 +137,8 @@ it('takes a passkey, and stays open when the browser prompt is dismissed', async
     const { sent } = await start();
     await act(async () => button('Use a passkey')!.click());
     expect(dialog().open).toBe(true);
-    expect(dialog().querySelector('[aria-invalid=true]')).not.toBeNull();
+    expect(dialog().querySelector('[role=alert]')).not.toBeNull();
+    expect(dialog().querySelector('[aria-invalid=true]')).toBeNull();
 
     await act(async () => {
         button('Use a passkey')!.click();
