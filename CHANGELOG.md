@@ -7,6 +7,11 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+The panel's server can now install a newer release when the panel asks for it, without SSH. It checks the signature
+before it unpacks anything, installs only newer versions from the official repository, and goes back to the old release
+by itself when a step fails or the server restarts in the middle. Every upgrade, also over SSH, saves the database in
+`/var/backups/sokmo` before migrations run and keeps the last three copies. Run the installer over SSH once to turn this on.
+
 Group servers by project and switch between products on the overview, Sites, Servers and Deploys.
 Sites can only use database servers in their own project. Existing servers start in Default.
 

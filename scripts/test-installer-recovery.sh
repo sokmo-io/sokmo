@@ -1,40 +1,27 @@
 #!/usr/bin/env bash
-# Runs the installer's main() against a temporary directory with stubbed system commands, and stops
-# it at every single command. A rerun must finish the job with the same credentials, and a failed
-# upgrade must leave the previous build running. Needs bash 5 and GNU tools, but no root.
+# Runs the installer and the updater against a temporary directory with stubbed system commands, and
+# stops them at every single command. A rerun must finish the job with the same credentials, and a
+# failed upgrade must leave the previous build running. Needs bash 5, flock, gpg and GNU tools, but
+# no root.
 #
 #   scripts/test-installer-recovery.sh          every scenario
 #   STEP=7 START=3 scripts/test-installer-recovery.sh   stop at commands 3, 10, 17 … only (quicker)
 # The stubs below are called by the installer, which ShellCheck cannot see.
-# shellcheck disable=SC2317,SC2329
+# shellcheck disable=SC2016,SC2030,SC2031,SC2317,SC2329
 set -Eeuo pipefail
-cd "$(dirname "$0")/.."
 
-# --- One installer run -----------------------------------------------------------------------
-# run <root> <archive> [signal] [n]: installs dist/<archive>, and sends the signal at command n.
-if [[ ${1:-} == run ]]; then
-    root=$2 archive=$3 stop_signal=${4:-} stop_at=${5:-0}
-    pg=$root/pg
-    # The same script with its absolute paths moved under $root.
-    sed -E -e '/^main "\$@"$/d' \
-        -e "s#/(etc/systemd|etc/cron\.d|etc/caddy|var/lib/sokmo-installer|home/|proc/\\$)#$root/\1#g" \
-        -e "s#/root/#$root/root/#g" ops/install.sh >"$root/installer.$$"
-    # shellcheck source=/dev/null
-    source "$root/installer.$$"
-    rm "$root/installer.$$"
-
+# --- Stubs -----------------------------------------------------------------------------------
+# Every script under test has its absolute paths moved under $ROOT, and reads this part of the file
+# after it defined its own functions (see patch_scripts).
+if [[ ${1:-} == stubs ]]; then
+    pg=$ROOT/pg
     check_server() { :; }
-    run_provision_steps() { :; }
-    download_release() {
-        cp -a "$root/dist/$archive" "$1/release"
-        printf '%s' "$archive" | sha256sum | cut -d' ' -f1 >"$1/checksum"
-    }
-    id() { if [[ $1 == -nG ]]; then echo sokmo-panel; else [[ -f $root/user ]]; fi; }
-    useradd() { touch "$root/user"; }
+    release_keyring() { cat "$ROOT/release-key.gpg"; }
+    id() { if [[ $1 == -nG ]]; then echo sokmo-panel; else [[ -f $ROOT/user ]]; fi; }
+    useradd() { touch "$ROOT/user"; }
     chown() { :; }
-    flock() { :; }
     sleep() { :; }
-    caddy() { [[ ! -f $root/caddy-fails ]] || { echo bad; return 1; }; }
+    caddy() { [[ ! -f $ROOT/caddy-fails ]] || { echo bad; return 1; }; }
     install() {
         local args=()
         while (($# > 0)); do
@@ -42,39 +29,71 @@ if [[ ${1:-} == run ]]; then
         done
         command install "${args[@]}"
     }
-    runuser() { shift 3; "$@"; }
+    runuser() {
+        local as_user=1
+        shift 3
+        "$@"
+    }
     # Keeps what PostgreSQL would: a role password and a database, each committed on its own.
     psql() {
         local sql
         case "$*" in
+            *pg_database_size*) echo 5000000 ;;
             *pg_database*) if [[ -d $pg/db ]]; then echo 1; else echo 0; fi ;;
             *pg_tables*) if [[ -f $pg/db/key ]]; then echo 9; else echo 0; fi ;;
             *)
                 sql=$(cat)
                 [[ $sql =~ \\set\ pw\ \'([0-9a-f]+)\' ]]
                 printf '%s' "${BASH_REMATCH[1]}" >"$pg/password"
-                [[ ! -f $root/psql-fails ]] || return 1
+                [[ ! -f $ROOT/psql-fails ]] || return 1
                 mkdir -p "$pg/db"
                 ;;
         esac
     }
+    pg_dump() {
+        echo "dump of $(cat "$pg/db/key")"
+        [[ ! -f $ROOT/dump-fails ]] || return 1
+    }
+    pg_restore() { grep -q '^dump of base64' "$2"; }
+    df() { printf 'Avail\n%s\n' "$(cat "$ROOT/free" 2>/dev/null || echo 9000000000)"; }
+    # Every state of the update's status, in order.
+    sync() {
+        [[ $1 != */status.json.new ]] || cat "$1" >>"$ROOT/statuses"
+        command sync "$@"
+    }
+    systemd-notify() { [[ $* == --ready ]] && touch "$ROOT/ready"; }
     # A restarted service runs what `current` points at. The web server gets process 4242.
     systemctl() {
-        local unit
+        local unit version
         [[ $1 != --no-block ]] || shift
         case $1 in
             restart)
                 for unit in "${@:2}"; do
-                    rm -f "$root/running/$unit"
-                    [[ $unit != sokmo-web.service ]] || rm -f "$root/proc/4242/exe"
-                    [[ -f $root/etc/systemd/system/$unit ]] || return 1
+                    rm -f "$ROOT/running/$unit"
+                    [[ $unit != sokmo-web.service ]] || rm -f "$ROOT/proc/4242/exe"
+                    [[ -f $ROOT/etc/systemd/system/$unit ]] || return 1
                     [[ ! -f $app_dir/current/no-start ]] || return 1
-                    basename "$(readlink "$app_dir/current")" >"$root/running/$unit"
+                    basename "$(readlink "$app_dir/current")" >"$ROOT/running/$unit"
                     [[ $unit != sokmo-web.service ]] ||
-                        ln -s "$(readlink -f "$app_dir/current/sokmo")" "$root/proc/4242/exe"
+                        command ln -s "$(readlink -f "$app_dir/current/sokmo")" "$ROOT/proc/4242/exe"
                 done
                 ;;
-            is-active) [[ -f $root/running/sokmo-web.service ]] ;;
+            # A run of the updater: start returns when it is ready, or when it ended before that.
+            start)
+                version=${2#sokmo-update-run@}
+                version=${version%.service}
+                rm -f "$ROOT/ready" "$ROOT/ended"
+                # In a process of its own, so that it does not keep the connection open.
+                bash -c '
+                    status=0
+                    bash "$0" run "$1" || status=$?
+                    EXIT_STATUS=$status bash "$0" finish "$1"
+                    touch "$ROOT/ended"
+                ' "${updater_dir:?}/current/update.sh" "$version" </dev/null >"$ROOT/unit-log" 2>&1 9>&- &
+                until [[ -e $ROOT/ready || -e $ROOT/ended ]]; do command sleep 0.05; done
+                [[ -e $ROOT/ready ]]
+                ;;
+            is-active) [[ -f $ROOT/running/sokmo-web.service ]] ;;
             show) echo 4242 ;;
             *) ;;
         esac
@@ -82,32 +101,50 @@ if [[ ${1:-} == run ]]; then
     ss() {
         [[ $* == "-Hltnp src 127.0.0.1:8000" ]]
         printf 'LISTEN 0 1024 127.0.0.1:8000 0.0.0.0:* users:(("sokmo",pid=%s,fd=9))\n' \
-            "$(cat "$root/listener" 2>/dev/null || echo 4242)"
+            "$(cat "$ROOT/listener" 2>/dev/null || echo 4242)"
     }
+    # GitHub Releases, or the panel's own port.
     curl() {
-        [[ $* != *" -L"* && $* == *http://127.0.0.1:8000/up ]]
-        cat "$root/proc/4242/exe.status" 2>/dev/null || cat "$(dirname "$(readlink "$root/proc/4242/exe")")/status"
+        local url=${!#}
+        if [[ $url == https://* ]]; then
+            [[ $url == "https://github.com/sokmo-io/sokmo/releases/download/$version/"* ]] || return 22
+            cp "$ROOT/dist/$ARCHIVE/${url##*/}" "${*: -2:1}" 2>/dev/null || return 22
+            return 0
+        fi
+        [[ $* != *" -L"* && $url == http://127.0.0.1:8000/up ]]
+        [[ ! -f $ROOT/die-at-health ]] || kill -KILL 0
+        cat "$ROOT/proc/4242/exe.status" 2>/dev/null || cat "$(dirname "$(readlink "$ROOT/proc/4242/exe")")/status"
     }
+    # GUARD=1 lists what root itself writes in the panel's home, where it could follow a symlink.
+    if [[ -n ${GUARD:-} ]]; then
+        guard() {
+            local word
+            for word in "$@"; do
+                [[ -n ${as_user:-} || $word != "$ROOT"/home/sokmo-panel/* ]] || echo "$*" >>"$ROOT/root-writes"
+            done
+            command "$@"
+        }
+        for tool in chmod cp ln mkdir mktemp mv rm tee touch; do eval "$tool() { guard $tool \"\$@\"; }"; done
+    fi
 
-    # One dot per command, in a file: subshells and both ends of a pipe count too.
-    if [[ -n $stop_signal ]]; then
-        rm -f "$root/stopped"
-        : >"$root/commands"
+    # One dot per command, in a file: subshells and both ends of a pipe count too. The updater goes
+    # on counting in the installer that it starts.
+    if [[ -n ${STOP_SIGNAL:-} ]]; then
         stop() {
             local dots=
-            [[ ! -e $root/stopped ]] || return 0
-            printf . >>"$root/commands"
-            read -r dots <"$root/commands" || true
-            if ((${#dots} >= stop_at)); then
-                : >"$root/stopped"
-                kill "-$stop_signal" $$ "$BASHPID"
+            [[ ! -e $ROOT/stopped ]] || return 0
+            printf . >>"$ROOT/commands"
+            read -r dots <"$ROOT/commands" || true
+            if ((${#dots} >= STOP_AT)); then
+                : >"$ROOT/stopped"
+                [[ $STOP_SIGNAL != KILL ]] || kill -KILL 0
+                kill "-$STOP_SIGNAL" $$ "$BASHPID"
             fi
         }
         set -T
         trap stop DEBUG
     fi
-    main --version v1.0.0 --domain "${DOMAIN:-panel.example.com}"
-    exit
+    return 0
 fi
 
 # --- Checks ----------------------------------------------------------------------------------
@@ -115,27 +152,51 @@ if ((BASH_VERSINFO[0] < 5)) || ! mv --version >/dev/null 2>&1; then
     echo "This test needs bash 5 and GNU coreutils; CI runs it on Ubuntu." >&2
     exit 1
 fi
+cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 work=$(readlink -f "$work")
-trap 'rm -rf "$work"' EXIT
-self=$PWD/scripts/test-installer-recovery.sh
+trap 'gpgconf --kill gpg-agent || true; rm -rf "$work"' EXIT
+export SELF=$PWD/scripts/test-installer-recovery.sh
+export GNUPGHOME=$work/gnupg
+mkdir -m 700 "$GNUPGHOME"
+gpg --batch --quiet --pinentry-mode loopback --passphrase '' --quick-gen-key 'Test <test@example.invalid>' ed25519 sign 1d 2>/dev/null
+
+# Copies install.sh and update.sh to $1, with their absolute paths under $ROOT and the stubs above.
+patch_scripts() {
+    mkdir -p "$1"
+    sed -E -e 's|^# ops/update\.sh reads this file.*|source "$SELF" stubs|' \
+        -e 's#/(etc/systemd|etc/cron\.d|etc/caddy|etc/needrestart|usr/local/lib|var/lib/sokmo|var/backups|home/|proc/)#$ROOT/\1#g' \
+        -e 's#/root/#$ROOT/root/#g' ops/install.sh >"$1/install.sh"
+    grep -q '^source "$SELF" stubs$' "$1/install.sh"
+    cp ops/update.sh "$1/"
+}
+patch_scripts "$work/ops"
 
 die() {
     printf 'FAILED: %s\n' "$*" >&2
     [[ ! -f $root/log ]] || tail -n 25 "$root/log" >&2
     exit 1
 }
-# build <name> <status>: a release whose /up answers with that status.
+asset=sokmo-linux-x86_64.tar.gz
+# build <name> <status> [<version>] [<file>…]: a signed release whose /up answers with that status,
+# with empty extra files.
 build() {
-    local dir=$root/dist/$1
-    mkdir -p "$dir"/{public,resources/views}
+    local dir=$root/build/$1 dist=$root/dist/$1 step
+    mkdir -p "$dir"/{public,resources/views,ops/provision} "$dist"
+    cp "$work"/ops/*.sh "$dir/ops/"
+    # `hold` keeps an update in its prepare step.
+    for step in 01-connect 02-packages 05-postgresql 06-firewall 07-caddy; do
+        echo 'while [ -e "$ROOT/hold" ]; do sleep 0.05; done' >"$dir/ops/provision/$step.sh"
+    done
     echo "$2" >"$dir/status"
+    echo "$1" >"$dir/public/name"
     cat >"$dir/sokmo" <<'BIN'
 #!/bin/sh
 case "$1" in
     key:generate) printf 'base64:%s=\n' "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" ;;
     # Data is written with the key of the first migration; another key or password cannot read it.
     migrate)
+        echo x >>"$PG/migrations"
         [ ! -f migrate-fails ] || exit 1
         key=$(sed -n 's/^APP_KEY=//p' .env)
         password=$(sed -n 's|.*postgres://sokmo:\(.*\)@.*|\1|p' .env)
@@ -145,24 +206,44 @@ case "$1" in
 esac
 BIN
     chmod 755 "$dir/sokmo"
+    [[ -z ${4:-} ]] || touch "${@:4}"
+    pack "$1" "${3:-v1.0.0}"
+}
+pack() { # pack <name> <version>: archive, checksums and signature
+    local dist=$root/dist/$1
+    (cd "$root/build/$1" && tar -czf "$dist/$asset" -- *)
+    (cd "$dist" && { echo "# Sokmo $2"; sha256sum "$asset"; } >SHA256SUMS)
+    gpg --batch --quiet --yes --detach-sign -o "$dist/SHA256SUMS.sig" "$dist/SHA256SUMS"
 }
 fresh() {
-    root=$1
-    export PG=$root/pg
-    mkdir -p "$root"/{dist,root,home,running,pg,var/lib,proc/4242,etc/{systemd/system,cron.d,caddy/sites}}
+    use "$1"
+    mkdir -p "$root"/{build,dist,root,home,running,pg,usr/local/lib,var/{lib,backups},proc/{4242,sys/kernel/random}} \
+        "$root"/etc/{systemd/system,cron.d,caddy/sites,needrestart/conf.d}
+    gpg --batch --export >"$root/release-key.gpg"
+    echo 11111111-2222-3333-4444-555555555555 >"$root/proc/sys/kernel/random/boot_id"
     build good 200
     build rebuilt 200
     build redirects 302
     build broken 500
-    build no-start 200
-    touch "$root/dist/no-start/no-start"
-    build no-migrate 200
-    touch "$root/dist/no-migrate/migrate-fails"
+    build no-start 200 v1.0.0 "$root/build/no-start/no-start"
+    build no-migrate 200 v1.0.0 "$root/build/no-migrate/migrate-fails"
 }
-# The outer redirection hides bash's own "Killed" lines.
-install_panel() { bash "$self" run "$root" "$@" >"$root/log" 2>&1; } 2>/dev/null
+use() {
+    root=$1
+    export ROOT=$root PG=$root/pg
+}
+# alone <command>: runs it in a process group of its own. KILL ends the whole group, like a power cut
+# or systemd. Prints its errors on standard output. The outer redirection hides bash's own "Killed" lines.
+alone() { (set -m; "$@" 2>&1 & wait $!); } 2>/dev/null
+# install_panel <archive> [<signal> <n>]: one run of the installer, as over SSH. It gets the signal
+# at command n.
+install_panel() {
+    rm -f "$root/stopped" "$root/commands"
+    ARCHIVE=$1 STOP_SIGNAL=${2:-} STOP_AT=${3:-0} \
+        alone bash "$work/ops/install.sh" --version "${VERSION:-v1.0.0}" --domain "${DOMAIN:-panel.example.com}" >"$root/log" 2>&1
+}
 panel() { printf '%s/home/sokmo-panel/panel' "$root"; }
-name() { printf 'v1.0.0-%s' "$(printf '%s' "$1" | sha256sum | cut -c1-12)"; }
+name() { sed -n "s/^# Sokmo //p" "$root/dist/$1/SHA256SUMS" | tr '\n' -; tail -n 1 "$root/dist/$1/SHA256SUMS" | cut -c1-12; }
 serves() {
     local unit
     [[ $(readlink "$(panel)/current") == "releases/$(name "$1")" ]] || die "current is not $1 ($2)"
@@ -174,43 +255,53 @@ serves() {
 }
 no_leftovers() {
     local found
-    found=$(find "$(panel)" "$root/var/lib/sokmo-installer" "$root/root" \( -name '*.tmp.*' -o -name '.env.*' \
-        -o -name 'previous*' -o -name 'sokmo-release.*' \) 2>/dev/null || true)
+    found=$(find "$(panel)" "$root/var" "$root/root" "$root/usr" "$root/etc" ! -name status.json.new \( -name '*.new' -o -name '*.tmp' -o -name '*.tmp.*' -o -name '.env.*' \
+        -o -name 'previous*' -o -name 'sokmo-release.*' -o -name 'settings.*' \) 2>/dev/null || true)
     [[ -z $found ]] || die "left behind ($1): $found"
 }
 private() { [[ $(stat -c %a "$1") == 600 ]] || die "$1 is not mode 600 ($2)"; }
 
+# Starts over in $1 with a copy of $work/template. Its absolute links point into the template.
+from_template() {
+    local file
+    use "$1"
+    rm -rf "$root"
+    cp -a "$work/template" "$root"
+    while IFS= read -r file; do
+        ln -sfn "$(readlink "$file" | sed "s#^$work/template#$root#")" "$file"
+    done < <(find "$root" -type l)
+}
+
 # sweep <scenario> <signal>: stops the scenario at command 1, 2, 3 … until it runs to its end.
 sweep() {
-    local scenario=$1 signal=$2 n=${START:-1} file
-    root=$work/$scenario-$signal
+    local scenario=$1 signal=$2 n=${START:-1}
     rm -rf "$work/template"
     fresh "$work/template"
-    if [[ $scenario == upgrade ]]; then
+    if [[ $scenario != install ]]; then
         install_panel good || die "first install"
+        if [[ $scenario == update ]]; then
+            build new 200 v1.1.0
+            build newer 200 v1.2.0
+        fi
         # Units of the old release, which a rollback has to bring back.
         echo '# old' >>"$root/etc/systemd/system/sokmo-worker.service"
         echo '# old' >>"$root/etc/cron.d/sokmo-panel"
         # It is from before the maintenance worker.
-        rm "$root/etc/systemd/system/sokmo-maintenance.service" "$root/running/sokmo-maintenance.service"
+        [[ $scenario == update ]] || rm "$root/etc/systemd/system/sokmo-maintenance.service" "$root/running/sokmo-maintenance.service"
     fi
     while :; do
-        root=$work/$scenario-$signal
-        rm -rf "$root"
-        mkdir "$root"
-        cp -a "$work/template/." "$root/"
-        # The template's absolute links point into the template.
-        while IFS= read -r file; do
-            ln -sfn "$(readlink "$file" | sed "s#^$work/template#$root#")" "$file"
-        done < <(find "$root" -type l)
-        export PG=$root/pg
-        if install_panel rebuilt "$signal" "$n"; then break; fi
+        from_template "$work/$scenario-$signal"
+        if [[ $scenario == update ]]; then
+            if update_panel new v1.1.0 "$signal" "$n"; then break; fi
+        elif install_panel rebuilt "$signal" "$n"; then
+            break
+        fi
         [[ -e $root/stopped ]] || die "$scenario failed by itself, before command $n"
         "after_$scenario" "$signal at command $n"
         n=$((n + ${STEP:-1}))
     done
     ((n > 100)) || die "$scenario ended after only $n commands"
-    serves rebuilt "$scenario, not stopped"
+    if [[ $scenario == update ]]; then status_is succeeded health v1.1.0 "not stopped"; else serves rebuilt "$scenario, not stopped"; fi
     echo "ok: $scenario, $signal from command ${START:-1} to $n, step ${STEP:-1}"
 }
 
@@ -249,6 +340,105 @@ after_upgrade() {
     install_panel rebuilt || die "the rerun failed after $1"
     serves rebuilt "$1, then a rerun"
     no_leftovers "$1, then a rerun"
+}
+
+# update_panel <archive> <version> [<signal> <n>]: one update, as systemd runs it: `run`, then
+# `finish` with the exit code of `run`. Only `run` gets the signal.
+update_panel() {
+    local updater=$root/usr/local/lib/sokmo-update/current/update.sh status=0
+    rm -f "$root/stopped" "$root/commands"
+    ARCHIVE=$1 STOP_SIGNAL=${3:-} STOP_AT=${4:-0} alone bash "$updater" run "$2" >"$root/log" 2>&1 || status=$?
+    EXIT_STATUS=$status bash "$updater" finish "$2" >>"$root/log" 2>&1 || die "finish failed after $status"
+    return "$status"
+}
+# updater <arguments>: update.sh alone, which something may kill.
+updater() { alone bash "$root/usr/local/lib/sokmo-update/current/update.sh" "$@" >"$root/log" 2>&1; }
+# What sokmo-update-boot.service runs.
+boot() {
+    echo 66666666-7777-8888-9999-000000000000 >"$root/proc/sys/kernel/random/boot_id"
+    updater finish
+}
+# request <archive> <bytes>: sends them to the socket's unit and prints the answer.
+request() {
+    printf '%b' "$2" |
+        ARCHIVE=$1 bash "$root/usr/local/lib/sokmo-update/current/update.sh" request 2>"$root/log"
+}
+answers() { # answers <archive> <bytes> <expected answer>
+    local answer
+    answer=$(request "$1" "$2")
+    [[ $answer == "$3" ]] || die "'$2' was answered with '$answer', not '$3'"
+}
+field() { sed -n "s/.*\"$1\":\"\{0,1\}\([^\",}]*\).*/\1/p" "$root/var/lib/sokmo-update/status.json" 2>/dev/null || true; }
+# status_is <state> <step> <serving>: the whole status, and that it is true.
+status_is() {
+    local file=$root/var/lib/sokmo-update/status.json
+    grep -Eqx '\{"from":"v1\.0\.0","to":"v1\.1\.0","state":"'"$1"'","step":"'"$2"'","serving":"'"$3"'","boot_id":"[0-9a-f-]{36}","started_at":[0-9]{10},"updated_at":[0-9]{10}\}' "$file" ||
+        die "the status is $(cat "$file"), not $1 $2 $3 ($4)"
+    [[ $(basename "$(readlink "$(panel)/current")") == "$3"-* ]] || die "the status names a release that does not serve ($4)"
+    [[ $(stat -c %a "$file") == 640 && $(stat -c %a "$root/var/lib/sokmo-update/log") == 640 ]] || die "modes ($4)"
+}
+# A server on v1.0.0 with the updater, and releases of v1.1.0.
+updatable() {
+    fresh "$1"
+    install_panel good || die "first install"
+    build new 200 v1.1.0
+    rm "$root/log"
+}
+
+# After an update that was stopped at any command, systemd's `finish` has run too.
+after_update() {
+    local state serving
+    [[ ! -e $root/var/lib/sokmo-installer/previous ]] || die "unfinished rollback after $1"
+    if [[ $(readlink "$(panel)/current") == *"$(name good)" ]]; then serving=good; else serving=new; fi
+    serves "$serving" "$1"
+    state=$(field state)
+    if [[ $serving == good ]]; then
+        no_leftovers "$1"
+        # Without a status the run was stopped before it answered the panel.
+        [[ -z $state ]] || status_is failed "$(field step)" v1.0.0 "$1"
+        grep -q '# old' "$root/etc/systemd/system/sokmo-worker.service" || die "the old unit is not back after $1"
+        update_panel new v1.1.0 || die "the next update failed after $1"
+        serves new "$1, then another update"
+        status_is succeeded health v1.1.0 "$1, then another update"
+        no_leftovers "$1, then another update"
+    else
+        # Only when the new release had been seen healthy.
+        [[ $state == succeeded ]] || status_is failed health v1.1.0 "$1"
+        # The updater may be half replaced. It still brings the next release.
+        update_panel newer v1.2.0 || die "the next update failed after $1"
+        [[ $(field state) == succeeded && $(field serving) == v1.2.0 ]] || die "status of the next update after $1"
+        serves newer "$1, then a newer release"
+        no_leftovers "$1, then a newer release"
+    fi
+}
+
+# The server lost power while the new release was not proven yet, and again at every command of the
+# clean-up that followed.
+sweep_boot() {
+    local n=${START:-1}
+    updatable "$work/template"
+    echo '# old' >>"$root/etc/systemd/system/sokmo-worker.service"
+    touch "$root/die-at-health"
+    if ARCHIVE=new updater run v1.1.0; then die "still alive"; fi
+    rm "$root/die-at-health"
+    serves new "power cut"
+    status_is running health v1.1.0 "power cut"
+    [[ -d $root/var/lib/sokmo-installer/previous ]] || die "no record"
+    while :; do
+        from_template "$work/boot"
+        rm -f "$root/commands"
+        if STOP_SIGNAL=KILL STOP_AT=$n updater finish; then break; fi
+        [[ -e $root/stopped ]] || die "finish failed by itself, before command $n"
+        boot || die "boot after KILL at command $n"
+        serves good "boot after KILL at command $n"
+        status_is failed health v1.0.0 "boot after KILL at command $n"
+        grep -q '# old' "$root/etc/systemd/system/sokmo-worker.service" || die "the old unit is not back"
+        no_leftovers "boot after KILL at command $n"
+        n=$((n + ${STEP:-1}))
+    done
+    ((n > 50)) || die "finish ended after only $n commands"
+    status_is failed health v1.0.0 "boot, not stopped"
+    echo "ok: boot after a power cut, KILL from command ${START:-1} to $n, step ${STEP:-1}"
 }
 
 # --- Scenarios -------------------------------------------------------------------------------
@@ -309,12 +499,206 @@ serves build-7 "prune"
 [[ $(cat "$(panel)/shared/.env") == "$env" ]] || die ".env changed during upgrades"
 echo "ok: keeps five releases and .env"
 
+# --- The updater
+updatable "$work/update"
+[[ $(stat -c %a "$root/var/lib/sokmo-installer/settings") == 600 ]] || die "the settings are not private"
+cp -a "$root/dist/good" "$root/dist/v0.9.0"
+for wrong in '' '\n' 'v1.1.0' 'v1.1\n' '1.1.0\n' 'v1.1.0 \n' ' v1.1.0\n' 'V1.1.0\n' 'v1.1.0-rc.1\n' 'v1.1.0;id\n' '$(id)\n' \
+    '../v1.1.0\n' 'v1.1.0\r\n' '--help\n' 'v1.1.1111111111111111111111111111\n' "$(printf 'v1.%040000d' 1)"'\n' '\377\376\n' \
+    'v0.9.0\n' 'v1.0.0\n' 'v01.0.0\n'; do
+    answers new "$wrong" 'refused version'
+done
+SECONDS=0
+[[ $(command sleep 20 | bash "$root/usr/local/lib/sokmo-update/current/update.sh" request 2>/dev/null & wait $!) == 'refused version' ]] ||
+    die "a silent client got another answer"
+[[ ! -e $root/var/lib/sokmo-update/status.json && ! -e $root/ready ]] || die "a refused request started something"
+# The panel's user points `current` at an older release to allow a downgrade.
+real=$(readlink "$(panel)/current")
+ln -sfn releases/v0.1.0-000000000000 "$(panel)/current"
+answers new 'v0.9.0\n' 'refused version'
+ln -sfn 'releases/v0.1.0","state":"x-000000000000' "$(panel)/current"
+answers new 'v1.1.0\n' 'refused setup'
+ln -sfn "$real" "$(panel)/current"
+settings=$root/var/lib/sokmo-installer/settings
+cp "$settings" "$root/kept"
+for damage in 's/^domain=.*/domain=/' 's/^domain=.*/domain=$(id).example.com/' 's/^email=.*/email=a b/' 's/^version=.*/version=latest/' '/^domain/d'; do
+    sed "$damage" "$root/kept" >"$settings"
+    answers new 'v1.1.0\n' 'refused setup'
+done
+rm "$settings"
+answers new 'v1.1.0\n' 'refused setup'
+cp "$root/kept" "$settings"
+echo "ok: refuses anything but a newer version, and a panel without its settings"
+
+wait_for_end() { until [[ -e $root/ended ]]; do command sleep 0.05; done; }
+touch "$root/hold"
+answers new 'v1.1.0\n' accepted
+status_is running "$(field step)" v1.0.0 "held"
+answers new 'v1.1.0\n' 'refused busy'
+answers new 'v1.2.0\n' 'refused busy'
+if install_panel rebuilt; then die "an install over SSH ran next to an update"; fi
+grep -q 'Another run of the installer' "$root/log" || die "wrong refusal"
+# A run that never got the lock leaves the status of the other one alone.
+if update_panel new v1.1.0; then die "two updates at once"; fi
+if update_panel new v1.2.0; then die "two updates at once"; fi
+[[ $(field state) == running ]] || die "a second run ended the status of the first"
+rm "$root/hold"
+wait_for_end
+serves new "request"
+status_is succeeded health v1.1.0 "request"
+[[ $(sed 's/.*"state":"\([a-z]*\)","step":"\([a-z]*\)".*/\1 \2/' "$root/statuses" | uniq | tail -n 8 | tr '\n' ,) == \
+    'running download,running verify,running prepare,running backup,running migrate,running restart,running health,succeeded health,' ]] ||
+    die "steps: $(cat "$root/statuses")"
+grep -q 'Sokmo v1.1.0 is installed' "$root/var/lib/sokmo-update/log" || die "the log is not complete"
+for secret in "$(sed -n 's/^APP_KEY=//p' "$(panel)/shared/.env")" "$(cat "$PG/password")"; do
+    if grep -qF "$secret" "$root/var/lib/sokmo-update/log"; then die "a secret is in the log"; fi
+done
+answers new 'v1.1.0\n' 'refused version'
+no_leftovers "request"
+echo "ok: updates on request, one at a time, with every step in order"
+
+updatable "$work/ssh-first"
+touch "$root/hold"
+install_panel rebuilt &
+ssh=$!
+until grep -q 'Provision step' "$root/log" 2>/dev/null; do command sleep 0.05; done
+[[ $(printf 'v1.1.0\n' | bash "$root/usr/local/lib/sokmo-update/current/update.sh" request 2>/dev/null) == 'refused busy' ]] ||
+    die "an update started during an install over SSH"
+rm "$root/hold"
+wait $ssh || die "the install over SSH failed"
+[[ ! -e $root/var/lib/sokmo-update/status.json ]] || die "an install over SSH wrote a status"
+echo "ok: refuses an update while an install over SSH runs"
+
+# fails_at <step> <what>: the update stops there, and v1.0.0 goes on without a restart when
+# nothing was switched yet.
+fails_at() {
+    local kept
+    kept=$(find "$root/usr/local/lib/sokmo-update" "$root/etc/systemd" -type f -exec sha256sum {} +)
+    rm -f "$PG/migrations"
+    if update_panel new v1.1.0; then die "$2 was accepted"; fi
+    serves good "$2"
+    status_is failed "$1" v1.0.0 "$2"
+    no_leftovers "$2"
+    [[ $(find "$root/usr/local/lib/sokmo-update" "$root/etc/systemd" -type f -exec sha256sum {} +) == "$kept" ]] ||
+        die "a failed update changed the updater or the units ($2)"
+    if [[ $1 == download || $1 == verify ]]; then
+        [[ ! -e $(panel)/releases/$(name new) ]] || die "unpacked: $2"
+    fi
+    [[ $1 == migrate || $1 == restart || $1 == health || ! -e $PG/migrations ]] || die "migrated: $2"
+}
+updatable "$work/bad"
+new=$root/dist/new
+rm "$new/$asset"
+fails_at download "a release that is not there"
+grep -q 'Download failed' "$root/var/lib/sokmo-update/log" || die "the log does not say why"
+pack new v1.1.0
+rm "$new/SHA256SUMS.sig"
+fails_at download "a release without a signature"
+pack new v1.1.0
+echo changed >>"$new/SHA256SUMS"
+fails_at verify "checksums changed after signing"
+pack new v1.0.5
+fails_at verify "a release signed as another version"
+pack new v1.1.0
+echo changed >>"$new/$asset"
+fails_at verify "an archive changed after signing"
+rm "$root/build/new/ops/update.sh"
+pack new v1.1.0
+fails_at verify "a release without an updater"
+cp "$work/ops/update.sh" "$root/build/new/ops/"
+pack new v1.1.0
+echo "ok: a missing, unsigned, changed or renamed release is refused before it reaches the panel's folder"
+
+echo 200000000 >"$root/free"
+fails_at backup "a full disk"
+grep -q 'Not enough disk space to save the database .*: 205 MB needed, 200 MB free' "$root/var/lib/sokmo-update/log" || die "unclear message"
+rm "$root/free"
+touch "$root/dump-fails"
+fails_at backup "a failed pg_dump"
+rm "$root/dump-fails"
+[[ -z $(ls -A "$root/var/backups/sokmo") ]] || die "a broken backup was kept"
+for bad in no-migrate:migrate no-start:restart broken:health redirects:health; do
+    rm -rf "$root/build/new"
+    cp -a "$root/build/${bad%:*}" "$root/build/new"
+    pack new v1.1.0
+    fails_at "${bad#*:}" "$bad"
+done
+for backup in "$root"/var/backups/sokmo/*; do
+    [[ $(basename "$backup") =~ ^sokmo-[0-9]{8}T[0-9]{6}Z-v1\.0\.0\.dump$ ]] || die "backup name: $backup"
+    private "$backup" "backup"
+done
+[[ $(stat -c %a "$root/var/backups/sokmo") == 700 ]] || die "the backup folder is not private"
+for old in 1 2 3 4 5; do touch "$root/var/backups/sokmo/sokmo-2020010${old}T000000Z-v0.1.0.dump"; done
+install_panel rebuilt || die "an upgrade over SSH"
+(($(find "$root/var/backups/sokmo" -type f | wc -l) == 3)) || die "not three backups"
+[[ ! -e $root/var/backups/sokmo/sokmo-20200103T000000Z-v0.1.0.dump ]] || die "an old backup was kept instead of a new one"
+echo "ok: no backup, no migration; a bad release goes back; three backups stay"
+
+# The panel's user plants symlinks. Root must not write through them.
+updatable "$work/links"
+mkdir "$root/outside"
+for planted in shared/storage/logs shared/.env releases shared; do
+    mv "$(panel)/$planted" "$root/moved"
+    ln -s "$root/outside" "$(panel)/$planted"
+    if update_panel new v1.1.0; then die "followed $planted"; fi
+    [[ $(field state) == failed && $(field step) == prepare && -z $(ls -A "$root/outside") ]] || die "planted $planted: $(field step)"
+    rm "$(panel)/$planted"
+    mv "$root/moved" "$(panel)/$planted"
+done
+fresh "$work/guard"
+build new 200 v1.1.0
+export GUARD=1
+install_panel good || die "guarded install"
+update_panel new v1.1.0 || die "guarded update"
+if install_panel broken; then die "guarded rollback"; fi
+serves new "guarded rollback"
+unset GUARD
+[[ ! -e $root/root-writes ]] || die "root writes in the panel's home: $(sort -u "$root/root-writes")"
+echo "ok: root writes nothing in the panel's home and follows no symlink"
+
+# The release brings another installer and updater, which replace the running ones.
+updatable "$work/differs"
+sed -i '/^    step prepare/i\    info "This is the new installer"' "$root/build/new/ops/install.sh"
+echo '# newer' >>"$root/build/new/ops/update.sh"
+pack new v1.1.0
+update_panel new v1.1.0 || die "an update with another installer"
+grep -q 'This is the new installer' "$root/var/lib/sokmo-update/log" || die "the old installer did the work"
+status_is succeeded health v1.1.0 "another installer"
+for file in install.sh update.sh; do
+    cmp "$root/build/new/ops/$file" "$root/usr/local/lib/sokmo-update/current/$file" || die "the updater was not replaced"
+done
+(($(find "$root/usr/local/lib/sokmo-update" -type d -mindepth 1 | wc -l) == 1)) || die "an old updater stays"
+echo "ok: the new release's own installer does the work and replaces the updater"
+
+# From a prerelease to its release, which is newer. The other way round is not.
+fresh "$work/prerelease"
+rm -rf "$root/dist/good"
+build good 200 v1.1.0-rc.1
+VERSION=v1.1.0-rc.1 install_panel good || die "prerelease"
+build new 200 v1.1.0
+answers new 'v1.0.9\n' 'refused version'
+update_panel new v1.1.0 || die "from a prerelease"
+serves new "from a prerelease"
+[[ $(field from) == v1.1.0-rc.1 && $(field state) == succeeded ]] || die "prerelease status"
+echo "ok: updates from a prerelease to its release"
+
+# An upgrade over SSH that lost power. The boot unit goes back and writes no status.
+updatable "$work/ssh-boot"
+touch "$root/die-at-health"
+if install_panel rebuilt; then die "still alive"; fi
+rm "$root/die-at-health"
+serves rebuilt "power cut"
+boot || die "boot"
+serves good "boot after an SSH upgrade"
+no_leftovers "boot after an SSH upgrade"
+[[ ! -e $root/var/lib/sokmo-update/status.json ]] || die "boot wrote a status for an SSH upgrade"
+echo "ok: a restart in the middle of an upgrade over SSH goes back too"
+
 # The real ss and /proc, with python as the panel.
 if [[ $(uname) == Linux ]] && command -v python3 >/dev/null; then
     (
-        sed '/^main "\$@"$/d' ops/install.sh >"$work/installer"
         # shellcheck source=/dev/null
-        source "$work/installer"
+        source ops/install.sh
         trap - ERR
         problem=
         app_dir=$work/linux port=8765
@@ -343,14 +727,22 @@ fi
 
 # Each sweep has its own folder, so they can run side by side.
 pids=()
-for scenario in install upgrade; do
+for scenario in install upgrade update; do
     for signal in KILL TERM; do
         (
             work=$work/$scenario.$signal
             mkdir "$work"
+            ln -s ../ops "$work/ops"
             sweep "$scenario" "$signal"
         ) &
         pids+=($!)
     done
 done
+(
+    work=$work/power-cut
+    mkdir "$work"
+    ln -s ../ops "$work/ops"
+    sweep_boot
+) &
+pids+=($!)
 for pid in "${pids[@]}"; do wait "$pid"; done
