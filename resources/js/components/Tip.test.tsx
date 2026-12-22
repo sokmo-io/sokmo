@@ -5,7 +5,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import { Tip } from './Tip';
 import { Tooltip } from './Tooltip';
-import { Pulse } from './Pulse';
 
 let root: Root;
 const tip = () => document.querySelector<HTMLElement>('[role=tooltip]');
@@ -138,18 +137,4 @@ it('allows focus on a disabled control’s wrapper and flips below near the view
     expect(tip()?.style.transformOrigin).toBe('0px 0px');
     act(() => wrapper.blur());
     expect(tip()).toBeNull();
-});
-
-it('explains both pulse percentiles on focus and in the touch caption', () => {
-    act(() => root.render(<Pulse checks={[{ status_code: 200, response_ms: 42 }]} />));
-    const labels = document.querySelectorAll<HTMLElement>('figcaption [tabindex="0"]');
-    const caption = document.querySelector('.touch-only')?.textContent;
-    for (const [index, text] of [
-        'Median: half of checks answered faster than this',
-        '95% of checks answered faster than this',
-    ].entries()) {
-        act(() => labels[index].focus());
-        expect(tip()?.textContent).toBe(text);
-        expect(caption).toContain(text);
-    }
 });

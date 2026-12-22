@@ -395,6 +395,7 @@ async fn sites_sharing_a_login_receive_distinct_database_credentials(app: Applic
         .await?;
     update!(second {
         team_id: first.team_id,
+        project_id: first.project_id,
         user_name: Some("shop"),
         database_role: Some("shop_2"),
         shared_with: Some(first.public_id)

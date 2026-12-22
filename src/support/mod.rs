@@ -11,3 +11,8 @@ pub mod version;
 pub fn seconds(count: u64) -> String {
     format!("{count} second{}", if count == 1 { "" } else { "s" })
 }
+
+/// "1 site", "3 sites".
+pub fn counted(count: u64, word: &str) -> String {
+    format!("{count} {word}{}", if count == 1 { "" } else { "s" })
+}

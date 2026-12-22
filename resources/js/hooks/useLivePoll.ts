@@ -13,9 +13,13 @@ export function useLivePoll(
     background: 'throttle' | 'pause' = 'throttle',
     /** Props that the server merges into what is there, to be sent as they are. */
     reset: string[] = [],
+    headers?: Record<string, string>,
 ): void {
     // A poll must not take away the errors of a form that someone is filling in.
-    const { start, stop } = usePoll(interval, { only, reset, preserveErrors: true }, { autoStart: false, background });
+    const { start, stop } = usePoll(interval, () => ({ only, reset, headers, preserveErrors: true }), {
+        autoStart: false,
+        background,
+    });
 
     useEffect(() => {
         if (active) {

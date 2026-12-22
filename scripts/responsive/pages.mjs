@@ -10,7 +10,7 @@ const before = new Date(Date.now() - 9e6).toISOString();
 const longText =
     'The service answered 403 AccessDenied for https://s3.eu-central-003.storage.example.com/acme-logistics';
 
-export function pages({ longSite, shop, longServer, server, provisioning, failed, longDeploy, deploy }) {
+export function pages({ longSite, shop, longServer, longProject, server, provisioning, failed, longDeploy, deploy }) {
     const tabs = ['overview', 'deployments', 'logs', 'environment', 'database', 'queue', 'settings'];
     return [
         { name: 'login', path: '/login', guest: true },
@@ -83,12 +83,14 @@ export function pages({ longSite, shop, longServer, server, provisioning, failed
         { name: 'overview', path: '/' },
         { name: 'toast', path: '/', flash: { error: `Couldn’t deploy. ${longText}` } },
         { name: 'projects', path: '/projects', open: ['New project', 'Rename'] },
+        { name: 'project', path: `/projects/${longProject}`, open: ['Rename'] },
         { name: 'servers', path: '/servers' },
+        { name: 'servers-project', path: `/servers?project=${longProject}` },
         { name: 'server-create', path: '/servers/create' },
         {
             name: 'server-long',
             path: `/servers/${longServer}`,
-            open: ['Delete server', 'Edit', 'Move', 'Remove server'],
+            open: ['Delete server', 'Edit', 'Move', 'Move server from', 'Remove server'],
         },
         { name: 'server', path: `/servers/${server}` },
         { name: 'server-provisioning', path: `/servers/${provisioning}` },
@@ -104,6 +106,7 @@ export function pages({ longSite, shop, longServer, server, provisioning, failed
             },
         },
         { name: 'sites', path: '/sites' },
+        { name: 'sites-project', path: `/sites?project=${longProject}` },
         { name: 'sites-none', path: '/sites?q=nothing-has-this-name' },
         { name: 'site-create', path: '/sites/create' },
         ...tabs.map((tab) => ({ name: `site-${tab}`, path: `/sites/${longSite}?tab=${tab}`, open: ['Delete site'] })),

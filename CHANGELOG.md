@@ -16,6 +16,24 @@ refused; with your own web server in front, add the domain and its certificate t
 address in `APP_URL`; every other name that leads to it gets "not found", and `/up` answers there and on the server
 itself. See [your own domain](docs/status-pages.md#your-own-domain).
 
+Projects are for sites too. Every site now has its own project, which can differ from its server's: the project is the
+product or client, the server is where it runs. Sites you have start in the project of their server. Each project has a
+page that begins with what is wrong, then shows its sites, servers, latest deploys and status page. The project
+switcher is gone. Instead you filter Overview, Sites, Servers and Deploys by project; the filter is in the address, so
+you can share it, and the numbers in the menu always count the whole team. Press Select on Sites or Servers to move
+many at once, also to a new project. When a server moves, its sites in the same project go with it, and servers that
+share a database move together: a site can only use a database server in the same project as its own server. A project
+can be deleted once it has no servers and no sites. Agents can give a project when they create a site. A small team
+with one project sees none of this, except the Projects page.
+
+The panel is lighter for a large team. With 400 sites, Sites, Overview and Servers are less than a quarter of the size they
+were, and every other page no longer carries the list of all sites. Search (`⌘K`) loads that list when you reach for it and keeps it while you
+move between pages; you can type at once, and it says so when the list did not load. While something deploys, a page asks
+only for the sites that changed. Search on Sites looks at names and domains, not at commit messages, and puts names that
+start with your words first. The menu next to a site's name lists the sites of the same server first and says how many
+more there are. With more than ten sites, the site filter on Deploys is a field you type in. Search in the Diary also
+finds a site by its name.
+
 See which Rust or Go version built a release: on the deploy page, on the site page for the live release, before a rollback
 and over MCP. The build workflow now writes it into the release. Workflows you already use keep working and show no
 version until you add one line. See [Rust, Go and PHP versions](docs/build-versions.md), which also says how to pin and
@@ -99,9 +117,6 @@ The keyboard never loses its place. A new page starts at its title, a closed dia
 it, and after a delete focus moves to the next row. Tabs, filters and log tools are one Tab stop: use the arrow keys, Home
 and End inside them. Charts show a focus ring. Single-key shortcuts can be turned off in the shortcut list (`?`). A busy
 button keeps its width and shows a spinner only when the work takes a moment, and small controls are easier to hit.
-
-Group servers by project and switch between products on the overview, Sites, Servers and Deploys.
-Sites can only use database servers in their own project. Existing servers start in Default.
 
 The panel can update itself. The owner of the panel sees a new release on the overview and under Settings > About, with
 its notes, and starts it with one button after confirming who they are. Running deploys and setups finish first and new
@@ -356,6 +371,17 @@ Work towards v0.1. Everything below has been tested end to end on DigitalOcean d
 
 The root program on every managed server. Servers update it from apt.sokmo.io; the panel updates a server that
 is older than the version it needs and records each update in the Diary.
+
+### 0.13.0 — 2026-12-22
+
+- `site apply` also sets up Laravel PHP sites, each on its own PHP version: PHP-FPM in the same sandbox as other sites,
+  a socket that only Caddy can open, workers and the scheduler. The panel does not offer PHP sites yet.
+- Caddy serves only `public/` and `storage/app/public` of a PHP site. PHP files by name and dotfiles always answer 404,
+  and an app cannot make links that lead out of `public/`.
+- Visitors wait during a restart of a PHP site, and no request is lost. Stopping it also stops its socket.
+- `site apply` refuses a PHP version that is not installed. A version cannot be removed while a site is being applied.
+- Installing a PHP version also installs Ubuntu's `acl` package.
+- The files of Rust and Go sites did not change.
 
 ### 0.12.0 — 2026-12-22
 

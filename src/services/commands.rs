@@ -461,6 +461,7 @@ mod agent_tests {
             domain: "app.example.com".into(),
             base_dir: "/home/shop/app".into(),
             runtime: sokmo_engine::Runtime::Rust,
+            php: None,
             port: 8101,
             health_path: "/up".into(),
             binary_name: "app".into(),

@@ -25,6 +25,7 @@ import { useFleetCounts } from '@/hooks/useFleetCounts';
 import { useShortcutLabel } from '@/components/CommandPalette';
 import { TopbarSlot, MobileBackSlot } from '@/components/TopbarSlot';
 import type { ServerDetail } from '@/types/models';
+import { loadsSearchIndex } from '@/lib/searchIndex';
 import type { Tone } from '@/lib/status';
 
 /** Pages a site, a deploy or the new site form sends you to for one step. */
@@ -235,6 +236,7 @@ const pageTitles: Record<string, string> = {
     Overview: 'Overview',
     'Servers/Index': 'Servers',
     'Projects/Index': 'Projects',
+    'Projects/Show': 'Projects',
     'Servers/Create': 'Add a server',
     'Servers/CreateDroplet': 'Create a droplet',
     'Sites/Index': 'Sites',
@@ -301,6 +303,7 @@ function MobileBar({ title, slotRef }: { title: string; slotRef: (node: HTMLElem
             )}
             <button
                 type="button"
+                {...loadsSearchIndex}
                 onClick={() => openPalette()}
                 aria-label="Search"
                 aria-keyshortcuts="Meta+K Control+K"
@@ -358,6 +361,7 @@ function TopBar({ slotRef, title }: { slotRef: (element: HTMLElement | null) => 
             </div>
             <button
                 type="button"
+                {...loadsSearchIndex}
                 onClick={() => openPalette()}
                 aria-keyshortcuts="Meta+K Control+K"
                 className="ui-press flex h-8 w-[300px] shrink items-center gap-2 rounded-md border border-line bg-panel pr-1.5 pl-2.5 text-[12.5px] text-fg-muted hover:border-line-strong xl:w-[300px]"

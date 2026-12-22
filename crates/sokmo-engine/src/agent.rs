@@ -4,6 +4,7 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use serde::{Deserialize, Serialize};
 
+use crate::php::PhpVersion;
 use crate::{RemoteCommand, Runtime, SiteTarget, UNIT_RESTART_TIMEOUT, ValidationError, Workers};
 
 /// Login used after enrollment.
@@ -55,6 +56,12 @@ pub struct SiteSpec {
     pub workers: u8,
     /// Ordered queue names.
     pub queues: Vec<String>,
+    /// Absent for Rust and Go, which have the same files. Agents before 0.13 refuse this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<Runtime>,
+    /// The version a PHP site runs on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub php: Option<PhpVersion>,
 }
 
 impl SiteSpec {
@@ -65,7 +72,7 @@ impl SiteSpec {
             .unwrap_or_else(|| crate::database::database_name(self.id))
     }
 
-    /// Reconstruct the target from untrusted JSON. Runtime and health path don't affect rendering.
+    /// Reconstruct the target from untrusted JSON. The health path doesn't affect rendering.
     pub fn target(&self) -> Result<SiteTarget, ValidationError> {
         let user = self
             .user
@@ -76,7 +83,8 @@ impl SiteSpec {
             database: self.database_name(),
             base_dir: format!("/home/{user}/{}", self.slug),
             user,
-            runtime: Runtime::Rust,
+            runtime: self.runtime.unwrap_or(Runtime::Rust),
+            php: self.php,
             health_path: "/up".into(),
             domain: self.domain.clone(),
             aliases: self.aliases.clone(),
@@ -126,6 +134,8 @@ pub fn apply(share_with: Option<String>, owner: String, site: &SiteTarget) -> Re
         binary_name: site.binary_name.clone(),
         workers: site.workers.count,
         queues: site.workers.queues.clone(),
+        runtime: (site.runtime == Runtime::Php).then_some(Runtime::Php),
+        php: site.php,
     };
     let target = spec.target()?;
     if target.user != site.user || target.base_dir != site.base_dir {
@@ -326,6 +336,44 @@ pub fn update() -> RemoteCommand {
 #[cfg(test)]
 mod version_tests {
     use super::*;
+
+    #[test]
+    fn only_a_php_site_names_its_kind_in_the_request() {
+        let mut site = SiteTarget {
+            id: 1,
+            database: "shop".into(),
+            domain: "shop.example.com".into(),
+            runtime: Runtime::Go,
+            php: None,
+            binary_name: "shop".into(),
+            user: "shop".into(),
+            base_dir: "/home/shop/shop".into(),
+            port: 8001,
+            health_path: "/up".into(),
+            aliases: vec![],
+            www_redirect: false,
+            workers: Workers::default(),
+        };
+        let request = |site: &SiteTarget| {
+            let command = apply(None, "owner-1".into(), site).unwrap();
+            String::from_utf8(command.stdin.unwrap()).unwrap()
+        };
+        assert_eq!(
+            request(&site),
+            r#"{"id":1,"user":"shop","database":"shop","owner":"owner-1","slug":"shop","domain":"shop.example.com","aliases":[],"www_redirect":false,"port":8001,"binary_name":"shop","workers":1,"queues":[]}"#
+        );
+        site.runtime = Runtime::Php;
+        assert!(apply(None, "owner-1".into(), &site).is_err());
+        site.php = Some(PhpVersion::V8_5);
+        let text = request(&site);
+        assert!(text.ends_with(r#","runtime":"php","php":"8.5"}"#));
+        let target = serde_json::from_str::<SiteSpec>(&text).unwrap().target().unwrap();
+        assert_eq!((target.runtime, target.php), (Runtime::Php, Some(PhpVersion::V8_5)));
+        for wrong in [r#""php":"8.2""#, r#""php":"8.5; id""#, r#""php":null"#] {
+            let text = text.replace(r#""php":"8.5""#, wrong);
+            assert!(serde_json::from_str::<SiteSpec>(&text).map_or(true, |spec| spec.target().is_err()));
+        }
+    }
 
     #[test]
     fn reads_the_version_and_compares_it() {

@@ -12,7 +12,7 @@ use sokmo_engine::www_counterpart;
 use crate::actions::server_removal;
 use crate::jobs::{RemoveSite, SetUpSite};
 use crate::models::{
-    AuditLog, Daemon, DaemonKind, DaemonStatus, Runtime, Server, ServerStatus, SetupStatus, Site, SitePolicy,
+    AuditLog, Daemon, DaemonKind, DaemonStatus, Project, Runtime, Server, ServerStatus, SetupStatus, Site, SitePolicy,
     StatusPage, Team, User,
 };
 use crate::services::commands;
@@ -149,6 +149,9 @@ pub struct NewSite {
     /// The server's public ID, as the form's select sends it.
     #[fill(skip)]
     pub server_id: Uuid,
+    /// The project the site is for. Without one, the server's.
+    #[fill(skip)]
+    pub project_id: Option<Uuid>,
     #[fill(skip)]
     pub database: Option<String>,
     #[fill(skip)]
@@ -318,6 +321,13 @@ pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Serv
             _ => invalid!(database => "Choose local, server or none."),
         };
         Team::lock(team_id).await?;
+        let project_id = match input.project_id {
+            None => server.project_id,
+            id => match Project::chosen(team_id, id).await? {
+                Some(project) => project.id,
+                None => invalid!(project_id => "Choose one of your projects."),
+            },
+        };
         let existing = server.sites().get().await?;
         check_name(team_id, None, &input.name, &existing).await?;
         check_hostnames(
@@ -386,6 +396,7 @@ pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Serv
             database_server_id,
             team_id: team_id,
             server_id: server.id,
+            project_id,
             port,
             health_path: input.health_path.as_deref().unwrap_or("/up"),
             ..&input

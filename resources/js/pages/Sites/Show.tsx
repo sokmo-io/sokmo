@@ -18,7 +18,7 @@ import { RuntimeChip } from '@/components/icons/Chips';
 import { Kpi, latencyTile } from '@/components/Kpi';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
-import { Field, TextInput } from '@/components/Field';
+import { Field, Select, TextInput } from '@/components/Field';
 import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
 import { Dialog } from '@/components/Dialog';
 import { previewDeploy } from '@/components/deploy/DeployDialog';
@@ -35,6 +35,7 @@ import { useHotkey } from '@/hooks/useHotkeys';
 import { useChangedKeys } from '@/hooks/useChanges';
 import { useListMotion } from '@/hooks/useListMotion';
 import { useLivePoll } from '@/hooks/useLivePoll';
+import { useSiteSwitcher } from '@/hooks/useSiteSwitcher';
 import { useRovingFocus } from '@/hooks/useRovingFocus';
 import { useUrlState } from '@/hooks/useUrlState';
 import {
@@ -59,7 +60,7 @@ import { releaseLook } from '@/components/Release';
 import { SshAccessCard } from '@/components/SshAccessCard';
 import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
-import type { Daemon, DeploymentRow, HealthCheck, RestartableDaemon, SiteDetail } from '@/types/models';
+import type { Daemon, DeploymentRow, HealthCheck, PublicId, RestartableDaemon, SiteDetail } from '@/types/models';
 import type { SiteShowPageProps } from '@/types/pages';
 
 function daemonLook(daemon: Daemon): StatusLook {
@@ -143,7 +144,7 @@ export default function SitesShow({
     const canManage = can_manage === true;
     const canRemove = ssh_access?.agent || site.server_unreachable;
     const canDeploy = can_deploy === true && !site.removing;
-    const paletteSites = usePage().props.palette?.sites ?? [];
+    const switcher = useSiteSwitcher(site);
     const pageErrors = usePage().props.errors as Record<string, string | undefined> | undefined;
     const [busy, setBusy] = useState(false);
     const [rollback, setRollback] = useState<SiteShowPageProps['rollback_target']>(null);
@@ -339,20 +340,7 @@ export default function SitesShow({
                     { label: 'Sites', href: '/sites' },
                     {
                         label: site.name,
-                        switcher:
-                            paletteSites.length > 1
-                                ? {
-                                      label: 'Switch to another site',
-                                      placeholder: 'Find a site',
-                                      items: paletteSites.map((other) => ({
-                                          label: other.name,
-                                          hint: other.domain,
-                                          href: `/sites/${other.id}`,
-                                          tone: lookFor(siteStatus, other.status).tone,
-                                          current: other.id === site.id,
-                                      })),
-                                  }
-                                : undefined,
+                        switcher,
                     },
                 ]}
                 truncateTitle
@@ -1082,7 +1070,7 @@ function ReleaseLineage({
         <div ref={list} className="relative">
             <DataTable label="Releases" columns={releaseColumns} stack="36rem">
                 {deployments.map((deployment, index) => {
-                    const { state, word, tone } = looks[index];
+                    const { state, word, note, tone } = looks[index];
                     return (
                         <Row
                             key={deployment.id}
@@ -1100,13 +1088,16 @@ function ReleaseLineage({
                                     <small className="block text-fg-muted">#{deployment.release_id}</small>
                                 )}
                             </Cell>
-                            <Cell
-                                className={cn(
-                                    'ui-flash relative rounded-full',
-                                    changed.has(deployment.id) && 'ui-changed',
-                                )}
-                            >
-                                <StatusPill tone={tone}>{word}</StatusPill>
+                            <Cell className="flex flex-col items-start gap-0.5">
+                                <span
+                                    className={cn(
+                                        'ui-flash relative rounded-full',
+                                        changed.has(deployment.id) && 'ui-changed',
+                                    )}
+                                >
+                                    <StatusPill tone={tone}>{word}</StatusPill>
+                                </span>
+                                {note && <span className="px-2 text-[11px] text-danger-fg">{note}</span>}
                             </Cell>
                             <Cell className="@max-[36rem]:col-span-full @max-[36rem]:row-start-2">
                                 <Link
@@ -1149,9 +1140,11 @@ function SiteSettingsCard({
     workerUnit?: string;
     canManage: boolean;
 }) {
-    type Settings = SiteSettingsValue & { name: string; port: number | '' };
+    type Settings = SiteSettingsValue & { name: string; project_id?: PublicId; port: number | '' };
+    const { projects = [] } = usePage().props;
     const initial: Settings = {
         name: site.name,
+        project_id: site.project_id,
         port: site.port ?? '',
         aliases: site.aliases ?? [],
         www_redirect: site.www_redirect ?? false,
@@ -1222,6 +1215,28 @@ function SiteSettingsCard({
                             form.setData('name', value);
                         }}
                     />
+                    {projects.length > 1 && (
+                        <Field label="Project" error={errors.project_id}>
+                            {({ id, describedBy, invalid }) => (
+                                <Select
+                                    id={id}
+                                    aria-describedby={describedBy}
+                                    aria-invalid={invalid}
+                                    value={form.data.project_id}
+                                    onChange={({ target }) => {
+                                        form.clearErrors('project_id');
+                                        form.setData('project_id', target.value);
+                                    }}
+                                >
+                                    {projects.map((project) => (
+                                        <option key={project.id} value={project.id}>
+                                            {project.name}
+                                        </option>
+                                    ))}
+                                </Select>
+                            )}
+                        </Field>
+                    )}
                     <Field label="Port" error={form.errors.port}>
                         {({ id, describedBy, invalid }) => (
                             <TextInput

@@ -19,10 +19,13 @@ function metaText(meta: DiaryMeta | null | undefined): string {
         return meta;
     }
     // Ids (deployment_id ...) and raw timestamps (expires_at ...) mean nothing to a reader. The sentence
-    // already says that a call came over MCP and what it was about.
+    // already says that a call came over MCP, what it was about and where something moved.
     return (
         Object.entries(meta)
-            .filter(([key]) => !['id', 'via', 'target', 'command'].includes(key) && !/_(id|at)$/.test(key))
+            .filter(
+                ([key]) =>
+                    !['id', 'via', 'target', 'command', 'project', 'sites'].includes(key) && !/_(id|at)$/.test(key),
+            )
             // Codes such as `not_found` and `health_check` read as words.
             .map(([, value]) => (typeof value === 'string' && CODE.test(value) ? value.replaceAll('_', ' ') : value))
             .filter((value): value is string | number => typeof value === 'string' || typeof value === 'number')

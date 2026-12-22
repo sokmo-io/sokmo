@@ -853,14 +853,14 @@ async fn a_page_starts_from_a_project_or_a_site(app: Application) -> laravel::Re
     let (user, team) = support::owner().await?;
     let (shop, _) = support::site_with_releases(&team, 1).await?;
     let (blog, _) = support::site_with_releases(&team, 1).await?;
-    let (wiki, _) = support::site_with_releases(&team, 1).await?;
+    let (mut wiki, _) = support::site_with_releases(&team, 1).await?;
     let tools = create!(Project {
         team_id: team.id,
         name: "Tools",
     })
     .await?;
-    let mut server = Server::find_or_fail(wiki.server_id).await?;
-    update!(server { project_id: tools.id }).await?;
+    let server = Server::find_or_fail(wiki.server_id).await?;
+    update!(wiki { project_id: tools.id }).await?;
     let main = Project::resolve(team.id, None).await?;
     let (_, others) = support::owner().await?;
     let (theirs, _) = support::site_with_releases(&others, 1).await?;

@@ -1,4 +1,5 @@
 use laravel::auth::{Access, policy};
+use laravel::db::Builder;
 use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
 use laravel::prelude::*;
 use laravel::str::Uuid;
@@ -65,6 +66,17 @@ pub enum DeploymentStatus {
 }
 
 impl Deployment {
+    /// The team's deploys, or those of the sites in one project.
+    pub fn in_project(team_id: u64, project_id: Option<u64>) -> Builder<Self> {
+        let deployments = Self::query().filter(Self::team_id.eq(team_id));
+        match project_id {
+            Some(_) => {
+                deployments.filter(Self::site_id.is_in(Site::in_project(team_id, project_id).select_column(Site::id)))
+            }
+            None => deployments,
+        }
+    }
+
     /// Wall time from start to finish, once both are known...
     pub fn duration_ms(&self) -> Option<i64> {
         let (started_at, finished_at) = (self.started_at?, self.finished_at?);

@@ -4,7 +4,7 @@ use laravel::db;
 use laravel::prelude::*;
 use serde::Serialize;
 
-use crate::models::{Deployment, DeploymentStatus, User};
+use crate::models::{Deployment, DeploymentStatus};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -28,8 +28,12 @@ pub struct FleetCounts {
     pub sites_down: u64,
     pub sites_deploying: u64,
     pub sites_waiting: u64,
+    pub servers_total: u64,
+    pub servers_waiting: u64,
     pub servers_failed: u64,
     pub servers_provisioning: u64,
+    /// Ready, but the last checks could not reach them.
+    pub servers_unreachable: u64,
 }
 
 #[derive(db::FromRow)]
@@ -38,16 +42,26 @@ struct StateCount {
     total: i64,
 }
 
+#[derive(db::FromRow)]
+struct ServerCounts {
+    total: i64,
+    waiting: i64,
+    failed: i64,
+    provisioning: i64,
+    unreachable: i64,
+}
+
 impl FleetCounts {
     #[laravel::once]
     pub async fn for_team(team_id: u64) -> laravel::Result<FleetCounts> {
         Self::counts(team_id, None).await
     }
 
-    pub async fn for_user(user: &User) -> laravel::Result<FleetCounts> {
-        match user.current_project_id {
-            None => Self::for_team(user.current_team_id).await,
-            project => Self::counts(user.current_team_id, project).await,
+    /// One project's sites and the servers it uses, or the whole team.
+    pub async fn for_project(team_id: u64, project_id: Option<u64>) -> laravel::Result<FleetCounts> {
+        match project_id {
+            None => Self::for_team(team_id).await,
+            project => Self::counts(team_id, project).await,
         }
     }
 
@@ -65,15 +79,24 @@ impl FleetCounts {
                 END AS state,
                 COUNT(*) AS total
             FROM sites
-            WHERE team_id = {team_id} AND ({project}::bigint IS NULL OR server_id IN (SELECT id FROM servers WHERE project_id = {project}))
+            WHERE team_id = {team_id} AND ({project}::bigint IS NULL OR project_id = {project})
             GROUP BY 1"
         )
         .select_as()
         .await?;
-        let servers: Vec<StateCount> = db::query!(
-            "SELECT status AS state, COUNT(*) AS total FROM servers WHERE team_id = {team_id} AND ({project}::bigint IS NULL OR project_id = {project}) GROUP BY status"
+        let servers: Option<ServerCounts> = db::query!(
+            "SELECT COUNT(*) AS total,
+                COUNT(*) FILTER (WHERE status = 'waiting') AS waiting,
+                COUNT(*) FILTER (WHERE status = 'failed') AS failed,
+                COUNT(*) FILTER (WHERE status = 'provisioning') AS provisioning,
+                COUNT(*) FILTER (
+                    WHERE status = 'ready' AND metrics_failed_at IS NOT NULL AND metrics_failures >= 2
+                ) AS unreachable
+            FROM servers
+            WHERE team_id = {team_id} AND ({project}::bigint IS NULL OR project_id = {project}
+                OR id IN (SELECT server_id FROM sites WHERE project_id = {project}))"
         )
-        .select_as()
+        .select_one_as()
         .await?;
 
         let mut counts = Self::default();
@@ -87,13 +110,13 @@ impl FleetCounts {
                 _ => {}
             }
         }
-        for row in servers {
-            let total = u64::try_from(row.total).unwrap_or_default();
-            match row.state.as_str() {
-                "failed" => counts.servers_failed = total,
-                "provisioning" => counts.servers_provisioning = total,
-                _ => {}
-            }
+        if let Some(servers) = servers {
+            let count = |total: i64| u64::try_from(total).unwrap_or_default();
+            counts.servers_total = count(servers.total);
+            counts.servers_waiting = count(servers.waiting);
+            counts.servers_failed = count(servers.failed);
+            counts.servers_provisioning = count(servers.provisioning);
+            counts.servers_unreachable = count(servers.unreachable);
         }
 
         Ok(counts)

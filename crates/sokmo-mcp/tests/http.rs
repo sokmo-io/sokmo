@@ -42,6 +42,7 @@ fn release(id: i64, sha: &str) -> Release {
 
 fn site(id: i64, domain: &str, server_id: i64) -> Site {
     Site {
+        project: "Default".to_owned(),
         id,
         name: "Shop".to_owned(),
         domain: domain.to_owned(),

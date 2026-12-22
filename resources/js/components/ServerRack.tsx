@@ -1,9 +1,11 @@
 import { Tip } from '@/components/Tip';
 import { Link, router, useHttp, usePage } from '@inertiajs/react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 
+import { useInProject } from '@/hooks/useInProject';
 import { useNow } from '@/hooks/useNow';
 import { usePermissions } from '@/hooks/usePermissions';
+import type { Selection } from '@/hooks/useSelection';
 import { cn } from '@/lib/cn';
 import {
     formatDiskUse,
@@ -20,15 +22,32 @@ import { handoff, type InstallCommand } from '@/lib/installCommand';
 import { Icon } from '@/components/Icon';
 import { RoleChip } from '@/components/ServerRole';
 import { lookFor, provisionLabels, runtimeLabel, siteStatus, tidyNote, type Tone } from '@/lib/status';
-import type { RecentCheck, ServerSummary, SiteUnit } from '@/types/models';
+import type { PublicId, ServerSummary, SiteUnit } from '@/types/models';
+import type { Project } from '@/types/shared';
 
 import { Button } from './Button';
 import { SegBar, type Cell, type CellState } from './charts';
+import { Checkbox } from './Checkbox';
 import { ProviderChip, providerName } from './icons/Chips';
 import { MiniMeter } from './Meters';
 import { SiteMark } from './SiteMark';
 import { Time } from './Time';
 import { Unknown } from './Unknown';
+
+export type RackServer = ServerSummary & { sites: SiteUnit[] };
+
+/** Each server with its own sites. A page gets the two apart, so that it can ask for the sites that changed. */
+export function useRack(servers: ServerSummary[], sites: SiteUnit[]): RackServer[] {
+    return useMemo(() => {
+        const own = new Map<PublicId | undefined, SiteUnit[]>();
+        for (const site of sites) {
+            const list = own.get(site.server_id);
+            if (list) list.push(site);
+            else own.set(site.server_id, [site]);
+        }
+        return servers.map((server) => ({ ...server, sites: own.get(server.id) ?? [] }));
+    }, [servers, sites]);
+}
 
 /** A site answering slower than this is "slow" (amber). */
 export const SLOW_MS = 500;
@@ -71,12 +90,6 @@ export const cellTone: Record<CellState, Tone> = {
     off: 'neutral',
 };
 
-function lastStamp(pulse: RecentCheck[] | null | undefined): string | number | null {
-    const last = pulse?.[pulse.length - 1];
-    if (!last) return null;
-    return last.checked_at ?? `${pulse!.length}:${last.status_code}:${last.response_ms ?? ''}`;
-}
-
 function unitNote(site: SiteUnit): string {
     if (site.note) {
         return tidyNote(site.note);
@@ -105,7 +118,7 @@ export function siteCell(site: SiteUnit, place?: string): Cell {
         place,
         href: `/sites/${site.id}`,
         mark: <SiteMark site={site} />,
-        stamp: lastStamp(site.pulse),
+        stamp: site.checked_at ?? null,
     };
 }
 
@@ -270,17 +283,17 @@ export function SiteHealthRows({ cells, highlight }: { cells: Cell[]; highlight?
 
 export const serverGrid = 'grid grid-cols-[repeat(auto-fit,minmax(min(100%,19rem),1fr))] gap-2.5 px-4 pt-1 pb-4';
 
-function serverRank(server: ServerSummary): number {
+function serverRank(server: RackServer): number {
     if (server.unreachable_since) return 0;
     if (server.status === 'failed') return 1;
-    if (server.sites?.some((site) => site.status === 'down')) return 2;
+    if (server.sites.some((site) => site.status === 'down')) return 2;
     if (server.open_alerts?.length) return 3;
     if (server.status === 'provisioning') return 4;
     return server.status === 'waiting' ? 5 : 6;
 }
 
 /** Servers with a problem first, then the rest by name. */
-export function byUrgency(servers: ServerSummary[]): ServerSummary[] {
+export function byUrgency(servers: RackServer[]): RackServer[] {
     return [...servers].sort((a, b) => serverRank(a) - serverRank(b) || a.name.localeCompare(b.name));
 }
 
@@ -312,6 +325,7 @@ function SiteLine({ cell }: { cell: Cell }) {
 
 /** The sites of one server in the same height for 3 sites or 300. */
 function ServerSites({ server, cells }: { server: ServerSummary; cells: Cell[] }) {
+    const sitesHref = useSitesOn(server);
     if (cells.length <= NAMED_SITES) {
         return (
             <ul>
@@ -342,7 +356,7 @@ function ServerSites({ server, cells }: { server: ServerSummary; cells: Cell[] }
                 ))}
                 <li>
                     <Link
-                        href={sitesOn(server)}
+                        href={sitesHref}
                         className="flex h-7 items-center text-[12px] text-fg-muted hover:text-fg hover:underline max-lg:h-11"
                     >
                         See all {formatNumber(cells.length)} sites
@@ -353,12 +367,13 @@ function ServerSites({ server, cells }: { server: ServerSummary; cells: Cell[] }
     );
 }
 
-function sitesOn(server: ServerSummary): string {
-    return `/sites?server=${encodeURIComponent(server.name)}`;
+/** Its sites on the Sites page. A filtered Overview counts only the project's sites on it, so the link does too. */
+function useSitesOn(server: ServerSummary): string {
+    const overview = usePage().component === 'Overview';
+    const inProject = useInProject();
+    const path = `/sites?server=${encodeURIComponent(server.name)}`;
+    return overview ? inProject(path) : path;
 }
-
-/** A server as ServerCard reads it (the summary carries its provider). */
-export type ServerCardData = ServerSummary;
 
 /**
  * A server as a card (direction E): state dot, mono name and site count; its
@@ -371,16 +386,19 @@ export function ServerCard({
     server,
     as: Component = 'li',
     className,
+    selection,
     ...keys
 }: {
-    server: ServerCardData;
+    server: RackServer;
+    selection?: Selection;
     as?: 'li' | 'article';
     className?: string;
 } & Record<string, unknown>) {
+    const sitesHref = useSitesOn(server);
     const failed = server.status === 'failed';
     const waiting = server.status === 'waiting';
     const settingUp = server.status === 'provisioning';
-    const own = [...(server.sites ?? [])].sort(
+    const own = [...server.sites].sort(
         (a, b) => siteRank(a) - siteRank(b) || a.name.localeCompare(b.name) || a.domain.localeCompare(b.domain),
     );
     const total = provisionLabels.length;
@@ -418,10 +436,21 @@ export function ServerCard({
                 failed || server.unreachable_since
                     ? 'border-danger-line bg-danger-muted'
                     : 'border-line hover:border-line-strong',
+                // Ticking takes the whole card, so its links rest.
+                selection?.on &&
+                    'has-checked:border-accent-line has-checked:bg-accent-muted [&_.z-10]:pointer-events-none [&_a]:pointer-events-none',
                 className,
             )}
         >
             <div className="flex min-w-0 items-center gap-2">
+                {selection?.on && (
+                    <Checkbox
+                        id={`pick-${server.id}`}
+                        checked={selection.chosen.has(server.id)}
+                        onCheckedChange={() => selection.toggle(server.id)}
+                        aria-label={server.name}
+                    />
+                )}
                 <Tip text={stateText}>
                     <Link
                         href={`/servers/${server.id}`}
@@ -432,23 +461,29 @@ export function ServerCard({
                         )}
                     />
                 </Tip>
-                <Link
-                    href={`/servers/${server.id}`}
-                    className="stretch-link min-w-0 lg:truncate font-mono text-[12.5px] font-medium text-fg"
-                    title={server.name}
-                >
-                    {server.name}
-                    {/* Kept at the card's left: after a long name it would widen the page. */}
-                    <span className="sr-only left-0">, {stateText}</span>
-                </Link>
+                {selection?.on ? (
+                    <label
+                        htmlFor={`pick-${server.id}`}
+                        className="stretch-link min-w-0 cursor-pointer font-mono text-[12.5px] font-medium text-fg lg:truncate"
+                    >
+                        {server.name}
+                    </label>
+                ) : (
+                    <Link
+                        href={`/servers/${server.id}`}
+                        className="stretch-link min-w-0 lg:truncate font-mono text-[12.5px] font-medium text-fg"
+                        title={server.name}
+                    >
+                        {server.name}
+                        {/* Kept at the card's left: after a long name it would widen the page. */}
+                        <span className="sr-only left-0">, {stateText}</span>
+                    </Link>
+                )}
                 <span className="num ml-auto shrink-0 text-[11px] text-fg-subtle">
                     {server.role === 'database' ? (
                         <>Databases · {formatNumber(server.database_count)}</>
                     ) : own.length > 0 ? (
-                        <Link
-                            href={sitesOn(server)}
-                            className="tap-compact relative z-10 hover:text-fg hover:underline"
-                        >
+                        <Link href={sitesHref} className="tap-compact relative z-10 hover:text-fg hover:underline">
                             {plural(own.length, 'site')}
                         </Link>
                     ) : (
@@ -629,15 +664,16 @@ function RenewCommand({ id }: { id: string }) {
 }
 
 interface ServerGroup {
-    heading?: string;
-    servers: ServerSummary[];
+    project?: Project;
+    servers: RackServer[];
     start: number;
 }
 
-export function useServerGroups(servers: ServerSummary[]): ServerGroup[] {
-    const { projects = [], current_project } = usePage().props;
-    if (projects.length < 2 || current_project) return [{ servers, start: 0 }];
-    const groups = new Map<string | undefined, ServerSummary[]>();
+/** The servers under their projects. One list for a team with one project, or when `byProject` is false. */
+export function useServerGroups(servers: RackServer[], byProject = true): ServerGroup[] {
+    const { projects = [] } = usePage().props;
+    if (projects.length < 2 || !byProject) return [{ servers, start: 0 }];
+    const groups = new Map<string | undefined, RackServer[]>();
     for (const server of servers) {
         const group = groups.get(server.project_id) ?? [];
         group.push(server);
@@ -645,7 +681,7 @@ export function useServerGroups(servers: ServerSummary[]): ServerGroup[] {
     }
     let start = 0;
     return Array.from(groups, ([id, items]) => {
-        const group = { heading: projects.find((project) => project.id === id)?.name, servers: items, start };
+        const group = { project: projects.find((project) => project.id === id), servers: items, start };
         start += items.length;
         return group;
     });
@@ -655,19 +691,34 @@ export function ServerGroups({
     groups,
     rowProps,
     offset,
+    selection,
 }: {
     groups: ServerGroup[];
+    /** The cards can be ticked. */
+    selection?: Selection;
     rowProps: ReturnType<typeof import('@/hooks/useHotkeys').useListNav>['rowProps'];
     offset: number;
 }) {
-    return groups.map(({ heading, servers, start }) => (
+    return groups.map(({ project, servers, start }) => (
         <div key={start}>
-            {heading && (
-                <h3 className="px-4 pt-4 text-ui font-semibold text-fg-2 [overflow-wrap:anywhere]">{heading}</h3>
+            {project && (
+                <h3 className="px-4 pt-4 text-ui font-semibold text-fg-2 [overflow-wrap:anywhere]">
+                    <Link
+                        href={`/projects/${project.id}`}
+                        className="tap-compact relative z-10 hover:text-fg hover:underline"
+                    >
+                        {project.name}
+                    </Link>
+                </h3>
             )}
             <ul className={serverGrid}>
                 {servers.map((server, i) => (
-                    <ServerCard key={server.id} server={server} {...rowProps(offset + start + i)} />
+                    <ServerCard
+                        key={server.id}
+                        server={server}
+                        selection={selection}
+                        {...rowProps(offset + start + i)}
+                    />
                 ))}
             </ul>
         </div>

@@ -102,7 +102,7 @@ async fn site_options(team_id: u64) -> laravel::Result<Vec<SiteOption>> {
     db::query!(
         "SELECT s.public_id AS id, s.name, s.domain, p.public_id AS project_id, p.name AS project,
             h.public_id AS server_id, h.name AS server
-         FROM sites s JOIN servers h ON h.id = s.server_id JOIN projects p ON p.id = h.project_id
+         FROM sites s JOIN servers h ON h.id = s.server_id JOIN projects p ON p.id = s.project_id
          WHERE s.team_id = {team_id} ORDER BY lower(p.name), p.id, lower(h.name), h.id, s.domain"
     )
     .select_as::<SiteOption>()
@@ -118,14 +118,14 @@ async fn new_sites(page: &StatusPage) -> laravel::Result<Vec<SiteOption>> {
     let saved = page.updated_at;
     db::query!(
         "WITH known AS (
-            SELECT s.server_id, h.project_id, l.id IS NOT NULL AS listed
-            FROM sites s JOIN servers h ON h.id = s.server_id
+            SELECT s.server_id, s.project_id, l.id IS NOT NULL AS listed
+            FROM sites s
             LEFT JOIN status_page_sites l ON l.site_id = s.id AND l.status_page_id = {page_id}
             WHERE s.team_id = {team_id} AND (s.created_at <= {saved} OR l.id IS NOT NULL)
          )
          SELECT s.public_id AS id, s.name, s.domain, p.public_id AS project_id, p.name AS project,
             h.public_id AS server_id, h.name AS server
-         FROM sites s JOIN servers h ON h.id = s.server_id JOIN projects p ON p.id = h.project_id
+         FROM sites s JOIN servers h ON h.id = s.server_id JOIN projects p ON p.id = s.project_id
          WHERE s.team_id = {team_id} AND s.created_at > {saved}
             AND NOT EXISTS (SELECT 1 FROM status_page_sites l WHERE l.status_page_id = {page_id} AND l.site_id = s.id)
             AND (SELECT count(*) FROM known WHERE listed) > 1

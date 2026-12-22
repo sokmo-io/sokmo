@@ -11,6 +11,7 @@ import type {
     DeploymentCause,
     DeploymentDetail,
     DeploymentRow,
+    DeploymentStatus,
     DeploymentStep,
     DiaryEntry,
     EnvKey,
@@ -28,7 +29,9 @@ import type {
     ProvisionStep,
     PublicId,
     ServerDetail,
+    Runtime,
     ServerRole,
+    ServerStatus,
     ServerMetrics,
     ServerOption,
     ServerSummary,
@@ -50,7 +53,7 @@ import type {
     Timestamp,
     TokenScope,
 } from './models';
-import type { TeamRole } from './shared';
+import type { Project, TeamRole } from './shared';
 
 export interface TeamMember {
     id: PublicId;
@@ -107,13 +110,27 @@ export interface LoginPageProps {
 }
 
 export interface OverviewPageProps {
+    /** The project of `?project=`. */
+    project?: Project | null;
     summary: OverviewSummary;
-    /** Counts for the selected project, or the whole team. */
+    /** Counts for the project of the filter, or the whole team. */
     counts?: FleetCountsProp | null;
     servers: ServerSummary[];
+    sites: SiteUnit[];
+    /** The last 24 checks of every site lined up by age, oldest first. */
+    check_rounds: CheckRound[];
     diary: DiaryEntry[];
     /** Deploys per day for the last 14 days, oldest first (always 14 entries), for the Overview's bar chart. */
     deploys_per_day: DeployDay[];
+}
+
+/** Each site's newest check, or the one before it, and so on. The times are of the checks that passed. */
+export interface CheckRound {
+    at: Timestamp;
+    p50: number | null;
+    p95: number | null;
+    passed: number;
+    total: number;
 }
 
 /** One day of deploys: `date` is YYYY-MM-DD in the team's time zone. */
@@ -125,7 +142,9 @@ export interface DeployDay {
 }
 
 export interface ServersIndexPageProps {
+    project?: Project | null;
     servers: ServerSummary[];
+    sites: SiteUnit[];
 }
 
 export interface DropletSize {
@@ -195,8 +214,55 @@ export interface ServerShowPageProps {
     can_manage: boolean;
 }
 
+/** A server that runs a project's sites or belongs to the project. */
+export interface ProjectServer {
+    id: PublicId;
+    name: string;
+    role: ServerRole;
+    status: ServerStatus;
+    unreachable_since: Timestamp | null;
+    open_alerts: string[];
+    /** How many of the project's sites run on it. */
+    sites: number;
+    /** Its own project, when that is another one. */
+    project?: string;
+}
+
+export interface ProjectShowPageProps {
+    project: Project;
+    counts: FleetCountsProp;
+    servers: ProjectServer[];
+    /** The first ones, problems first; `counts` has them all. */
+    sites: Array<{
+        id: PublicId;
+        name: string;
+        domain: string;
+        favicon_url?: string;
+        runtime: Runtime;
+        status: SiteStatus;
+        server_id: PublicId;
+        server_name: string;
+        release_message: string | null;
+    }>;
+    deployments: Array<{
+        id: PublicId;
+        site: string;
+        sha: string;
+        message: string;
+        status: DeploymentStatus;
+        created_at: Timestamp;
+    }>;
+    status_page: { id: PublicId; name: string; published: boolean } | null;
+    /** Sites that are down or failed to set up, except those on a server that does not answer. */
+    site_problems: Array<{ id: PublicId; name: string; server: string; down: boolean; since: Timestamp | null }>;
+    site_problems_total: number;
+}
+
 export interface SitesIndexPageProps {
     sites: SiteRow[];
+    project?: Project | null;
+    /** Suggest projects: the first project holds many sites, and this person may move them. */
+    projects_hint?: boolean;
 }
 
 export interface SiteCreatePageProps {
@@ -356,7 +422,14 @@ export interface SiteEnvironmentPageProps {
 
 export type DeploymentResult = 'running' | 'failed' | 'rolled_back' | 'succeeded';
 
+export interface SiteOption {
+    id: PublicId;
+    name: string;
+    domain: string;
+}
+
 export interface DeploymentsIndexPageProps {
+    project?: Project | null;
     /** Running deploys, then waiting ones; only on the first page. */
     active: ListedDeployment[];
     /** Finished deploys, newest first. */
@@ -365,6 +438,11 @@ export interface DeploymentsIndexPageProps {
     older_page: string | null;
     /** The filters this list was made with. */
     filters: { site: PublicId | null; result: DeploymentResult | null };
+    /** The sites to filter by; empty with `many_sites`, when the field finds them in the search index. */
+    sites: SiteOption[];
+    many_sites: boolean;
+    /** The site of the filter. */
+    site: SiteOption | null;
 }
 
 export interface DeploymentShowPageProps {

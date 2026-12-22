@@ -13,8 +13,10 @@ use serde::Serialize;
 use crate::actions::droplets::STALLED_MINUTES;
 use crate::actions::{connect, server_removal};
 use crate::config::sokmo::Sokmo;
+use crate::http::changes::Changes;
+use crate::http::handlers::projects::ProjectFilter;
 use crate::http::outages::OutageRow;
-use crate::http::resources::{ServerCard, ServerMetrics, SiteCard};
+use crate::http::resources::{ProjectRef, ServerCard, ServerMetrics, SiteCard};
 use crate::models::{
     AuditLog, ConnectToken, Droplet, DropletProblem, DropletState, POSTGRES_DEFAULT, POSTGRES_VERSIONS,
     PROVISION_STEPS, Project, Provider, Server, ServerPolicy, ServerRole, ServerStatus, Site, SshKey, StepStatus, Team,
@@ -181,13 +183,37 @@ struct ProvisionStepRow {
     output: String,
 }
 
-pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
+pub async fn index(
+    Authenticated(user): Authenticated<User>,
+    Query(filter): Query<ProjectFilter>,
+    request: Request,
+) -> laravel::Result<Page> {
     let team = Team::current(&user).await?;
-    let servers = Box::pin(ServerCard::for_team(team.id, user.current_project_id)).await?;
+    let project = Project::chosen(team.id, filter.project).await?;
+    let project_id = project.as_ref().map(|project| project.id);
+    let changes = Changes::asked_by(&request);
+    let servers = Box::pin(ServerCard::load(team.id, Server::in_project(team.id, project_id))).await?;
+    // Every site on these servers, whichever project it is in.
+    let on_servers = Site::in_project(team.id, None)
+        .filter(Site::server_id.is_in(Server::in_project(team.id, project_id).select_column(Server::id)));
+    let sites = Box::pin(SiteCard::list(changes.of(on_servers.clone()))).await?;
+    let sites_total = if changes.is_partial() {
+        on_servers.count().await?
+    } else {
+        sites.len() as u64
+    };
 
     head::merge(Head::new().title("Servers"));
 
-    Ok(inertia::render("Servers/Index", props! { servers }))
+    Ok(inertia::render(
+        "Servers/Index",
+        props! {
+            project => project.as_ref().map(ProjectRef::from),
+            servers, sites_total,
+            sites => changes.prop(sites),
+            read_at => changes.read_at,
+        },
+    ))
 }
 
 pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
@@ -325,15 +351,7 @@ pub async fn show(
     user.authorize(ServerPolicy::view, &server).await?;
     server.load(Server::project).await?;
 
-    let sites: Vec<SiteCard> = Site::query()
-        .filter(Site::server_id.eq(server.id))
-        .order_by(Site::domain)
-        .with(SiteCard::relations())
-        .get()
-        .await?
-        .iter()
-        .map(SiteCard::from)
-        .collect();
+    let sites = SiteCard::list(Site::query().filter(Site::server_id.eq(server.id))).await?;
     let rows = server
         .provision_steps()
         .order_by(crate::models::ProvisionStep::position)

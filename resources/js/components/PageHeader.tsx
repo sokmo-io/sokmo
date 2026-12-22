@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom';
 
 import { cn } from '@/lib/cn';
 
-import { CrumbSwitcher, type SwitchItem } from './CrumbSwitcher';
+import { CrumbSwitcher, type Switcher } from './CrumbSwitcher';
 import { Icon, type IconSource } from './Icon';
 import { useTopbarSlot, MobileBackSlot } from './TopbarSlot';
 
@@ -24,7 +24,7 @@ export interface Crumb {
     label: string;
     href?: string;
     /** A ▾ after the crumb that switches to a sibling (another site, another deploy). */
-    switcher?: { label: string; items: SwitchItem[]; placeholder: string };
+    switcher?: Switcher;
 }
 
 interface PageHeaderProps {

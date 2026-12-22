@@ -7,12 +7,12 @@ use laravel::rate_limit::Limit;
 use crate::http::handlers::{
     access_tokens, agents, audit_logs, backup_downloads, backup_keys, backup_runs, backups, confirmations, connections,
     deployments, digitalocean_accounts, droplets, first_runs, github_settings, invitations, oauth, overview,
-    owner_setup, panel_releases, panel_updates, passkey_sessions, passkeys, project_switches, projects,
-    remembered_devices, server_agents, server_host_keys, server_maintenance, server_metric_limits, server_projects,
-    server_provisions, server_root_keys, servers, sessions, settings, site_backups, site_deployments,
-    site_environments, site_favicons, site_logs, site_queue, site_restarts, site_rollbacks, site_setups, site_sources,
-    site_ssh_keys, site_storage, sites, ssh_keys, storage_connection_tests, storage_connections, team_invitations,
-    team_members, team_switches, teams, two_factor, two_factor_challenges,
+    owner_setup, panel_releases, panel_updates, passkey_sessions, passkeys, project_hints, projects,
+    remembered_devices, search, server_agents, server_host_keys, server_maintenance, server_metric_limits,
+    server_projects, server_provisions, server_root_keys, servers, sessions, settings, site_backups, site_deployments,
+    site_environments, site_favicons, site_logs, site_projects, site_queue, site_restarts, site_rollbacks, site_setups,
+    site_sources, site_ssh_keys, site_storage, sites, ssh_keys, storage_connection_tests, storage_connections,
+    team_invitations, team_members, team_switches, teams, two_factor, two_factor_challenges,
 };
 use crate::http::handlers::{
     incident_notes, incidents, status_page_domain_checks, status_page_publications, status_pages,
@@ -119,6 +119,9 @@ pub fn routes(route: &mut Router) {
         });
 
         route.get("/", overview::show);
+        route
+            .get("/search", search::index)
+            .without_middleware::<crate::http::middleware::HandleInertiaRequests>();
         route.put("/first-run", first_runs::update);
 
         for old in ["/settings/storage", "/settings/github", "/settings/notifications"] {
@@ -127,10 +130,12 @@ pub fn routes(route: &mut Router) {
 
         route.get("/projects", projects::index);
         route.post("/projects", projects::store);
+        route.get("/projects/{project}", projects::show);
         route.put("/projects/{project}", projects::update);
         route.delete("/projects/{project}", projects::destroy);
-        route.put("/project-switch", project_switches::update);
-        route.put("/servers/{server}/project", server_projects::update);
+        route.delete("/project-hint", project_hints::destroy);
+        route.put("/server-projects", server_projects::update);
+        route.put("/site-projects", site_projects::update);
         route.post("/teams", teams::store);
         route.post("/teams/{team}/switch", team_switches::store);
 

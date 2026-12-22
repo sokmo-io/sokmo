@@ -80,15 +80,52 @@ async fn the_sites_list_has_each_sites_last_24_checks_oldest_first(app: Applicat
         .assert_ok()
         .assert_inertia()
         .component("Sites/Index")
-        .has_count("sites.0.pulse", 24)
         .equals(
-            "sites.0.pulse.0",
-            json!({ "status_code": 200, "response_ms": 124, "checked_at": "2026-12-19T11:36:00Z" }),
+            "sites.0.pulse",
+            json!({
+                "at": "2026-12-19T11:59:00Z".parse::<Timestamp>()?.as_second() / 60,
+                "ms": (101..=124).rev().collect::<Vec<_>>(),
+                "codes": { "23": 500 },
+            }),
         )
-        .equals(
-            "sites.0.pulse.23",
-            json!({ "status_code": 500, "response_ms": 101, "checked_at": "2026-12-19T11:59:00Z" }),
-        );
+        .equals("sites.0.response_ms", 101);
+
+    // A gap between checks and a check without an answer are said, too.
+    let site = Site::query().first_or_fail().await?;
+    create!(HealthCheck {
+        site: &site,
+        status_code: 502,
+        response_ms: None,
+        checked_at: "2026-12-19T12:04:00Z".parse::<Timestamp>()?,
+    })
+    .await?;
+    let mut gaps = vec![1; 22];
+    gaps.push(5);
+    app.get("/sites")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("sites.0.pulse.ms.23", Value::Null)
+        .equals("sites.0.pulse.codes", json!({ "22": 500, "23": 502 }))
+        .equals("sites.0.pulse.gaps", gaps)
+        .missing("sites.0.response_ms");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_overview_sums_up_each_round_of_checks(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    let sites = add_sites(&team, &server, 2).await?;
+    // One more check for one site moves its rounds, as each counts from the newest.
+    create!(HealthCheck {
+        site: &sites[0],
+        status_code: 200,
+        response_ms: Some(300),
+        checked_at: "2026-12-19T12:00:00Z".parse::<Timestamp>()?,
+    })
+    .await?;
 
     app.get("/")
         .acting_as(&user)
@@ -96,8 +133,98 @@ async fn the_sites_list_has_each_sites_last_24_checks_oldest_first(app: Applicat
         .assert_ok()
         .assert_inertia()
         .component("Overview")
-        .has_count("servers.0.sites.0.pulse", 24)
-        .equals("servers.0.sites.0.pulse.23.status_code", 500);
+        .has_count("check_rounds", 24)
+        .equals(
+            "check_rounds.23",
+            json!({ "at": "2026-12-19T12:00:00Z", "p50": 300.0, "p95": 300.0, "passed": 1, "total": 2 }),
+        )
+        .equals("check_rounds.22.passed", 1)
+        .equals(
+            "check_rounds.21",
+            json!({ "at": "2026-12-19T11:58:00Z", "p50": 102.5, "p95": 102.95, "passed": 2, "total": 2 }),
+        )
+        .equals("sites.0.server_id", server.public_id)
+        .missing("sites.0.pulse");
+
+    Ok(())
+}
+
+/// A partial reload of `props`, as the page's poll sends it.
+async fn poll(app: &Application, user: &User, path: &str, props: &str, since: &str) -> Value {
+    let first = app.get(path).acting_as(user).await;
+    let first = first.assert_inertia();
+    let page = first.page();
+    let response = app
+        .get(path)
+        .acting_as(user)
+        .header("x-inertia", "true")
+        .header("x-inertia-version", page.version.as_str())
+        .header("x-inertia-partial-component", page.component.as_str())
+        .header("x-inertia-partial-data", props)
+        .header("x-sokmo-since", since)
+        .await;
+    response.assert_ok();
+    response.json()
+}
+
+#[laravel::test]
+async fn a_poll_gets_the_sites_that_changed(app: Application) -> laravel::Result<()> {
+    app.travel_to("2026-12-19T12:00:00Z".parse::<Timestamp>()?);
+    let (user, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    let mut sites = add_sites(&team, &server, 5).await?;
+    let (deploying, releases) = support::site_with_releases(&team, 1).await?;
+    app.travel_to("2026-12-19T12:10:00Z".parse::<Timestamp>()?);
+    let since = "2026-12-19T12:09:00Z";
+
+    for path in ["/sites", "/", "/servers"] {
+        let page = poll(&app, &user, path, "sites,sites_total,read_at", since).await;
+        assert_eq!(page["props"]["sites"], json!([]), "{path}");
+        assert_eq!(page["props"]["sites_total"], 6, "{path}");
+        assert_eq!(page["props"]["read_at"], "2026-12-19T12:10:00Z", "{path}");
+        assert_eq!(page["mergeProps"], json!(["sites"]), "{path}");
+        assert_eq!(page["matchPropsOn"], json!(["sites.id"]), "{path}");
+        assert!(page["props"].get("fleet").is_none(), "{path}");
+    }
+
+    update!(&mut sites[0] { status: SiteStatus::Down }).await?;
+    create!(HealthCheck {
+        site: &sites[1],
+        status_code: 200,
+        response_ms: Some(90),
+        checked_at: laravel::now().timestamp(),
+    })
+    .await?;
+    Deployment::factory()
+        .recycle(&team)
+        .for_(Deployment::site, &deploying)
+        .for_(Deployment::release, &releases[0])
+        .create()
+        .await?;
+    let mut changed: Vec<String> = [&sites[0], &sites[1], &deploying]
+        .iter()
+        .map(|site| site.public_id.to_string())
+        .collect();
+    changed.sort();
+    for path in ["/sites", "/", "/servers"] {
+        let page = poll(&app, &user, path, "sites", since).await;
+        let mut sent: Vec<String> = page["props"]["sites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|site| site["id"].as_str().unwrap().to_owned())
+            .collect();
+        sent.sort();
+        assert_eq!(sent, changed, "{path}");
+    }
+
+    // Changed rows cannot say that a site is gone, but the total does. Then the page asks for all.
+    sites.remove(4).delete().await?;
+    let page = poll(&app, &user, "/sites", "sites,sites_total", since).await;
+    assert_eq!(page["props"]["sites_total"], 5);
+    let page = poll(&app, &user, "/sites", "sites,sites_total", "").await;
+    assert_eq!(page["props"]["sites"].as_array().unwrap().len(), 5);
+    assert!(page.get("mergeProps").is_none_or(|props| *props == json!([])));
 
     Ok(())
 }
@@ -127,6 +254,8 @@ async fn the_lists_run_as_many_queries_for_30_sites_as_for_3(app: Application) -
         queries_for(&app, &user, "/", &counter).await,
         queries_for(&app, &user, "/servers", &counter).await,
         queries_for(&app, &user, "/audit", &counter).await,
+        queries_for(&app, &user, "/search", &counter).await,
+        queries_for(&app, &user, "/deployments", &counter).await,
     ];
 
     let more = add_sites(&team, &server, 27).await?;
@@ -147,12 +276,14 @@ async fn the_lists_run_as_many_queries_for_30_sites_as_for_3(app: Application) -
         queries_for(&app, &user, "/", &counter).await,
         queries_for(&app, &user, "/servers", &counter).await,
         queries_for(&app, &user, "/audit", &counter).await,
+        queries_for(&app, &user, "/search", &counter).await,
+        queries_for(&app, &user, "/deployments", &counter).await,
     ];
 
     assert!(few.iter().all(|count| *count > 0), "{few:?}");
     assert_eq!(
         few, many,
-        "queries for /sites, /, /servers and /audit with 3 sites, then 30"
+        "queries for /sites, /, /servers, /audit, /search and /deployments with 3 sites, then 30"
     );
 
     Ok(())
@@ -190,8 +321,11 @@ async fn the_counts_agree_with_the_fleets_overall_state(app: Application) -> lar
         "sites_down": 1,
         "sites_deploying": 1,
         "sites_waiting": 1,
+        "servers_total": 3,
+        "servers_waiting": 0,
         "servers_failed": 0,
         "servers_provisioning": 1,
+        "servers_unreachable": 0,
     });
     app.get("/")
         .acting_as(&user)
@@ -226,6 +360,12 @@ async fn the_counts_agree_with_the_fleets_overall_state(app: Application) -> lar
         status: ServerStatus::Failed
     })
     .await?;
+    let mut lost = Server::find_or_fail(queued.server_id).await?;
+    update!(lost {
+        metrics_failed_at: laravel::now().timestamp(),
+        metrics_failures: 2,
+    })
+    .await?;
     app.get("/sites")
         .acting_as(&user)
         .await
@@ -238,8 +378,11 @@ async fn the_counts_agree_with_the_fleets_overall_state(app: Application) -> lar
                 "sites_down": 0,
                 "sites_deploying": 0,
                 "sites_waiting": 1,
+                "servers_total": 3,
+                "servers_waiting": 0,
                 "servers_failed": 1,
                 "servers_provisioning": 1,
+                "servers_unreachable": 1,
             }),
         )
         .etc();
@@ -340,15 +483,24 @@ async fn audit_rows_link_to_targets_that_still_exist_in_the_team(app: Applicatio
         .equals("diary.0.target_type", "user")
         .etc();
 
-    // Once the deployment is gone, its row has neither an id nor a link: only rows that exist
-    // have a public id, and the row id stays inside the panel.
+    // Once the deployment is gone, its row has no id: only rows that exist have a public id, and
+    // the row id stays inside the panel. The row still leads to the site that it names.
     db::query!("DELETE FROM deployments WHERE id = {deployment.id}")
         .delete()
         .await?;
     let response = app.get("/audit").acting_as(&user).await;
     let entry = &prop(&response, "entries")[6];
     assert_eq!(entry["target_id"], Value::Null);
-    assert_eq!(entry["target_url"], Value::Null);
+    assert_eq!(entry["target_url"], json!(format!("/sites/{}", site.public_id)));
+
+    // The diary keeps the domain. People also search for the name.
+    let mut site = site;
+    update!(site { name: "Corner shop" }).await?;
+    app.get("/audit?q=corner")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .has_count("entries", 2);
 
     Ok(())
 }
@@ -538,29 +690,6 @@ async fn deploy_steps_have_times_and_a_typical_duration(app: Application) -> lar
         ]
     );
 
-    Ok(())
-}
-
-#[laravel::test]
-async fn the_palette_has_copy_values_before_visiting_a_site_or_server(app: Application) -> laravel::Result<()> {
-    let (owner, team) = support::owner().await?;
-    let (site, releases) = support::site_with_releases(&team, 1).await?;
-    let mut server = Server::find_or_fail(site.server_id).await?;
-    update!(server { ssh_port: 2222 }).await?;
-
-    app.get("/audit")
-        .acting_as(&owner)
-        .await
-        .assert_ok()
-        .assert_inertia()
-        .component("Audit/Index")
-        .equals("palette.sites.0.release_sha", releases[0].short_sha())
-        .equals("palette.servers.0.ip_address", server.ip_address.to_string())
-        .equals("palette.servers.0.ssh_port", 2222)
-        .has("request_id")
-        .missing("flash")
-        .missing("name")
-        .missing("status");
     Ok(())
 }
 

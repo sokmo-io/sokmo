@@ -451,10 +451,8 @@ async fn leaving_moves_someone_to_another_of_their_teams(app: Application) -> la
     user.teams()
         .attach((team.id, joined!(Membership { role: TeamRole::Viewer })))
         .await?;
-    let project = app::models::Project::resolve(team.id, None).await?;
     update!(user {
-        current_team_id: team.id,
-        current_project_id: Some(project.id)
+        current_team_id: team.id
     })
     .await?;
 
@@ -463,7 +461,6 @@ async fn leaving_moves_someone_to_another_of_their_teams(app: Application) -> la
     left.assert_redirect_to("/");
     let user = User::find_or_fail(user.id).await?;
     assert_eq!(user.current_team_id, own.id);
-    assert_eq!(user.current_project_id, None);
     assert_eq!(role(&user, &team).await?, None);
     app.assert_database_has(
         "audit_logs",
@@ -512,7 +509,6 @@ async fn someone_in_no_team_sees_one_page_and_can_start_a_team(app: Application)
         .component("Auth/NoTeam")
         .equals("team", json!(null))
         .equals("teams", json!([]))
-        .missing("palette")
         .missing("projects");
 
     app.post("/teams")

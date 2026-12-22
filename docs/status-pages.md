@@ -36,7 +36,7 @@ A page can have a domain of yours, such as `status.example.com`. Visitors then s
 
 1. Open the page, choose **Edit**, then **Details**, and type the domain under **Own domain**. Save.
 2. The page in the panel now shows one DNS record. Open the DNS settings of your domain, usually at the company where you bought it, and add that record. Type, name and value are ready to copy.
-3. Wait. The panel looks for the record by itself: every minute in the first two days, then every hour. **Check now** looks at once. It usually works after a few minutes. After a change of an old record it can take a day, because other DNS servers remember the old one.
+3. Wait. The panel looks for the record by itself: every minute in the first two days, then every hour. **Check now** looks at once. When you have changed something after the first few minutes, such as a firewall, press it. It usually works after a few minutes. After a change of an old record it can take a day, because other DNS servers remember the old one.
 
 Publish the page if it is still a draft. Then the panel sets up HTTPS, which usually takes a minute, and the old address sends visitors to the new one.
 

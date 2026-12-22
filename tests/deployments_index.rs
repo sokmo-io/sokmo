@@ -289,3 +289,28 @@ async fn the_list_runs_as_many_queries_for_many_sites_as_for_one(app: Applicatio
     assert_eq!(runs[0], runs[1], "queries with 1 site, then 13");
     Ok(())
 }
+
+#[laravel::test]
+async fn the_site_filter_comes_with_a_few_sites_and_not_with_many(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    let mut sites = Vec::new();
+    for index in 0..10 {
+        sites.push(site_on(&team, &server, &format!("shop-{index}"), 9100 + index).await?.0);
+    }
+    open(&app, &owner, "/deployments")
+        .await
+        .assert_inertia()
+        .has_count("sites", 10)
+        .equals("many_sites", false)
+        .equals("site", serde_json::Value::Null);
+
+    site_on(&team, &server, "shop-10", 9110).await?;
+    open(&app, &owner, &format!("/deployments?site={}", sites[3].public_id))
+        .await
+        .assert_inertia()
+        .has_count("sites", 0)
+        .equals("many_sites", true)
+        .equals("site.name", "shop-3");
+    Ok(())
+}

@@ -148,10 +148,11 @@ async fn each_site_keeps_its_last_fifty_deployments_whatever_their_age(app: Appl
         app.assert_database_count("deployment_steps", 1).await;
         app.assert_database_count("releases", 3).await;
     }
-    // The Diary entry stays, without a link to a page that is gone.
+    // The Diary entry stays. Its deploy page is gone, so it leads to the site.
     app.assert_model_exists(&entry).await;
     let target = &AuditTarget::resolve(team.id, &[entry]).await?[0];
-    assert_eq!((target.target_type, &target.target_url), (Some("deployment"), &None));
+    assert_eq!(target.target_type, Some("deployment"));
+    assert_eq!(target.target_url, Some(format!("/sites/{}", busy.public_id)));
     Ok(())
 }
 

@@ -25,8 +25,11 @@ fn fleet_counts() -> serde_json::Value {
         "sites_down": 0,
         "sites_deploying": 0,
         "sites_waiting": 0,
+        "servers_total": 2,
+        "servers_waiting": 0,
         "servers_failed": 0,
         "servers_provisioning": 1,
+        "servers_unreachable": 0,
     })
 }
 
@@ -52,7 +55,7 @@ async fn the_overview_shows_the_fleet_and_the_diary(app: Application) -> laravel
             })
         })
         .scope("team", |team| team.has("id").equals("name", "Personal"))
-        .equals("current_project", serde_json::Value::Null)
+        .equals("project", serde_json::Value::Null)
         .has_count("projects", 1)
         .equals("projects.0.name", "Default")
         .equals("fleet.overall", "recovered")
@@ -84,26 +87,22 @@ async fn the_overview_shows_the_fleet_and_the_diary(app: Application) -> laravel
                 .equals("agent_needs_attention", false)
                 .equals("status", "ready")
                 .equals("provision_step", 8)
-                .has_count("sites", 3)
-                .first("sites", |site| {
-                    site.has("id")
-                        .equals("name", "admin")
-                        .equals("domain", "admin.example.com")
-                        .equals("runtime", "rust")
-                        .equals("status", "up")
-                        .equals("release_sha", "2f8e6c1")
-                        .has("response_ms")
-                        .has("note")
-                        .equals("deployed_at", "2026-12-19T09:00:00Z")
-                        .has_count("pulse", 24)
-                        .scope("pulse.23", |check| {
-                            check
-                                .equals("status_code", 200)
-                                .has("response_ms")
-                                .equals("checked_at", "2026-12-19T11:59:00Z")
-                        })
-                })
         })
+        .has_count("sites", 3)
+        .first("sites", |site| {
+            site.has("id")
+                .has("server_id")
+                .equals("name", "admin")
+                .equals("domain", "admin.example.com")
+                .equals("runtime", "rust")
+                .equals("status", "up")
+                .equals("release_sha", "2f8e6c1")
+                .has("response_ms")
+                .has("note")
+                .equals("deployed_at", "2026-12-19T09:00:00Z")
+                .equals("checked_at", "2026-12-19T11:59:00Z")
+        })
+        .has_count("check_rounds", 24)
         .has_count("diary", 15)
         .first("diary", |entry| {
             entry
@@ -129,16 +128,16 @@ async fn the_shop_card_says_it_was_rolled_back(app: Application) -> laravel::Res
         .assert_inertia()
         .component("Servers/Index")
         .has_count("servers", 2)
-        .equals("servers.0.sites.2.domain", "shop.example.com")
-        .equals("servers.0.sites.2.release_sha", "b7e21d0")
+        .equals("sites.2.domain", "shop.example.com")
+        .equals("sites.2.release_sha", "b7e21d0")
         .equals(
-            "servers.0.sites.2.note",
+            "sites.2.note",
             "e19c3f4 failed its health check; rolled back to b7e21d0",
         )
-        .missing("servers.0.sites.2.deployed_at")
+        .missing("sites.2.deployed_at")
         .equals("servers.1.name", "sg-prod-2")
         .equals("servers.1.status", "provisioning")
-        .has_count("servers.1.sites", 0);
+        .has_count("sites", 3);
 
     Ok(())
 }
@@ -236,9 +235,8 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
                 .equals("release_sha", "2f8e6c1")
                 .has("last_deploy_at")
                 .has("response_ms")
-                .has_count("pulse", 24)
-                .equals("pulse.0.checked_at", "2026-12-19T11:36:00Z")
-                .equals("pulse.23.checked_at", "2026-12-19T11:59:00Z")
+                .has_count("pulse.ms", 24)
+                .missing("pulse.gaps")
         })
         .equals("sites.2.domain", "shop.example.com")
         .equals("sites.2.release_sha", "b7e21d0")
@@ -273,6 +271,7 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
         .component("Sites/Show")
         .scope("site", |site| {
             site.equals("id", shop.public_id)
+                .has("project_id")
                 .equals("name", "shop")
                 .equals("slug", "shop")
                 .equals("environment_claimed", false)

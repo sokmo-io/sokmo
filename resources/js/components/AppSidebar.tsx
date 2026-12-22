@@ -10,13 +10,13 @@ import { useSurface } from '@/hooks/useSurface';
 import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
 import { keyCaps, withShortcut } from '@/lib/hotkeys';
+import { loadsSearchIndex } from '@/lib/searchIndex';
 import type { IconName } from '@/lib/status';
 
 import { openPalette, useShortcutLabel } from './CommandPalette';
 import { Icon } from './Icon';
 import { Logo } from './Logo';
 import { settingsPages } from './SettingsNav';
-import { ProjectSwitcher } from './ProjectSwitcher';
 import { TeamSwitcher } from './TeamSwitcher';
 import { Tooltip } from './Tooltip';
 
@@ -344,12 +344,11 @@ export function AppSidebar({ rail, onToggleRail }: { rail: boolean; onToggleRail
             {team && (
                 <div className="mt-2.5 shrink-0">
                     <TeamSwitcher rail={rail} tip={bind(`Team: ${team.name}`)} />
-                    <ProjectSwitcher rail={rail} tip={bind('Switch project')} />
                 </div>
             )}
 
             {rail && (
-                <div className="mt-2 flex shrink-0 justify-center px-2">
+                <div className="mt-2 flex shrink-0 justify-center px-2" {...loadsSearchIndex}>
                     <button
                         type="button"
                         onClick={() => openPalette()}

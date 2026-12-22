@@ -1,0 +1,55 @@
+//! Lists that keep themselves up to date. A page says when it last read the list, and only gets
+//! the sites that may look different since then.
+
+use laravel::db::Builder;
+use laravel::inertia::{IntoProp, Prop};
+use laravel::prelude::*;
+use laravel::time::{Dates, Timestamp};
+
+use crate::models::{Deployment, HealthCheck, Site, SiteFavicon};
+
+/// The `read_at` of the list the page has. Without it a page gets the whole list.
+pub const SINCE_HEADER: &str = "x-sokmo-since";
+
+/// Another process may still be saving a row it stamped a moment ago, and the rows keep whole seconds.
+const OVERLAP_SECONDS: i64 = 10;
+
+pub struct Changes {
+    since: Option<Timestamp>,
+    pub read_at: Timestamp,
+}
+
+impl Changes {
+    /// Make it before the list is read.
+    pub fn asked_by(request: &Request) -> Self {
+        Self {
+            since: request
+                .header(SINCE_HEADER)
+                .and_then(|since| since.parse::<Timestamp>().ok())
+                .map(|since| since.minus(OVERLAP_SECONDS.seconds())),
+            read_at: laravel::now().timestamp(),
+        }
+    }
+
+    pub fn is_partial(&self) -> bool {
+        self.since.is_some()
+    }
+
+    pub fn of(&self, sites: Builder<Site>) -> Builder<Site> {
+        match self.since {
+            None => sites,
+            Some(since) => sites.filter(
+                Site::updated_at.ge(since)
+                    | Site::health_checks.exists_where(HealthCheck::checked_at.ge(since))
+                    | Site::deployments.exists_where(Deployment::updated_at.ge(since))
+                    | Site::favicon.exists_where(SiteFavicon::updated_at.ge(since)),
+            ),
+        }
+    }
+
+    /// The rows as a prop: the whole list, or the changed ones, which replace those with the same `id`.
+    pub fn prop(&self, rows: impl IntoProp) -> Prop {
+        rows.into_prop()
+            .when(self.since.is_some(), |rows| rows.merge().match_on("id"))
+    }
+}

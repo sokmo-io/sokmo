@@ -28,19 +28,23 @@ import {
 } from '@/components/icons';
 
 import { previewDeploy } from './deploy/DeployDialog';
+import { useFleetCounts } from '@/hooks/useFleetCounts';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useTheme } from '@/hooks/useTheme';
 import { cn } from '@/lib/cn';
 import { returnFocus, trapTab } from '@/lib/focus';
 import { plural, shortSha } from '@/lib/format';
-import { lookFor, serverStatus, siteStatus, type Tone } from '@/lib/status';
-import type { PublicId, Runtime } from '@/types/models';
+import { loadSearchIndex, startSearchIndex, useSearchIndex } from '@/lib/searchIndex';
+import { lookFor, serverStatus, siteStatus, type StatusLook, type Tone } from '@/lib/status';
+import type { PublicId, SiteStatus } from '@/types/models';
 import type { PaletteServer, PaletteSite } from '@/types/shared';
 
 import { useMainMenu } from './AppSidebar';
 import { Icon, type IconSource } from './Icon';
 import { copyText, sshCommand } from './Ident';
 import { Keys } from './Kbd';
+import { SearchStatus } from './SearchStatus';
+import { Skeleton } from './Skeleton';
 import { settingsPages } from './SettingsNav';
 import { SiteMark } from '@/components/SiteMark';
 import { StatusMark } from './StatusLed';
@@ -52,8 +56,7 @@ import { notify } from './Toast';
  * its G-then-X key. A site row takes modifiers: ⌘↵ deploys, ⌥↵ rolls back
  * (through the site's own confirm), ⇧↵ copies the domain. With no match it
  * offers to create a site by that name or search the diary for it.
- * Sites and servers come from the shared `palette` prop when the backend
- * sends it, and otherwise from every page visited this session.
+ * Sites and servers come from the search index, which loads when this opens.
  */
 
 type Group = 'Recent' | 'Needs a look' | 'Go to' | 'Sites' | 'Servers' | 'Actions' | 'Nothing found';
@@ -136,8 +139,6 @@ function workspaceHistory() {
     function recordRecent(item: Recent) {
         history = [item, ...history.filter((old) => old.key !== item.key)].slice(0, 5);
     }
-    const seenSites = new Map<PublicId, PaletteSite>();
-    const seenServers = new Map<PublicId, PaletteServer>();
 
     function isRecord(value: unknown): value is Record<string, unknown> {
         return typeof value === 'object' && value !== null;
@@ -145,56 +146,6 @@ function workspaceHistory() {
 
     function str(value: unknown): string | undefined {
         return typeof value === 'string' ? value : undefined;
-    }
-
-    function rememberSite(value: unknown, serverName?: string): void {
-        if (isRecord(value) && typeof value.id === 'string' && typeof value.domain === 'string') {
-            const before = seenSites.get(value.id);
-            seenSites.set(value.id, {
-                id: value.id,
-                name: str(value.name) ?? value.domain,
-                domain: value.domain,
-                status: str(value.status) ?? before?.status,
-                server_name: str(value.server_name) ?? serverName ?? before?.server_name,
-                runtime: (str(value.runtime) as Runtime | undefined) ?? before?.runtime,
-                favicon_url: str(value.favicon_url) ?? before?.favicon_url,
-                release_sha: str(value.release_sha) ?? (value.status === 'down' ? undefined : before?.release_sha),
-            });
-        }
-    }
-
-    function rememberServer(value: unknown): void {
-        if (isRecord(value) && typeof value.id === 'string' && typeof value.name === 'string') {
-            const before = seenServers.get(value.id);
-            seenServers.set(value.id, {
-                id: value.id,
-                name: value.name,
-                status: str(value.status) ?? before?.status,
-                ip_address: str(value.ip_address) ?? before?.ip_address,
-                ssh_port: typeof value.ssh_port === 'number' ? value.ssh_port : before?.ssh_port,
-            });
-            if (Array.isArray(value.sites)) {
-                value.sites.forEach((site) => rememberSite(site, value.name as string));
-            }
-        }
-    }
-
-    /** Picks sites and servers out of whatever page is showing. */
-    function harvest(props: Record<string, unknown>): void {
-        if (Array.isArray(props.servers)) {
-            props.servers.forEach(rememberServer);
-        }
-        if (Array.isArray(props.sites)) {
-            const server =
-                isRecord(props.server) && typeof props.server.name === 'string' ? props.server.name : undefined;
-            props.sites.forEach((site) => rememberSite(site, server));
-        }
-        if (props.server) {
-            rememberServer({ ...(props.server as object), sites: undefined });
-        }
-        if (props.site) {
-            rememberSite(props.site);
-        }
     }
 
     /** Notes the entity this page is about, for "Recent". */
@@ -237,7 +188,7 @@ function workspaceHistory() {
         }
     }
 
-    return { harvest, noteVisit, seenSites, seenServers, readRecents: () => history };
+    return { noteVisit, readRecents: () => history };
 }
 
 // ------------------------------------------------------------- matching
@@ -341,6 +292,14 @@ function Highlighted({ text, hits }: { text: string; hits: Set<number> }) {
     return <span className="text-fg-muted">{parts}</span>;
 }
 
+interface Modifiers {
+    mod: boolean;
+    alt: boolean;
+    shift: boolean;
+}
+
+const unreachable: StatusLook = { label: 'Unreachable', tone: 'bad', icon: 'badge-failed' };
+
 const groupOrder: Group[] = ['Recent', 'Needs a look', 'Go to', 'Sites', 'Servers', 'Actions', 'Nothing found'];
 /** With nothing typed, a long list of sites would bury the rest. */
 const IDLE_LIMIT = 5;
@@ -360,10 +319,9 @@ function rollBackSite(site: PaletteSite): void {
 
 export function CommandPalette() {
     const page = usePage();
-    const [{ harvest, noteVisit, seenSites, seenServers, readRecents }] = useState(workspaceHistory);
+    const [{ noteVisit, readRecents }] = useState(workspaceHistory);
     const { manage, deploy } = usePermissions();
     const menu = useMainMenu();
-    useEffect(() => () => setOpen(false), []);
     const open = usePaletteOpen();
     const [theme, setTheme] = useTheme();
     const dialogRef = useRef<HTMLDialogElement>(null);
@@ -371,15 +329,29 @@ export function CommandPalette() {
     const listRef = useRef<HTMLDivElement>(null);
     const returnTo = useRef<HTMLElement | null>(null);
     const [query, setQuery] = useState('');
-    const [active, setActive] = useState(0);
+    /** The row chosen with the arrows or the pointer. Without one it is the best match, the first. */
+    const [picked, setPicked] = useState<string | null>(null);
+    /** Enter came before the sites did. */
+    const [waiting, setWaiting] = useState<Modifiers | null>(null);
     const [recents, setRecents] = useState<Recent[]>([]);
     const listId = useId();
-    const shared = page.props.palette ?? null;
+    const { index, problem } = useSearchIndex();
+    const loading = !index && !problem;
+    const fleet = useFleetCounts();
     const teams = page.props.teams ?? [];
     const team = page.props.team ?? null;
+    const projects = page.props.projects;
+
+    const teamId = team?.id ?? null;
+    useEffect(() => {
+        startSearchIndex(teamId);
+        return () => {
+            startSearchIndex(null);
+            setOpen(false);
+        };
+    }, [teamId]);
 
     useEffect(() => {
-        harvest(page.props as Record<string, unknown>);
         noteVisit(page.component, page.props as Record<string, unknown>);
     }, [page.component, page.props]);
 
@@ -401,8 +373,10 @@ export function CommandPalette() {
         }
         if (open && !dialog.open) {
             returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+            void loadSearchIndex();
             setQuery(initialQuery);
-            setActive(0);
+            setPicked(null);
+            setWaiting(null);
             // The current page is not a "recent" place to go.
             setRecents(readRecents().filter((item) => item.href !== page.url.split('?')[0]));
             dialog.showModal();
@@ -413,32 +387,15 @@ export function CommandPalette() {
         }
     }, [open, page.url]);
 
-    // Close when a visit starts somewhere else (a link outside, the back button).
-    useEffect(() => router.on('start', () => isOpen && setOpen(false)), []);
+    // Close when a visit starts somewhere else (a link outside, the back button), not when the page polls.
+    useEffect(() => router.on('start', ({ detail: { visit } }) => void (isOpen && !visit.async && setOpen(false))), []);
 
     const commands = useMemo<Command[]>(() => {
         if (!open) {
             return [];
         }
-        // The shared index is the whole team, fresh on every visit, so it wins over what this
-        // session saw (which may hold deleted sites). Seen details (a SHA, an IP) fill its gaps.
-        const sites = new Map<PublicId, PaletteSite>();
-        const servers = new Map<PublicId, PaletteServer>();
-        if (shared?.sites) {
-            shared.sites.forEach((site) => sites.set(site.id, { ...seenSites.get(site.id), ...site }));
-        } else {
-            seenSites.forEach((site, id) => sites.set(id, site));
-        }
-        if (shared?.servers) {
-            shared.servers.forEach((server) =>
-                servers.set(server.id, {
-                    ...seenServers.get(server.id),
-                    ...server,
-                }),
-            );
-        } else {
-            seenServers.forEach((server, id) => servers.set(id, server));
-        }
+        const sites = new Map(index?.sites.map((site) => [site.id, site]));
+        const servers = new Map(index?.servers.map((server) => [server.id, server]));
 
         const visit = (href: string) => () => router.visit(href);
         const list: Command[] = [];
@@ -458,34 +415,42 @@ export function CommandPalette() {
             });
         }
 
-        // Live: what is down, deploying or failed right now.
-        for (const site of sites.values()) {
-            if (site.status === 'down' || site.status === 'deploying') {
+        // Live: what is down first, then the servers nobody can reach, then what is on its way.
+        const lookAt = (status: SiteStatus) => {
+            for (const site of sites.values()) {
+                if (site.status !== status) continue;
+                const look = lookFor(siteStatus, status);
                 list.push({
                     id: `look-site-${site.id}`,
                     group: 'Needs a look',
                     label: site.name,
-                    hint: [site.domain, lookFor(siteStatus, site.status).label.toLowerCase()]
+                    hint: [look.label.toLowerCase(), site.server_id && servers.get(site.server_id)?.name]
                         .filter(Boolean)
                         .join(' · '),
-                    tone: lookFor(siteStatus, site.status).tone,
+                    tone: look.tone,
                     site,
                     run: visit(`/sites/${site.id}`),
                 });
             }
-        }
-        for (const server of servers.values()) {
-            if (server.status === 'failed') {
+        };
+        lookAt('down');
+        for (const [hint, wanted] of [
+            ['unreachable', (server: PaletteServer) => server.unreachable],
+            ['setup failed', (server: PaletteServer) => server.status === 'failed'],
+        ] as const) {
+            for (const server of servers.values()) {
+                if (!wanted(server)) continue;
                 list.push({
                     id: `look-server-${server.id}`,
                     group: 'Needs a look',
                     label: server.name,
-                    hint: 'setup failed',
+                    hint,
                     tone: 'bad',
                     run: visit(`/servers/${server.id}`),
                 });
             }
         }
+        lookAt('deploying');
 
         list.push(
             ...menu.flatMap(({ links }) =>
@@ -553,15 +518,20 @@ export function CommandPalette() {
             },
         );
 
+        // With one project its name says nothing.
+        const projectNames = new Map(
+            projects && projects.length > 1 ? projects.map(({ id, name }) => [id as PublicId | undefined, name]) : [],
+        );
         for (const site of sites.values()) {
             const look = site.status ? lookFor(siteStatus, site.status) : null;
+            const serverName = (site.server_id && servers.get(site.server_id)?.name) ?? '';
             list.push({
                 id: `site-${site.id}`,
                 group: 'Sites',
                 label: site.name,
-                hint: site.domain,
+                hint: [projectNames.get(site.project_id), serverName].filter(Boolean).join(' · ') || site.domain,
                 tone: look?.tone ?? 'neutral',
-                keywords: `open site ${site.server_name ?? ''} ${look?.label ?? ''}`,
+                keywords: `open site ${projectNames.get(site.project_id) ?? ''} ${serverName} ${look?.label ?? ''}`,
                 site,
                 run: visit(`/sites/${site.id}`),
             });
@@ -624,7 +594,7 @@ export function CommandPalette() {
         }
 
         for (const server of servers.values()) {
-            const look = server.status ? lookFor(serverStatus, server.status) : null;
+            const look = server.unreachable ? unreachable : server.status ? lookFor(serverStatus, server.status) : null;
             list.push({
                 id: `server-${server.id}`,
                 group: 'Servers',
@@ -737,10 +707,14 @@ export function CommandPalette() {
             if (/^(deploy|rollback|restart)-/.test(id)) return deploy;
             return true;
         });
-    }, [open, shared, setTheme, theme, recents, teams, team, manage, deploy, menu, seenServers, seenSites]);
+    }, [open, index, setTheme, theme, recents, teams, team, projects, manage, deploy, menu]);
 
     const results = useMemo(() => {
         const typed = query.trim();
+        const troubled = fleet.down + fleet.serversUnreachable + fleet.serversFailed + fleet.deploying;
+        // What the idle list will hold once the sites are here: its rows are kept free, so nothing jumps.
+        const expected: Partial<Record<Group, number>> =
+            loading && !typed ? { 'Needs a look': troubled, Sites: fleet.sites, Servers: fleet.servers ?? 0 } : {};
         const words = normalise(typed).split(/\s+/).filter(Boolean);
         const matched = commands
             .filter((command) => words.length > 0 || !command.typedOnly)
@@ -766,22 +740,24 @@ export function CommandPalette() {
                     group,
                     best: items[0]?.match.score ?? 0,
                     items: items.slice(0, limit).map((entry) => entry.command),
-                    more: Math.max(items.length - limit, 0),
+                    coming: Math.min(expected[group] ?? 0, limit),
+                    more: Math.max((expected[group] ?? items.length) - limit, 0),
                 };
             })
-            .filter((section) => section.items.length > 0);
+            .filter((section) => section.items.length + section.coming > 0);
         if (words.length > 0) {
             // Recents and "needs a look" don't repeat what the full lists show when typing.
             grouped = grouped.filter((section) => section.group !== 'Recent' && section.group !== 'Needs a look');
             grouped.sort((a, b) => b.best - a.best);
         }
-        if (grouped.length === 0 && typed) {
+        if (grouped.length === 0 && typed && index) {
             const domainish = typed.toLowerCase().replace(/\s+/g, '');
             const suggestSite = manage && /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(typed.toLowerCase());
             grouped = [
                 {
                     group: 'Nothing found',
                     best: 0,
+                    coming: 0,
                     more: 0,
                     items: [
                         suggestSite
@@ -806,9 +782,12 @@ export function CommandPalette() {
             flat: grouped.flatMap((section) => section.items),
             hits,
         };
-    }, [commands, query, manage]);
+    }, [commands, query, manage, index, loading, fleet]);
 
-    const activeIndex = Math.min(active, Math.max(results.flat.length - 1, 0));
+    const activeIndex = Math.max(
+        results.flat.findIndex((command) => command.id === picked),
+        0,
+    );
     const activeCommand = results.flat[activeIndex];
 
     useEffect(() => {
@@ -820,7 +799,14 @@ export function CommandPalette() {
             ?.scrollIntoView({ block: 'nearest' });
     }, [activeCommand]);
 
-    function run(command: Command, modifiers?: { mod: boolean; alt: boolean; shift: boolean }) {
+    // What a person types and enters must do the same before and after the sites are here.
+    useEffect(() => {
+        if (!waiting || loading) return;
+        setWaiting(null);
+        if (activeCommand && index) run(activeCommand, waiting);
+    }, [waiting, loading, index, activeCommand]);
+
+    function run(command: Command, modifiers?: Modifiers) {
         const site = command.site;
         setOpen(false);
         if (site && deploy && modifiers?.mod) {
@@ -836,23 +822,29 @@ export function CommandPalette() {
 
     function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
         const count = results.flat.length;
+        const pick = (at: number) => setPicked(results.flat[at]?.id ?? null);
         if (event.key === 'ArrowDown') {
             event.preventDefault();
-            setActive(count === 0 ? 0 : (activeIndex + 1) % count);
+            pick((activeIndex + 1) % count);
         } else if (event.key === 'ArrowUp') {
             event.preventDefault();
-            setActive(count === 0 ? 0 : (activeIndex - 1 + count) % count);
+            pick((activeIndex - 1 + count) % count);
         } else if (event.key === 'Home' && event.ctrlKey) {
-            setActive(0);
+            pick(0);
         } else if (event.key === 'End' && event.ctrlKey) {
-            setActive(count - 1);
-        } else if (event.key === 'Enter' && activeCommand) {
+            pick(count - 1);
+        } else if (event.key === 'Enter') {
             event.preventDefault();
-            run(activeCommand, {
+            const modifiers = {
                 mod: isApple() ? event.metaKey : event.ctrlKey,
                 alt: event.altKey,
                 shift: event.shiftKey,
-            });
+            };
+            if (loading && query.trim() && !picked) {
+                setWaiting(modifiers);
+            } else if (activeCommand) {
+                run(activeCommand, modifiers);
+            }
         }
     }
 
@@ -887,7 +879,8 @@ export function CommandPalette() {
                             value={query}
                             onChange={(event) => {
                                 setQuery(event.target.value);
-                                setActive(0);
+                                setPicked(null);
+                                setWaiting(null);
                             }}
                             onKeyDown={onKeyDown}
                             placeholder="Search sites, servers and actions"
@@ -909,6 +902,12 @@ export function CommandPalette() {
                             </button>
                         </Tip>
                     </div>
+
+                    {problem && (
+                        <div className="border-b border-line px-1.5 py-0.5">
+                            <SearchStatus rows={0} />
+                        </div>
+                    )}
 
                     <div
                         ref={listRef}
@@ -959,9 +958,7 @@ export function CommandPalette() {
                                                 data-command={command.id}
                                                 role="option"
                                                 aria-selected={selected}
-                                                onMouseMove={() =>
-                                                    !selected && setActive(results.flat.indexOf(command))
-                                                }
+                                                onMouseMove={() => !selected && setPicked(command.id)}
                                                 onClick={(event) =>
                                                     run(command, {
                                                         mod: event.metaKey || event.ctrlKey,
@@ -1022,6 +1019,7 @@ export function CommandPalette() {
                                             </div>
                                         );
                                     })}
+                                    <ComingRows count={section.coming} />
                                     {section.more > 0 && (
                                         <p className="px-2.5 py-1 font-mono text-[11px] text-fg-subtle">
                                             {section.more} more. Type to narrow them down.
@@ -1030,6 +1028,7 @@ export function CommandPalette() {
                                 </div>
                             ))
                         )}
+                        {loading && query.trim() && <ComingRows count={3} />}
                     </div>
 
                     <div
@@ -1069,13 +1068,26 @@ export function CommandPalette() {
                             </>
                         )}
                         <span className="ml-auto" role="status">
-                            {plural(results.flat.length, 'result')}
+                            {loading ? 'Loading sites and servers…' : plural(results.flat.length, 'result')}
                         </span>
                     </div>
                 </div>
             )}
         </dialog>
     );
+}
+
+/** Rows of sites or servers that are still on their way. */
+function ComingRows({ count }: { count: number }) {
+    return Array.from({ length: count }, (_, row) => (
+        <div
+            key={row}
+            aria-hidden="true"
+            className="flex min-h-9 items-center px-2.5 text-[13px] pointer-coarse:min-h-11"
+        >
+            <Skeleton className={['w-40', 'w-56', 'w-32'][row % 3]} />
+        </div>
+    ));
 }
 
 const cap =
