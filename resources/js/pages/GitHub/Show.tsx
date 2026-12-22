@@ -93,7 +93,7 @@ export default function GitHubShow({ app, manifest, register_url, webhook_url, c
                             <div className="flex flex-col gap-3 px-4 pt-1 pb-4">
                                 {app ? (
                                     <>
-                                        <p className="text-[12.5px] text-fg-muted">
+                                        <p className="prose-width text-[12.5px] text-fg-muted">
                                             Register a new app if the old one was deleted on GitHub or you want it under
                                             another account. Sokmo forgets {app.name} here; delete it on GitHub
                                             yourself.
@@ -124,7 +124,7 @@ export default function GitHubShow({ app, manifest, register_url, webhook_url, c
                                     </>
                                 ) : (
                                     <>
-                                        <p className="text-[12.5px] text-fg-muted">
+                                        <p className="prose-width text-[12.5px] text-fg-muted">
                                             Register the app under the organization that owns them. You need to be an
                                             owner of it.
                                         </p>
@@ -220,7 +220,7 @@ export default function GitHubShow({ app, manifest, register_url, webhook_url, c
                                         deploys. GitHub sends you back to Sokmo.
                                     </Step>
                                 </ol>
-                                <p className="text-[12.5px] text-fg-muted">
+                                <p className="prose-width text-[12.5px] text-fg-muted">
                                     Registering under{' '}
                                     {organization ? (
                                         <>
@@ -258,7 +258,7 @@ export default function GitHubShow({ app, manifest, register_url, webhook_url, c
                         description="signed deliveries from GitHub"
                     />
                     <div className="flex flex-col gap-3 px-4 pt-1 pb-4">
-                        <p className="text-[12.5px] text-fg-muted">
+                        <p className="prose-width text-[12.5px] text-fg-muted">
                             GitHub sends pushes and finished workflow runs here. The manifest sets it for you, so there
                             is nothing to paste. Each delivery is checked against the app&apos;s secret.
                         </p>
@@ -298,7 +298,7 @@ export default function GitHubShow({ app, manifest, register_url, webhook_url, c
                                 ))}
                             </ul>
                             {asked.events.length > 0 && (
-                                <p className="text-[12.5px] text-fg-muted">
+                                <p className="prose-width text-[12.5px] text-fg-muted">
                                     Listens for{' '}
                                     {asked.events.map((event, index) => (
                                         <span key={event}>

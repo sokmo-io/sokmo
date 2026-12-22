@@ -44,7 +44,7 @@ export function Context({ icon, title, children }: { icon: IconSource; title: st
     return (
         <Card>
             <CardHeader icon={icon} title={title} />
-            <div className="grid min-w-0 grid-cols-1 gap-3 p-4 text-[12.5px] leading-relaxed text-fg-muted">
+            <div className="grid min-w-0 grid-cols-1 gap-3 p-4 text-[12.5px] leading-relaxed text-fg-muted [&_p]:prose-width">
                 {children}
             </div>
         </Card>

@@ -234,7 +234,7 @@ function DeployGroups({ active, deployments }: Pick<DeploymentsIndexPageProps, '
     return (
         <>
             {active.length > 0 && (
-                <Card as="section" aria-labelledby="active-title">
+                <Card as="section" aria-labelledby="active-title" className="@container">
                     <CardHeader
                         id="active-title"
                         icon="rocket"
@@ -249,10 +249,13 @@ function DeployGroups({ active, deployments }: Pick<DeploymentsIndexPageProps, '
                 </Card>
             )}
             {deployments.length > 0 && (
-                <Card as="section" aria-label="Finished deploys">
+                <Card as="section" aria-label="Finished deploys" className="@container">
                     <div
                         aria-hidden="true"
-                        className={cn(columns, 'lbl border-b border-line px-4 py-2.5 tracking-[0.06em] max-lg:hidden')}
+                        className={cn(
+                            columns,
+                            'lbl border-b border-line px-4 py-2.5 tracking-[0.06em] @max-[50rem]:hidden',
+                        )}
                     >
                         <span>Site</span>
                         <span>Commit</span>
@@ -270,7 +273,7 @@ function DeployGroups({ active, deployments }: Pick<DeploymentsIndexPageProps, '
 }
 
 const columns =
-    'grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,2.1fr)_7.5rem_4.5rem_4.5rem]';
+    'grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 @min-[50rem]:grid-cols-[minmax(0,1fr)_minmax(0,2.1fr)_7.5rem_4.5rem_4.5rem]';
 
 interface DeployRowProps {
     deployment: ListedDeployment;
@@ -293,17 +296,17 @@ function DeployRow({ deployment, changed, ...keys }: DeployRowProps) {
                 changed && 'ui-changed',
             )}
         >
-            <div className={cn(columns, 'items-center gap-y-1.5 px-4 py-3 lg:min-h-14 lg:py-2.5')}>
+            <div className={cn(columns, 'items-center gap-y-1.5 px-4 py-3 @min-[50rem]:min-h-14 @min-[50rem]:py-2.5')}>
                 <span className="flex min-w-0 items-center gap-2.5">
                     <SiteMark site={site} size={18} />
                     <span className="flex min-w-0 flex-col">
                         <span className="text-[13px] font-medium text-fg [overflow-wrap:anywhere]">{site.name}</span>
-                        <span className="text-[11.5px] text-fg-muted [overflow-wrap:anywhere] max-lg:hidden">
+                        <span className="text-[11.5px] text-fg-muted [overflow-wrap:anywhere] @max-[50rem]:hidden">
                             {site.domain}
                         </span>
                     </span>
                 </span>
-                <span className="min-w-0 max-lg:col-span-2 max-lg:row-start-2">
+                <span className="min-w-0 @max-[50rem]:col-span-2 @max-[50rem]:row-start-2">
                     <Link
                         href={`/deployments/${deployment.id}`}
                         title={deployment.message}
@@ -319,7 +322,7 @@ function DeployRow({ deployment, changed, ...keys }: DeployRowProps) {
                         {byWhom(deployment.trigger, deployment.actor)}
                     </small>
                 </span>
-                <span className="flex flex-col items-start gap-0.5 max-lg:col-start-2 max-lg:row-start-1 max-lg:items-end">
+                <span className="flex flex-col items-start gap-0.5 @max-[50rem]:col-start-2 @max-[50rem]:row-start-1 @max-[50rem]:items-end">
                     <StatusPill tone={tone}>{status}</StatusPill>
                     {note && <span className="px-2 text-[11px] text-danger-fg">{note}</span>}
                 </span>
@@ -327,7 +330,7 @@ function DeployRow({ deployment, changed, ...keys }: DeployRowProps) {
                 <Time
                     at={deployment.created_at}
                     mode="short"
-                    className="num text-right text-[11px] text-fg-subtle max-lg:col-start-2 max-lg:row-start-3"
+                    className="num text-right text-[11px] text-fg-subtle @max-[50rem]:col-start-2 @max-[50rem]:row-start-3"
                 />
             </div>
         </li>
@@ -340,8 +343,8 @@ function Took({ deployment }: { deployment: ListedDeployment }) {
     const now = useNow(1000, live);
     const label = status === 'queued' ? 'waiting' : status === 'running' ? 'running' : 'took';
     return (
-        <span className="num text-[11px] text-fg-muted max-lg:row-start-3 lg:text-right">
-            <span className="lg:sr-only">{label} </span>
+        <span className="num text-[11px] text-fg-muted @max-[50rem]:row-start-3 @min-[50rem]:text-right">
+            <span className="@min-[50rem]:sr-only">{label} </span>
             {live ? (
                 <Elapsed since={Date.parse((status === 'running' && started_at) || created_at)} now={now} />
             ) : duration_ms === null ? (

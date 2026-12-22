@@ -1,0 +1,124 @@
+-- Long but believable values on top of the demo data, for scripts/responsive/check.mjs.
+-- Only for a throwaway database: psql sokmo_layout -f scripts/responsive/long-values.sql
+\set ON_ERROR_STOP on
+begin;
+
+create temp table long_server as
+with added as (
+    insert into servers (team_id, project_id, name, ip_address, provider, size_label, status, provision_step,
+        ssh_private_key, ssh_public_key, private_ip_address, created_at, updated_at)
+    select team_id, project_id, 'acme-logistics-eu-central-production-app-server-01',
+        '2001:db8:85a3:8d3:1319:8a2e:370:7348', 'hetzner', '32 GB · 16 vCPU · Falkenstein, Germany (FSN1)', 'ready', 8,
+        ssh_private_key, ssh_public_key, '10.0.0.12', now() at time zone 'utc' - interval '90 days', now() at time zone 'utc'
+    from servers where name = 'sg-prod-1'
+    returning id, team_id
+)
+select * from added;
+
+insert into servers (team_id, project_id, name, ip_address, provider, size_label, status, provision_step,
+    provision_error, ssh_private_key, ssh_public_key, created_at, updated_at)
+select team_id, project_id, 'acme-staging-database-and-background-workers', '203.0.113.77', 'digitalocean',
+    '8 GB · 4 vCPU · FRA1', 'failed', 4,
+    'E: Failed to fetch https://packages.example.com/postgresql/pool/main/p/postgresql-18/postgresql-18_18.1-1_amd64.deb 503 Service Unavailable',
+    ssh_private_key, ssh_public_key, now() at time zone 'utc' - interval '2 hours', now() at time zone 'utc'
+from servers where name = 'sg-prod-1';
+
+insert into sites (team_id, server_id, name, slug, domain, repository, branch, runtime, binary_name, port, status,
+    setup_status, environment, aliases, queues, workers, created_at, updated_at)
+select s.team_id, s.id,
+    case when n = 1 then 'customer-support-portal-staging' else 'acme-app-' || n end,
+    case when n = 1 then 'customer-support-portal-staging' else 'acme-app-' || n end,
+    case when n = 1 then 'customer-support-portal.eu-central.staging.acme-logistics.example.com'
+        else 'app-' || n || '.eu-central.acme-logistics.example.com' end,
+    'acme-logistics-europe/customer-support-portal-backend',
+    case when n = 1 then 'feature/rework-checkout-and-payment-confirmation-emails' else 'main' end,
+    case when n % 3 = 0 then 'go' else 'rust' end,
+    'customer_support_portal_backend', 9000 + n,
+    case when n % 17 = 0 then 'down' when n % 13 = 0 then 'waiting' else 'up' end,
+    'ok', (select environment from sites where name = 'shop'),
+    case when n = 1 then '["support.acme-logistics.example.com", "customer-support-portal-old-address.acme-logistics.example.com"]'::jsonb
+        else '[]'::jsonb end,
+    case when n = 1 then '["payment-confirmation-emails", "webhooks", "default"]'::jsonb else '[]'::jsonb end,
+    2, now() at time zone 'utc' - interval '60 days', now() at time zone 'utc'
+from long_server s, generate_series(1, 40) n;
+
+insert into daemons (site_id, kind, unit_name, status, created_at, updated_at)
+select sites.id, kind, sites.slug || '-' || kind || case when kind = 'scheduler' then '.timer' else '.service' end,
+    'active', now() at time zone 'utc', now() at time zone 'utc'
+from sites join long_server on long_server.id = sites.server_id, unnest(array['web', 'worker', 'scheduler']) kind;
+
+insert into site_databases (site_id, name, username, created_at, updated_at)
+select sites.id, replace(slug, '-', '_') || '_production', replace(slug, '-', '_'), now() at time zone 'utc', now() at time zone 'utc'
+from sites join long_server on long_server.id = sites.server_id;
+
+insert into health_checks (site_id, status_code, response_ms, checked_at)
+select sites.id, case when sites.status = 'down' and n < 6 then 503 else 200 end, 80 + (sites.id * n) % 1900,
+    now() at time zone 'utc' - n * interval '1 minute'
+from sites, generate_series(1, 60) n where not exists (select from health_checks h where h.site_id = sites.id);
+
+insert into site_uptime_days (site_id, day, checks, passed)
+select sites.id, current_date - n, 1440, case when n % 11 = 0 then 1302 else 1440 end
+from sites, generate_series(0, 89) n on conflict do nothing;
+
+insert into releases (site_id, sha, message, artifact_size_bytes, path, created_at, updated_at)
+select sites.id, md5(sites.id || '-' || n) || substr(md5(n::text), 1, 8),
+    'fix(checkout): keep the customer''s delivery address and discount code when the payment provider sends them back to an expired session (#' || 4100 + n || ')',
+    128400000, '/home/acme/releases/' || n, now() at time zone 'utc' - n * interval '7 hours', now() at time zone 'utc'
+from sites join long_server on long_server.id = sites.server_id, generate_series(1, 6) n
+where sites.name = 'customer-support-portal-staging' or n = 1;
+
+update sites set current_release_id = (select id from releases where site_id = sites.id order by created_at desc limit 1)
+where server_id in (select id from long_server);
+
+insert into deployments (team_id, site_id, release_id, trigger, actor, status, cause, findings, started_at, finished_at, created_at, updated_at)
+select sites.team_id, sites.id, releases.id,
+    case when releases.id % 3 = 0 then 'mcp' when releases.id % 3 = 1 then 'push' else 'manual' end,
+    case when releases.id % 3 = 0 then 'Claude Code on the build machine' when releases.id % 3 = 1 then 'GitHub'
+        else 'Alexandra Featherstone-Richardson' end,
+    case when releases.id % 5 = 0 then 'failed' when releases.id % 7 = 0 then 'rolled_back' else 'succeeded' end,
+    null, null,
+    releases.created_at, releases.created_at + interval '3 minutes 42 seconds', releases.created_at, releases.created_at
+from releases join sites on sites.id = releases.site_id join long_server on long_server.id = sites.server_id;
+
+insert into deployment_steps (deployment_id, position, key, label, command, status, output, duration_ms, created_at, updated_at)
+select d.id, steps.position, steps.key, steps.label, steps.command, steps.status, steps.output || E'\n'
+    || 'thread ''main'' panicked at /home/runner/work/customer-support-portal-backend/src/http/handlers/checkout/payment_confirmations.rs:148:37: called `Result::unwrap()` on an `Err` value: PoolTimedOut' || E'\n',
+    steps.duration_ms, d.created_at, d.created_at
+from deployments d join sites on sites.id = d.site_id and sites.name = 'customer-support-portal-staging'
+join deployment_steps steps on steps.deployment_id = (select min(id) from deployments where status = 'rolled_back' and site_id = (select id from sites where name = 'shop'));
+
+insert into server_metrics (server_id, captured_at, root_total_bytes, root_used_bytes, root_free_bytes, root_used_percent,
+    root_inodes_used_percent, home_same_fs, mem_total_bytes, mem_used_bytes, mem_available_bytes, mem_used_percent,
+    swap_total_bytes, swap_used_bytes, swap_used_percent, load_1m, load_5m, load_15m, cpus, reboot_required,
+    reboot_required_packages, kernel_running, updates_pending, security_updates_pending, services_need_restart, uptime_seconds)
+select servers.id, now() at time zone 'utc' - n * interval '5 minutes', 515396075520, 401234567890, 114161507630, 78, 12, true,
+    34359738368, 25769803776, 8589934592, 75, 4294967296, 1073741824, 25, 9.4 + n % 5, 8.7, 7.9, 16, true,
+    E'linux-image-6.17.0-35-generic\nlibssl3t64\nsystemd', '6.17.0-35-generic', 143, 27, 12, 7776000
+from servers, generate_series(0, 287) n where servers.status = 'ready';
+
+insert into audit_logs (team_id, actor_type, actor_name, action, target, result, meta, created_at, updated_at)
+select team_id, 'user', 'Alexandra Featherstone-Richardson', 'environment.update',
+    'customer-support-portal.eu-central.staging.acme-logistics.example.com', 'succeeded',
+    '{"key": "PAYMENT_PROVIDER_WEBHOOK_SIGNING_SECRET", "ip": "2001:db8:85a3:8d3:1319:8a2e:370:7348"}',
+    now() at time zone 'utc' - n * interval '19 minutes', now() at time zone 'utc'
+from long_server, generate_series(1, 12) n;
+
+insert into access_tokens (team_id, user_id, name, scope, token_hash, created_at, updated_at, expires_at)
+select id, (select min(id) from users), 'Continuous integration on the self-hosted build machine', 'deploy', md5('a') || md5('b'),
+    now() at time zone 'utc', now() at time zone 'utc', now() at time zone 'utc' + interval '30 days'
+from teams limit 1;
+
+insert into ssh_keys (user_id, name, public_key, fingerprint, created_at, updated_at)
+select min(id), 'Alexandra’s work laptop (MacBook Pro 16-inch, 2026)',
+    'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample01', 'SHA256:ExampleExampleExampleExampleExampleExample0',
+    now() at time zone 'utc', now() at time zone 'utc' from users;
+
+insert into projects (team_id, name, created_at, updated_at)
+select id, 'Acme Logistics Europe customer support and billing', now() at time zone 'utc', now() at time zone 'utc' from teams limit 1;
+
+insert into panel_releases (id, version, notes, published_at, checked_at, created_at, updated_at)
+values (1, 'v9.10.11', E'## What changed\n\n- A longer line about the change that people see when they read the notes of this release on a phone.\n- https://github.com/sokmo-io/sokmo/compare/v9.10.10...v9.10.11-with-a-long-address-that-has-no-spaces',
+    now() at time zone 'utc', now() at time zone 'utc', now() at time zone 'utc', now() at time zone 'utc')
+on conflict (id) do update set version = excluded.version, notes = excluded.notes, published_at = excluded.published_at, checked_at = excluded.checked_at;
+
+commit;

@@ -160,8 +160,8 @@ export function CellGrid({
                 className={cn(
                     'grid max-lg:grid-cols-[repeat(auto-fill,minmax(44px,1fr))]',
                     size === 'fluid'
-                        ? 'gap-1.5 lg:grid-cols-[repeat(auto-fill,minmax(24px,1fr))]'
-                        : 'lg:grid-cols-[repeat(auto-fill,14px)] gap-1',
+                        ? 'gap-1.5 lg:grid-cols-[repeat(auto-fill,minmax(24px,1fr))] lg:pointer-coarse:grid-cols-[repeat(auto-fill,minmax(44px,1fr))]'
+                        : 'lg:grid-cols-[repeat(auto-fill,14px)] lg:pointer-coarse:grid-cols-[repeat(auto-fill,minmax(44px,1fr))] gap-1',
                     entering && 'ui-cells-in',
                 )}
                 onPointerLeave={() => setTip(null)}
@@ -213,7 +213,9 @@ export function CellGrid({
                     ) : (
                         <>
                             <span className="hidden pointer-coarse:block">Tap a site to open it</span>
-                            <span className="truncate pointer-coarse:hidden">Hover a cell to see the site</span>
+                            <span title="Hover a cell to see the site" className="truncate pointer-coarse:hidden">
+                                Hover a cell to see the site
+                            </span>
                             <span className="ml-auto shrink-0 max-sm:hidden pointer-coarse:hidden">
                                 ← → to move · Enter to open
                             </span>

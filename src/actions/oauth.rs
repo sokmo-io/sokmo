@@ -1,7 +1,10 @@
+use std::collections::HashMap;
+
 use base64ct::{Base64UrlUnpadded, Encoding};
 use laravel::db;
 use laravel::model::{create, update};
 use laravel::prelude::*;
+use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -40,15 +43,26 @@ fn secret() -> laravel::Result<String> {
     Ok(Base64UrlUnpadded::encode_string(&bytes))
 }
 
-pub async fn authorize(
-    user: &User,
-    client: &OAuthClient,
-    redirect_uri: &str,
-    host: &str,
-    challenge: &str,
-    scope: TokenScope,
-) -> laravel::Result<String> {
+/// How long an allowed app waits for the browser to continue. The code's own minute starts only then.
+const CONTINUE_WITHIN_MINUTES: i64 = 5;
+
+/// How long the Agents page keeps an app that was allowed but never got its key.
+const UNFINISHED_LISTED_MINUTES: i64 = 60;
+
+/// Records that `user` allowed the app. It gets nothing yet: see [`issue_code`].
+pub async fn allow(user: &User, client: &OAuthClient, host: &str, scope: TokenScope) -> laravel::Result<OAuthGrant> {
+    let earlier: Vec<u64> = unfinished(user)
+        .await?
+        .into_iter()
+        .filter(|(grant, waiting)| !waiting && grant.client.name == client.name)
+        .map(|(grant, _)| grant.id)
+        .collect();
     db::transaction(async |_| {
+        OAuthGrant::query()
+            .filter(OAuthGrant::id.is_in(earlier))
+            .update()
+            .revoked_at(laravel::now())
+            .await?;
         OAuthClient::query()
             .filter(OAuthClient::id.eq(client.id))
             .update()
@@ -60,15 +74,6 @@ pub async fn authorize(
             team_id: user.current_team_id,
             scope,
             resource: resource(),
-        })
-        .await?;
-        let code = secret()?;
-        create!(OAuthCode {
-            hash: AccessToken::hash(&code),
-            grant_id: grant.id,
-            redirect_uri,
-            code_challenge: challenge,
-            expires_at: laravel::now().plus(60.seconds()),
         })
         .await?;
         AuditLog::user(
@@ -84,9 +89,97 @@ pub async fn authorize(
             })),
         )
         .await?;
-        Ok(code)
+        Ok(grant)
     })
     .await
+}
+
+/// The grant `user` allowed, while it may still get its one code.
+pub async fn awaiting_code(id: u64, user: &User) -> laravel::Result<Option<OAuthGrant>> {
+    let code = OAuthCode::query().filter(OAuthCode::grant_id.eq(OAuthGrant::id));
+    OAuthGrant::query()
+        .filter(OAuthGrant::id.eq(id) & OAuthGrant::user_id.eq(user.id) & OAuthGrant::revoked_at.is_null())
+        .filter(OAuthGrant::created_at.gt(minutes_ago(CONTINUE_WITHIN_MINUTES)))
+        .filter(!db::exists(code))
+        .with(OAuthGrant::client)
+        .first()
+        .await
+}
+
+pub enum Continued {
+    Code(String),
+    /// Disconnected in between, or the person may no longer connect apps.
+    Denied,
+    /// It already had its code, or waited too long.
+    Over,
+}
+
+/// Creates the grant's only code. The database decides that, not the session: two requests of one
+/// session can overlap, and the later one then saves what the earlier one removed.
+pub async fn issue_code(id: u64, user: &User, redirect_uri: &str, challenge: &str) -> laravel::Result<Continued> {
+    db::transaction(async |_| {
+        let Some(grant) = locked(id).await? else {
+            return Ok(Continued::Denied);
+        };
+        if awaiting_code(id, user).await?.is_none() {
+            return Ok(Continued::Over);
+        }
+        if !may_connect(user.clone(), grant.team_id).await? {
+            return Ok(Continued::Denied);
+        }
+        let code = secret()?;
+        create!(OAuthCode {
+            hash: AccessToken::hash(&code),
+            grant_id: grant.id,
+            redirect_uri,
+            code_challenge: challenge,
+            expires_at: laravel::now().plus(60.seconds()),
+        })
+        .await?;
+        Ok(Continued::Code(code))
+    })
+    .await
+}
+
+/// What `user` allowed in their current team within the last hour and never got a key, newest first,
+/// and whether it can still get one. Once it cannot, it never can again.
+pub async fn unfinished(user: &User) -> laravel::Result<Vec<(OAuthGrant, bool)>> {
+    let grants = OAuthGrant::query()
+        .filter(OAuthGrant::user_id.eq(user.id) & OAuthGrant::team_id.eq(user.current_team_id))
+        .filter(OAuthGrant::revoked_at.is_null())
+        .filter(OAuthGrant::created_at.gt(minutes_ago(UNFINISHED_LISTED_MINUTES)))
+        .filter(!has_tokens())
+        .with(OAuthGrant::client)
+        .order_by(OAuthGrant::id.desc())
+        .get()
+        .await?;
+    let codes: HashMap<u64, Timestamp> = OAuthCode::query()
+        .filter(OAuthCode::grant_id.is_in(grants.iter().map(|grant| grant.id).collect::<Vec<_>>()))
+        .get()
+        .await?
+        .into_iter()
+        .map(|code| (code.grant_id, code.expires_at))
+        .collect();
+    let now = laravel::now().timestamp();
+    let allowed_since = minutes_ago(CONTINUE_WITHIN_MINUTES);
+    Ok(grants
+        .into_iter()
+        .map(|grant| {
+            let waiting = match codes.get(&grant.id) {
+                Some(expires_at) => *expires_at > now,
+                None => grant.created_at > allowed_since,
+            };
+            (grant, waiting)
+        })
+        .collect())
+}
+
+fn has_tokens() -> db::Condition {
+    db::exists(OAuthToken::query().filter(OAuthToken::grant_id.eq(OAuthGrant::id)))
+}
+
+fn minutes_ago(minutes: i64) -> Timestamp {
+    laravel::now().minus(minutes.minutes()).timestamp()
 }
 
 #[derive(Deserialize)]
@@ -346,6 +439,11 @@ async fn revoke(grant: &mut OAuthGrant, user: Option<&User>, reuse: bool) -> lar
     Ok(())
 }
 
+async fn may_connect(mut user: User, team_id: u64) -> laravel::Result<bool> {
+    user.current_team_id = team_id;
+    user.can(AccessTokenPolicy::create, ()).await
+}
+
 pub async fn verify(hash: &str) -> laravel::Result<Option<OAuthGrant>> {
     let now = laravel::now();
     let token = OAuthToken::query()
@@ -368,11 +466,10 @@ pub async fn verify(hash: &str) -> laravel::Result<Option<OAuthGrant>> {
     };
     // The person who allowed it must still be allowed to: a grant stops working the moment they
     // leave the workspace or lose the role that may create agent access there.
-    let Some(mut user) = User::find(grant.user_id).await? else {
+    let Some(user) = User::find(grant.user_id).await? else {
         return Ok(None);
     };
-    user.current_team_id = grant.team_id;
-    if !user.can(AccessTokenPolicy::create, ()).await? {
+    if !may_connect(user, grant.team_id).await? {
         return Ok(None);
     }
     let cutoff = now.minus(1.minutes()).timestamp();
@@ -389,8 +486,17 @@ pub async fn verify(hash: &str) -> laravel::Result<Option<OAuthGrant>> {
 
 pub async fn prune() -> laravel::Result<()> {
     let now = laravel::now();
+    let unlisted = minutes_ago(UNFINISHED_LISTED_MINUTES);
+    // Never finished, or its last token expired and an earlier run deleted it.
+    OAuthGrant::query()
+        .filter(OAuthGrant::revoked_at.is_null() & OAuthGrant::created_at.le(unlisted))
+        .filter(!has_tokens())
+        .update()
+        .revoked_at(now.clone())
+        .await?;
+    // An expired code stays while its grant is listed: it shows that the grant had one.
     OAuthCode::query()
-        .filter(OAuthCode::expires_at.le(now.timestamp()))
+        .filter(OAuthCode::expires_at.le(unlisted))
         .delete()
         .await?;
     OAuthToken::query()

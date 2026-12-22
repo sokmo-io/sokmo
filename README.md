@@ -135,6 +135,7 @@ Every planned feature is an issue on the public [roadmap board](https://github.c
 | [Status pages](docs/status-pages.md) | Public pages with uptime and incidents, and what they never show |
 | [MCP](docs/mcp.md) | Connecting agents and the tools they can use |
 | [Server scripts](ops/README.md) | Every script and template that runs on a server |
+| [Checking the layout](docs/responsive.md) | Finding layout problems on phones, tablets and zoomed pages |
 | [Decisions](docs/decisions/) | The design decisions so far, and why |
 | [Changelog](CHANGELOG.md) | What has changed, including each agent version |
 

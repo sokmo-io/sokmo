@@ -299,7 +299,7 @@ export function ChipsField({
                             <li
                                 key={item}
                                 className={cn(
-                                    'inline-flex h-7 max-w-full min-w-0 items-center gap-1 rounded-md border pr-0.5 pl-2.5 font-mono text-[11.5px]',
+                                    'inline-flex min-h-7 max-w-full min-w-0 items-center gap-1 rounded-md border pr-0.5 pl-2.5 font-mono text-[11.5px]',
                                     bad
                                         ? 'border-danger-line bg-danger-muted text-danger-fg'
                                         : 'border-line bg-subtle text-fg',
@@ -353,7 +353,7 @@ export function ChipsField({
                     {addLabel}
                 </Button>
             </div>
-            <p id={`${id}-hint`} className="text-[11.5px] leading-normal text-fg-muted">
+            <p id={`${id}-hint`} className="prose-width text-[11.5px] leading-normal text-fg-muted">
                 {hint}
             </p>
             {invalid && (
@@ -416,7 +416,7 @@ export function Switch({ label, description, checked, onChange, error, disabled 
                     <label id={`${id}-label`} htmlFor={id} className="text-[12.5px] font-medium text-fg">
                         {label}
                     </label>
-                    <span id={`${id}-desc`} className="text-[11.5px] leading-normal text-fg-muted">
+                    <span id={`${id}-desc`} className="prose-width text-[11.5px] leading-normal text-fg-muted">
                         {description}
                     </span>
                 </div>
@@ -458,7 +458,7 @@ export function Stepper({ label, value, min, max, onChange, hint, error, disable
                 aria-describedby={
                     [hint ? `${id}-hint` : null, error ? `${id}-error` : null].filter(Boolean).join(' ') || undefined
                 }
-                className="flex h-8 w-fit items-stretch divide-x divide-line-strong/80 overflow-hidden rounded-md border border-line-strong/80 pointer-coarse:h-10"
+                className="flex h-8 w-fit items-stretch divide-x divide-line-strong/80 overflow-hidden rounded-md border border-line-strong/80 max-lg:h-[46px] pointer-coarse:h-[46px]"
             >
                 <Tip text={`Fewer ${unit[1]}`}>
                     <button
@@ -495,7 +495,7 @@ export function Stepper({ label, value, min, max, onChange, hint, error, disable
                 </Tip>
             </div>
             {hint && (
-                <p id={`${id}-hint`} className="text-[11.5px] leading-normal text-fg-muted">
+                <p id={`${id}-hint`} className="prose-width text-[11.5px] leading-normal text-fg-muted">
                     {hint}
                 </p>
             )}

@@ -166,9 +166,11 @@ pub fn routes(route: &mut Router) {
         route.get("/deployments", deployments::index);
         route.get("/deployments/{deployment}", deployments::show);
 
-        route.middleware(oauth::no_store).group(|route| {
+        route.middleware((oauth::no_store, oauth::no_framing)).group(|route| {
             route.get("/oauth/authorize", oauth::authorizations::create);
             route.post("/oauth/authorize", oauth::authorizations::store);
+            route.get("/oauth/allowed", oauth::allowed::show);
+            route.post("/oauth/allowed", oauth::allowed::store);
         });
         route.get("/agents", agents::index);
         route.delete("/agents/grants/{o_auth_grant}", oauth::grants::destroy);

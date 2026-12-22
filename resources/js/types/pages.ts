@@ -295,7 +295,13 @@ export interface ConnectedApp {
     scope: TokenScope;
     workspace: string;
     signed_in_by: string;
+    /** The person looking is the one who allowed it. Only they see `waiting` and `expired`. */
+    mine: boolean;
+    /** Allowed and not back for its key yet, too late for it, or connected. */
+    state: 'waiting' | 'expired' | 'connected';
     last_used_at: Timestamp | null;
+    /** What to ask first; empty after the app's first tool call. */
+    examples: string[];
 }
 
 export interface SiteChoice {

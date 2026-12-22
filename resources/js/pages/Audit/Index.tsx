@@ -236,7 +236,7 @@ function readableTarget(target: string | null | undefined): string {
 function sentence(entry: AuditEntry): string {
     if (entry.action === 'login' && entry.meta?.method === 'passkey') return 'signed in with a passkey.';
     if (entry.action === 'oauth.grant') {
-        return `connected ${entry.target} with ${entry.meta?.grant_scope} access via ${entry.meta?.redirect_host}.`;
+        return `allowed ${entry.target} with ${entry.meta?.grant_scope} access via ${entry.meta?.redirect_host}.`;
     }
     if (entry.action === 'oauth.refresh_reuse') {
         return `blocked a reused refresh token for ${entry.target} and disconnected the app.`;
@@ -618,7 +618,7 @@ export default function AuditIndex({ entries, next_page, activity: counts }: Aud
                                     <section key={day.key} aria-labelledby={`day-${day.key}`} className="flex flex-col">
                                         <h2
                                             id={`day-${day.key}`}
-                                            className="sticky top-[52px] max-lg:top-[var(--header-height)] z-10 -mx-2 flex items-center justify-between rounded-t-lg bg-panel px-4 pt-3.5 pb-1.5"
+                                            className="sticky top-[52px] max-lg:top-[var(--stuck-top)] max-lg:[@media(height<30rem)]:static z-10 -mx-2 flex items-center justify-between rounded-t-lg bg-panel px-4 pt-3.5 pb-1.5"
                                         >
                                             <span className="lbl">{day.label}</span>
                                             <span className="lbl num tracking-normal normal-case">

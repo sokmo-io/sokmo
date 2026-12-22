@@ -71,7 +71,7 @@ export function Banner({
                 <p className="text-[13px] leading-snug text-fg">
                     <b className="font-semibold">{title}</b> {children}
                 </p>
-                {meta && <p className="num mt-0.5 truncate text-[11.5px] text-fg-muted">{meta}</p>}
+                {meta && <p className="num mt-0.5 text-[11.5px] [overflow-wrap:anywhere] text-fg-muted">{meta}</p>}
             </div>
             {actions && (
                 <div className="col-start-2 flex flex-wrap justify-end gap-2 sm:ml-auto sm:shrink-0">{actions}</div>

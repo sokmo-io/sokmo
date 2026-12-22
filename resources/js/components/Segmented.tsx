@@ -21,7 +21,7 @@ export function Segmented<T extends string>({
             {...row}
             role="toolbar"
             aria-label={label}
-            className="flex max-w-full items-center gap-[3px] flex-wrap rounded-[7px] border border-line bg-sunken p-[3px] [scrollbar-width:none] max-sm:w-full"
+            className="flex max-w-full items-center gap-[3px] max-lg:gap-y-3 pointer-coarse:gap-y-3 flex-wrap rounded-[7px] border border-line bg-sunken p-[3px] [scrollbar-width:none] max-sm:w-full"
         >
             <Filter size={14} aria-hidden="true" className="mx-1 shrink-0 text-fg-2 max-sm:hidden" />
             {options.map((option) => (
@@ -32,7 +32,7 @@ export function Segmented<T extends string>({
                     aria-pressed={value === option.value}
                     onClick={() => onChange(option.value)}
                     className={cn(
-                        'tap-compact flex h-6 shrink-0 items-center rounded-[5px] px-2.5 text-[12px] font-medium whitespace-nowrap transition-colors duration-[120ms] focus-inset pointer-coarse:h-8 max-sm:flex-auto max-sm:justify-center',
+                        'tap-compact flex h-6 shrink-0 items-center rounded-[5px] px-2.5 text-[12px] font-medium whitespace-nowrap transition-colors duration-[120ms] focus-inset max-lg:min-w-11! pointer-coarse:h-8 pointer-coarse:min-w-11! pointer-coarse:justify-center max-sm:flex-auto max-sm:justify-center',
                         value === option.value
                             ? 'bg-raised text-fg shadow-[inset_0_0_0_1px_var(--color-line-strong)] light:bg-panel'
                             : 'text-fg-muted hover:text-fg',
