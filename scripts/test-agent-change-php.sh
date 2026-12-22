@@ -1,0 +1,444 @@
+#!/usr/bin/env bash
+# Proves on a real server that a live PHP site changes its version without losing a request, that a bad
+# version never stays, and that a change killed at any moment leaves a whole site.
+#
+# How to run it, on a server you can throw away: once on Ubuntu 24.04 and once on 26.04. The server
+# needs what scripts/test-agent-php-sites.sh asks for in its first lines (root, Caddy, the login sokmo,
+# no sites, "app" in /var/lib/sokmo/role.json), and 2 GB of memory.
+#
+#   1. On the Mac, in the worktree:
+#        cargo zigbuild --release --locked --target x86_64-unknown-linux-gnu.2.39 -p sokmo-agent
+#        cargo zigbuild --release --locked --target x86_64-unknown-linux-gnu.2.39 -p sokmo-engine \
+#            --example deploy_site
+#   2. Copy to the server:
+#        sokmo-agent                            to /usr/sbin/sokmo-agent
+#        examples/deploy_site                   to /usr/local/bin/sokmo-deploy-site
+#        scripts/test-agent-php-sites.sh        beside this file (its helpers are used here)
+#   3. On the server:
+#        sokmo-agent configure
+#        ./test-agent-change-php.sh all      every check but the restart of the server, about 25 minutes
+#        ./test-agent-change-php.sh crash    leaves a site in the middle of a change and restarts the server
+#        ./test-agent-change-php.sh after    once it is back: the site must be whole again. Then it cleans up.
+#        ./test-agent-change-php.sh clean    removes what the checks made, also after a run that was cut off
+#
+# Exit 0 and "Every check passed." is the proof. Keep the whole output: it has the longest waits.
+set -Eeuo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+helpers=$here/test-agent-php-sites.sh
+[[ -s $helpers ]] || { echo "Copy scripts/test-agent-php-sites.sh beside this file first." >&2; exit 1; }
+# Everything before its own checks: check, same, has, fails, wait_for, spec, apply, deploy, load_start…
+# shellcheck source=/dev/null
+source <(sed '/^all() {$/,$d' "$helpers")
+
+registry=/var/lib/sokmo/sites
+: "${agent:?}" "${units:?}" "${work:?}" "${artifacts:?}" "${deployer:?}"
+failures=0
+lost=''
+
+# Both sites start on 8.4. Afterwards the agent's own record says it.
+version_of() {
+    local version=''
+    if [[ -s $registry/$1.json ]]; then version=$(field php <"$registry/$1.json"); fi
+    echo "${version:-8.4}"
+}
+
+# Changes
+
+request() { # <id> <site> <version> [owner]
+    printf '{"id":"%s","work":{"kind":"change_php","site":%s,"owner":"%s","version":"%s","health_path":"/up"},"limits":{"seconds":1800,"memory_mib":1024,"file_mib":1024}}' \
+        "$1" "$2" "${4:-owner-$2}" "$3"
+}
+status() { "$agent" job status "$1" </dev/null; }
+running() { [[ $(status "$1" | field state) == running ]]; }
+ended() { ! running "$1"; }
+begin() { # <site> <version>: sets $id
+    id=$(new_id)
+    request "$id" "$1" "$2" "owner-$1" | "$agent" job start >/dev/null
+}
+change() { # <site> <version>: sets $answer
+    begin "$1" "$2"
+    wait_for 900 ended "$id" || true
+    answer=$(status "$id")
+    echo "       $answer"
+}
+changes_well() { change "$1" "$2" && [[ $(field state <<<"$answer") == succeeded ]]; }
+refuses_at_once() { # <what> <text> <site> <version> [owner]
+    local said
+    said=$(request "$(new_id)" "$3" "$4" "${5:-owner-$3}" | "$agent" job start 2>&1 || true)
+    check "$1" has "$said" "$2"
+    has "$said" "$2" || echo "       $said"
+}
+until_step() { # <step>: false when the job ended before
+    while running "$id"; do
+        if [[ $(status "$id" | field step) == "$1" ]]; then return 0; fi
+        sleep 0.03
+    done
+    return 1
+}
+
+# The state of a site
+
+runs_on() { # <unit> <version>: its main process
+    local pid
+    pid=$(main_pid "$1")
+    [[ $pid != 0 ]] && grep -qE "/php(-fpm)?$2\$" "/proc/$pid/maps"
+}
+no_trial() {
+    ! systemctl is-active --quiet "$(name "$1")-trial.service" &&
+        [[ ! -e /run/$(name "$1")-trial && ! -e /run/$(name "$1")-trial.conf ]]
+}
+whole() { # <site> <version>: record, files and processes agree, and nothing is left of a change
+    local site
+    site=$(name "$1")
+    same "the record says $2" "$(version_of "$1")" "$2"
+    check "the web unit starts $2" grep -q "php-fpm$2 " "$units/$site-web.service"
+    check "the worker and the scheduler too" \
+        test "$(grep -l "/php$2 " "$units/$site-worker@.service" "$units/$site-scheduler.service" | wc -l)" = 2
+    check "the web server runs $2" wait_for 40 runs_on "$site-web.service" "$2"
+    check "the worker runs $2" wait_for 60 runs_on "$site-worker@1.service" "$2"
+    check "nothing is left of the trial" wait_for 20 no_trial "$1"
+    check "nor of the change" test ! -e "$registry/$1.changing"
+    check "the site answers" wait_for 30 up "$1"
+    check "and another command works" unit "$1" restart workers
+}
+
+slowest_start() { # how long visitors wait, every 50 ms
+    : >"$work/timing"
+    while [[ -e $work/timing ]]; do
+        get 1 /who -o /dev/null -w '%{time_total}\n' || true
+        sleep 0.05
+    done >"$work/times" 2>/dev/null &
+}
+slowest_stop() {
+    rm -f "$work/timing"
+    echo "       longest wait: $(sort -n "$work/times" | tail -1) s"
+}
+loaded() { slowest_start; load_start; sleep 1; }
+unloaded() { sleep 1; slowest_stop; load_stop; }
+
+# Releases
+
+# Fails on 8.5, already in the trial.
+breaks_on_85() {
+    sed -i "2i if (PHP_VERSION_ID >= 80500) { http_response_code(500); exit; }" public/index.php
+}
+# Works in the trial and fails live. Only the trial has this folder.
+breaks_live_on_85() {
+    sed -i "2i if (PHP_VERSION_ID >= 80500 \&\& ! file_exists('/run/acme-trial')) { http_response_code(500); exit; }" \
+        public/index.php
+}
+only_84() {
+    cat >vendor/composer/platform_check.php <<'EOF'
+<?php
+if (PHP_VERSION_ID >= 80500) {
+    throw new RuntimeException('Your Composer dependencies require a PHP version "< 8.5.0".');
+}
+EOF
+}
+in_live() { # <sed expression> <file>: edits the live release, as its user
+    as 1 sed -i "$1" "$(base 1)/current/$2"
+}
+
+set_up() {
+    local version id
+    if compgen -G "$registry/*.json" >/dev/null; then
+        echo "This server has sites. Use one you can throw away." >&2
+        exit 1
+    fi
+    [[ -x $deployer ]] || { echo "Copy the deploy_site example to $deployer first." >&2; exit 1; }
+    mkdir -p "$work"
+    echo "== PHP 8.4, and no other"
+    same "8.4 is installed" "$(job install 8.4 | field state)" succeeded
+    for version in 8.3 8.5 8.6; do
+        same "$version is not" "$(job remove "$version" | field state)" succeeded
+    done
+    before=$(left_behind)
+    make_app
+    serve_artifacts
+    pack aaaaaaa
+    for id in 1 2; do
+        check "$(name "$id") is applied" apply "$id" 8.4
+        if [[ $id == 1 ]]; then
+            refuses_at_once "a site without a release is refused" "no live release" 1 8.5
+        fi
+        environment "$id" Proof >"$work/env"
+        check "its environment is saved" engine write-env "$id" <"$work/env"
+        check "$(name "$id") is deployed" deploy "$id" aaaaaaa
+        check "$(name "$id") answers" wait_for 30 up "$id"
+    done
+    echo "       waiting for the end of the deploy's 40 seconds"
+    sleep 41
+}
+
+# Ends a change at <step>, or after so many seconds. The site must be whole by itself.
+killed() { # <step or seconds> <signal, or "stop">
+    local version from
+    from=$(version_of 1)
+    if [[ $from == 8.4 ]]; then version=8.5; else version=8.4; fi
+    echo "-- $2 at $1, from $from to $version"
+    loaded
+    begin 1 "$version"
+    if [[ $1 =~ ^[0-9] ]]; then sleep "$1"; else until_step "$1" || echo "       it was faster"; fi
+    case $2 in
+    stop) "$agent" job stop "$id" </dev/null >/dev/null || true ;;
+    *) systemctl kill --kill-whom=all --signal="$2" "sokmo-job-$id.service" 2>/dev/null || true ;;
+    esac
+    check "the job ends" wait_for 120 ended "$id"
+    answer=$(status "$id")
+    echo "       $answer"
+    unloaded
+    same "no request was lost" "$lost" 0
+    version=$(version_of 1)
+    if [[ $(field state <<<"$answer") == succeeded ]]; then
+        check "it was done already" fails test "$version" = "$from"
+    fi
+    whole 1 "$version"
+}
+
+# Everything dies: the change, and the agent that would repair it.
+abandoned() { # <step>
+    begin 1 "$2"
+    until_step "$1" || { echo "The change was too fast for this check." >&2; return 1; }
+    mv "$agent" "$agent.away"
+    systemctl kill --kill-whom=all --signal=KILL "sokmo-job-$id.service"
+    sleep 2
+    mv "$agent.away" "$agent"
+    [[ -e $registry/1.changing ]]
+}
+
+all() {
+    local id='' answer='' before='' pid step
+    exec 3>&1
+    trap clean EXIT
+    set_up
+
+    echo "== What is refused at once"
+    refuses_at_once "the same version" "already runs PHP 8.4" 1 8.4
+    refuses_at_once "a version that does not exist" "nvalid" 1 9.9
+    refuses_at_once "an unknown site" "no such site" 7 8.5
+    refuses_at_once "another owner" "no such site" 1 8.5 owner-2
+    check "an apply does not change it" has "$(apply 1 8.5 || true)" "PHP 8.5 is not installed"
+    same "nothing changed" "$(version_of 1)" 8.4
+    check "and 8.5 was not installed" test ! -e /usr/sbin/php-fpm8.5
+
+    echo "== The first change, with an install, under load"
+    as 1 php8.4 -r 'sleep(1700);' &
+    disown # so that waiting for the visitors does not wait for this
+    loaded
+    check "acme changes" changes_well 1 8.5
+    unloaded
+    same "no request was lost" "$lost" 0
+    same "visitors get 8.5" "$(get 1 /who)" "aaaaaaa php8.5 https 127.0.0.1"
+    whole 1 8.5
+    check "the job counts the login's process on 8.4" grep -qE '"other":1' <<<"$answer"
+    pkill -u acme -f 'sleep\(1700\)' || true
+    rm -f "$(base 1)/shared/storage/logs/tick"
+    check "the scheduler follows" wait_for 90 grep -q '^php8.5 ' "$(base 1)/shared/storage/logs/tick"
+    whole 2 8.4
+    check "an apply does not change the version" has "$(apply 1 8.4 || true)" "changes only with a job"
+
+    echo "== Back and forth, six times under load"
+    loaded
+    for _ in 1 2 3; do
+        check "to 8.4" changes_well 1 8.4
+        check "to 8.5" changes_well 1 8.5
+    done
+    unloaded
+    same "no request was lost" "$lost" 0
+    whole 1 8.5
+
+    echo "== The trial is closed"
+    begin 1 8.4
+    until_step trying || true
+    check "it runs as the site" wait_for 5 sh -c "systemctl show -p User acme-trial.service | grep -qx User=acme"
+    # Each may miss a trial that is already over, so this only prints.
+    systemctl show -p NoNewPrivileges -p ProtectSystem -p MemoryMax -p BindsTo acme-trial.service | sed 's/^/       /'
+    wait_for 120 ended "$id"
+    whole 1 8.4
+
+    echo "== Nothing overlaps"
+    get 1 /job >/dev/null
+    check "the worker is busy" wait_for 20 test -s "$(base 1)/shared/storage/logs/job"
+    begin 1 8.5
+    check "the change waits for the worker" until_step restarting_workers
+    for answer in "unit 1 restart web" "site release 1 aaaaaaa check" "site remove 1"; do
+        # shellcheck disable=SC2086
+        check "'$answer' is refused" has "$("$agent" $answer </dev/null 2>&1 || true)" "is being changed"
+    done
+    check "so is an apply" has "$(apply 1 8.4 || true)" "is being changed"
+    check "another site does not wait" timeout 3 "$agent" unit 2 restart web </dev/null
+    check "its status can be read" timeout 3 "$agent" unit 1 is-active web </dev/null
+    # It can take longer than the change. The site is looked at below.
+    check "configure can run meanwhile" "$agent" configure
+    check "the change ends" wait_for 120 ended "$id"
+    whole 1 8.5
+    pack bbbbbbb slow_migration
+    deploy 1 bbbbbbb &
+    pid=$!
+    check "a deploy runs" wait_for 60 systemctl is-active --quiet acme-artisan.service
+    refuses_at_once "a change is refused meanwhile" "is running. Try again" 1 8.4
+    check "the deploy ends well" wait "$pid"
+    refuses_at_once "and shortly after it, when it could still go back" "is running. Try again" 1 8.4
+    sleep 41
+
+    echo "== A rollback after a change"
+    check "acme changes to 8.4" changes_well 1 8.4
+    pack ccccccc only_84
+    check "a release for 8.4 only is deployed" deploy 1 ccccccc
+    sleep 41
+    change 1 8.5
+    same "it keeps the site on 8.4" "$(field problem <<<"$answer")" needs_newer_php
+    check "a release for both is deployed" deploy 1 bbbbbbb
+    sleep 41
+    check "acme changes to 8.5" changes_well 1 8.5
+    under_load "going back to the release for 8.4 is refused" fails rollback 1 ccccccc
+    check "with the reason" has "$(tail -1 "$work/deploy.log")" "< 8.5.0"
+    same "and the live one serves" "$(get 1 /who)" "bbbbbbb php8.5 https 127.0.0.1"
+    under_load "going back to one from before the change works" rollback 1 aaaaaaa
+    same "on the new version" "$(get 1 /who)" "aaaaaaa php8.5 https 127.0.0.1"
+    sleep 41
+    check "acme changes to 8.4" changes_well 1 8.4
+
+    echo "== A missing extension"
+    in_live 's/"require": {/&\n        "ext-acme": "*",/' composer.json
+    loaded
+    change 1 8.5
+    unloaded
+    same "no request was lost" "$lost" 0
+    same "the change is refused" "$(field problem <<<"$answer")" missing_extensions
+    check "and names it" has "$answer" '"missing":["acme"]'
+    whole 1 8.4
+    in_live '/"ext-acme"/d' composer.json
+
+    echo "== A bad version, found by the trial"
+    pack ddddddd breaks_on_85
+    check "a release that fails on 8.5 is deployed" deploy 1 ddddddd
+    sleep 41
+    pid=$(main_pid acme-web.service)
+    loaded
+    change 1 8.5
+    unloaded
+    same "no request was lost" "$lost" 0
+    same "the trial finds it" "$(field problem <<<"$answer")" trial_failed
+    check "with the answer" has "$answer" '"health":500'
+    same "the web server was not touched" "$(main_pid acme-web.service)" "$pid"
+    whole 1 8.4
+
+    echo "== A bad version, found after the change"
+    pack eeeeeee breaks_live_on_85
+    check "a release that fails only live is deployed" deploy 1 eeeeeee
+    sleep 41
+    loaded
+    change 1 8.5
+    unloaded
+    echo "       $lost requests reached the bad version"
+    same "the change is undone" "$(field problem <<<"$answer")" php_undone
+    whole 1 8.4
+
+    echo "== A site that is already broken"
+    in_live '2i http_response_code(500); exit;' public/index.php
+    # OPcache looks at a file again after 2 s, or only after a reload.
+    unit 1 reload web
+    sleep 3
+    change 1 8.5
+    same "is refused" "$(field problem <<<"$answer")" site_unhealthy
+    in_live '2d' public/index.php
+    unit 1 reload web
+    check "a good release is deployed" deploy 1 bbbbbbb
+    sleep 41
+    whole 1 8.4
+
+    echo "== Killed in the middle, under load"
+    for step in checking trying changing restarting_workers; do
+        killed "$step" KILL
+        killed "$step" TERM
+    done
+    killed changing stop
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        killed "$((RANDOM % 6)).$((RANDOM % 10))" KILL
+    done
+
+    echo "== Killed with everything that would repair it"
+    if [[ $(version_of 1) == 8.5 ]]; then check "acme changes to 8.4" changes_well 1 8.4; fi
+    get 1 /job >/dev/null
+    check "a change is abandoned" abandoned restarting_workers 8.5
+    same "PHP 8.5 cannot be removed now" "$(job remove 8.5 | field problem)" php_in_use
+    check "the next command repairs the site" unit 1 restart web
+    whole 1 8.4
+    get 1 /job >/dev/null
+    check "a change is abandoned" abandoned restarting_workers 8.5
+    check "a new agent repairs it" "$agent" configure
+    whole 1 8.4
+    get 1 /job >/dev/null
+    check "a change is abandoned" abandoned restarting_workers 8.5
+    check "the unit that runs at a start repairs it" systemctl start sokmo-php-repair.service
+    whole 1 8.4
+
+    echo "== Removal in the middle"
+    get 1 /job >/dev/null
+    check "a change is abandoned" abandoned restarting_workers 8.5
+    check "acme is removed" remove 1
+    check "blog still answers" up 2
+    check "blog is removed" remove 2
+    stop_artifacts
+    same "8.5 can go now" "$(job remove 8.5 | field state)" succeeded
+    same "nothing is left" "$(left_behind)" "$before"
+    result
+}
+
+result() {
+    echo
+    if ((failures)); then
+        echo "$failures checks failed."
+        exit 1
+    fi
+    echo "Every check passed."
+}
+
+crash() {
+    local id='' answer='' before=''
+    exec 3>&1
+    set_up
+    printf '%s\n' "$before" >/root/sokmo-proof.before
+    check "the repair waits for the next start" systemctl is-enabled --quiet sokmo-php-repair.service
+    check "acme changes to 8.5" changes_well 1 8.5
+    check "and back" changes_well 1 8.4
+    get 1 /job >/dev/null
+    check "a change is abandoned" abandoned restarting_workers 8.5
+    result
+    echo "The server restarts now. Then run: $0 after"
+    # As hard as a power loss, but with the files on the disk.
+    sync
+    echo b >/proc/sysrq-trigger
+}
+
+after() {
+    local id='' answer='' before
+    exec 3>&1
+    before=$(</root/sokmo-proof.before)
+    check "the repair ran" wait_for 120 sh -c \
+        "journalctl -b -u sokmo-php-repair.service --no-pager | grep -q 'Finished\|Deactivated'"
+    whole 1 8.4
+    whole 2 8.4
+    check "acme can change again" changes_well 1 8.5
+    whole 1 8.5
+    remove 1
+    remove 2
+    stop_artifacts
+    same "nothing is left" "$(left_behind)" "$before"
+    clean
+    rm -f /root/sokmo-proof.before
+    result
+}
+
+case "${1:-}" in
+all) all ;;
+crash) crash ;;
+after) after ;;
+clean) clean ;;
+*)
+    sed -n '2,/^set/{/^#/s/^# \{0,1\}//p;}' "$0"
+    exit 1
+    ;;
+esac
