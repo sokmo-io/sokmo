@@ -178,7 +178,7 @@ export function StepChecklist({
                             !reduced && index < reveal && 'motion-safe:animate-fade-in',
                             waterfall && !item.check ? 'py-2.5' : 'py-0.5',
                             item.state === 'failed' && 'bg-danger-muted',
-                            item.state === 'running' && 'bg-attention-muted',
+                            item.state === 'running' && 'bg-info-muted',
                         )}
                     >
                         <div
