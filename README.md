@@ -62,7 +62,7 @@
 **Team and accounts**
 - Teams, passkeys (including passwordless sign-in), and authenticator codes with recovery codes.
 - The Diary: a plain-language record of every change made by a person, an agent or Sokmo itself.
-- Notifications by email, Slack, Discord, Telegram and webhooks.
+- Notifications by email, Slack, Discord, Telegram and webhooks, with quiet hours, a daily summary and a second alert when nobody reacts.
 - Light, dark, dim and black themes, designed for phones as well as desktops.
 
 ## How a deploy works
@@ -133,6 +133,7 @@ Every planned feature is an issue on the public [roadmap board](https://github.c
 |---|---|
 | [Architecture](docs/architecture.md) | The panel, the agent, the servers and a deploy |
 | [MCP](docs/mcp.md) | Connecting agents and the tools they can use |
+| [Notifications](docs/notifications.md) | Channels, quiet hours, the daily summary and the sign of life |
 | [Server scripts](ops/README.md) | Every script and template that runs on a server |
 | [Checking the layout](docs/responsive.md) | Finding layout problems on phones, tablets and zoomed pages |
 | [Decisions](docs/decisions/) | The design decisions so far, and why |

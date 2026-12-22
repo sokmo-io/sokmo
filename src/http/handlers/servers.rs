@@ -12,6 +12,7 @@ use serde::Serialize;
 
 use crate::actions::{connect, server_removal};
 use crate::config::sokmo::Sokmo;
+use crate::http::outages::OutageRow;
 use crate::http::resources::{ServerCard, ServerMetrics, SiteCard};
 use crate::models::{
     AuditLog, ConnectToken, POSTGRES_DEFAULT, POSTGRES_VERSIONS, PROVISION_STEPS, Project, Provider, Server,
@@ -387,6 +388,7 @@ pub async fn show(
             hosted_names.insert(name);
         }
     }
+    let outage = OutageRow::for_server(server.team_id, server.id).await?;
     let database_server = (!hosted_names.is_empty()).then(|| server.clone());
     let required = server.required_agent().await?;
     head::merge(Head::new().title(&server.name));
@@ -411,6 +413,7 @@ pub async fn show(
             }
             panel_ip_missing,
             can_manage,
+            outage,
         },
     ))
 }

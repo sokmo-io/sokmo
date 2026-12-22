@@ -16,11 +16,13 @@ import type {
     EventTypeOption,
     FleetCountsProp,
     HealthCheck,
+    Heartbeat,
     ListedDeployment,
     LogLine,
     McpTool,
     NotificationChannel,
     NotificationDelivery,
+    Outage,
     OverviewSummary,
     ProvisionStep,
     PublicId,
@@ -116,6 +118,8 @@ export interface ServersIndexPageProps {
 }
 
 export interface ServerShowPageProps {
+    /** Set while the team was told that it is down. */
+    outage?: Outage | null;
     database_sizes?: Record<string, number>;
     databases?: {
         name: string;
@@ -155,6 +159,8 @@ export interface SiteCreatePageProps {
 
 export interface SiteShowPageProps {
     site: SiteDetail;
+    /** Set while the team was told that it is down. */
+    outage?: Outage | null;
     deployments: DeploymentRow[];
     daemons: Daemon[];
     /** The last 60 health checks, oldest first. */
@@ -410,6 +416,10 @@ export interface NotificationsIndexPageProps {
     channel_types: ChannelTypeOption[];
     /** Owners and admins add, change and test channels; everyone else reads. */
     can_manage: boolean;
+    /** What is down now, oldest first. */
+    outages?: Outage[];
+    /** Null for everyone but the panel's owner. */
+    heartbeat?: Heartbeat | null;
 }
 
 export type PanelUpdateStatus = 'waiting' | 'running' | 'succeeded' | 'failed' | 'cancelled';

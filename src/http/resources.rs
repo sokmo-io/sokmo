@@ -1264,6 +1264,16 @@ fn phrase(action: &str) -> Option<(&'static str, &'static str)> {
         "notification_channel.delete" => ("removed the notification channel", "remove the notification channel"),
         "notification_channel.test" => ("sent a test message to", "send a test message to"),
         "notification_channel.update" => ("changed the notification channel", "change the notification channel"),
+        "outage.react" => (
+            "said \u{201c}I am on it\u{201d} for",
+            "say \u{201c}I am on it\u{201d} for",
+        ),
+        "outage.withdraw" => (
+            "is no longer on the outage of",
+            "take back \u{201c}I am on it\u{201d} for",
+        ),
+        "panel.heartbeat.remove" => ("turned off the sign of life to", "turn off the sign of life to"),
+        "panel.heartbeat.set" => ("set the sign of life to", "set the sign of life to"),
         "queue_status" => ("checked the queue on", "check the queue on"),
         "restart_daemon" => ("restarted a process of", "restart a process of"),
         "retry_failed_job" | "site.queue.retry" => ("retried failed jobs on", "retry failed jobs on"),

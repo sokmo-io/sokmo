@@ -34,6 +34,7 @@ import { visitToast } from '@/components/Toast';
 import { Time } from '@/components/Time';
 import { Unknown } from '@/components/Unknown';
 import { useNow } from '@/hooks/useNow';
+import { Reaction, Who } from '@/components/notifications/Outages';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { usePersistentChoice } from '@/hooks/usePersistentChoice';
@@ -100,6 +101,7 @@ export default function ServersShow({
     metric_limits,
     panel_ip_missing,
     can_manage,
+    outage,
 }: ServerShowPageProps) {
     const pageErrors = usePage().props.errors as Record<string, string | undefined> | undefined;
     const [starting, setStarting] = useState(false);
@@ -111,7 +113,8 @@ export default function ServersShow({
     const [fix, setFix] = useState<FixKind | null>(null);
     const canManage = can_manage === true;
     const project = <ServerProject key={server.id} server={server} manage={canManage} />;
-    const owner = usePermissions().role === 'owner';
+    const { role, deploy: canReact } = usePermissions();
+    const owner = role === 'owner';
     const pinned = Boolean(server.host_key_fingerprint);
 
     const failed = server.status === 'failed';
@@ -450,12 +453,18 @@ export default function ServersShow({
                             <Time at={server.unreachable_since} mode="date" prefix="Unreachable since " focusable />
                         </strong>
                         <p className="[overflow-wrap:anywhere]">{server.metrics_error}</p>
+                        {outage && (
+                            <p>
+                                <Who outage={outage} />
+                            </p>
+                        )}
                     </div>
                     {canManage && (
                         <a className="inline-flex items-center underline" href="#remove-server">
                             Remove server
                         </a>
                     )}
+                    {outage && canReact && <Reaction outage={outage} />}
                 </div>
             )}
 

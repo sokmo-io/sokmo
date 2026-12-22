@@ -10,6 +10,7 @@ import { useLayoutEffect, useEffect, useRef, useState, type FormEvent } from 're
 import { ConfirmButton, RestartPostgresButton } from '@/components/Actions';
 import { StatusPill } from '@/components/Badge';
 import { Banner as AlertBanner } from '@/components/Banner';
+import { OutageBanner } from '@/components/notifications/Outages';
 import { Bars, Heatmap, LineChart } from '@/components/charts';
 import { DeploymentDiagnosis } from '@/components/deploy/DeploymentDiagnosis';
 import { StepTimeline } from '@/components/deploy/StepTimeline';
@@ -130,6 +131,7 @@ export default function SitesShow({
     worker_states,
     env_keys = [],
     storage_connections = [],
+    outage,
 }: SiteShowPageProps) {
     const canManage = can_manage === true;
     const canRemove = ssh_access?.agent || site.server_unreachable;
@@ -456,6 +458,8 @@ export default function SitesShow({
                     </>
                 }
             />
+
+            {outage && <OutageBanner outage={outage} canReact={can_deploy === true} />}
 
             {site.removal_error && (
                 <Banner

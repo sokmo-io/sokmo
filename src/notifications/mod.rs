@@ -5,12 +5,21 @@
 //! events each one hears about. [`notify`] writes one [`Delivery`] per subscribed channel and
 //! queues a [`DeliverNotification`] job for it, so a slow or broken channel never holds up a
 //! deploy. The job retries with backoff and keeps the outcome of its last attempt on the delivery.
+//!
+//! [`rules`] says what a channel wants to hear and when. A message that has to wait for the end of
+//! its quiet hours is kept as a held delivery and leaves with [`release_held`].
 
 mod channel;
 mod config;
 mod delivery;
+mod digest;
+mod escalation;
 mod events;
+mod heartbeat;
+mod held;
 mod monitor;
+mod outages;
+mod rules;
 mod transport;
 
 use laravel::model::create;
@@ -21,12 +30,19 @@ pub use channel::{Channel, ChannelKind, ChannelPolicy, ChannelSecrets, ChannelSe
 pub use config::NotificationSettings;
 pub(crate) use delivery::retry_unqueued;
 pub use delivery::{DeliverNotification, Delivery, DeliveryStatus, MAX_ATTEMPTS, backoff};
+pub use digest::send_digests;
+pub use escalation::{OutageEscalation, escalate_outages};
 pub use events::{
     deploy_finished, deploy_start_failed, environment_failed, provision_finished, scheduler_status, site_down,
     site_recovered, site_removal_failed, test_message,
 };
 pub(crate) use events::{metric_notice, server_down, server_recovered};
+pub use heartbeat::{PanelHeartbeat, heartbeat_url, send_heartbeat};
+pub use held::release_held;
 pub use monitor::{SiteMonitor, observe};
+pub use outages::{Outage, OutagePolicy, prune_outages};
+pub(crate) use outages::{Subject, ended as outage_ended, failed as outage_failed};
+pub use rules::{ChannelRules, MinSeverity};
 pub(crate) use transport::is_local_name;
 pub use transport::{AlertEmail, is_public_ip, signature};
 
@@ -56,6 +72,12 @@ pub enum EventType {
     AgentDeploy,
     /// A message sent from the Notifications page to check a channel. Nothing subscribes to it.
     Test,
+    // These three follow from a channel's own settings, so nothing subscribes to them either.
+    /// Something stays down and nobody reacted.
+    StillDown,
+    DailyDigest,
+    /// What waited for the end of the quiet hours, in one message.
+    QuietHours,
 }
 
 impl EventType {
@@ -104,6 +126,9 @@ impl EventType {
             Self::DiskRecovered => "Disk recovered",
             Self::AgentDeploy => "Agent deploy",
             Self::Test => "Test message",
+            Self::StillDown => "Still down",
+            Self::DailyDigest => "Daily summary",
+            Self::QuietHours => "After quiet hours",
         }
     }
 
@@ -131,6 +156,9 @@ impl EventType {
             Self::DiskRecovered => "The server has enough disk space again.",
             Self::AgentDeploy => "An AI agent deployed or rolled back a site through MCP.",
             Self::Test => "A test message from the Notifications page.",
+            Self::StillDown => "A site or server stays down and nobody is on it.",
+            Self::DailyDigest => "One message a day about how things stand.",
+            Self::QuietHours => "What waited for the end of the quiet hours.",
         }
     }
 
@@ -191,13 +219,20 @@ pub struct Notice {
 
 impl Notice {
     fn reaches(&self, channel: &Channel) -> bool {
-        channel.subscribes_to(self.event) || self.also.is_some_and(|also| channel.subscribes_to(also))
+        let subscribed = channel.subscribes_to(self.event) || self.also.is_some_and(|also| channel.subscribes_to(also));
+        subscribed && MinSeverity::of(self.event, self.message.severity) >= channel.min_severity
     }
 }
 
 /// Queues the notice for every channel of the team that subscribes to it, and returns how many
 /// deliveries were queued.
 pub async fn notify(notice: Notice) -> laravel::Result<usize> {
+    notify_with(notice, &[]).await
+}
+
+/// [`notify`] that also reaches the channels in `told`, whatever they subscribe to: they heard about
+/// the outage because nobody reacted, so they must hear that it is over.
+pub(crate) async fn notify_with(notice: Notice, told: &[u64]) -> laravel::Result<usize> {
     let channels = Channel::query()
         .filter(Channel::team_id.eq(notice.team_id))
         .order_by(Channel::id)
@@ -205,7 +240,10 @@ pub async fn notify(notice: Notice) -> laravel::Result<usize> {
         .await?;
     let mut queued = 0;
 
-    for channel in channels.iter().filter(|channel| notice.reaches(channel)) {
+    for channel in channels
+        .iter()
+        .filter(|channel| notice.reaches(channel) || told.contains(&channel.id))
+    {
         deliver(channel, notice.event, &notice.message).await?;
         queued += 1;
     }

@@ -5,10 +5,15 @@ use laravel::head::{self, Head};
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
+use laravel::time::civil::Time;
 use serde::Serialize;
 
+use crate::actions::panel_updates;
+use crate::http::outages::OutageRow;
 use crate::models::User;
-use crate::notifications::{Channel, ChannelKind, ChannelPolicy, Delivery, DeliveryStatus, EventType};
+use crate::notifications::{
+    Channel, ChannelKind, ChannelPolicy, Delivery, DeliveryStatus, EventType, MinSeverity, PanelHeartbeat,
+};
 
 /// How many recent deliveries the page lists.
 const RECENT_DELIVERIES: u64 = 25;
@@ -22,6 +27,14 @@ struct ChannelRow {
     /// A hint such as the webhook's host or the email address; never a token or a full URL.
     target: String,
     events: Vec<EventType>,
+    min_severity: MinSeverity,
+    time_zone: String,
+    /// Times of day as `22:00`, for the form's time fields.
+    quiet_from: Option<String>,
+    quiet_until: Option<String>,
+    quiet_holds_down: bool,
+    digest_at: Option<String>,
+    escalate_after: Option<i16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_delivery: Option<LastDelivery>,
     created_at: Timestamp,
@@ -66,6 +79,17 @@ struct EventTypeOption {
     description: &'static str,
     /// Whether a new channel starts subscribed to it.
     default: bool,
+    /// The highest level it can have. A channel that wants more never hears about it.
+    level: MinSeverity,
+}
+
+/// Where the panel sends its sign of life. The address itself may hold a token, so it stays here.
+#[derive(Serialize)]
+struct HeartbeatState {
+    host: Option<String>,
+    last_ok_at: Option<Timestamp>,
+    failing_since: Option<Timestamp>,
+    error: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -130,6 +154,13 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
             name: channel.name,
             target: channel.target,
             events: channel.events.0,
+            min_severity: channel.min_severity,
+            time_zone: channel.time_zone,
+            quiet_from: channel.quiet_from.map(hour_and_minute),
+            quiet_until: channel.quiet_until.map(hour_and_minute),
+            quiet_holds_down: channel.quiet_holds_down,
+            digest_at: channel.digest_at.map(hour_and_minute),
+            escalate_after: channel.escalate_after,
             created_at: channel.created_at,
         })
         .collect();
@@ -140,6 +171,7 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
             label: event.label(),
             description: event.description(),
             default: event.is_default(),
+            level: MinSeverity::highest_of(event),
         })
         .collect();
     let channel_types: Vec<ChannelTypeOption> = ChannelKind::ALL
@@ -152,10 +184,27 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
         .collect();
     let can_manage = user.can(ChannelPolicy::create, ()).await?;
 
+    let outages = OutageRow::open_for_team(team_id).await?;
+    let heartbeat = if panel_updates::is_panel_owner(&user).await? {
+        let heartbeat = PanelHeartbeat::current().await?;
+        Some(HeartbeatState {
+            host: heartbeat.host,
+            last_ok_at: heartbeat.last_ok_at,
+            failing_since: heartbeat.failing_since,
+            error: heartbeat.last_error,
+        })
+    } else {
+        None
+    };
+
     head::merge(Head::new().title("Notifications"));
 
     Ok(inertia::render(
         "Notifications/Index",
-        props! { channels, event_types, channel_types, deliveries, can_manage },
+        props! { channels, event_types, channel_types, deliveries, can_manage, outages, heartbeat },
     ))
+}
+
+fn hour_and_minute(time: Time) -> String {
+    time.strftime("%H:%M").to_string()
 }

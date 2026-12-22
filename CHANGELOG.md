@@ -7,6 +7,13 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Choose what each notification channel hears and when. A channel can take only warnings and problems, keep quiet hours in
+its own time zone, and get a daily summary. What waits during quiet hours arrives as one message; a site or server that is
+down is still reported at once, unless you choose otherwise. Press "I am on it" when something is down. If nobody does,
+a second channel can step in after a time you pick. The panel can also call an address every minute, so an outside service
+warns you when the panel's own server is down. Channels you already have work as before. See
+[Notifications](docs/notifications.md).
+
 Every page fits a 320 px phone and a page zoomed to 400% without scrolling sideways. Buttons and links are easy to hit
 with a finger, also on a tablet or a laptop with a touch screen, long names wrap on a phone instead of being cut off, and
 a phone on its side keeps more room for the page.
