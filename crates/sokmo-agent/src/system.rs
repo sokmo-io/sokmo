@@ -124,16 +124,7 @@ fn root_dir(path: &str) -> Result<()> {
 /// Site operations take both locks. Configure takes only this one because the
 /// bootstrap holds the main lock across apt and its postinst.
 pub fn configure_lock() -> Result<fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let file = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open("/run/sokmo-configure.lock")?;
-    file.lock()?;
-    Ok(file)
+    crate::host::lock("/run/sokmo-configure.lock")
 }
 
 pub fn role(host: &impl Host) -> Result<ProvisionRole> {
@@ -301,6 +292,7 @@ const NEEDRESTART: &str = r"# Managed by Sokmo. Edits are overwritten on the nex
 $nrconf{restart} = 'a';
 $nrconf{override_rc}{qr(^[a-z0-9-]+-(web|worker@\d+|scheduler)\.service$)} = 0;
 $nrconf{override_rc}{qr(^sokmo-(worker|maintenance|background)\.service$)} = 0;
+$nrconf{override_rc}{qr(^sokmo-job-[0-9a-f-]+\.service$)} = 0;
 $nrconf{override_rc}{qr(^postgresql)} = 0;
 # Print kernel and microcode hints without waiting for a key press.
 $nrconf{kernelhints} = -1;

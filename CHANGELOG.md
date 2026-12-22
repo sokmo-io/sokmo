@@ -299,6 +299,14 @@ Work towards v0.1. Everything below has been tested end to end on DigitalOcean d
 The root program on every managed server. Servers update it from apt.sokmo.io; the panel updates a server that
 is older than the version it needs and records each update in the Diary.
 
+### 0.11.0 — 2026-12-22
+
+- `job start`, `job status <id>` and `job stop <id>` run work that goes on when the panel or its connection goes
+  away. The first kind measures a dump of a site's database: it keeps nothing and reports the time and size.
+- An ID runs once, a server runs one job at a time, and systemd holds each job to its limits of time, memory and
+  file size. The state files hold only numbers and fixed words, and are removed after 7 days.
+- needrestart leaves running jobs alone.
+
 ### 0.10.0 — 2026-12-22
 
 - `unit <id> restart environment` restarts the registered web service, worker instances and scheduler
