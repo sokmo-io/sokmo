@@ -96,6 +96,36 @@ fn check_code() -> &'static str {
     include_str!("laravel_php/check.php").trim_start_matches("<?php")
 }
 
+/// How many names [`missing`] gives at most.
+pub const MAX_MISSING: usize = 20;
+
+/// What [`ReleaseTask::Check`] said about extensions the server lacks. The release can print what it
+/// likes, so only short names pass.
+pub fn missing(errors: &str) -> Vec<String> {
+    let last = errors.trim_end().lines().last().unwrap_or_default();
+    let Some((_, names)) = last.rsplit_once(" on this server does not have: ") else {
+        return Vec::new();
+    };
+    let plain = |name: &&str| {
+        (1..=32).contains(&name.len())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+    };
+    names
+        .trim_end_matches('.')
+        .split(", ")
+        .filter(plain)
+        .take(MAX_MISSING)
+        .map(String::from)
+        .collect()
+}
+
+/// Whether Composer's own check, as a part of [`ReleaseTask::Check`], wants a newer PHP.
+pub fn needs_newer(errors: &str) -> bool {
+    errors.contains("Your Composer dependencies require a PHP version")
+}
+
 /// Compiled views, inside a release. In the shared `storage`, `view:cache` of a new release would
 /// first delete the views of the one that serves.
 pub const VIEWS: &str = "bootstrap/cache/views";
@@ -103,4 +133,25 @@ pub const VIEWS: &str = "bootstrap/cache/views";
 /// Runs the app's own commands, such as `queue:work`.
 pub fn command(version: PhpVersion, base_dir: &str) -> String {
     format!("/usr/bin/php{version} {base_dir}/current/artisan")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_release_cannot_say_more_than_short_names() {
+        let says = |names: &str| {
+            missing(&format!(
+                "Deprecated: x\nThis release needs PHP extensions that PHP 8.5.14 on this server does not have: {names}.\n"
+            ))
+        };
+        assert_eq!(says("gmp, zend-opcache"), ["gmp", "zend-opcache"]);
+        assert_eq!(says("gmp, <b>planted</b>, https://planted.example, "), ["gmp"]);
+        assert!(says(&"a".repeat(33)).is_empty());
+        assert_eq!(says(&vec!["x"; 100].join(", ")).len(), MAX_MISSING);
+        for other in ["", "Killed", "This release needs nothing."] {
+            assert!(missing(other).is_empty());
+        }
+    }
 }

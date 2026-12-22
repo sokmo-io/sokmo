@@ -4,7 +4,8 @@
 //! small [`JobStatus`] file, which the panel reads whenever it is back. The same ID never runs twice.
 //!
 //! A status holds only numbers, times and fixed words. Nothing from the request's secrets, the
-//! work's data or another program's error text fits in it.
+//! work's data or another program's error text fits in it. The one exception is the names of missing
+//! PHP extensions, which are few, short and checked.
 
 use std::time::Duration;
 
@@ -12,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::{DatabaseIdentity, HELPER};
 use crate::php::PhpVersion;
+use crate::target::validate_health_path;
 use crate::{RemoteCommand, ValidationError};
 
 /// The first sokmo-agent that runs jobs. An older one answers "Unknown operation".
@@ -19,6 +21,9 @@ pub const JOB_AGENT: (u64, u64, u64) = (0, 11, 0);
 
 /// The first sokmo-agent that knows [`JobWork::BackUp`].
 pub const BACKUP_AGENT: (u64, u64, u64) = (0, 12, 0);
+
+/// The first sokmo-agent that knows [`JobWork::ChangePhp`]. An older one answers "Invalid job request".
+pub const CHANGE_PHP_AGENT: (u64, u64, u64) = (0, 14, 0);
 
 /// The most parts one upload can have, by the rules of S3.
 pub const MAX_PARTS: usize = 10_000;
@@ -68,6 +73,18 @@ pub enum JobWork {
     RemovePhp {
         /// The version to remove.
         version: PhpVersion,
+    },
+    /// Move a live PHP site to another version, after a trial beside it. Installs the version when it
+    /// is missing. If anything fails or the job is cut off, the site is put back on its old version.
+    ChangePhp {
+        /// The registered site.
+        site: u64,
+        /// The site's ownership mark, as in [`crate::agent::SiteSpec::owner`].
+        owner: String,
+        /// The version to have afterwards.
+        version: PhpVersion,
+        /// The page that must answer `200`, as in [`crate::SiteTarget::health_path`].
+        health_path: String,
     },
 }
 
@@ -127,15 +144,17 @@ pub enum JobKind {
     InstallPhp,
     /// See [`JobWork::RemovePhp`].
     RemovePhp,
+    /// See [`JobWork::ChangePhp`].
+    ChangePhp,
     /// A word from a newer agent.
     #[serde(other)]
     Unknown,
 }
 
 impl JobKind {
-    /// Whether it runs apt. Such a job needs the whole system, and a stop waits until dpkg is done.
+    /// Whether it can run apt. Such a job needs the whole system, and a stop waits until dpkg is done.
     pub fn changes_packages(self) -> bool {
-        matches!(self, Self::InstallPhp | Self::RemovePhp)
+        matches!(self, Self::InstallPhp | Self::RemovePhp | Self::ChangePhp)
     }
 }
 
@@ -147,6 +166,7 @@ impl JobWork {
             Self::BackUp { .. } => JobKind::BackUp,
             Self::InstallPhp { .. } => JobKind::InstallPhp,
             Self::RemovePhp { .. } => JobKind::RemovePhp,
+            Self::ChangePhp { .. } => JobKind::ChangePhp,
         }
     }
 }
@@ -194,13 +214,20 @@ impl JobRequest {
         let work = match &self.work {
             JobWork::MeasureDump { database } => identity(database),
             JobWork::BackUp { database, upload } => identity(database) && upload.valid(),
-            // A limit that is reached while dpkg works leaves apt broken.
-            JobWork::InstallPhp { .. } | JobWork::RemovePhp { .. } => {
-                seconds >= JobLimits::PACKAGES.seconds
-                    && memory_mib >= JobLimits::PACKAGES.memory_mib
-                    && file_mib >= JobLimits::PACKAGES.file_mib
-            }
+            JobWork::InstallPhp { .. } | JobWork::RemovePhp { .. } => true,
+            JobWork::ChangePhp {
+                site,
+                owner,
+                health_path,
+                version: _,
+            } => *site > 0 && crate::database::valid_owner(owner) && validate_health_path(health_path).is_ok(),
         };
+        // A limit that is reached while dpkg works leaves apt broken.
+        let work = work
+            && (!self.work.kind().changes_packages()
+                || (seconds >= JobLimits::PACKAGES.seconds
+                    && memory_mib >= JobLimits::PACKAGES.memory_mib
+                    && file_mib >= JobLimits::PACKAGES.file_mib));
         let valid = job_id_time(&self.id).is_some()
             && (60..=24 * 60 * 60).contains(&seconds)
             && (64..=4096).contains(&memory_mib)
@@ -253,6 +280,16 @@ pub enum JobStep {
     Installing,
     /// Removing packages, or waiting for another program that uses apt.
     Removing,
+    /// Checking the live release against another PHP version.
+    Checking,
+    /// Asking a second PHP-FPM, with the new version, for the health page.
+    Trying,
+    /// Moving the live site to the new version and checking its health.
+    Changing,
+    /// The site answers on the new version. Its workers finish their jobs and follow.
+    RestartingWorkers,
+    /// Putting the site back on its old version.
+    Restoring,
     /// A word from a newer agent.
     #[serde(other)]
     Unknown,
@@ -280,6 +317,24 @@ pub enum JobProblem {
     PhpInUse,
     /// apt would remove other packages too, so nothing was removed.
     OtherPackages,
+    /// A deploy or another command of the site is at work. Nothing was changed.
+    SiteBusy,
+    /// The site is not as it was when the job started. Nothing was changed.
+    SiteChanged,
+    /// The live site does not answer `200` on its health page, before any change.
+    SiteUnhealthy,
+    /// Composer's own check wants a newer PHP. Nothing was changed.
+    NeedsNewerPhp,
+    /// See [`JobStatus::missing`]. Nothing was changed.
+    MissingExtensions,
+    /// The check of the live release did not give an answer. Nothing was changed.
+    CheckFailed,
+    /// The new version did not start or answer `200` in the trial. The live site was not touched.
+    TrialFailed,
+    /// The live site did not work on the new version, and is back on the old one.
+    PhpUndone,
+    /// The live site did not work on the new version, and does not work on the old one now either.
+    PhpNotRestored,
     /// Storage said no to a part, and will say it again.
     UploadRefused,
     /// Storage could not be reached or had an error, also after several tries.
@@ -315,6 +370,28 @@ impl JobProblem {
             }
             Self::PhpInUse => "A service or a running process on the server uses this PHP version.",
             Self::OtherPackages => "Other packages on the server need this PHP version. Nothing was removed.",
+            Self::SiteBusy => "A deploy or another command of this site is running. Try again when it is done.",
+            Self::SiteChanged => "The site changed since this was asked. Nothing was done. Try again.",
+            Self::SiteUnhealthy => {
+                "The site does not answer on its health page now. Repair it first, then change its PHP version."
+            }
+            Self::NeedsNewerPhp => "The live release needs a newer PHP version than this one. Nothing was changed.",
+            Self::MissingExtensions => {
+                "The live release needs PHP extensions that this PHP version does not have on the server. Nothing \
+                 was changed."
+            }
+            Self::CheckFailed => {
+                "The server could not check the live release with this PHP version. Nothing was changed."
+            }
+            Self::TrialFailed => {
+                "In a trial with the new PHP version, the health page did not answer 200. The live site was not \
+                 touched."
+            }
+            Self::PhpUndone => "The site did not work on the new PHP version, so it is back on the old one.",
+            Self::PhpNotRestored => {
+                "The site did not work on the new PHP version, and going back to the old one did not work either. \
+                 Check the site now."
+            }
             Self::UploadRefused => "The storage service refused the upload. Test the storage connection.",
             Self::UploadFailed => "The server could not send the backup to storage, also after several tries.",
             Self::TooLarge => "The database grew too much during the backup. Try again.",
@@ -358,6 +435,38 @@ pub struct JobStatus {
     pub postgres: Option<u16>,
     /// Set when the job failed.
     pub problem: Option<JobProblem>,
+    /// The PHP extensions the release needs and the server does not have, such as `gmp`. The app can
+    /// choose these words, so there are at most [`crate::laravel_php::MAX_MISSING`] short names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
+    /// What the health page answered last when it was not `200`. `None` when there was no answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<u16>,
+    /// After a change of PHP version: what still ran on the old one when the job ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_php: Option<OldPhp>,
+}
+
+/// How many processes of a site run on the PHP version it had before. None of them is wrong: they
+/// finish what they do, and whatever starts next uses the new version.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OldPhp {
+    /// Of the web server.
+    pub web: u32,
+    /// Queue workers.
+    pub workers: u32,
+    /// A run of the scheduler, and its tasks in the background.
+    pub scheduler: u32,
+    /// Others of the same Linux user, such as a command in an SSH session.
+    pub other: u32,
+}
+
+impl OldPhp {
+    /// All of them.
+    pub fn total(self) -> u32 {
+        self.web + self.workers + self.scheduler + self.other
+    }
 }
 
 /// The agent's answer to every job command.
@@ -539,6 +648,74 @@ mod tests {
     }
 
     #[test]
+    fn a_change_of_version_names_one_site_and_a_plain_health_page() {
+        let change = |edit: fn(&mut u64, &mut String, &mut String)| {
+            let (mut site, mut owner, mut health_path) = (7, "owner-1".to_owned(), "/up".to_owned());
+            edit(&mut site, &mut owner, &mut health_path);
+            JobRequest {
+                work: JobWork::ChangePhp {
+                    site,
+                    owner,
+                    version: PhpVersion::V8_5,
+                    health_path,
+                },
+                limits: JobLimits::PACKAGES,
+                ..request()
+            }
+        };
+        let good = change(|_, _, _| {});
+        let sent = String::from_utf8(start(&good).unwrap().stdin.unwrap()).unwrap();
+        assert!(
+            sent.contains(
+                r#""work":{"kind":"change_php","site":7,"owner":"owner-1","version":"8.5","health_path":"/up"}"#
+            ),
+            "{sent}"
+        );
+        // It can install packages, so it needs the same room.
+        let mut short = good.clone();
+        short.limits.seconds -= 1;
+        assert!(start(&short).is_err() && good.work.kind().changes_packages());
+        for bad in [
+            change(|site, _, _| *site = 0),
+            change(|_, owner, _| *owner = "'".into()),
+            change(|_, _, path| *path = "up".into()),
+            change(|_, _, path| *path = "/../up".into()),
+            change(|_, _, path| *path = "/up?a=1\n".into()),
+        ] {
+            assert!(start(&bad).is_err());
+        }
+    }
+
+    /// A panel or a status file from before a field was added.
+    #[test]
+    fn an_older_status_and_a_newer_one_are_both_readable() {
+        let old = format!(
+            r#"{{"id":"{ID}","kind":"install_php","state":"succeeded","step":"installing","started_at":1,
+            "updated_at":2,"finished_at":2,"bytes":0,"problem":null}}"#
+        );
+        let mut status: JobStatus = serde_json::from_str(&old).unwrap();
+        assert_eq!((status.missing.len(), status.health, status.old_php), (0, None, None));
+        // Nothing new is said about work that an older panel started.
+        let said = serde_json::to_string(&status).unwrap();
+        assert!(
+            ["missing", "health", "old_php"]
+                .iter()
+                .all(|field| !said.contains(field))
+        );
+
+        status.old_php = Some(OldPhp {
+            workers: 2,
+            other: 1,
+            ..OldPhp::default()
+        });
+        let said = serde_json::to_string(&status)
+            .unwrap()
+            .replace("\"web\":0", "\"moon\":0");
+        let read: JobStatus = serde_json::from_str(&said).unwrap();
+        assert_eq!(read.old_php.map(OldPhp::total), Some(3));
+    }
+
+    #[test]
     fn an_upload_cannot_add_settings_and_fits_the_agents_limit() {
         let backup = |edit: fn(&mut Upload)| {
             let mut upload = Upload {
@@ -603,6 +780,9 @@ mod tests {
             bytes: 3,
             postgres: Some(18),
             problem: Some(JobProblem::TimeLimit),
+            missing: vec!["gmp".into()],
+            health: Some(500),
+            old_php: None,
         };
         for answer in [
             JobAnswer::Job(status),

@@ -12,16 +12,18 @@ A server now has pages, each with an address of its own: **Overview**, **Sites**
 server, with a number only where something needs a look; the main menu folds to its icons there and opens again on the
 other pages if you had it open. On a phone or tablet they are tabs.
 
-The overview starts with one sentence about the server and the one thing to do: which site is down, slow or failed its last deploy, or that all is well. Then load and memory side by side, and the disk
-on one line. When the disk fills steadily, the page says around which day it is full; without at least three days of
+The overview starts with one sentence about the server and the one thing to do: which site is down, slow or failed its
+last deploy, or that all is well. Then load and memory side by side, and the disk on one line. When the disk fills steadily, the page says around which day it is full; without at least three days of
 steady growth it does not guess. The words beside the name, such as "Works, 1 site is slow", are the same on every page.
 SSH access and the host key are under Access; reboots and restarts under Updates; the provider, the project, the alert
 limits, the setup steps and Remove under Settings. While a server is being set up nothing changes. Old links still lead
 to the right place.
 
-The menu is shorter to read. Sites, servers, projects, deploys and backups stand at the top without a heading, and what you
-set up once is under **Set up**: storage, GitHub, AI clients, notifications and status pages. "Agents" is now called **AI
-clients**, so nobody takes it for the Sokmo agent on a server. All addresses and shortcuts stay the same.
+The menu is shorter and has no headings, only a thin line between its groups. What Sokmo works with outside your servers
+has one page, **Connections**: GitHub, storage, AI clients and DigitalOcean, each with its state. What needs you comes
+first and says what is wrong, and what is not connected has a Connect button. GitHub, storage and AI clients open from
+there and lead back to it. "Agents" is now called **AI clients**, so nobody takes it for the Sokmo agent on a server. All
+addresses and shortcuts stay the same, and search still finds each page by its name.
 
 While Sokmo sets up a server, the running step shows what the server prints, at the newest line, and counts its time.
 Scroll up to read and it holds still; one press goes back to the newest line. A finished step folds its output away, and
@@ -488,6 +490,24 @@ Work towards v0.1. Everything below has been tested end to end on DigitalOcean d
 
 The root program on every managed server. Servers update it from apt.sokmo.io; the panel updates a server that
 is older than the version it needs and records each update in the Diary.
+
+### 0.14.0 — 2026-12-23
+
+- A new job changes the PHP version of a live Laravel site. It installs the version when it is missing, checks the live
+  release for it, and names the PHP extensions that are missing. The panel does not offer it yet.
+- Before the site is touched, a second PHP-FPM with the new version must answer the health page. Then the site changes,
+  must answer three times, and its workers restart. If anything fails, the old version comes back.
+- A change that was killed halfway is put back by the end of the job, the next command for the site, or
+  `sokmo-php-repair.service` when the server starts. `php repair` does it by hand.
+- During a change, a deploy, rollback, restart, new settings or removal of the same site is refused with the reason.
+  Other sites go on. A change is refused while a deploy or rollback of the site runs.
+- The job says how many processes of the site still run on the old version afterwards.
+- The release check names missing extensions also when the release needs a newer PHP.
+- `site apply` still refuses another PHP version for a site, and now says that a job changes it.
+- Purging the package also removes `sokmo-php-repair.service`.
+- A command that is killed while it writes a site's record leaves a copy behind. The agent now removes such copies, and one
+  no longer keeps an unused PHP version from being removed.
+- Removing a site while its scheduler runs no longer leaves a failed unit in `systemctl list-units`.
 
 ### 0.13.0 — 2026-12-22
 

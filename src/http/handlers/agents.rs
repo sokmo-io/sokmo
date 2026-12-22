@@ -11,7 +11,7 @@ use sokmo_mcp::ToolName;
 
 use crate::actions::oauth;
 use crate::http::daily::{self, CallDay};
-use crate::models::{AccessToken, AccessTokenPolicy, OAuthGrant, OAuthToken, Site, Team, TokenScope, User};
+use crate::models::{AccessToken, AccessTokenPolicy, OAuthGrant, Site, Team, TokenScope, User};
 
 #[derive(Serialize)]
 struct TokenRow {
@@ -235,16 +235,7 @@ async fn uncalled(user: &User, team: &Team) -> laravel::Result<HashSet<u64>> {
 /// The apps of the user's team. Everyone sees the connected ones; one that is not there yet shows
 /// only to the person who allowed it.
 async fn apps(user: &User, team: &Team) -> laravel::Result<Vec<AppRow>> {
-    let active = OAuthToken::query()
-        .filter(
-            OAuthToken::grant_id.eq(OAuthGrant::id)
-                & OAuthToken::revoked_at.is_null()
-                & OAuthToken::expires_at.gt(laravel::now().timestamp()),
-        )
-        .select_column(OAuthToken::id);
-    let connected = OAuthGrant::query()
-        .filter(OAuthGrant::team_id.eq(team.id) & OAuthGrant::revoked_at.is_null())
-        .filter(db::exists(active))
+    let connected = OAuthGrant::connected(team.id)
         .with((OAuthGrant::client, OAuthGrant::user))
         .order_by(OAuthGrant::id.desc())
         .get()

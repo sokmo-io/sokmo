@@ -1,0 +1,855 @@
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::fs;
+
+use anyhow::bail;
+use sokmo_engine::Runtime;
+
+use super::*;
+use crate::registry::Access;
+
+const OLD: PhpVersion = PhpVersion::V8_4;
+const NEW: PhpVersion = PhpVersion::V8_5;
+const JOB: &str = "sokmo-job-x.service";
+
+/// A server with one PHP site. A unit runs what its file said at the last `daemon-reload`.
+struct Server {
+    files: RefCell<BTreeMap<String, String>>,
+    loaded: RefCell<BTreeMap<String, String>>,
+    web: Cell<Option<PhpVersion>>,
+    workers: Cell<Option<PhpVersion>>,
+    trial: Cell<Option<PhpVersion>>,
+    /// What the health page answers on the old and the new version, live. 0: PHP-FPM does not start.
+    live: Cell<[u16; 2]>,
+    /// The same for the new version in the trial.
+    tried: Cell<u16>,
+    workers_start: Cell<bool>,
+    /// The errors of the release check.
+    check: Cell<&'static str>,
+    current: Cell<&'static str>,
+    task: Cell<&'static str>,
+    codename: Cell<&'static str>,
+    calls: RefCell<Vec<String>>,
+    /// The process is killed at this call. From then on nothing it does has an effect.
+    kill_at: Cell<usize>,
+    count: Cell<usize>,
+    dir: tempfile::TempDir,
+}
+
+impl Server {
+    fn new() -> Self {
+        let server = Self {
+            files: RefCell::default(),
+            loaded: RefCell::default(),
+            web: Cell::new(Some(OLD)),
+            workers: Cell::new(Some(OLD)),
+            trial: Cell::new(None),
+            live: Cell::new([200, 200]),
+            tried: Cell::new(200),
+            workers_start: Cell::new(true),
+            check: Cell::new(""),
+            current: Cell::new("releases/1111111aaaaaaa-7\n"),
+            task: Cell::new("inactive"),
+            codename: Cell::new("noble"),
+            calls: RefCell::default(),
+            kill_at: Cell::new(usize::MAX),
+            count: Cell::new(0),
+            dir: tempfile::tempdir().unwrap(),
+        };
+        fs::create_dir(server.dir.path().join("proc")).unwrap();
+        let mut site = crate::tests::spec(1);
+        site.runtime = Some(Runtime::Php);
+        site.php = Some(OLD);
+        let mut record = Record {
+            user: "site_1".into(),
+            uid: 1234,
+            installed: BTreeMap::new(),
+            site,
+        };
+        let mut files = registry::render(&server, &record.site.target().unwrap()).unwrap();
+        // As an earlier agent wrote it. Going back must bring exactly this.
+        files.web.contents.push_str("# Earlier agent\n");
+        record.remember(&files);
+        for (path, text) in &record.installed {
+            server.set(path, text);
+        }
+        server.set(registry::DIR, "");
+        server.set(php::SETFACL, "");
+        record.save(&server).unwrap();
+        server.loaded.replace(server.files.borrow().clone());
+        server.forget_calls();
+        server
+    }
+
+    fn set(&self, path: &str, text: &str) {
+        self.files.borrow_mut().insert(path.into(), text.into());
+    }
+
+    fn forget_calls(&self) {
+        self.calls.borrow_mut().clear();
+        self.count.set(0);
+    }
+
+    fn record(&self) -> Record {
+        self.records().unwrap().remove(0)
+    }
+
+    fn revive(&self) {
+        self.kill_at.set(usize::MAX);
+    }
+
+    fn step(&self, call: String) -> Result<()> {
+        let count = self.count.get() + 1;
+        self.count.set(count);
+        ensure!(count < self.kill_at.get(), "killed");
+        self.calls.borrow_mut().push(call);
+        Ok(())
+    }
+
+    fn change(&self) -> Change<'_, Self> {
+        Change {
+            host: self,
+            job: JOB.into(),
+            pause: Duration::ZERO,
+            patience: Duration::ZERO,
+        }
+    }
+
+    /// What it reported, and why it failed.
+    fn run(&self) -> (Vec<Told>, Option<JobProblem>) {
+        let mut told = Vec::new();
+        let result = self.change().run(&wanted(), &mut |what| {
+            told.push(what);
+            Ok(())
+        });
+        let problem = result.err().map(|error| match error.downcast::<JobProblem>() {
+            Ok(problem) => problem,
+            Err(error) => panic!("no fixed reason: {error:#}"),
+        });
+        (told, problem)
+    }
+
+    fn called(&self, text: &str) -> usize {
+        self.calls.borrow().iter().filter(|call| call.contains(text)).count()
+    }
+
+    /// Files, processes and record agree on one version, and nothing of a change is left.
+    fn whole(&self, version: PhpVersion) {
+        let record = self.record();
+        assert_eq!(record.site.php, Some(version));
+        for (path, text) in &record.installed {
+            assert_eq!(self.files.borrow().get(path), Some(text), "{path}");
+            assert_eq!(self.loaded.borrow().get(path), Some(text), "loaded {path}");
+        }
+        assert_eq!((self.web.get(), self.workers.get()), (Some(version), Some(version)));
+        assert_eq!(self.trial.get(), None);
+        let left: Vec<_> = self
+            .files
+            .borrow()
+            .keys()
+            .filter(|path| path.contains("trial") || path.ends_with(".changing"))
+            .cloned()
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        crate::registered(self, &[record], 1).unwrap();
+    }
+
+    /// The live site was never touched.
+    fn untouched(&self) {
+        self.whole(OLD);
+        assert_eq!(self.called("write /etc/"), 0);
+        assert_eq!(self.called("daemon-reload") + self.called(" restart "), 0);
+    }
+}
+
+fn wanted() -> Wanted<'static> {
+    Wanted {
+        site: 1,
+        owner: "owner-1",
+        version: NEW,
+        health_path: "/up",
+    }
+}
+
+fn steps(told: &[Told]) -> Vec<JobStep> {
+    told.iter()
+        .filter_map(|what| match what {
+            Told::Step(step) => Some(*step),
+            _ => None,
+        })
+        .collect()
+}
+
+fn health(told: &[Told]) -> Option<Option<u16>> {
+    told.iter().find_map(|what| match what {
+        Told::Health(answer) => Some(*answer),
+        _ => None,
+    })
+}
+
+/// The version in the first `php-fpm8.x` or `php8.x` of a unit.
+fn runs(unit: &str) -> Option<PhpVersion> {
+    let command = unit.lines().find_map(|line| line.strip_prefix("ExecStart="))?;
+    PhpVersion::ALL
+        .into_iter()
+        .find(|version| command.split(' ').next().unwrap().ends_with(version.as_str()))
+}
+
+impl Host for Server {
+    fn lock_dir(&self) -> std::path::PathBuf {
+        self.dir.path().into()
+    }
+    fn php_lock(&self) -> std::path::PathBuf {
+        self.dir.path().join("php")
+    }
+    fn proc(&self) -> std::path::PathBuf {
+        self.dir.path().join("proc")
+    }
+    fn check_home(&self, _: &str, _: u32, _: u32, _: bool) -> Result<()> {
+        Ok(())
+    }
+    fn records(&self) -> Result<Vec<Record>> {
+        let files = self.files.borrow();
+        files
+            .iter()
+            .filter(|(path, _)| path.starts_with(registry::DIR) && path.ends_with(".json"))
+            .map(|(_, text)| Record::decode(text))
+            .collect()
+    }
+    fn exists(&self, path: &str) -> Result<bool> {
+        Ok(self.files.borrow().contains_key(path))
+    }
+    fn config(&self, path: &str) -> Result<Option<String>> {
+        if path == "/usr/lib/os-release" {
+            return Ok(Some(format!("VERSION_CODENAME={}\n", self.codename.get())));
+        }
+        Ok(self.files.borrow().get(path).cloned())
+    }
+    fn install(&self, path: &str, content: Option<&str>) -> Result<()> {
+        self.step(format!("write {path}"))?;
+        match content {
+            Some(text) => self.set(path, text),
+            None => {
+                self.files.borrow_mut().remove(path);
+            }
+        }
+        Ok(())
+    }
+    fn save(&self, path: &str, data: &[u8]) -> Result<()> {
+        self.install(path, Some(std::str::from_utf8(data)?))
+    }
+    fn page(&self, socket: &str, owner: Option<u32>, page: &Page, _: Duration) -> Result<u16> {
+        self.step(format!("ask {socket}"))?;
+        assert_eq!((page.domain, page.path), ("app1.example.com", "/up"));
+        assert_eq!(page.release, "/home/site_1/app-1/releases/1111111aaaaaaa-7");
+        let status = match socket {
+            "/run/app-1-web.sock" => {
+                assert_eq!(owner, None);
+                let version = self.web.get().context("nobody answers")?;
+                self.live.get()[usize::from(version == NEW)]
+            }
+            "/run/app-1-trial/web.sock" => {
+                assert_eq!(owner, Some(1234));
+                assert_eq!(self.trial.get(), Some(NEW));
+                self.tried.get()
+            }
+            _ => bail!("unexpected {socket}"),
+        };
+        ensure!(status > 1, "no answer");
+        Ok(status)
+    }
+    fn outcome(&self, program: &str, args: &[&str]) -> Result<(bool, String)> {
+        self.step(format!("{program} {}", args.join(" ")))?;
+        assert!(args.contains(&"--unit=app-1-artisan.service") && args.contains(&"/usr/bin/php8.5"));
+        assert!(args.contains(&"--working-directory=/home/site_1/app-1/releases/1111111aaaaaaa-7"));
+        Ok((self.check.get().is_empty(), self.check.get().into()))
+    }
+    fn run(&self, program: &str, args: &[&str], _: &[u8], _: &[i32]) -> Result<String> {
+        // Reading needs no crash of its own: a crash there is one at the next change.
+        let changes = match (program, args[0]) {
+            (SYSTEMD_RUN, _) => true,
+            (SYSTEMCTL, verb) => verb != "is-active",
+            _ => false,
+        };
+        if changes {
+            self.step(format!("{program} {}", args.join(" ")))?;
+        }
+        Ok(match (program, args[0]) {
+            ("/usr/bin/cat", _) => "MemTotal: 4000000 kB\n".into(),
+            ("/usr/bin/getent", "passwd") => "site_1:x:1234:1234::/home/site_1:/bin/bash".into(),
+            ("/usr/bin/getent", "group") => "site_1:x:1234:".into(),
+            ("/usr/bin/id", _) => "site_1 sokmo-sites".into(),
+            ("/usr/bin/dpkg-query", _) => [OLD, NEW]
+                .iter()
+                .flat_map(|version| {
+                    version
+                        .packages()
+                        .into_iter()
+                        .map(move |name| format!("{name} installed {version}.14\n"))
+                })
+                .collect(),
+            ("/usr/sbin/runuser", "-u") if args[3] == "/usr/bin/readlink" => {
+                assert_eq!(args[1], "site_1");
+                self.current.get().into()
+            }
+            (SYSTEMCTL, "is-active") => {
+                assert_eq!(args[1], "app-1-artisan.service");
+                self.task.get().into()
+            }
+            (SYSTEMCTL, "daemon-reload") => {
+                self.loaded.replace(self.files.borrow().clone());
+                String::new()
+            }
+            (SYSTEMCTL, "restart") | (SYSTEMCTL, "--no-block") => {
+                let unit = |name: &str| {
+                    let loaded = self.loaded.borrow();
+                    runs(&loaded[&format!("/etc/systemd/system/{name}")]).unwrap()
+                };
+                if args.contains(&"app-1-web.service") {
+                    let version = unit("app-1-web.service");
+                    let starts = self.live.get()[usize::from(version == NEW)] != 0;
+                    self.web.set(starts.then_some(version));
+                    ensure!(starts, "PHP-FPM did not start");
+                } else {
+                    assert_eq!(
+                        args[args.len() - 2..],
+                        ["app-1-worker@1.service", "app-1-worker@2.service"]
+                    );
+                    let version = unit("app-1-worker@.service");
+                    ensure!(self.workers_start.get() || version == OLD, "a worker did not start");
+                    self.workers.set(Some(version));
+                }
+                String::new()
+            }
+            (SYSTEMCTL, "stop") => {
+                assert_eq!(args[1], "app-1-trial.service");
+                self.trial.set(None);
+                String::new()
+            }
+            (SYSTEMD_RUN, _) => {
+                assert!(args.contains(&"--unit=app-1-trial.service"));
+                assert!(self.files.borrow().contains_key(*args.last().unwrap()));
+                ensure!(self.tried.get() != 0, "PHP-FPM did not start");
+                self.trial.set(Some(NEW));
+                String::new()
+            }
+            _ => bail!("unexpected {program} {args:?}"),
+        })
+    }
+}
+
+#[test]
+fn a_change_is_tried_first_and_saved_last() {
+    let server = Server::new();
+    let (told, problem) = server.run();
+    assert_eq!(problem, None);
+    assert_eq!(
+        steps(&told),
+        [
+            JobStep::Checking,
+            JobStep::Trying,
+            JobStep::Changing,
+            JobStep::RestartingWorkers
+        ]
+    );
+    server.whole(NEW);
+    let calls = server.calls.borrow();
+    let at = |text: &str| calls.iter().position(|call| call.contains(text)).expect(text);
+    let order = [
+        at("app-1-artisan.service"),
+        at("--unit=app-1-trial.service"),
+        at("ask /run/app-1-trial/web.sock"),
+        at("stop app-1-trial.service"),
+        at("write /var/lib/sokmo/sites/1.changing"),
+        at("write /etc/systemd/system/app-1-web.service"),
+        at("daemon-reload"),
+        at("restart app-1-web.service"),
+        at("restart app-1-worker@1.service"),
+        at("write /var/lib/sokmo/sites/1.json"),
+    ];
+    assert!(order.is_sorted(), "{order:?} in {calls:#?}");
+    // Visitors wait on the socket, and Caddy knows nothing of versions.
+    assert!(
+        !calls
+            .iter()
+            .any(|call| call.contains(".socket") || call.contains("caddy"))
+    );
+    let live = calls[at("restart app-1-web")..at("restart app-1-worker@1")].iter();
+    assert_eq!(live.filter(|call| call.contains("ask /run/app-1-web.sock")).count(), 3);
+    drop(calls);
+
+    // The same version again is refused at once.
+    let error = check(&server, &wanted()).unwrap_err().to_string();
+    assert_eq!(error, "This site already runs PHP 8.5");
+}
+
+#[test]
+fn what_cannot_work_is_refused_at_once_with_its_reason() {
+    type Edit = fn(&Server);
+    let edit_record = |server: &Server, edit: fn(&mut Record)| {
+        let mut record = server.record();
+        edit(&mut record);
+        record.save(server).unwrap();
+    };
+    let cases: [(Edit, &str); 7] = [
+        (|s| s.codename.set("jammy"), "Ubuntu 24.04 or 26.04"),
+        (
+            |s| s.set("/var/lib/sokmo/role.json", "\"database\""),
+            "does not host sites",
+        ),
+        (|s| s.current.set(""), "no live release yet"),
+        (|s| s.current.set("/etc"), "does not point at a release"),
+        (
+            |s| s.set("/var/lib/sokmo/sites/1.removing", "timer"),
+            "removal in progress",
+        ),
+        (
+            |s| s.set("/etc/systemd/system/app-1-web.service", "edited"),
+            "modified file",
+        ),
+        (|s| s.task.set("active"), "Try again when it is done"),
+    ];
+    for (edit, reason) in cases {
+        let server = Server::new();
+        edit(&server);
+        server.forget_calls();
+        let error = format!("{:#}", check(&server, &wanted()).unwrap_err());
+        assert!(error.contains(reason), "{error}");
+        assert!(server.calls.borrow().is_empty(), "{reason}");
+        // The same, when it happens after the job started.
+        let (told, problem) = server.run();
+        assert!(
+            matches!(problem, Some(JobProblem::SiteChanged | JobProblem::SiteBusy)),
+            "{problem:?}"
+        );
+        assert_eq!(steps(&told), [JobStep::Checking]);
+        assert!(server.calls.borrow().is_empty(), "{reason}");
+    }
+
+    let server = Server::new();
+    for other in [
+        Wanted { site: 2, ..wanted() },
+        Wanted {
+            owner: "owner-2",
+            ..wanted()
+        },
+    ] {
+        assert_eq!(
+            check(&server, &other).unwrap_err().to_string(),
+            "This server has no such site"
+        );
+    }
+    edit_record(&server, |record| {
+        record.site.php = None;
+        record.site.runtime = None;
+    });
+    assert!(
+        check(&server, &wanted())
+            .unwrap_err()
+            .to_string()
+            .contains("Only a Laravel PHP site")
+    );
+}
+
+#[test]
+fn a_deploy_keeps_a_change_away_until_it_ends() {
+    let server = Server::new();
+    let busy = |server: &Server| {
+        let error = check(server, &wanted())
+            .err()
+            .map(|error| error.downcast::<JobProblem>().unwrap());
+        assert_eq!(error.is_some(), server.run().1 == Some(JobProblem::SiteBusy));
+        assert_eq!(error, Some(JobProblem::SiteBusy));
+        assert_eq!(server.called("write /etc/"), 0);
+    };
+    let ends_in = |server: &Server| {
+        let text = server.config(&registry::deploying(1)).unwrap().unwrap();
+        text.parse::<u64>().unwrap() - now().as_secs()
+    };
+    deploy_goes_on(&server, 1, release::limit("migrate") + BETWEEN_COMMANDS).unwrap();
+    assert!(ends_in(&server) > 1000);
+    busy(&server);
+    // A restart belongs to the deploy, and gives its health check time.
+    with_unit(&server, 1, "restart", "workers", || Ok(())).unwrap();
+    assert!((100..=120).contains(&ends_in(&server)));
+    busy(&server);
+    // Also one that takes longer than the deploy may be silent, or that fails.
+    let slow = || {
+        server.set(&registry::deploying(1), "1");
+        anyhow::bail!("The worker does not stop")
+    };
+    with_unit(&server, 1, "restart", "workers", slow).unwrap_err();
+    busy(&server);
+    // A rollback checks the health after its reload, and can still go back.
+    with_unit(&server, 1, "reload", "web", || Ok(())).unwrap();
+    assert!((31..=40).contains(&ends_in(&server)));
+    busy(&server);
+    // Without a deploy, after one, after one that lost its connection, and with a clock that was set
+    // back: a restart or reload does not begin one.
+    server.files.borrow_mut().remove(&registry::deploying(1));
+    for until in [None, Some("1"), Some("99999999999"), Some("x")] {
+        if let Some(until) = until {
+            server.set(&registry::deploying(1), until);
+        }
+        check(&server, &wanted()).unwrap();
+        with_unit(&server, 1, "restart", "all", || Ok(())).unwrap();
+        with_unit(&server, 1, "reload", "web", || Ok(())).unwrap();
+        check(&server, &wanted()).unwrap();
+    }
+}
+
+#[test]
+fn a_change_keeps_every_other_command_of_the_site_away() {
+    let server = Server::new();
+    let record = server.record();
+    let records = [record.clone()];
+    let running = try_hold(&server, 1).unwrap().unwrap();
+    server.set(&registry::changing(1), r#"{"php":"8.5"}"#);
+    // Halfway through writing.
+    let (_, files) = on(&server, &record, NEW).unwrap();
+    server.set(&files.web.path, &files.web.contents);
+
+    let says = |result: Result<()>| {
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("is being changed"), "{error}");
+    };
+    says(settle(&server, &record));
+    says(crate::unregister(&server, &records, 1, false));
+    says(crate::apply(&server, SiteSpecOn(OLD).into(), &records));
+    assert_eq!(server.run().1, Some(JobProblem::SiteBusy));
+    // The end of another job leaves it alone.
+    repair_all(&server).unwrap();
+    assert!(server.exists(&registry::changing(1)).unwrap());
+    assert_eq!(server.called("write /etc/"), 0);
+    // Status, logs and the diagnosis go on.
+    crate::registered(&server, &records, 1).unwrap();
+    // But never with a file that is from neither version.
+    server.set(&files.worker.path, "edited");
+    assert!(crate::registered(&server, &records, 1).is_err());
+    drop(running);
+}
+
+struct SiteSpecOn(PhpVersion);
+
+impl From<SiteSpecOn> for sokmo_engine::agent::SiteSpec {
+    fn from(SiteSpecOn(version): SiteSpecOn) -> Self {
+        Self {
+            runtime: Some(Runtime::Php),
+            php: Some(version),
+            ..crate::tests::spec(1)
+        }
+    }
+}
+
+#[test]
+fn a_release_that_cannot_run_on_it_is_named_and_nothing_happens() {
+    let extensions = "This release needs PHP extensions that PHP 8.5.14 on this server does not have: acme, shop.\n";
+    let newer = "Your Composer dependencies require a PHP version \">= 9.0.0\".\n";
+    for (says, problem, names) in [
+        (extensions, JobProblem::MissingExtensions, &["acme", "shop"][..]),
+        (newer, JobProblem::NeedsNewerPhp, &[]),
+        ("planted: killed\n", JobProblem::CheckFailed, &[]),
+    ] {
+        let server = Server::new();
+        server.check.set(says);
+        let (told, found) = server.run();
+        assert_eq!(found, Some(problem));
+        let missing = told.iter().find_map(|what| match what {
+            Told::Missing(names) => Some(names.clone()),
+            _ => None,
+        });
+        assert_eq!(missing.unwrap(), names);
+        assert_eq!(steps(&told), [JobStep::Checking]);
+        assert_eq!(server.called("trial"), 0);
+        server.untouched();
+    }
+}
+
+#[test]
+fn a_site_that_is_already_broken_is_not_changed() {
+    for (status, answer) in [(500, Some(500)), (1, None)] {
+        let server = Server::new();
+        server.live.set([status, 200]);
+        let (told, problem) = server.run();
+        assert_eq!(
+            (problem, health(&told)),
+            (Some(JobProblem::SiteUnhealthy), Some(answer))
+        );
+        server.untouched();
+    }
+}
+
+#[test]
+fn a_trial_that_fails_leaves_nothing_and_the_live_site_alone() {
+    // It does not start, does not answer, or answers with an error.
+    for (tried, answer) in [(0, None), (1, Some(None)), (503, Some(Some(503)))] {
+        let server = Server::new();
+        server.tried.set(tried);
+        let (told, problem) = server.run();
+        assert_eq!((problem, health(&told)), (Some(JobProblem::TrialFailed), answer));
+        assert_eq!(steps(&told), [JobStep::Checking, JobStep::Trying]);
+        assert_eq!(server.called("stop app-1-trial.service"), 1);
+        server.untouched();
+    }
+}
+
+#[test]
+fn a_live_site_that_fails_goes_back() {
+    // PHP-FPM does not start, the page fails, and a worker does not start.
+    for (new, workers, answer) in [(0, true, None), (500, true, Some(Some(500))), (200, false, None)] {
+        let server = Server::new();
+        server.live.set([200, new]);
+        server.workers_start.set(workers);
+        let (told, problem) = server.run();
+        assert_eq!((problem, health(&told)), (Some(JobProblem::PhpUndone), answer));
+        assert_eq!(steps(&told).last(), Some(&JobStep::Restoring));
+        server.whole(OLD);
+        assert_eq!(server.called("write /var/lib/sokmo/sites/1.json"), 0);
+        // Repaired, it can be tried again.
+        server.live.set([200, 200]);
+        server.workers_start.set(true);
+        assert_eq!(server.run().1, None);
+        server.whole(NEW);
+    }
+}
+
+#[test]
+fn a_way_back_that_does_not_help_is_said() {
+    let server = Server::new();
+    // The old version answers before the change and not after it.
+    let broken = |what: Told| {
+        if matches!(what, Told::Step(JobStep::Changing)) {
+            server.live.set([500, 500]);
+        }
+        Ok(())
+    };
+    let error = server.change().run(&wanted(), &mut { broken }).unwrap_err();
+    assert_eq!(error.downcast::<JobProblem>().unwrap(), JobProblem::PhpNotRestored);
+    server.whole(OLD);
+}
+
+#[test]
+fn a_site_that_moved_after_the_trial_is_left_alone() {
+    let cases: [fn(&Server); 3] = [
+        |s| s.current.set("releases/2222222bbbbbbb-8\n"),
+        |s| {
+            let mut record = s.record();
+            record.site.workers = 1;
+            record.save(s).unwrap();
+        },
+        |s| s.set("/etc/systemd/system/app-1-worker@.service", "edited"),
+    ];
+    for edit in cases {
+        let server = Server::new();
+        let moved = |what: Told| {
+            if matches!(what, Told::Step(JobStep::Changing)) {
+                edit(&server);
+            }
+            Ok(())
+        };
+        let error = server.change().run(&wanted(), &mut { moved }).unwrap_err();
+        assert_eq!(error.downcast::<JobProblem>().unwrap(), JobProblem::SiteChanged);
+        assert_eq!(server.called("write /etc/") + server.called("daemon-reload"), 0);
+        assert!(!server.exists(&registry::changing(1)).unwrap());
+    }
+}
+
+/// How many calls a whole change makes, on a server where the live site then works or not.
+fn calls(new: u16) -> usize {
+    let server = Server::new();
+    server.live.set([200, new]);
+    server.run();
+    server.count.get()
+}
+
+#[test]
+fn a_kill_at_any_moment_leaves_a_site_that_the_next_command_repairs() {
+    type Repair = fn(&Server);
+    // The end of the job or a start of the server, a command for the site, and another change.
+    let repairs: [Repair; 3] = [
+        |s| repair_all(s).unwrap(),
+        |s| settle(s, &s.record()).unwrap(),
+        |s| {
+            if s.record().site.php == Some(OLD) {
+                s.live.set([200, 200]);
+                assert_eq!(s.run().1, None);
+                s.whole(NEW);
+            } else {
+                repair_all(s).unwrap();
+            }
+        },
+    ];
+    for new in [200, 500] {
+        let last = calls(new);
+        assert!(last > 15, "{last}");
+        let mut ended = [0, 0];
+        for (moment, repair) in (1..=last + 1).flat_map(|at| repairs.iter().map(move |repair| (at, repair))) {
+            let server = Server::new();
+            server.live.set([200, new]);
+            server.kill_at.set(moment);
+            let _ = server.change().run(&wanted(), &mut |_| Ok(()));
+            // The unit's end takes the trial with it, but not its file.
+            server.trial.set(None);
+            server.revive();
+            repair(&server);
+            let version = server.record().site.php.unwrap();
+            server.whole(version);
+            ended[usize::from(version == NEW)] += 1;
+        }
+        assert!(ended[0] > 0 && (new == 500 || ended[1] > 0), "{ended:?}");
+    }
+}
+
+#[test]
+fn a_repair_that_is_killed_too_can_run_again() {
+    let halfway = || {
+        let server = Server::new();
+        let at = {
+            server.run();
+            let calls = server.calls.borrow();
+            calls
+                .iter()
+                .position(|call| call.contains("restart app-1-worker@1"))
+                .unwrap()
+                + 1
+        };
+        let server = Server::new();
+        server.kill_at.set(at);
+        let _ = server.change().run(&wanted(), &mut |_| Ok(()));
+        assert_eq!((server.web.get(), server.workers.get()), (Some(NEW), Some(OLD)));
+        server.revive();
+        server.forget_calls();
+        server
+    };
+    let server = halfway();
+    repair_all(&server).unwrap();
+    let last = server.count.get();
+    for moment in 1..=last {
+        let server = halfway();
+        server.kill_at.set(moment);
+        assert!(repair_all(&server).is_err());
+        server.revive();
+        repair_all(&server).unwrap();
+        server.whole(OLD);
+    }
+    // PHP-FPM does not start now: said once, and it does not block the site for ever.
+    let server = halfway();
+    server.live.set([0, 200]);
+    assert!(settle(&server, &server.record()).is_err());
+    settle(&server, &server.record()).unwrap();
+}
+
+#[test]
+fn a_trial_has_the_sandbox_of_the_site_and_ends_with_the_job() {
+    let server = Server::new();
+    let (next, files) = on(&server, &server.record(), NEW).unwrap();
+    let site = next.site.target().unwrap();
+    let args = trial_args(&site, NEW, &files.web.contents, JOB).unwrap();
+    for expected in [
+        "--uid=site_1",
+        "--service-type=notify",
+        "--collect",
+        "--property=BindsTo=sokmo-job-x.service",
+        "--property=RuntimeMaxSec=120",
+        "--property=RuntimeDirectory=app-1-trial",
+        "--property=RuntimeDirectoryMode=0700",
+    ] {
+        assert!(args.contains(&expected.to_owned()), "{expected}");
+    }
+    // Every protection of the web unit, and nothing about its socket or its place at boot.
+    let (_, sandbox) = files.web.contents.split_once("\nNoNewPrivileges=yes\n").unwrap();
+    let (sandbox, _) = sandbox.split_once("[Install]").unwrap();
+    let mut lines = 0;
+    for line in sandbox
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+    {
+        assert!(args.contains(&format!("--property={line}")), "{line}");
+        lines += 1;
+    }
+    assert!(lines > 25 && sandbox.contains("symlink"));
+    let text = args.join("\n");
+    assert!(!text.contains("[Install]") && !text.contains("FPM_SOCKETS") && !text.contains("WantedBy"));
+    assert!(text.ends_with("--fpm-config\n/run/app-1-trial.conf"));
+
+    let pool = &files.php.unwrap().pool.contents;
+    let trial = trial_pool(&site, pool).unwrap();
+    assert!(trial.contains("\nlisten = /run/app-1-trial/web.sock\n"));
+    assert!(trial.contains("\npm.status_listen = /run/app-1-trial/status.sock\n"));
+    assert!(trial.contains("\npm.max_children = 1\n") && !trial.contains("/run/app-1-web"));
+    let differ = pool.lines().zip(trial.lines()).filter(|(live, own)| live != own);
+    assert_eq!((differ.count(), pool.lines().count()), (3, trial.lines().count()));
+}
+
+#[test]
+fn what_still_runs_the_old_version_is_counted_for_this_site_only() {
+    let server = Server::new();
+    let uid = unsafe { libc::getuid() };
+    let mut record = server.record();
+    record.uid = uid;
+    let site = record.site.target().unwrap();
+    let sites = "/sokmo.slice/sokmo-sites.slice/";
+    for (pid, (program, unit)) in (100..).zip([
+        ("/usr/sbin/php-fpm8.4", format!("{sites}app-1-web.service")),
+        ("/usr/bin/php8.4", format!("{sites}app-1-worker@2.service")),
+        ("/usr/bin/php8.4 (deleted)", format!("{sites}app-1-scheduler.service")),
+        ("/usr/bin/php8.4", format!("{sites}app-1-scheduler.service")),
+        ("/usr/bin/php8.4", "/user.slice/user-1.slice/session-2.scope".into()),
+        // The new version, no PHP, and a site in the same account.
+        ("/usr/bin/php8.5", format!("{sites}app-1-worker@1.service")),
+        ("/usr/bin/sleep", format!("{sites}app-1-scheduler.service")),
+        ("/usr/bin/php8.4", format!("{sites}app-12-worker@1.service")),
+    ]) {
+        let dir = server.proc().join(pid.to_string());
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("maps"), format!("7f-7f r-xp 0 fc:01 1  {program}\n")).unwrap();
+        fs::write(dir.join("cgroup"), format!("0::{unit}\n")).unwrap();
+    }
+    let php = Php::new(&server, Duration::ZERO);
+    let left = php.left(OLD, &site, uid).unwrap();
+    assert_eq!((left.web, left.workers, left.scheduler, left.other), (1, 1, 2, 1));
+    assert_eq!(php.left(OLD, &site, uid + 1).unwrap().other, 0);
+
+    let (told, problem) = server.run();
+    assert_eq!(problem, None);
+    let said = told
+        .iter()
+        .any(|what| matches!(what, Told::OldPhp(old) if old.scheduler == 2));
+    assert!(said);
+}
+
+/// After a change, every release task uses the new version, also for a release from before.
+#[test]
+fn a_kept_release_is_checked_with_the_new_version() {
+    let server = Server::new();
+    server.run();
+    let records = [server.record()];
+    let (_, site, files, _) = crate::registered(&server, &records, 1).unwrap();
+    for task in ["check", "optimize"] {
+        let args = release::prepare(&server, &site, &files, "0000000ccccccc-3", task)
+            .unwrap()
+            .unwrap();
+        assert!(args.contains(&"/usr/bin/php8.5".to_owned()), "{task}");
+    }
+}
+
+#[test]
+fn an_agent_without_a_marker_or_from_before_sees_a_normal_site() {
+    let server = Server::new();
+    server.run();
+    let record = server.record();
+    let files = registry::render(&server, &record.site.target().unwrap()).unwrap();
+    // What `site apply` and an older agent check: one complete set of known files.
+    registry::check_files(
+        &server,
+        &record.site.target().unwrap(),
+        &files,
+        Access::Registered(&record),
+    )
+    .unwrap();
+    let text = server.config(&registry::path(1)).unwrap().unwrap();
+    let fields: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let mut names: Vec<_> = fields.as_object().unwrap().keys().map(String::as_str).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["installed", "site", "uid", "user"]);
+}

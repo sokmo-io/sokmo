@@ -33,6 +33,7 @@ export default function StorageIndex({ connections, can_manage }: StorageIndexPa
         <>
             <PageHeader
                 title="Storage"
+                crumbs={[{ label: 'Connections', href: '/connections' }, { label: 'Storage' }]}
                 description="Connect S3-compatible buckets once, then use them on any site of this team."
             />
             <FormLayout
@@ -60,7 +61,7 @@ export default function StorageIndex({ connections, can_manage }: StorageIndexPa
                     {connections.length === 0 ? (
                         <>
                             <h2 id="connections-title" className="sr-only">
-                                Connections
+                                Buckets
                             </h2>
                             <EmptyState
                                 art="storage"
@@ -83,9 +84,9 @@ export default function StorageIndex({ connections, can_manage }: StorageIndexPa
                         <Card>
                             <CardHeader
                                 id="connections-title"
-                                title="Connections"
+                                title="Buckets"
                                 icon="backup"
-                                description={plural(connections.length, 'bucket')}
+                                description={`${connections.length} connected`}
                                 actions={
                                     can_manage && (
                                         <Button size="sm" icon={Plus} onClick={() => setEditing('new')}>
