@@ -24,6 +24,19 @@ It opens two browsers. With `--browsers 4` it takes about five minutes. For one 
 saves a picture of each state and `--json file` the full list. A new page of the panel needs a line in
 `scripts/responsive/pages.mjs`.
 
+## Look at it with 1, 10 and 400 sites
+
+The check finds boxes that break. It does not tell you that a page is empty with one site or endless with 400, so open
+every new screen with 1, 10 and 400 sites, on a phone and on a desktop. One command adds a large team to a local
+database: 20 servers and 400 sites in five projects, with deploys, problems, a diary and status pages.
+
+```bash
+cargo run -- db:seed fleet   # signs in as the demo user; the demo team is still there, one switch of team away
+```
+
+It only runs with `APP_ENV=local`, and changes no other team. The addresses are examples and nothing answers there, so
+start only `cargo run -- serve`: a queue worker would try to reach them. Remove the data with the database.
+
 ## What it reports
 
 | Kind | Meaning |

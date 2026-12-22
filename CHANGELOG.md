@@ -7,6 +7,16 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Projects are for sites too. Every site now has its own project, which can differ from its server's: the project is the
+product or client, the server is where it runs. Sites you have start in the project of their server. Each project has a
+page that begins with what is wrong, then shows its sites, servers, latest deploys and status page. The project
+switcher is gone. Instead you filter Overview, Sites, Servers and Deploys by project; the filter is in the address, so
+you can share it, and the numbers in the menu always count the whole team. Press Select on Sites or Servers to move
+many at once, also to a new project. When a server moves, its sites in the same project go with it, and servers that
+share a database move together: a site can only use a database server in the same project as its own server. A project
+can be deleted once it has no servers and no sites. Agents can give a project when they create a site. A small team
+with one project sees none of this, except the Projects page.
+
 The panel is lighter for a large team. With 400 sites, Sites, Overview and Servers are less than a quarter of the size they
 were, and every other page no longer carries the list of all sites. Search (`⌘K`) loads that list when you reach for it and keeps it while you
 move between pages; you can type at once, and it says so when the list did not load. While something deploys, a page asks
@@ -98,9 +108,6 @@ The keyboard never loses its place. A new page starts at its title, a closed dia
 it, and after a delete focus moves to the next row. Tabs, filters and log tools are one Tab stop: use the arrow keys, Home
 and End inside them. Charts show a focus ring. Single-key shortcuts can be turned off in the shortcut list (`?`). A busy
 button keeps its width and shows a spinner only when the work takes a moment, and small controls are easier to hit.
-
-Group servers by project and switch between products on the overview, Sites, Servers and Deploys.
-Sites can only use database servers in their own project. Existing servers start in Default.
 
 The panel can update itself. The owner of the panel sees a new release on the overview and under Settings > About, with
 its notes, and starts it with one button after confirming who they are. Running deploys and setups finish first and new

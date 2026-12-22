@@ -236,6 +236,7 @@ const pageTitles: Record<string, string> = {
     Overview: 'Overview',
     'Servers/Index': 'Servers',
     'Projects/Index': 'Projects',
+    'Projects/Show': 'Projects',
     'Servers/Create': 'Add a server',
     'Servers/CreateDroplet': 'Create a droplet',
     'Sites/Index': 'Sites',

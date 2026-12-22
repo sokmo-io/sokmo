@@ -151,7 +151,7 @@ function Order({
     postgres_default,
     onReplaceToken,
 }: CreateDropletPageProps & { onReplaceToken: () => void }) {
-    const { projects = [], current_project } = usePage().props;
+    const { projects = [] } = usePage().props;
     const wanted = useQueryParam('project');
     // A refused order loads the offer again. The form keeps showing the last one meanwhile.
     const [shown, setShown] = useState(offer);
@@ -163,7 +163,7 @@ function Order({
         // Stays the same however often the button is pressed, so one form makes one droplet.
         attempt,
         replaces: again?.server_id,
-        project_id: projects.find((project) => project.id === wanted)?.id ?? current_project ?? projects[0]?.id,
+        project_id: projects.find((project) => project.id === wanted)?.id ?? projects[0]?.id,
         name: again?.name ?? '',
         region: again?.region ?? '',
         size: '',

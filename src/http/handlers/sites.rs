@@ -15,19 +15,20 @@ use tokio::sync::OnceCell;
 
 pub use crate::actions::sites::NewSite;
 use crate::actions::sites::{check_hostnames, check_name, check_port};
-use crate::actions::{site_data, sites, status_pages};
+use crate::actions::{projects, site_data, sites, status_pages};
 use crate::http::changes::Changes;
 use crate::http::checks::{self, PulseStrip};
 use crate::http::daily;
 use crate::http::handlers::deployments::step_timeline;
+use crate::http::handlers::projects::ProjectFilter;
 use crate::http::handlers::site_backups::SiteBackups;
 use crate::http::handlers::site_ssh_keys::SshAccess;
 use crate::http::outages::OutageRow;
-use crate::http::resources::{PulseCheck, SiteDetail, release_sha};
+use crate::http::resources::{ProjectRef, PulseCheck, SiteDetail, release_sha};
 use crate::jobs::SetUpSite;
 use crate::models::{
-    AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_LENGTH, Release, Runtime,
-    Server, ServerStatus, SetupStatus, Site, SitePolicy, SiteStatus, StorageConnection, Team, Trigger, User,
+    AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_LENGTH, Project, Release,
+    Runtime, Server, ServerStatus, SetupStatus, Site, SitePolicy, SiteStatus, StorageConnection, Team, Trigger, User,
 };
 
 const DEPLOYMENTS_SHOWN: u64 = 20;
@@ -41,6 +42,8 @@ pub struct SiteSettings {
     #[fill(skip)]
     #[validate(between(1024, 65535))]
     pub port: Option<i32>,
+    #[fill(skip)]
+    pub project_id: Option<Uuid>,
     /// Other domains that serve the same app, such as `shop.example.net`. No wildcards...
     #[transform(lowercase)]
     #[validate(
@@ -178,16 +181,37 @@ async fn live_since(sites: &[i64]) -> laravel::Result<HashMap<i64, Timestamp>> {
     Ok(rows.into_iter().collect())
 }
 
+/// Whether to suggest projects: this many sites in the project every team starts with is a long list.
+const MANY_SITES: i64 = 10;
+
+/// For people who may move sites, until they close it.
+async fn projects_hint(user: &User) -> laravel::Result<bool> {
+    let (user_id, team_id) = (i64::try_from(user.id)?, i64::try_from(user.current_team_id)?);
+    Ok(db::query!(
+        "SELECT projects.id FROM team_user JOIN projects ON projects.team_id = team_user.team_id
+         WHERE team_user.user_id = {user_id} AND team_user.team_id = {team_id}
+            AND team_user.role IN ('owner', 'admin') AND team_user.projects_hint_hidden_at IS NULL
+            AND projects.name = 'Default'
+            AND (SELECT count(*) FROM sites WHERE sites.project_id = projects.id) > {MANY_SITES}"
+    )
+    .scalar::<i64>()
+    .await?
+    .is_some())
+}
+
 pub async fn index(
     Authenticated(user): Authenticated<User>,
+    Query(filter): Query<ProjectFilter>,
     session: Session,
     request: Request,
 ) -> laravel::Result<Page> {
     let team = Team::current(&user).await?;
+    let project = Project::chosen(team.id, filter.project).await?;
+    let project_id = project.as_ref().map(|project| project.id);
     let changes = Changes::asked_by(&request);
 
     let sites = changes
-        .of(user.visible_sites())
+        .of(Site::in_project(team.id, project_id))
         .order_by(Site::domain)
         .with((Site::server, Site::favicon_version, Site::current_release))
         .get()
@@ -240,14 +264,17 @@ pub async fn index(
     if !removing.is_empty() {
         session.put(&key, removing);
     }
+    let projects_hint = project.is_none() && projects_hint(&user).await?;
     let sites_total = if changes.is_partial() {
-        user.visible_sites().count().await?
+        Site::in_project(team.id, project_id).count().await?
     } else {
         sites.len() as u64
     };
     let page = inertia::render(
         "Sites/Index",
         props! {
+            projects_hint,
+            project => project.as_ref().map(ProjectRef::from),
             sites => changes.prop(sites),
             sites_total,
             read_at => changes.read_at,
@@ -271,8 +298,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         .order_by(Site::domain)
         .pluck(Site::name)
         .await?;
-    for server in user
-        .visible_servers()
+    for server in Server::in_project(user.current_team_id, None)
         .with(Server::project)
         .order_by(Server::name)
         .with(Server::sites.query(|sites| sites.order_by(Site::domain)))
@@ -609,6 +635,10 @@ pub async fn update(
             update!(site { port, ..&input }).await?;
         } else if let Some(name) = input.name.present().filter(|name| **name != old_name) {
             update!(site { name }).await?;
+        }
+
+        if let Some(id) = input.project_id {
+            projects::assign_site(&user, &mut site, id).await?;
         }
 
         if site.name != old_name {

@@ -140,9 +140,7 @@ pub async fn deploys_per_day(
             COUNT(*) FILTER (WHERE status IN ('failed', 'rolled_back')) AS failed
         FROM deployments
         WHERE team_id = {team_id} AND created_at >= {since}
-          AND ({project}::bigint IS NULL OR site_id IN (
-             SELECT s.id FROM sites s JOIN servers h ON h.id = s.server_id WHERE h.project_id = {project}
-          ))
+          AND ({project}::bigint IS NULL OR site_id IN (SELECT id FROM sites WHERE project_id = {project}))
         GROUP BY 1"
     )
     .select_as::<DeployCount>()

@@ -70,7 +70,7 @@ async function signIn() {
         }),
     });
     if (answer.status >= 400) throw new Error(`Could not sign in: ${answer.status}`);
-    const { sites } = await pageProps('/sites');
+    const { sites, projects } = await pageProps('/sites');
     const { servers } = await pageProps('/servers');
     const site = (name) => sites.find((row) => row.name === name)?.id;
     const server = (test) => servers.find(test)?.id;
@@ -82,6 +82,7 @@ async function signIn() {
         longSite,
         shop,
         longServer: server((row) => row.name.startsWith('acme-logistics')),
+        longProject: projects.find((row) => row.name.startsWith('Acme Logistics')).id,
         server: server((row) => row.name === 'sg-prod-1'),
         provisioning: server((row) => row.status === 'provisioning'),
         failed: server((row) => row.status === 'failed'),

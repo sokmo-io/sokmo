@@ -1,0 +1,205 @@
+-- An example team as large as a real one: 20 servers and 400 sites in five projects. Loaded by
+-- `cargo run -- db:seed fleet`, which fills in the {{…}} values. It adds a team and changes no other,
+-- in one transaction.
+-- Names are unique in a team, so the "same" app on two servers is shop-my, shop-sg and
+-- shop-my-staging, from one repository.
+SET LOCAL client_min_messages = warning;
+
+INSERT INTO teams(name, created_at, updated_at) VALUES ('Acme', now() AT TIME ZONE 'utc', now() AT TIME ZONE 'utc');
+CREATE TEMP TABLE t0 ON COMMIT DROP AS
+SELECT (now() AT TIME ZONE 'utc')::timestamp(6) AS n, (SELECT max(id) FROM teams) AS team, {{owner}}::bigint AS owner;
+-- Everything below reads the team's own rows through these.
+CREATE TEMP VIEW my_projects AS SELECT p.* FROM projects p, t0 WHERE p.team_id = t0.team;
+CREATE TEMP VIEW my_servers AS SELECT s.* FROM servers s, t0 WHERE s.team_id = t0.team;
+CREATE TEMP VIEW my_sites AS SELECT s.* FROM sites s, t0 WHERE s.team_id = t0.team;
+CREATE TEMP VIEW my_releases AS SELECT r.* FROM releases r JOIN my_sites s ON s.id = r.site_id;
+
+-- People. They cannot sign in: the password is not a hash of anything.
+CREATE TEMP TABLE people ON COMMIT DROP AS
+SELECT v AS name, lower(split_part(v, ' ', 1)) || '@acme.example.com' AS email, i
+FROM unnest(ARRAY['Mei Tan','Daniel Okafor','Priya Nair','Lucas Moreau','Hanna Lindqvist','Omar Haddad','Sofia Marchetti-Wellington']) WITH ORDINALITY p(v, i);
+INSERT INTO users(name, email, password, email_verified_at, current_team_id, created_at, updated_at)
+SELECT p.name, p.email, 'x', n, team, n, n FROM people p, t0;
+INSERT INTO team_user(team_id, user_id, role, created_at, updated_at, last_active_at)
+SELECT team, u.id, (ARRAY['admin','deployer','deployer','viewer'])[1 + p.i % 4], n, n, n - (p.i || ' hours')::interval
+FROM t0, people p JOIN users u ON u.email = p.email;
+INSERT INTO team_user(team_id, user_id, role, created_at, updated_at) SELECT team, owner, 'owner', n, n FROM t0;
+UPDATE users SET current_team_id = team FROM t0 WHERE users.id = owner;
+
+-- Projects
+INSERT INTO projects(team_id, name, created_at, updated_at)
+SELECT team, p, n, n FROM t0, unnest(ARRAY['Storefront','Client sites','Internal tools','Data platform']) p;
+
+-- Servers: position, name, role, provider, size, project, number of sites
+CREATE TEMP TABLE plan(pos int, name text, role text, provider text, size text, project text, sites int) ON COMMIT DROP;
+INSERT INTO plan VALUES
+ (1,'shop-web-1','app','digitalocean','8 GB · 4 vCPU · SGP1','Storefront',40),
+ (2,'shop-web-2','app','digitalocean','8 GB · 4 vCPU · SGP1','Storefront',40),
+ (3,'shop-web-3','app','digitalocean','8 GB · 4 vCPU · FRA1','Storefront',36),
+ (4,'shop-web-4','app','digitalocean','8 GB · 4 vCPU · NYC3','Storefront',34),
+ (5,'shop-db-1','database','digitalocean','16 GB · 4 vCPU · SGP1','Storefront',0),
+ (6,'shop-db-2','database','digitalocean','16 GB · 4 vCPU · FRA1','Storefront',0),
+ (7,'shop-staging-1','app_database','digitalocean','4 GB · 2 vCPU · SGP1','Storefront',20),
+ (8,'shop-workers-1','app','digitalocean','4 GB · 2 vCPU · SGP1','Storefront',12),
+ (9,'clients-web-1','app_database','hetzner','16 GB · 8 vCPU · FSN1','Client sites',48),
+ (10,'clients-web-2','app_database','hetzner','16 GB · 8 vCPU · FSN1','Client sites',48),
+ (11,'clients-web-3','app','hetzner','16 GB · 8 vCPU · HEL1','Client sites',40),
+ (12,'clients-db-1','database','hetzner','32 GB · 8 vCPU · HEL1','Client sites',0),
+ (13,'clients-legacy-frankfurt-production-2','app_database','aws','8 GB · 2 vCPU · eu-central-1','Client sites',30),
+ (14,'clients-staging-1','app_database','hetzner','4 GB · 2 vCPU · FSN1','Client sites',12),
+ (15,'tools-1','app_database','vultr','4 GB · 2 vCPU · sgp','Internal tools',14),
+ (16,'tools-2','app','vultr','4 GB · 2 vCPU · sgp','Internal tools',10),
+ (17,'tools-db-1','database','vultr','4 GB · 2 vCPU · sgp','Internal tools',0),
+ (18,'data-api-1','app','google','8 GB · 4 vCPU · asia-southeast1','Data platform',10),
+ (19,'data-warehouse-1','database','google','64 GB · 16 vCPU · asia-southeast1','Data platform',0),
+ (20,'sandbox-1','app_database','custom','2 GB · 1 vCPU','Default',6);
+
+INSERT INTO servers(team_id, name, ip_address, private_ip_address, provider, size_label, status, provision_step, role, ssh_user,
+  agent_phase, agent_version, host_key, host_key_fingerprint, host_key_trusted_at, reached_at, next_metrics_at,
+  metrics_failures, metrics_failed_at, metrics_error, metric_alerts, project_id, created_at, updated_at)
+SELECT team, p.name, '203.0.113.' || (10 + p.pos), '10.10.0.' || (10 + p.pos), p.provider, p.size, 'ready', 8, p.role, 'sokmo',
+  'verified', '0.12.0', 'ssh-ed25519 AAAAexample' || p.pos, 'SHA256:example' || p.pos, n, n, n + interval '10 years',
+  CASE WHEN p.pos = 11 THEN 6 ELSE 0 END, CASE WHEN p.pos = 11 THEN n - interval '31 minutes' END,
+  CASE WHEN p.pos = 11 THEN 'Connection timed out after 10 seconds.' END,
+  CASE WHEN p.pos IN (12, 6) THEN jsonb_build_object('disk', jsonb_build_object('limit', null, 'last', n || 'Z', 'since', (n - interval '3 hours') || 'Z', 'open', true)) ELSE '{}' END::jsonb,
+  (SELECT id FROM my_projects WHERE my_projects.name = p.project),
+  n - interval '200 days', n
+FROM plan p, t0 ORDER BY p.pos;
+
+-- 24 hours of metrics, every 5 minutes
+INSERT INTO server_metrics(server_id, captured_at, root_total_bytes, root_used_bytes, root_free_bytes, root_used_percent, root_inodes_used_percent, home_same_fs,
+  mem_total_bytes, mem_used_bytes, mem_available_bytes, mem_used_percent, swap_total_bytes, swap_used_bytes, swap_used_percent, load_1m, load_5m, load_15m, cpus,
+  reboot_required, kernel_running, updates_pending, security_updates_pending, services_need_restart, uptime_seconds)
+SELECT s.id, n - (g * 5 || ' minutes')::interval, 160e9, 160e9 * d / 100, 160e9 * (100 - d) / 100, d, 12, true,
+  8e9, 8e9 * m / 100, 8e9 * (100 - m) / 100, m, 2e9, 0, 0, l, l, l, 4, p.pos IN (2, 9, 13), '6.8.0-48-generic', p.pos, p.pos % 3, 0, 86400 * 40
+FROM t0, generate_series(0, 287) g, plan p JOIN my_servers s ON s.name = p.name,
+ LATERAL (SELECT CASE p.pos WHEN 12 THEN 94 WHEN 6 THEN 91 WHEN 13 THEN 83 ELSE 25 + (p.pos * 7) % 40 END AS d,
+   (35 + (p.pos * 11) % 40 + 6 * sin(g / 20.0))::int AS m, (0.4 + (p.pos % 5) * 0.5 + 0.3 * sin(g / 9.0 + p.pos))::numeric(4,2) AS l) v
+WHERE NOT (p.pos = 11 AND g < 7);
+
+-- Sites: k counts within the family of names
+CREATE TEMP TABLE names(family text, k int, name text, domain text, repo text, runtime text) ON COMMIT DROP;
+INSERT INTO names
+SELECT 'Storefront', row_number() OVER (ORDER BY m.i, a.i) - 1, a.v || '-' || m.v, a.v || '.' || m.v || '.acme-store.example.com', 'acme/' || a.v,
+  CASE WHEN a.v IN ('checkout','api','payments','gateway','search') THEN 'rust' WHEN a.v IN ('media','mail','stock','orders') THEN 'go' ELSE 'php' END
+FROM unnest(ARRAY['shop','checkout','api','admin','search','media','accounts','payments','orders','stock','reviews','loyalty','mail','gateway']) WITH ORDINALITY a(v, i),
+     unnest(ARRAY['my','sg','id','th','vn','ph','jp','au','nz','uk','de','fr','us']) WITH ORDINALITY m(v, i);
+INSERT INTO names
+SELECT 'Client sites', row_number() OVER (ORDER BY c.i, k.i) - 1, c.v || CASE k.v WHEN 'www' THEN '' ELSE '-' || k.v END,
+  CASE k.v WHEN 'www' THEN '' ELSE k.v || '.' END || c.v || '.example.com', 'acme-clients/' || c.v,
+  CASE k.v WHEN 'api' THEN 'go' WHEN 'booking' THEN 'rust' ELSE 'php' END
+FROM unnest(ARRAY['harbour-dental','northside-dental-clinic','riverside-dental','grand-northern-hotel-conference','lakeview-hotel','old-mill-hotel','bluebird-bakery','corner-bakery','daily-bread-bakery',
+ 'oakwood-school','st-marys-primary-school','westfield-college','summit-law','carter-and-finch-solicitors','harper-legal','greenleaf-garden-centre','rosewood-florist','evergreen-landscaping',
+ 'peak-fitness','ironworks-gym','zen-yoga-studio','citywide-plumbing','rapid-electric','bright-spark-electrical','maple-realty','homestead-realty','coastal-property-management','sunrise-travel',
+ 'wanderlust-travel','island-ferry','first-aid-training','mountain-rescue-charity','harvest-food-bank','atlas-logistics','swift-couriers','metro-parking','vintage-motors','kingsway-motors',
+ 'pixel-print','paper-and-ink','brewhouse-coffee','roast-and-grind','lighthouse-museum','history-museum-friends','quayside-restaurant']) WITH ORDINALITY c(v, i),
+ unnest(ARRAY['www','admin','booking','api']) WITH ORDINALITY k(v, i);
+INSERT INTO names SELECT 'Internal tools', i - 1, v, v || '.tools.acme.example.com', 'acme/' || v, (ARRAY['go','rust','php'])[1 + i::int % 3]
+FROM unnest(ARRAY['wiki','payroll','time-sheets','expenses','helpdesk','asset-register','door-access','room-booking','intranet','newsletter','recruiting','onboarding','feature-flags','release-notes',
+ 'link-shortener','image-resizer','pdf-maker','fax-gateway','metrics','error-inbox','cron-watch','backup-browser','audit-export','partner-portal']) WITH ORDINALITY t(v, i);
+INSERT INTO names SELECT 'Data platform', i - 1, v, v || '.data.acme.example.com', 'acme/' || v, (ARRAY['rust','go'])[1 + i::int % 2]
+FROM unnest(ARRAY['ingest','events-api','reports','exports','forecasts','segments','lookups','quality-checks','data-catalogue','warehouse-query']) WITH ORDINALITY t(v, i);
+INSERT INTO names SELECT 'Default', i - 1, v, v || '.sandbox.acme.example.com', 'acme/' || v, (ARRAY['rust','go','php'])[1 + i::int % 3]
+FROM unnest(ARRAY['demo-shop','hello','prototype-booking','rust-trial','spike-search','test-queue']) WITH ORDINALITY t(v, i);
+
+INSERT INTO sites(team_id, server_id, project_id, name, slug, domain, repository, branch, runtime, binary_name, port, status, setup_status, user_name, workers, database, database_server_id, database_network, created_at, updated_at)
+SELECT team, s.id, s.project_id, x.name, x.name, x.domain, n2.repo, CASE WHEN p.name LIKE '%staging%' THEN 'staging' ELSE 'main' END, n2.runtime, split_part(n2.repo, '/', 2), 8001 + p.i,
+  CASE WHEN x.name IN ('checkout-th','stock-vn','vintage-motors-booking','swift-couriers','pdf-maker','harbour-dental-booking') THEN 'down'
+       WHEN p.name = 'sandbox-1' OR x.name IN ('image-resizer','quayside-restaurant','quayside-restaurant-admin') THEN 'waiting'
+       ELSE 'up' END,
+  CASE x.name WHEN 'spike-search' THEN 'failed' ELSE 'ok' END, 'site_' || x.name, 1 + p.i % 3,
+  CASE WHEN n2.runtime = 'go' AND p.i % 2 = 0 THEN 'none' WHEN db.id IS NULL OR p.role = 'app_database' THEN 'local' ELSE 'server' END,
+  CASE WHEN p.role = 'app' AND NOT (n2.runtime = 'go' AND p.i % 2 = 0) THEN db.id END, CASE WHEN p.role = 'app' AND db.id IS NOT NULL AND NOT (n2.runtime = 'go' AND p.i % 2 = 0) THEN 'private' END,
+  n - interval '180 days' + (p.i || ' hours')::interval, n
+FROM (SELECT plan.*, g.i, (sum(sites) OVER (PARTITION BY project ORDER BY pos, g.i ROWS UNBOUNDED PRECEDING))::int, (row_number() OVER (PARTITION BY project ORDER BY pos, g.i) - 1)::int AS k
+      FROM plan, LATERAL generate_series(0, sites - 1) g(i)) p
+JOIN names n2 ON n2.family = p.project AND n2.k = p.k
+JOIN my_servers s ON s.name = p.name
+CROSS JOIN LATERAL (SELECT CASE WHEN p.name LIKE '%staging%' THEN n2.name || '-staging' ELSE n2.name END AS name,
+   CASE WHEN p.name LIKE '%staging%' THEN 'staging.' || n2.domain ELSE n2.domain END AS domain) x
+LEFT JOIN LATERAL (SELECT s2.id FROM plan p2 JOIN my_servers s2 ON s2.name = p2.name WHERE p2.project = p.project AND p2.role = 'database' ORDER BY p2.pos OFFSET (CASE WHEN p.project = 'Storefront' THEN p.pos % 2 ELSE 0 END) LIMIT 1) db ON true, t0;
+UPDATE sites SET setup_error = 'The unit did not start: port 8005 is already in use.' FROM t0 WHERE team_id = team AND name = 'spike-search';
+-- A site can be in another project than its server.
+UPDATE sites SET project_id = p.id FROM my_projects p, t0
+WHERE sites.team_id = team AND p.name = CASE WHEN sites.name IN ('prototype-booking','newsletter') THEN 'Client sites'
+  WHEN sites.name IN ('demo-shop','feature-flags','release-notes','fax-gateway') THEN 'Storefront' END;
+
+INSERT INTO daemons(site_id, kind, unit_name, status, created_at, updated_at, last_run_at, last_run_failed, checked_at)
+SELECT s.id, k, s.slug || CASE k WHEN 'web' THEN '-web.service' WHEN 'worker' THEN '-worker@.service' ELSE '-scheduler.timer' END, CASE WHEN s.status = 'down' AND k = 'web' THEN 'failed' WHEN s.status = 'waiting' THEN 'inactive' ELSE 'active' END, n, n,
+  CASE WHEN k = 'scheduler' AND s.status <> 'waiting' THEN n - interval '40 seconds' END, CASE WHEN k = 'scheduler' THEN false END, n FROM my_sites s, t0, unnest(ARRAY['web','worker','scheduler']) k;
+INSERT INTO site_databases(site_id, name, username, created_at, updated_at) SELECT id, replace(slug, '-', '_'), replace(slug, '-', '_'), n, n FROM my_sites, t0 WHERE database <> 'none';
+
+-- Three releases and one old deploy for each site that was deployed
+INSERT INTO releases(site_id, sha, message, artifact_size_bytes, path, created_at, updated_at, kept_position)
+SELECT s.id, md5(s.name || g) || substr(md5(g || s.name), 1, 8), (ARRAY['Show stock levels on product pages','Fix the total when a coupon and free delivery apply together','Upgrade dependencies','Return 404 for unknown order IDs',
+  'Send the booking confirmation from the queue so the page answers faster on slow mail servers','Add coupon codes at checkout','Cache the opening hours','Tidy up the admin menu','Log the request ID','Faster search'])[1 + (s.id + g) % 10],
+  9e6 + (s.id % 40) * 1e6, '/home/site/' || s.slug || '/releases/' || md5(s.name || g), n - (g * 9 + s.id % 20 || ' days')::interval, n, g
+FROM my_sites s, t0, generate_series(1, 3) g WHERE s.status <> 'waiting';
+UPDATE sites s SET current_release_id = r.id FROM my_releases r WHERE r.site_id = s.id AND r.kept_position = 1;
+INSERT INTO deployments(team_id, site_id, release_id, trigger, actor, status, started_at, finished_at, created_at, updated_at)
+SELECT team, r.site_id, r.id, 'push', 'GitHub', 'succeeded', r.created_at, r.created_at + interval '34 seconds', r.created_at, n FROM my_releases r, t0 WHERE r.kept_position = 1;
+
+-- 60 deploys of the last two days: 3 running, 2 queued, 5 failed, 5 rolled back
+CREATE TEMP TABLE recent ON COMMIT DROP AS
+SELECT row_number() OVER () AS r, s.id AS site_id, s.current_release_id AS rel, s.name, s.status AS st FROM (SELECT * FROM my_sites WHERE status IN ('up','down') ORDER BY (status = 'down') DESC, md5(name) LIMIT 60) s;
+INSERT INTO deployments(team_id, site_id, release_id, previous_release_id, trigger, actor, status, started_at, finished_at, created_at, updated_at, restored_healthy)
+SELECT team, d.site_id, d.rel, (SELECT id FROM my_releases WHERE site_id = d.site_id AND kept_position = 2), (ARRAY['push','manual','mcp'])[1 + d.r % 3], (ARRAY['GitHub','Mei Tan','Claude Code'])[1 + d.r % 3], x.status,
+  CASE WHEN x.status <> 'queued' THEN x.at END, CASE WHEN x.status NOT IN ('queued','running') THEN x.at + (20 + d.r || ' seconds')::interval END, x.at, n, CASE WHEN x.status = 'rolled_back' THEN true END
+FROM recent d, t0, LATERAL (SELECT CASE WHEN d.r BETWEEN 7 AND 9 THEN 'running' WHEN d.r BETWEEN 10 AND 11 THEN 'queued' WHEN d.r <= 5 THEN 'failed' WHEN d.r BETWEEN 12 AND 16 THEN 'rolled_back' ELSE 'succeeded' END AS status,
+   CASE WHEN d.r BETWEEN 7 AND 11 THEN n - (d.r || ' seconds')::interval ELSE n - (d.r * 45 || ' minutes')::interval END AS at) x ORDER BY x.at;
+UPDATE sites SET status = 'deploying' WHERE id IN (SELECT site_id FROM recent WHERE r BETWEEN 7 AND 9);
+INSERT INTO deployment_steps(deployment_id, position, key, label, command, status, output, duration_ms, created_at, updated_at, started_at, finished_at)
+SELECT d.id, p.i, p.k, p.l, p.k, CASE WHEN d.status = 'queued' THEN 'pending' WHEN d.status = 'running' THEN CASE WHEN p.i < 3 THEN 'ok' WHEN p.i = 3 THEN 'running' ELSE 'pending' END
+   WHEN d.status IN ('failed','rolled_back') AND p.i = 6 THEN 'failed' ELSE 'ok' END, '', 1200, n, n, d.started_at, d.finished_at
+FROM deployments d, t0, unnest(ARRAY['download','link_shared','migrate','switch','restart','health_check'], ARRAY['Download the release','Link .env and storage','Run migrations','Switch to the new release','Restart the app and workers','Check the site is up']) WITH ORDINALITY p(k, l, i)
+WHERE d.team_id = team AND d.created_at > n - interval '3 days';
+
+-- Health: the 60 checks the panel keeps, and 90 days of uptime
+INSERT INTO health_checks(site_id, status_code, response_ms, checked_at)
+SELECT s.id, CASE WHEN s.status = 'down' AND g < 17 THEN 502 ELSE 200 END, CASE WHEN s.status = 'down' AND g < 17 THEN NULL WHEN s.id % 37 = 0 THEN 1800 + (g * 31) % 400 ELSE 30 + s.id % 160 + (g * 17) % 25 END, n - (g || ' minutes')::interval
+FROM my_sites s, t0, generate_series(59, 0, -1) g WHERE s.status <> 'waiting';
+INSERT INTO site_uptime_days(site_id, day, checks, passed)
+SELECT s.id, (n - (g || ' days')::interval)::date, 1440, CASE WHEN (s.id + g) % 53 = 0 THEN 1405 ELSE 1440 END FROM my_sites s, t0, generate_series(0, 89) g WHERE s.status <> 'waiting';
+INSERT INTO site_monitors(site_id, consecutive_failures, failing_since, down_since, created_at, updated_at)
+SELECT s.id, CASE WHEN s.status = 'down' THEN 17 ELSE 0 END, CASE WHEN s.status = 'down' THEN n - interval '17 minutes' END, CASE WHEN s.status = 'down' THEN n - interval '15 minutes' END, n, n FROM my_sites s, t0 WHERE s.status <> 'waiting';
+INSERT INTO outages(team_id, site_id, started_at, last_failed_at, created_at, updated_at) SELECT team, id, n - interval '17 minutes', n, n, n FROM my_sites, t0 WHERE status = 'down';
+INSERT INTO outages(team_id, server_id, started_at, last_failed_at, created_at, updated_at) SELECT team, id, n - interval '31 minutes', n, n, n FROM my_servers, t0 WHERE metrics_failures >= 2;
+INSERT INTO outages(team_id, site_id, started_at, last_failed_at, ended_at, created_at, updated_at) SELECT team, id, n - (id % 20 || ' days')::interval - interval '9 minutes', n - (id % 20 || ' days')::interval, n - (id % 20 || ' days')::interval, n, n FROM my_sites, t0 WHERE id % 11 = 0 AND status = 'up';
+
+-- Diary: 14 days, about 45 lines a day
+INSERT INTO audit_logs(team_id, actor_type, actor_name, action, target, result, meta, created_at, updated_at)
+SELECT team, x.t, x.who, x.act, s.domain, CASE WHEN g % 19 = 0 THEN 'failed' ELSE 'succeeded' END, CASE WHEN x.act = 'deploy' THEN jsonb_build_object('sha', left(md5(g::text), 7), 'deployment_id', (SELECT max(id) FROM deployments WHERE site_id = s.id)) END, n - (g * 32 || ' minutes')::interval, n
+FROM t0, generate_series(1, 630) g
+JOIN LATERAL (SELECT * FROM my_sites ORDER BY md5(name || g % 97) LIMIT 1) s ON true
+CROSS JOIN LATERAL (SELECT (ARRAY['github','user','user','agent','sokmo','user','github'])[1 + g % 7] AS t, (ARRAY['GitHub','Mei Tan','Priya Nair','Claude Code','Sokmo','Daniel Okafor','GitHub'])[1 + g % 7] AS who,
+   (ARRAY['deploy','site.update','environment.update','deploy','deploy','daemon.restart','deploy'])[1 + g % 7] AS act) x;
+
+-- Tokens: 14, some limited to many sites
+INSERT INTO access_tokens(team_id, user_id, name, scope, token_hash, last_used_at, created_at, updated_at, limited_to_sites, expires_at)
+SELECT team, owner, v, (ARRAY['read','deploy','admin'])[1 + i % 3], md5(v) || md5(v || 'b'), n - (i || ' hours')::interval, n - interval '40 days', n, i % 2 = 0, CASE WHEN i % 4 = 0 THEN n + interval '20 days' END
+FROM t0, unnest(ARRAY['Claude Code','Deploy bot','Mei laptop','Storefront agent','Client sites agent','Nightly report','Release notes bot','On-call assistant','Priya laptop','Staging deploys','Data platform agent','Uptime export','Contractor (until January)','Grand Northern Hotel support']) WITH ORDINALITY t(v, i);
+INSERT INTO access_token_site(access_token_id, site_id)
+SELECT t.id, s.id FROM t0, access_tokens t JOIN my_sites s ON t.limited_to_sites AND CASE t.name WHEN 'Storefront agent' THEN s.domain LIKE '%acme-store%' ELSE s.id % 40 = t.id % 40 END WHERE t.team_id = team;
+
+-- Channels, storage, status pages
+INSERT INTO notification_channels(team_id, kind, name, target, secrets, events, created_at, updated_at)
+SELECT team, 'email', v, lower(replace(v, ' ', '-')) || '@example.com', '{{channel}}', '["site_down","site_recovered","deploy_failed","deploy_rolled_back","server_down","server_recovered","disk_low"]', n, n
+FROM t0, unnest(ARRAY['On call','Storefront team','Client sites team','Harbour Dental owner','Grand Northern Hotel IT desk','Data platform','Management summary','Night shift','Deploy log','Contractors','Security','Finance tools']) WITH ORDINALITY t(v, i);
+INSERT INTO notification_deliveries(team_id, channel_id, event, title, message, status, attempts, response_code, error, sent_at, created_at, updated_at)
+SELECT team, c.id, 'site_down', s.name || ' is down', jsonb_build_object('title', s.name || ' is down', 'text', s.domain || ' does not answer.', 'severity', 'danger', 'url', null, 'facts', '[]'::jsonb),
+  CASE WHEN g % 9 = 0 THEN 'failed' ELSE 'sent' END, 1, 250, CASE WHEN g % 9 = 0 THEN 'The mail server refused the address.' END, n - (g * 20 || ' minutes')::interval, n - (g * 20 || ' minutes')::interval, n
+FROM t0, generate_series(1, 120) g JOIN LATERAL (SELECT * FROM my_sites ORDER BY md5(name || g % 40) LIMIT 1) s ON true JOIN LATERAL (SELECT id FROM notification_channels WHERE team_id = (SELECT team FROM t0) ORDER BY md5(id::text || g) LIMIT 1) c ON true;
+INSERT INTO storage_connections(team_id, name, endpoint, region, bucket, prefix, keys, tested_at, test_error, created_at, updated_at)
+SELECT team, v, 'https://s3.example.com', 'ap-southeast-1', 'acme-' || lower(replace(v, ' ', '-')), CASE WHEN i % 3 = 0 THEN 'production' END, '{{storage}}', n - interval '1 day', CASE WHEN i = 4 THEN 'The key was refused.' END, n, n
+FROM t0, unnest(ARRAY['Backups','Storefront media','Storefront media staging','Client uploads','Client uploads archive 2019 to 2024','Data exports','Invoices','Sandbox','Logs','Museum photo library']) WITH ORDINALITY t(v, i);
+INSERT INTO status_pages(team_id, name, slug, published, created_at, updated_at)
+SELECT team, v, lower(replace(v, ' ', '-')) || '-x', i % 3 <> 0, n, n FROM t0, unnest(ARRAY['Acme Store','Client sites','Harbour Dental','Grand Northern Hotel','Internal tools','Data platform','Atlas Logistics','Summit Law']) WITH ORDINALITY t(v, i);
+INSERT INTO status_page_sites(status_page_id, site_id, public_name, position, group_name, created_at, updated_at)
+SELECT p.id, s.id, s.name, row_number() OVER (PARTITION BY p.id ORDER BY s.name), CASE WHEN p.name = 'Acme Store' THEN upper(split_part(s.name, '-', 2)) END, n, n
+FROM t0, status_pages p JOIN my_sites s ON CASE p.name WHEN 'Acme Store' THEN s.domain LIKE '%acme-store%' AND s.name NOT LIKE '%staging%' AND s.id % 3 = 0 WHEN 'Client sites' THEN s.repository LIKE 'acme-clients/%' AND s.name NOT LIKE '%-api' AND s.name NOT LIKE '%-admin'
+  WHEN 'Internal tools' THEN s.domain LIKE '%tools.acme%' WHEN 'Data platform' THEN s.domain LIKE '%data.acme%' WHEN 'Grand Northern Hotel' THEN s.repository LIKE '%grand-northern%' ELSE s.repository LIKE '%/' || lower(replace(p.name, ' ', '-')) END
+WHERE p.team_id = team;
+DELETE FROM status_page_sites USING status_pages p, t0 WHERE p.id = status_page_id AND p.team_id = team AND position > 50; -- the panel's limit for one page
+
+DROP VIEW my_releases, my_sites, my_servers, my_projects;
+ANALYZE;

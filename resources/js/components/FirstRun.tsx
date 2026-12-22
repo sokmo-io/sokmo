@@ -6,7 +6,7 @@ import { cn } from '@/lib/cn';
 import { buildStep, midSentence, stepCopy, stepFirst, whoCan } from '@/lib/firstRun';
 import { dismissToast, visitToast } from '@/lib/toasts';
 import type { PublicId } from '@/types/models';
-import type { FirstRun, FirstRunKey, FirstRunStep } from '@/types/shared';
+import type { FirstRun, FirstRunKey, FirstRunStep, Project } from '@/types/shared';
 
 import { Banner } from './Banner';
 import { Button, type ButtonSize, type ButtonVariant } from './Button';
@@ -14,7 +14,6 @@ import { Card, CardHeader } from './Card';
 import { previewDeploy } from './deploy/DeployDialog';
 import { EmptyState, EmptyStateAction } from './EmptyState';
 import type { ArtName } from './illustrations';
-import { useCurrentProject } from './ProjectSwitcher';
 import { StepIcon } from './Steps';
 
 /** The checklist's data while the team has nothing live, whether or not the person hid it. */
@@ -234,9 +233,8 @@ export function FirstRunEmpty({
 }
 
 /** No sites to list: the step that comes before one, or the way to add one. */
-export function SitesEmpty() {
+export function SitesEmpty({ project }: { project?: Project | null }) {
     const { manage } = usePermissions();
-    const project = useCurrentProject();
     const run = useFirstRun();
     const title = project ? `No sites in ${project.name}` : 'No sites yet';
     if (run)
@@ -249,7 +247,13 @@ export function SitesEmpty() {
         <EmptyState
             art="sites"
             title={title}
-            action={manage && <EmptyStateAction href="/sites/create">Create a site</EmptyStateAction>}
+            action={
+                manage && (
+                    <EmptyStateAction href={'/sites/create' + (project ? `?project=${project.id}` : '')}>
+                        Create a site
+                    </EmptyStateAction>
+                )
+            }
         >
             {manage
                 ? 'Connect a GitHub repository and domain to a ready server.'

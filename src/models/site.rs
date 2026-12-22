@@ -1,6 +1,6 @@
 use laravel::auth::{Access, policy};
 use laravel::crypt::Encrypted;
-use laravel::db::Json;
+use laravel::db::{Builder, Json};
 use laravel::model::{BelongsTo, Faker, HasMany, HasOne, IntoCreate, create, factory, model};
 use laravel::prelude::*;
 use laravel::str::Uuid;
@@ -9,11 +9,11 @@ use serde::{Deserialize, Serialize};
 use sokmo_engine::{SiteTarget, ValidationError, Workers};
 
 use crate::models::{
-    Daemon, Deployment, FaviconVersion, HealthCheck, Release, Server, SiteDatabase, SiteFavicon, Team, TeamRole, User,
-    team_access,
+    Daemon, Deployment, FaviconVersion, HealthCheck, Project, Release, Server, SiteDatabase, SiteFavicon, Team,
+    TeamRole, User, team_access,
 };
 
-#[model(route_key = "public_id")]
+#[model(hooks, route_key = "public_id")]
 pub struct Site {
     pub id: u64,
     /// The ID in URLs: a version 7 UUID the database assigns, so URLs do not reveal or walk row IDs.
@@ -21,6 +21,9 @@ pub struct Site {
     pub public_id: Uuid,
     pub team_id: u64,
     pub server_id: u64,
+    /// What the site is for. The server has its own project: where it runs.
+    #[default]
+    pub project_id: u64,
     pub name: String,
     /// Immutable folder, unit and Caddy file stem.
     pub slug: String,
@@ -160,7 +163,35 @@ pub enum SiteStatus {
     Waiting,
 }
 
+impl laravel::model::Hooks for Site {
+    async fn creating(site: &mut laravel::model::Draft<Self>) -> laravel::Result<()> {
+        if site.get(Site::project_id).is_none()
+            && let (Some(&team_id), Some(&server_id)) = (site.get(Site::team_id), site.get(Site::server_id))
+        {
+            let project_id = Server::in_project(team_id, None)
+                .filter(Server::id.eq(server_id))
+                .value(Server::project_id)
+                .await?;
+            let project_id = match project_id {
+                Some(id) => id,
+                None => Project::resolve(team_id, None).await?.id,
+            };
+            site.set(Site::project_id, project_id);
+        }
+        Ok(())
+    }
+}
+
 impl Site {
+    /// The team's sites, or those of one project, wherever they run.
+    pub fn in_project(team_id: u64, project_id: Option<u64>) -> Builder<Self> {
+        let sites = Self::query().filter(Self::team_id.eq(team_id));
+        match project_id {
+            Some(id) => sites.filter(Self::project_id.eq(id)),
+            None => sites,
+        }
+    }
+
     // A tunnel sync can include a ten-minute agent upgrade.
     pub(crate) const REVOKE_TIMEOUT_MINUTES: i64 = 25;
 

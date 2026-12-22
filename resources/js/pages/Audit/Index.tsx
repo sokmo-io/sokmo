@@ -174,6 +174,7 @@ const verbs: Record<string, Verb> = {
     'project.renamed': verb('renamed the project', 'rename the project'),
     'project.deleted': verb('deleted the project', 'delete the project'),
     'server.moved': verb('moved the server', 'move the server'),
+    'site.moved': verb('moved the site', 'move the site'),
     'team.create': verb('created the team', 'create the team'),
     'team.invite.cancel': verb('cancelled an invitation', 'cancel an invitation'),
     'team.remove': verb('removed', 'remove', ' from the team'),
@@ -283,8 +284,11 @@ function sentence(entry: AuditEntry): string {
     if (entry.action === 'panel.update' && entry.result === 'cancelled') {
         return `cancelled the update of Sokmo to ${target}.`;
     }
-    if (entry.action === 'server.moved' && entry.meta?.project) {
-        return `moved the server ${target} to ${entry.meta.project}.`;
+    if (/^(server|site)\.moved$/.test(entry.action) && entry.meta?.project) {
+        const { names, project, sites } = entry.meta;
+        // Several are named by their number, such as "4 servers"; `names` lists them in the details.
+        const what = names ? target : `the ${entry.action.split('.')[0]} ${target}`;
+        return `moved ${what}${sites ? ` and ${plural(sites, 'site')}` : ''} to ${project}.`;
     }
     if (entry.action === 'deploy' && entry.result === 'waiting') {
         return `is waiting to deploy to ${target}.`;
@@ -926,6 +930,9 @@ function DeniedDetails({ id, entry }: { id: string; entry: AuditEntry }) {
             value: <span className="font-mono">{entry.target}</span>,
         });
     }
+    if (meta.names) {
+        rows.push({ label: 'Moved', value: meta.names.join(', ') });
+    }
     if (meta.required_scope || meta.held_scope) {
         rows.push({
             label: 'Scope',
@@ -955,7 +962,7 @@ function DeniedDetails({ id, entry }: { id: string; entry: AuditEntry }) {
         label: 'When',
         value: <Time at={entry.created_at} mode="date" />,
     });
-    const thin = !meta.required_scope && !meta.held_scope && !meta.ip && !meta.reason && !meta.step;
+    const thin = !meta.required_scope && !meta.held_scope && !meta.ip && !meta.reason && !meta.step && !meta.names;
 
     return (
         <div

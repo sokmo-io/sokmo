@@ -194,8 +194,7 @@ pub async fn move_on(user: &User, left: u64) -> laravel::Result<bool> {
         .await?
         .map(|team| team.model.id);
     update!(User::query().filter(User::id.eq(user.id) & User::current_team_id.eq(left)) {
-        current_team_id: next.unwrap_or(left),
-        current_project_id: None::<u64>
+        current_team_id: next.unwrap_or(left)
     })
     .await?;
     Ok(next.is_some())

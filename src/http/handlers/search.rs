@@ -1,9 +1,13 @@
+use std::collections::HashMap;
+
 use laravel::prelude::*;
 use laravel::str::Uuid;
 use serde::Serialize;
 
 use crate::http::resources::release_sha;
-use crate::models::{Deployment, DeploymentStatus, Runtime, Server, ServerStatus, Site, SiteStatus, Team, User};
+use crate::models::{
+    Deployment, DeploymentStatus, Project, Runtime, Server, ServerStatus, Site, SiteStatus, Team, User,
+};
 
 /// Every site and server of the team, by name, for the search (Cmd+K) and the fields that pick a
 /// site. The browser asks for it when one of them opens.
@@ -17,7 +21,8 @@ pub struct SearchIndex {
 
 #[derive(Serialize)]
 struct FoundSite {
-    project_id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_id: Option<Uuid>,
     id: Uuid,
     name: String,
     domain: String,
@@ -48,19 +53,21 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         .filter(Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running]))
         .pluck(Deployment::site_id)
         .await?;
+    let projects: HashMap<_, _> = Project::for_team(team.id)
+        .get()
+        .await?
+        .into_iter()
+        .map(|project| (project.id, project.public_id))
+        .collect();
     let sites = Site::query()
         .filter(Site::team_id.eq(team.id))
-        .with((
-            Site::server.with(Server::project),
-            Site::favicon_version,
-            Site::current_release,
-        ))
+        .with((Site::server, Site::favicon_version, Site::current_release))
         .order_by(Site::domain)
         .get()
         .await?
         .into_iter()
         .map(|site| FoundSite {
-            project_id: site.server.project.public_id,
+            project_id: projects.get(&site.project_id).copied(),
             favicon_url: site.favicon_url(),
             release_sha: release_sha(&site),
             server_id: site.server.public_id,

@@ -1,11 +1,15 @@
 import { Tip } from '@/components/Tip';
 import { usePermissions } from '@/hooks/usePermissions';
-import { Link } from '@inertiajs/react';
+import { Link, usePage } from '@inertiajs/react';
 import { Filter, Logs, Rocket, Search } from '@/components/icons';
 import { memo, useDeferredValue, useMemo, useRef } from 'react';
 
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
+import { Checkbox } from '@/components/Checkbox';
+import { SelectButton, SelectionBar } from '@/components/MoveToProject';
+import { ProjectFilter } from '@/components/ProjectFilter';
+import { ProjectsHint } from '@/components/ProjectsHint';
 import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
 import type { CellState } from '@/components/charts';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
@@ -24,6 +28,7 @@ import { previewDeploy } from '@/components/deploy/DeployDialog';
 import { useChangedKeys } from '@/hooks/useChanges';
 import { useHotkey, useListNav } from '@/hooks/useHotkeys';
 import { useRovingFocus } from '@/hooks/useRovingFocus';
+import { useSelection } from '@/hooks/useSelection';
 import { useSitesPoll } from '@/hooks/useSitesPoll';
 import { useTableSort } from '@/hooks/useTableSort';
 import { useUrlState } from '@/hooks/useUrlState';
@@ -34,7 +39,7 @@ import { ariaKeys } from '@/lib/hotkeys';
 import { searchSites } from '@/lib/siteSearch';
 import { sortRows, timeValue, UNSORTED, type Sorting } from '@/lib/sort';
 import { lookFor, siteStatus } from '@/lib/status';
-import type { SiteRow, SiteStatus } from '@/types/models';
+import type { PublicId, SiteRow, SiteStatus } from '@/types/models';
 import type { SitesIndexPageProps } from '@/types/pages';
 
 type StatusFilter = 'all' | SiteStatus;
@@ -91,7 +96,7 @@ const withHealth = columns.toSpliced(2, 0, {
     className: healthFrom,
 });
 
-export default function SitesIndex({ sites }: SitesIndexPageProps) {
+export default function SitesIndex({ sites, project, projects_hint }: SitesIndexPageProps) {
     const { manage, deploy: canDeploy } = usePermissions();
     const up = sites.filter((site) => site.status === 'up').length;
     const busy = sites.some((site) => site.removing || site.status === 'deploying');
@@ -161,6 +166,10 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
             }
         },
     );
+    const { projects = [] } = usePage().props;
+    const selection = useSelection(useMemo(() => sites.map((site) => site.id), [sites]));
+    // Projects come up once there is something to sort: a second project or a long list.
+    const canMove = manage && sites.length > 1 && (projects.length > 1 || sites.length > 10);
     const hasPulse = sites.some((site) => site.pulse);
 
     return (
@@ -175,17 +184,27 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
                 actions={
                     manage &&
                     sites.length > 0 && (
-                        <Button href="/sites/create" icon="site" variant="primary">
-                            Create a site
-                        </Button>
+                        <>
+                            {canMove && <SelectButton selection={selection} />}
+                            <Button
+                                href={'/sites/create' + (project ? `?project=${project.id}` : '')}
+                                icon="site"
+                                variant="primary"
+                            >
+                                Create a site
+                            </Button>
+                        </>
                     )
                 }
             />
 
+            <ProjectFilter project={project} />
+            {projects_hint && !selection.on && <ProjectsHint onSelect={selection.start} />}
+
             {sites.length === 0 ? (
-                <SitesEmpty />
+                <SitesEmpty project={project} />
             ) : (
-                <Card as="section" aria-label="All sites">
+                <Card as="section" aria-label={project ? `Sites in ${project.name}` : 'All sites'}>
                     {sites.length >= SEARCH_FROM && (
                         <div role="search" className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
                             <label className="relative flex min-w-0 flex-[1_1_240px]">
@@ -323,11 +342,19 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
                                     hasPulse={hasPulse}
                                     canDeploy={canDeploy}
                                     changed={changed.has(String(site.id))}
+                                    picked={selection.on ? selection.chosen.has(site.id) : undefined}
+                                    onPick={selection.toggle}
                                     {...nav.rowProps(index)}
                                 />
                             ))}
                         </DataTable>
                     )}
+                    <SelectionBar
+                        selection={selection}
+                        kind="site"
+                        items={sites}
+                        shown={shown.map((site) => site.id)}
+                    />
                 </Card>
             )}
         </>
@@ -347,6 +374,9 @@ interface SiteLineProps {
     canDeploy: boolean;
     /** Its status changed in the last poll: the row flashes once. */
     changed?: boolean;
+    /** Whether it is chosen, while the list is choosing. */
+    picked?: boolean;
+    onPick: (id: PublicId) => void;
     'data-kbd-active'?: true;
     ref?: (node: HTMLElement | null) => void;
 }
@@ -354,7 +384,17 @@ interface SiteLineProps {
 const action =
     'tap-compact ui-press relative z-[1] inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-2 hover:bg-raised hover:text-fg pointer-coarse:size-9 @max-[50rem]:size-9 @max-[50rem]:border @max-[50rem]:border-line';
 
-const SiteLine = memo(function SiteLine({ site, hasPulse, canDeploy, changed, ...keys }: SiteLineProps) {
+const nameLine = 'stretch-link text-[13px] font-medium text-fg [overflow-wrap:anywhere] @min-[50rem]:truncate';
+
+const SiteLine = memo(function SiteLine({
+    site,
+    hasPulse,
+    canDeploy,
+    changed,
+    picked,
+    onPick,
+    ...keys
+}: SiteLineProps) {
     const state = site.removing ? 'info' : site.removal_error ? 'bad' : siteCellState(site);
     const look = lookFor(siteStatus, site.status);
     const word = site.removing
@@ -375,21 +415,32 @@ const SiteLine = memo(function SiteLine({ site, hasPulse, canDeploy, changed, ..
                 "@max-[50rem]:before:order-2 @max-[50rem]:before:w-full @max-[50rem]:before:content-['']",
                 columnsFrom['50rem'],
                 changed && 'ui-changed',
+                // Ticking takes the whole row, so its links rest.
+                picked !== undefined &&
+                    'has-checked:bg-accent-muted [&_a]:pointer-events-none [&_button]:pointer-events-none',
             )}
         >
             <Cell
                 head
                 className="flex items-center gap-3 @max-[50rem]:-ml-11 @max-[50rem]:flex-[1_1_calc(100%-3.5rem)] @max-[50rem]:pr-1"
             >
-                <SiteTile site={site} />
+                {picked === undefined ? (
+                    <SiteTile site={site} />
+                ) : (
+                    <span className="grid size-8 shrink-0 place-items-center">
+                        <Checkbox id={`pick-${site.id}`} checked={picked} onCheckedChange={() => onPick(site.id)} />
+                    </span>
+                )}
                 <span className="flex min-w-0 flex-col gap-0.5">
-                    <Link
-                        href={`/sites/${site.id}`}
-                        title={site.name}
-                        className="stretch-link text-[13px] font-medium text-fg [overflow-wrap:anywhere] @min-[50rem]:truncate"
-                    >
-                        {site.name}
-                    </Link>
+                    {picked === undefined ? (
+                        <Link href={`/sites/${site.id}`} title={site.name} className={nameLine}>
+                            {site.name}
+                        </Link>
+                    ) : (
+                        <label htmlFor={`pick-${site.id}`} className={cn(nameLine, 'cursor-pointer')}>
+                            {site.name}
+                        </label>
+                    )}
                     <span
                         className="text-[12px] text-fg-muted [overflow-wrap:anywhere] @min-[50rem]:truncate"
                         title={site.domain}

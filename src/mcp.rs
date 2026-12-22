@@ -5,6 +5,7 @@
 //! database connection, config, the container) is missing. Each of the three holds the context of
 //! the HTTP request that carried the call and runs its work inside it.
 
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -22,8 +23,8 @@ use crate::actions;
 use crate::actions::deployments::{Actor, SiteBusy};
 use crate::models::{
     AccessToken, ActorType, AuditLog, Daemon, DaemonKind as Kind, Deployment, DeploymentStatus as Status,
-    DeploymentStep, HealthCheck, OAuthGrant, Release, Runtime, Server, ServerMetric, ServerRole, ServerStatus, Site,
-    SiteStatus, StepStatus, Team, TeamRole, TokenScope, Trigger, User,
+    DeploymentStep, HealthCheck, OAuthGrant, Project, Release, Runtime, Server, ServerMetric, ServerRole, ServerStatus,
+    Site, SiteStatus, StepStatus, Team, TeamRole, TokenScope, Trigger, User,
 };
 use crate::services::remote::Remote;
 use crate::services::site_data::{JobId, QueueAction};
@@ -166,8 +167,15 @@ fn kind(daemon: DaemonKind) -> Kind {
     }
 }
 
-fn site_summary(site: &Site) -> sokmo_mcp::Site {
+/// The names of the team's projects by id.
+async fn project_names(team_id: u64) -> Result<HashMap<u64, String>> {
+    let projects = Project::for_team(team_id).get().await.map_err(internal)?;
+    Ok(projects.into_iter().map(|project| (project.id, project.name)).collect())
+}
+
+fn site_summary(site: &Site, projects: &HashMap<u64, String>) -> sokmo_mcp::Site {
     sokmo_mcp::Site {
+        project: projects.get(&site.project_id).cloned().unwrap_or_default(),
         id: signed(site.id),
         name: site.name.clone(),
         domain: site.domain.clone(),
@@ -747,7 +755,25 @@ impl PanelApi for Panel {
                 if server.status != ServerStatus::Ready {
                     return Err(PanelError::Conflict("Choose a ready server.".into()));
                 }
+                let project_id = match site.project {
+                    Some(name) => Some(
+                        Project::for_team(team(caller))
+                            .get()
+                            .await
+                            .map_err(internal)?
+                            .into_iter()
+                            .find(|project| project.name.to_lowercase() == name.trim().to_lowercase())
+                            .ok_or_else(|| {
+                                PanelError::InvalidInput(
+                                    "No project has this name. list_servers and list_sites name them.".into(),
+                                )
+                            })?
+                            .public_id,
+                    ),
+                    None => None,
+                };
                 let input = NewSite {
+                    project_id,
                     database: site.database.map(|choice| match choice {
                         sokmo_mcp::DatabaseChoice::Local => "local".into(),
                         sokmo_mcp::DatabaseChoice::Server => "server".into(),
@@ -920,7 +946,8 @@ impl PanelApi for Panel {
                     .await
                     .map_err(internal)?;
 
-                Ok(sites.iter().map(site_summary).collect())
+                let projects = project_names(team).await?;
+                Ok(sites.iter().map(|site| site_summary(site, &projects)).collect())
             })
             .await
     }
@@ -953,7 +980,7 @@ impl PanelApi for Panel {
                     } else {
                         site.database_network.clone()
                     },
-                    site: site_summary(&site),
+                    site: site_summary(&site, &project_names(site.team_id).await?),
                     current_release: site.current_release.as_ref().map(release),
                     last_deployment: last.as_ref().map(|last| deployment(last, Some(&last.release))),
                     daemons: daemons

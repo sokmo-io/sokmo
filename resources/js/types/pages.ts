@@ -11,6 +11,7 @@ import type {
     DeploymentCause,
     DeploymentDetail,
     DeploymentRow,
+    DeploymentStatus,
     DeploymentStep,
     DiaryEntry,
     EnvKey,
@@ -28,7 +29,9 @@ import type {
     ProvisionStep,
     PublicId,
     ServerDetail,
+    Runtime,
     ServerRole,
+    ServerStatus,
     ServerMetrics,
     ServerOption,
     ServerSummary,
@@ -48,7 +51,7 @@ import type {
     Timestamp,
     TokenScope,
 } from './models';
-import type { TeamRole } from './shared';
+import type { Project, TeamRole } from './shared';
 
 export interface TeamMember {
     id: PublicId;
@@ -105,8 +108,10 @@ export interface LoginPageProps {
 }
 
 export interface OverviewPageProps {
+    /** The project of `?project=`. */
+    project?: Project | null;
     summary: OverviewSummary;
-    /** Counts for the selected project, or the whole team. */
+    /** Counts for the project of the filter, or the whole team. */
     counts?: FleetCountsProp | null;
     servers: ServerSummary[];
     sites: SiteUnit[];
@@ -135,6 +140,7 @@ export interface DeployDay {
 }
 
 export interface ServersIndexPageProps {
+    project?: Project | null;
     servers: ServerSummary[];
     sites: SiteUnit[];
 }
@@ -206,8 +212,55 @@ export interface ServerShowPageProps {
     can_manage: boolean;
 }
 
+/** A server that runs a project's sites or belongs to the project. */
+export interface ProjectServer {
+    id: PublicId;
+    name: string;
+    role: ServerRole;
+    status: ServerStatus;
+    unreachable_since: Timestamp | null;
+    open_alerts: string[];
+    /** How many of the project's sites run on it. */
+    sites: number;
+    /** Its own project, when that is another one. */
+    project?: string;
+}
+
+export interface ProjectShowPageProps {
+    project: Project;
+    counts: FleetCountsProp;
+    servers: ProjectServer[];
+    /** The first ones, problems first; `counts` has them all. */
+    sites: Array<{
+        id: PublicId;
+        name: string;
+        domain: string;
+        favicon_url?: string;
+        runtime: Runtime;
+        status: SiteStatus;
+        server_id: PublicId;
+        server_name: string;
+        release_message: string | null;
+    }>;
+    deployments: Array<{
+        id: PublicId;
+        site: string;
+        sha: string;
+        message: string;
+        status: DeploymentStatus;
+        created_at: Timestamp;
+    }>;
+    status_page: { id: PublicId; name: string; published: boolean } | null;
+    /** Sites that are down or failed to set up, except those on a server that does not answer. */
+    site_problems: Array<{ id: PublicId; name: string; server: string; down: boolean; since: Timestamp | null }>;
+    site_problems_total: number;
+}
+
 export interface SitesIndexPageProps {
     sites: SiteRow[];
+    project?: Project | null;
+    /** Suggest projects: the first project holds many sites, and this person may move them. */
+    projects_hint?: boolean;
 }
 
 export interface SiteCreatePageProps {
@@ -374,6 +427,7 @@ export interface SiteOption {
 }
 
 export interface DeploymentsIndexPageProps {
+    project?: Project | null;
     /** Running deploys, then waiting ones; only on the first page. */
     active: ListedDeployment[];
     /** Finished deploys, newest first. */

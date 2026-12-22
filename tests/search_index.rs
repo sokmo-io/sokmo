@@ -2,20 +2,26 @@
 
 mod support;
 
-use app::models::{Deployment, Server, ServerStatus, SiteStatus};
-use laravel::model::update;
+use app::models::{Deployment, Project, Server, ServerStatus, SiteStatus};
+use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use serde_json::json;
 
 #[laravel::test]
 async fn it_lists_the_teams_sites_and_servers_and_no_others(app: Application) -> laravel::Result<()> {
     let (owner, team) = support::owner().await?;
-    let (site, releases) = support::site_with_releases(&team, 1).await?;
+    let (mut site, releases) = support::site_with_releases(&team, 1).await?;
     let mut server = Server::find_or_fail(site.server_id).await?;
     update!(server { ssh_port: 2222 }).await?;
+    // Its own project, not the one of its server.
+    let project = create!(Project {
+        team_id: team.id,
+        name: "Client"
+    })
+    .await?;
+    update!(site { project_id: project.id }).await?;
     support::site_with_releases(&support::owner().await?.1, 1).await?;
 
-    let project = server.project().first_or_fail().await?;
     app.get("/search")
         .acting_as(&owner)
         .await

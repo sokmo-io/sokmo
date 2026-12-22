@@ -22,13 +22,13 @@ interface ServersCreateProps {
 }
 
 export default function ServersCreate({ postgres_versions, postgres_default }: ServersCreateProps) {
-    const { projects = [], current_project } = usePage().props;
+    const { projects = [] } = usePage().props;
     const wanted = useQueryParam('project');
     const form = useHttp<
         { project_id?: string; role: ServerRole; name: string; provider?: string; postgres_version: number },
         InstallCommand
     >({
-        project_id: projects.find((p) => p.id === wanted)?.id ?? current_project ?? projects[0]?.id,
+        project_id: projects.find((p) => p.id === wanted)?.id ?? projects[0]?.id,
         role: 'app_database',
         name: '',
         // Left out until one is picked: the install command then reads it from the machine.

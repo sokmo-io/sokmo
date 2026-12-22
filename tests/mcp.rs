@@ -501,11 +501,32 @@ async fn an_admin_creates_a_site_with_form_defaults_and_the_same_validation(app:
         .role(ServerRole::Database)
         .project_id(shop.id)
         .await?;
-    app.put("/project-switch")
-        .acting_as(&user)
-        .json(json!({"project_id":shop.public_id}))
+    let unknown = call(
+        "create_site",
+        json!({
+            "server_id":mine.id,"project":"Nothing",
+            "name":"blog","domain":"blog.test","repository":"acme/shop","branch":"main","runtime":"go","binary_name":"api"
+        }),
+    );
+    let rejected = mcp(&app, Some(&token.plain_text), unknown).await.json();
+    assert!(rejected.to_string().contains("No project has this name"), "{rejected}");
+    let elsewhere = call(
+        "create_site",
+        json!({
+            "server_id":mine.id,"project":" shop ",
+            "name":"blog","domain":"blog.test","repository":"acme/shop","branch":"main","runtime":"go","binary_name":"api"
+        }),
+    );
+    mcp(&app, Some(&token.plain_text), elsewhere).await;
+    let blog = Site::first_where(Site::domain.eq("blog.test")).await?.or_abort(500)?;
+    assert_eq!(blog.project_id, shop.id);
+    let listed = mcp(&app, Some(&token.plain_text), call("list_sites", json!({})))
         .await
-        .assert_redirect();
+        .json();
+    let sites = &listed["result"]["structuredContent"]["sites"];
+    assert_eq!(sites[0]["domain"], "blog.test");
+    assert_eq!(sites[0]["project"], "Shop");
+    assert_eq!(sites[1]["project"], "Default");
     let wrong = call(
         "create_site",
         json!({

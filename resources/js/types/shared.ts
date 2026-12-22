@@ -33,6 +33,8 @@ export interface FlashMessages {
     secret?: string | null;
     /** The link of an invitation, sent once right after it is made. */
     invitation?: NewInvitation | null;
+    /** Servers that share databases with the ones a refused move left behind. */
+    linked_servers?: Project[] | null;
 }
 
 export interface NewInvitation {
@@ -108,7 +110,6 @@ export interface SharedProps {
     /** The way to a first live deploy, or null once a deploy is live. */
     first_run?: FirstRun | null;
     projects?: Project[];
-    current_project?: PublicId | null;
     panel_version?: string;
     /** An update of the panel waits or runs: new deploys and setups wait for it. */
     panel_updating?: boolean;
