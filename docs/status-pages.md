@@ -56,7 +56,7 @@ A subdomain is the better choice: its record names the panel, so it stays right 
 | | What it means | What to do |
 |---|---|---|
 | Not found yet | There is no record for the domain | Add it, or wait a few minutes when you just did |
-| Points somewhere else | There is a record, but it leads to the address you see there | Change or remove the old record. An old `AAAA` record beside a right `A` record counts too |
+| Points somewhere else | There is a record, but it leads to the address you see there | Change or remove that record. When only one of several is wrong, the panel names that one. An old `AAAA` record beside a right `A` record counts too |
 | Behind a proxy | The record leads to a proxy or CDN that passes visitors on to the panel | Turn the proxy off for this record, often called "DNS only". Behind a proxy the panel cannot get a certificate |
 | The record is right | The panel sets up HTTPS, or waits until you publish the page | Nothing, or publish |
 | HTTPS does not work yet | The record is right for more than 10 minutes, but the page does not open | See below |

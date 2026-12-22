@@ -1469,7 +1469,7 @@ impl AuditDetail {
         let moved = meta.filter(|_| {
             matches!(
                 entry.action.as_str(),
-                "site.main_domain" | "site.branch" | "site.health_path"
+                "site.main_domain" | "site.branch" | "site.health_path" | "server.address"
             )
         });
         let detail = Self {
@@ -1593,6 +1593,17 @@ fn describe(entry: &AuditLog) -> String {
         ("digitalocean.replace", _) => "replaced the DigitalOcean token.".to_owned(),
         ("digitalocean.remove", _) => "removed the DigitalOcean account.".to_owned(),
         ("server.create", _) => format!("added the server {target}."),
+        ("server.address", _) => {
+            let address = |key: &str| {
+                let meta = entry.meta.as_ref();
+                meta.and_then(|m| m[key].as_str()).map(str::to_owned)
+            };
+            let from = address("from").unwrap_or_default();
+            match address("to") {
+                Some(to) => format!("saw the second address of {target} change from {from} to {to}."),
+                None => format!("saw that {target} no longer has the address {from}."),
+            }
+        }
         ("project.created", _) => format!("created the project {target}."),
         ("project.renamed", _) => format!(
             "renamed the project {} to {target}.",

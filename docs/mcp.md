@@ -32,7 +32,7 @@ For CI and scripts that cannot open a browser, make an access token on the AI cl
 
 | Tool | Version | Access | What it does |
 |---|---|---|---|
-| `list_servers` | v0.1 | read | Servers with status and role (`app_database`, `app` or `database`) |
+| `list_servers` | v0.1 | read | Servers with status, role (`app_database`, `app` or `database`), `ip_address` and, when they have one of the other family, `second_ip_address` |
 | `list_sites` | v0.1 | read | Sites with domain, project, server, current release and `/up` status |
 | `site_status` | v0.1 | read | Current release, last deploy, what built them (`built_with`, when known), unit states, `/up` result, `database_server` name and `database_network` (local, private or public), and `backups`: how they are doing, the schedule, the last good one and why they fail |
 | `deploy_log` | v0.1 | read | Steps and output of a deployment (latest by default), and what built its release |
@@ -42,7 +42,7 @@ For CI and scripts that cannot open a browser, make an access token on the AI cl
 | `restart_daemon` | v0.1 | deploy | Restart the web server or a worker unit |
 | `list_repositories` | v0.1 | read | Search repositories on the team’s GitHub installation by owner or name |
 | `list_branches` | v0.1 | read | List branches of an accessible repository by owner/name |
-| `dns_status` | v0.1 | read | Compare a domain’s A and AAAA records with a team server and show the record to set |
+| `dns_status` | v0.1 | read | Compare a domain’s A and AAAA records with a team server. It `matches` when there is at least one and each leads to one of the server’s two addresses. `records` are the ones to set, the needed one first (also in `record_type` and `value`), `wrong` those that lead elsewhere, and `advice` says what to change. Behind a proxy, `wrong` has the proxy’s own addresses |
 | `create_site` | v0.1 | admin | Create a site on a ready `app_database` or `app` server. Choose `database` as `local` (default on combined hosts), `server` (default on app-only hosts, requires a ready `database_server_id`), or `none`. `project` is optional and defaults to the server's project. Admin only |
 | `create_connect_command` | v0.1 | admin | Create a draft with PostgreSQL 18 and return `command` (curl), `wget_command` and `expires_at`. Both commands use the same one-time token. |
 | `list_env` | v0.1 | read | List key names and types for a `site_id`. Values are omitted. |

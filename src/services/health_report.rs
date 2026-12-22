@@ -7,16 +7,22 @@
 //! hostile server cannot slip a wrong value into the panel.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::path::Path;
 use std::time::Duration;
 
 use sokmo_engine::{OutputStream, RemoteCommand, Runner};
+
+use crate::services::public_http::is_own_public;
 
 /// The only schema this reader understands.
 pub const SCHEMA: &str = "1";
 
 /// The most lines a report may have. The scripts print under 30.
 const MAX_LINES: usize = 200;
+
+/// The most addresses of one family that count. The script prints no more.
+const MAX_ADDRESSES: usize = 8;
 
 /// The three scripts, as `(key, file name, timeout)`. `reboot-required.sh` may wait up to 60
 /// seconds each for `apt-check` and `needrestart`.
@@ -206,6 +212,9 @@ pub struct Reboot {
     pub os_version: Option<String>,
     /// Also missing where the provider does not tell it to the server.
     pub region: Option<String>,
+    /// The public addresses the server has, the best one first. `None` when it did not say.
+    pub public_ipv4: Option<Vec<IpAddr>>,
+    pub public_ipv6: Option<Vec<IpAddr>>,
 }
 
 /// The keys of one file system: total, used, free, used percent, inodes used percent.
@@ -288,6 +297,20 @@ fn region(code: &str) -> Option<String> {
     (plain && (2..=40).contains(&code.len()) && code != "nova").then(|| code.to_ascii_lowercase())
 }
 
+/// The usable addresses of a comma-separated list. A list with only others says nothing.
+fn addresses(list: &str, family: fn(&IpAddr) -> bool) -> Option<Vec<IpAddr>> {
+    if list.is_empty() {
+        return Some(Vec::new());
+    }
+    let usable: Vec<IpAddr> = list
+        .split(',')
+        .take(MAX_ADDRESSES)
+        .filter_map(|address| address.parse().ok())
+        .filter(|address| family(address) && is_own_public(*address))
+        .collect();
+    (!usable.is_empty()).then_some(usable)
+}
+
 impl Reboot {
     pub fn parse(stdout: &str) -> Result<Self, ReportError> {
         let report = Report::parse(stdout)?;
@@ -305,6 +328,14 @@ impl Reboot {
                 .get("os_version")
                 .and_then(|version| ubuntu_release(version)),
             region: report.values.get("region").and_then(|code| region(code)),
+            public_ipv4: report
+                .values
+                .get("public_ipv4")
+                .and_then(|list| addresses(list, IpAddr::is_ipv4)),
+            public_ipv6: report
+                .values
+                .get("public_ipv6")
+                .and_then(|list| addresses(list, IpAddr::is_ipv6)),
         })
     }
 }
@@ -409,6 +440,101 @@ mod tests {
     fn values_keep_spaces_and_equals_signs() {
         let report = Report::parse("schema=1\nroot_mount=/mnt/my disk=x").unwrap();
         assert_eq!(report.text("root_mount").unwrap(), "/mnt/my disk=x");
+    }
+
+    /// What the script says with this `ip` and this cloud-init file, on a machine with `eth0` as the way out.
+    fn addresses_from(shown: &str, cloud_init: &str) -> (Option<Vec<IpAddr>>, Option<Vec<IpAddr>>) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, contents: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, contents).unwrap();
+            path.display().to_string()
+        };
+        let script = include_str!("../../ops/provision/health/reboot-required.sh")
+            .replace("/proc/uptime", &file("uptime", "3600.00 7200.00\n"))
+            .replace(
+                "/run/cloud-init/instance-data.json",
+                &file("instance-data.json", cloud_init),
+            );
+        let shown = file("shown", shown);
+        let ip = format!(
+            r#"ip() {{
+                case $3 in
+                route) echo 'default via 192.0.2.1 dev eth0 proto static metric 100' ;;
+                *) if [[ $2 == -4 ]]; then grep ' inet ' '{shown}'; else grep ' inet6 ' '{shown}'; fi || [[ $? == 1 ]] ;;
+                esac
+            }}"#
+        );
+        let output = std::process::Command::new("bash")
+            .args(["-c", &format!("{ip}\n{script}")])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let reboot = Reboot::parse(&String::from_utf8(output.stdout).unwrap()).unwrap();
+        (reboot.public_ipv4, reboot.public_ipv6)
+    }
+
+    #[test]
+    fn the_script_names_the_public_addresses_that_stay() {
+        let ips = |list: &[&str]| Some(list.iter().map(|ip| ip.parse().unwrap()).collect::<Vec<IpAddr>>());
+        let shown = "\
+3: eth1    inet 203.0.113.77/32 scope global eth1\\       valid_lft forever preferred_lft forever
+2: eth0    inet 203.0.113.10/24 metric 100 brd 203.0.113.255 scope global dynamic eth0\\       valid_lft 80000sec
+2: eth0    inet 10.0.0.5/16 brd 10.0.255.255 scope global eth0\\       valid_lft forever preferred_lft forever
+4: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0\\       valid_lft forever
+5: wg0    inet 100.64.0.9/32 scope global wg0\\       valid_lft forever preferred_lft forever
+3: eth1    inet6 2001:db8:1::7/64 scope global \\       valid_lft forever preferred_lft forever
+2: eth0    inet6 2001:db8::aaaa/64 scope global temporary dynamic \\       valid_lft 80000sec preferred_lft 1000sec
+2: eth0    inet6 2001:db8::bbbb/64 scope global deprecated dynamic mngtmpaddr \\       valid_lft 80000sec
+2: eth0    inet6 2001:db8::cccc/64 scope global tentative \\       valid_lft forever preferred_lft forever
+2: eth0    inet6 fd00::5/64 scope global \\       valid_lft forever preferred_lft forever
+2: eth0    inet6 2001:db8::10/64 scope global dynamic mngtmpaddr noprefixroute \\       valid_lft 80000sec
+";
+        assert_eq!(
+            addresses_from(shown, "{}"),
+            (
+                ips(&["203.0.113.10", "203.0.113.77"]),
+                ips(&["2001:db8::10", "2001:db8:1::7"])
+            )
+        );
+
+        // Behind NAT only the provider knows the address, and without it there is none to show.
+        let private =
+            "2: eth0    inet 172.31.5.9/20 brd 172.31.15.255 scope global dynamic eth0\\       valid_lft 3000sec\n";
+        let cloud = "{\n \"ds\": {\n  \"meta_data\": {\n   \"local-ipv4\": \"172.31.5.9\",\n   \"public-ipv4\": \"203.0.113.44\",\n   \"x\": 1\n  }\n }\n}\n";
+        assert_eq!(addresses_from(private, cloud), (ips(&["203.0.113.44"]), ips(&[])));
+        assert_eq!(addresses_from(private, "{}"), (ips(&[]), ips(&[])));
+    }
+
+    #[test]
+    fn odd_addresses_in_a_report_are_not_known() {
+        let list = |v4: &str, v6: &str| {
+            let text = format!(
+                "schema=1\nreboot_required=0\nreboot_required_packages=\nreboot_required_since=0\nkernel_running=6.8\n\
+                 updates_pending=0\nsecurity_updates_pending=0\nservices_need_restart=0\nuptime_seconds=1\n\
+                 public_ipv4={v4}\npublic_ipv6={v6}\n"
+            );
+            let reboot = Reboot::parse(&text).unwrap();
+            (reboot.public_ipv4, reboot.public_ipv6)
+        };
+        assert_eq!(list("-1", "-1"), (None, None));
+        assert_eq!(list("10.0.0.4", "fd00::1"), (None, None));
+        assert_eq!(list("2001:db8::1", "203.0.113.1"), (None, None));
+        assert_eq!(list("$(reboot)", "::ffff:203.0.113.1,64:ff9b::1"), (None, None));
+        assert_eq!(list("", ""), (Some(vec![]), Some(vec![])));
+        assert_eq!(
+            list("10.0.0.4,203.0.113.1", "fe80::1,2001:db8::1"),
+            (
+                Some(vec!["203.0.113.1".parse().unwrap()]),
+                Some(vec!["2001:db8::1".parse().unwrap()])
+            )
+        );
+        let old = Reboot::parse(
+            "schema=1\nreboot_required=0\nreboot_required_packages=\nreboot_required_since=0\nkernel_running=6.8\n\
+             updates_pending=0\nsecurity_updates_pending=0\nservices_need_restart=0\nuptime_seconds=1",
+        )
+        .unwrap();
+        assert_eq!(old.public_ipv6, None);
     }
 
     #[test]

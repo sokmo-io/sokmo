@@ -4,7 +4,7 @@ import { SshAccessCard } from './SshAccessCard';
 import Create from '@/pages/Sites/Create';
 import Show from '@/pages/Sites/Show';
 import { DatabasePanel } from '@/pages/Sites/Database';
-import { DnsAnswer, RepositoryRows, temporaryAddress, workflowFile } from './SiteSource';
+import { DnsAnswer, RepositoryRows, temporaryAddress, workflowFile, RecordsToAdd, type Answer } from './SiteSource';
 import type { Detection } from '@/lib/findings';
 import { PhpVersions } from './RepositoryFindings';
 
@@ -265,12 +265,28 @@ it('fills both release templates and respects Go command paths and binary overri
     expect(workflowFile({ ...input, runtime: 'go', binary_name: 'unsafe\nname' })).toBe('');
 });
 it('shows the observed records, the exact record to copy and the temporary hostname', () => {
-    const record = { name: 'app.test', record_type: 'A' as const, value: server.ip_address, addresses: ['192.0.2.1'] };
-    expect(temporaryAddress(record.value)).toBe('203-0-113-8.sslip.io');
-    const view = (status: 'missing' | 'elsewhere' | 'matches') => render(<DnsAnswer answer={{ ...record, status }} />);
-    expect(view('missing')).toMatch(/No record yet.*?>A<.*?app.test.*?203.0.113.8.*?Copy/s);
-    expect(view('elsewhere')).toContain('Points elsewhere (192.0.2.1)');
-    expect(view('matches')).toMatch(/Points to 203.0.113.8.*?>A<.*?app.test.*?Copy/s);
+    expect(temporaryAddress(server.ip_address)).toBe('203-0-113-8.sslip.io');
+    const a = { record_type: 'A' as const, value: server.ip_address, optional: false, found: false };
+    const answer = { name: 'app.test', addresses: [], records: [a], wrong: [], advice: null };
+    const view = (changes: Partial<Answer>) =>
+        render(<DnsAnswer answer={{ ...answer, status: 'missing', ...changes }} />);
+    expect(view({})).toMatch(/No record yet.*?>A<.*?app.test.*?203.0.113.8.*?Copy/s);
+    expect(view({})).not.toContain('Optional');
+    expect(view({ status: 'elsewhere', advice: 'The A record points to 192.0.2.1.' })).toContain('points to 192.0.2.1');
+    expect(view({ status: 'matches', addresses: [server.ip_address] })).toMatch(
+        /Points to 203.0.113.8.*?>A<.*?app.test.*?Copy/s,
+    );
+});
+
+it('shows the IPv6 record second, as optional, and says which record is there', () => {
+    const records = [
+        { record_type: 'A' as const, value: server.ip_address, optional: false, found: true },
+        { record_type: 'AAAA' as const, value: '2001:db8::8', optional: true, found: false },
+    ];
+    const html = render(<RecordsToAdd name="app.test" records={records} />);
+    expect(html).toMatch(
+        />A<.*?203.0.113.8.*?there already.*?Copy the A record.*?>AAAA<.*?2001:db8::8.*?Optional.*?IPv6.*?Copy the AAAA record/s,
+    );
 });
 
 it('summarises the available user on the selected server', () => {

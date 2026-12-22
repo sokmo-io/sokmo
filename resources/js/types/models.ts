@@ -224,6 +224,10 @@ export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
     droplet?: DropletDetail;
     /** Only present for owners who can install a key before setup. */
     root_key_choices?: { id: PublicId; name: string; fingerprint: string; on_root: boolean }[];
+    /** The public address of the other family, IPv6 beside IPv4 or IPv4 beside IPv6. */
+    second_ip_address?: string | null;
+    /** Whether the panel gets an answer there; null when it cannot tell. */
+    second_ip_answers?: boolean | null;
     connection?: {
         found_keys?: FoundRootKey[];
         expires_at: string;
@@ -411,13 +415,30 @@ export interface SiteDomains {
     };
 }
 
-/** What a visitor of one domain meets now, and the DNS record it needs. */
-export interface DomainCheck {
-    name: string;
-    state: 'waiting' | 'elsewhere' | 'proxied' | 'certificate' | 'refused' | 'live' | 'unknown';
-    addresses: string[];
+/** A DNS record that leads a name to the server. */
+export interface RecordFor {
     record_type: 'A' | 'AAAA';
     value: string;
+    /** The name works without it. */
+    optional: boolean;
+    /** The name has it already. */
+    found: boolean;
+}
+
+/** What the DNS says about a name, and what it should say. */
+export interface DnsFacts {
+    name: string;
+    addresses: string[];
+    /** The records to add; every visitor needs the first. */
+    records: RecordFor[];
+    wrong: { record_type: 'A' | 'AAAA'; address: string }[];
+    /** Which records to change, when some lead somewhere else. */
+    advice: string | null;
+}
+
+/** What a visitor of one domain meets now, and the DNS records it needs. */
+export interface DomainCheck extends DnsFacts {
+    state: 'waiting' | 'elsewhere' | 'proxied' | 'certificate' | 'refused' | 'live' | 'unknown';
 }
 
 export interface DeploymentRow {
@@ -917,6 +938,8 @@ export interface StatusPageDomain {
 export interface DnsTarget {
     host: string | null;
     addresses: string[];
+    /** Where the domain led at the last check that is not this panel. */
+    wrong: string[];
 }
 
 export interface StatusPageDetail extends Omit<StatusPageRow, 'sites'> {

@@ -11,7 +11,7 @@ use laravel::prelude::*;
 use laravel::stream::TryStreamExt;
 use laravel::time::Timestamp;
 use laravel::validation::invalid;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use tokio::time::timeout;
@@ -161,22 +161,18 @@ pub async fn may_have_certificate(domain: &str) -> laravel::Result<bool> {
 }
 
 /// What a page's DNS record can name to reach this panel.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Target {
     /// The panel's own name, when it leads to a public address.
     pub host: Option<String>,
     pub addresses: Vec<IpAddr>,
     /// Addresses that are right too, such as the one the panel sends from.
-    #[serde(skip)]
     others: Vec<IpAddr>,
 }
 
 impl Target {
-    fn is_reached_by(&self, found: &[IpAddr]) -> bool {
-        !found.is_empty()
-            && found
-                .iter()
-                .all(|address| self.addresses.contains(address) || self.others.contains(address))
+    pub fn known(&self) -> dns::Addresses {
+        dns::Addresses::new(self.addresses.clone(), self.others.clone())
     }
 }
 
@@ -248,7 +244,7 @@ pub async fn inspect(page_id: u64, dns: &dyn dns::Resolver, http: &public_http::
 
     let state = if found.is_empty() {
         DomainState::Missing
-    } else if target.is_reached_by(&found) {
+    } else if target.known().reached_by(&found) {
         DomainState::Ready
     } else if page.published && reaches_panel(http, "http", domain, HTTP).await {
         DomainState::Proxied

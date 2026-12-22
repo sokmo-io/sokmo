@@ -1183,6 +1183,54 @@ async fn each_token_has_its_own_request_limit(app: Application) -> laravel::Resu
 }
 
 #[laravel::test]
+async fn dns_status_names_the_records_of_both_addresses(app: Application) -> laravel::Result<()> {
+    struct OneOldRecord;
+    #[async_trait::async_trait]
+    impl app::services::dns::Resolver for OneOldRecord {
+        async fn addresses(&self, _: &str) -> laravel::Result<Vec<std::net::IpAddr>> {
+            Ok(vec!["203.0.113.8".parse()?, "2001:db8::9".parse()?])
+        }
+    }
+    app.swap_as(std::sync::Arc::new(OneOldRecord) as std::sync::Arc<dyn app::services::dns::Resolver>);
+    let (user, team) = support::owner().await?;
+    let mut server = Server::factory().recycle(&team).create().await?;
+    update!(server {
+        ip_address: "203.0.113.8".parse::<std::net::IpAddr>()?,
+        second_ip_address: Some("2001:db8::8".parse::<std::net::IpAddr>()?),
+        second_ip_answers: Some(true)
+    })
+    .await?;
+    let token = AccessToken::issue(&user, "dns", TokenScope::Read).await?;
+    let send = async |tool, args| {
+        let body = mcp(&app, Some(&token.plain_text), call(tool, args)).await.json();
+        body["result"]["structuredContent"].clone()
+    };
+    assert_eq!(
+        send(
+            "dns_status",
+            json!({ "server_id": server.id, "domain": "shop.example.com" })
+        )
+        .await,
+        json!({
+            "addresses": ["203.0.113.8", "2001:db8::9"],
+            "status": "elsewhere",
+            "record_type": "A",
+            "name": "shop.example.com",
+            "value": "203.0.113.8",
+            "records": [
+                { "record_type": "A", "value": "203.0.113.8", "optional": false, "found": true },
+                { "record_type": "AAAA", "value": "2001:db8::8", "optional": true, "found": false },
+            ],
+            "wrong": [{ "record_type": "AAAA", "address": "2001:db8::9" }],
+            "advice": "The AAAA record points to 2001:db8::9. Change it to 2001:db8::8 or remove it.",
+        })
+    );
+    let servers = send("list_servers", json!({})).await;
+    assert_eq!(servers["servers"][0]["second_ip_address"], "2001:db8::8");
+    Ok(())
+}
+
+#[laravel::test]
 async fn server_metrics_uses_only_stored_team_measurements(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);
     let (user, team) = support::owner().await?;

@@ -587,7 +587,20 @@ async fn the_panel_shows_the_record_and_the_address_in_use(app: Application) -> 
         .load_deferred_props()
         .await
         .equals("record.host", PANEL)
-        .equals("record.addresses", json!(["203.0.113.7"]));
+        .equals("record.addresses", json!(["203.0.113.7"]))
+        .equals("record.wrong", json!([]));
+    update!(page {
+        domain_state: DomainState::Elsewhere,
+        domain_addresses: vec![PANEL_IP, OTHER_IP]
+    })
+    .await?;
+    app.get(&url)
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .load_deferred_props()
+        .await
+        .equals("record.wrong", json!([OTHER_IP]));
     update!(page {
         domain_state: DomainState::Ready,
         domain_live_at: laravel::now().timestamp()

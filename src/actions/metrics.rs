@@ -126,6 +126,13 @@ pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> la
         tracing::error!(server_id = server.id, %error, "could not record metric alerts");
     }
 
+    // Last, because an address that does not answer takes a few seconds.
+    if let Some(report) = &reboot
+        && let Err(error) = Box::pin(actions::server_addresses::follow(server, report, remote)).await
+    {
+        tracing::warn!(server_id = server.id, %error, "could not check the second address");
+    }
+
     let upkeep = ServerUpkeep { server_id: server.id };
     if let Err(error) = upkeep.dispatch().await {
         tracing::warn!(server_id = server.id, %error, "could not queue server upkeep");

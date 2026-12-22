@@ -87,6 +87,10 @@ impl Remote for FakeServer {
     async fn panel_online(&self) -> bool {
         true
     }
+
+    async fn answers_outside(&self, _: std::net::IpAddr) -> Option<bool> {
+        None
+    }
 }
 
 impl FakeServer {

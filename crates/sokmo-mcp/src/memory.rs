@@ -232,12 +232,21 @@ impl PanelApi for InMemoryPanel {
             .find(|s| s.id == server_id)
             .ok_or_else(|| PanelError::NotFound("Unknown server".into()))?;
         let value: std::net::IpAddr = server.ip_address.parse().map_err(PanelError::internal)?;
+        let record_type = if value.is_ipv4() { "A" } else { "AAAA" };
         Ok(crate::DnsStatus {
             addresses: vec![],
             status: "missing".into(),
             name: domain.into(),
             value,
-            record_type: if value.is_ipv4() { "A" } else { "AAAA" }.into(),
+            record_type: record_type.into(),
+            records: vec![crate::DnsRecord {
+                record_type: record_type.into(),
+                value,
+                optional: false,
+                found: false,
+            }],
+            wrong: vec![],
+            advice: None,
         })
     }
     async fn create_site(&self, _: &Caller, _: crate::NewSite) -> Result<crate::SiteCreated, PanelError> {

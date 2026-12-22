@@ -609,6 +609,65 @@ async fn a_changed_host_key_consumes_the_retry_and_preserves_the_pin(app: Applic
 }
 
 #[laravel::test(app=panel)]
+async fn the_second_address_comes_from_the_report_and_goes_with_an_edit(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    for (source, reported, second) in [
+        ("203.0.113.4", json!("2001:db8::1"), Some("2001:db8::1")),
+        ("2001:db8::1", json!("2001:db8::1"), Some("203.0.113.4")),
+        ("203.0.113.4", Value::Null, None),
+    ] {
+        let (user, _) = support::owner().await?;
+        let (server, url) = command(&app, &user).await?;
+        let mut body = report();
+        body["ipv6"] = reported;
+        body["root_login"] = json!(false);
+        body["installed"] = json!(false);
+        app.post(format!("{url}/report"))
+            .header("x-forwarded-for", source)
+            .header("x-forwarded-proto", "https")
+            .json(body)
+            .await
+            .assert_ok();
+        let mut saved = Server::find_or_fail(server.id).await?;
+        assert_eq!(saved.ip_address, source.parse::<std::net::IpAddr>()?);
+        assert_eq!(saved.second_ip_address, second.map(|ip| ip.parse().unwrap()));
+        assert_eq!(saved.second_ip_answers, None);
+        let Some(second) = second else { continue };
+
+        // Edited to the other one, the two are not the same.
+        update!(saved {
+            second_ip_answers: Some(true),
+            second_ip_checked_at: laravel::now().timestamp()
+        })
+        .await?;
+        let edit = async |address: &str| {
+            app.put(format!("/servers/{}", server.public_id))
+                .acting_as(&user)
+                .form([("name", "node"), ("ip_address", address), ("ssh_port", "22")])
+                .await
+                .assert_redirect();
+            Server::find_or_fail(server.id).await
+        };
+        let same = edit(source).await?;
+        assert_eq!(
+            (same.second_ip_address, same.second_ip_answers),
+            (saved.second_ip_address, Some(true))
+        );
+        let other = edit(second).await?;
+        assert_eq!(other.ip_address, second.parse::<std::net::IpAddr>()?);
+        assert_eq!(
+            (
+                other.second_ip_address,
+                other.second_ip_answers,
+                other.second_ip_checked_at
+            ),
+            (None, None, None)
+        );
+    }
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
 async fn manual_connection_keeps_the_draft_key_and_revokes_the_command(app: Application) -> laravel::Result<()> {
     let (user, _) = support::owner().await?;
     let (server, url) = command(&app, &user).await?;

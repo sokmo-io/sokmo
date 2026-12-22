@@ -11,6 +11,7 @@
 //! Every login uses strict checking against a private, per-server known_hosts file.
 
 use std::io::Write;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -82,6 +83,10 @@ pub trait Remote: Send + Sync {
 
     /// Whether the panel's own network works, so a cut line at the panel is not blamed on its servers.
     async fn panel_online(&self) -> bool;
+
+    /// Whether a server's address answers from here, on the ports a site uses. `None` when the panel
+    /// cannot tell, because its own network does not carry that kind of address.
+    async fn answers_outside(&self, address: IpAddr) -> Option<bool>;
 }
 
 /// The production remote: the system `ssh` binary and HTTPS health checks.
@@ -211,6 +216,19 @@ impl Remote for SshRemote {
     async fn panel_online(&self) -> bool {
         any_answers(&laravel::config().section::<Sokmo>().network_check).await
     }
+
+    async fn answers_outside(&self, address: IpAddr) -> Option<bool> {
+        for port in [443, 80] {
+            if reaches(SocketAddr::new(address, port)).await {
+                return Some(true);
+            }
+        }
+        // The same silence comes from a panel without IPv6, so something else has to answer over it.
+        let config = laravel::config();
+        family_works(&config.section::<Sokmo>().network_check, address.is_ipv6())
+            .await
+            .then_some(false)
+    }
 }
 
 /// Whether any `host:port` in the list accepts a connection. An empty list turns the check off.
@@ -221,6 +239,32 @@ async fn any_answers(hosts: &str) -> bool {
     }
     for host in hosts {
         if let Ok(Ok(_)) = tokio::time::timeout(NETWORK_CHECK_TIMEOUT, tokio::net::TcpStream::connect(host)).await {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a machine is there. One that refuses the port answers too: the web server opens its ports
+/// with the first site, and a firewall in between stays silent.
+async fn reaches(address: SocketAddr) -> bool {
+    match tokio::time::timeout(NETWORK_CHECK_TIMEOUT, tokio::net::TcpStream::connect(address)).await {
+        Ok(Ok(_)) => true,
+        Ok(Err(error)) => error.kind() == std::io::ErrorKind::ConnectionRefused,
+        Err(_) => false,
+    }
+}
+
+/// Whether one of the `host:port` in the list answers over IPv6, or over IPv4.
+async fn family_works(hosts: &str, v6: bool) -> bool {
+    for host in hosts.split([',', ' ']).filter(|host| !host.is_empty()) {
+        let Ok(Ok(found)) = tokio::time::timeout(NETWORK_CHECK_TIMEOUT, tokio::net::lookup_host(host)).await else {
+            continue;
+        };
+        let Some(address) = found.into_iter().find(|address| address.is_ipv6() == v6) else {
+            continue;
+        };
+        if reaches(address).await {
             return true;
         }
     }
@@ -273,6 +317,23 @@ mod tests {
             known_hosts_line(&target, required_host_key(Some(&key)).unwrap()),
             format!("[2001:db8::1]:2222 {key}\n")
         );
+    }
+
+    #[tokio::test]
+    async fn a_silent_address_counts_only_where_its_family_works() {
+        let open = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let open_at = open.local_addr().unwrap();
+        let closed_at = {
+            let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            closed.local_addr().unwrap()
+        };
+        assert!(reaches(open_at).await);
+        // A web server without sites refuses, and that is an answer too.
+        assert!(reaches(closed_at).await);
+        assert!(family_works(&format!("nothing.invalid:443, {open_at}"), false).await);
+        for (hosts, v6) in [(open_at.to_string(), true), (String::new(), false)] {
+            assert!(!family_works(&hosts, v6).await, "{hosts}");
+        }
     }
 
     #[tokio::test]

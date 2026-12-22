@@ -142,6 +142,9 @@ struct ServerDetail {
     id: Uuid,
     name: String,
     ip_address: IpAddr,
+    second_ip_address: Option<IpAddr>,
+    /// `null` when the panel cannot tell.
+    second_ip_answers: Option<bool>,
     ssh_port: i32,
     provider: Provider,
     role: ServerRole,
@@ -388,6 +391,16 @@ pub async fn update(
             role,
             private_ip_address: current
                 .private_ip_address
+                .filter(|_| current.ip_address == input.ip_address),
+            // Another address can be another machine. The server names its second one again.
+            second_ip_address: current
+                .second_ip_address
+                .filter(|_| current.ip_address == input.ip_address),
+            second_ip_answers: current
+                .second_ip_answers
+                .filter(|_| current.ip_address == input.ip_address),
+            second_ip_checked_at: current
+                .second_ip_checked_at
                 .filter(|_| current.ip_address == input.ip_address),
             provider: input.provider.unwrap_or(current.provider),
             ip_address: input.ip_address,
@@ -730,6 +743,8 @@ impl ServerDetail {
             id: server.public_id,
             name: server.name,
             ip_address: server.ip_address,
+            second_ip_address: server.second_ip_address,
+            second_ip_answers: server.second_ip_answers,
             ssh_port: server.ssh_port,
             provider: server.provider,
             role: server.role,

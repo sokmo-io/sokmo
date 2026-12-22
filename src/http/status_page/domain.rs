@@ -5,9 +5,9 @@ use std::net::IpAddr;
 use laravel::cache;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-use crate::actions::status_domains;
+use crate::actions::status_domains::{self, Target};
 use crate::models::{DomainState, StatusPage};
 use crate::services::dns::Resolver;
 
@@ -37,29 +37,39 @@ impl DomainView {
 }
 
 /// What a DNS record has to name to reach this panel.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize)]
 pub struct Record {
     host: Option<String>,
     addresses: Vec<IpAddr>,
+    /// Where the domain led at the last check that is not this panel.
+    wrong: Vec<IpAddr>,
 }
 
-pub async fn record() -> laravel::Result<Record> {
+/// `found` is where the domain pointed at the last check.
+pub async fn record(found: Vec<IpAddr>) -> laravel::Result<Record> {
+    let target = target().await?;
+    Ok(Record {
+        wrong: target
+            .known()
+            .wrong(&found)
+            .into_iter()
+            .map(|record| record.address)
+            .collect(),
+        host: target.host,
+        addresses: target.addresses,
+    })
+}
+
+async fn target() -> laravel::Result<Target> {
     const KEY: &str = "status-page-record";
     let store = cache::store("memory")?;
-    if let Some(kept) = store.get::<Record>(KEY).await? {
+    if let Some(kept) = store.get::<Target>(KEY).await? {
         return Ok(kept);
     }
     let dns = laravel::resolve::<dyn Resolver>().await?;
     let Some(target) = status_domains::target(&*dns).await else {
-        return Ok(Record {
-            host: None,
-            addresses: Vec::new(),
-        });
+        return Ok(Target::default());
     };
-    let record = Record {
-        host: target.host,
-        addresses: target.addresses,
-    };
-    store.put(KEY, &record, 5.minutes()).await?;
-    Ok(record)
+    store.put(KEY, &target, 5.minutes()).await?;
+    Ok(target)
 }

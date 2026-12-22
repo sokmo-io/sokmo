@@ -271,7 +271,7 @@ function DomainCard({
         <Card as="section" aria-labelledby="domain-title">
             <CardHeader id="domain-title" title="Own domain" description={domain.name} />
             <div className="flex flex-col gap-4 px-4 pt-1 pb-4">
-                <DomainStatus domain={domain} published={page.published}>
+                <DomainStatus domain={domain} published={page.published} record={record}>
                     {canManage && (
                         <Button variant="default" size="sm" onClick={check} loading={checking} loadingText="Checking…">
                             Check now

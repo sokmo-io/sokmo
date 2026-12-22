@@ -285,6 +285,12 @@ function sentence(entry: AuditEntry): string {
     if (entry.action === 'project.renamed' && entry.meta?.previous_name) {
         return `renamed the project ${entry.meta.previous_name} to ${target}.`;
     }
+    if (entry.action === 'server.address') {
+        const { from, to } = entry.meta ?? {};
+        return to
+            ? `saw the second address of ${target} change from ${from} to ${to}.`
+            : `saw that ${target} no longer has the address ${from}.`;
+    }
     if (entry.meta?.from && entry.meta.to) {
         const { from, to } = entry.meta;
         if (entry.action === 'site.branch') return `changed the branch of ${target} from ${from} to ${to}.`;

@@ -1,4 +1,5 @@
 use super::droplets::{self, Reporter};
+use super::server_addresses;
 use crate::models::{
     AccessToken, ActorType, AuditLog, ConnectToken, Droplet, DropletState, POSTGRES_DEFAULT, Project, Provider, Server,
     ServerRole, ServerStatus, SshKey, Team, TeamRole, User, parse_public_key,
@@ -606,6 +607,8 @@ pub(crate) async fn record(
     } else {
         v4.or(v6).unwrap_or(server.ip_address)
     };
+    let second = server_addresses::beside(ip, v4, v6);
+    let tried = second.is_some() && second == server.second_ip_address;
     let port = i32::from(report.ports.first().copied().unwrap_or(22));
     let name = if token.use_hostname {
         let name = report.hostname.to_ascii_lowercase().replace(['.', '_'], "-");
@@ -647,6 +650,9 @@ pub(crate) async fn record(
         name: &name,
         provider: report.provider_for(server.provider, token.detect_provider),
         ip_address: ip,
+        second_ip_address: second,
+        second_ip_answers: server.second_ip_answers.filter(|_| tried),
+        second_ip_checked_at: server.second_ip_checked_at.filter(|_| tried),
         private_ip_address: report.private_ipv4.map(IpAddr::V4),
         ssh_port: port,
         verified_root_keys: Vec::<String>::new(),

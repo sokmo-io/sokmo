@@ -167,7 +167,7 @@ function OwnDomain({
                     />
                 )}
             </Field>
-            {same && <DomainStatus domain={saved} published={published} />}
+            {same && <DomainStatus domain={saved} published={published} record={record} />}
             {isDomain(domain) && !(same && saved.state === 'ready') && (
                 <DomainSteps domain={domain} record={record}>
                     {same

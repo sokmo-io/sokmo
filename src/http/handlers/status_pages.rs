@@ -419,7 +419,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, status_page: StatusP
         headline: status_report::headline(&states),
         sites,
     };
-    let has_domain = page.domain.is_some();
+    let found = page.domain.is_some().then_some(status_page.domain_addresses.0);
     Ok(inertia::render(
         "StatusPages/Show",
         props! {
@@ -428,7 +428,10 @@ pub async fn show(Authenticated(user): Authenticated<User>, status_page: StatusP
             new_sites,
             can_manage,
             can_deploy,
-            record => inertia::defer(async move || if has_domain { domain::record().await.map(Some) } else { Ok(None) }),
+            record => inertia::defer(async move || match found {
+                Some(found) => domain::record(found).await.map(Some),
+                None => Ok(None),
+            }),
         },
     ))
 }
@@ -510,6 +513,7 @@ pub async fn edit(Authenticated(user): Authenticated<User>, status_page: StatusP
     let team_id = status_page.team_id;
     let new_sites = new_sites(&status_page).await?;
     let domain_status = DomainView::new(&status_page);
+    let found = status_page.domain_addresses.0.clone();
     let page = SavedPage {
         look: Look::from(&status_page),
         images,
@@ -531,7 +535,7 @@ pub async fn edit(Authenticated(user): Authenticated<User>, status_page: StatusP
             address => address()?,
             sites => site_options(team_id).await?,
             new_sites,
-            record => inertia::defer(domain::record),
+            record => inertia::defer(async move || domain::record(found).await),
         },
     ))
 }

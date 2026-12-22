@@ -302,7 +302,11 @@ const logo: StatusPageImage = {
     clear_on_dark: false,
 };
 
-const target: DnsTarget = { host: 'panel.example.com', addresses: ['203.0.113.7', '2001:db8::7'] };
+const target: DnsTarget = {
+    host: 'panel.example.com',
+    addresses: ['203.0.113.7', '2001:db8::7'],
+    wrong: ['203.0.113.99'],
+};
 
 const status: StatusPageDomain = {
     name: 'status.example.com',
@@ -548,7 +552,12 @@ it('says what the panel sees of a domain and what to do', () => {
         [{ state: 'waiting', checked_at: null }, {}, 'Looking it up'],
         [{ state: 'waiting' }, {}, 'No answer from the DNS'],
         [{ state: 'missing' }, {}, 'Not found yet'],
-        [{ state: 'elsewhere', addresses: ['203.0.113.99'] }, {}, 'leads to 203.0.113.99'],
+        [{ state: 'elsewhere', addresses: ['203.0.113.99'] }, {}, 'turn the proxy off'],
+        [
+            { state: 'elsewhere', addresses: ['203.0.113.7', '203.0.113.99'] },
+            {},
+            'leads to 203.0.113.99. Change or remove it.',
+        ],
         [{ state: 'proxied' }, {}, 'Behind a proxy'],
         [{ state: 'ready' }, { published: false }, 'when you publish the page'],
         [{ state: 'ready', https_since: '2026-12-22T01:00:00Z' }, {}, 'sets up HTTPS now'],

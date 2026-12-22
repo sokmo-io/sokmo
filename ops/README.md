@@ -259,6 +259,7 @@ Output contract, the same for all three:
 | `uptime_seconds` | Whole seconds since boot |
 | `os_version` | The Ubuntu release, such as `26.04`; empty when unknown. Agents before 0.14.0 do not print it |
 | `region` | The provider's code of the place the server stands in, such as `fsn1-dc14` or `sgp1`, as cloud-init wrote it down at the first boot; empty when unknown. Agents before 0.14.0 do not print it |
+| `public_ipv4`, `public_ipv6` | The server's public addresses of that family, comma-separated, at most 8, those on the default route first. Temporary, deprecated and unconfirmed ones are left out. Empty when it sees none, `-1` when unknown. Behind NAT `public_ipv4` is what the provider told cloud-init, or empty; never the private address. The panel keeps the one of the family it does not connect over, checks it again itself, and goes on without these keys when a server does not print them |
 
 Example:
 
@@ -275,6 +276,8 @@ services_need_restart=2
 uptime_seconds=1209600
 os_version=24.04
 region=fsn1-dc14
+public_ipv4=203.0.113.10
+public_ipv6=2001:db8::10
 ```
 
 Suggested panel thresholds (gap 2 of `docs/research/competitors-oss.md`): warn at `root_used_percent` ≥ 80 or `root_inodes_used_percent` ≥ 80, alert at ≥ 90 or `root_free_bytes` under 1 GB (a deploy unpacks a release and keeps five).

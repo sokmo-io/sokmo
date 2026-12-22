@@ -90,8 +90,8 @@ pub async fn index(
     if let Some(name) = only.name {
         names.retain(|known| *known == name);
     }
-    let server = Server::find_or_fail(site.server_id).await?.ip_address;
-    let seen = Box::pin(site_domains::check_all(&site, names, server, &*dns, &http, &*remote)).await?;
+    let server = Server::find_or_fail(site.server_id).await?.public_addresses();
+    let seen = Box::pin(site_domains::check_all(&site, names, &server, &*dns, &http, &*remote)).await?;
     Ok(Json(seen))
 }
 

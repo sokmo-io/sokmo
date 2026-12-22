@@ -93,6 +93,9 @@ pub struct FakeRemote {
     pub refuse: Option<String>,
     pub connect_delay: Option<std::time::Duration>,
     pub panel_offline: bool,
+    /// What the panel sees of a server's second address, and which ones it tried.
+    pub answers: Option<bool>,
+    pub tried: std::sync::Arc<std::sync::Mutex<Vec<std::net::IpAddr>>>,
     pub connections: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     paused: Option<std::sync::Arc<PausedCommand>>,
 }
@@ -105,6 +108,8 @@ impl FakeRemote {
             refuse: None,
             connect_delay: None,
             panel_offline: false,
+            answers: Some(true),
+            tried: Default::default(),
             connections: Default::default(),
             paused: None,
         }
@@ -188,6 +193,15 @@ impl app::services::remote::Remote for FakeRemote {
 
     async fn panel_online(&self) -> bool {
         !self.panel_offline
+    }
+
+    async fn answers_outside(&self, address: std::net::IpAddr) -> Option<bool> {
+        assert!(
+            !laravel::db::in_transaction().unwrap(),
+            "network check inside a transaction"
+        );
+        self.tried.lock().unwrap().push(address);
+        self.answers
     }
 }
 

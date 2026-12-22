@@ -1,4 +1,4 @@
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -62,16 +62,170 @@ fn no_records(error: &std::io::Error) -> bool {
     .any(|reason| message.contains(reason))
 }
 
-#[derive(Serialize)]
+/// The public addresses of one machine, as DNS records can name them.
+#[derive(Clone, Debug, Default)]
+pub struct Addresses {
+    /// The records to add. Every visitor needs the first; the others are optional.
+    offered: Vec<IpAddr>,
+    /// Right in a record too, but not suggested.
+    accepted: Vec<IpAddr>,
+}
+
+impl Addresses {
+    /// IPv4 comes first: not every visitor has IPv6.
+    pub fn new(mut offered: Vec<IpAddr>, accepted: Vec<IpAddr>) -> Self {
+        offered.sort_by_key(IpAddr::is_ipv6);
+        Self { offered, accepted }
+    }
+
+    fn has(&self, address: &IpAddr) -> bool {
+        self.offered.contains(address) || self.accepted.contains(address)
+    }
+
+    /// Whether a name with the addresses `found` leads here and nowhere else.
+    pub fn reached_by(&self, found: &[IpAddr]) -> bool {
+        !found.is_empty() && found.iter().all(|address| self.has(address))
+    }
+
+    /// Those of `found` that lead somewhere else.
+    pub fn wrong(&self, found: &[IpAddr]) -> Vec<WrongRecord> {
+        found
+            .iter()
+            .filter(|address| !self.has(address))
+            .map(|address| WrongRecord {
+                record_type: record_type(address),
+                address: *address,
+            })
+            .collect()
+    }
+
+    /// Which records to change, in words. `None` when there are none, or all are right.
+    pub fn advice(&self, found: &[IpAddr]) -> Option<String> {
+        if self.offered.is_empty() || found.is_empty() || self.reached_by(found) {
+            return None;
+        }
+        let mut words = Vec::new();
+        for v6 in [false, true] {
+            let (right, wrong): (Vec<IpAddr>, Vec<IpAddr>) = found
+                .iter()
+                .filter(|address| address.is_ipv6() == v6)
+                .partition(|address| self.has(address));
+            let kind = if v6 { "AAAA" } else { "A" };
+            let wanted = self
+                .offered
+                .iter()
+                .find(|address| address.is_ipv6() == v6 && right.is_empty());
+            let required = wanted == self.offered.first();
+            words.push(match (wrong.as_slice(), wanted) {
+                ([], Some(value)) if required => format!("Add an {kind} record to {value}."),
+                ([], _) => continue,
+                ([one], wanted) => {
+                    let which = if right.is_empty() { "The" } else { "One" };
+                    let change = match wanted {
+                        Some(value) if required => format!("Change it to {value}."),
+                        Some(value) => format!("Change it to {value} or remove it."),
+                        None => "Remove it.".to_owned(),
+                    };
+                    format!("{which} {kind} record points to {one}. {change}")
+                }
+                (many, wanted) => {
+                    let which = if right.is_empty() { "The" } else { "Other" };
+                    let change = match wanted {
+                        Some(value) if required => format!("Replace them with one to {value}."),
+                        Some(value) => format!("Replace them with one to {value} or remove them."),
+                        None => "Remove them.".to_owned(),
+                    };
+                    format!("{which} {kind} records point to {}. {change}", list(many))
+                }
+            });
+        }
+        Some(words.join(" "))
+    }
+}
+
+/// `a`, `a and b` or `a, b and c`.
+fn list(addresses: &[IpAddr]) -> String {
+    let mut words: Vec<String> = addresses.iter().map(ToString::to_string).collect();
+    match words.pop() {
+        Some(last) if !words.is_empty() => format!("{} and {last}", words.join(", ")),
+        last => last.unwrap_or_default(),
+    }
+}
+
+fn record_type(address: &IpAddr) -> &'static str {
+    if address.is_ipv4() { "A" } else { "AAAA" }
+}
+
+/// A record that leads a name to the server.
+#[derive(Clone, Debug, Serialize)]
+pub struct Record {
+    pub record_type: &'static str,
+    pub value: IpAddr,
+    /// The name works without it.
+    pub optional: bool,
+    /// The name has it already.
+    pub found: bool,
+}
+
+/// A record that leads a name somewhere else.
+#[derive(Clone, Debug, Serialize)]
+pub struct WrongRecord {
+    pub record_type: &'static str,
+    pub address: IpAddr,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct DnsStatus {
     pub addresses: Vec<IpAddr>,
     pub status: &'static str,
+    /// The first of `records`.
     pub record_type: &'static str,
     pub name: String,
     pub value: IpAddr,
+    pub records: Vec<Record>,
+    pub wrong: Vec<WrongRecord>,
+    /// Which records to change, when some are wrong.
+    pub advice: Option<String>,
 }
 
-pub async fn status(resolver: &dyn Resolver, domain: &str, value: IpAddr) -> laravel::Result<DnsStatus> {
+impl DnsStatus {
+    pub fn new(name: &str, addresses: Vec<IpAddr>, server: &Addresses) -> Self {
+        let value = server
+            .offered
+            .first()
+            .copied()
+            .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        Self {
+            status: if addresses.is_empty() {
+                "missing"
+            } else if server.reached_by(&addresses) {
+                "matches"
+            } else {
+                "elsewhere"
+            },
+            record_type: record_type(&value),
+            name: name.into(),
+            value,
+            records: server
+                .offered
+                .iter()
+                .enumerate()
+                .map(|(place, address)| Record {
+                    record_type: record_type(address),
+                    value: *address,
+                    optional: place > 0,
+                    found: addresses.contains(address),
+                })
+                .collect(),
+            wrong: server.wrong(&addresses),
+            advice: server.advice(&addresses),
+            addresses,
+        }
+    }
+}
+
+/// Compares the A and AAAA records of `domain` with the addresses of the server.
+pub async fn status(resolver: &dyn Resolver, domain: &str, server: &Addresses) -> laravel::Result<DnsStatus> {
     sokmo_engine::target::validate_domain(domain).map_err(|_| laravel::abort(422))?;
     let mut addresses = tokio::time::timeout(Duration::from_secs(5), resolver.addresses(domain))
         .await
@@ -79,20 +233,7 @@ pub async fn status(resolver: &dyn Resolver, domain: &str, value: IpAddr) -> lar
         .map_err(|_| laravel::abort(502))?;
     addresses.sort_unstable();
     addresses.dedup();
-    let status = if addresses.is_empty() {
-        "missing"
-    } else if addresses == [value] {
-        "matches"
-    } else {
-        "elsewhere"
-    };
-    Ok(DnsStatus {
-        addresses,
-        status,
-        record_type: if value.is_ipv4() { "A" } else { "AAAA" },
-        name: domain.into(),
-        value,
-    })
+    Ok(DnsStatus::new(domain, addresses, server))
 }
 
 #[cfg(test)]
@@ -109,26 +250,89 @@ mod tests {
         }
     }
 
+    fn ips(addresses: &[&str]) -> Vec<IpAddr> {
+        addresses.iter().map(|address| address.parse().unwrap()).collect()
+    }
+
     #[tokio::test]
     async fn duplicate_answers_match_but_stray_addresses_do_not() -> laravel::Result<()> {
         let ip = IpAddr::from([203, 0, 113, 5]);
         let ipv6 = "2001:db8::5".parse()?;
-        let matching = status(&Answers(vec![ip, ip]), "app.test", ip).await?;
+        let server = Addresses::new(vec![ip], vec![]);
+        let matching = status(&Answers(vec![ip, ip]), "app.test", &server).await?;
         assert_eq!(matching.status, "matches");
         assert_eq!(matching.record_type, "A");
         assert_eq!(
-            status(&Answers(vec![ip, ipv6]), "app.test", ip).await?.status,
+            status(&Answers(vec![ip, ipv6]), "app.test", &server).await?.status,
             "elsewhere"
         );
-        let missing = status(&Answers(vec![]), "app.test", ipv6).await?;
+        let missing = status(&Answers(vec![]), "app.test", &Addresses::new(vec![ipv6], vec![])).await?;
         assert_eq!(missing.status, "missing");
         assert_eq!(missing.record_type, "AAAA");
         assert_eq!(missing.value, ipv6);
-        assert!(status(&Answers(vec![]), "bad/path", ip).await.is_err());
+        assert!(status(&Answers(vec![]), "bad/path", &server).await.is_err());
         assert!(no_records(&std::io::Error::other("Name or service not known")));
         assert!(!no_records(&std::io::Error::other(
             "Temporary failure in name resolution"
         )));
         Ok(())
+    }
+
+    #[test]
+    fn the_advice_names_each_wrong_record_and_what_to_do() {
+        let both = Addresses::new(ips(&["2001:db8::5", "203.0.113.5"]), vec![]);
+        let quiet = Addresses::new(ips(&["203.0.113.5"]), ips(&["2001:db8::5"]));
+        let only_v6 = Addresses::new(ips(&["2001:db8::5"]), vec![]);
+        for (server, found, advice) in [
+            (&both, &["203.0.113.5"][..], None),
+            (&both, &["2001:db8::5"], None),
+            (&both, &["203.0.113.5", "2001:db8::5"], None),
+            (&quiet, &["203.0.113.5", "2001:db8::5"], None),
+            (&both, &[], None),
+            (
+                &both,
+                &["203.0.113.5", "2001:db8::9"],
+                Some("The AAAA record points to 2001:db8::9. Change it to 2001:db8::5 or remove it."),
+            ),
+            (
+                &quiet,
+                &["203.0.113.5", "2001:db8::9"],
+                Some("The AAAA record points to 2001:db8::9. Remove it."),
+            ),
+            (
+                &both,
+                &["198.51.100.7", "2001:db8::5"],
+                Some("The A record points to 198.51.100.7. Change it to 203.0.113.5."),
+            ),
+            (
+                &both,
+                &["198.51.100.7", "203.0.113.5"],
+                Some("One A record points to 198.51.100.7. Remove it."),
+            ),
+            (
+                &quiet,
+                &["2001:db8::9"],
+                Some("Add an A record to 203.0.113.5. The AAAA record points to 2001:db8::9. Remove it."),
+            ),
+            (
+                &only_v6,
+                &["198.51.100.7", "2001:db8::9"],
+                Some(
+                    "The A record points to 198.51.100.7. Remove it. \
+                     The AAAA record points to 2001:db8::9. Change it to 2001:db8::5.",
+                ),
+            ),
+            (
+                &both,
+                &["192.0.2.1", "192.0.2.2", "2001:db8::8", "2001:db8::9"],
+                Some(
+                    "The A records point to 192.0.2.1 and 192.0.2.2. Replace them with one to 203.0.113.5. \
+                     The AAAA records point to 2001:db8::8 and 2001:db8::9. \
+                     Replace them with one to 2001:db8::5 or remove them.",
+                ),
+            ),
+        ] {
+            assert_eq!(server.advice(&ips(found)).as_deref(), advice, "{found:?}");
+        }
     }
 }
