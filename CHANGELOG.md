@@ -7,7 +7,12 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
-Whole numbers stay whole while the figures on the overview count up. Server cards no longer start a line with a dot.
+Whole numbers stay whole while the figures on the overview count up.
+
+Server cards keep one size however many sites a server has. Up to three sites show by name; with more, the card counts
+them by state, names the one that needs a look first and links to the full list. The bars show amounts as well as
+percentages, such as `1.4 / 1.9 GiB`, and provider logos have their own colours. With more than six servers, the
+overview shows the ones that need a look first and links to the rest.
 
 Automatic security updates no longer restart the panel's own workers in the middle of a deploy or server setup.
 

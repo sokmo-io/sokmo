@@ -527,7 +527,17 @@ async fn the_panel_ip_warning_goes_away_once_it_is_set(app: Application) -> lara
 async fn server_cards_summarise_a_fresh_snapshot_only(app: Application) -> laravel::Result<()> {
     let (user, team) = support::owner().await?;
     let server = Server::factory().recycle(&team).create().await?;
-    snapshot(&server, 71).await?;
+    let mut metric = snapshot(&server, 71).await?;
+    update!(metric {
+        root_used_bytes: Some(30 * GB),
+        root_total_bytes: Some(50 * GB),
+        home_used_percent: Some(20i16),
+        home_used_bytes: Some(2 * GB),
+        home_total_bytes: Some(10 * GB),
+        mem_used_bytes: Some(GB),
+        mem_total_bytes: Some(2 * GB),
+    })
+    .await?;
 
     app.get("/")
         .acting_as(&user)
@@ -539,8 +549,22 @@ async fn server_cards_summarise_a_fresh_snapshot_only(app: Application) -> larav
         .equals("servers.0.cpu_percent", 25.0)
         .equals("servers.0.disk_used_percent", 71)
         .equals("servers.0.mem_used_percent", 64)
+        .equals("servers.0.disk_bytes", json!([30 * GB, 50 * GB]))
+        .equals("servers.0.mem_bytes", json!([GB, 2 * GB]))
+        .equals("servers.0.cpus", 2)
         .equals("servers.0.reboot_required", true)
         .has("servers.0.metrics_at");
+
+    update!(metric {
+        home_used_percent: Some(90i16)
+    })
+    .await?;
+    app.get("/servers")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("servers.0.disk_used_percent", 90)
+        .equals("servers.0.disk_bytes", json!([2 * GB, 10 * GB]));
 
     app.travel(21.minutes());
 
@@ -554,6 +578,8 @@ async fn server_cards_summarise_a_fresh_snapshot_only(app: Application) -> larav
         .missing("servers.0.cpu_percent")
         .missing("servers.0.disk_used_percent")
         .missing("servers.0.mem_used_percent")
+        .missing("servers.0.disk_bytes")
+        .missing("servers.0.mem_bytes")
         .missing("servers.0.reboot_required")
         .missing("servers.0.metrics_at");
 

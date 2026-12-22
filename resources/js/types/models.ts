@@ -81,6 +81,10 @@ export interface ServerSummary {
     /** The latest measurements; all of these are missing when they are stale. */
     disk_used_percent?: number | null;
     mem_used_percent?: number | null;
+    /** Used and total bytes, of the fuller disk and of the memory. */
+    disk_bytes?: [number, number] | null;
+    mem_bytes?: [number, number] | null;
+    cpus?: number | null;
     reboot_required?: boolean | null;
     metrics_at?: Timestamp | null;
     /** The sokmo-agent version on a server run through the agent. Missing on root servers. */

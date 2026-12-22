@@ -51,6 +51,13 @@ pub struct ServerCard {
     pub disk_used_percent: Option<i16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mem_used_percent: Option<i16>,
+    /// Used and total bytes of that disk and of the memory.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk_bytes: Option<(i64, i64)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mem_bytes: Option<(i64, i64)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpus: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reboot_required: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -474,6 +481,9 @@ impl ServerCard {
             cpu_percent: fresh.and_then(ServerMetric::cpu_percent),
             disk_used_percent: fresh.and_then(ServerMetric::disk_used_percent),
             mem_used_percent: fresh.and_then(|metric| metric.mem_used_percent),
+            disk_bytes: fresh.and_then(ServerMetric::disk_bytes),
+            mem_bytes: fresh.and_then(|metric| metric.mem_used_bytes.zip(metric.mem_total_bytes)),
+            cpus: fresh.and_then(|metric| metric.cpus),
             reboot_required: fresh.and_then(|metric| metric.reboot_required),
             metrics_at: fresh.map(|metric| metric.captured_at),
             agent_version: (server.ssh_user == sokmo_engine::agent::USER)

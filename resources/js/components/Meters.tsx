@@ -46,16 +46,18 @@ interface MiniMeterProps {
     /** A 14 px icon before the label (cpu, memory, disk). */
     icon?: IconName;
     percent: number | null | undefined;
+    /** The amount behind the figure: "1.4 / 1.9 GiB", "2 vCPU". */
+    amount?: string;
     className?: string;
 }
 
 /**
- * A level as one mono line (direction E): a short label, a 4px bar and the
- * figure. Ink until it wants a look (amber from 80 %, red from 90 %). A
+ * A level as one mono line (direction E): a short label, a 4px bar, the
+ * amount and the figure. Ink until it wants a look (amber from 80 %, red from 90 %). A
  * missing value is a hatched track and a dash, never an empty bar that
  * reads as zero.
  */
-export function MiniMeter({ href, label, icon, percent, className }: MiniMeterProps) {
+export function MiniMeter({ href, label, icon, percent, amount, className }: MiniMeterProps) {
     const has = typeof percent === 'number';
     const value = has ? Math.round(percent) : 0;
     const tone = meterTone(has ? value : null);
@@ -63,7 +65,7 @@ export function MiniMeter({ href, label, icon, percent, className }: MiniMeterPr
         <div
             className={cn(
                 'grid items-center gap-2.5 font-mono text-[10.5px] text-fg-muted',
-                icon ? 'grid-cols-[52px_minmax(0,1fr)_38px]' : 'grid-cols-[34px_minmax(0,1fr)_38px]',
+                icon ? 'grid-cols-[52px_minmax(0,1fr)_auto_30px]' : 'grid-cols-[34px_minmax(0,1fr)_auto_30px]',
                 className,
             )}
         >
@@ -91,6 +93,7 @@ export function MiniMeter({ href, label, icon, percent, className }: MiniMeterPr
                     />
                 )}
             </span>
+            <span className="w-[96px] text-right whitespace-nowrap text-fg-subtle">{has && amount}</span>
             <span
                 aria-hidden="true"
                 className={cn('text-right', has ? (figure[tone] ?? 'text-fg-2') : 'text-fg-subtle')}

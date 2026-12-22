@@ -136,6 +136,25 @@ export function formatMemory(bytes: Maybe<number>): string {
     return size(bytes, 1024, memoryUnits);
 }
 
+function sizeOf([used, total]: [number, number], base: number, units: string[]): string {
+    const index = unitIndex(total, base);
+    const figure = (value: number) => {
+        const scaled = value / base ** index;
+        return digits(scaled, { maximumFractionDigits: index === 0 || scaled >= 99.95 ? 0 : 1 });
+    };
+    return `${figure(used)}${NBSP}/${NBSP}${figure(total)}${NBSP}${units[index]}`;
+}
+
+/** Used of total in the unit of the total: "10.1 / 25.2 GB". */
+export function formatDiskUse(bytes: [number, number]): string {
+    return sizeOf(bytes, 1000, byteUnits);
+}
+
+/** "1.4 / 1.9 GiB". */
+export function formatMemoryUse(bytes: [number, number]): string {
+    return sizeOf(bytes, 1024, memoryUnits);
+}
+
 /** "41,943,040 bytes", for a title. */
 export function exactBytes(bytes: number): string {
     return plural(bytes, 'byte');

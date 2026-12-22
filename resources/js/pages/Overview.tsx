@@ -21,6 +21,7 @@ import {
     siteCell,
     siteCellState,
     SLOW_MS,
+    byUrgency,
     ServerCard,
     SiteHealthRows,
     serverGrid,
@@ -309,6 +310,9 @@ interface CheckSlot {
     status: string;
 }
 
+/** The overview shows this many servers; the servers page has them all. */
+const SHOWN_SERVERS = 6;
+
 /**
  * The fleet's last checks lined up by position from the newest (each site
  * sends its last 24, oldest first): per slot, the median and p95 response
@@ -381,7 +385,8 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
 
     // J and K run down the "needs a look" rows and the server cards.
     const lookRows = attention.slice(0, 12);
-    const nav = useListNav([...lookRows.map((item) => item.href), ...servers.map((s) => `/servers/${s.id}`)]);
+    const cards = byUrgency(servers).slice(0, SHOWN_SERVERS);
+    const nav = useListNav([...lookRows.map((item) => item.href), ...cards.map((s) => `/servers/${s.id}`)]);
 
     const failing = head.tone === 'bad';
     const top = attention.find((item) => item.tone === 'bad') ?? null;
@@ -613,17 +618,23 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                         id="servers-title"
                         title="Servers"
                         icon="server"
-                        description={plural(servers.length, 'server')}
+                        description={
+                            servers.length > cards.length
+                                ? `${formatNumber(cards.length)} of ${plural(servers.length, 'server')}, problems first`
+                                : plural(servers.length, 'server')
+                        }
                         actions={
                             <>
                                 <Link href="/servers" className="text-accent-fg hover:underline">
-                                    All servers
+                                    {servers.length > cards.length
+                                        ? `See all ${formatNumber(servers.length)}`
+                                        : 'All servers'}
                                 </Link>
                             </>
                         }
                     />
                     <ul className={serverGrid}>
-                        {servers.map((server, i) => (
+                        {cards.map((server, i) => (
                             <ServerCard key={server.id} server={server} {...nav.rowProps(lookRows.length + i)} />
                         ))}
                     </ul>
@@ -763,6 +774,7 @@ function Kpis({
 
 function ByServer({ servers }: { servers: ServerSummary[] }) {
     const most = Math.max(1, ...servers.map((s) => (s.sites ?? []).length));
+    const shown = [...servers].sort((a, b) => (b.sites ?? []).length - (a.sites ?? []).length).slice(0, SHOWN_SERVERS);
     const tones: Array<[CellState, string]> = [
         ['ok', 'bg-cell-ok'],
         ['warn', 'bg-cell-warn'],
@@ -774,7 +786,7 @@ function ByServer({ servers }: { servers: ServerSummary[] }) {
         <div className="min-w-0">
             <p className="lbl mb-2">By server</p>
             <ul className="flex flex-col">
-                {servers.map((server) => {
+                {shown.map((server) => {
                     const own = server.sites ?? [];
                     return (
                         <li
@@ -805,6 +817,14 @@ function ByServer({ servers }: { servers: ServerSummary[] }) {
                     );
                 })}
             </ul>
+            {servers.length > shown.length && (
+                <Link
+                    href="/servers"
+                    className="mt-1 inline-block text-[12px] text-fg-muted hover:text-fg hover:underline"
+                >
+                    +{formatNumber(servers.length - shown.length)} more
+                </Link>
+            )}
         </div>
     );
 }
