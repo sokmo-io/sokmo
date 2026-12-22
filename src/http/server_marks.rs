@@ -4,7 +4,6 @@
 use std::collections::HashMap;
 
 use laravel::db;
-use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::Serialize;
