@@ -303,7 +303,11 @@ mod tests {
         ] {
             assert!(endpoint(raw, false).is_err(), "{raw}");
         }
-        for raw in ["http://127.0.0.1:9000", "https://storage.internal", "http://storage:9000"] {
+        for raw in [
+            "http://127.0.0.1:9000",
+            "https://storage.internal",
+            "http://storage:9000",
+        ] {
             assert_eq!(endpoint(raw, true), Ok(raw.to_owned()));
         }
     }
