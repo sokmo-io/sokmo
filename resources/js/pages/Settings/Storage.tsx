@@ -9,6 +9,7 @@ import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { Field, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Icon } from '@/components/Icon';
+import { Plus } from '@/components/icons';
 import { Menu } from '@/components/Menu';
 import { StatusChip } from '@/components/SettingsNav';
 import { Spinner } from '@/components/Spinner';
@@ -85,7 +86,7 @@ export default function SettingsStorage({ connections, can_manage }: SettingsSto
                                 description={plural(connections.length, 'bucket')}
                                 actions={
                                     can_manage && (
-                                        <Button size="sm" icon="backup" onClick={() => setEditing('new')}>
+                                        <Button size="sm" icon={Plus} onClick={() => setEditing('new')}>
                                             Connect a bucket
                                         </Button>
                                     )
@@ -195,6 +196,7 @@ function ConnectionRow({
                         />
                         <Button
                             size="sm"
+                            variant="default"
                             onClick={() => router.post(`${BASE}/${connection.id}/test`, {}, options('test'))}
                             loading={busy === 'test'}
                             loadingText="Testing…"
@@ -268,7 +270,11 @@ function ConnectionDialog({ editing, onClose }: { editing: StorageConnection | '
             locked={busy}
             className="w-[min(560px,calc(100vw-2rem))]"
             title={connection ? `Edit ${connection.name}` : 'Connect a bucket'}
-            description="After saving, Sokmo writes, reads and deletes one small file to test it."
+            description={
+                connection
+                    ? 'Sokmo tests the bucket again after a change. Sites keep the old keys until you choose Use storage on them again.'
+                    : 'After saving, Sokmo writes, reads and deletes one small file to test it.'
+            }
         >
             <ConnectionForm key={connection?.id ?? 'new'} connection={connection} onClose={onClose} onBusy={setBusy} />
         </Dialog>
@@ -284,15 +290,6 @@ interface StorageForm {
     access_key: string;
     secret_key: string;
 }
-
-const examples = [
-    ['https://s3.eu-west-1.amazonaws.com', 'eu-west-1'],
-    ['https://nyc3.digitaloceanspaces.com', 'nyc3'],
-    ['https://<account>.r2.cloudflarestorage.com', 'auto'],
-    ['https://s3.us-west-004.backblazeb2.com', 'us-west-004'],
-    ['https://s3.eu-central-1.wasabisys.com', 'eu-central-1'],
-    ['https://minio.example.com', 'us-east-1'],
-];
 
 /** The usual slip: a service shows the bucket's own address, which already starts with the bucket. */
 function withoutBucket(endpoint: string, bucket: string): string | null {
@@ -389,33 +386,20 @@ function ConnectionForm({
                     placeholder: 'Backups',
                     autoCapitalize: 'sentences',
                 })}
-                <div className="flex flex-col gap-2">
-                    {input(
-                        'endpoint',
-                        'Endpoint',
-                        shorter ? `This starts with the bucket name. Most services need ${shorter}` : undefined,
-                        { type: 'url', inputMode: 'url', placeholder: 'https://s3.example.com' },
-                    )}
-                    <details className="text-[12px] text-fg-muted">
-                        <summary className="flex w-fit cursor-pointer items-center rounded-sm underline decoration-line-strong underline-offset-4 hover:text-fg pointer-coarse:min-h-11">
-                            Endpoint and region examples
-                        </summary>
-                        <ul className="mt-2 flex flex-col gap-1.5 rounded-md border border-line-muted bg-sunken px-3 py-2.5">
-                            {examples.map(([endpoint, region]) => (
-                                <li
-                                    key={endpoint}
-                                    className="flex flex-wrap justify-between gap-x-3 font-mono text-[11px] [overflow-wrap:anywhere]"
-                                >
-                                    <span className="min-w-0 text-fg-2">{endpoint}</span>
-                                    <span>{region}</span>
-                                </li>
-                            ))}
-                        </ul>
-                    </details>
-                </div>
+                {input(
+                    'endpoint',
+                    'Endpoint',
+                    shorter
+                        ? `This starts with the bucket name. Most services need ${shorter}`
+                        : 'The S3 address your storage service shows, without the bucket name.',
+                    { type: 'url', inputMode: 'url', placeholder: 'https://s3.example.com' },
+                )}
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     {input('bucket', 'Bucket', undefined, { maxLength: 63, placeholder: 'acme-files' })}
-                    {input('region', 'Region', undefined, { maxLength: 64, placeholder: 'eu-west-1' })}
+                    {input('region', 'Region', 'No region? Try auto or us-east-1.', {
+                        maxLength: 64,
+                        placeholder: 'eu-west-1',
+                    })}
                 </div>
                 {input('prefix', 'Folder (optional)', 'Keeps everything in one folder of the bucket.', {
                     maxLength: 200,

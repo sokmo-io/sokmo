@@ -57,6 +57,7 @@ export function AttachStorage({ siteId, connections, existing, live, healthPath,
         <>
             <Button
                 size="sm"
+                variant="default"
                 icon="backup"
                 className="tap-compact pointer-coarse:h-8!"
                 aria-haspopup="dialog"
