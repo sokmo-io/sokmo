@@ -187,8 +187,10 @@ all() {
 # As the panel does it: over SSH as sokmo, with sudo.
 over_ssh() {
     local keys=/etc/ssh/sokmo/authorized_keys/sokmo client
-    cp -a "$keys" "$work/authorized_keys"
-    ssh-keygen -q -t ed25519 -N '' -f "$work/key" <<<y >/dev/null
+    rm -f "$work/key" "$work/key.pub" "$work/authorized_keys"
+    # A server that no panel connected to has no such file.
+    if [[ -e $keys ]]; then cp -a "$keys" "$work/authorized_keys"; else install -m 644 /dev/null "$keys"; fi
+    ssh-keygen -q -t ed25519 -N '' -f "$work/key" </dev/null >/dev/null
     printf '\n%s\n' "$(cat "$work/key.pub")" >>"$keys"
     connect() {
         rm -f "$work/in"
@@ -212,7 +214,7 @@ over_ssh() {
     pkill -KILL -u sokmo -f 'sshd' || true
     check "nothing stays after the server's side of SSH was killed" wait_for 5 nothing_left
     hang_up
-    cp -a "$work/authorized_keys" "$keys"
+    if [[ -e $work/authorized_keys ]]; then cp -a "$work/authorized_keys" "$keys"; else rm -f "$keys"; fi
 }
 
 longest() {
