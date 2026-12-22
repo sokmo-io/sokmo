@@ -1,7 +1,7 @@
 import { RuntimeChip } from '@/components/icons/Chips';
 import { FormLayout, Context } from '@/layouts/FormLayout';
 import { ActionBar } from '@/components/ActionBar';
-import { useForm } from '@inertiajs/react';
+import { useForm, usePage } from '@inertiajs/react';
 import { useRef, useState, type FormEvent } from 'react';
 
 import {
@@ -127,12 +127,14 @@ function checkSiteName(name: string, taken: Map<string, string>) {
 export default function SitesCreate({
     servers,
     has_database_servers,
-    database_servers = [],
+    database_servers: hosts = [],
     github_connected,
     reserved_names,
     site_names,
     reserved_slugs,
 }: SiteCreatePageProps) {
+    const { projects = [], current_project } = usePage().props;
+    const showProject = projects.length > 1 && !current_project;
     const wanted = useQueryParam('server') ?? '';
     // ⌘K's "Create a site for '…'" passes what was typed.
     const typedDomain = (useQueryParam('domain') ?? '').trim().toLowerCase();
@@ -144,11 +146,16 @@ export default function SitesCreate({
     const [runtimeTouched, setRuntimeTouched] = useState(false);
     const [binaryTouched, setBinaryTouched] = useState(false);
 
+    function hostsFor(id: string) {
+        const app = ready.find((s) => s.id === id);
+        return app ? hosts.filter((db) => db.project_id === app.project_id) : [];
+    }
+
     function defaults(id: string) {
         const remote = ready.find((s) => s.id === id)?.role === 'app';
         return {
             database: remote ? ('server' as const) : ('local' as const),
-            database_server_id: remote ? (database_servers[0]?.id ?? null) : null,
+            database_server_id: remote ? (hostsFor(id)[0]?.id ?? null) : null,
         };
     }
     const form = useForm<SiteForm>({
@@ -177,6 +184,7 @@ export default function SitesCreate({
         repository && branch ? 'source?' + new URLSearchParams({ repository, branch }) : null,
     );
     const server = ready.find((server) => server.id === server_id);
+    const database_servers = hostsFor(server_id);
     const host = database_servers.find((db) => db.id === form.data.database_server_id);
     const network = (ip?: string | null) => ip?.split('.').slice(0, 2).join('.');
     const privateNetwork =
@@ -613,6 +621,8 @@ export default function SitesCreate({
                                         )}
                                         {servers.map((server) => (
                                             <option key={server.id} value={server.id} disabled={!isReady(server)}>
+                                                {showProject &&
+                                                    `${projects.find((p) => p.id === server.project_id)?.name} · `}
                                                 {isReady(server)
                                                     ? server.name
                                                     : `${server.name} (${serverState[server.status ?? ''] ?? server.status})`}

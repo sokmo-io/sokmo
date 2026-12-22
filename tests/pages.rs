@@ -52,6 +52,9 @@ async fn the_overview_shows_the_fleet_and_the_diary(app: Application) -> laravel
             })
         })
         .scope("team", |team| team.has("id").equals("name", "Personal"))
+        .equals("current_project", serde_json::Value::Null)
+        .has_count("projects", 1)
+        .equals("projects.0.name", "Default")
         .equals("fleet.overall", "recovered")
         .equals("fleet.counts", fleet_counts())
         .equals("counts", fleet_counts())
@@ -70,6 +73,7 @@ async fn the_overview_shows_the_fleet_and_the_diary(app: Application) -> laravel
             server
                 .equals("open_alerts", json!([]))
                 .has("id")
+                .has("project_id")
                 .equals("name", "sg-prod-1")
                 .equals("ip_address", "203.0.113.10")
                 .equals("size_label", "2 GB · 1 vCPU · SGP1")
@@ -153,7 +157,7 @@ async fn a_provisioning_server_shows_its_steps(app: Application) -> laravel::Res
         .scope("server", |server| {
             server
                 .equals("open_alerts", json!([]))
-                .has("id")
+                .has("id").has("project_id")
                 .equals("name", "sg-prod-2")
                 .equals("ip_address", "203.0.113.24")
                 .equals("role", "app_database")
@@ -250,6 +254,7 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
         .first("servers", |server| {
             server
                 .has("id")
+                .has("project_id")
                 .equals("name", "sg-prod-1")
                 .equals("status", "ready")
                 .equals("role", "app_database")

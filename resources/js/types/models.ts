@@ -62,6 +62,7 @@ export interface SiteUnit {
 }
 
 export interface ServerSummary {
+    project_id?: PublicId;
     role: ServerRole;
     database_count?: number;
     /** On a database server, the sites that keep their database there. */
@@ -199,6 +200,7 @@ export interface SiteRow {
 }
 
 export interface ServerOption {
+    project_id?: PublicId;
     role?: 'app_database' | 'app';
     private_ip_address?: string | null;
     taken_names?: string[];
@@ -364,6 +366,8 @@ export interface McpTool {
 
 /** What a denied or failed agent call recorded. */
 export interface AuditMeta {
+    project?: string;
+    previous_name?: string;
     restart?: boolean;
     restarted?: boolean;
     database?: 'dropped' | 'kept' | 'none';

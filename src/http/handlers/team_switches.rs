@@ -14,7 +14,8 @@ pub async fn store(
 
     if user.current_team_id != team.id {
         update!(user {
-            current_team_id: team.id
+            current_team_id: team.id,
+            current_project_id: None::<u64>
         })
         .await?;
     }

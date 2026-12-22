@@ -292,3 +292,24 @@ it('shows the remote tunnel only for a developer with a site grant', () => {
         expect(html).toContain('DATABASE_URL');
     }
 });
+
+it('only offers database hosts in the selected app server’s project', () => {
+    state.selected = true;
+    for (const id of ['one', 'two']) {
+        state.url = '/sites/create?server=' + id;
+        const html = render(
+            <Create
+                {...naming}
+                github_connected
+                servers={[server, second].map((app) => ({ ...app, role: 'app', project_id: app.id }))}
+                database_servers={['one', 'two'].map((project_id) => ({
+                    id: project_id + '-db',
+                    name: project_id + '-database',
+                    project_id,
+                }))}
+            />,
+        );
+        expect(html).toContain(id + '-database');
+        expect(html).not.toContain(id === 'one' ? 'two-database' : 'one-database');
+    }
+});

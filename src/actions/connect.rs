@@ -1,6 +1,6 @@
 use crate::models::{
-    AccessToken, ActorType, AuditLog, ConnectToken, POSTGRES_DEFAULT, Provider, Server, ServerRole, ServerStatus,
-    SshKey, Team, TeamRole, User, parse_public_key,
+    AccessToken, ActorType, AuditLog, ConnectToken, POSTGRES_DEFAULT, Project, Provider, Server, ServerRole,
+    ServerStatus, SshKey, Team, TeamRole, User, parse_public_key,
 };
 use crate::notifications::is_public_ip;
 use crate::services::ssh_keys;
@@ -54,15 +54,25 @@ pub async fn draft(
     postgres_version: Option<i16>,
     provider: Option<Provider>,
     role: ServerRole,
+    project_id: Option<Uuid>,
 ) -> laravel::Result<Command> {
     laravel::db::transaction(async |_| {
         lock_user(user).await?;
+        let project = Project::resolve(user.current_team_id, project_id).await?;
         if let Some(candidate) = ConnectToken::unused_drafts()
             .filter(ConnectToken::team_id.eq(user.current_team_id) & ConnectToken::user_id.eq(user.id))
+            .filter(
+                ConnectToken::server_id.is_in(
+                    Server::query()
+                        .filter(Server::project_id.eq(project.id))
+                        .select_column(Server::id),
+                ),
+            )
             .order_by(ConnectToken::id.desc())
             .first()
             .await?
             && let Some((mut server, token)) = lock_draft(&candidate).await?
+            && server.project_id == project.id
         {
             let use_hostname = token.use_hostname && name.is_none();
             let detect_provider = token.detect_provider && provider.is_none();
@@ -81,6 +91,7 @@ pub async fn draft(
         let keys = ssh_keys::generate("sokmo@bootstrap")?;
         let server = create!(Server {
             team_id: user.current_team_id,
+            project_id: project.id,
             role,
             name: name.unwrap_or("new-server"),
             provider: provider.unwrap_or_default(),

@@ -595,6 +595,8 @@ impl DaemonKind {
 /// A server.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct Server {
+    /// The project name. Only attach sites to database servers in the same project.
+    pub project: String,
     /// The server's id.
     pub id: i64,
     /// The server's name.
@@ -860,7 +862,7 @@ pub enum DatabaseChoice {
 pub struct NewSite {
     /// local (default for app_database), server (default for app), or none.
     pub database: Option<DatabaseChoice>,
-    /// Ready database host from list_servers, required with server.
+    /// Ready database host in the app server’s project from list_servers, required with server.
     pub database_server_id: Option<i64>,
     /// Ready app or app_database server from list_servers.
     pub server_id: i64,

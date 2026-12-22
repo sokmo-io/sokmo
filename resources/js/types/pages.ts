@@ -44,7 +44,7 @@ export interface LoginPageProps {
 
 export interface OverviewPageProps {
     summary: OverviewSummary;
-    /** The same counts the shared `fleet.counts` carries. */
+    /** Counts for the selected project, or the whole team. */
     counts?: FleetCountsProp | null;
     servers: ServerSummary[];
     diary: DiaryEntry[];
@@ -94,7 +94,7 @@ export interface SitesIndexPageProps {
 
 export interface SiteCreatePageProps {
     has_database_servers?: boolean;
-    database_servers?: { id: string; name: string; private_ip_address?: string | null }[];
+    database_servers?: { project_id?: string; id: string; name: string; private_ip_address?: string | null }[];
     site_names: string[];
     reserved_slugs: string[];
     reserved_names: string[];

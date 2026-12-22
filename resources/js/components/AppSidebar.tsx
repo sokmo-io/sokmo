@@ -14,6 +14,7 @@ import { openPalette, useShortcutLabel } from './CommandPalette';
 import { Icon } from './Icon';
 import { Logo } from './Logo';
 import { settingsPages } from './SettingsNav';
+import { ProjectSwitcher } from './ProjectSwitcher';
 import { TeamSwitcher } from './TeamSwitcher';
 import { Tooltip } from './Tooltip';
 
@@ -69,6 +70,7 @@ const groups: NavGroup[] = [
                 keys: 'g p',
                 keywords: 'deployments releases running failed rolled back',
             },
+            { label: 'Projects', href: '/projects', icon: 'folder', match: ['/projects'] },
         ],
     },
     {
@@ -154,7 +156,10 @@ export function useMainMenu(): NavGroup[] {
 }
 
 /** The phone's tabs: Overview and Fleet. More holds the rest. */
-export const mainTabs = groups.slice(0, 2).flatMap((group) => group.links);
+export const mainTabs = groups
+    .slice(0, 2)
+    .flatMap((group) => group.links)
+    .filter((link) => link.href !== '/projects');
 
 interface StatusHint {
     tone: 'bad' | 'info' | 'neutral';
@@ -316,6 +321,7 @@ export function AppSidebar({ rail, onToggleRail }: { rail: boolean; onToggleRail
             {team && (
                 <div className="mt-2.5 shrink-0">
                     <TeamSwitcher rail={rail} tip={bind(`Team: ${team.name}`)} />
+                    <ProjectSwitcher rail={rail} tip={bind('Switch project')} />
                 </div>
             )}
 

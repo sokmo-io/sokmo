@@ -65,23 +65,25 @@ export function worseTone(a: Tone, b: Tone): Tone {
 }
 
 /**
- * One count of the fleet for the whole frame, so the Overview headline and
- * the sidebar's "N down" read the same number. The page's own fresh list
- * wins (the Overview's servers, the Sites page), then the shared palette
- * index. The tone never says healthy when a counted site is down.
+ * The frame always uses the whole team. A filtered overview gets its own counts and status.
  */
-export function useFleetCounts(): FleetCounts {
+export function useFleetCounts(scope: 'team' | 'overview' = 'team'): FleetCounts {
     const page = usePage();
     const props = page.props as Record<string, unknown> & {
         palette?: { sites?: unknown; servers?: unknown } | null;
         fleet?: { overall?: FleetOverall; counts?: FleetCountsProp | null };
         counts?: FleetCountsProp | null;
+        project_overall?: FleetOverall | null;
     };
 
     return useMemo(() => {
         let sites: FleetSite[] | null = null;
         let servers: ServerLike[] | null = null;
-        if (page.component === 'Overview' && Array.isArray(props.servers)) {
+        const team = scope === 'team' && !!props.current_project;
+        if (team) {
+            sites = asSites(props.palette?.sites);
+            servers = (props.palette?.servers as ServerLike[] | undefined) ?? null;
+        } else if (page.component === 'Overview' && Array.isArray(props.servers)) {
             servers = props.servers as ServerLike[];
             sites = servers.flatMap((server) => asSites(server.sites));
         } else if (page.component === 'Sites/Index' && Array.isArray(props.sites)) {
@@ -101,7 +103,7 @@ export function useFleetCounts(): FleetCounts {
         const downSites = list.filter((site) => site.status === 'down');
         const deployingSites = list.filter((site) => site.status === 'deploying');
         // The backend's counts win when sent: `fleet.overall` is derived from them, so both agree.
-        const sent = props.counts ?? props.fleet?.counts ?? null;
+        const sent = (team ? null : props.counts) ?? props.fleet?.counts ?? null;
         const down = sent ? sent.sites_down : downSites.length;
         const deploying = sent ? sent.sites_deploying : deployingSites.length;
         const serversFailed = sent ? sent.servers_failed : serverList.filter((s) => s.status === 'failed').length;
@@ -110,7 +112,8 @@ export function useFleetCounts(): FleetCounts {
             : serverList.filter((s) => s.status === 'provisioning').length;
         const up = sent ? sent.sites_up : list.filter((site) => site.status === 'up').length;
         const waiting = sent ? sent.sites_waiting : list.filter((site) => site.status === 'waiting').length;
-        const overall: FleetOverall = props.fleet?.overall ?? 'ok';
+        const overall: FleetOverall =
+            (scope === 'overview' ? props.project_overall : null) ?? props.fleet?.overall ?? 'ok';
         const derived: Tone = down > 0 || serversFailed > 0 ? 'bad' : deploying > 0 ? 'info' : 'ok';
         return {
             known: sent !== null || sites !== null,
@@ -128,5 +131,15 @@ export function useFleetCounts(): FleetCounts {
             overall,
             tone: worseTone(overallTone[overall] ?? 'ok', derived),
         };
-    }, [page.component, props.servers, props.sites, props.palette, props.fleet, props.counts]);
+    }, [
+        scope,
+        props.current_project,
+        props.project_overall,
+        page.component,
+        props.servers,
+        props.sites,
+        props.palette,
+        props.fleet,
+        props.counts,
+    ]);
 }

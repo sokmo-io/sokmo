@@ -51,7 +51,9 @@ function siteOption(site: PaletteSite, sites: PaletteSite[]): string {
 export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
     const { active, deployments, newer_page, older_page, filters } = props;
     const { url, props: shared } = usePage();
-    const sites = shared.palette?.sites ?? [];
+    const sites = (shared.palette?.sites ?? []).filter(
+        (site) => !shared.current_project || site.project_id === shared.current_project || site.id === filters.site,
+    );
     const { manage, deploy } = usePermissions();
     const [wanted, setWanted] = useState<Filters | null>(null);
     const [leaving, setLeaving] = useState(false);
@@ -132,7 +134,7 @@ export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
         <>
             <PageHeader
                 title="Deploys"
-                description="Every deploy of this team’s sites, newest first. Pick one to view its steps and log."
+                description="Every deploy, newest first. Pick one to view its steps and log."
                 actions={deployButton}
             />
 

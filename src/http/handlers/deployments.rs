@@ -174,10 +174,11 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(filters): Que
         }
         None => None,
     };
-    let mut deployments = Deployment::query().filter(Deployment::team_id.eq(team.id));
-    if let Some(site) = &site {
-        deployments = deployments.filter(Deployment::site_id.eq(site.id));
-    }
+    // A link from a site's page must work whichever project is selected.
+    let deployments = match &site {
+        Some(site) => Deployment::query().filter(Deployment::site_id.eq(site.id)),
+        None => user.visible_deployments(),
+    };
 
     // Read before the finished ones: a deploy that ends in between shows twice until the next poll,
     // instead of not at all.

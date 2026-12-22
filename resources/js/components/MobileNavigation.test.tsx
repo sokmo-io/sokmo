@@ -54,6 +54,7 @@ it.each([
     ['/servers/create', 'Servers'],
     ['/deployments/a', 'Deploys'],
     ['/deployments?result=failed', 'Deploys'],
+    ['/projects', 'More'],
     ['/audit?q=deploy', 'More'],
     ['/audit', 'More'],
     ['/storage', 'More'],
@@ -184,7 +185,7 @@ it.each(roles)('groups the sidebar, folded or not, for the role %s', (role, gith
         act(() => root.render(<AppSidebar rail={rail} onToggleRail={() => {}} />));
         expect(groupsOf(document.querySelector('nav[aria-label="Main"]')!)).toEqual([
             [null, ['Overview']],
-            ['Fleet', ['Sites', 'Servers', 'Deploys']],
+            ['Fleet', ['Sites', 'Servers', 'Deploys', 'Projects']],
             ['Connect', ['Storage', ...github, 'Agents']],
             ['Activity', ['Diary', 'Notifications']],
             [null, ['Settings']],
@@ -195,6 +196,7 @@ it.each(roles)('groups the sidebar, folded or not, for the role %s', (role, gith
 it.each([
     ['/', 'Overview'],
     ['/sites/shop', 'Sites'],
+    ['/projects', 'Projects'],
     ['/servers', 'Servers'],
     ['/deployments/a', 'Deploys'],
     ['/deployments?result=failed', 'Deploys'],
@@ -226,6 +228,7 @@ it.each(roles)('lists the rest of the menu in More for the role %s and marks one
             Array.from(list.querySelectorAll('a'), (link) => link.lastChild?.textContent),
         ]),
     ).toEqual([
+        ['Fleet', ['Projects']],
         ['Connect', ['Storage', ...github, 'Agents']],
         ['Activity', ['Diary', 'Notifications']],
         ['Settings', ['Profile', 'Security', 'SSH keys', 'Team', 'About']],
@@ -241,7 +244,7 @@ it.each(roles)('lists the menu in the same order in search for the role %s', (ro
     act(() => openPalette());
     const list = document.querySelector('[role="group"][aria-labelledby$="Go to"]')!;
     expect(Array.from(list.querySelectorAll('[role="option"]'), (row) => row.getAttribute('data-command'))).toEqual(
-        ['/', '/sites', '/servers', '/deployments', '/storage']
+        ['/', '/sites', '/servers', '/deployments', '/projects', '/storage']
             .concat(github.length ? '/github' : [], '/agents', '/audit', '/notifications', '/settings/profile')
             .map((href) => `go-${href}`),
     );

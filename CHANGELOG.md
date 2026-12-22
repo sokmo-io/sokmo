@@ -7,6 +7,9 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Group servers by project and switch between products on the overview, Sites, Servers and Deploys.
+Sites can only use database servers in their own project. Existing servers start in Default.
+
 Whole numbers stay whole while the figures on the overview count up.
 
 Server cards keep one size however many sites a server has. Up to three sites show by name; with more, the card counts

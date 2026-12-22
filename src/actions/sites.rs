@@ -274,12 +274,16 @@ pub async fn retry_setup(user: &User, site: Site) -> laravel::Result<()> {
 
 pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Server)> {
     db::transaction(async |_| {
-        // Serialize port, account and role allocation on this server.
-        let server = Server::query()
-            .filter(Server::public_id.eq(input.server_id) & Server::team_id.eq(team_id))
+        // Even reversed or invalid pairs must take the same locks in the same order.
+        let ids = [input.server_id, input.database_server_id.unwrap_or(input.server_id)];
+        let mut servers = Server::query()
+            .filter(Server::public_id.is_in(ids) & Server::team_id.eq(team_id))
+            .order_by(Server::id)
             .lock_for_update()
-            .first_or_fail()
+            .get()
             .await?;
+        let index = servers.iter().position(|s| s.public_id == input.server_id).or_abort(404)?;
+        let server = servers.swap_remove(index);
 
         if !server.role.can_create_site() {
             invalid!(server_id => "Choose an App or App + database server.");
@@ -297,15 +301,14 @@ pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Serv
                 let Some(id) = input.database_server_id else {
                     invalid!(database_server_id => "Choose a ready database server.");
                 };
-                let Some(host) = Server::query()
-                    .filter(Server::public_id.eq(id) & Server::team_id.eq(team_id))
-                    .filter(Server::role.eq(crate::models::ServerRole::Database) & Server::status.eq(ServerStatus::Ready))
-                    .lock_for_update()
-                    .first()
-                    .await?
+                let Some(host) = servers.iter().find(|host| host.public_id == id
+                    && host.role == crate::models::ServerRole::Database && host.status == ServerStatus::Ready)
                 else {
                     invalid!(database_server_id => "Choose a ready database server.");
                 };
+                if host.project_id != server.project_id {
+                    invalid!(database_server_id => "Choose a database server in the same project.");
+                }
                 Some(host.id)
             }
             "local" if !combined => invalid!(database => "This server has no local PostgreSQL."),
@@ -313,7 +316,7 @@ pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Serv
             "local" | "none" => invalid!(database_server_id => "Only specify a host for a remote database."),
             _ => invalid!(database => "Choose local, server or none."),
         };
-        lock_team(team_id).await?;
+        Team::lock(team_id).await?;
         let existing = server.sites().get().await?;
         check_name(team_id, None, &input.name, &existing).await?;
         check_hostnames(
@@ -398,16 +401,6 @@ pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Serv
         Ok((site, server))
     })
     .await
-}
-
-/// Take this after the server and any existing site, before checking names or hostnames.
-pub(crate) async fn lock_team(team_id: u64) -> laravel::Result<()> {
-    Team::query()
-        .filter(Team::id.eq(team_id))
-        .lock_for_update()
-        .first_or_fail()
-        .await?;
-    Ok(())
 }
 
 /// Only creation claims a server slug. Renames only claim a workspace name.

@@ -4,7 +4,7 @@ use laravel::db;
 use laravel::prelude::*;
 use serde::Serialize;
 
-use crate::models::{Deployment, DeploymentStatus};
+use crate::models::{Deployment, DeploymentStatus, User};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -41,7 +41,19 @@ struct StateCount {
 impl FleetCounts {
     #[laravel::once]
     pub async fn for_team(team_id: u64) -> laravel::Result<FleetCounts> {
-        let team_id = i64::try_from(team_id).unwrap_or(i64::MAX);
+        Self::counts(team_id, None).await
+    }
+
+    pub async fn for_user(user: &User) -> laravel::Result<FleetCounts> {
+        match user.current_project_id {
+            None => Self::for_team(user.current_team_id).await,
+            project => Self::counts(user.current_team_id, project).await,
+        }
+    }
+
+    async fn counts(team_id: u64, project_id: Option<u64>) -> laravel::Result<FleetCounts> {
+        let project = project_id.map(i64::try_from).transpose()?;
+        let team_id = i64::try_from(team_id)?;
         let sites: Vec<StateCount> = db::query!(
             "SELECT CASE
                     WHEN status = 'down' THEN 'down'
@@ -53,13 +65,13 @@ impl FleetCounts {
                 END AS state,
                 COUNT(*) AS total
             FROM sites
-            WHERE team_id = {team_id}
+            WHERE team_id = {team_id} AND ({project}::bigint IS NULL OR server_id IN (SELECT id FROM servers WHERE project_id = {project}))
             GROUP BY 1"
         )
         .select_as()
         .await?;
         let servers: Vec<StateCount> = db::query!(
-            "SELECT status AS state, COUNT(*) AS total FROM servers WHERE team_id = {team_id} GROUP BY status"
+            "SELECT status AS state, COUNT(*) AS total FROM servers WHERE team_id = {team_id} AND ({project}::bigint IS NULL OR project_id = {project}) GROUP BY status"
         )
         .select_as()
         .await?;
@@ -89,6 +101,11 @@ impl FleetCounts {
 
     /// The headline state these counts give. Only `recovered` needs another query.
     pub async fn overall(&self, team_id: u64) -> laravel::Result<Overall> {
+        self.overall_for(Deployment::query().filter(Deployment::team_id.eq(team_id)))
+            .await
+    }
+
+    pub async fn overall_for(&self, deployments: db::Builder<Deployment>) -> laravel::Result<Overall> {
         if self.sites_down > 0 || self.servers_failed > 0 {
             return Ok(Overall::Failing);
         }
@@ -96,8 +113,8 @@ impl FleetCounts {
             return Ok(Overall::Deploying);
         }
 
-        let recently_rolled_back = Deployment::query()
-            .filter(Deployment::team_id.eq(team_id) & Deployment::status.eq(DeploymentStatus::RolledBack))
+        let recently_rolled_back = deployments
+            .filter(Deployment::status.eq(DeploymentStatus::RolledBack))
             .filter(Deployment::finished_at.ge(laravel::now().minus(30.minutes()).timestamp()))
             .exists()
             .await?;

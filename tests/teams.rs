@@ -111,6 +111,7 @@ async fn a_new_team_makes_its_creator_the_owner_and_switches_to_it(app: Applicat
     let team = Team::first_where(Team::name.eq("Acme Ops")).await?.or_abort(404)?;
     let user = User::find_or_fail(user.id).await?;
     assert_eq!(user.current_team_id, team.id);
+    assert_eq!(app::models::Project::resolve(team.id, None).await?.name, "Default");
     let membership = user.teams().joined().find(team.id).await?.or_abort(404)?;
     assert_eq!(membership.join.role, TeamRole::Owner);
     assert!(user.teams().joined().find(own.id).await?.is_some());

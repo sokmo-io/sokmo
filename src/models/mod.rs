@@ -9,6 +9,8 @@ mod oauth;
 mod owner_setup;
 pub use owner_setup::OwnerSetup;
 mod passkey;
+mod project;
+pub use project::{Project, ProjectPolicy};
 mod release;
 mod remembered_device;
 mod server;

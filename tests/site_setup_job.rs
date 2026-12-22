@@ -424,7 +424,7 @@ async fn remote_setup_probes_falls_back_reads_and_revokes_on_confirmed_delete(ap
                 .iter()
                 .any(|cmd| cmd.key == "site.database.status" && cmd.script.contains("db remote"))
         );
-        let cards = app::http::resources::ServerCard::for_team(team.id).await?;
+        let cards = app::http::resources::ServerCard::for_team(team.id, None).await?;
         let card = cards.iter().find(|s| s.id == db.public_id).unwrap();
         assert_eq!(card.database_count, Some(1));
         let hosted = card.hosted.as_deref().unwrap();

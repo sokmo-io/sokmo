@@ -129,6 +129,10 @@ const verbs: Record<string, Verb> = {
     'storage.delete': verb('removed the storage connection', 'remove the storage connection'),
     'storage.test': verb('tested the storage connection', 'use the storage connection'),
     'storage.attach': verb('attached the storage connection', 'attach the storage connection'),
+    'project.created': verb('created the project', 'create the project'),
+    'project.renamed': verb('renamed the project', 'rename the project'),
+    'project.deleted': verb('deleted the project', 'delete the project'),
+    'server.moved': verb('moved the server', 'move the server'),
     'team.create': verb('created the team', 'create the team'),
     'profile.update': verb('changed their name', 'change their name'),
     'password.update': verb('changed their password', 'change their password'),
@@ -219,6 +223,12 @@ function sentence(entry: AuditEntry): string {
     const target = untargeted.has(entry.action) ? '' : readableTarget(entry.target);
     const over = entry.actor_type === 'agent' ? ' over MCP' : '';
     const kind = resultKind(entry.result);
+    if (entry.action === 'project.renamed' && entry.meta?.previous_name) {
+        return `renamed the project ${entry.meta.previous_name} to ${target}.`;
+    }
+    if (entry.action === 'server.moved' && entry.meta?.project) {
+        return `moved the server ${target} to ${entry.meta.project}.`;
+    }
     if (entry.action === 'deploy' && entry.result === 'waiting') {
         return `is waiting to deploy to ${target}.`;
     }

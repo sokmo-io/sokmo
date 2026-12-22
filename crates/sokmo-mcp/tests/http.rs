@@ -126,6 +126,7 @@ struct Fixture {
 
 fn fixture() -> Fixture {
     let server = Server {
+        project: "Default".into(),
         id: 1,
         name: "sg-prod-1".to_owned(),
         ip_address: "203.0.113.10".to_owned(),

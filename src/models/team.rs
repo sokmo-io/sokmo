@@ -52,6 +52,16 @@ pub struct Membership {
 }
 
 impl Team {
+    /// Lock any servers and sites first so moves and site creation take locks in the same order.
+    pub(crate) async fn lock(id: u64) -> laravel::Result<()> {
+        Self::query()
+            .filter(Self::id.eq(id))
+            .lock_for_update()
+            .first_or_fail()
+            .await?;
+        Ok(())
+    }
+
     /// The team the user is working in. A user who is no longer a member gets a 403...
     pub async fn current(user: &User) -> laravel::Result<Team> {
         match user.teams().joined().find(user.current_team_id).await? {

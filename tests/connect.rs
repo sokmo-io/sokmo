@@ -2,7 +2,8 @@ mod support;
 
 use app::jobs::ProvisionServer;
 use app::models::{
-    AccessToken, AuditLog, ConnectToken, Membership, Provider, Server, ServerRole, ServerStatus, SshKey, TeamRole, User,
+    AccessToken, AuditLog, ConnectToken, Membership, Project, Provider, Server, ServerRole, ServerStatus, SshKey,
+    TeamRole, User,
 };
 use app::services::ssh_keys;
 use laravel::model::{create, joined, update};
@@ -266,7 +267,14 @@ async fn a_report_cannot_cross_teams(app: Application) -> laravel::Result<()> {
     let (user, _) = support::owner().await?;
     let (_, other) = support::owner().await?;
     let (mut server, url) = command(&app, &user).await?;
-    update!(server { team_id: other.id }).await?;
+    let project = Project::first_where(Project::team_id.eq(other.id))
+        .await?
+        .or_abort(500)?;
+    update!(server {
+        team_id: other.id,
+        project_id: project.id
+    })
+    .await?;
     app.get(&url)
         .header("x-forwarded-proto", "https")
         .await
@@ -1169,5 +1177,34 @@ async fn a_mismatched_source_requires_an_owner_to_confirm_this_report(app: Appli
         .await
         .assert_status(422);
     queue.assert_pushed_times::<ProvisionServer>(1);
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
+async fn install_commands_only_reuse_drafts_in_the_requested_project(app: Application) -> laravel::Result<()> {
+    use app::models::Project;
+    let (user, team) = support::owner().await?;
+    let (draft, _) = command(&app, &user).await?;
+    let shop = create!(Project {
+        team: &team,
+        name: "Shop"
+    })
+    .await?;
+    let foreign = Server::factory().create().await?;
+    let other = Project::find_or_fail(foreign.project_id).await?;
+    app.post("/servers/connect")
+        .acting_as(&user)
+        .json(json!({"project_id":other.public_id}))
+        .await
+        .assert_not_found();
+    for _ in 0..2 {
+        app.post("/servers/connect")
+            .acting_as(&user)
+            .json(json!({"project_id":shop.public_id}))
+            .await
+            .assert_ok();
+    }
+    assert_eq!(Server::query().filter(Server::project_id.eq(shop.id)).count().await?, 1);
+    assert_eq!(Server::find_or_fail(draft.id).await?.project_id, draft.project_id);
     Ok(())
 }
