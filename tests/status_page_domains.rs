@@ -512,6 +512,8 @@ async fn a_site_cannot_take_the_domain_of_a_page(app: Application) -> laravel::R
 
 #[laravel::test(app = on_panel_host)]
 async fn check_now_is_for_people_who_can_change_the_page(app: Application) -> laravel::Result<()> {
+    // A slow machine must not get an attempt back.
+    app.freeze_time();
     let (user, team, site, page) = setup(Some(DOMAIN)).await?;
     let without = page_with(&team, &site, "second", None).await?;
     let queue = queue::fake();

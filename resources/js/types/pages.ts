@@ -16,6 +16,7 @@ import type {
     DiaryEntry,
     EnvKey,
     EventTypeOption,
+    FailedBuild,
     FleetCountsProp,
     HealthCheck,
     Heartbeat,
@@ -35,6 +36,7 @@ import type {
     ServerMetrics,
     ServerOption,
     ServerSummary,
+    ServerUpdates,
     SiteDetail,
     SiteRow,
     SiteStatus,
@@ -212,6 +214,8 @@ export interface ServerShowPageProps {
     sites: SiteUnit[];
     /** Missing until the server has been measured once. */
     metrics?: ServerMetrics | null;
+    /** What waits and what uses old files. Missing until the server is set up. */
+    updates?: ServerUpdates | null;
     metric_limits?: { cpu: number; memory: number; disk: number };
     /** SOKMO_PANEL_IP is not set, so fail2ban on the server may ban the panel itself. */
     panel_ip_missing?: boolean;
@@ -292,6 +296,8 @@ export interface SiteShowPageProps {
     site: SiteDetail;
     /** Set while the team was told that it is down. */
     outage?: Outage | null;
+    /** The newest build that failed on GitHub, until a good one comes after it. */
+    failed_build?: FailedBuild | null;
     deployments: DeploymentRow[];
     daemons: Daemon[];
     /** The last 60 health checks, oldest first. */
@@ -461,6 +467,8 @@ export interface DeploymentsIndexPageProps {
     project?: Project | null;
     /** Running deploys, then waiting ones; only on the first page. */
     active: ListedDeployment[];
+    /** Builds that failed on GitHub and no good one replaced, one a site; only on the first page. */
+    failed_builds?: FailedBuild[];
     /** Finished deploys, newest first. */
     deployments: ListedDeployment[];
     newer_page: string | null;
@@ -480,6 +488,12 @@ export interface DeploymentShowPageProps {
     steps: DeploymentStep[];
     log: LogLine[];
     cause?: DeploymentCause;
+    /** No deploy of this site came after it. */
+    newest?: boolean;
+    /** For the newest deploy, when it failed: the healthy release a rollback would restore. */
+    rollback_sha?: string | null;
+    /** For the newest deploy, when it failed: the names in the site’s environment. */
+    env_keys?: string[];
     /** Deploy, roll back and restart are allowed; when false they are hidden. */
     can_deploy: boolean;
 }

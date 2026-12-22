@@ -8,6 +8,12 @@ if [ "${1:-}" = purge ]; then
         rm -f /etc/systemd/system/sokmo-guard.service
         systemctl daemon-reload
     fi
+    if [ -f /etc/systemd/system/sokmo-updates.timer ]; then
+        systemctl disable --now sokmo-updates.timer
+        rm -f /etc/systemd/system/sokmo-updates.timer /etc/systemd/system/sokmo-updates.service
+        systemctl daemon-reload
+    fi
+    rm -f /etc/apt/apt.conf.d/55sokmo-updates
     if command -v nft >/dev/null; then nft destroy table inet sokmo_guard; fi
     rm -f /etc/sokmo-guard.nft
     rm -f /etc/ssh/sshd_config.d/90-sokmo.conf /etc/sudoers.d/sokmo

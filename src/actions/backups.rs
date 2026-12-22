@@ -522,13 +522,15 @@ async fn check(remote: &dyn Remote, backup: &mut Backup) -> laravel::Result<Prog
     };
     let progress = match (status.state, status.problem) {
         (JobState::Running, _) => Progress::Running,
+        // A word from a newer agent. Only the end time tells whether it still works.
+        (JobState::Unknown, _) if status.finished_at.is_none() => Progress::Running,
         (JobState::Succeeded, _) => Progress::Done,
         // Nobody asked for it here, so the schedule tries once more.
         (JobState::Stopped, _) if backup.trigger == BackupTrigger::Schedule => {
             Progress::Ended(BackupStatus::Failed, "It was stopped on the server.".to_owned())
         }
         (JobState::Stopped, _) => Progress::Ended(BackupStatus::Stopped, "It was stopped on the server.".to_owned()),
-        (JobState::Failed, problem) => Progress::Ended(
+        (JobState::Failed | JobState::Unknown, problem) => Progress::Ended(
             BackupStatus::Failed,
             problem
                 .map_or("The backup failed on the server.", |problem| problem.message())

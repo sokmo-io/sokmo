@@ -1136,6 +1136,8 @@ async fn a_site_limited_token_reaches_only_its_sites(app: Application) -> larave
 
 #[laravel::test]
 async fn each_token_has_its_own_request_limit(app: Application) -> laravel::Result<()> {
+    // A slow machine must not get an attempt back.
+    app.freeze_time();
     let (user, _) = support::member(TeamRole::Owner).await?;
     let busy = AccessToken::issue(&user, "busy", TokenScope::Read).await?;
     let calm = AccessToken::issue(&user, "calm", TokenScope::Read).await?;
