@@ -4,6 +4,22 @@ A status page tells your visitors whether your sites work. It is public, needs n
 
 A team can have any number of pages. Each page has a name, an address, a list of sites in your order, and its own public name for each site. You find them in the panel under **Activity > Status pages**.
 
+## One page for a product, or one for each site
+
+A page is a list of sites that you choose, so both work, and a site can be on several pages:
+
+| You want | Start from | What is ticked already |
+|---|---|---|
+| One page for a product with several sites, such as a website, an API and a console | **Create a status page** on the project | All sites of the project |
+| A page for the sites of one server, such as one server for each customer | **Create a status page** on the server | All sites of the server |
+| A page for one site | **Create a status page** on the site | That site |
+| Something else, such as sites of two projects | **Activity > Status pages** | Nothing |
+
+With many sites, the list shows your projects first, or your servers when everything is in one project. Tick one to choose all of its sites, open it to choose some, or search for a site, domain, project or server. A page can show 50 sites. Names of projects and servers are only for you: visitors see the public names and groups you give.
+
+**A new site never shows on a page by itself**, because its name or domain may not be public yet. When a page shows most sites of a project or a server and another site comes, the panel tells you on that page and offers to add it. Save the page with or without the site, and the panel does not ask about it again. A page with one site, or a few of many, is left alone.
+
+
 | Address | What it gives |
 |---|---|
 | `/status/{address}` | The page. It works without JavaScript; with it, the page updates itself every minute |
@@ -15,11 +31,11 @@ A new page is a draft. Drafts and addresses that do not exist give the same "not
 
 ## Look
 
-A new page is ready without any choice. Under **Look** and **Brand** you can change:
+A new page is ready without any choice. The editor has the page beside it and three parts: **Sites** (names, order and groups), **Look** and **Details** (name, short text, address and links). You can change:
 
 | | |
 |---|---|
-| Layout | **Classic**: a list with a bar for each day. **Compact**: one line for each site. **Cards**: a card for each site. The form shows a small picture of each, made with the page's own sites |
+| Layout | **Classic**: a list with a bar for each day. **Compact**: one line for each site. **Cards**: a card for each site |
 | Light or dark | As on the visitor's device, or one of them for everybody |
 | Show | Uptime bars, uptime numbers and past incidents, each on or off. For a short page with only the state, turn off the bars and the numbers. Open incidents always show |
 | Logo and tab icon | PNG, JPEG or WebP, at most 1 MB, 4,096 pixels wide or high and 8 million pixels in all. You can add another logo for dark mode. A logo that would be hard to see gets a plain plate behind it |
@@ -27,7 +43,7 @@ A new page is ready without any choice. Under **Look** and **Brand** you can cha
 | Short text | Up to 200 characters under the title |
 | Links | Up to 5, to `https://` or `http://` addresses. The first one is a button |
 
-The preview follows every change before you save, at the width of a desktop or a phone. **Back to the default look** takes the look and the brand away and keeps the sites, their groups and the address. Visitors see it when you save.
+The preview follows every change before you save, at the width of a desktop or a phone. **Back to the default look** takes the layout, colours, pictures, text and links away and keeps the sites, their groups and the address. Visitors see it when you save.
 
 Give sites the same **group** and they stand together under its name. On a page with more than 8 sites, a group starts closed unless one of its sites has a problem.
 

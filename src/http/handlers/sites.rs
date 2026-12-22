@@ -15,7 +15,7 @@ use tokio::sync::OnceCell;
 
 pub use crate::actions::sites::NewSite;
 use crate::actions::sites::{check_hostnames, check_name, check_port};
-use crate::actions::{site_data, sites};
+use crate::actions::{site_data, sites, status_pages};
 use crate::http::daily;
 use crate::http::handlers::deployments::step_timeline;
 use crate::http::handlers::site_ssh_keys::SshAccess;
@@ -394,6 +394,7 @@ pub async fn show(
             can_manage => inertia::lazy(page.callback(async |page| page.can_manage().await)),
             can_deploy => inertia::lazy(page.callback(async |page| page.user.can(SitePolicy::deploy, &page.site).await)),
             uptime_days => inertia::lazy(async move || daily::uptime_days(site_id).await),
+            status_page => inertia::lazy(async move || status_pages::of_site(site_id).await),
             setup_stage => inertia::lazy(page.callback(async |page| SetUpSite::stage(&page.site).await)),
             ssh_access => inertia::lazy(page.callback(async |page| {
                 let (site, can_manage) = laravel::task::try_join!(page.with_server(), page.can_manage())?;

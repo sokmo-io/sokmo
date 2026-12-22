@@ -15,6 +15,8 @@ struct ProjectRow {
     name: String,
     sites: i64,
     databases: i64,
+    /// The status page about this project: one that shows most of its sites.
+    status_page: Option<Uuid>,
     servers: db::Json<serde_json::Value>,
 }
 
@@ -26,6 +28,12 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
             (SELECT count(*) FROM sites s JOIN servers h ON h.id = s.server_id WHERE h.project_id = p.id) AS sites,
             (SELECT count(*) FROM site_databases d JOIN sites s ON s.id = d.site_id
                 JOIN servers h ON h.id = s.server_id WHERE h.project_id = p.id) AS databases,
+            (SELECT sp.public_id FROM status_page_sites l JOIN status_pages sp ON sp.id = l.status_page_id
+                JOIN sites s ON s.id = l.site_id JOIN servers h ON h.id = s.server_id
+                WHERE h.project_id = p.id GROUP BY sp.id
+                HAVING count(*) * 2 > (SELECT count(*) FROM sites s JOIN servers h ON h.id = s.server_id
+                    WHERE h.project_id = p.id)
+                ORDER BY count(*) DESC, sp.id LIMIT 1) AS status_page,
             coalesce(jsonb_agg(jsonb_build_object('id', h.public_id, 'name', h.name, 'role', h.role) ORDER BY h.name, h.id)
                 FILTER (WHERE h.id IS NOT NULL), '[]') AS servers
          FROM projects p LEFT JOIN servers h ON h.project_id = p.id

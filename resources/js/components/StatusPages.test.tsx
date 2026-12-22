@@ -24,8 +24,33 @@ vi.mock('@inertiajs/react', async (original) => ({
 }));
 
 const sites = [
-    { id: 'shop', name: 'shop', domain: 'shop.example.com' },
-    { id: 'blog', name: 'blog', domain: 'blog.example.com' },
+    {
+        id: 'shop',
+        name: 'shop',
+        domain: 'shop.example.com',
+        project_id: 'acme',
+        project: 'Acme',
+        server_id: 'one',
+        server: 'web-1',
+    },
+    {
+        id: 'blog',
+        name: 'blog',
+        domain: 'blog.example.com',
+        project_id: 'acme',
+        project: 'Acme',
+        server_id: 'two',
+        server: 'web-2',
+    },
+    {
+        id: 'wiki',
+        name: 'wiki',
+        domain: 'wiki.example.org',
+        project_id: 'tools',
+        project: 'Tools',
+        server_id: 'two',
+        server: 'web-2',
+    },
 ];
 
 const acme: StatusPageDetail = {
@@ -92,7 +117,7 @@ function choose(select: HTMLSelectElement, value: string) {
 }
 
 const names = () =>
-    Array.from(document.querySelectorAll<HTMLInputElement>('[data-site] input[id^=site-]'), (input) => input.value);
+    Array.from(document.querySelectorAll<HTMLInputElement>('[data-site] input[data-name]'), (input) => input.value);
 
 it('tells what a status page is for before there is one', () => {
     act(() => root.render(<StatusPagesIndex pages={[]} can_manage has_sites />));
@@ -107,39 +132,118 @@ it('tells what a status page is for before there is one', () => {
     expect(text()).toContain('Ask an owner or admin');
 });
 
-it('adds, orders and removes sites, and previews what the form holds', async () => {
-    act(() =>
-        root.render(<CreateStatusPage slug="k3v9x2m1q8zp" address="https://panel.example.com/status/" sites={sites} />),
-    );
-    expect(text()).toContain('https://panel.example.com/status/k3v9x2m1q8zp');
+const box = (id: string) => document.querySelector<HTMLInputElement>(`#choose-${id}`)!;
+
+it('starts from a project, and names the page after what is chosen until somebody writes a name', () => {
+    const render = (key: string, chosen: string[]) =>
+        act(() => root.render(<CreateStatusPage key={key} slug="k3v9x2m1q8zp" sites={sites} chosen={chosen} />));
+    const name = () => document.querySelector<HTMLInputElement>('input[placeholder="Acme status"]')!;
+    render('project', ['shop', 'blog']);
+    expect(name().value).toBe('Acme status');
+    expect(box('all-acme').checked).toBe(true);
+    expect(text()).toContain('2 of 3 chosen');
+
+    act(() => box('blog').click());
+    expect(name().value).toBe('shop status');
+    expect(box('all-acme').indeterminate).toBe(true);
+    act(() => box('all-acme').click());
+    act(() => box('all-tools').click());
+    expect(name().value).toBe('');
+    type(name(), 'All of it');
+    act(() => box('all-tools').click());
+    expect(name().value).toBe('All of it');
+
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
+    act(() => button('Create page')!.click());
+    expect(post.mock.lastCall![1]).toMatchObject({
+        name: 'All of it',
+        slug: 'k3v9x2m1q8zp',
+        sites: [{ id: 'shop' }, { id: 'blog' }],
+    });
+
+    render('empty', []);
     act(() => button('Create page')!.click());
     expect(text()).toContain('Give the page a name.');
     expect(text()).toContain('Choose at least one site.');
+    expect(post).toHaveBeenCalledTimes(1);
+});
 
+it('keeps many sites closed under their servers, and stops at the most a page can show', () => {
+    const many = Array.from({ length: 60 }, (_, index) => ({
+        id: `site-${index}`,
+        name: `site-${index}`,
+        domain: `site-${index}.example.com`,
+        project_id: 'default',
+        project: 'Default',
+        server_id: `server-${index % 3}`,
+        server: `web-${index % 3}`,
+    }));
+    const first = many.filter((site) => site.server === 'web-0').map((site) => site.id);
+    act(() => root.render(<CreateStatusPage slug="k3v9x2m1q8zp" sites={many} chosen={first} />));
+    // Only the server somebody came from is open.
+    expect(document.querySelectorAll('[id^=choose-site-]')).toHaveLength(20);
+    expect(text()).toContain('20 of 60 chosen');
+    act(() => document.querySelector<HTMLButtonElement>('[aria-label="Sites of web-1"]')!.click());
+    expect(document.querySelectorAll('[id^=choose-site-]')).toHaveLength(40);
+    // Neither the server nor a project called Default is a name for visitors.
+    expect(document.querySelector<HTMLInputElement>('input[placeholder="Acme status"]')!.value).toBe('');
+
+    const search = document.querySelector<HTMLInputElement>('input[type=search]')!;
+    type(search, 'web-2');
+    expect(document.querySelectorAll('[id^=choose-site-]')).toHaveLength(20);
+    type(search, '');
+    act(() => button('Choose all')!.click());
+    expect(text()).toContain('60 of 60 chosen, at most 50');
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
+    act(() => button('Create page')!.click());
+    expect(post).not.toHaveBeenCalled();
+    expect(text()).toContain('A page can show at most 50 sites.');
+});
+
+it('adds, orders and removes sites, and previews what the form holds', async () => {
+    edit();
     const add = () => document.querySelector<HTMLSelectElement>('select[aria-label="Add a site"]')!;
-    choose(add(), 'shop');
-    choose(add(), 'blog');
-    expect(text()).not.toContain('Choose at least one site.');
+    choose(add(), 'site:wiki');
+    choose(add(), 'site:blog');
     expect(text()).toContain('Every site of this team is on the page.');
-    expect(names()).toEqual(['shop', 'blog']);
+    expect(names()).toEqual(['Shop', 'wiki', 'blog']);
 
-    act(() => button('Move blog up')!.click());
-    expect(names()).toEqual(['blog', 'shop']);
-    expect(document.querySelector('[role=status]')!.textContent).toBe('blog is now number 1 of 2.');
+    act(() => button('Move wiki up')!.click());
+    expect(names()).toEqual(['wiki', 'Shop', 'blog']);
+    expect(document.querySelector('[role=status]')!.textContent).toBe('wiki is now number 1 of 3.');
     // The button that moved it is off now, so the other one has the focus.
-    expect(document.activeElement).toBe(button('Move blog down'));
+    expect(document.activeElement).toBe(button('Move wiki down'));
 
     await act(() => vi.advanceTimersByTimeAsync(400));
-    const sent = request.mock.lastCall![0] as { url: string; data: { sites: { id: string; show_domain: boolean }[] } };
-    expect(sent.url).toBe('/status-pages/preview');
-    expect(sent.data.sites.map((site) => [site.id, site.show_domain])).toEqual([
-        ['blog', false],
-        ['shop', false],
-    ]);
+    expect(sent().url).toBe('/status-pages/preview');
+    expect(sent().data.sites.map((site: { id: string }) => site.id)).toEqual(['wiki', 'shop', 'blog']);
     expect(document.querySelector('iframe')!.getAttribute('sandbox')).toBe('allow-same-origin');
 
-    act(() => button('Remove shop')!.click());
-    expect(names()).toEqual(['blog']);
+    act(() => button('Remove from the page: Shop')!.click());
+    expect(names()).toEqual(['wiki', 'blog']);
+});
+
+it('offers sites that are new in the project, and does not add them by itself', () => {
+    edit({ new_sites: [sites[1]] });
+    expect(text()).toContain('New since the last save: blog');
+    expect(names()).toEqual(['Shop']);
+    act(() => button('Add the new sites')!.click());
+    expect(names()).toEqual(['Shop', 'blog']);
+    expect(text()).not.toContain('New since the last save');
+});
+
+it('opens the part with the problem, and publishes a draft with the save', () => {
+    edit({ published: false });
+    const put = vi.spyOn(router, 'put').mockImplementation(() => {});
+    const open = () => document.querySelector('[role=tab][aria-selected=true]')!.textContent;
+    const name = document.querySelector<HTMLInputElement>('#editor-details input')!;
+    type(name, '');
+    act(() => button('Save and publish')!.click());
+    expect(put).not.toHaveBeenCalled();
+    expect(open()).toContain('Details');
+    type(name, 'Acme');
+    act(() => button('Save and publish')!.click());
+    expect(put.mock.lastCall![1]).toMatchObject({ publish: true });
 });
 
 const logo: StatusPageImage = {
@@ -151,7 +255,7 @@ const logo: StatusPageImage = {
     clear_on_dark: false,
 };
 
-function edit() {
+function edit({ published = true, new_sites = [] }: { published?: boolean; new_sites?: typeof sites } = {}) {
     act(() =>
         root.render(
             <EditStatusPage
@@ -159,7 +263,7 @@ function edit() {
                     id: 'acme',
                     name: 'Acme',
                     slug: 'acme',
-                    published: true,
+                    published,
                     indexable: false,
                     sites: [{ id: 'shop', name: 'Shop', show_domain: false, group: 'Website' }],
                     look: {
@@ -172,6 +276,7 @@ function edit() {
                 }}
                 address="https://panel.example.com/status/"
                 sites={sites}
+                new_sites={new_sites}
             />,
         ),
     );
@@ -261,7 +366,11 @@ it('shows a chosen picture as the server cleaned it, and sends the file when the
 it('publishes at once and asks before it unpublishes', () => {
     const put = vi.spyOn(router, 'put').mockImplementation(() => {});
     const show = (published: boolean) =>
-        act(() => root.render(<ShowStatusPage page={{ ...acme, published }} incidents={[]} can_manage can_deploy />));
+        act(() =>
+            root.render(
+                <ShowStatusPage page={{ ...acme, published }} incidents={[]} new_sites={[]} can_manage can_deploy />,
+            ),
+        );
     show(false);
     expect(text()).toContain('Visitors get “not found” here until you publish the page.');
     expect(button('Copy link')).toBeUndefined();
@@ -283,7 +392,11 @@ it('offers the states that fit the incident, and changes only to incidents opene
         automatic: false,
         state: 'identified',
     };
-    act(() => root.render(<ShowStatusPage page={acme} incidents={[outage, byHand]} can_manage={false} can_deploy />));
+    act(() =>
+        root.render(
+            <ShowStatusPage page={acme} incidents={[outage, byHand]} new_sites={[]} can_manage={false} can_deploy />,
+        ),
+    );
     const states = () => Array.from(document.querySelectorAll('dialog option'), (option) => option.textContent);
     act(() => button('Add a note to Shop is down')!.click());
     expect(states()).toEqual(['Investigating', 'Identified', 'Monitoring']);
@@ -299,7 +412,11 @@ it('offers the states that fit the incident, and changes only to incidents opene
 });
 
 it('only shows incidents to people who may not deploy', () => {
-    act(() => root.render(<ShowStatusPage page={acme} incidents={[outage]} can_manage={false} can_deploy={false} />));
+    act(() =>
+        root.render(
+            <ShowStatusPage page={acme} incidents={[outage]} new_sites={[]} can_manage={false} can_deploy={false} />,
+        ),
+    );
     expect(text()).toContain('Shop is down');
     expect(button('Add a note')).toBeUndefined();
     expect(button('Open an incident')).toBeUndefined();

@@ -17,6 +17,8 @@ interface Row extends Project {
     servers: { id: string; name: string; role: ServerRole }[];
     sites: number;
     databases: number;
+    /** The status page about this project. */
+    status_page: string | null;
 }
 
 const uses = [
@@ -59,6 +61,19 @@ export default function Projects({ rows, can_manage }: { rows: Row[]; can_manage
                                 <p className="mt-0.5 text-ui text-fg-muted">
                                     {plural(project.sites, 'site')} · {plural(project.databases, 'database')}
                                 </p>
+                                {(project.status_page || (can_manage && project.sites > 0)) && (
+                                    <Link
+                                        href={
+                                            project.status_page
+                                                ? `/status-pages/${project.status_page}`
+                                                : `/status-pages/create?project=${project.id}`
+                                        }
+                                        className="mt-1 inline-flex items-center text-ui text-accent-fg hover:underline pointer-coarse:min-h-11"
+                                    >
+                                        {project.status_page ? 'Status page' : 'Create a status page'}
+                                        <span className="sr-only"> of {project.name}</span>
+                                    </Link>
+                                )}
                             </div>
                             {can_manage && (
                                 <div className="flex shrink-0 gap-2">
