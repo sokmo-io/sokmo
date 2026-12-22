@@ -9,8 +9,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use crate::audit::{AuditEntry, AuditError, AuditSink};
 use crate::auth::{TokenVerifier, VerifyError};
 use crate::panel::{
-    AppLog, Caller, DaemonKind, DaemonRestarted, DeployLog, Deployment, DeploymentStarted, DeploymentStatus, PanelApi,
-    PanelError, Server, Site, SiteStatus, Trigger,
+    AppLog, Caller, DaemonKind, DaemonRestarted, DeployLog, Deployment, DeploymentStarted, DeploymentStatus, Member,
+    MemberList, PanelApi, PanelError, Server, Site, SiteStatus, Trigger,
 };
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -31,6 +31,7 @@ struct SiteEntry {
 struct State {
     servers: Vec<(i64, Server)>,
     sites: Vec<SiteEntry>,
+    members: Vec<(i64, Member)>,
     next_deployment_id: i64,
 }
 
@@ -110,6 +111,13 @@ impl InMemoryPanel {
         self
     }
 
+    /// Add a person to `team_id`.
+    #[must_use]
+    pub fn with_member(self, team_id: i64, member: Member) -> Self {
+        lock(&self.state).members.push((team_id, member));
+        self
+    }
+
     /// Add a site owned by `team_id`, with its past deployments (oldest first).
     #[must_use]
     pub fn with_site(self, team_id: i64, status: SiteStatus, deployments: Vec<DeployLog>) -> Self {
@@ -142,6 +150,18 @@ impl InMemoryPanel {
 }
 
 impl PanelApi for InMemoryPanel {
+    async fn list_members(&self, caller: &Caller) -> Result<MemberList, PanelError> {
+        let state = lock(&self.state);
+        Ok(MemberList {
+            members: state
+                .members
+                .iter()
+                .filter(|(team, _)| *team == caller.team_id)
+                .map(|(_, member)| member.clone())
+                .collect(),
+        })
+    }
+
     async fn server_metrics(
         &self,
         caller: &Caller,

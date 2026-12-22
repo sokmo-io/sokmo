@@ -2,7 +2,7 @@ use laravel::cookie::EncryptCookies;
 use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia, model};
 
-use crate::http::middleware::{HandleInertiaRequests, check_trusted_device, require_two_factor};
+use crate::http::middleware::{HandleInertiaRequests, check_trusted_device, require_team, require_two_factor};
 use crate::models::User;
 use crate::routes;
 
@@ -35,7 +35,8 @@ pub fn configure() -> ApplicationBuilder {
                 web.prepend(crate::http::middleware::favicon_request)
                     .append(check_trusted_device)
                     .append(inertia::middleware(HandleInertiaRequests))
-                    .append(require_two_factor);
+                    .append(require_two_factor)
+                    .append(require_team);
             });
         })
 }

@@ -12,6 +12,7 @@ mod server_upkeep;
 mod set_up_site;
 mod start_panel_update;
 mod switch_server_agent;
+mod sync_site_keys;
 
 pub use check_live_release::CheckLiveRelease;
 pub use check_sites::CheckSites;
@@ -27,6 +28,7 @@ pub use server_upkeep::ServerUpkeep;
 pub use set_up_site::SetUpSite;
 pub use start_panel_update::StartPanelUpdate;
 pub use switch_server_agent::SwitchServerAgent;
+pub use sync_site_keys::SyncSiteKeys;
 
 #[cfg(test)]
 mod tests {
@@ -57,6 +59,7 @@ mod tests {
             RevokeDatabaseAccess::options(),
             RunDeployment::options(),
             SetUpSite::options(),
+            SyncSiteKeys::options(),
         ] {
             assert_eq!(job.queue, Some("high"));
         }

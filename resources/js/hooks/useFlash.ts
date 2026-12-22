@@ -1,6 +1,6 @@
 import { usePage } from '@inertiajs/react';
 
-import type { FlashMessages } from '@/types/shared';
+import type { FlashMessages, NewInvitation } from '@/types/shared';
 
 function pick(value: unknown): string | null {
     return typeof value === 'string' && value !== '' ? value : null;
@@ -20,6 +20,7 @@ export interface Flash {
     token: string | null;
     recovery_codes: string[] | null;
     secret: string | null;
+    invitation: NewInvitation | null;
 }
 
 export function useFlash(): Flash {
@@ -30,5 +31,6 @@ export function useFlash(): Flash {
         token: pick(flash.token),
         recovery_codes: pickList(flash.recovery_codes),
         secret: pick(flash.secret),
+        invitation: flash.invitation?.link ? flash.invitation : null,
     };
 }

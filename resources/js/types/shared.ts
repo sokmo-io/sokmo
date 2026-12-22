@@ -31,6 +31,14 @@ export interface FlashMessages {
     recovery_codes?: string[] | null;
     /** A webhook channel's signing secret, sent once after it is made or rotated. */
     secret?: string | null;
+    /** The link of an invitation, sent once right after it is made. */
+    invitation?: NewInvitation | null;
+}
+
+export interface NewInvitation {
+    email: string;
+    link: string;
+    emailed: 'sent' | 'failed' | 'not_set_up';
 }
 
 /** A site the command palette can jump to or deploy. */

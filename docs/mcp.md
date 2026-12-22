@@ -45,6 +45,7 @@ For CI and scripts that cannot open a browser, make an access token on the Agent
 | `server_metrics` | v0.2 | read | Read stored CPU, memory, disk, load and uptime for a `server_id` |
 | `run_command` | v0.2 | deploy | Run one fixed application command for a `site_id` |
 | `create_database` | v0.2 | admin | Queue setup to create a site's missing PostgreSQL database and role |
+| `list_members` | v0.2 | read | People in the team with name, role and when they last used the panel. No email addresses. Changes are made in the panel. |
 
 ### Server metrics
 
@@ -70,6 +71,6 @@ Follow setup on the site page. Once setup finishes, see the site's Database tab 
 - Both environment admin tools check that the token owner is still an owner or admin of the active team.
 - Tokens are stored hashed and shown once. OAuth grants stop working when the person who allowed them leaves the workspace or loses the owner or admin role.
 - They can be revoked from the panel.
-- An access token can be limited to chosen sites. It then lists only those sites and their servers, answers "not found" for other sites, and may not call `create_site`, `create_connect_command`, `list_repositories`, `list_branches` or `dns_status`. If all its sites are deleted, it reaches none.
+- An access token can be limited to chosen sites. It then lists only those sites and their servers, answers "not found" for other sites, and may not call `create_site`, `create_connect_command`, `list_repositories`, `list_branches` or `dns_status`. If all its sites are deleted, it reaches none. `list_members` works with any token, because it names people and not sites.
 - Each token and each connected app may make 120 requests a minute. Beyond that the endpoint answers `429` with `Retry-After`.
 - Treat the install command as a secret. It expires in one hour or on the first report. Keep it out of logs and chat transcripts.

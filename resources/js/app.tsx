@@ -19,7 +19,15 @@ if (typeof window !== 'undefined') {
 }
 
 /** Pages drawn without the panel's navbar. */
-const standalonePages = new Set(['OAuth/Authorize', 'Auth/Login', 'Auth/Owner', 'Auth/TwoFactorChallenge', 'Error']);
+const standalonePages = new Set([
+    'OAuth/Authorize',
+    'Auth/Invitation',
+    'Auth/Login',
+    'Auth/NoTeam',
+    'Auth/Owner',
+    'Auth/TwoFactorChallenge',
+    'Error',
+]);
 
 void createInertiaApp({
     http: confirmingClient(http.getClient()),

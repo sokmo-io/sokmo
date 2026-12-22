@@ -288,6 +288,23 @@ pub async fn disconnect(grant: &OAuthGrant, user: &User) -> laravel::Result<()> 
     .await
 }
 
+/// Ends every connection `member` allowed for the team, with its refresh tokens and unused codes.
+/// Call it in the transaction that takes the member out.
+pub async fn disconnect_member(member: &User, team_id: u64, actor: &User) -> laravel::Result<()> {
+    let grants = OAuthGrant::query()
+        .filter(OAuthGrant::user_id.eq(member.id) & OAuthGrant::team_id.eq(team_id))
+        .filter(OAuthGrant::revoked_at.is_null())
+        .order_by(OAuthGrant::id)
+        .pluck(OAuthGrant::id)
+        .await?;
+    for id in grants {
+        if let Some(mut grant) = locked(id).await? {
+            revoke(&mut grant, Some(actor), false).await?;
+        }
+    }
+    Ok(())
+}
+
 async fn revoke(grant: &mut OAuthGrant, user: Option<&User>, reuse: bool) -> laravel::Result<()> {
     let name = grant.client.name.clone();
     update!(grant {

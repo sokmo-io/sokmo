@@ -460,7 +460,7 @@ async fn the_agents_and_audit_pages_render(app: Application) -> laravel::Result<
             token.has("id").equals("name", "Claude Code").equals("scope", "deploy").equals("sites", json!(null)).has("last_used_at").has("expires_at").has("created_at").has_count("calls_per_day", 14)
         })
         .equals("mcp_url", format!("{}/mcp", laravel::config().app.url.trim_end_matches('/')))
-        .has_count("tools", 21)
+        .has_count("tools", 22)
         .equals("tools.16.name", "queue_status")
         .equals("tools.16.scope", "read")
         .equals("tools.17.name", "retry_failed_job")
@@ -640,6 +640,12 @@ async fn no_diary_entry_shows_its_internal_action_name(app: Application) -> lara
         "site.queue.forget",
         "site.queue.retry",
         "site.update",
+        "team.invite",
+        "team.invite.cancel",
+        "team.join",
+        "team.leave",
+        "team.remove",
+        "team.role",
         "ssh_access.grant",
         "ssh_access.revoke",
         "ssh_key.claim",
