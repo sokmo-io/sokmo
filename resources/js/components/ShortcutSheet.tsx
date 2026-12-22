@@ -120,7 +120,7 @@ export function ShortcutSheet() {
                     type="button"
                     data-autofocus
                     onClick={() => setShortcutSheet(false)}
-                    className="ui-press h-8 rounded-md border border-line-strong/70 bg-subtle px-3 text-[12.5px] font-medium hover:border-line-strong hover:bg-raised light:bg-panel pointer-coarse:h-10"
+                    className="ui-press trim-text h-8 rounded-md border border-line-strong/70 bg-subtle px-3 text-[12.5px] font-medium hover:border-line-strong hover:bg-raised light:bg-panel pointer-coarse:h-10"
                 >
                     Close
                 </button>

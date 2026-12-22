@@ -44,7 +44,8 @@ internet connection, site checks are now skipped instead of counted as failed.
 
 Every page fits a 320 px phone and a page zoomed to 400% without scrolling sideways. Buttons and links are easy to hit
 with a finger, also on a tablet or a laptop with a touch screen, long names wrap on a phone instead of being cut off, and
-a phone on its side keeps more room for the page.
+a phone on its side keeps more room for the page. The words
+and icons of every button, tab and filter sit in its middle.
 
 Sort sites, access tokens, agent tools, environment keys and queues by their column names: once for ascending, again for
 descending, a third time for the page's own order. `site 9` comes before `site 10`, empty values stay last, and the

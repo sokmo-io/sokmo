@@ -173,13 +173,45 @@ export function measure({ touch, width }) {
         }
     });
 
+    // 5. Words and icons that do not sit in the middle of their button, and neighbours at different heights.
+    const middle = (box) => box.top + box.height / 2;
+    const buttons = controls.filter((el) => {
+        const { borderTopWidth, borderTopColor, backgroundColor } = getComputedStyle(el);
+        const clear = (color) => /, 0\)$|\/ 0\)$|^transparent$/.test(color);
+        const framed = !clear(backgroundColor) || (parseFloat(borderTopWidth) > 0 && !clear(borderTopColor));
+        return el.matches('a, button, [role=button]') && framed && el.getBoundingClientRect().height <= 60;
+    });
+    for (const el of buttons) {
+        const box = el.getBoundingClientRect();
+        const parts = [...el.querySelectorAll('svg')]
+            .filter((icon) => shown(icon) && !forEarsOnly(icon))
+            .map((icon) => icon.getBoundingClientRect());
+        const words = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        for (let node = words.nextNode(); node; node = words.nextNode()) {
+            if (!node.data.trim() || !shown(node.parentElement) || forEarsOnly(node.parentElement)) continue;
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            parts.push(...range.getClientRects());
+        }
+        // Two lines, such as a name over a domain, have no single middle.
+        if (!parts.length || parts.some((one) => parts.some((other) => one.top - other.top > 10))) continue;
+        const off = parts.map((part) => middle(part) - middle(box)).sort((a, b) => Math.abs(b) - Math.abs(a))[0];
+        if (Math.abs(off) > 1.5) report('off-centre', el, `${off.toFixed(1)} px from the middle`);
+        const next = buttons.find(
+            (other) => other.parentElement === el.parentElement && el.compareDocumentPosition(other) & 4,
+        );
+        const beside = next?.getBoundingClientRect();
+        if (beside && beside.top < box.bottom && beside.bottom > box.top && Math.abs(middle(beside) - middle(box)) > 1)
+            report('uneven', el, `${(middle(beside) - middle(box)).toFixed(1)} px from ${name(next)}`);
+    }
+
     if (layers.length) {
         const box = scope.getBoundingClientRect();
         if (layer(scope) && (box.top < -1 || box.bottom > vh + 1))
             report('off-screen', scope, `${Math.round(box.top)} to ${Math.round(box.bottom)} of ${vh}`);
     }
 
-    // 5. How much of a short screen the bars that stay put leave for the page.
+    // 6. How much of a short screen the bars that stay put leave for the page.
     if (!layers.length && root.scrollHeight > vh + 200) {
         window.scrollTo({ top: (root.scrollHeight - vh) / 2, behavior: 'instant' });
         let covered = 0;
@@ -191,7 +223,7 @@ export function measure({ touch, width }) {
         if (covered > vh * 0.4) report('bars', 'bars', `cover ${Math.round((covered / vh) * 100)}% of ${vh} px`);
     }
 
-    // 6. Fingers: 44 px targets counted by what a tap really hits, visible controls, 16 px fields.
+    // 7. Fingers: 44 px targets counted by what a tap really hits, visible controls, 16 px fields.
     if (touch) {
         const done = new Set();
         for (const el of everything.filter((el) => el.matches(interactive))) {
