@@ -89,6 +89,7 @@ pub struct FakeRemote {
     pub health: sokmo_engine::FakeHealthChecker,
     pub refuse: Option<String>,
     pub connect_delay: Option<std::time::Duration>,
+    pub panel_offline: bool,
     pub connections: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     paused: Option<std::sync::Arc<PausedCommand>>,
 }
@@ -100,6 +101,7 @@ impl FakeRemote {
             health: sokmo_engine::FakeHealthChecker::always(200),
             refuse: None,
             connect_delay: None,
+            panel_offline: false,
             connections: Default::default(),
             paused: None,
         }
@@ -179,6 +181,10 @@ impl app::services::remote::Remote for FakeRemote {
 
     fn health(&self) -> std::sync::Arc<dyn sokmo_engine::HealthChecker> {
         std::sync::Arc::new(self.health.clone())
+    }
+
+    async fn panel_online(&self) -> bool {
+        !self.panel_offline
     }
 }
 

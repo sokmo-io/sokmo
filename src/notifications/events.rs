@@ -300,6 +300,102 @@ pub async fn scheduler_status(site: &Site, stopped: bool, last_run_at: Option<Ti
     .await;
 }
 
+/// The alert when Sokmo cannot reach a server. `down` holds the domains of its sites that fail too.
+pub(crate) fn server_down(server: &Server, since: Timestamp, down: &[String]) -> Notice {
+    let name = &server.name;
+    let (reason, check) = connection_problem(server.metrics_error.as_deref().unwrap_or_default());
+    let mut facts = vec![
+        Fact::new("Server", name),
+        Fact::new("IP", server.ip_address.to_string()),
+    ];
+    let mut text = format!(
+        "Sokmo has not reached it over SSH since {}: {reason}.",
+        since.strftime("%H:%M UTC on %Y-%m-%d")
+    );
+    if !down.is_empty() {
+        let sites = some_of(down);
+        text.push_str(&format!(" Down with it: {sites}."));
+        facts.push(Fact::new("Sites down", sites));
+    }
+    text.push_str(&format!(" {}", check.replace("{port}", &server.ssh_port.to_string())));
+
+    Notice {
+        team_id: server.team_id,
+        event: EventType::ServerDown,
+        also: (!down.is_empty()).then_some(EventType::SiteDown),
+        message: Message {
+            title: format!("{name} is unreachable"),
+            text,
+            severity: Severity::Danger,
+            url: Some(panel_url(&format!("/servers/{}", server.public_id))),
+            facts,
+        },
+    }
+}
+
+/// The message when Sokmo reaches a server again. `with_sites` says the alert spoke for its sites too.
+pub(crate) fn server_recovered(server: &Server, since: Timestamp, with_sites: bool) -> Notice {
+    let down_for = laravel::now().timestamp().duration_since(since).unsigned_abs();
+    let mut text = format!("SSH works again after {}.", minutes(down_for));
+    if with_sites {
+        text.push_str(" A site that stays down gets its own alert in a few minutes.");
+    }
+
+    Notice {
+        team_id: server.team_id,
+        event: EventType::ServerRecovered,
+        also: with_sites.then_some(EventType::SiteRecovered),
+        message: Message {
+            title: format!("{} answers again", server.name),
+            text,
+            severity: Severity::Success,
+            url: Some(panel_url(&format!("/servers/{}", server.public_id))),
+            facts: vec![Fact::new("Server", &server.name)],
+        },
+    }
+}
+
+/// What an SSH error means and what to check first. The raw error stays in the panel.
+fn connection_problem(error: &str) -> (&'static str, &'static str) {
+    let error = error.to_ascii_lowercase();
+    let has = |parts: &[&str]| parts.iter().any(|part| error.contains(part));
+    if has(&["host key", "host identification"]) {
+        (
+            "its SSH host key is not the one Sokmo trusts",
+            "Check whether the server was rebuilt, then compare the fingerprint on its page.",
+        )
+    } else if has(&["permission denied", "too many authentication failures"]) {
+        (
+            "it refused Sokmo's key",
+            "Check that nobody removed Sokmo's key or its user on the server.",
+        )
+    } else if has(&["connection refused"]) {
+        (
+            "it refused the connection",
+            "Check that SSH is running on port {port} and that the firewall lets the panel in.",
+        )
+    } else if has(&["timed out", "timeout", "no route", "unreachable"]) {
+        (
+            "it did not answer",
+            "Check at its provider that it is running, then that its firewall lets the panel in on port {port}.",
+        )
+    } else {
+        (
+            "the SSH connection failed",
+            "Check at its provider that it is running. The server page shows the error.",
+        )
+    }
+}
+
+fn some_of(names: &[String]) -> String {
+    const SHOWN: usize = 5;
+    let shown = names[..names.len().min(SHOWN)].join(", ");
+    match names.len().saturating_sub(SHOWN) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
+}
+
 pub(crate) fn metric_notice(
     server: &Server,
     event: EventType,

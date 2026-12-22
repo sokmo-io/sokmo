@@ -17,6 +17,12 @@ them by state, names the one that needs a look first and links to the full list.
 percentages, such as `1.4 / 1.9 GiB`, and provider logos have their own colours. With more than six servers, the
 overview shows the ones that need a look first and links to the rest.
 
+When a server stops answering, the team gets one alert that names the server, says what to check and lists the sites
+that went down with it, instead of one alert per site. One message follows when it answers again. A site that stays
+down after that gets its own alert. Nothing is sent when the panel itself is offline: it checks its own network first,
+and `SOKMO_NETWORK_CHECK` sets the addresses it tries. Channels that already hear about a down site or a low disk get
+these messages too. A server that is back shows within five minutes instead of up to thirty.
+
 Automatic security updates no longer restart the panel's own workers in the middle of a deploy or server setup.
 
 A server now sends one alert when CPU load, memory or disk use stays high, and one message when it is back to normal.

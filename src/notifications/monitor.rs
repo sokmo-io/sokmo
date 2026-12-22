@@ -4,6 +4,7 @@
 use laravel::model::{BelongsTo, create, model, update};
 use laravel::time::Timestamp;
 
+use crate::actions::server_alerts;
 use crate::models::Site;
 use crate::notifications::{NotificationSettings, notify_quietly, site_down, site_recovered};
 
@@ -26,7 +27,8 @@ pub struct SiteMonitor {
 }
 
 /// Records one check of `site` (`status_code` 0 means no answer) and sends the down or recovered
-/// message when the check starts or ends an incident. Each write is conditional, so a second
+/// message when the check starts or ends an incident. A site that fails because its server is down
+/// stays quiet: the server's own alert covers it. Each write is conditional, so a second
 /// check of the same answer never sends the same message twice. Errors are logged, not returned:
 /// the remaining sites still get checked.
 pub async fn observe(site: &Site, status_code: i32) {
@@ -71,18 +73,29 @@ async fn record(site: &Site, status_code: i32) -> laravel::Result<()> {
         return Ok(());
     }
 
-    if monitor.consecutive_failures == 0 {
-        update!(this_site.clone() {
-            consecutive_failures += 1,
-            failing_since: laravel::now(),
-        })
-        .await?;
-    } else {
-        update!(this_site.clone() { consecutive_failures += 1 }).await?;
-    }
+    let failing_since = match monitor.failing_since {
+        Some(since) if monitor.consecutive_failures > 0 => {
+            update!(this_site.clone() { consecutive_failures += 1 }).await?;
+            since
+        }
+        _ => {
+            let now = laravel::now().timestamp();
+            update!(this_site.clone() {
+                consecutive_failures += 1,
+                failing_since: now,
+            })
+            .await?;
+            server_alerts::check_soon(site).await?;
+            now
+        }
+    };
 
     let threshold = NotificationSettings::current().down_after_checks.max(1);
     let threshold = i32::try_from(threshold).unwrap_or(i32::MAX);
+    let failures = monitor.consecutive_failures.saturating_add(1);
+    if failures < threshold || monitor.down_since.is_some() || server_alerts::explains(site, failing_since).await? {
+        return Ok(());
+    }
     let opened = update!(this_site
         .filter(SiteMonitor::down_since.is_null())
         .filter(SiteMonitor::consecutive_failures.ge(threshold)) {
@@ -91,7 +104,6 @@ async fn record(site: &Site, status_code: i32) -> laravel::Result<()> {
     .await?;
 
     if opened == 1 {
-        let failures = (monitor.consecutive_failures + 1).max(threshold);
         notify_quietly(site_down(
             site,
             u32::try_from(failures).unwrap_or(u32::MAX),

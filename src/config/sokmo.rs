@@ -35,6 +35,15 @@ pub struct Sokmo {
     #[env("SOKMO_DISK_ALERT_PERCENT", default = 85)]
     pub disk_alert_percent: u8,
 
+    /// Hosts that show the panel's own network works (`SOKMO_NETWORK_CHECK`), as `host:port`, separated by
+    /// commas. Sokmo opens a connection to them only when a server stops answering. One answer is enough.
+    /// Set your own on a closed network; empty turns the check off.
+    #[env(
+        "SOKMO_NETWORK_CHECK",
+        default = "github.com:443,1.1.1.1:443,[2606:4700:4700::1111]:443"
+    )]
+    pub network_check: String,
+
     /// Lets storage connections use private, loopback and link-local addresses, and plain `http://`
     /// (`SOKMO_STORAGE_ALLOW_PRIVATE_ENDPOINTS`), for storage on your own network. Off by default,
     /// so a team member cannot point the panel at its own network.

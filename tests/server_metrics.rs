@@ -614,7 +614,7 @@ async fn failed_ssh_polls_back_off_until_a_successful_connection(app: Applicatio
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key("health.disk", FakeResponse::exit(255).stderr("Connection refused"));
     let poll = || CollectServerMetrics { server: server.clone() };
-    for (index, minutes) in [1, 2, 5, 15, 30, 30].into_iter().enumerate() {
+    for (index, minutes) in [1, 2, 5, 5, 5, 5].into_iter().enumerate() {
         Box::pin(app.job(poll()).into_future()).await.assert_succeeded();
         let saved = Server::find_or_fail(server.id).await?;
         assert_eq!(saved.metrics_failures, index as i32 + 1);
