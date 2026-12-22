@@ -59,6 +59,7 @@ it.each([
     ['/audit', 'More'],
     ['/storage', 'More'],
     ['/notifications', 'More'],
+    ['/status-pages/acme', 'More'],
     ['/settings/profile', 'More'],
 ])('marks one active tab on %s', (url, label) => {
     page.url = url;
@@ -187,7 +188,7 @@ it.each(roles)('groups the sidebar, folded or not, for the role %s', (role, gith
             [null, ['Overview']],
             ['Fleet', ['Sites', 'Servers', 'Deploys', 'Projects']],
             ['Connect', ['Storage', ...github, 'Agents']],
-            ['Activity', ['Diary', 'Notifications']],
+            ['Activity', ['Diary', 'Notifications', 'Status pages']],
             [null, ['Settings']],
         ]);
     }
@@ -206,6 +207,7 @@ it.each([
     ['/agents', 'Agents'],
     ['/audit', 'Diary'],
     ['/notifications', 'Notifications'],
+    ['/status-pages/acme', 'Status pages'],
     ['/settings/profile', 'Settings'],
     ['/settings/about', 'Settings'],
 ])('marks one item of the sidebar on %s', (url, label) => {
@@ -230,7 +232,7 @@ it.each(roles)('lists the rest of the menu in More for the role %s and marks one
     ).toEqual([
         ['Fleet', ['Projects']],
         ['Connect', ['Storage', ...github, 'Agents']],
-        ['Activity', ['Diary', 'Notifications']],
+        ['Activity', ['Diary', 'Notifications', 'Status pages']],
         ['Settings', ['Profile', 'Security', 'SSH keys', 'Team', 'About']],
     ]);
     const current = more.querySelectorAll('[aria-current="page"]');
@@ -245,7 +247,14 @@ it.each(roles)('lists the menu in the same order in search for the role %s', (ro
     const list = document.querySelector('[role="group"][aria-labelledby$="Go to"]')!;
     expect(Array.from(list.querySelectorAll('[role="option"]'), (row) => row.getAttribute('data-command'))).toEqual(
         ['/', '/sites', '/servers', '/deployments', '/projects', '/storage']
-            .concat(github.length ? '/github' : [], '/agents', '/audit', '/notifications', '/settings/profile')
+            .concat(
+                github.length ? '/github' : [],
+                '/agents',
+                '/audit',
+                '/notifications',
+                '/status-pages',
+                '/settings/profile',
+            )
             .map((href) => `go-${href}`),
     );
 });

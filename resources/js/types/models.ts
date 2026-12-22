@@ -432,6 +432,62 @@ export interface StorageConnection {
 /** A connection as a site's Environment tab offers it. */
 export type StorageOption = Pick<StorageConnection, 'id' | 'name' | 'bucket' | 'prefix'>;
 
+/** What a status page says about a site. "no_data": Sokmo did not check, so it does not know. */
+export type PublicState = 'operational' | 'degraded' | 'down' | 'no_data';
+
+export type IncidentState = 'investigating' | 'identified' | 'monitoring' | 'resolved';
+
+export interface StatusPageRow {
+    id: string;
+    name: string;
+    url: string;
+    published: boolean;
+    state: PublicState;
+    headline: string;
+    sites: number;
+}
+
+/** A site of the team that a page can list. */
+export interface StatusSiteOption {
+    id: string;
+    name: string;
+    domain: string;
+}
+
+/** A site on a page as the form holds it, in the order visitors see. */
+export interface StatusSiteChoice {
+    id: string;
+    name: string;
+    show_domain: boolean;
+}
+
+export interface StatusPageDetail extends Omit<StatusPageRow, 'sites'> {
+    indexable: boolean;
+    sites: (StatusSiteChoice & { domain: string; state: PublicState; uptime_percent: number | null })[];
+}
+
+export interface IncidentNote {
+    id: string;
+    state: IncidentState;
+    body: string;
+    /** Only in the panel. */
+    author: string;
+    created_at: Timestamp;
+}
+
+export interface SiteIncident {
+    id: string;
+    site: string;
+    title: string;
+    /** Found by the checks, so its title and times cannot be changed. */
+    automatic: boolean;
+    state: IncidentState | 'ongoing';
+    started_at: Timestamp;
+    ended_at: Timestamp | null;
+    duration: string;
+    notes: IncidentNote[];
+}
+
 export type ChannelType = 'webhook' | 'slack' | 'discord' | 'telegram' | 'email';
 /** `held` waits for the end of the quiet hours; `grouped` was then sent as part of one message. */
 export type DeliveryStatus = 'pending' | 'sent' | 'retrying' | 'failed' | 'held' | 'grouped';

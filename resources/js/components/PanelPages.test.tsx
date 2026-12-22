@@ -147,7 +147,16 @@ it('limits a new token to the chosen sites and shows what each token reaches', (
     expect(document.body.textContent).toContain('Choose at least one site.');
     expect(post).not.toHaveBeenCalled();
 
-    act(() => document.querySelectorAll<HTMLInputElement>('input[type=checkbox]')[1].click());
+    const [all, one, two] = document.querySelectorAll<HTMLInputElement>('input[type=checkbox]');
+    const state = () => [all, one, two].map((box) => (box.indeterminate ? 'some' : box.checked));
+    act(() => one.click());
+    expect(state()).toEqual(['some', true, false]);
+    act(() => all.click());
+    expect(state()).toEqual([true, true, true]);
+    act(() => all.click());
+    expect(state()).toEqual([false, false, false]);
+    act(() => two.click());
+    expect(state()).toEqual(['some', false, true]);
     expect(document.body.textContent).not.toContain('Choose at least one site.');
     submit();
     expect(post.mock.calls[0][1]).toMatchObject({ name: 'laptop', sites: ['two'] });
@@ -454,40 +463,82 @@ it('restores the selected deploy history on Overview', () => {
     expect(document.body.textContent).toContain('7 in 7 days');
 });
 
+function sortButton(label: string) {
+    return Array.from(document.querySelectorAll<HTMLButtonElement>('thead button')).find(
+        (button) => button.textContent === label,
+    )!;
+}
+
+const sorted = () =>
+    Array.from(document.querySelectorAll('[aria-sort]'), (head) => [head.textContent, head.getAttribute('aria-sort')]);
+
+const rowNames = () =>
+    Array.from(document.querySelectorAll('tbody tr'), (row) => row.querySelector('th a')?.textContent);
+
 it('uses the saved Sites sort only without a URL sort and remembers explicit choices', () => {
     function open(url: string) {
         page.url = url;
         history.replaceState(null, '', url);
         act(() => root.render(<SitesIndex key={url} sites={[listedSite]} />));
-        return document.querySelector<HTMLButtonElement>('button[aria-label="Response time"]')!;
+        return sorted();
     }
-    localStorage.setItem('sokmo:sites-sort', 'response');
-    expect(open('/sites').getAttribute('aria-pressed')).toBe('true');
-    expect(open('/sites?sort=problems').getAttribute('aria-pressed')).toBe('false');
-    const response = open('/sites?sort=name&status=up');
-    expect(response.getAttribute('aria-pressed')).toBe('false');
-    expect(localStorage.getItem('sokmo:sites-sort')).toBe('response');
-    click('Last deploy');
-    expect(location.search).toBe('?sort=deploy&status=up');
-    expect(localStorage.getItem('sokmo:sites-sort')).toBe('deploy');
-    click('Last deploy');
-    expect(location.search).toBe('?sort=problems&status=up');
+    localStorage.setItem('sokmo:sites-sort', '-response');
+    expect(open('/sites')).toEqual([['Response', 'descending']]);
+    expect(open('/sites?sort=problems')).toEqual([]);
+    expect(open('/sites?sort=name&status=up')).toEqual([['Site', 'ascending']]);
+    expect(localStorage.getItem('sokmo:sites-sort')).toBe('-response');
+    for (const [search, saved] of [
+        ['deploy', 'deploy'],
+        ['-deploy', '-deploy'],
+        ['problems', null],
+    ]) {
+        click('Last deploy');
+        expect(location.search).toBe(`?sort=${search}&status=up`);
+        expect(localStorage.getItem('sokmo:sites-sort')).toBe(saved);
+    }
     expect(localStorage.length).toBe(0);
 });
 
-it('explains the response sort and how to return to problems first', () => {
+it('sorts sites by number inside names, keeps sites without a value last and goes back to problems first', () => {
+    page.url = '/sites';
+    const site = (name: string, response_ms: number | null, status: 'up' | 'down' = 'up') => ({
+        ...listedSite,
+        id: name,
+        name,
+        response_ms: response_ms ?? undefined,
+        status,
+    });
+    const sites = [site('site 10', 80), site('site 9', null), site('site 2', 300), site('site 11', 80, 'down')];
+    act(() => root.render(<SitesIndex sites={sites} />));
+    const own = ['site 11', 'site 2', 'site 9', 'site 10'];
+    expect(rowNames()).toEqual(own);
+
+    click('Site');
+    expect(rowNames()).toEqual(['site 2', 'site 9', 'site 10', 'site 11']);
+    click('Site');
+    expect(rowNames()).toEqual(['site 11', 'site 10', 'site 9', 'site 2']);
+
+    click('Response');
+    expect(rowNames()).toEqual(['site 11', 'site 10', 'site 2', 'site 9']);
+    expect(sorted()).toEqual([['Response', 'ascending']]);
+    click('Response');
+    expect(rowNames()).toEqual(['site 2', 'site 11', 'site 10', 'site 9']);
+    click('Response');
+    expect(rowNames()).toEqual(own);
+    expect(sorted()).toEqual([]);
+});
+
+it('says what the next press of a column does', () => {
     page.url = '/sites';
     act(() => root.render(<SitesIndex sites={[listedSite]} />));
-    const button = document.querySelector<HTMLButtonElement>('button[aria-label="Response time"]')!;
-    expect(button.textContent).toBe('Resp. ms');
-    expect(button.hasAttribute('title')).toBe(false);
+    const button = sortButton('Response');
+    const tip = () => document.querySelector('[role=tooltip]')?.textContent;
     act(() => button.focus());
-    expect(document.querySelector('[role=tooltip]')?.textContent).toBe('Sort by response time, slowest first');
+    expect(tip()).toBe('Sort ascending');
     act(() => button.click());
-    expect(button.getAttribute('aria-pressed')).toBe('true');
-    expect(document.querySelector('[role=tooltip]')?.textContent).toBe(
-        'Sorted slowest first. Press to sort problems first',
-    );
+    expect(tip()).toBe('Sort descending');
+    act(() => button.click());
+    expect(tip()).toBe('Go back to problems first');
     act(() => button.click());
 });
 

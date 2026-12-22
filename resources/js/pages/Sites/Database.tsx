@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
+import { Cell, DataTable, Row } from '@/components/DataTable';
 import { bytesColumn, exactBytes, formatBytes, formatNumber } from '@/lib/format';
 import type { SiteDatabase, SshAccess, SiteShowPageProps } from '@/types/pages';
 
@@ -85,21 +86,27 @@ export function DatabasePanel({
             </Card>
             {facts && (
                 <Card as="section">
-                    <CardHeader title="Largest tables" description={`Size in ${sizes.unit}, including indexes`} />
+                    <CardHeader id="largest-title" title="Largest tables" description="Including indexes" />
                     {facts.largest.length ? (
-                        <ul className="mx-4 mb-3 divide-y divide-line">
+                        // Only the five largest, so there is nothing to sort.
+                        <DataTable
+                            labelledBy="largest-title"
+                            columns={[
+                                { key: 'name', label: 'Table', width: 'minmax(0, 1fr)' },
+                                { key: 'size', label: `Size, ${sizes.unit}`, width: '6rem', align: 'right' },
+                            ]}
+                        >
                             {facts.largest.map((table) => (
-                                <li key={table.name} className="flex justify-between gap-3 py-2">
-                                    <code className="[overflow-wrap:anywhere]">{table.name}</code>
-                                    <span
-                                        title={exactBytes(table.bytes)}
-                                        className="num shrink-0 text-right text-fg-muted"
-                                    >
+                                <Row key={table.name} className="grid [grid-template-columns:var(--columns)] py-2">
+                                    <Cell head>
+                                        <code className="[overflow-wrap:anywhere]">{table.name}</code>
+                                    </Cell>
+                                    <Cell title={exactBytes(table.bytes)} className="num text-right text-fg-muted">
                                         {sizes.format(table.bytes)}
-                                    </span>
-                                </li>
+                                    </Cell>
+                                </Row>
                             ))}
-                        </ul>
+                        </DataTable>
                     ) : (
                         <p className="px-4 pb-4 text-fg-muted">No tables yet.</p>
                     )}

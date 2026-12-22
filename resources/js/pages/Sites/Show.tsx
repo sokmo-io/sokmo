@@ -19,6 +19,7 @@ import { Kpi, latencyTile } from '@/components/Kpi';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Field, TextInput } from '@/components/Field';
+import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
 import { Dialog } from '@/components/Dialog';
 import { previewDeploy } from '@/components/deploy/DeployDialog';
 import { Ident } from '@/components/Ident';
@@ -995,6 +996,14 @@ function SiteTabs({ tab, onTab, releases }: { tab: SiteTab; onTab: (tab: SiteTab
     );
 }
 
+// The newest 20, so the heads do not sort: a sort would leave out the older ones.
+const releaseColumns: Array<Column<DeploymentRow>> = [
+    { key: 'release', label: 'Release', width: '5rem' },
+    { key: 'status', label: 'Status', width: '7rem' },
+    { key: 'commit', label: 'Commit', width: 'minmax(0, 1fr)' },
+    { key: 'when', label: 'When', width: '3.5rem', align: 'right' },
+];
+
 /**
  * The site's releases, newest on top, as E's rows: the sha, a state pill,
  * the commit message with who shipped it, and when. Rows sit flush with the
@@ -1016,31 +1025,33 @@ function ReleaseLineage({
         (d) => (d.status === 'succeeded' || d.status === 'failed') && liveRelease === d.release_id,
     )?.id;
     return (
-        <ol className="flex flex-col divide-y divide-line-muted">
+        <DataTable label="Releases" columns={releaseColumns} stack="36rem">
             {deployments.map((deployment) => {
                 const { state, word, tone } = releaseLook(deployment, deployment.id === liveId);
                 return (
-                    <li
+                    <Row
                         key={deployment.id}
                         className={cn(
-                            'relative grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 px-4 py-2.5 transition-colors duration-[120ms] hover:bg-hover sm:grid-cols-[96px_112px_minmax(0,1fr)_48px]',
+                            'items-center gap-y-1 py-2.5 transition-colors duration-[120ms] hover:bg-hover',
+                            '@max-[36rem]:grid @max-[36rem]:grid-cols-[auto_minmax(0,1fr)_auto]',
+                            columnsFrom['36rem'],
                             state === 'live' && 'bg-subtle shadow-[inset_2px_0_0_var(--color-accent-fg)]',
                         )}
                     >
-                        <span title={deployment.sha} className="font-mono text-[12px] font-medium text-fg">
+                        <Cell head title={deployment.sha} className="font-mono text-[12px] font-medium text-fg">
                             {shortSha(deployment.sha)}
                             {deployment.release_id && repeated?.includes(deployment.release_id) && (
                                 <small className="block text-fg-muted">#{deployment.release_id}</small>
                             )}
-                        </span>
-                        <span className="col-start-2 row-start-1 sm:col-start-auto sm:row-start-auto">
+                        </Cell>
+                        <Cell>
                             <StatusPill tone={tone}>{word}</StatusPill>
-                        </span>
-                        <span className="max-sm:col-span-full max-sm:row-start-2 min-w-0">
+                        </Cell>
+                        <Cell className="@max-[36rem]:col-span-full @max-[36rem]:row-start-2">
                             <Link
                                 href={`/deployments/${deployment.id}`}
                                 className={cn(
-                                    'stretch-link block sm:truncate text-[12.5px]',
+                                    'stretch-link block text-[12.5px] [overflow-wrap:anywhere] @min-[36rem]:line-clamp-2',
                                     state === 'rolled-back' ? 'text-fg-muted line-through' : 'text-fg',
                                 )}
                                 title={deployment.message}
@@ -1053,16 +1064,14 @@ function ReleaseLineage({
                                     deployment.duration_ms !== undefined &&
                                     ` · ${formatDuration(deployment.duration_ms)}`}
                             </small>
-                        </span>
-                        <Time
-                            at={deployment.created_at}
-                            mode="short"
-                            className="num text-right text-[11px] text-fg-subtle max-sm:col-start-3 max-sm:row-start-1"
-                        />
-                    </li>
+                        </Cell>
+                        <Cell className="num text-right text-[11px] text-fg-subtle @max-[36rem]:col-start-3 @max-[36rem]:row-start-1">
+                            <Time at={deployment.created_at} mode="short" />
+                        </Cell>
+                    </Row>
                 );
             })}
-        </ol>
+        </DataTable>
     );
 }
 

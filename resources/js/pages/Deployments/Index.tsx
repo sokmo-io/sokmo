@@ -5,6 +5,7 @@ import { StatusPill } from '@/components/Badge';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { openPalette } from '@/components/CommandPalette';
+import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
 import { previewDeploy } from '@/components/deploy/DeployDialog';
 import { Elapsed } from '@/components/deploy/Elapsed';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
@@ -234,7 +235,7 @@ function DeployGroups({ active, deployments }: Pick<DeploymentsIndexPageProps, '
     return (
         <>
             {active.length > 0 && (
-                <Card as="section" aria-labelledby="active-title" className="@container">
+                <Card as="section" aria-labelledby="active-title">
                     <CardHeader
                         id="active-title"
                         icon="rocket"
@@ -245,35 +246,30 @@ function DeployGroups({ active, deployments }: Pick<DeploymentsIndexPageProps, '
                         }
                         description="Updates by itself"
                     />
-                    <ol className="flex flex-col divide-y divide-line-muted border-t border-line">{active.map(row)}</ol>
+                    <DataTable labelledBy="active-title" columns={columns} stack="50rem">
+                        {active.map(row)}
+                    </DataTable>
                 </Card>
             )}
             {deployments.length > 0 && (
-                <Card as="section" aria-label="Finished deploys" className="@container">
-                    <div
-                        aria-hidden="true"
-                        className={cn(
-                            columns,
-                            'lbl border-b border-line px-4 py-2.5 tracking-[0.06em] @max-[50rem]:hidden',
-                        )}
-                    >
-                        <span>Site</span>
-                        <span>Commit</span>
-                        <span>Status</span>
-                        <span className="text-right">Took</span>
-                        <span className="text-right">When</span>
-                    </div>
-                    <ol className="flex flex-col divide-y divide-line-muted">
+                <Card as="section" aria-label="Finished deploys">
+                    <DataTable label="Finished deploys" columns={columns} stack="50rem">
                         {deployments.map((deployment, index) => row(deployment, active.length + index))}
-                    </ol>
+                    </DataTable>
                 </Card>
             )}
         </>
     );
 }
 
-const columns =
-    'grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 @min-[50rem]:grid-cols-[minmax(0,1fr)_minmax(0,2.1fr)_7.5rem_4.5rem_4.5rem]';
+// Newest first, in pages from the server, so the heads do not sort: that would only sort the page on screen.
+const columns: Array<Column<ListedDeployment>> = [
+    { key: 'site', label: 'Site', width: 'minmax(0, 1fr)' },
+    { key: 'commit', label: 'Commit', width: 'minmax(0, 2.1fr)' },
+    { key: 'status', label: 'Status', width: '7.5rem' },
+    { key: 'took', label: 'Took', width: '4.5rem', align: 'right' },
+    { key: 'when', label: 'When', width: '4.5rem', align: 'right' },
+];
 
 interface DeployRowProps {
     deployment: ListedDeployment;
@@ -289,51 +285,51 @@ function DeployRow({ deployment, changed, ...keys }: DeployRowProps) {
     const { state, word, tone } = releaseLook(deployment, deployment.serving);
     const [status, note] = word.split(' · ');
     return (
-        <li
+        <Row
             {...keys}
             className={cn(
-                'kbd-row ui-flash relative transition-colors duration-[120ms] hover:bg-hover',
+                'kbd-row ui-flash items-center gap-y-1.5 py-3 transition-colors duration-[120ms] hover:bg-hover @min-[50rem]:min-h-14 @min-[50rem]:py-2.5',
+                '@max-[50rem]:grid @max-[50rem]:grid-cols-[minmax(0,1fr)_auto]',
+                columnsFrom['50rem'],
                 changed && 'ui-changed',
             )}
         >
-            <div className={cn(columns, 'items-center gap-y-1.5 px-4 py-3 @min-[50rem]:min-h-14 @min-[50rem]:py-2.5')}>
-                <span className="flex min-w-0 items-center gap-2.5">
-                    <SiteMark site={site} size={18} />
-                    <span className="flex min-w-0 flex-col">
-                        <span className="text-[13px] font-medium text-fg [overflow-wrap:anywhere]">{site.name}</span>
-                        <span className="text-[11.5px] text-fg-muted [overflow-wrap:anywhere] @max-[50rem]:hidden">
-                            {site.domain}
-                        </span>
+            <Cell className="flex items-center gap-2.5">
+                <SiteMark site={site} size={18} />
+                <span className="flex min-w-0 flex-col">
+                    <span className="text-[13px] font-medium text-fg [overflow-wrap:anywhere]">{site.name}</span>
+                    <span className="text-[11.5px] text-fg-muted [overflow-wrap:anywhere] @max-[50rem]:hidden">
+                        {site.domain}
                     </span>
                 </span>
-                <span className="min-w-0 @max-[50rem]:col-span-2 @max-[50rem]:row-start-2">
-                    <Link
-                        href={`/deployments/${deployment.id}`}
-                        title={deployment.message}
-                        className={cn(
-                            'stretch-link line-clamp-3 text-[12.5px] leading-snug [overflow-wrap:anywhere]',
-                            state === 'rolled-back' ? 'text-fg-muted line-through' : 'text-fg',
-                        )}
-                    >
-                        {deployment.message || 'Commit message unavailable'}
-                    </Link>
-                    <small className="mt-0.5 block font-mono text-[11px] text-fg-subtle [overflow-wrap:anywhere]">
-                        <span className="text-fg-2">{deployment.sha}</span> · {site.branch} ·{' '}
-                        {byWhom(deployment.trigger, deployment.actor)}
-                    </small>
-                </span>
-                <span className="flex flex-col items-start gap-0.5 @max-[50rem]:col-start-2 @max-[50rem]:row-start-1 @max-[50rem]:items-end">
-                    <StatusPill tone={tone}>{status}</StatusPill>
-                    {note && <span className="px-2 text-[11px] text-danger-fg">{note}</span>}
-                </span>
+            </Cell>
+            <Cell head className="@max-[50rem]:col-span-2 @max-[50rem]:row-start-2">
+                <Link
+                    href={`/deployments/${deployment.id}`}
+                    title={deployment.message}
+                    className={cn(
+                        'stretch-link line-clamp-3 text-[12.5px] leading-snug [overflow-wrap:anywhere]',
+                        state === 'rolled-back' ? 'text-fg-muted line-through' : 'text-fg',
+                    )}
+                >
+                    {deployment.message || 'Commit message unavailable'}
+                </Link>
+                <small className="mt-0.5 block font-mono text-[11px] text-fg-subtle [overflow-wrap:anywhere]">
+                    <span className="text-fg-2">{deployment.sha}</span> · {site.branch} ·{' '}
+                    {byWhom(deployment.trigger, deployment.actor)}
+                </small>
+            </Cell>
+            <Cell className="flex flex-col items-start gap-0.5 @max-[50rem]:col-start-2 @max-[50rem]:row-start-1 @max-[50rem]:items-end">
+                <StatusPill tone={tone}>{status}</StatusPill>
+                {note && <span className="px-2 text-[11px] text-danger-fg">{note}</span>}
+            </Cell>
+            <Cell className="num text-[11px] text-fg-muted @max-[50rem]:row-start-3 @min-[50rem]:text-right">
                 <Took deployment={deployment} />
-                <Time
-                    at={deployment.created_at}
-                    mode="short"
-                    className="num text-right text-[11px] text-fg-subtle @max-[50rem]:col-start-2 @max-[50rem]:row-start-3"
-                />
-            </div>
-        </li>
+            </Cell>
+            <Cell className="num text-right text-[11px] text-fg-subtle @max-[50rem]:col-start-2 @max-[50rem]:row-start-3">
+                <Time at={deployment.created_at} mode="short" />
+            </Cell>
+        </Row>
     );
 }
 
@@ -343,7 +339,7 @@ function Took({ deployment }: { deployment: ListedDeployment }) {
     const now = useNow(1000, live);
     const label = status === 'queued' ? 'waiting' : status === 'running' ? 'running' : 'took';
     return (
-        <span className="num text-[11px] text-fg-muted @max-[50rem]:row-start-3 @min-[50rem]:text-right">
+        <>
             <span className="@min-[50rem]:sr-only">{label} </span>
             {live ? (
                 <Elapsed since={Date.parse((status === 'running' && started_at) || created_at)} now={now} />
@@ -352,6 +348,6 @@ function Took({ deployment }: { deployment: ListedDeployment }) {
             ) : (
                 formatDuration(duration_ms)
             )}
-        </span>
+        </>
     );
 }
