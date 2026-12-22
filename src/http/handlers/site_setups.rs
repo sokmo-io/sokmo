@@ -15,7 +15,10 @@ pub(super) async fn retry(user: &User, site: Site) -> laravel::Result<Redirect> 
     let (id, domain) = (site.public_id, site.domain.clone());
     crate::actions::sites::retry_setup(user, site).await?;
 
-    inertia::flash("success", format!("Setting up {domain} again."))?;
+    inertia::flash(
+        "started",
+        format!("Setting up {domain} again. This page shows each step."),
+    )?;
 
     Ok(redirect!(sites::show, id))
 }

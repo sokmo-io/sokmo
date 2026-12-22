@@ -1,10 +1,11 @@
 import { Tip } from '@/components/Tip';
 import { ActionBar } from '@/components/ActionBar';
+import { PasteEnv } from '@/components/PasteEnv';
 import { AttachStorage } from '@/components/AttachStorage';
 import { usePermissions } from '@/hooks/usePermissions';
 import { HttpCancelledError } from '@inertiajs/core';
 import { http, router, useForm } from '@inertiajs/react';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent } from 'react';
 
 import { ChevronRight, Lock, Plus, glyph } from '@/components/icons';
 import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
@@ -20,10 +21,12 @@ import { Card, CardHeader } from '@/components/Card';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { Field, TextArea, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
+import { plural } from '@/lib/format';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useQueryParam } from '@/hooks/useQueryParam';
 import { useTableSort } from '@/hooks/useTableSort';
 import { sortRows } from '@/lib/sort';
+import { looksLikeEnv } from '@/lib/env';
 import { checkEnvKey, compact } from '@/lib/validate';
 import type { SiteEnvironmentPageProps } from '@/types/pages';
 
@@ -54,16 +57,19 @@ const columns: Array<Column<EnvKey>> = [
 interface EnvironmentRowProps {
     siteId: string;
     entry: EnvKey;
+    /** The value of a setting that needs no hiding. */
+    plain?: string;
     canManage: boolean;
     onEdit: () => void;
 }
 
-function EnvironmentRow({ siteId, entry, canManage, onEdit }: EnvironmentRowProps) {
-    const [value, setValue] = useState<string | null>(null);
+function EnvironmentRow({ siteId, entry, plain, canManage, onEdit }: EnvironmentRowProps) {
+    const [revealed, setValue] = useState<string | null>(null);
     const [pending, setPending] = useState(false);
     const [animate, setAnimate] = useState(false);
     const request = useRef<AbortController | null>(null);
     const secret = entry.type !== 'config';
+    const value = plain ?? revealed;
     const shown = value !== null;
 
     function hide() {
@@ -74,7 +80,7 @@ function EnvironmentRow({ siteId, entry, canManage, onEdit }: EnvironmentRowProp
     }
 
     useEffect(() => {
-        if (!shown && !pending) return;
+        if (plain !== undefined || (!shown && !pending)) return;
         function onVisibility() {
             // Fetching a code from another app hides the page, and must not call off the question.
             if (document.hidden && !currentQuestion()) hide();
@@ -87,7 +93,7 @@ function EnvironmentRow({ siteId, entry, canManage, onEdit }: EnvironmentRowProp
             window.removeEventListener('pagehide', hide);
             window.clearTimeout(timer);
         };
-    }, [pending, shown]);
+    }, [pending, plain, shown]);
 
     useEffect(() => () => request.current?.abort(), []);
 
@@ -186,7 +192,7 @@ function EnvironmentRow({ siteId, entry, canManage, onEdit }: EnvironmentRowProp
                             : 'pointer-events-none absolute inset-0 overflow-hidden whitespace-pre opacity-0 blur-[2px]',
                     )}
                 >
-                    {value}
+                    {value === '' ? <span className="text-fg-muted">empty</span> : value}
                 </span>
             </Cell>
             <Cell className="flex items-center justify-end gap-1 @max-[36rem]:col-start-3 @max-[36rem]:row-span-2 @max-[36rem]:row-start-1">
@@ -204,23 +210,25 @@ function EnvironmentRow({ siteId, entry, canManage, onEdit }: EnvironmentRowProp
                                 </Tip>
                             )}
                         </span>
-                        <Tip text={shown ? 'Hide value' : 'Show value'}>
-                            <Button
-                                variant="invisible"
-                                size="sm"
-                                className="tap-compact w-7 px-0 pointer-coarse:h-8!"
-                                aria-label={`${shown ? 'Hide' : 'Show'} value of ${entry.key}`}
-                                aria-busy={pending}
-                                onClick={(event) => void toggle(event.detail > 0)}
-                            >
-                                <span className="relative block">
-                                    <Eye size={15} />
-                                    {shown && (
-                                        <span className="absolute top-1/2 left-0 h-px w-full rotate-45 bg-current" />
-                                    )}
-                                </span>
-                            </Button>
-                        </Tip>
+                        {plain === undefined && (
+                            <Tip text={shown ? 'Hide value' : 'Show value'}>
+                                <Button
+                                    variant="invisible"
+                                    size="sm"
+                                    className="tap-compact w-7 px-0 pointer-coarse:h-8!"
+                                    aria-label={`${shown ? 'Hide' : 'Show'} value of ${entry.key}`}
+                                    aria-busy={pending}
+                                    onClick={(event) => void toggle(event.detail > 0)}
+                                >
+                                    <span className="relative block">
+                                        <Eye size={15} />
+                                        {shown && (
+                                            <span className="absolute top-1/2 left-0 h-px w-full rotate-45 bg-current" />
+                                        )}
+                                    </span>
+                                </Button>
+                            </Tip>
+                        )}
                     </span>
                 )}
                 {canManage && (
@@ -249,7 +257,14 @@ function check(data: EnvForm, canKeep: boolean) {
 }
 
 /** The Environment tab of a site: the keys, the editor sheet and a restart. */
-export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase, storage = [] }: SiteEnvironmentPageProps) {
+export function EnvironmentPanel({
+    site,
+    keys,
+    plain,
+    can_manage,
+    remoteDatabase,
+    storage = [],
+}: SiteEnvironmentPageProps) {
     const canManage = can_manage === true;
     const { deploy } = usePermissions();
     const asked = useQueryParam('key') ?? '';
@@ -268,6 +283,10 @@ export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase, stora
     const focusError = useFocusFirstError(formRef, form.errors);
     const [editing, setEditing] = useState<false | 'add' | 'edit'>(false);
     const [removing, setRemoving] = useState<string | null>(null);
+    /** The text to start with, while the dialog for a whole .env is open. */
+    const [pasting, setPasting] = useState<string | null>(null);
+    const [showing, setShowing] = useState(false);
+    const hidden = plain?.hidden ?? [];
     const [removeError, setRemoveError] = useState<string | null>(null);
     const [restarting, setRestarting] = useState(false);
     const [restartError, setRestartError] = useState<string | null>(null);
@@ -335,6 +354,28 @@ export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase, stora
         form.clearErrors();
     }
 
+    /** Several lines of a .env in a field for one key belong in the other dialog. */
+    function pasted(event: ClipboardEvent<HTMLElement>) {
+        const text = event.clipboardData.getData('text');
+        if (editing !== 'add' || !looksLikeEnv(text)) return;
+        event.preventDefault();
+        closeEditor();
+        setPasting(text);
+    }
+
+    function showSettings() {
+        router.post(
+            `/sites/${site.id}/environment/settings`,
+            { keys: hidden },
+            {
+                preserveScroll: true,
+                onStart: () => setShowing(true),
+                onError: (errors) => notify('error', Object.values(errors)[0] ?? 'Couldn’t show these settings.'),
+                onFinish: () => setShowing(false),
+            },
+        );
+    }
+
     function remove(key: string) {
         router.post(
             `/sites/${site.id}/environment`,
@@ -379,6 +420,9 @@ export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase, stora
                     action={
                         canManage && (
                             <>
+                                <EmptyStateAction aria-haspopup="dialog" onClick={() => setPasting('')}>
+                                    Paste a .env
+                                </EmptyStateAction>
                                 <EmptyStateAction onClick={() => edit('')}>Add a key</EmptyStateAction>
                                 {attachStorage}
                             </>
@@ -393,13 +437,22 @@ export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase, stora
                 <Card>
                     <CardHeader
                         id="keys-title"
-                        title="Keys"
+                        title={plural(keys.length, 'key')}
                         icon="env"
-                        description={`${keys.length} set`}
                         actions={
                             canManage && (
                                 <>
                                     {attachStorage}
+                                    <Button
+                                        size="sm"
+                                        variant="default"
+                                        aria-haspopup="dialog"
+                                        className="tap-compact pointer-coarse:h-8!"
+                                        onClick={() => setPasting('')}
+                                        disabled={locked}
+                                    >
+                                        Paste a .env
+                                    </Button>
                                     <Button
                                         size="sm"
                                         icon={Plus}
@@ -425,11 +478,42 @@ export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase, stora
                                 key={`${site.id}:${entry.key}:${entry.type}:${canManage}`}
                                 siteId={site.id}
                                 entry={entry}
+                                plain={plain?.values[entry.key]}
                                 canManage={canManage}
                                 onEdit={() => edit(entry.key)}
                             />
                         ))}
                     </DataTable>
+                    {canManage && hidden.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line px-4 py-3 text-xs text-fg-muted">
+                            <p className="min-w-0 flex-[1_1_16rem]">
+                                {plural(hidden.length, 'plain setting')} {hidden.length === 1 ? 'is' : 'are'} marked
+                                Secret, so nobody can read {hidden.length === 1 ? 'it' : 'them'} here.
+                            </p>
+                            <ConfirmButton
+                                size="sm"
+                                className="ml-auto"
+                                question={hidden.length === 1 ? 'Show this setting?' : 'Show these settings?'}
+                                description={
+                                    <>
+                                        <span className="font-mono [overflow-wrap:anywhere]">{hidden.join(', ')}</span>
+                                        <span className="mt-2 block">
+                                            They become Config: owners and admins see the values here, and so can the
+                                            agents they connect. Nothing changes on the server. Every other Secret stays
+                                            hidden.
+                                        </span>
+                                    </>
+                                }
+                                confirmLabel="Show them"
+                                confirmVariant="primary"
+                                busyLabel="Saving…"
+                                onConfirm={showSettings}
+                                busy={showing}
+                            >
+                                Show them
+                            </ConfirmButton>
+                        </div>
+                    )}
                 </Card>
             )}
         </section>
@@ -438,8 +522,8 @@ export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase, stora
         <>
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
                 <p className="prose-width text-[12.5px] text-fg-muted">
-                    Config values can be shown, and each look goes in the Diary. Secret values are never shown again.
-                    The app reads changes when it restarts.
+                    Config values can be shown, and each look goes in the Diary, except for plain settings like APP_ENV.
+                    Secret values are never shown again. The app reads changes when it restarts.
                     {canManage && (
                         <span className="touch-only">
                             {' '}
@@ -535,6 +619,17 @@ export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase, stora
             {inventory}
 
             {canManage && (
+                <PasteEnv
+                    siteId={site.id}
+                    open={pasting !== null}
+                    initial={pasting ?? ''}
+                    live={live}
+                    healthPath={healthPath}
+                    locked={locked}
+                    onClose={() => setPasting(null)}
+                />
+            )}
+            {canManage && (
                 <Dialog
                     open={editing !== false}
                     onClose={closeEditor}
@@ -564,6 +659,7 @@ export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase, stora
                                             aria-describedby={describedBy}
                                             aria-invalid={invalid}
                                             value={form.data.key}
+                                            onPaste={pasted}
                                             onChange={(event) =>
                                                 form.setData({
                                                     ...form.data,
@@ -631,6 +727,7 @@ export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase, stora
                                         aria-describedby={describedBy}
                                         aria-invalid={invalid}
                                         value={form.data.value}
+                                        onPaste={pasted}
                                         onChange={(event) => form.setData('value', event.target.value)}
                                         autoComplete="off"
                                         spellCheck={false}

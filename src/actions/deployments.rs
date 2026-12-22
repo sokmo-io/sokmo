@@ -56,6 +56,28 @@ impl Actor<'_> {
 #[error("A deploy, setup or command is in progress for this site. Wait for it to finish.")]
 pub struct SiteBusy;
 
+/// The site has no release yet and its first setup is not done, so a deploy has nothing to run on.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct NotSetUp(&'static str);
+
+/// Why the site cannot have its first deploy yet. A live site keeps its releases while new settings
+/// are set up.
+pub fn check_set_up(site: &Site) -> Result<(), NotSetUp> {
+    if site.current_release_id.is_some() {
+        return Ok(());
+    }
+    match site.setup_status {
+        SetupStatus::Ok => Ok(()),
+        SetupStatus::Failed => Err(NotSetUp(
+            "The setup of this site failed. Fix it on the site page, then deploy.",
+        )),
+        SetupStatus::Pending | SetupStatus::Running => {
+            Err(NotSetUp("This site is still being set up. Deploy when that is done."))
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("The release changed. Reload the site and review the target again.")]
 pub struct ReleaseChanged;
@@ -320,6 +342,8 @@ async fn enqueue(
         if busy {
             return Err(SiteBusy.into());
         }
+
+        check_set_up(&locked)?;
 
         if locked.current_release_id != site.current_release_id
             || (matches!(operation, Operation::Rollback)

@@ -30,14 +30,20 @@ pub async fn store(
     };
 
     let saved = Box::pin(storage::attach(&user, &site, &connection, input.restart)).await?;
-    inertia::flash(
-        "success",
-        if saved.environment_pending_at.is_some() {
-            format!("Queued the keys of {} for {}.", connection.name, site.name)
-        } else {
-            format!("Saved the keys of {} for {}.", connection.name, site.name)
-        },
-    )?;
+    if saved.environment_pending_at.is_some() {
+        inertia::flash(
+            "started",
+            format!(
+                "Writing the keys of {} to the server. The Environment tab shows when it is done.",
+                connection.name
+            ),
+        )?;
+    } else {
+        inertia::flash(
+            "success",
+            format!("Saved the keys of {} for {}.", connection.name, site.name),
+        )?;
+    }
 
     Ok(Redirect::back())
 }

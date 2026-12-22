@@ -1212,3 +1212,43 @@ async fn install_commands_only_reuse_drafts_in_the_requested_project(app: Applic
     assert_eq!(Server::find_or_fail(draft.id).await?.project_id, draft.project_id);
     Ok(())
 }
+
+fn panel_without_https() -> Application {
+    app::testing::configure()
+        .with_env("APP_URL", "http://203.0.113.9")
+        .create()
+}
+
+/// What both pages that add a server say about the panel's own address.
+async fn missing_address(app: &Application, user: &User) -> Value {
+    let mut answers = Vec::new();
+    for page in ["/servers/create", "/servers/create/digitalocean"] {
+        let response = app.get(page).acting_as(user).await;
+        answers.push(response.assert_ok().assert_inertia().page().props["missing_address"].clone());
+    }
+    assert_eq!(answers[0], answers[1]);
+    answers.remove(0)
+}
+
+#[laravel::test(app = panel_without_https)]
+async fn the_page_says_at_once_that_the_panel_needs_https(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    let missing = missing_address(&app, &user).await;
+    assert_eq!(missing["current"], "http://203.0.113.9");
+    // Outside production the steps are for somebody's own computer.
+    assert_eq!(missing["local"], true);
+    assert_eq!(missing["file"], ".env");
+    app.post("/servers/connect")
+        .acting_as(&user)
+        .json(json!({"name":"web","provider":"","postgres_version":18}))
+        .await
+        .assert_invalid(&["panel"]);
+    Ok(())
+}
+
+#[laravel::test(app = panel)]
+async fn a_panel_with_https_says_nothing_about_its_address(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    assert!(missing_address(&app, &user).await.is_null());
+    Ok(())
+}

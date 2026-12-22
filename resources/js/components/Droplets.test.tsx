@@ -35,6 +35,7 @@ const size = (slug: string, family: string, price_monthly: string, regions: stri
     regions,
 });
 const props: CreateDropletPageProps = {
+    missing_address: null,
     account: { token_hint: '…abcd', token_changed_at: '2026-12-22T01:00:00Z' },
     scopes: ['droplet:create', 'droplet:read'],
     attempt: 'attempt-1',

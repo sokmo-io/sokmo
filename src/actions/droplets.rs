@@ -78,7 +78,7 @@ pub async fn create(user: &User, input: NewDroplet) -> laravel::Result<Server> {
         return Ok(server);
     }
     if connect::origin().is_err() {
-        invalid!(name => "Set APP_URL to the panel’s HTTPS domain first.");
+        invalid!(panel => "Give this panel an HTTPS address first.");
     }
     let Some(account) = DigitaloceanAccount::for_team(user.current_team_id).await? else {
         invalid!(region => "Connect a DigitalOcean account first.");
