@@ -107,8 +107,9 @@ if [[ ${SOKMO_SERVER_ROLE:-app_database} != database ]]; then
     wanted_ports+='80/tcp|443/tcp|443/udp|'
     open+=', 80, 443'
 fi
-ufw default deny incoming >/dev/null
-ufw default allow outgoing >/dev/null
+# `ufw default` reloads the whole firewall even when nothing changes, and packets are lost meanwhile.
+grep -q '^DEFAULT_INPUT_POLICY="DROP"' /etc/default/ufw || ufw default deny incoming >/dev/null
+grep -q '^DEFAULT_OUTPUT_POLICY="ACCEPT"' /etc/default/ufw || ufw default allow outgoing >/dev/null
 ufw --force enable >/dev/null
 
 [[ $(ufw status) == *'Status: active'* ]] || fail 3 "ufw did not turn on."

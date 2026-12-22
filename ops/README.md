@@ -57,7 +57,7 @@ The engine must quote input values for the remote shell (they pass through `ssh`
 
 apt runs without prompts: `DEBIAN_FRONTEND=noninteractive`, `--force-confdef --force-confold` and `UCF_FORCE_CONFFOLD=1` keep changed config files, and `NEEDRESTART_MODE=l` makes needrestart list services instead of asking which to restart (this override applies only during these provisioning commands). Each apt command waits up to 10 minutes for the dpkg lock.
 
-The engine stops a step after 20 minutes, and a dropped SSH connection can leave apt running or cut off. So steps 2, 5 and 7 first finish what an earlier run left: `dpkg --configure -a` (retried while another apt holds the lock, up to 5 minutes), then `apt-get -f install`. Step 2 also waits up to 10 minutes for cloud-init and 5 for a running `apt-daily` or `unattended-upgrades` job. On a slow droplet these waits plus the upgrade can pass 20 minutes; the rerun then picks up where the last one stopped.
+The engine stops a step after 20 minutes, and a dropped SSH connection can leave apt running or cut off. So steps 2, 5 and 7 first finish what an earlier run left: `dpkg --configure -a` (retried while another apt holds the lock, up to 5 minutes), then a new copy of every package that was cut off while unpacking, then `apt-get -f install`. Step 2 also waits up to 10 minutes for cloud-init and 5 for a running `apt-daily` or `unattended-upgrades` job. On a slow droplet these waits plus the upgrade can pass 20 minutes; the rerun then picks up where the last one stopped.
 
 ### Agent enrollment and recovery
 

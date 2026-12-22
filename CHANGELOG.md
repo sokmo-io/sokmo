@@ -19,6 +19,12 @@ overview shows the ones that need a look first and links to the rest.
 
 Automatic security updates no longer restart the panel's own workers in the middle of a deploy or server setup.
 
+If the panel install or a server setup is cut off while packages unpack, running it again now repairs them and carries on.
+Before, every later run could stop at the same package.
+
+Running the installer or the server setup again no longer pauses the server's network for a moment when the firewall is
+already set.
+
 A server now sends one alert when CPU load, memory or disk use stays high, and one message when it is back to normal.
 This replaces the disk reminder that came every six hours. Open alerts show on the overview and the server page, where
 owners and admins can change a limit or turn it off. Channels that already hear about a low disk get the new messages
