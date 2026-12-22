@@ -38,6 +38,17 @@ The server owns the reboot policy and PostgreSQL restart state. The panel caches
 
 See [agent enrollment and recovery](../ops/README.md#agent-enrollment-and-recovery) for the bootstrap trust model and upgrade checks.
 
+## Jobs on a server
+
+Agent 0.11.0 runs work that must not depend on the panel's connection ([decision 0025](decisions/0025-backups.md)). So far it only measures a dump of a site's database.
+
+- **Start.** The panel sends an ID (a version 7 UUID), a kind and limits. The agent checks PostgreSQL's ownership mark, writes `/var/lib/sokmo/jobs/<id>.json` and starts `sokmo-job-<id>.service` with `systemd-run`. The request reaches the unit through a named pipe in `/run/sokmo-jobs`, never through arguments or a file.
+- **Once.** Sending the same ID again only returns its status, so the panel can repeat a request after a lost connection. IDs more than a day from the server's clock are refused, and files are kept for 7 days. A second job gets the answer `busy`.
+- **End.** The unit writes its own result. If it cannot, systemd calls `job finish` with the reason: time, memory or cut off. After a power loss, the next status, stop or start marks the job as interrupted.
+- **Limits.** Time, memory and file size come with the request. The unit can write only in the jobs folder and has low CPU and disk priority. PostgreSQL's own work for a dump is outside these limits.
+- **Content.** A status has times, a size and words from fixed lists. It has no text from other programs, because that can hold names, URLs or data. The unit's output is thrown away for the same reason.
+- **Locks.** Jobs use `/run/sokmo-jobs.lock`, only while a command starts, stops or corrects one. They never take the main lock, so deploys go on.
+
 ## Server layout
 
 Sites set up before per-site users were introduced must be set up again.

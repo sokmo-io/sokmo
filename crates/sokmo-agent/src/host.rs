@@ -1,6 +1,6 @@
-use std::fs::{self, File, Permissions};
+use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -157,8 +157,9 @@ pub fn read(path: &str) -> Result<Option<String>> {
     Ok(Some(fs::read_to_string(path)?))
 }
 
-pub fn replace(path: &str, bytes: &[u8], mode: u32) -> Result<()> {
-    let dir = Path::new(path).parent().context("missing parent")?;
+pub fn replace(path: impl AsRef<Path>, bytes: &[u8], mode: u32) -> Result<()> {
+    let path = path.as_ref();
+    let dir = path.parent().context("missing parent")?;
     let mut temp = NamedTempFile::new_in(dir)?;
     temp.write_all(bytes)?;
     temp.as_file().set_permissions(Permissions::from_mode(mode))?;
@@ -166,6 +167,19 @@ pub fn replace(path: &str, bytes: &[u8], mode: u32) -> Result<()> {
     temp.persist(path)?;
     File::open(dir)?.sync_all()?;
     Ok(())
+}
+
+/// Waits for the lock. It ends with the returned file, also when the process is killed.
+pub fn lock(path: impl AsRef<Path>) -> Result<File> {
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    file.lock()?;
+    Ok(file)
 }
 
 pub fn remove(path: &str) -> Result<()> {

@@ -1,0 +1,379 @@
+use super::*;
+use std::cell::{Cell, RefCell};
+use std::sync::mpsc::{Receiver, channel};
+
+use sokmo_engine::agent::DatabaseIdentity;
+use sokmo_engine::job::{JobKind, JobLimits};
+
+/// Stands in for systemd and PostgreSQL. `systemd-run` reads the pipe as the unit would.
+struct Server {
+    calls: RefCell<Vec<String>>,
+    state: Cell<&'static str>,
+    owned: Cell<bool>,
+    starts: Cell<bool>,
+    cgroup: RefCell<String>,
+    pipes: PathBuf,
+    received: RefCell<Option<Receiver<Vec<u8>>>>,
+}
+
+impl Host for Server {
+    fn config(&self, path: &str) -> Result<Option<String>> {
+        assert_eq!(path, "/proc/self/cgroup");
+        Ok(Some(self.cgroup.borrow().clone()))
+    }
+
+    fn run(&self, program: &str, args: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
+        self.calls.borrow_mut().push(format!("{program} {}", args.join(" ")));
+        Ok(match (program, args[0]) {
+            (SYSTEMCTL, "show") => format!("{}\n", self.state.get()),
+            (SYSTEMCTL, "stop") => {
+                self.state.set("inactive");
+                String::new()
+            }
+            ("/usr/bin/systemd-run", _) => {
+                ensure!(self.starts.get(), "no unit");
+                self.state.set("active");
+                let pipe = self.pipes.join(args.last().unwrap());
+                let (send, receive) = channel();
+                std::thread::spawn(move || send.send(fs::read(pipe).unwrap()));
+                self.received.replace(Some(receive));
+                String::new()
+            }
+            ("/usr/sbin/runuser", _) => {
+                assert!(input.starts_with(b"SELECT count(*)"));
+                format!("{}\n", u8::from(self.owned.get()))
+            }
+            _ => bail!("unexpected {program}"),
+        })
+    }
+}
+
+struct Fixture {
+    server: Server,
+    dir: tempfile::TempDir,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let pipes = dir.path().join("pipes");
+        fs::create_dir(&pipes).unwrap();
+        fs::create_dir(dir.path().join("jobs")).unwrap();
+        let server = Server {
+            calls: RefCell::default(),
+            state: Cell::new("inactive"),
+            owned: Cell::new(true),
+            starts: Cell::new(true),
+            cgroup: RefCell::default(),
+            pipes,
+            received: RefCell::default(),
+        };
+        Self { server, dir }
+    }
+
+    fn jobs(&self) -> Jobs<'_, Server> {
+        Jobs {
+            host: &self.server,
+            dir: self.dir.path().join("jobs"),
+            pipes: self.server.pipes.clone(),
+            lock: self.dir.path().join("lock"),
+        }
+    }
+
+    fn start(&self, id: &str) -> Result<JobAnswer> {
+        self.jobs().start(&serde_json::to_vec(&request(id)).unwrap())
+    }
+
+    fn started(&self) -> usize {
+        let calls = self.server.calls.borrow();
+        calls.iter().filter(|call| call.contains("systemd-run")).count()
+    }
+
+    /// Every byte the agent keeps on disk.
+    fn kept(&self) -> String {
+        let mut text = String::new();
+        for folder in ["jobs", "pipes"] {
+            for entry in fs::read_dir(self.dir.path().join(folder)).unwrap() {
+                let path = entry.unwrap().path();
+                text += path.to_str().unwrap();
+                text += &fs::read_to_string(path).unwrap();
+            }
+        }
+        text
+    }
+}
+
+fn id(age: Duration, last: u8) -> String {
+    let made = format!("{:012x}", (now() - age).as_millis());
+    format!("{}-{}-7000-8000-0000000000{last:02x}", &made[..8], &made[8..])
+}
+
+fn request(id: &str) -> JobRequest {
+    JobRequest {
+        id: id.into(),
+        work: JobWork::MeasureDump {
+            database: DatabaseIdentity {
+                name: "planted_name".into(),
+                owner: "planted-owner".into(),
+            },
+        },
+        limits: JobLimits::STREAMED_DUMP,
+    }
+}
+
+fn job(answer: JobAnswer) -> JobStatus {
+    match answer {
+        JobAnswer::Job(status) => status,
+        other => panic!("{other:?}"),
+    }
+}
+
+const NEW: Duration = Duration::ZERO;
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+#[test]
+fn the_same_id_never_runs_twice() {
+    let fixture = Fixture::new();
+    let id = id(NEW, 1);
+    let first = job(fixture.start(&id).unwrap());
+    assert_eq!((first.state, first.step), (JobState::Running, JobStep::Starting));
+    let received = fixture.server.received.take().unwrap().recv().unwrap();
+    assert!(serde_json::from_slice::<JobRequest>(&received).unwrap() == request(&id));
+
+    assert_eq!(job(fixture.start(&id).unwrap()), first);
+    fixture.server.state.set("inactive");
+    for _ in 0..2 {
+        let again = job(fixture.start(&id).unwrap());
+        assert_eq!(
+            (again.state, again.problem),
+            (JobState::Failed, Some(JobProblem::Interrupted))
+        );
+    }
+    assert_eq!(fixture.started(), 1);
+}
+
+#[test]
+fn a_server_runs_one_job_at_a_time() {
+    let fixture = Fixture::new();
+    let (first, second) = (id(NEW, 1), id(NEW, 2));
+    fixture.start(&first).unwrap();
+    let busy = JobAnswer::Busy { running: first };
+    assert_eq!(fixture.start(&second).unwrap(), busy);
+    assert_eq!(fixture.jobs().status(&second).unwrap(), JobAnswer::Unknown);
+    fixture.server.state.set("inactive");
+    assert_eq!(job(fixture.start(&second).unwrap()).state, JobState::Running);
+}
+
+#[test]
+fn a_refused_job_starts_nothing_and_leaves_nothing() {
+    let fixture = Fixture::new();
+    let hour = Duration::from_secs(3600);
+    assert!(fixture.start(&id(DAY + hour, 1)).is_err());
+    let future = format!("{:012x}", (now() + DAY + hour).as_millis());
+    let future = format!("{}-{}-7000-8000-000000000001", &future[..8], &future[8..]);
+    assert!(fixture.start(&future).is_err());
+
+    fixture.server.owned.set(false);
+    assert!(fixture.start(&id(NEW, 1)).is_err());
+
+    let error = fixture.jobs().start(br#"{"id":"planted-secret"}"#).unwrap_err();
+    assert_eq!(format!("{error:?}").lines().next(), Some("Invalid job request"));
+    assert_eq!((fixture.started(), fixture.kept()), (0, String::new()));
+}
+
+#[test]
+fn a_unit_that_does_not_start_is_a_result() {
+    let fixture = Fixture::new();
+    fixture.server.starts.set(false);
+    let status = job(fixture.start(&id(NEW, 1)).unwrap());
+    assert_eq!(
+        (status.state, status.problem),
+        (JobState::Failed, Some(JobProblem::NotStarted))
+    );
+    assert!(status.finished_at.is_some());
+}
+
+#[test]
+fn a_stop_is_told_apart_from_other_ends_and_keeps_an_earlier_result() {
+    let fixture = Fixture::new();
+    let jobs = fixture.jobs();
+    let first = id(NEW, 1);
+    assert_eq!(jobs.stop(&first).unwrap(), JobAnswer::Unknown);
+    fixture.start(&first).unwrap();
+    let stopped = job(jobs.stop(&first).unwrap());
+    assert_eq!((stopped.state, stopped.problem), (JobState::Stopped, None));
+    assert_eq!(job(jobs.stop(&first).unwrap()), stopped);
+
+    let second = id(NEW, 2);
+    let mut status = job(fixture.start(&second).unwrap());
+    jobs.end(&mut status, JobState::Succeeded, None).unwrap();
+    assert_eq!(job(jobs.stop(&second).unwrap()).state, JobState::Succeeded);
+}
+
+#[test]
+fn systemd_words_become_reasons_and_never_replace_a_result() {
+    for (word, problem) in [
+        ("timeout", JobProblem::TimeLimit),
+        ("oom-kill", JobProblem::MemoryLimit),
+        ("success", JobProblem::Interrupted),
+        ("${SERVICE_RESULT}", JobProblem::Interrupted),
+    ] {
+        let fixture = Fixture::new();
+        let jobs = fixture.jobs();
+        let id = id(NEW, 1);
+        fixture.start(&id).unwrap();
+        assert!(jobs.finish(&id, word).is_err(), "outside its unit");
+        fixture
+            .server
+            .cgroup
+            .replace(format!("0::/system.slice/{}\n", unit(&id)));
+        jobs.finish(&id, word).unwrap();
+        jobs.finish(&id, "success").unwrap();
+        let status = job(jobs.status(&id).unwrap());
+        assert_eq!((status.state, status.problem), (JobState::Failed, Some(problem)));
+    }
+}
+
+#[test]
+fn old_files_go_away_and_damaged_ones_do_not_block() {
+    let fixture = Fixture::new();
+    let folder = fixture.dir.path().join("jobs");
+    let (old, recent) = (id(DAY * 8, 1), id(DAY * 6, 2));
+    for name in [
+        &format!("{old}.json"),
+        &format!("{recent}.json"),
+        ".tmpAbC",
+        &format!("{old}.stop"),
+    ] {
+        fs::write(folder.join(name), "damaged").unwrap();
+    }
+    let new = id(NEW, 3);
+    fixture.start(&new).unwrap();
+    let mut names: Vec<_> = fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, [format!("{recent}.json"), format!("{new}.json")]);
+    const { assert!(KEEP.as_secs() > JOB_ID_VALID.as_secs()) };
+}
+
+#[test]
+fn the_unit_has_every_limit_and_none_of_the_request() {
+    let id = id(NEW, 1);
+    let args = unit_args(&request(&id), Path::new(DIR));
+    for limit in [
+        "RuntimeMaxSec=21600",
+        "MemoryMax=512M",
+        "MemorySwapMax=0",
+        "LimitFSIZE=1M",
+        "LimitCORE=0",
+        "TasksMax=32",
+        "ProtectSystem=strict",
+        "ReadWritePaths=/var/lib/sokmo/jobs",
+        "StandardOutput=null",
+        "StandardError=null",
+    ] {
+        assert!(args.contains(&format!("--property={limit}")), "{limit}");
+    }
+    assert!(args.contains(&format!(
+        "--property=ExecStopPost=/usr/sbin/sokmo-agent job finish {id} ${{SERVICE_RESULT}}"
+    )));
+    assert!(args.ends_with(&["/usr/sbin/sokmo-agent", "job", "run", &id].map(String::from)));
+    assert!(!args.join(" ").contains("planted"));
+}
+
+#[test]
+fn a_job_never_keeps_or_answers_a_url_a_key_or_data() {
+    let fixture = Fixture::new();
+    let id = id(NEW, 1);
+    let mut said = serde_json::to_string(&fixture.start(&id).unwrap()).unwrap();
+    fixture.server.received.take().unwrap().recv().unwrap();
+    let jobs = fixture.jobs();
+    let mut status = jobs.read(&id).unwrap().unwrap();
+
+    let mut noisy = Command::new("/bin/sh");
+    noisy.args([
+        "-c",
+        "echo planted-row; echo 'https://planted.example/x?X-Amz-Signature=planted AGE-SECRET-KEY-planted' >&2; exit 1",
+    ]);
+    let problem = dump(noisy, |bytes| {
+        status.bytes = bytes;
+        jobs.write(&mut status)
+    })
+    .unwrap();
+    assert_eq!(problem, Some(JobProblem::DumpFailed));
+    said += &fixture.kept();
+    jobs.end(&mut status, JobState::Failed, problem).unwrap();
+    said += &fixture.kept();
+    for answer in [jobs.status(&id), jobs.stop(&id), fixture.start(&id)] {
+        said += &serde_json::to_string(&answer.unwrap()).unwrap();
+    }
+    said += &fixture
+        .server
+        .calls
+        .borrow()
+        .iter()
+        .filter(|c| c.contains("systemd-run"))
+        .cloned()
+        .collect::<String>();
+    assert!(said.contains("\"bytes\":12"), "{said}");
+    assert!(!said.contains("planted") && !said.contains("http"), "{said}");
+
+    // A new field must be a number or a fixed word too, or be added here with a reason.
+    let JobStatus {
+        id: _, // checked: a UUID in one spelling
+        kind: JobKind::MeasureDump,
+        state: JobState::Running | JobState::Succeeded | JobState::Failed | JobState::Stopped,
+        step: JobStep::Starting | JobStep::Dumping,
+        started_at: 0..=u64::MAX,
+        updated_at: 0..=u64::MAX,
+        finished_at: None | Some(0..=u64::MAX),
+        bytes: 0..=u64::MAX,
+        problem: _, // `JobProblem` is `Copy`, so it cannot hold text
+    } = status;
+}
+
+fn shell(script: &str) -> Result<(u64, Option<JobProblem>)> {
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", script]);
+    let mut total = 0;
+    let problem = dump(command, |bytes| {
+        total = bytes;
+        Ok(())
+    })?;
+    Ok((total, problem))
+}
+
+#[test]
+fn a_dump_is_counted_and_its_end_is_judged() {
+    let count = |script| shell(script).unwrap();
+    assert_eq!(count("head -c 3000000 /dev/zero"), (3_000_000, None));
+    // More than a pipe holds on both sides at once.
+    let both = "head -c 300000 /dev/zero >&2; head -c 300000 /dev/zero; head -c 300000 /dev/zero >&2";
+    assert_eq!(count(both), (300_000, None));
+    assert_eq!(count("exit 0"), (0, Some(JobProblem::DumpFailed)));
+    assert_eq!(count("echo x; exit 1"), (2, Some(JobProblem::DumpFailed)));
+    let locked = "echo 'pg_dump: detail: Query was: LOCK TABLE public.t IN ACCESS SHARE MODE' >&2; exit 1";
+    assert_eq!(count(locked), (0, Some(JobProblem::TableLocked)));
+    // Stopped from outside: systemd knows why, so the runner must not decide.
+    for stopped in [
+        "kill -9 $$",
+        "exit 143",
+        "echo 'pg_dump: terminated by user' >&2; exit 1",
+    ] {
+        assert!(shell(stopped).is_err(), "{stopped}");
+    }
+}
+
+#[test]
+fn the_dump_uses_the_servers_own_version() {
+    let command = pg_dump("18", "shop");
+    let args: Vec<_> = command.get_args().map(|arg| arg.to_str().unwrap()).collect();
+    assert_eq!(
+        args[..4],
+        ["-u", "postgres", "--", "/usr/lib/postgresql/18/bin/pg_dump"]
+    );
+    assert_eq!(args[args.len() - 2..], ["--dbname", "shop"]);
+    assert!(args.contains(&"--lock-wait-timeout=60s"));
+}

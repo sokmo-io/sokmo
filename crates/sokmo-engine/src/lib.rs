@@ -50,6 +50,7 @@ pub mod deploy;
 pub mod diagnosis;
 pub mod error;
 pub mod health;
+pub mod job;
 pub mod provision;
 pub mod runner;
 pub mod shell;
