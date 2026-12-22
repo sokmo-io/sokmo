@@ -98,6 +98,15 @@ groups names what is wrong, and an unreachable server is one line, not one for e
 inside closed groups too, and Select can take a whole group. When you go back to the page from a site, your search and
 filters are still there. With 10 sites or fewer nothing changes.
 
+The Overview, Servers and the page of a server stay as tidy. The Overview says in one sentence how your sites are, with one
+bar that counts them, and lists what needs a look: one line for each cause, such as a server that does not answer or
+several sites that went down after their deploy, each with a link to exactly those sites. Below are the servers with the
+most trouble and a mark for each site, how fast your sites answered in the last hour, the deploys of the last 14 days and
+the latest from the Diary. With 10 sites or fewer it lists the sites themselves. From 13 servers the Servers page is a
+table with search, filters by state and groups by project; the cards stay up to 12. Both show how much memory and disk is used, not only the percent. The
+page of a server says how many of its sites are down and has a search for its sites and databases once there are more than
+10, and a menu beside its name goes to another server. States have a shape as well as a colour everywhere.
+
 See which Rust or Go version built a release: on the deploy page, on the site page for the live release, before a rollback
 and over MCP. The build workflow now writes it into the release. Workflows you already use keep working and show no
 version until you add one line. See [Rust, Go and PHP versions](docs/build-versions.md), which also says how to pin and

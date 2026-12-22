@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useRef, type ReactNode } from 'react';
 
 import { cn } from '@/lib/cn';
 import { formatNumber } from '@/lib/format';
@@ -26,7 +26,7 @@ const fill: Record<string, string> = {
     bad: 'var(--color-cell-bad)',
     warn: 'var(--color-cell-warn)',
     info: 'var(--color-cell-info)',
-    neutral: 'var(--color-fg-muted)',
+    neutral: 'var(--color-cell-neutral)',
 };
 
 const total = (bar: BarDatum) => bar.parts.reduce((sum, part) => sum + part.value, 0);
@@ -65,18 +65,21 @@ export function Bars({
     gap = 3,
     barMax,
     range = '',
+    scale,
 }: {
     data: BarDatum[];
     label: string;
     height?: number;
     format?: (value: number) => string;
-    axis?: [string, string] | [string, string, string];
+    axis?: ReactNode[];
     className?: string;
     gap?: number;
     /** The widest a bar may get, in px (few bars stay slim). */
     barMax?: number;
     /** The range on show. The scale fits the data again when it changes. */
     range?: string;
+    /** Names the top of the scale with its unit, such as "25 a day". */
+    scale?: (top: number) => string;
 }) {
     const { hover, setHover, controls } = useScrub(data.length, label, (i) => {
         const d = data[i];
@@ -102,6 +105,14 @@ export function Bars({
 
     return (
         <div className={cn('relative min-w-0', className)}>
+            {scale && (
+                <p
+                    aria-hidden="true"
+                    className="border-b border-line pb-0.5 font-mono text-[10.5px] leading-4 text-fg-muted"
+                >
+                    {scale(top)}
+                </p>
+            )}
             <div
                 {...controls}
                 onPointerMove={(event) => {
@@ -150,7 +161,7 @@ export function Bars({
                                 <span className="block h-[2px] rounded-[1px] bg-line" />
                             ) : (
                                 <span
-                                    className="flex flex-col-reverse overflow-hidden rounded-[2px]"
+                                    className="flex flex-col-reverse gap-px overflow-hidden rounded-[2px]"
                                     style={{ height: `${Math.max(6, (sum / max) * 100)}%` }}
                                 >
                                     {d.parts.map((p, k) =>

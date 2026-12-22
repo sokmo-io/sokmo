@@ -254,9 +254,9 @@ export function EmptyArt({ name }: { name: ArtName }) {
 
 const signals: Record<number, string> = {
     24: 'fill-cell-warn',
-    43: 'fill-cell-off',
+    43: 'fill-line-strong',
     60: 'fill-cell-bad',
-    82: 'fill-cell-off',
+    82: 'fill-line-strong',
     103: 'fill-cell-warn',
 };
 
@@ -304,7 +304,7 @@ export function HealthFieldArt({ className, 'aria-label': label }: ArtProps) {
                         height="13"
                         rx="3"
                         opacity={signals[i] || deploying ? 1 : 1 - fade ** 2}
-                        className={deploying ? undefined : (signals[i] ?? 'fill-cell-ok')}
+                        className={deploying ? undefined : (signals[i] ?? 'fill-cell-quiet')}
                         fill={deploying ? `url(#${id}-deploy)` : undefined}
                     />
                 );

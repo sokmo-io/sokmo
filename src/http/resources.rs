@@ -704,7 +704,11 @@ impl From<&Site> for SiteCard {
             name: site.name.clone(),
             domain: site.domain.clone(),
             runtime: site.runtime,
-            status: site.status,
+            status: site
+                .status
+                .with_deploy(site.latest_deployment.as_ref().is_some_and(|deployment| {
+                    matches!(deployment.status, DeploymentStatus::Queued | DeploymentStatus::Running)
+                })),
             release_sha: release_sha(site),
             response_ms: site.latest_check.as_ref().and_then(|check| check.response_ms),
             note: note(site),

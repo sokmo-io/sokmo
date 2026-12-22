@@ -114,42 +114,6 @@ async fn the_sites_list_has_each_sites_last_24_checks_oldest_first(app: Applicat
     Ok(())
 }
 
-#[laravel::test]
-async fn the_overview_sums_up_each_round_of_checks(app: Application) -> laravel::Result<()> {
-    let (user, team) = support::owner().await?;
-    let server = Server::factory().recycle(&team).create().await?;
-    let sites = add_sites(&team, &server, 2).await?;
-    // One more check for one site moves its rounds, as each counts from the newest.
-    create!(HealthCheck {
-        site: &sites[0],
-        status_code: 200,
-        response_ms: Some(300),
-        checked_at: "2026-12-19T12:00:00Z".parse::<Timestamp>()?,
-    })
-    .await?;
-
-    app.get("/")
-        .acting_as(&user)
-        .await
-        .assert_ok()
-        .assert_inertia()
-        .component("Overview")
-        .has_count("check_rounds", 24)
-        .equals(
-            "check_rounds.23",
-            json!({ "at": "2026-12-19T12:00:00Z", "p50": 300.0, "p95": 300.0, "passed": 1, "total": 2 }),
-        )
-        .equals("check_rounds.22.passed", 1)
-        .equals(
-            "check_rounds.21",
-            json!({ "at": "2026-12-19T11:58:00Z", "p50": 102.5, "p95": 102.95, "passed": 2, "total": 2 }),
-        )
-        .equals("sites.0.server_id", server.public_id)
-        .missing("sites.0.pulse");
-
-    Ok(())
-}
-
 /// A partial reload of `props`, as the page's poll sends it.
 async fn poll(app: &Application, user: &User, path: &str, props: &str, since: &str) -> Value {
     let first = app.get(path).acting_as(user).await;
@@ -257,7 +221,7 @@ async fn a_poll_gets_the_sites_that_changed(app: Application) -> laravel::Result
     app.travel_to("2026-12-19T12:10:00Z".parse::<Timestamp>()?);
     let since = "2026-12-19T12:09:00Z";
 
-    for path in ["/sites", "/", "/servers"] {
+    for path in ["/sites", "/servers"] {
         let page = poll(&app, &user, path, "sites,sites_total,read_at", since).await;
         assert_eq!(page["props"]["sites"], json!([]), "{path}");
         assert_eq!(page["props"]["sites_total"], 6, "{path}");
@@ -286,7 +250,7 @@ async fn a_poll_gets_the_sites_that_changed(app: Application) -> laravel::Result
         .map(|site| site.public_id.to_string())
         .collect();
     changed.sort();
-    for path in ["/sites", "/", "/servers"] {
+    for path in ["/sites", "/servers"] {
         let page = poll(&app, &user, path, "sites", since).await;
         let mut sent: Vec<String> = page["props"]["sites"]
             .as_array()
@@ -413,10 +377,11 @@ async fn the_counts_agree_with_the_fleets_overall_state(app: Application) -> lar
         .assert_ok()
         .assert_inertia()
         .equals("fleet.overall", "failing")
-        .equals("fleet.counts", counts.clone())
-        .equals("counts", counts)
-        .equals("summary.sites_up", 1)
-        .equals("summary.servers_provisioning", 1)
+        .equals("fleet.counts", counts)
+        .equals(
+            "summary.sites",
+            json!({ "down": 1, "slow": 0, "deploying": 1, "waiting": 1, "up": 1 }),
+        )
         .etc();
 
     let mut down = down;
@@ -426,8 +391,8 @@ async fn the_counts_agree_with_the_fleets_overall_state(app: Application) -> lar
         .await
         .assert_inertia()
         .equals("fleet.overall", "deploying")
-        .equals("counts.sites_down", 0)
-        .equals("counts.sites_deploying", 1)
+        .equals("summary.sites.down", 0)
+        .equals("summary.sites.deploying", 1)
         .etc();
 
     let mut deployment = deployment;
@@ -559,7 +524,7 @@ async fn audit_rows_link_to_targets_that_still_exist_in_the_team(app: Applicatio
         .acting_as(&user)
         .await
         .assert_inertia()
-        .equals("diary.6.target_url", format!("/deployments/{}", deployment.public_id))
+        .equals("diary.4.target_url", format!("/servers/{}", server.public_id))
         .equals("diary.0.target_type", "user")
         .etc();
 

@@ -26,7 +26,6 @@ import type {
     NotificationChannel,
     NotificationDelivery,
     Outage,
-    OverviewSummary,
     ProvisionStep,
     PublicId,
     ServerDetail,
@@ -118,42 +117,151 @@ export interface LoginPageProps {
     errors?: Partial<Record<'email' | 'password', string>>;
 }
 
+export type OverviewSiteState = 'down' | 'slow' | 'deploying' | 'waiting' | 'up';
+
+export type SiteStates = Record<OverviewSiteState, number>;
+
+export interface OverviewSummary {
+    sites: SiteStates;
+    servers: { total: number; waiting: number; unreachable: number; failed: number };
+    last_check_seconds?: number;
+}
+
+/** One line for each cause, the worst first. */
+export type OverviewTrouble =
+    | { kind: 'after_deploy'; sites: number; names: string[]; since: Timestamp | null }
+    /** `status_code` is 0 when there was no answer. */
+    | { kind: 'same_answer'; status_code: number; sites: number; names: string[]; since: Timestamp | null }
+    | {
+          kind: 'sites';
+          server_id: PublicId;
+          server_name: string;
+          sites: number;
+          down: number;
+          since: Timestamp | null;
+      }
+    | {
+          kind: 'site';
+          id: PublicId;
+          name: string;
+          server_name: string;
+          problem: 'down' | 'setup_failed' | 'removal_failed';
+          since: Timestamp | null;
+          after_deploy: boolean;
+          /** Of its last check; 0 when there was no answer. */
+          status_code: number | null;
+      }
+    | {
+          kind: 'unreachable';
+          server_id: PublicId;
+          server_name: string;
+          since: Timestamp | null;
+          sites: number;
+          down: number;
+      }
+    | { kind: 'setup_failed'; server_id: PublicId; server_name: string; step: number }
+    | {
+          kind: 'alerts';
+          server_id: PublicId;
+          server_name: string;
+          alerts: string[];
+          /** While the last measurement is fresh. */
+          levels?: {
+              cpu: number | null;
+              memory: number | null;
+              disk: number | null;
+              disk_bytes: [number, number] | null;
+          };
+      }
+    | { kind: 'servers'; problem: 'unreachable' | 'failed' | 'alerts'; servers: number; names: string[] }
+    | { kind: 'slow'; sites: number; slowest: Array<{ id: PublicId; name: string; response_ms: number }> }
+    | { kind: 'restart'; servers: number; names: string[]; server_id?: PublicId };
+
+export interface MapServer {
+    id: PublicId;
+    name: string;
+    role?: ServerSummary['role'];
+    status: ServerSummary['status'];
+    unreachable_since?: Timestamp;
+    open_alerts?: string[];
+    states: SiteStates;
+    /** Sites that are down, or that could not be set up or deleted. */
+    failing: number;
+    /** All that are not up, and as many that are up as may fit. */
+    sites: Array<{ id: PublicId; name: string; state: OverviewSiteState }>;
+}
+
+export interface OverviewMap {
+    /** The worst first. */
+    servers: MapServer[];
+    /** The servers without a line. */
+    rest: { servers: number; states: SiteStates; unsettled: boolean } | null;
+}
+
+export interface AnswerTimes {
+    typical: number | null;
+    /** The last hour, oldest first. */
+    points: Array<{
+        at: Timestamp;
+        typical: number | null;
+        /** 5% of the answers were slower than this. */
+        slowest: number | null;
+        checks: number;
+        failed: number;
+    }>;
+}
+
 export interface OverviewPageProps {
     /** The project of `?project=`. */
     project?: Project | null;
     summary: OverviewSummary;
-    /** Counts for the project of the filter, or the whole team. */
-    counts?: FleetCountsProp | null;
+    /** The newest deploy that failed and put the last release back, while no site is down. */
+    went_back?: { deployment_id: PublicId; site: string; at: Timestamp } | null;
+    troubles: OverviewTrouble[];
+    troubles_total: number;
+    map: OverviewMap;
+    /** With a few sites, or all of them on one server: the first of them. */
+    sites: SiteRow[];
+    /** With a few servers: how full they are. */
     servers: ServerSummary[];
-    sites: SiteUnit[];
-    /** The last 24 checks of every site lined up by age, oldest first. */
-    check_rounds: CheckRound[];
+    answer_times?: AnswerTimes;
     diary: DiaryEntry[];
-    /** Deploys per day for the last 14 days, oldest first (always 14 entries), for the Overview's bar chart. */
+    /** The last 14 days, oldest first. */
     deploys_per_day: DeployDay[];
 }
 
-/** Each site's newest check, or the one before it, and so on. The times are of the checks that passed. */
-export interface CheckRound {
-    at: Timestamp;
-    p50: number | null;
-    p95: number | null;
-    passed: number;
-    total: number;
+/** A site that is down, or that could not be set up or deleted. */
+export type FailingSite = Pick<
+    SiteRow,
+    'id' | 'name' | 'server_id' | 'server_name' | 'status' | 'down_since' | 'setup_failed' | 'removal_error'
+>;
+
+export interface ServerProblem {
+    id: PublicId;
+    name: string;
+    status: ServerSummary['status'];
+    unreachable_since?: Timestamp | null;
+    open_alerts: string[];
+    /** How many sites of the page run on it. */
+    sites: number;
 }
 
 /** One day of deploys: `date` is YYYY-MM-DD in the team's time zone. */
 export interface DeployDay {
     date: string;
     succeeded: number;
-    /** Failed and rolled back together. */
+    /** Failed, and the last release was put back. */
+    went_back: number;
     failed: number;
 }
 
 export interface ServersIndexPageProps {
     project?: Project | null;
     servers: ServerSummary[];
-    sites: SiteUnit[];
+    /** With a few servers: their sites, for the cards. */
+    sites?: SiteUnit[];
+    /** With many servers: how many sites each has. A server without any is left out. */
+    site_counts?: Record<PublicId, { total: number; down: number }> | null;
 }
 
 export interface DropletSize {

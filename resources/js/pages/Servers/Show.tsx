@@ -9,7 +9,7 @@ import { commandFor, handoff, type InstallCommand } from '@/lib/installCommand';
 import { useRef, useEffect, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react';
 
 import { ConfirmButton, CopyButton, RestartPostgresButton } from '@/components/Actions';
-import { Badge, StateLabel } from '@/components/Badge';
+import { Badge, StateLabel, StatusPill } from '@/components/Badge';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import {
@@ -37,7 +37,8 @@ import { meterTone } from '@/components/Meters';
 import { CommandBox } from '@/components/CommandBox';
 import { PageHeader } from '@/components/PageHeader';
 import { RoleChip, RoleChoices } from '@/components/ServerRole';
-import { RackUnit, SetupBar, siteCell, siteRank } from '@/components/ServerRack';
+import { ShortList } from '@/components/ShortList';
+import { RackUnit, SetupBar, siteCell, siteCellState, siteRank } from '@/components/ServerRack';
 import { OldFilesSummary, RestartOldFiles, UpdatesSummary } from '@/components/ServerUpdates';
 import { StatusMark } from '@/components/StatusLed';
 import { Topology } from '@/components/Topology';
@@ -49,11 +50,13 @@ import { Reaction, Who } from '@/components/notifications/Outages';
 import { usePermissions } from '@/hooks/usePermissions';
 import { MoveToProject } from '@/components/MoveToProject';
 import { useLivePoll } from '@/hooks/useLivePoll';
+import { useServerSwitcher } from '@/hooks/useServerSwitcher';
 import { useOnDemand } from '@/hooks/useOnDemand';
 import { usePersistentChoice } from '@/hooks/usePersistentChoice';
 import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
 import {
+    formatNumber,
     bytesColumn,
     exactBytes,
     formatBytes,
@@ -256,8 +259,14 @@ export default function ServersShow({
     }, [server.id, needsSizes]);
 
     const canRetrust = owner && pinned;
+    const switcher = useServerSwitcher(server);
+    const downSites = sites.filter((site) => site.status === 'down').length;
     const orderedSites = [...sites].sort(
-        (a, b) => siteRank(a) - siteRank(b) || a.name.localeCompare(b.name) || a.domain.localeCompare(b.domain),
+        (a, b) =>
+            siteRank(a) - siteRank(b) ||
+            Number(siteCellState(b) === 'warn') - Number(siteCellState(a) === 'warn') ||
+            a.name.localeCompare(b.name) ||
+            a.domain.localeCompare(b.domain),
     );
 
     if (creating) {
@@ -265,7 +274,10 @@ export default function ServersShow({
             <>
                 <PageHeader
                     icon="server"
-                    crumbs={[{ label: 'Servers', href: '/servers' }, { label: server.name }]}
+                    crumbs={[
+                        { label: 'Servers', href: '/servers' },
+                        { label: server.name, switcher },
+                    ]}
                     title={<span className="font-mono tracking-[-0.02em]">{server.name}</span>}
                     actions={project}
                     badge={<RoleChip role={server.role} />}
@@ -286,7 +298,10 @@ export default function ServersShow({
             <>
                 <PageHeader
                     icon="server"
-                    crumbs={[{ label: 'Servers', href: '/servers' }, { label: server.name }]}
+                    crumbs={[
+                        { label: 'Servers', href: '/servers' },
+                        { label: server.name, switcher },
+                    ]}
                     title="Connect your server"
                     actions={project}
                     badge={<RoleChip role={server.role} />}
@@ -305,7 +320,10 @@ export default function ServersShow({
             <>
                 <PageHeader
                     icon="server"
-                    crumbs={[{ label: 'Servers', href: '/servers' }, { label: server.name }]}
+                    crumbs={[
+                        { label: 'Servers', href: '/servers' },
+                        { label: server.name, switcher },
+                    ]}
                     title="Confirm server address"
                     actions={project}
                 />
@@ -355,7 +373,10 @@ export default function ServersShow({
             <>
                 <PageHeader
                     icon="server"
-                    crumbs={[{ label: 'Servers', href: '/servers' }, { label: server.name }]}
+                    crumbs={[
+                        { label: 'Servers', href: '/servers' },
+                        { label: server.name, switcher },
+                    ]}
                     title={server.name}
                     description={address}
                     badge={<RoleChip role={server.role} />}
@@ -453,19 +474,31 @@ export default function ServersShow({
         <>
             <PageHeader
                 icon="server"
-                crumbs={[{ label: 'Servers', href: '/servers' }, { label: server.name }]}
+                crumbs={[
+                    { label: 'Servers', href: '/servers' },
+                    { label: server.name, switcher },
+                ]}
                 title={<span className="font-mono tracking-[-0.02em]">{server.name}</span>}
                 badge={
-                    <StateLabel
-                        size="sm"
-                        look={
-                            waiting
-                                ? { label: 'Waiting for its key', tone: 'neutral', icon: 'ssh-key' }
-                                : server.unreachable_since
-                                  ? { label: 'Unreachable', tone: 'bad', icon: 'badge-failed' }
-                                  : lookFor(serverStatus, server.status)
-                        }
-                    />
+                    <>
+                        <StateLabel
+                            size="sm"
+                            look={
+                                waiting
+                                    ? { label: 'Waiting for its key', tone: 'neutral', icon: 'ssh-key' }
+                                    : server.unreachable_since
+                                      ? { label: 'Unreachable', tone: 'bad', icon: 'badge-failed' }
+                                      : lookFor(serverStatus, server.status)
+                            }
+                        />
+                        {downSites > 0 && sites.length > 1 && (
+                            <a href="#sites-title" className="tap-compact rounded-full hover:underline">
+                                <StatusPill tone="bad">
+                                    {formatNumber(downSites)} of {plural(sites.length, 'site')} down
+                                </StatusPill>
+                            </a>
+                        )}
+                    </>
                 }
                 description={
                     <span className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[12px] text-fg-muted">
@@ -552,8 +585,15 @@ export default function ServersShow({
                         </div>
                     )}
                     {databases.length ? (
-                        <ul className="mx-4 mb-3 divide-y divide-line text-ui">
-                            {databases.map((db) => (
+                        <ShortList
+                            rows={databases}
+                            noun="database"
+                            label={`Databases on ${server.name}`}
+                            placeholder="Search by database or site"
+                            textOf={(db) => [db.name, db.site_name]}
+                            className="mx-4 mb-3 divide-y divide-line text-ui"
+                        >
+                            {(db) => (
                                 <li key={db.site_id} className="flex items-center justify-between gap-4 py-3">
                                     <div className="min-w-0">
                                         <code className="block truncate text-fg">{db.name}</code>
@@ -580,8 +620,8 @@ export default function ServersShow({
                                         <span className="shrink-0 text-fg-muted">Loading size…</span>
                                     )}
                                 </li>
-                            ))}
-                        </ul>
+                            )}
+                        </ShortList>
                     ) : (
                         <p className="px-4 pb-4 text-ui text-fg-muted">
                             {available
@@ -930,25 +970,23 @@ export default function ServersShow({
                         }
                     />
 
-                    <>
-                        {orderedSites.length > 5 && (
-                            <div className="px-4 pb-3">
-                                <CellGrid
-                                    cells={orderedSites.map((site) => siteCell(site, server.name))}
-                                    size="small"
-                                    label={`Sites on ${server.name}`}
-                                />
-                            </div>
-                        )}
-                        <ul
-                            className="flex flex-col divide-y border-t border-line"
-                            aria-label={`Sites on ${server.name}`}
-                        >
-                            {orderedSites.map((site) => (
-                                <RackUnit key={site.id} site={site} />
-                            ))}
-                        </ul>
-                    </>
+                    <ShortList
+                        rows={orderedSites}
+                        noun="site"
+                        label={`Sites on ${server.name}`}
+                        placeholder="Search by name or domain"
+                        textOf={(site) => [site.name, site.domain]}
+                        above={
+                            orderedSites.length > 5 && (
+                                <div className="px-4 pb-3">
+                                    <CellGrid cells={orderedSites.map(siteCell)} label={`Sites on ${server.name}`} />
+                                </div>
+                            )
+                        }
+                        className="flex flex-col divide-y border-t border-line"
+                    >
+                        {(site) => <RackUnit key={site.id} site={site} />}
+                    </ShortList>
                 </Card>
             )}
 

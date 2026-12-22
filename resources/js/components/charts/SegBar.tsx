@@ -7,8 +7,7 @@ import { useSeen } from './hooks';
 
 /*
  * A distribution as one segmented bar (healthy, slow, deploying, down…),
- * with a legend of counts under it. Segments are cell colours; deploying
- * keeps its moving stripes. Zero segments are left out of the bar but kept
+ * with a legend of counts under it. Segments are cell colours. Zero segments are left out of the bar but kept
  * in the legend when `keepZero` is set.
  */
 
@@ -24,8 +23,8 @@ const bg: Record<Segment['tone'], string> = {
     ok: 'bg-cell-ok',
     warn: 'bg-cell-warn',
     bad: 'bg-cell-bad',
-    info: 'ui-stripes',
-    off: 'bg-cell-off',
+    info: 'bg-cell-info',
+    off: 'cell-hollow',
     brand: 'bg-accent-fg',
     neutral: 'bg-fg-2',
 };

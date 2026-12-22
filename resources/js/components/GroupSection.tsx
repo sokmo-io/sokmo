@@ -7,16 +7,20 @@ import { ChevronRight } from '@/components/icons';
 import type { Selection } from '@/hooks/useSelection';
 import { useStuck } from '@/hooks/useStuck';
 import { cn } from '@/lib/cn';
-import { formatNumber, plural } from '@/lib/format';
-import type { SiteGroup } from '@/lib/siteGroups';
-import type { SiteStatus } from '@/types/models';
+import { plural } from '@/lib/format';
+import type { Group } from '@/lib/groups';
+import type { PublicId } from '@/types/models';
 
 interface GroupSectionProps {
-    group: SiteGroup;
+    group: Group<{ id: PublicId }>;
+    /** One of its rows, such as "site". */
+    noun: string;
     open: boolean;
     onToggle: () => void;
-    /** The server of the group does not answer. */
-    unreachable?: boolean;
+    /** What is wrong in it, in a few words each. */
+    notes: Array<{ text: string; tone: 'bad' | 'warn' } | false>;
+    /** The colours of its rows, as many as there are of each. The notes say the same. */
+    bar: Array<[colour: string, rows: number]>;
     selection: Selection;
     /** Marks the heading while the keyboard is on it. */
     nav: { 'data-kbd-active'?: true; ref?: (node: HTMLElement | null) => void };
@@ -28,12 +32,14 @@ interface GroupSectionProps {
 
 export const groupHeading = (id: string) => `group-${id}`;
 
-/** One project or server of the list: its line, which stays in view, and its sites while it is open. */
+/** One project or server of the list: its line, which stays in view, and its rows while it is open. */
 export function GroupSection({
     group,
+    noun,
     open,
     onToggle,
-    unreachable,
+    notes,
+    bar,
     selection,
     nav,
     left,
@@ -42,8 +48,7 @@ export function GroupSection({
 }: GroupSectionProps) {
     const { mark, head, stuck } = useStuck<HTMLDivElement>();
     const section = useRef<HTMLElement>(null);
-    const ids = group.sites.map((site) => site.id);
-    const down = group.sites.filter((site) => site.status === 'down').length;
+    const ids = group.items.map((item) => item.id);
     const heading = groupHeading(group.id);
     const picked = selection.on ? ids.filter((id) => selection.chosen.has(id)).length : 0;
 
@@ -73,7 +78,7 @@ export function GroupSection({
                 {selection.on && (
                     <label className="grid shrink-0 cursor-pointer place-items-center self-stretch pr-1 pl-4 pointer-coarse:min-w-11">
                         <Checkbox
-                            aria-label={`Select ${plural(ids.length, 'site')} of ${group.name}`}
+                            aria-label={`Select ${plural(ids.length, noun)} of ${group.name}`}
                             checked={picked === ids.length}
                             indeterminate={picked > 0 && picked < ids.length}
                             onCheckedChange={pick}
@@ -92,29 +97,45 @@ export function GroupSection({
                             aria-hidden="true"
                             className={cn('ui-chevron shrink-0 text-fg-2', open && 'rotate-90')}
                         />
+                        {/* On a phone the notes go under a name that leaves no room beside it. */}
+                        <span className="min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5 max-sm:flex sm:contents">
+                            <span
+                                title={group.name}
+                                className="min-w-0 font-semibold text-fg [overflow-wrap:anywhere] max-sm:flex-auto sm:w-64 sm:truncate"
+                            >
+                                {group.name}
+                            </span>
+                            <span className="num shrink-0 text-[12px] whitespace-nowrap text-fg-muted sm:w-20">
+                                <span className="sr-only">, </span>
+                                {plural(ids.length, noun)}
+                            </span>
+                            {notes.map(
+                                (note) =>
+                                    note && (
+                                        <span
+                                            key={note.text}
+                                            className={cn(
+                                                'num shrink-0 text-[12px] font-medium whitespace-nowrap',
+                                                note.tone === 'bad' ? 'text-danger-fg' : 'text-attention-fg',
+                                            )}
+                                        >
+                                            <span className="sr-only">, </span>
+                                            {note.text}
+                                        </span>
+                                    ),
+                            )}
+                        </span>
                         <span
-                            title={group.name}
-                            className="min-w-0 font-semibold text-fg [overflow-wrap:anywhere] max-sm:flex-1 sm:w-64 sm:truncate"
+                            aria-hidden="true"
+                            className="ml-auto flex h-1.5 w-24 shrink-0 gap-px overflow-hidden rounded-full max-sm:hidden"
                         >
-                            {group.name}
+                            {bar.map(
+                                ([colour, rows]) =>
+                                    rows > 0 && (
+                                        <i key={colour} className={cn('min-w-1', colour)} style={{ flexGrow: rows }} />
+                                    ),
+                            )}
                         </span>
-                        <span className="num shrink-0 text-[12px] whitespace-nowrap text-fg-muted sm:w-20">
-                            <span className="sr-only">, </span>
-                            {plural(group.sites.length, 'site')}
-                        </span>
-                        {down > 0 && (
-                            <span className="num shrink-0 text-[12px] font-medium whitespace-nowrap text-danger-fg">
-                                <span className="sr-only">, </span>
-                                {formatNumber(down)} down
-                            </span>
-                        )}
-                        {unreachable && (
-                            <span className="shrink-0 text-[12px] font-medium text-danger-fg">
-                                <span className="sr-only">, </span>
-                                unreachable
-                            </span>
-                        )}
-                        <StatusBar group={group} />
                     </button>
                 </h2>
             </div>
@@ -124,7 +145,7 @@ export function GroupSection({
                     {left > 0 && (
                         <div className="border-t border-line-muted px-4 py-2">
                             <Button size="sm" variant="invisible" onClick={showAll}>
-                                Show all {plural(ids.length, 'site')}
+                                Show all {plural(ids.length, noun)}
                                 <span className="sr-only"> of {group.name}</span>
                             </Button>
                         </div>
@@ -132,27 +153,5 @@ export function GroupSection({
                 </>
             )}
         </section>
-    );
-}
-
-const parts: Array<[SiteStatus, string]> = [
-    ['down', 'bg-cell-bad'],
-    ['deploying', 'bg-cell-info'],
-    ['waiting', 'bg-cell-off'],
-    ['up', 'bg-cell-ok'],
-];
-
-/** The words beside it say the same. */
-function StatusBar({ group }: { group: SiteGroup }) {
-    return (
-        <span
-            aria-hidden="true"
-            className="ml-auto flex h-1.5 w-24 shrink-0 gap-px overflow-hidden rounded-full max-sm:hidden"
-        >
-            {parts.map(([status, colour]) => {
-                const sites = group.sites.filter((site) => site.status === status).length;
-                return sites > 0 && <i key={status} className={cn('min-w-1', colour)} style={{ flexGrow: sites }} />;
-            })}
-        </span>
     );
 }

@@ -163,6 +163,17 @@ pub enum SiteStatus {
     Waiting,
 }
 
+impl SiteStatus {
+    /// What people see while a deploy is queued or runs. A site that is down stays down.
+    pub fn with_deploy(self, deploying: bool) -> Self {
+        if deploying && self != Self::Down {
+            Self::Deploying
+        } else {
+            self
+        }
+    }
+}
+
 impl laravel::model::Hooks for Site {
     async fn creating(site: &mut laravel::model::Draft<Self>) -> laravel::Result<()> {
         if site.get(Site::project_id).is_none()
