@@ -369,7 +369,7 @@ export function ServerCard({
                                 : 'sokmo-agent on this server, kept current automatically.'
                         }
                     >
-                        · agent {server.agent_version}
+                        agent {server.agent_version}
                         {server.agent_needs_attention && <span className="sr-only"> needs attention</span>}
                     </span>
                 )}

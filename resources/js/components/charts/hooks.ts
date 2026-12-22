@@ -91,7 +91,8 @@ export function useCountUp(value: number, run: boolean, ref: RefObject<Element |
             const t = Math.min(1, (now - start) / 280);
             // cubic-bezier(0.23, 1, 0.32, 1), approximated: a quint ease-out.
             const eased = 1 - Math.pow(1 - t, 5);
-            setShown(value * eased);
+            // Half a site is never up: a whole number stays whole on the way.
+            setShown(Number.isInteger(value) ? Math.round(value * eased) : value * eased);
             if (t < 1) {
                 frame = requestAnimationFrame(tick);
             } else {
