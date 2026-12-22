@@ -10,7 +10,8 @@ use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::models::{
-    ConnectToken, MetricAlerts, Project, ServerMetric, Site, SiteSshKey, StepStatus, Team, TeamRole, User, team_access,
+    ConnectToken, MetricAlerts, Project, Runtime, ServerMetric, Site, SiteSshKey, StepStatus, Team, TeamRole, User,
+    team_access,
 };
 
 /// The provisioning steps as `(key, label)`, in order: the engine's own list. `provision_step` counts
@@ -182,6 +183,15 @@ impl Server {
     }
 
     pub async fn required_agent(&self) -> laravel::Result<(u64, u64, u64)> {
+        let version = self.required_agent_for_databases().await?;
+        let php = Site::server_id.eq(self.id) & Site::runtime.eq(Runtime::Php);
+        if self.role.can_create_site() && Site::query().filter(php).exists().await? {
+            return Ok(version.max(sokmo_engine::agent::PHP_AGENT));
+        }
+        Ok(version)
+    }
+
+    async fn required_agent_for_databases(&self) -> laravel::Result<(u64, u64, u64)> {
         let placement = if self.role == ServerRole::Database {
             Site::database_server_id.eq(self.id)
         } else {
