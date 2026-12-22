@@ -10,7 +10,7 @@ use laravel::prelude::*;
 use crate::models::{Deployment, Server, ServerMetric, Site};
 
 impl Server {
-    pub async fn load_latest_metric(servers: &mut Vec<Server>) -> laravel::Result<()> {
+    pub async fn load_latest_metric(servers: &mut [Server]) -> laravel::Result<()> {
         let parents = db_array(servers.iter().map(|server| server.id));
         let newest = db::query!(
             "SELECT newest.id FROM unnest({parents}::bigint[]) AS parent(id)
@@ -28,7 +28,7 @@ impl Server {
 
 impl Site {
     /// With the release of each deployment.
-    pub async fn load_latest_deployment(sites: &mut Vec<Site>) -> laravel::Result<()> {
+    pub async fn load_latest_deployment(sites: &mut [Site]) -> laravel::Result<()> {
         let parents = db_array(sites.iter().map(|site| site.id));
         let newest = db::query!(
             "SELECT newest.id FROM unnest({parents}::bigint[]) AS parent(id)
