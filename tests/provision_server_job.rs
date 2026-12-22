@@ -2,7 +2,7 @@ mod support;
 
 use app::jobs::ProvisionServer;
 use app::models::{ProvisionStep, Server, ServerRole, ServerStatus, StepStatus};
-use laravel::model::update;
+use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use sokmo_engine::FakeResponse;
 
@@ -90,6 +90,7 @@ async fn provisioning_bootstraps_root_and_verifies_the_agent(app: Application) -
         .or_abort(404)?;
     assert!(postgres.output.contains("[ok] PostgreSQL 17 ready"));
     assert_eq!(postgres.command, "bash ops/provision/05-postgresql.sh");
+    assert!(postgres.started_at.is_some());
     app.assert_database_has(
         "audit_logs",
         json!({ "action": "server.provision", "result": "succeeded", "target": server.name }),
@@ -244,6 +245,36 @@ async fn owners_start_provisioning_from_the_server_page(app: Application) -> lar
         .assert_redirect_to(format!("/servers/{}", server.public_id));
 
     queue.assert_pushed_where::<ProvisionServer>(|job| job.queue() == "maintenance" && job.server.id == server.id);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_page_counts_the_time_of_the_running_step_only(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let server = Server::factory().provisioning(1).recycle(&team).create().await?;
+    for (position, status) in [(1, StepStatus::Ok), (2, StepStatus::Running)] {
+        create!(ProvisionStep {
+            server_id: server.id,
+            position,
+            key: "packages",
+            label: "Install base packages",
+            command: "bash",
+            status,
+            output: "Get:1 curl\n",
+            started_at: laravel::now(),
+        })
+        .await?;
+    }
+
+    app.get(format!("/servers/{}", server.public_id))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .missing("steps.0.started_at")
+        .has("steps.1.started_at")
+        .equals("steps.1.output", "Get:1 curl\n");
 
     Ok(())
 }

@@ -27,6 +27,7 @@ import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { FirstDeploy } from '@/components/FirstDeploy';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { PageHeader } from '@/components/PageHeader';
+import { OutputText } from '@/components/deploy/OutputText';
 import { StepChecklist, type ChecklistItem } from '@/components/Steps';
 import { SiteDomainsCard } from '@/components/SiteDomains';
 import { SiteRunsCard } from '@/components/SiteRuns';
@@ -1498,7 +1499,7 @@ function SetupBanner({
                         tabIndex={0}
                         className="max-h-56 overflow-auto rounded-md border border-code-line bg-code px-3 py-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap text-code-fg [overflow-wrap:anywhere]"
                     >
-                        {error}
+                        <OutputText text={error} />
                     </pre>
                 )}
                 {hostKey && (

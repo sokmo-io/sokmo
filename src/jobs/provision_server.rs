@@ -104,6 +104,8 @@ impl ProvisionServer {
         let outcome = if outcome == ProvisionOutcome::Succeeded {
             let label = PROVISION_STEPS[7].1;
             sink.started(8, label, "bash ops/provision/08-agent.sh").await?;
+            sink.output(8, "Installing the Sokmo agent, then signing in with its own key.\n")
+                .await?;
             let start = std::time::Instant::now();
             let result = Box::pin(server_agents::enroll(&*remote, &mut server)).await;
             let elapsed = start.elapsed().as_millis() as i32;
@@ -238,6 +240,7 @@ impl ProvisionSteps {
                     update!(step {
                         status,
                         output: "",
+                        started_at: None::<laravel::time::Timestamp>,
                         duration_ms: None::<i32>,
                     })
                     .await?;
@@ -308,6 +311,7 @@ impl StepSink for ProvisionSteps {
                 label,
                 command,
                 output: "",
+                started_at: laravel::now(),
             })
             .await?;
         }

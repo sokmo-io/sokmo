@@ -101,6 +101,7 @@ function checklist(steps: ProvisionStep[], waiting: boolean): ChecklistItem[] {
             detail: step.status === 'skipped' ? 'Skipped · not needed for this role' : undefined,
             // Before the first run nothing is running yet, whatever the placeholder rows say.
             state: waiting && step.status === 'running' ? 'pending' : step.status,
+            started_at: step.started_at,
             duration_ms: step.duration_ms,
             output: step.output,
         }));
@@ -219,7 +220,7 @@ export default function ServersShow({
             Boolean(creating && creating.state !== 'failed') ||
             provisioning ||
             server.switching_agent,
-        3000,
+        2000,
         ['server', 'steps', 'sites', 'databases', 'fleet'],
     );
     // A server is measured every 5 minutes; a page that stays open shows each measurement within one.
