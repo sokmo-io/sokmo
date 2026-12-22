@@ -7,6 +7,7 @@ pub mod backup_plans;
 pub mod backup_runs;
 pub mod backups;
 pub mod confirmations;
+pub mod connected_services;
 pub mod connections;
 pub mod deployments;
 pub mod digitalocean_accounts;

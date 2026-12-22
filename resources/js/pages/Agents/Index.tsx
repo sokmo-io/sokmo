@@ -197,6 +197,7 @@ export default function AgentsIndex({ grants, tokens, sites, mcp_url, tools, can
         <>
             <PageHeader
                 title="AI clients"
+                crumbs={[{ label: 'Connections', href: '/connections' }, { label: 'AI clients' }]}
                 description={
                     <>
                         Connect an AI app over MCP and choose its access to this workspace. Each tool call appears in
@@ -556,7 +557,7 @@ function TokenRow({ token, revoke }: { token: AccessToken; revoke: ReactNode }) 
                     <Token size={14} />
                 </span>
                 <span className="flex min-w-0 flex-col gap-[3px]">
-                    <span className="flex min-w-0 items-center gap-2">
+                    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                         <span className="text-[12.5px] font-medium text-fg [overflow-wrap:anywhere]">{token.name}</span>
                         <Scope scope={token.scope} />
                     </span>

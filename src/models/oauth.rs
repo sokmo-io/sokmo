@@ -1,3 +1,4 @@
+use laravel::db::{self, Builder};
 use laravel::model::{BelongsTo, model};
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
@@ -37,6 +38,22 @@ pub struct OAuthGrant {
     pub client: BelongsTo<OAuthClient>,
     #[belongs_to]
     pub user: BelongsTo<User>,
+}
+
+impl OAuthGrant {
+    /// The apps that can reach the team now.
+    pub fn connected(team_id: u64) -> Builder<Self> {
+        let active = OAuthToken::query()
+            .filter(
+                OAuthToken::grant_id.eq(Self::id)
+                    & OAuthToken::revoked_at.is_null()
+                    & OAuthToken::expires_at.gt(laravel::now().timestamp()),
+            )
+            .select_column(OAuthToken::id);
+        Self::query()
+            .filter(Self::team_id.eq(team_id) & Self::revoked_at.is_null())
+            .filter(db::exists(active))
+    }
 }
 
 #[model(table = "oauth_codes")]

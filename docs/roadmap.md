@@ -1,6 +1,6 @@
 # Roadmap
 
-> Updated 2026-12-22. Each version is published only after it has been used on real apps. Each item is tracked as an issue on the [roadmap board](https://github.com/orgs/sokmo-io/projects/2).
+> Updated 2026-12-23. Each version is published only after it has been used on real apps. Each item is tracked as an issue on the [roadmap board](https://github.com/orgs/sokmo-io/projects/2).
 
 ## v0.1: own use
 
@@ -15,6 +15,7 @@
 
 - Laravel PHP sites (php-fpm, Composer, `artisan migrate`, workers, scheduler)
 - Backups to S3-compatible storage, with a restore test every week ([#5](https://github.com/sokmo-io/sokmo/issues/5))
+- Deploys without a gap: the new release starts beside the old one ([#173](https://github.com/sokmo-io/sokmo/issues/173))
 - Work that keeps running on the server when the panel is away ([#172](https://github.com/sokmo-io/sokmo/issues/172))
 - Monitoring: CPU, memory and disk, plus `/up` alerts
 - Public status pages for sites ([#87](https://github.com/sokmo-io/sokmo/issues/87))
@@ -22,22 +23,37 @@
 - A one-line installer and self-update for the panel
 - The rest of the MCP tools
 
-## v0.3
+## v0.3: any repository, Caddy or Nginx
 
-- Deploys without a gap: the new release starts beside the old one ([#173](https://github.com/sokmo-io/sokmo/issues/173))
+- Code from any Git provider: GitLab, Bitbucket, Gitea and Forgejo, or any Git address with a deploy key and a Webhook URL ([#40](https://github.com/sokmo-io/sokmo/issues/40))
+- Builds on your own server or a build server, without a workflow file ([#39](https://github.com/sokmo-io/sokmo/issues/39))
+- Nginx beside Caddy, chosen when you add a server ([#52](https://github.com/sokmo-io/sokmo/issues/52))
+- MariaDB beside PostgreSQL ([#50](https://github.com/sokmo-io/sokmo/issues/50))
+- Point a domain at a site through Cloudflare in one press ([#240](https://github.com/sokmo-io/sokmo/issues/240))
+- More control over each site: background processes, commands, limits, a password, a pause
+
+## v0.4: more servers and providers
+
+- Create servers at more providers ([#276](https://github.com/sokmo-io/sokmo/issues/276))
+- Several servers per site, with a load balancer ([#10](https://github.com/sokmo-io/sokmo/issues/10))
+- Preview environments for each pull request ([#11](https://github.com/sokmo-io/sokmo/issues/11))
+- Copy a site or move it to another server ([#208](https://github.com/sokmo-io/sokmo/issues/208))
+- Bring a site from a server Sokmo does not manage ([#247](https://github.com/sokmo-io/sokmo/issues/247))
+
+## v0.5: see more, bigger teams
+
+- Custom roles ([#167](https://github.com/sokmo-io/sokmo/issues/167))
 - Watch a new release and go back when visitors see errors ([#174](https://github.com/sokmo-io/sokmo/issues/174))
 - Errors from your app, grouped and linked to the release ([#175](https://github.com/sokmo-io/sokmo/issues/175))
 - Log search, with room for each site ([#177](https://github.com/sokmo-io/sokmo/issues/177))
-- Several servers per site, with a load balancer ([#10](https://github.com/sokmo-io/sokmo/issues/10))
-- Preview environments for each pull request ([#11](https://github.com/sokmo-io/sokmo/issues/11))
-- Custom roles ([#167](https://github.com/sokmo-io/sokmo/issues/167))
+- What companies ask for: exports, time limits for data, privacy ([#257](https://github.com/sokmo-io/sokmo/issues/257))
 
 ## Later
 
 - Put one site's database back to a chosen minute ([#178](https://github.com/sokmo-io/sokmo/issues/178))
 - Follow one request from the visitor to the database ([#179](https://github.com/sokmo-io/sokmo/issues/179))
 - SSH access that ends by itself ([#180](https://github.com/sokmo-io/sokmo/issues/180))
-- Choose the web server at install: Caddy, Nginx or [Pitu](https://github.com/sokmo-io/pitu), our own server in Rust ([#52](https://github.com/sokmo-io/sokmo/issues/52))
+- [Pitu](https://github.com/sokmo-io/pitu), our own web server in Rust, as a third choice beside Caddy and Nginx ([#292](https://github.com/sokmo-io/sokmo/issues/292))
 
 ## Sokmo Cloud (after v0.2 is stable)
 

@@ -48,6 +48,7 @@ export type IconName =
     | 'history'
     | 'home'
     | 'https'
+    | 'link'
     | 'logs'
     | 'mcp'
     | 'memory'

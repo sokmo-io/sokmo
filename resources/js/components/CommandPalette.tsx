@@ -53,7 +53,7 @@ import { lookFor, serverStatus, siteStatus, type StatusLook, type Tone } from '@
 import type { PublicId, SiteStatus } from '@/types/models';
 import type { PaletteServer, PaletteSite } from '@/types/shared';
 
-import { useMainMenu } from './AppSidebar';
+import { menu, useConnectionPages } from './AppSidebar';
 import { Icon, type IconSource } from './Icon';
 import { copyText, sshCommand } from './Ident';
 import { Keys } from './Kbd';
@@ -336,7 +336,7 @@ export function CommandPalette() {
     const page = usePage();
     const [{ noteVisit, readRecents }] = useState(workspaceHistory);
     const { manage, deploy } = usePermissions();
-    const menu = useMainMenu();
+    const connectionPages = useConnectionPages();
     const open = usePaletteOpen();
     const [theme, setTheme] = useTheme();
     const dialogRef = useRef<HTMLDialogElement>(null);
@@ -491,17 +491,25 @@ export function CommandPalette() {
         lookAt('deploying');
 
         list.push(
-            ...menu.flatMap(({ links }) =>
-                links.map<Command>((link) => ({
-                    id: `go-${link.href}`,
-                    group: 'Go to',
-                    label: link.label,
-                    icon: link.icon,
-                    keywords: link.keywords,
-                    shortcut: link.keys,
-                    run: visit(link.href),
-                })),
-            ),
+            ...menu.map<Command>((link) => ({
+                id: `go-${link.href}`,
+                group: 'Go to',
+                label: link.label,
+                icon: link.icon,
+                keywords: link.keywords,
+                shortcut: link.keys,
+                run: visit(link.href),
+            })),
+            ...connectionPages.map<Command>((page) => ({
+                id: `go-${page.href}`,
+                group: 'Go to',
+                label: page.label,
+                icon: page.icon,
+                keywords: page.keywords,
+                shortcut: page.keys,
+                typedOnly: true,
+                run: visit(page.href),
+            })),
             ...settingsPages.map<Command>((p) => ({
                 id: `go-${p.href}-settings`,
                 group: 'Go to',
@@ -813,7 +821,7 @@ export function CommandPalette() {
             }),
             perItem: [...each.values()].filter(({ rows }) => allowed([...rows.values()][0])),
         };
-    }, [open, index, setTheme, theme, recents, teams, team, projects, manage, deploy, menu]);
+    }, [open, index, setTheme, theme, recents, teams, team, projects, manage, deploy, connectionPages]);
 
     const asked = asking ? perItem.find(({ key }) => key === asking.key) : undefined;
 

@@ -218,6 +218,7 @@ async fn navigation_and_site_actions_follow_the_current_role(app: Application) -
             "/sites",
             "/servers",
             "/audit",
+            "/connections",
             "/agents",
             "/settings/profile",
             "/settings/security",
