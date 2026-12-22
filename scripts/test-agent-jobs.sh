@@ -58,7 +58,10 @@ is() { [[ $1 == "$2" ]]; }
 fails() { ! "$@"; }
 gone() { [[ $(systemctl show -p LoadState --value "$(unit "$1")") == not-found ]]; }
 no_dump() { ! pgrep -x pg_dump && [[ $(sql "select count(*) from pg_stat_activity where application_name = 'pg_dump'" postgres) == 0 ]]; }
-starts() { journalctl --sync && journalctl -u "$(unit "$1")" -o cat --no-pager | grep -c '^Started ' || true; }
+starts() {
+    journalctl --sync
+    journalctl -u "$(unit "$1")" -o cat --no-pager | grep -c '^Started ' || true
+}
 empty() { [[ -z $(ls -A "$1") ]]; }
 
 wait_for() { # <id> <seconds> <field> <value>: waits, then prints the last answer
