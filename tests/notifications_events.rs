@@ -155,7 +155,7 @@ async fn an_agent_deploy_reaches_agent_subscribers_once(app: Application) -> lar
         to_agents[0]
             .message
             .text
-            .contains("Started by the agent claude-code through MCP")
+            .contains("Started by the AI client claude-code through MCP")
     );
     assert_eq!(deliveries(&both).await?.len(), 1);
     http.assert_sent_count(2);

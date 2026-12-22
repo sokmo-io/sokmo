@@ -22,10 +22,16 @@ export function MobileNavigation() {
     const active = mainTabs.find((tab) => isCurrent(tab, path));
     const { hints } = useHints();
     const { trigger, open, close } = useMobileMenu();
+    const menu = useMainMenu();
     const groups = [
-        ...useMainMenu()
-            .map((group) => ({ ...group, links: group.links.filter((link) => !mainTabs.includes(link)) }))
-            .filter((group) => group.label && group.links.length),
+        {
+            label: null,
+            links: menu
+                .filter((group) => !group.label)
+                .flatMap((group) => group.links)
+                .filter((link) => !mainTabs.includes(link) && link.href !== settingsPages[0].href),
+        },
+        ...menu.filter((group) => group.label),
         { label: 'Settings', links: settingsPages.map((page) => ({ ...page, match: [page.href] })) },
     ];
     const user = auth?.user;
@@ -76,10 +82,15 @@ export function MobileNavigation() {
                 <nav aria-label="More sections" className="flex flex-col gap-2 text-sm">
                     {groups.map(({ label, links }) => (
                         <div key={label} className="border-t border-line pt-3 first:border-0 first:pt-0">
-                            <h3 id={`more-${label}`} className="lbl px-2 pb-1">
-                                {label}
-                            </h3>
-                            <ul aria-labelledby={`more-${label}`} className="grid grid-cols-2 gap-x-2">
+                            {label && (
+                                <h3 id={`more-${label}`} className="lbl px-2 pb-1">
+                                    {label}
+                                </h3>
+                            )}
+                            <ul
+                                aria-labelledby={label ? `more-${label}` : undefined}
+                                className="grid grid-cols-2 gap-x-2"
+                            >
                                 {links.map((link) => (
                                     <li key={link.href}>
                                         <Link

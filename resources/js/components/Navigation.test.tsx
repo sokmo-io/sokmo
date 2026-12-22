@@ -75,7 +75,7 @@ it.each([
 it.each([
     ['Storage', <Storage connections={[]} can_manage />],
     ['GitHub', <GitHub manifest="{}" register_url="https://example.test/new" webhook_url="/hook" can_manage />],
-    ['Agents', <Agents grants={[]} tokens={[]} sites={[]} mcp_url="/mcp" tools={[]} can_manage />],
+    ['AI clients', <Agents grants={[]} tokens={[]} sites={[]} mcp_url="/mcp" tools={[]} can_manage />],
     ['Notifications', <Notifications channels={[]} event_types={[]} deliveries={[]} channel_types={[]} can_manage />],
 ] as const)('shows %s as a page of the main menu, with a way back only to unfinished work', (title, component) => {
     current.role = 'owner';
