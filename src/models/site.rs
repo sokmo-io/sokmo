@@ -357,6 +357,7 @@ impl SiteFactory {
             binary_name: "app",
             port: fake.number(8001..=8999),
             status: SiteStatus::Up,
+            setup_status: SetupStatus::Ok,
         })
     }
 }

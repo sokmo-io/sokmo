@@ -232,6 +232,25 @@ async fn a_read_token_cannot_deploy(app: Application) -> laravel::Result<()> {
 }
 
 #[laravel::test]
+async fn a_deploy_before_the_setup_is_done_says_so(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    let (mut site, mut releases) = support::site_with_releases(&team, 1).await?;
+    support::built_by_run(&mut releases[0], 901).await?;
+    update!(site {
+        setup_status: app::models::SetupStatus::Pending,
+        current_release_id: None::<u64>,
+    })
+    .await?;
+    let token = AccessToken::issue(&user, "claude-deploy", TokenScope::Deploy).await?;
+    let asked = call("deploy_site", json!({ "site_id": site.id, "sha": releases[0].sha }));
+    let body = mcp(&app, Some(&token.plain_text), asked).await.json();
+    assert!(body.to_string().contains("still being set up"), "{body}");
+    queue.assert_nothing_pushed();
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_deploy_token_deploys_a_build_by_its_exact_sha(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
     let (user, team) = support::owner().await?;

@@ -20,7 +20,7 @@ use sokmo_mcp::{
 };
 
 use crate::actions;
-use crate::actions::deployments::{Actor, SiteBusy};
+use crate::actions::deployments::{Actor, NotSetUp, SiteBusy};
 use crate::models::{
     AccessToken, ActorType, AuditLog, Daemon, DaemonKind as Kind, Deployment, DeploymentStatus as Status,
     DeploymentStep, HealthCheck, OAuthGrant, Project, Release, Runtime, Server, ServerMetric, ServerRole, ServerStatus,
@@ -267,6 +267,8 @@ fn queue_error(error: laravel::Error) -> PanelError {
         PanelError::Conflict(
             "Wait for the active deploy, setup or command to finish. Follow deploys with deploy_log.".to_owned(),
         )
+    } else if error.is::<NotSetUp>() {
+        PanelError::Conflict(error.to_string())
     } else {
         internal(error)
     }

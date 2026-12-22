@@ -613,6 +613,7 @@ async fn a_site_that_is_not_set_up_offers_no_deploy_and_says_why(app: Applicatio
     let queue = queue::fake();
     let (owner, team) = support::owner().await?;
     let mut site = app::models::Site::factory().recycle(&team).create().await?;
+    let release = Release::factory().recycle(&site).create().await?;
     for (status, words) in [
         (app::models::SetupStatus::Pending, "still being set up"),
         (app::models::SetupStatus::Running, "still being set up"),
@@ -625,6 +626,13 @@ async fn a_site_that_is_not_set_up_offers_no_deploy_and_says_why(app: Applicatio
             .await;
         plan.assert_ok();
         assert!(plan.json()["error"].as_str().unwrap().contains(words));
+        // A page opened earlier, an agent or a script can still ask.
+        app.post(format!("/sites/{}/deploy", site.public_id))
+            .acting_as(&owner)
+            .form([("sha", &release.sha)])
+            .from(&format!("/sites/{}", site.public_id))
+            .await
+            .assert_redirect_back_with_errors(&["deploy"]);
         app.get(format!("/sites/{}", site.public_id))
             .acting_as(&owner)
             .await
@@ -632,6 +640,7 @@ async fn a_site_that_is_not_set_up_offers_no_deploy_and_says_why(app: Applicatio
             .equals("site.setup_status", json!(status))
             .has("site.server_status");
     }
+    app.assert_database_empty("deployments").await;
     queue.assert_nothing_pushed();
     Ok(())
 }

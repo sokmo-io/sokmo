@@ -4,9 +4,9 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 use serde_json::{Value, json};
 
-use crate::actions::deployments::{self, Actor, SiteBusy};
+use crate::actions::deployments::{self, Actor, NotSetUp, SiteBusy};
 use crate::http::handlers;
-use crate::models::{Deployment, DeploymentStatus, Release, SetupStatus, Site, SitePolicy, Trigger, User};
+use crate::models::{Deployment, DeploymentStatus, Release, Site, SitePolicy, Trigger, User};
 use crate::services::github::GitHub;
 
 #[laravel::query]
@@ -23,18 +23,8 @@ pub async fn show(
     Query(input): Query<Preview>,
 ) -> laravel::Result<Json<Value>> {
     user.authorize(SitePolicy::deploy, &site).await?;
-    // A live site keeps its releases while new settings are set up.
-    let waiting = match site.setup_status {
-        SetupStatus::Failed if site.current_release_id.is_none() => {
-            Some("The setup of this site failed. Fix it on the site page, then deploy.")
-        }
-        SetupStatus::Pending | SetupStatus::Running if site.current_release_id.is_none() => {
-            Some("This site is still being set up. Deploy when that is done.")
-        }
-        _ => None,
-    };
-    if let Some(error) = waiting {
-        return Ok(Json(json!({ "error": error })));
+    if let Err(error) = deployments::check_set_up(&site) {
+        return Ok(Json(json!({ "error": error.to_string() })));
     }
     site.load((Site::server, Site::current_release)).await?;
     let release = if let Some(sha) = input.sha {
@@ -174,7 +164,7 @@ pub async fn store(
         }
     };
     let deployment = match deployments::deploy(&site, &release, Trigger::Manual, Actor::User(&user)).await {
-        Err(error) if error.is::<SiteBusy>() || error.is::<deployments::ReleaseChanged>() => {
+        Err(error) if error.is::<SiteBusy>() || error.is::<NotSetUp>() || error.is::<deployments::ReleaseChanged>() => {
             invalid!(deploy => error.to_string())
         }
         result => result?,

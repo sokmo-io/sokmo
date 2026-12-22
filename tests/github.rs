@@ -3,7 +3,7 @@ mod support;
 use std::sync::Arc;
 
 use app::jobs::{DeployWorkflowRun, RunDeployment};
-use app::models::{Deployment, GitHubApp, Release, Site, Trigger};
+use app::models::{Deployment, GitHubApp, Release, SetupStatus, Site, Trigger};
 use app::services::github::GitHub;
 use laravel::model::update;
 use laravel::queue;
@@ -502,6 +502,30 @@ async fn busy_runs_wait_once_per_site_even_after_a_github_error(app: Application
     http.respond(200, support::artifacts_json(SHA));
     app.travel(3.hours());
     app.job(deploy_run(&first, 555)).attempt(361).await.assert_succeeded();
+    queue.assert_pushed_times::<RunDeployment>(1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_first_push_waits_for_the_setup_and_then_deploys(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let mut site = Site::factory().recycle(&team).create().await?;
+    let http = Arc::new(FakeHttpClient::new());
+    app.swap(GitHub::fake(http.clone()));
+    for status in [SetupStatus::Pending, SetupStatus::Failed, SetupStatus::Ok] {
+        update!(site { setup_status: status }).await?;
+        http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
+        http.respond(200, support::artifacts_json(SHA));
+        let ran = app.job(deploy_run(&site, 555)).await;
+        if status == SetupStatus::Ok {
+            ran.assert_succeeded();
+        } else {
+            ran.assert_released_after(30.seconds());
+            queue.assert_nothing_pushed();
+        }
+    }
     queue.assert_pushed_times::<RunDeployment>(1);
     Ok(())
 }
