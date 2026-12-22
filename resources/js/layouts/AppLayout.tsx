@@ -266,6 +266,9 @@ function usePageTitle(): string {
     if (page.component === 'Sites/Environment') {
         return 'Environment';
     }
+    if (page.component === 'Projects/Show') {
+        return (props.project as { name: string }).name;
+    }
     if (statusPage?.name && page.component === 'StatusPages/Show') {
         return statusPage.name;
     }

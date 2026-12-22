@@ -28,6 +28,8 @@ const LOW_CODES = 3;
 export default function SettingsSecurity({ two_factor, passkeys, devices }: SettingsSecurityPageProps) {
     const totp = two_factor.totp ?? two_factor.enabled;
     const { recovery_codes } = useFlash();
+    /** The setup was asked for here, not found half done on opening the page. */
+    const [started, setStarted] = useState(false);
 
     return (
         <SettingsLayout title="Security" description="Manage sign-in and recovery for your account.">
@@ -54,9 +56,9 @@ export default function SettingsSecurity({ two_factor, passkeys, devices }: Sett
                 {totp ? (
                     <Enabled state={two_factor} hasPasskey={passkeys.length > 0} />
                 ) : two_factor.pending ? (
-                    <Pending state={two_factor} />
+                    <Pending state={two_factor} takesFocus={started} />
                 ) : (
-                    <Off />
+                    <Off onStart={() => setStarted(true)} />
                 )}
                 <RememberedDevices devices={devices} />
             </FormLayout>
@@ -131,7 +133,7 @@ function Password() {
 
 // --------------------------------------------------------------------- off
 
-function Off() {
+function Off({ onStart }: { onStart: () => void }) {
     const errors = (usePage().props.errors ?? {}) as Record<string, string | undefined>;
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -145,6 +147,7 @@ function Off() {
                 onStart: () => {
                     setBusy(true);
                     setError(null);
+                    onStart();
                 },
                 onError: (failed) => setError(Object.values(failed)[0] ?? 'Couldn’t start the setup.'),
                 onFinish: () => setBusy(false),
@@ -201,11 +204,21 @@ function qrSource(svg: string): string | null {
     return trimmed.startsWith('<svg') ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(trimmed)}` : null;
 }
 
-function Pending({ state }: { state: TwoFactorState }) {
+function Pending({ state, takesFocus }: { state: TwoFactorState; takesFocus: boolean }) {
     const form = useForm({ code: '' });
     const formRef = useRef<HTMLFormElement>(null);
     const focusError = useFocusFirstError(formRef, form.errors);
     const qr = state.qr_svg ? qrSource(state.qr_svg) : null;
+
+    // The button that was pressed is gone. The heading comes before the QR code; the field would
+    // open a phone's keyboard over it.
+    useEffect(() => {
+        const title = takesFocus ? document.getElementById('tfa-title') : null;
+        if (!title) return;
+        title.tabIndex = -1;
+        title.focus();
+        // Once, when the setup appears.
+    }, []);
 
     function submit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();

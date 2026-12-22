@@ -88,7 +88,11 @@ impl StorageConnection {
 
     /// Where Sokmo keeps an object of its own, under `sokmo/` in the connection's folder.
     pub fn object_key(&self, name: &str) -> String {
-        match &self.prefix {
+        Self::key_in(self.prefix.as_deref(), name)
+    }
+
+    pub fn key_in(prefix: Option<&str>, name: &str) -> String {
+        match prefix {
             Some(prefix) => format!("{prefix}/sokmo/{name}"),
             None => format!("sokmo/{name}"),
         }

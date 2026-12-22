@@ -10,7 +10,7 @@ use url::{Host, Url};
 use super::environments::{self, UpdateEnvironment};
 use crate::config::sokmo::Sokmo;
 use crate::models::{AuditLog, Site, StorageConnection, StorageKeys, User, environment_key};
-use crate::services::object_storage::{self, Bucket, StorageError};
+use crate::services::object_storage::{self, Bucket, Place, StorageError};
 use crate::services::public_http::{Resolver, is_local_name, is_public_ip};
 
 fn allows_private() -> bool {
@@ -177,6 +177,30 @@ fn is_folder(prefix: &str) -> bool {
         .all(|part| is_plain(part, b"._-") && !matches!(part, "." | ".."))
 }
 
+/// Tests what somebody typed, before anything is saved.
+pub async fn try_out(typed: &Checked, resolver: &Resolver) -> Result<(), InvalidInput> {
+    let place = Place {
+        endpoint: &typed.endpoint,
+        region: &typed.region,
+        bucket: &typed.bucket,
+        prefix: typed.prefix.as_deref(),
+        keys: &typed.keys,
+    };
+    object_storage::test(place, resolver, allows_private())
+        .await
+        .map_err(|error| {
+            let mut errors = InvalidInput::new();
+            // `test` tells the form that it may offer to save anyway.
+            if let Some(field) = error.field {
+                errors.add(field, error.to_string());
+                errors.add("test", "The test did not work, so nothing is saved yet.");
+            } else {
+                errors.add("test", format!("{error} Nothing is saved yet."));
+            }
+            errors
+        })
+}
+
 /// The connection's bucket, once its address is checked.
 pub async fn open<'a>(connection: &'a StorageConnection, resolver: &Resolver) -> Result<Bucket<'a>, StorageError> {
     Bucket::open(connection, resolver, allows_private()).await
@@ -189,7 +213,7 @@ pub async fn test(
     connection: &StorageConnection,
     resolver: &Resolver,
 ) -> laravel::Result<Option<Result<(), StorageError>>> {
-    let result = object_storage::test(connection, resolver, allows_private()).await;
+    let result = object_storage::test(connection.into(), resolver, allows_private()).await;
     let reason = result.as_ref().err().map(ToString::to_string);
 
     let kept = db::transaction(async |_| {

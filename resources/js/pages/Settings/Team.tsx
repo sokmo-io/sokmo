@@ -9,6 +9,7 @@ import { Dialog } from '@/components/Dialog';
 import { Field, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Plus } from '@/components/icons';
+import { MAIL_GUIDE } from '@/components/notifications/NoMailServer';
 import { RolePicker } from '@/components/RolePicker';
 import { StatusChip } from '@/components/SettingsNav';
 import { Time } from '@/components/Time';
@@ -219,9 +220,21 @@ function InviteDialog({
             locked={form.processing}
             title={`Invite someone to ${team}`}
             description={
-                mailReady
-                    ? 'Sokmo emails them a link, and shows it to you once.'
-                    : 'You get a link to pass on. This panel has no mail server, so Sokmo does not email it.'
+                mailReady ? (
+                    'Sokmo emails them a link, and shows it to you once.'
+                ) : (
+                    <>
+                        You get a link to pass on. This panel has no mail server, so Sokmo does not email it.{' '}
+                        <a
+                            href={MAIL_GUIDE}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-accent-fg hover:underline"
+                        >
+                            How to set it up<span className="sr-only"> (opens in a new tab)</span>
+                        </a>
+                    </>
+                )
             }
         >
             <form ref={ref} onSubmit={submit} className="flex flex-col gap-4" noValidate>

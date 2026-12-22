@@ -13,6 +13,7 @@ use crate::notifications::{
     Channel, ChannelKind, ChannelPolicy, ChannelRules, ChannelSecrets, ChannelSettings, EventType, MinSeverity,
     NotificationSettings,
 };
+use crate::support::mail::mail_is_set_up;
 
 #[laravel::input]
 #[validate(authorize(ChannelPolicy::create))]
@@ -140,6 +141,14 @@ pub async fn store(
     if let Some(secret) = signing_secret {
         inertia::flash("secret", secret)?;
         inertia::flash("success", "Copy the signing secret now. It won't be shown again.")?;
+    } else if channel.kind == ChannelKind::Email && !mail_is_set_up() {
+        inertia::flash(
+            "success",
+            format!(
+                "Saved {}. It gets nothing until this panel has a mail server.",
+                channel.name
+            ),
+        )?;
     } else {
         inertia::flash("success", format!("Alerts will go to {}.", channel.name))?;
     }

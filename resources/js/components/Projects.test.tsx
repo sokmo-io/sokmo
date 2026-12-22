@@ -308,6 +308,7 @@ it('hides what a viewer may not do on a project’s page', () => {
     props.teams[0].role = 'viewer';
     act(() => root.render(<ProjectShow {...project} />));
     expect(button('Rename')).toBeUndefined();
+    expect(button('Add sites')).toBeUndefined();
     expect(text()).not.toMatch(/Create|Add a server/);
 });
 

@@ -14,6 +14,7 @@ use crate::models::User;
 use crate::notifications::{
     Channel, ChannelKind, ChannelPolicy, Delivery, DeliveryStatus, EventType, MinSeverity, PanelHeartbeat,
 };
+use crate::support::mail::mail_is_set_up;
 
 /// How many recent deliveries the page lists.
 const RECENT_DELIVERIES: u64 = 25;
@@ -201,7 +202,16 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
 
     Ok(inertia::render(
         "Notifications/Index",
-        props! { channels, event_types, channel_types, deliveries, can_manage, outages, heartbeat },
+        props! {
+            channels,
+            event_types,
+            channel_types,
+            deliveries,
+            can_manage,
+            outages,
+            heartbeat,
+            mail_ready => mail_is_set_up(),
+        },
     ))
 }
 

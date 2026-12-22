@@ -149,6 +149,128 @@ it('says when the sites did not load, keeps the pages usable, and tries again', 
     expect(document.querySelector('[data-command="site-blog"]')).not.toBeNull();
 });
 
+const commands = () =>
+    Array.from(document.querySelectorAll('[role=option]'), (row) => row.getAttribute('data-command'));
+const fleet = (count: number) =>
+    search.mockResolvedValue({
+        ...answer,
+        sites: Array.from({ length: count }, (_, at) => site(`logistics-${at}`)),
+    });
+
+it.each([
+    ['ssl', 'asks-site-domains', 'Sokmo gets and renews certificates by itself.'],
+    ['certificates', 'asks-site-domains', 'Sokmo gets and renews certificates by itself.'],
+    ['dns', 'asks-site-domains', 'A record'],
+    ['cron', 'asks-site-processes'],
+    ['worker', 'asks-site-queue'],
+    ['logs', 'asks-site-logs'],
+    ['error', 'asks-site-logs'],
+    ['database', 'asks-site-database'],
+    ['delete', 'asks-site-settings'],
+    ['restart', 'asks-site-restart'],
+    ['rollback', 'asks-site-rollback'],
+    ['env', 'asks-site-env'],
+    ['disk', 'health-web-1'],
+    ['update', 'system-web-1'],
+    ['firewall', 'go-/servers', 'firewall of each server'],
+    ['password', 'change-password'],
+    ['user', 'go-/settings/profile-settings'],
+    ['invite', 'invite'],
+    ['monitoring', 'go-/notifications'],
+    ['2fa', 'go-/settings/security-settings'],
+    ['token', 'go-/agents'],
+])('leads from the everyday word “%s” to %s', async (word, first, help = '') => {
+    fleet(400);
+    openSearch();
+    await settle();
+    type(word);
+    expect(commands()).toContain(first);
+    // Not to 400 sites, and to no site whose name only looks like the word.
+    expect(commands().length).toBeLessThan(12);
+    expect(commands().filter((id) => id?.startsWith('site-'))).toEqual([]);
+    expect(text()).toContain(help);
+});
+
+it.each([
+    ['billing', 'Your server company sends the bill.'],
+    ['mysql', 'PostgreSQL'],
+    ['redis', 'does not set up Redis'],
+    ['node', 'Rust, Go and PHP'],
+    ['ftp', 'With an SSH key'],
+])('says in one line what there is instead of %s', async (word, line) => {
+    openSearch();
+    await settle();
+    type(word);
+    expect(text()).toContain(line);
+    expect(text()).not.toContain('Nothing found');
+});
+
+it('finds no theme for “user”, no address for “php” and no theme for “ssh”', async () => {
+    openSearch();
+    await settle();
+    for (const word of ['user', 'php', 'ssh']) {
+        type(word);
+        expect(commands().filter((id) => /^theme-|^copy-ip-/.test(id ?? ''))).toEqual([]);
+    }
+});
+
+it('asks which site when there are many, and does it for the one that is chosen', async () => {
+    fleet(400);
+    openSearch();
+    await settle();
+    type('restart');
+    key('Enter');
+    expect(visit).not.toHaveBeenCalled();
+    expect(input().placeholder).toBe('Which site?');
+    expect(input().value).toBe('');
+    type('tics-39');
+    expect(rows()[0]).toBe('logistics-39');
+    key('Enter');
+    expect(visit).toHaveBeenCalledWith('/sites/logistics-39?confirm=restart-worker');
+
+    act(() => openPalette());
+    type('restart');
+    key('Enter');
+    key('Backspace');
+    expect(input().value).toBe('restart');
+    type('restart logistics-7');
+    key('Enter');
+    expect(visit).toHaveBeenLastCalledWith('/sites/logistics-7?confirm=restart-worker');
+});
+
+it('names each site at once when there are only a few', async () => {
+    openSearch();
+    await settle();
+    type('logs');
+    expect(commands()).toEqual(expect.arrayContaining(['logs-blog', 'logs-news', 'logs-shop']));
+    expect(commands().filter((id) => id?.startsWith('asks-'))).toEqual([]);
+    type('logs shop');
+    key('Enter');
+    expect(visit).toHaveBeenCalledWith('/sites/shop?tab=logs');
+});
+
+it('offers a viewer only what a viewer may open', async () => {
+    (page.props.teams as Array<{ role: string }>)[0].role = 'viewer';
+    fleet(400);
+    openSearch();
+    await settle();
+    for (const word of ['restart', 'rollback']) {
+        type(word);
+        expect(commands()).toEqual(['search-diary-for']);
+    }
+    type('invite');
+    expect(commands()).toEqual(['go-/settings/team-settings']);
+    type('delete');
+    expect(commands()).toEqual(['asks-site-settings']);
+});
+
+it('forgives missing letters only in names', async () => {
+    openSearch();
+    await settle();
+    type('shp');
+    expect(commands()).toContain('site-shop');
+});
+
 it('shows nothing of another team when that answers', async () => {
     search.mockResolvedValue({ ...answer, team: 'other' });
     openSearch();
