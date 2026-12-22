@@ -5,14 +5,14 @@ use laravel::time::Timestamp;
 use serde::Serialize;
 
 use super::backups::{Coverage, KeyState, OldServer};
-use crate::actions::{backup_retention, backups};
-use crate::http::resources::BackupRow;
+use crate::actions::{backup_retention, backups, restores};
+use crate::http::resources::{BackupRow, RestoreState};
 use crate::models::{
-    Backup, BackupEvery, BackupKeyPolicy, BackupPlan, BackupStatus, Site, SitePolicy, StorageConnection, StorageOption,
-    TeamRole, User, team_access,
+    Backup, BackupEvery, BackupKeyPolicy, BackupPlan, BackupRestore, BackupStatus, Site, SitePolicy, StorageConnection,
+    StorageOption, TeamRole, User, team_access,
 };
 
-const SHOWN: u64 = 20;
+const SHOWN: u64 = 100;
 
 /// A site's schedule, also when it is off: the form starts from the last choice.
 #[derive(Serialize)]
@@ -34,6 +34,10 @@ pub struct PlanState {
 #[derive(Serialize)]
 pub struct SiteBackups {
     rows: Vec<BackupRow>,
+    /// How many there are in all.
+    total: u64,
+    /// The restored database beside the site's, or why there is none.
+    restore: Option<RestoreState>,
     /// `None` when it never had a schedule.
     plan: Option<PlanState>,
     /// The newest backup that is complete, also when it is too old to be in `rows`.
@@ -92,8 +96,17 @@ impl SiteBackups {
                 turned_on_by: plan.turned_on_by.clone(),
             }
         });
+        let restore = match restores::shown(site).await? {
+            Some(mut restore) => {
+                restore.load(BackupRestore::backup).await?;
+                Some(RestoreState::of(&restore, restores::deploys_since(&restore).await?))
+            }
+            None => None,
+        };
         Ok(Some(Self {
             plan,
+            restore,
+            total: Backup::query().filter(Backup::site_id.eq(site.id)).count().await?,
             rows: recent.iter().map(BackupRow::from).collect(),
             last_good: good.as_ref().map(BackupRow::from),
             backup_key: KeyState::of(site.team_id).await?,

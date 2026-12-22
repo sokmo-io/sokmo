@@ -2,7 +2,7 @@
 
 A backup is a full copy of a site's database, in your own S3-compatible bucket. The server encrypts it before it leaves, and sends it straight to the bucket. It never passes through the panel and never touches the server's disk. Why it works this way is in [decision 0025](decisions/0025-backups.md).
 
-**Not there yet:** a restore button and automatic restore tests. The panel says "not tested" next to each backup. Uploaded files are not in a backup.
+**Not there yet:** automatic restore tests. The panel says "not tested" next to a backup until you restore it once. Uploaded files are not in a backup.
 
 ## Before the first one
 
@@ -58,6 +58,7 @@ How much storage it needs: one backup times the days you keep, and four times th
 Every hour, Sokmo deletes scheduled backups that are older than you chose. It deletes only files it made itself, by their exact name, and never looks for others in the bucket. These always stay:
 
 - the last 3 good backups of a site, and the last one that passed a restore test
+- a backup that a restore is reading
 - backups that a person started
 - backups of a site that you removed, or whose schedule is off
 - all backups of a site while its backups fail, or while the last good one is older than 2 days
@@ -104,13 +105,51 @@ Anyone with this file and a backup can read your data. Each download is in the D
 | Turn a schedule on, change it or turn it off | | Yes | Yes | Yes |
 | Keep backups for a shorter time | | | Yes | Yes |
 | Download and delete a backup | | | Yes | Yes |
+| Restore, switch, go back and remove a copy | | | Yes | Yes |
 | Download the key | | | | Yes |
 
-A shorter time deletes older backups, so it needs the same role as deleting one. Deleting a backup and downloading the key ask you to confirm who you are.
+A shorter time deletes older backups, so it needs the same role as deleting one. Deleting a backup, downloading the key, switching to a restored database and removing one ask you to confirm who you are.
+
+## Restore a backup
+
+Open the site, choose **Backups**, then **Restore** on a backup. Older ones have it in their menu.
+
+1. **Restore.** The server makes a new database beside the one the site uses, fills it and counts every row. The site works on as before. You see what the server does and may stop it.
+2. **Look.** Both databases stand side by side, with their tables and sizes. Nothing has changed for the site yet.
+3. **Switch.** Type the site's name. The two databases change names, so the app needs no new setting. It has no database for a few seconds.
+4. **Look at the site.** If something is wrong, **Go back** is one press. If all is well, **Remove the old one** to get its disk space back.
+
+What a switch means:
+
+- **Newer data is missing.** The site no longer sees what the app saved after the backup. It is still in the old database until you remove that one. When you go back, what the app saved since the switch stays in the restored one.
+- **Migrations.** If you deployed after the backup, deploy again after the switch, so the newer migrations run. The panel says how many deploys there were.
+- **Jobs and sign-ins** in the database are those of the backup. Jobs that waited then run again, such as emails.
+- **Uploaded files** are not in a backup, so they stay as they are now.
+
+Good to know:
+
+- The old database is called `shop_before_20261223_050607`, the restored one before the switch `shop_restored_20261223_040506`. Nobody deletes them but you. A new restore needs the last copy removed first.
+- The server needs free disk for a second copy, and Sokmo leaves 0.5 GB free. If there is too little, it says how much it needs.
+- The backup may come from the same or an older PostgreSQL, not from a newer one.
+- PostgreSQL extensions must be on the server. The panel names a missing one. One that only a superuser may add must be in the site's database already.
+- Rights that you gave other PostgreSQL users by hand are not in the restored database. Add them again.
+- A server runs one backup or restore at a time. A deploy waits for a switch, and no switch begins during a deploy.
+- If the server restarts during a restore, the restore ends and leaves nothing. During a switch, either both names changed or none.
+- If you delete a site and its database, its copies go too. If you keep the database, they stay on the server as well.
+
+**When it does not work,** the panel says why, and the site keeps the database it had:
+
+| What you read | What to do |
+|---|---|
+| The file is damaged or cut off | Restore an older backup |
+| Made with another key | The backup is from another panel or team. [Restore it by hand](#restore-by-hand) with that key |
+| The backup is no longer in the bucket | Someone or a rule of the bucket deleted it. Restore another one |
+| Not enough free disk space | Make room or resize the server, then try again |
+| Extensions are missing | Install them on the server, then try again |
 
 ## Restore by hand
 
-You need the backup, your key, [age](https://age-encryption.org) (`apt install age` or `brew install age`) and PostgreSQL of the same major version as the backup, or newer. The panel shows these commands with the right names, under **Restore by hand** in a backup's menu. You do not need the panel for them: the file in the bucket is the same one.
+For a removed site, another server, or when the panel is gone. You need the backup, your key, [age](https://age-encryption.org) (`apt install age` or `brew install age`) and PostgreSQL of the same major version as the backup, or newer. The panel shows these commands with the right names, under **Restore by hand** in a backup's menu. You do not need the panel for them: the file in the bucket is the same one.
 
 ```sh
 age --decrypt -i sokmo-backup-key.txt -o restore.dump shop.example.com-20261222-020000.dump.age

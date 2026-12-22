@@ -285,6 +285,11 @@ impl<'a> Bucket<'a> {
         }
     }
 
+    /// The first bytes of the object. What is not text in them is replaced.
+    pub async fn beginning(&self, key: &str) -> Result<String, StorageError> {
+        self.send(Operation::Read, key, "", &[]).await
+    }
+
     pub async fn delete(&self, key: &str) -> Result<(), StorageError> {
         done(self.send(Operation::Delete, key, "", &[]).await)
     }

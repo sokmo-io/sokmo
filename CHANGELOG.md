@@ -7,6 +7,15 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Restore a backup from the panel. On a site's **Backups** tab, choose **Restore**. The server makes a new database beside the
+one the site uses, with live output, and checks it: the file is whole, every table is there and every row is counted. The
+site notices nothing. Then you see both databases side by side and may switch. Sokmo first says what will be missing, how
+often you deployed since and that waiting jobs run again, and asks for the site's name. The old database stays under a dated
+name until you remove it, and one press goes back. A damaged file, a wrong key, a missing PostgreSQL extension, too little
+disk or a server restart ends in one clear sentence and leaves nothing behind. Only owners and admins can do it, and the
+Diary has every step. A backup that was restored once says "tested". Needs sokmo-agent 0.15.0, which the panel installs by
+itself. See [restore a backup](docs/backups.md#restore-a-backup).
+
 The menu is shorter to read. Sites, servers, projects, deploys and backups stand at the top without a heading, and what you
 set up once is under **Set up**: storage, GitHub, AI clients, notifications and status pages. "Agents" is now called **AI
 clients**, so nobody takes it for the Sokmo agent on a server. All addresses and shortcuts stay the same.
@@ -476,6 +485,18 @@ Work towards v0.1. Everything below has been tested end to end on DigitalOcean d
 
 The root program on every managed server. Servers update it from apt.sokmo.io; the panel updates a server that
 is older than the version it needs and records each update in the Diary.
+
+### 0.15.0 — 2026-12-23
+
+- A new job restores a backup into a new database. It reads the file from storage with a signed link, goes on after a lost
+  connection, and gets the key of that one file, never the team's key.
+- It restores through a temporary login that has only the rights of the site's role. The new database counts as ready only
+  when the end of the file is confirmed, every table is there and every row is counted.
+- It looks for a newer PostgreSQL, missing extensions and free disk before it begins, and watches the disk while it works.
+- Two more jobs change the names of the site's database and a copy in one transaction, and remove a copy. They touch only
+  databases that a restore made for the same site.
+- A restore that is stopped, killed or cut off by a server restart removes what it made.
+- Deleting a site with its database also deletes its copies.
 
 ### 0.14.0 — 2026-12-23
 

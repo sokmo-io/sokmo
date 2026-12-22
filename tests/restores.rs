@@ -1,0 +1,490 @@
+//! Restores: a backup becomes a second database, a person switches, and one press goes back.
+
+mod support;
+
+use age::secrecy::ExposeSecret;
+use app::actions::restores;
+use app::jobs::MoveRestore;
+use app::models::{
+    Backup, BackupKey, BackupRestore, BackupStatus, Deployment, DeploymentStatus, LineTone, Release, RestoreStatus,
+    Server, Site, TeamRole, Trigger, User,
+};
+use app::services::public_http::Resolver;
+use laravel::model::{create, update};
+use laravel::testing::prelude::*;
+use sokmo_engine::job::{JobRequest, JobWork};
+use sokmo_engine::restore::{Download, is_copy_name};
+use sokmo_engine::{FakeResponse, FakeRunner};
+use support::backups::*;
+use support::s3::{Mode, local_storage, send};
+
+const AGENT: &str = "0.15.0";
+
+/// What the server says about the job of a restore.
+fn answer(state: &str, step: &str, more: &str) -> FakeResponse {
+    let id = laravel::str::uuid7();
+    let finished = if state == "running" { "null" } else { "9" };
+    FakeResponse::ok().stdout(format!(
+        r#"{{"answer":"job","id":"{id}","kind":"restore_database","state":"{state}","step":"{step}","started_at":1,"updated_at":9,"finished_at":{finished},"bytes":4096,"postgres":18{more}}}"#
+    ))
+}
+
+const RESTORED: &str = r#","problem":null,"restored":{"tables":12,"rows":3400,"bytes":9000000}"#;
+
+struct Restores {
+    world: World,
+    backup: Backup,
+    file: Vec<u8>,
+}
+
+impl Restores {
+    async fn new(app: Application) -> laravel::Result<Self> {
+        let world = Box::pin(World::ready(app)).await?;
+        let (backup, file) = Box::pin(world.finished()).await?;
+        Ok(Self { world, backup, file })
+    }
+
+    async fn ask(&self, user: &User) -> laravel::testing::TestResponse {
+        self.world.app.travel(1.minute());
+        self.world
+            .app
+            .post(format!("/backups/{}/restore", self.backup.public_id))
+            .acting_as(user)
+            .json(json!({}))
+            .await
+    }
+
+    async fn requested(&self) -> laravel::Result<BackupRestore> {
+        self.ask(&self.world.owner).await.assert_redirect();
+        self.latest().await
+    }
+
+    async fn latest(&self) -> laravel::Result<BackupRestore> {
+        BackupRestore::query()
+            .order_by(BackupRestore::id.desc())
+            .first_or_fail()
+            .await
+    }
+
+    async fn advance(&self, runner: &FakeRunner) -> laravel::Result<(BackupRestore, bool)> {
+        let restore = self.latest().await?;
+        remote(runner).install(&self.world.app);
+        let more = Box::pin(restores::advance(&remote(runner), &Resolver::default(), restore.id)).await?;
+        Ok((self.latest().await?, more))
+    }
+
+    /// Sends the current step to a server that takes it.
+    async fn sent(&self) -> laravel::Result<JobRequest> {
+        let runner = server(AGENT);
+        runner.on_key("job.start", answer("running", "preparing", r#","problem":null"#));
+        let (restore, more) = self.advance(&runner).await?;
+        assert!(more && restore.job_id.is_some(), "{:?}", restore.error);
+        Ok(sent_request(&runner))
+    }
+
+    async fn told(&self, answer: FakeResponse) -> laravel::Result<(BackupRestore, bool)> {
+        let runner = FakeRunner::new();
+        runner.on_key("job.status", answer);
+        self.advance(&runner).await
+    }
+
+    async fn ready(&self) -> laravel::Result<BackupRestore> {
+        self.requested().await?;
+        self.sent().await?;
+        let (restore, _) = self.told(answer("succeeded", "counting_rows", RESTORED)).await?;
+        assert_eq!(restore.status, RestoreStatus::Ready);
+        Ok(restore)
+    }
+
+    async fn live(&self) -> laravel::Result<BackupRestore> {
+        let restore = self.ready().await?;
+        self.switch(&restore, &self.world.site.name).await.assert_redirect();
+        self.sent().await?;
+        let done = answer("succeeded", "switching_database", r#","problem":null"#);
+        let (restore, _) = self.told(done).await?;
+        assert_eq!(restore.status, RestoreStatus::Live);
+        Ok(restore)
+    }
+
+    async fn switch(&self, restore: &BackupRestore, name: &str) -> laravel::testing::TestResponse {
+        self.world
+            .app
+            .post(format!("/restores/{}/switch", restore.public_id))
+            .acting_as(&self.world.owner)
+            .with_session(confirmed())
+            .json(json!({ "confirmation": name }))
+            .await
+    }
+
+    async fn delete(&self, restore: &BackupRestore, what: &str) -> laravel::testing::TestResponse {
+        self.world
+            .app
+            .delete(format!("/restores/{}{what}", restore.public_id))
+            .acting_as(&self.world.owner)
+            .with_session(confirmed())
+            .json(json!({}))
+            .await
+    }
+}
+
+fn download(request: &JobRequest) -> (&Download, &str) {
+    match &request.work {
+        JobWork::RestoreDatabase {
+            download,
+            keep_as: Some(name),
+            ..
+        } => (download, name),
+        _ => panic!("not a restore for the panel"),
+    }
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_restore_makes_a_second_database_and_a_person_switches(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    let restore = it.requested().await?;
+    assert_eq!(restore.status, RestoreStatus::Queued);
+    it.world.queue.assert_pushed_times::<MoveRestore>(1);
+
+    let request = it.sent().await?;
+    let (from, name) = download(&request);
+    let database = it.world.site.database_name();
+    assert!(is_copy_name(name, &database) && name != database);
+    assert_eq!(from.bytes, it.file.len() as u64);
+    // The server gets one link to read one file, and the key of that file only.
+    assert_eq!(send("GET", &from.url, b""), (200, it.file.clone()));
+    assert_ne!(send("DELETE", &from.url, b"").0, 204);
+    let key = BackupKey::first_where(BackupKey::team_id.eq(it.world.team.id))
+        .await?
+        .unwrap();
+    assert!(!serde_json::to_string(&request)?.contains(&**key.private_key));
+
+    let (running, more) = it
+        .told(answer("running", "restoring_data", r#","problem":null"#))
+        .await?;
+    assert!(more && running.status == RestoreStatus::Restoring && running.bytes == Some(4096));
+    // The same answer again is not a second line.
+    let (running, _) = it
+        .told(answer("running", "restoring_data", r#","problem":null"#))
+        .await?;
+    assert_eq!(running.log.0.len(), 1);
+
+    let (ready, more) = it.told(answer("succeeded", "counting_rows", RESTORED)).await?;
+    assert!(!more && ready.status == RestoreStatus::Ready);
+    assert_eq!(
+        (ready.tables, ready.rows, ready.live_tables),
+        (Some(12), Some(3400), Some(2))
+    );
+    let last = ready.log.0.last().unwrap();
+    assert!(last.tone == LineTone::Good && last.text.contains(": 12 tables and 3,400 rows."));
+    assert!(Backup::find_or_fail(it.backup.id).await?.restore_tested_at.is_some());
+
+    // Nothing was switched: that needs the site's name.
+    it.switch(&ready, "another")
+        .await
+        .assert_status(422)
+        .assert_invalid(&["confirmation"]);
+    assert_eq!(it.latest().await?.status, RestoreStatus::Ready);
+    it.switch(&ready, &it.world.site.name).await.assert_redirect();
+    let kept = it.latest().await?.kept_name.unwrap();
+    assert!(is_copy_name(&kept, &database));
+    let request = it.sent().await?;
+    assert!(matches!(&request.work, JobWork::SwitchDatabase { copy, keep_as, .. }
+        if *copy == ready.restored_name && *keep_as == kept));
+    let done = || answer("succeeded", "switching_database", r#","problem":null"#);
+    let (live, _) = it.told(done()).await?;
+    assert!(live.status == RestoreStatus::Live && live.switched_at.is_some());
+
+    it.delete(&live, "/switch").await.assert_redirect();
+    let request = it.sent().await?;
+    assert!(matches!(&request.work, JobWork::SwitchDatabase { copy, keep_as, .. }
+        if *copy == kept && *keep_as == ready.restored_name));
+    let (back, _) = it.told(done()).await?;
+    assert_eq!((back.status, &back.kept_name), (RestoreStatus::Ready, &None));
+
+    it.delete(&back, "").await.assert_redirect();
+    let request = it.sent().await?;
+    assert!(matches!(&request.work, JobWork::RemoveCopy { copy, .. } if *copy == ready.restored_name));
+    let (gone, _) = it
+        .told(answer("succeeded", "removing_database", r#","problem":null"#))
+        .await?;
+    assert!(gone.status == RestoreStatus::Removed && gone.finished_at.is_some());
+    let entries = diary().await?;
+    assert_eq!(
+        entries[entries.len() - 7..],
+        [
+            "restore.start succeeded",
+            "restore.finish succeeded",
+            "restore.switch succeeded",
+            "restore.switched succeeded",
+            "restore.back succeeded",
+            "restore.returned succeeded",
+            "restore.remove succeeded",
+        ]
+    );
+    Ok(())
+}
+
+#[expect(deprecated)]
+#[laravel::test(app = local_storage)]
+async fn a_file_that_cannot_be_restored_never_reaches_the_server(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    let object = it.world.s3.contents().objects.keys().next().unwrap().clone();
+    let put = |file: Option<Vec<u8>>| {
+        let mut contents = it.world.s3.contents();
+        match file {
+            Some(file) => contents.objects.insert(object.clone(), file),
+            None => contents.objects.remove(&object),
+        };
+    };
+    let refused = async |says: &str| -> laravel::Result<()> {
+        it.requested().await?;
+        let runner = server(AGENT);
+        let (restore, more) = it.advance(&runner).await?;
+        let error = restore.error.unwrap_or_default();
+        assert!(!more && error.contains(says), "{says}: {error}");
+        assert_eq!(restore.status, RestoreStatus::Failed);
+        assert!(!runner.history().iter().any(|command| command.key == "job.start"));
+        Ok(())
+    };
+
+    put(Some(it.file[..it.file.len() - 1].to_vec()));
+    refused("damaged or cut off").await?;
+    let mut damaged = it.file.clone();
+    damaged[..10].fill(b'x');
+    put(Some(damaged));
+    refused("damaged or cut off").await?;
+    put(None);
+    refused("no longer in").await?;
+    put(Some(it.file.clone()));
+
+    it.world.s3.behave(Mode::Refuses("HEAD", 403, "AccessDenied"));
+    refused("").await?;
+    it.world.s3.behave(Mode::Works);
+
+    let mut key = BackupKey::first_where(BackupKey::team_id.eq(it.world.team.id))
+        .await?
+        .unwrap();
+    let other = age::x25519::Identity::generate().to_string();
+    update!(key {
+        private_key: other.expose_secret().to_owned()
+    })
+    .await?;
+    refused("key").await?;
+
+    update!(Backup::query().filter(Backup::id.eq(it.backup.id)) { postgres_version: Some(19) }).await?;
+    refused("PostgreSQL").await
+}
+
+#[laravel::test(app = local_storage)]
+async fn what_goes_wrong_on_the_server_is_told_in_a_sentence(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    for (problem, says) in [
+        (r#""backup_damaged""#, "damaged or cut off"),
+        (
+            r#""disk_space","space":{"needed":5000000000,"free":1230000000}"#,
+            "It needs about 5.0 GB free and has 1.3 GB.",
+        ),
+        (
+            r#""missing_database_extensions","missing":["postgis"]"#,
+            "Missing: postgis.",
+        ),
+        (r#""interrupted""#, "restart"),
+    ] {
+        it.requested().await?;
+        it.sent().await?;
+        let (restore, more) = it
+            .told(answer("failed", "restoring_data", &format!(r#","problem":{problem}"#)))
+            .await?;
+        let error = restore.error.unwrap();
+        assert!(!more && error.contains(says), "{error}");
+        assert_eq!(restore.status, RestoreStatus::Failed);
+        assert_eq!(restore.log.0.last().unwrap().tone, LineTone::Bad);
+    }
+
+    // A switch that fails leaves the choice as it was, and so does a way back.
+    let ready = it.ready().await?;
+    it.switch(&ready, &it.world.site.name).await.assert_redirect();
+    it.sent().await?;
+    let failed = || answer("failed", "switching_database", r#","problem":"switch_failed""#);
+    let (restore, _) = it.told(failed()).await?;
+    assert_eq!((restore.status, &restore.kept_name), (RestoreStatus::Ready, &None));
+    assert!(restore.error.is_some());
+
+    it.switch(&ready, &it.world.site.name).await.assert_redirect();
+    it.sent().await?;
+    it.told(answer("succeeded", "switching_database", r#","problem":null"#))
+        .await?;
+    it.delete(&ready, "/switch").await.assert_redirect();
+    it.sent().await?;
+    let (restore, _) = it.told(failed()).await?;
+    assert!(restore.status == RestoreStatus::Live && restore.kept_name.is_some());
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_server_that_is_away_does_not_end_a_restore(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    it.requested().await?;
+    it.sent().await?;
+    let silent = FakeResponse::exit(255);
+    let (restore, more) = it.told(silent).await?;
+    assert!(more && restore.status == RestoreStatus::Restoring && restore.error.is_some());
+    let (restore, _) = it
+        .told(answer("running", "building_indexes", r#","problem":null"#))
+        .await?;
+    assert_eq!(restore.error, None);
+
+    // A job that just left may still be on its way. Later it never came.
+    assert!(it.told(unknown()).await?.1);
+    it.world.app.travel(4.minutes());
+    let (restore, more) = it.told(unknown()).await?;
+    assert!(!more && restore.status == RestoreStatus::Failed);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_server_does_one_thing_at_a_time(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    let backup = it.world.request().await?;
+    it.world.start(&backup).await?;
+    it.requested().await?;
+    let (restore, more) = it.advance(&server(AGENT)).await?;
+    assert!(!more && restore.status == RestoreStatus::Queued && restore.job_id.is_none());
+
+    it.world
+        .follow(&backup, job(&backup, "failed", 0, r#""dump_failed""#))
+        .await?;
+    it.sent().await?;
+    // And a backup waits for the restore.
+    let next = it.world.request().await?;
+    let runner = server(AGENT);
+    assert!(!it.world.start_on(&runner, &next).await?);
+    assert_eq!(Backup::find_or_fail(next.id).await?.status, BackupStatus::Queued);
+    it.world
+        .app
+        .delete(format!("/backups/{}/run", next.public_id))
+        .acting_as(&it.world.owner)
+        .await
+        .assert_redirect();
+
+    // The file stays while the server reads it.
+    it.world
+        .app
+        .delete(format!("/backups/{}", it.backup.public_id))
+        .acting_as(&it.world.owner)
+        .with_session(confirmed())
+        .json(json!({}))
+        .await
+        .assert_invalid(&["backup"]);
+    // One second database at a time.
+    it.ask(&it.world.owner).await.assert_invalid(&["restore"]);
+
+    let (ready, _) = it.told(answer("succeeded", "counting_rows", RESTORED)).await?;
+    let release = Release::factory().for_(Release::site, &it.world.site).create().await?;
+    let deploy = create!(Deployment {
+        team: &it.world.team,
+        site: &it.world.site,
+        release: &release,
+        status: DeploymentStatus::Running,
+        trigger: Trigger::Manual,
+        actor: "Mei Tan",
+    })
+    .await?;
+    it.switch(&ready, &it.world.site.name)
+        .await
+        .assert_invalid(&["restore"]);
+    update!(Deployment::query().filter(Deployment::id.eq(deploy.id)) {
+        status: DeploymentStatus::Succeeded,
+        finished_at: Some(laravel::now().timestamp()),
+    })
+    .await?;
+    assert_eq!(restores::deploys_since(&ready).await?, 1);
+    it.switch(&ready, &it.world.site.name).await.assert_redirect();
+
+    // A switch that finds something in the way does not come later as a surprise.
+    let mut server_row = Server::find_or_fail(it.world.site.server_id).await?;
+    update!(server_row { switching_agent: true }).await?;
+    let (restore, _) = it.advance(&server(AGENT)).await?;
+    assert!(restore.status == RestoreStatus::Ready && restore.error.is_some());
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_person_can_stop_it_and_an_old_agent_says_so(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    let restore = it.requested().await?;
+    it.delete(&restore, "/run").await.assert_redirect();
+    let stopped = it.latest().await?;
+    assert_eq!(stopped.status, RestoreStatus::Stopped);
+    assert!(!it.advance(&server(AGENT)).await?.1);
+
+    it.requested().await?;
+    let (restore, _) = it.advance(&server("0.14.0")).await?;
+    assert_eq!(restore.status, RestoreStatus::Failed);
+    assert!(restore.error.unwrap().contains("0.15.0"));
+
+    // What finished before the stop arrived is kept.
+    let restore = it.requested().await?;
+    it.sent().await?;
+    let runner = FakeRunner::new();
+    runner.on_key("job.stop", answer("succeeded", "counting_rows", RESTORED));
+    let restore = BackupRestore::find_or_fail(restore.id).await?;
+    restores::stop(&it.world.owner, &remote(&runner), &restore).await?;
+    assert_eq!(it.latest().await?.status, RestoreStatus::Restoring);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_removed_site_takes_its_restore_along(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    let live = it.live().await?;
+    Site::query().filter(Site::id.eq(it.world.site.id)).delete().await?;
+    restores::move_along().await?;
+    let gone = BackupRestore::find_or_fail(live.id).await?;
+    assert!(gone.status == RestoreStatus::Removed && gone.site_id.is_none());
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn only_owners_and_admins_restore_and_the_page_says_where_it_stands(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    let app = &it.world.app;
+    let member = async |role| User::factory().recycle(&it.world.team).with_role(role).create().await;
+    let deployer = member(TeamRole::Deployer).await?;
+    let (stranger, _) = support::owner().await?;
+    it.ask(&deployer).await.assert_forbidden();
+    it.ask(&stranger).await.assert_not_found();
+
+    let live = it.live().await?;
+    for (user, status) in [(&deployer, 403), (&stranger, 404)] {
+        let path = format!("/restores/{}", live.public_id);
+        let as_user = |request: laravel::testing::TestRequest| {
+            request
+                .acting_as(user)
+                .with_session(confirmed())
+                .json(json!({ "confirmation": it.world.site.name }))
+        };
+        as_user(app.post(format!("{path}/switch"))).await.assert_status(status);
+        for end in ["", "/run", "/switch"] {
+            as_user(app.delete(format!("{path}{end}"))).await.assert_status(status);
+        }
+    }
+    assert_eq!(it.latest().await?.status, RestoreStatus::Live);
+
+    app.get(format!("/sites/{}?tab=backups", it.world.site.public_id))
+        .acting_as(&deployer)
+        .await
+        .assert_inertia()
+        .equals("backups.restore.status", "live")
+        .equals("backups.restore.kept_name", json!(live.kept_name))
+        .equals("backups.can_manage", false)
+        .equals("backups.total", 1);
+
+    // An admin confirms who they are before a switch or a removal.
+    app.delete(format!("/restores/{}", live.public_id))
+        .acting_as(&member(TeamRole::Admin).await?)
+        .json(json!({}))
+        .await
+        .assert_status(423);
+    Ok(())
+}

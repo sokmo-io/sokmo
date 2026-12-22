@@ -14,6 +14,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
+use restore::{Programs, Restore};
 use sokmo_engine::agent::DatabaseIdentity;
 use sokmo_engine::job::{
     JOB_ID_VALID, JobAnswer, JobKind, JobProblem, JobRequest, JobState, JobStatus, JobStep, JobWork, Upload,
@@ -28,6 +29,8 @@ use crate::php::{self, Php};
 use crate::remote_db::query;
 use crate::system::postgres_config::version;
 
+mod download;
+mod restore;
 mod upload;
 
 const DIR: &str = "/var/lib/sokmo/jobs";
@@ -114,6 +117,8 @@ impl<H: Host> Jobs<'_, H> {
             missing: Vec::new(),
             health: None,
             old_php: None,
+            restored: None,
+            space: None,
         };
         self.write(&mut status)?;
         if self.launch(&request, data).is_err() {
@@ -155,6 +160,9 @@ impl<H: Host> Jobs<'_, H> {
             JobWork::MeasureDump { .. } | JobWork::BackUp { .. } => JobStep::Dumping,
             JobWork::InstallPhp { .. } | JobWork::ChangePhp { .. } => JobStep::Installing,
             JobWork::RemovePhp { .. } => JobStep::Removing,
+            JobWork::RestoreDatabase { .. } => JobStep::ReadingBackup,
+            JobWork::SwitchDatabase { .. } => JobStep::SwitchingDatabase,
+            JobWork::RemoveCopy { .. } => JobStep::RemovingDatabase,
         };
         self.write(&mut status)?;
         let problem = match &request.work {
@@ -172,6 +180,9 @@ impl<H: Host> Jobs<'_, H> {
                     }
                     failed => failed,
                 }
+            }
+            work @ (JobWork::RestoreDatabase { .. } | JobWork::SwitchDatabase { .. } | JobWork::RemoveCopy { .. }) => {
+                self.restore(&mut status, work)
             }
         };
         let problem = self.cause(&status, problem)?;
@@ -232,6 +243,40 @@ impl<H: Host> Jobs<'_, H> {
         status.bytes = sent.bytes.get();
         // When storage fails, pg_dump fails too. Storage is the reason to report.
         sent.problem.get().map_or(result, |problem| Ok(Some(problem)))
+    }
+
+    fn restore(&self, status: &mut JobStatus, work: &JobWork) -> Option<JobProblem> {
+        let (database, otherwise) = match work {
+            JobWork::RestoreDatabase { database, .. } => (database, JobProblem::RestoreFailed),
+            JobWork::SwitchDatabase { database, .. } => (database, JobProblem::SwitchFailed),
+            JobWork::RemoveCopy { database, .. } => (database, JobProblem::RemoveFailed),
+            _ => return Some(JobProblem::Unknown),
+        };
+        let id = status.id.clone();
+        let result = version(self.host).and_then(|version| {
+            let restore = Restore {
+                host: self.host,
+                programs: Programs::of(&version),
+                version: version.parse()?,
+                id: &id,
+                database,
+            };
+            match work {
+                JobWork::RestoreDatabase { download, keep_as, .. } => {
+                    restore.run(status, download, keep_as.as_deref(), &mut |status| self.write(status))
+                }
+                JobWork::SwitchDatabase { copy, keep_as, .. } => restore.switch(copy, keep_as),
+                JobWork::RemoveCopy { copy, .. } => restore.remove(copy),
+                _ => Ok(None),
+            }
+        });
+        let problem = result.unwrap_or(Some(otherwise));
+        if problem.is_some() {
+            // A stop ends every process of the unit at once. If that is why a program failed, this
+            // one is gone before it can call that a problem.
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        problem
     }
 
     /// systemd calls this after the unit ended for any reason, with its own word for it.
@@ -340,6 +385,9 @@ impl<H: Host> Jobs<'_, H> {
                 recipient(upload)?;
                 database
             }
+            JobWork::RestoreDatabase { database, .. }
+            | JobWork::SwitchDatabase { database, .. }
+            | JobWork::RemoveCopy { database, .. } => database,
             JobWork::InstallPhp { .. } | JobWork::RemovePhp { .. } => return php::supported(self.host),
             work @ JobWork::ChangePhp { .. } => {
                 return change::check(self.host, &wanted(work).context("Not a change")?);
@@ -405,7 +453,10 @@ impl<H: Host> Jobs<'_, H> {
     }
 
     fn cut_off(&self, status: &mut JobStatus, problem: JobProblem) -> Result<()> {
-        if self.stopping(&status.id).exists() {
+        // The databases can have changed names just before the end.
+        if status.kind == JobKind::SwitchDatabase && restore::switched(self.host, &status.id)? {
+            self.end(status, JobState::Succeeded, None)
+        } else if self.stopping(&status.id).exists() {
             self.end(status, JobState::Stopped, None)
         } else {
             self.end(status, JobState::Failed, Some(problem))
@@ -413,6 +464,10 @@ impl<H: Host> Jobs<'_, H> {
     }
 
     fn end(&self, status: &mut JobStatus, state: JobState, problem: Option<JobProblem>) -> Result<()> {
+        // Before the result: without one, this is tried again.
+        if status.kind == JobKind::RestoreDatabase && state != JobState::Succeeded {
+            restore::clean(self.host, &status.id)?;
+        }
         status.state = state;
         status.problem = problem;
         status.finished_at = Some(now().as_secs());

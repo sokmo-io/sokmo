@@ -11,6 +11,7 @@ name = "app"
 
 [dependencies]
 age = "0.13"
+age-core = "0.13"
 async-trait = "0.1"
 aws-credential-types = "1.4"
 aws-sigv4 = "1.7"

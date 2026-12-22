@@ -21,6 +21,7 @@ pub mod panel_updates;
 pub mod projects;
 pub mod recovery;
 pub mod releases;
+pub mod restores;
 pub mod retention;
 pub mod schedulers;
 pub mod server_agents;

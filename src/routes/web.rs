@@ -18,7 +18,7 @@ use crate::http::handlers::{
     incident_notes, incidents, status_page_domain_checks, status_page_publications, status_pages,
 };
 use crate::http::handlers::{notification_channel_tests, notification_channels, notification_settings};
-use crate::http::handlers::{outage_reactions, panel_heartbeats};
+use crate::http::handlers::{outage_reactions, panel_heartbeats, restores};
 use crate::http::handlers::{site_branches, site_domains, site_health_paths, site_main_domain};
 use crate::http::middleware::require_confirmation;
 
@@ -90,6 +90,8 @@ pub fn routes(route: &mut Router) {
                 .post("/backups/key", backup_keys::store)
                 .middleware(Throttle::per_minute(10).bucket("backup-keys"));
             route.delete("/backups/{backup}", backups::destroy);
+            route.post("/restores/{backup_restore}/switch", restores::switches::store);
+            route.delete("/restores/{backup_restore}", restores::destroy);
             route
                 .middleware(Throttle::per_minute(10).bucket("team-invitations"))
                 .group(|route| {
@@ -220,6 +222,11 @@ pub fn routes(route: &mut Router) {
             .post("/backups/{backup}/download", backup_downloads::store)
             .middleware(Throttle::per_minute(20).bucket("backup-downloads"));
         route.delete("/backups/{backup}/run", backup_runs::destroy);
+        route
+            .post("/backups/{backup}/restore", restores::store)
+            .middleware(Throttle::per_minute(10).bucket("restores"));
+        route.delete("/restores/{backup_restore}/run", restores::runs::destroy);
+        route.delete("/restores/{backup_restore}/switch", restores::switches::destroy);
 
         route.get("/deployments", deployments::index);
         route.get("/deployments/{deployment}", deployments::show);

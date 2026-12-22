@@ -242,6 +242,17 @@ SELECT team, b.id, server_id, connection, 'database', name, domain, db, 'The sch
   CASE WHEN x.status = 'failed' THEN 'The server has no room for the backup. Free some disk space, then back up again.' END, x.at, x.at + interval '40 seconds', x.at, n
 FROM backed_up b, t0, generate_series(5, 0, -1) g, LATERAL (SELECT slot - ((g + CASE WHEN slot > n THEN 1 ELSE 0 END) || ' days')::interval AS at, CASE WHEN look = 'failing' AND g < 2 THEN 'failed' ELSE 'succeeded' END AS status) x
 WHERE look <> 'new' AND NOT (look = 'late' AND g < 3) ORDER BY x.at;
+-- One restore that waits for its switch, and one site that uses the restored database
+INSERT INTO backup_restores(team_id, backup_id, site_id, server_id, site_name, domain, database_name, actor, status, backup_at, backup_bytes, restored_name, kept_name, log, bytes, tables, rows, restored_bytes, live_tables, live_bytes, sent_at, ready_at, switched_at, created_at, updated_at)
+SELECT team, k.id, b.id, k.server_id, b.name, b.domain, b.db, 'Mei Tan', CASE WHEN b.r = 13 THEN 'ready' ELSE 'live' END, k.started_at, k.bytes,
+  left(b.db, 38) || '_restored_' || day, CASE WHEN b.r = 14 THEN left(b.db, 40) || '_before_' || day END,
+  jsonb_build_array(
+    jsonb_build_object('at', to_char(n - interval '26 minutes', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), 'tone', 'step', 'text', 'Reading the data into a new database'),
+    jsonb_build_object('at', to_char(n - interval '24 minutes', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), 'tone', 'step', 'text', 'Counting the rows of every table'),
+    jsonb_build_object('at', to_char(n - interval '23 minutes', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), 'tone', 'good', 'text', 'All data is in the new database: 64 tables and 1,284,310 rows. The site still uses its own.')) || CASE WHEN b.r = 14 THEN jsonb_build_array(jsonb_build_object('at', to_char(n - interval '12 minutes', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), 'tone', 'good', 'text', 'The site uses the restored database.')) ELSE '[]' END,
+  k.bytes, 64, 1284310, k.bytes * 6, 64, k.bytes * 6 + 48000000, NULL, n - interval '23 minutes', CASE WHEN b.r = 14 THEN n - interval '12 minutes' END, n - interval '27 minutes', n
+FROM t0, backed_up b CROSS JOIN LATERAL (SELECT * FROM backups WHERE site_id = b.id AND status = 'succeeded' ORDER BY id DESC LIMIT 1) k, LATERAL (SELECT to_char(n, 'YYYYMMDD_HH24MISS') AS day) d
+WHERE b.r IN (13, 14);
 INSERT INTO status_pages(team_id, name, slug, published, created_at, updated_at)
 SELECT team, v, lower(replace(v, ' ', '-')) || '-x', i % 3 <> 0, n, n FROM t0, unnest(ARRAY['Acme Store','Client sites','Harbour Dental','Grand Northern Hotel','Internal tools','Data platform','Atlas Logistics','Summit Law']) WITH ORDINALITY t(v, i);
 INSERT INTO status_page_sites(status_page_id, site_id, public_name, position, group_name, created_at, updated_at)

@@ -43,6 +43,7 @@ const saved: Backup = {
     created_at: '2026-12-22T01:00:00Z',
     started_at: '2026-12-22T01:00:00Z',
     finished_at: '2026-12-22T01:02:00Z',
+    tested_at: null,
 };
 const key = { public_key: 'age1example', downloaded_at: '2026-12-01T00:00:00Z' };
 const buckets = [
@@ -69,6 +70,8 @@ const tab: SiteBackups = {
     plan: null,
     needs_agent: null,
     rows: [],
+    total: 0,
+    restore: null,
     last_good: null,
     backup_key: key,
     can_download_key: true,
@@ -126,6 +129,7 @@ it('says that a backup is not tested, and gives the commands to restore it', () 
     expect(text()).toContain('not tested');
     openMenu();
     expect(menuItems().map((item) => item.textContent)).toEqual([
+        'RestoreInto a new database first',
         'DownloadThe encrypted file',
         'Restore by handThe commands to run',
         'Delete',

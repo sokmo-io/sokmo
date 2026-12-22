@@ -49,7 +49,43 @@ const backupRows = [
     created_at: before,
     started_at: before,
     finished_at: before,
+    tested_at: null,
     ...row,
+}));
+
+const restore = (more) => ({
+    id: 'a',
+    actor: 'Alexandra Featherstone-Richardson',
+    backup_id: '1',
+    backup_at: before,
+    backup_bytes: 734_003_200,
+    database: 'customer_support_europe_acme_logistics',
+    restored_name: 'customer_support_europe_acme_logis_restored_20261223_040506',
+    kept_name: null,
+    log: [
+        { at: before, tone: 'step', text: 'Reading the data into a new database' },
+        { at: before, tone: 'bad', text: longText },
+    ],
+    bytes: 334_003_200,
+    tables: 1284,
+    rows: 98_765_432_101,
+    restored_bytes: 98_734_003_200,
+    live_tables: 1284,
+    live_bytes: 98_934_003_200,
+    error: longText,
+    waiting: false,
+    deploys_since: 12,
+    created_at: before,
+    switched_at: null,
+    finished_at: null,
+    ...more,
+});
+
+const manyBackups = Array.from({ length: 60 }, (_, id) => ({
+    ...backupRows[1],
+    id: String(id),
+    site_id: 'a',
+    tested_at: id === 3 ? before : null,
 }));
 
 export function pages({ longSite, shop, longServer, longProject, server, provisioning, failed, longDeploy, deploy }) {
@@ -216,6 +252,8 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
                         keeps_old: true,
                     },
                     rows: backupRows,
+                    total: 4,
+                    restore: null,
                     last_good: backupRows[1],
                     needs_agent: null,
                     can_start: true,
@@ -223,6 +261,32 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
                 },
             },
         },
+        ...[
+            restore({ status: 'restoring', tables: null, rows: null }),
+            restore({ status: 'ready' }),
+            restore({
+                status: 'live',
+                kept_name: 'customer_support_europe_acme_logis_before_20261223_050607',
+                switched_at: before,
+            }),
+            restore({ status: 'failed', tables: null, finished_at: before }),
+        ].map((restore) => ({
+            name: `site-restore-${restore.status}`,
+            path: `/sites/${longSite}?tab=backups`,
+            open: ['Switch the site', 'Remove', 'Restore'],
+            props: {
+                backups: {
+                    plan: null,
+                    rows: manyBackups,
+                    total: 360,
+                    restore,
+                    last_good: manyBackups[0],
+                    needs_agent: null,
+                    can_start: true,
+                    ...backupSetup,
+                },
+            },
+        })),
         { name: 'storage-none', path: '/storage', open: ['Connect storage', 'Add storage'] },
         {
             name: 'storage',

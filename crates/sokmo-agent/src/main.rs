@@ -1073,8 +1073,12 @@ SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename='{name}';
 "#
     );
     if drop_database {
+        // The role cannot go while it owns a copy from a restore.
         sql.push_str(&format!(
-            "DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE);\nDROP ROLE IF EXISTS \"{name}\";\n"
+            "SELECT format('DROP DATABASE %I WITH (FORCE)', d.datname) FROM pg_database d \
+             JOIN pg_roles r ON r.oid = d.datdba WHERE r.rolname = '{name}' \
+             AND starts_with(shobj_description(d.oid, 'pg_database'), 'sokmo:{owner}:') \\gexec\n\
+             DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE);\nDROP ROLE IF EXISTS \"{name}\";\n"
         ));
     }
     postgres(host, &sql)

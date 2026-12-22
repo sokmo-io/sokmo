@@ -6,6 +6,7 @@ use std::sync::mpsc::{Receiver, channel};
 use sokmo_engine::agent::DatabaseIdentity;
 use sokmo_engine::job::{JobKind, JobLimits, OldPhp};
 use sokmo_engine::php::PhpVersion;
+use sokmo_engine::restore::Download;
 
 /// Stands in for systemd and PostgreSQL. `systemd-run` reads the pipe as the unit would.
 struct Server {
@@ -65,6 +66,12 @@ impl Host for Server {
                 let (send, receive) = channel();
                 std::thread::spawn(move || send.send(fs::read(pipe).unwrap()));
                 self.received.replace(Some(receive));
+                String::new()
+            }
+            ("/usr/sbin/runuser", _) if input.starts_with(b"SELECT format('DROP DATABASE") => {
+                ensure!(!self.damaged.get(), "PostgreSQL is not up yet");
+                let sql = String::from_utf8_lossy(input).into_owned();
+                self.calls.borrow_mut().push(sql);
                 String::new()
             }
             ("/usr/sbin/runuser", _) => {
@@ -270,6 +277,61 @@ fn systemd_words_become_reasons_and_never_replace_a_result() {
         jobs.finish(&id, "success").unwrap();
         let status = job(jobs.status(&id).unwrap());
         assert_eq!((status.state, status.problem), (JobState::Failed, Some(problem)));
+    }
+}
+
+#[test]
+fn a_restore_that_was_cut_off_is_removed_before_it_has_a_result() {
+    let fixture = Fixture::new();
+    let id = id(NEW, 1);
+    let request = JobRequest {
+        id: id.clone(),
+        work: JobWork::RestoreDatabase {
+            database: database(),
+            download: Download {
+                url: "https://s3.example.com/a?planted".into(),
+                bytes: 1,
+                file_key: "0a".repeat(16),
+            },
+            keep_as: None,
+        },
+        limits: JobLimits::RESTORE,
+    };
+    fixture.jobs().start(&serde_json::to_vec(&request).unwrap()).unwrap();
+    // The server restarted, and PostgreSQL starts later than SSH.
+    fixture.server.state.set("inactive");
+    fixture.server.damaged.set(true);
+    assert!(fixture.jobs().status(&id).is_err());
+    fixture.server.damaged.set(false);
+    let status = job(fixture.jobs().status(&id).unwrap());
+    assert_eq!(
+        (status.state, status.problem),
+        (JobState::Failed, Some(JobProblem::Interrupted))
+    );
+    let calls = fixture.server.calls.borrow();
+    let clean = calls.iter().filter(|call| call.contains("DROP ROLE IF EXISTS")).count();
+    let name = format!("sokmo_restore_{}", id.replace('-', ""));
+    assert!(clean == 1 && calls.iter().any(|call| call.contains(&name)));
+}
+
+#[test]
+fn a_switch_that_happened_is_a_success_although_its_job_was_cut_off() {
+    for (happened, state) in [(true, JobState::Succeeded), (false, JobState::Failed)] {
+        let fixture = Fixture::new();
+        let id = id(NEW, 1);
+        let request = JobRequest {
+            id: id.clone(),
+            work: JobWork::SwitchDatabase {
+                database: database(),
+                copy: "planted_name_restored_20261223_040506".into(),
+                keep_as: "planted_name_before_20261223_040507".into(),
+            },
+            limits: JobLimits::DATABASE,
+        };
+        fixture.jobs().start(&serde_json::to_vec(&request).unwrap()).unwrap();
+        fixture.server.state.set("inactive");
+        fixture.server.owned.set(happened);
+        assert_eq!(job(fixture.jobs().status(&id).unwrap()).state, state);
     }
 }
 
@@ -557,6 +619,9 @@ fn a_job_never_keeps_or_answers_a_url_a_key_or_data() {
             | JobKind::InstallPhp
             | JobKind::RemovePhp
             | JobKind::ChangePhp
+            | JobKind::RestoreDatabase
+            | JobKind::SwitchDatabase
+            | JobKind::RemoveCopy
             | JobKind::Unknown,
         state: JobState::Running | JobState::Succeeded | JobState::Failed | JobState::Stopped | JobState::Unknown,
         step:
@@ -569,6 +634,12 @@ fn a_job_never_keeps_or_answers_a_url_a_key_or_data() {
             | JobStep::Changing
             | JobStep::RestartingWorkers
             | JobStep::Restoring
+            | JobStep::ReadingBackup
+            | JobStep::RestoringData
+            | JobStep::BuildingIndexes
+            | JobStep::CountingRows
+            | JobStep::SwitchingDatabase
+            | JobStep::RemovingDatabase
             | JobStep::Unknown,
         started_at: 0..=u64::MAX,
         updated_at: 0..=u64::MAX,
@@ -580,7 +651,9 @@ fn a_job_never_keeps_or_answers_a_url_a_key_or_data() {
         // because "an extension is missing" helps nobody without its name.
         missing: _,
         health: None | Some(0..=u16::MAX),
-        old_php: _, // `OldPhp` is `Copy`: four numbers
+        old_php: _,  // `OldPhp` is `Copy`: four numbers
+        restored: _, // `Copy` too
+        space: _,
     } = status;
 }
 

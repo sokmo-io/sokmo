@@ -18,9 +18,10 @@ use crate::http::handlers::{
     storage_connections,
 };
 use crate::models::{
-    ActorType, AuditLog, Backup, BackupEvery, BackupStatus, BackupTrigger, ConnectToken, Deployment, DeploymentStatus,
-    Droplet, DropletState, GitHubApp, HealthCheck, METRICS_KEPT_DAYS, Project, Provider, Runtime, Server, ServerMetric,
-    ServerRole, ServerStatus, SetupStatus, Site, SiteStatus, TeamRole, short_sha,
+    ActorType, AuditLog, Backup, BackupEvery, BackupRestore, BackupStatus, BackupTrigger, ConnectToken, Deployment,
+    DeploymentStatus, Droplet, DropletState, GitHubApp, HealthCheck, METRICS_KEPT_DAYS, Project, Provider, RestoreLine,
+    RestoreStatus, Runtime, Server, ServerMetric, ServerRole, ServerStatus, SetupStatus, Site, SiteStatus, TeamRole,
+    short_sha,
 };
 use crate::support::counted;
 
@@ -51,6 +52,8 @@ pub struct BackupRow {
     pub created_at: Timestamp,
     pub started_at: Option<Timestamp>,
     pub finished_at: Option<Timestamp>,
+    /// When it was last restored, into a database that then had every table.
+    pub tested_at: Option<Timestamp>,
 }
 
 impl From<&Backup> for BackupRow {
@@ -79,6 +82,66 @@ impl From<&Backup> for BackupRow {
             created_at: backup.created_at,
             started_at: backup.started_at,
             finished_at: backup.finished_at,
+            tested_at: backup.restore_tested_at,
+        }
+    }
+}
+
+/// Where a restore stands, for the site's Backups tab.
+#[derive(Serialize)]
+pub struct RestoreState {
+    pub id: Uuid,
+    pub status: RestoreStatus,
+    pub actor: String,
+    pub backup_id: Option<Uuid>,
+    pub backup_at: Timestamp,
+    pub backup_bytes: i64,
+    pub database: String,
+    pub restored_name: String,
+    /// The site's own database, while it uses the restored one.
+    pub kept_name: Option<String>,
+    pub log: Vec<RestoreLine>,
+    pub bytes: Option<i64>,
+    pub tables: Option<i32>,
+    pub rows: Option<i64>,
+    pub restored_bytes: Option<i64>,
+    pub live_tables: Option<i32>,
+    pub live_bytes: Option<i64>,
+    pub error: Option<String>,
+    /// The server has not got the current job yet.
+    pub waiting: bool,
+    pub deploys_since: u64,
+    pub created_at: Timestamp,
+    pub switched_at: Option<Timestamp>,
+    pub finished_at: Option<Timestamp>,
+}
+
+impl RestoreState {
+    /// Needs the backup.
+    pub fn of(restore: &BackupRestore, deploys_since: u64) -> Self {
+        Self {
+            id: restore.public_id,
+            status: restore.status,
+            actor: restore.actor.clone(),
+            backup_id: restore.backup.as_ref().map(|backup| backup.public_id),
+            backup_at: restore.backup_at,
+            backup_bytes: restore.backup_bytes,
+            database: restore.database_name.clone(),
+            restored_name: restore.restored_name.clone(),
+            kept_name: restore.kept_name.clone(),
+            log: restore.log.0.clone(),
+            bytes: restore.bytes,
+            tables: restore.tables,
+            rows: restore.rows,
+            restored_bytes: restore.restored_bytes,
+            live_tables: restore.live_tables,
+            live_bytes: restore.live_bytes,
+            error: restore.error.clone(),
+            waiting: restore.job_id.is_none(),
+            deploys_since,
+            created_at: restore.created_at,
+            switched_at: restore.switched_at,
+            finished_at: restore.finished_at,
         }
     }
 }
@@ -1131,7 +1194,7 @@ fn target_of(entry: &AuditLog) -> Option<(TargetKind, TargetKey)> {
         "server.connect.expire" => return Some((TargetKind::Server, TargetKey::Unnamed)),
         _ if action.starts_with("server.") => TargetKind::Server,
         _ if action.starts_with("notification_channel.") => TargetKind::Channel,
-        _ if action.starts_with("backup.") => TargetKind::Site,
+        _ if action.starts_with("backup.") || action.starts_with("restore.") => TargetKind::Site,
         _ if action.starts_with("storage.") => TargetKind::Storage,
         _ if action.starts_with("status_page.") => TargetKind::StatusPage,
         _ if action.starts_with("incident.") => TargetKind::Site,
@@ -1512,6 +1575,8 @@ fn describe(entry: &AuditLog) -> String {
         }
         ("backup.expire", _) => format!("deleted {target}."),
         ("backup.finish", "stopped") => format!("stopped the backup of {target}."),
+        ("restore.finish", "succeeded") => format!("restored a backup of {target} into a new database."),
+        ("restore.finish", "stopped") => format!("stopped the restore of {target}."),
         ("env.update", "queued") => format!("queued an environment update for {target}."),
         ("env.update", "failed") => format!("couldn’t apply the environment for {target}."),
         ("env.update", _) if entry.meta.as_ref().is_some_and(|m| m["restarted"] == true) => {
@@ -1646,6 +1711,27 @@ fn phrase(action: &str) -> Option<(&'static str, &'static str)> {
         "backup.finish" => ("backed up", "back up"),
         "backup.download" => ("downloaded a backup of", "download a backup of"),
         "backup.delete" => ("deleted a backup of", "delete a backup of"),
+        "restore.start" => ("asked to restore a backup of", "ask to restore a backup of"),
+        "restore.finish" => ("restored a backup of", "restore a backup of"),
+        "restore.stop" => ("stopped the restore of a backup of", "stop the restore of a backup of"),
+        "restore.switch" => (
+            "asked to switch to the restored database of",
+            "switch to the restored database of",
+        ),
+        "restore.switched" => (
+            "switched to the restored database of",
+            "switch to the restored database of",
+        ),
+        "restore.back" => (
+            "asked to go back to the database from before on",
+            "go back to the database from before on",
+        ),
+        "restore.returned" => (
+            "went back to the database from before on",
+            "go back to the database from before on",
+        ),
+        "restore.remove" => ("removed the second database of", "remove the second database of"),
+        "restore.removed" => ("removed the second database of", "remove the second database of"),
         "backup_key.download" => ("downloaded the backup key of", "download the backup key of"),
         "site_status" => ("checked", "check"),
         "incident.close" => ("resolved an incident on", "resolve an incident on"),

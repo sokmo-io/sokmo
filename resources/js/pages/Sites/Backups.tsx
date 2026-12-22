@@ -1,4 +1,4 @@
-import { router, useForm } from '@inertiajs/react';
+import { Link, router, useForm } from '@inertiajs/react';
 import { useEffect, useState, type FormEvent } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
@@ -11,6 +11,7 @@ import { Dialog } from '@/components/Dialog';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { Field } from '@/components/Field';
 import { FormAlert } from '@/components/FormAlert';
+import { olderWords, RestoreCard, restoreMoving, restoreOpen } from '@/components/Restore';
 import { Time } from '@/components/Time';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { Context, FormLayout } from '@/layouts/FormLayout';
@@ -37,7 +38,7 @@ export function BackupsPanel({
     const [asking, setAsking] = useState(false);
     useEffect(() => router.reload({ only: reload }), [siteId]);
     const active = backups?.rows.some(backupActive) ?? false;
-    useLivePoll(active, 3000, reload, 'pause');
+    useLivePoll(active || restoreMoving(backups?.restore ?? null), 3000, reload, 'pause');
 
     if (!backups) {
         return (
@@ -51,7 +52,7 @@ export function BackupsPanel({
         );
     }
 
-    const { rows, last_good, storage, can_start, can_manage } = backups;
+    const { rows, total, restore, last_good, storage, can_start, can_manage } = backups;
     const keyProps = { backupKey: backups.backup_key, canDownload: backups.can_download_key, reload };
     const keySaved = Boolean(backups.backup_key?.downloaded_at);
     const blocked = backups.needs_agent
@@ -81,8 +82,8 @@ export function BackupsPanel({
                         <KeyCard {...keyProps} />
                         <Context icon="help" title="Good to know">
                             <p>
-                                Sokmo does not test backups yet. Restore one by hand now and then, so you know that it
-                                works.
+                                Sokmo does not test backups by itself yet. Restore one now and then to see that it
+                                works. It goes into a new database, so the site is not touched.
                             </p>
                             <p>{notCovered}</p>
                         </Context>
@@ -91,6 +92,9 @@ export function BackupsPanel({
             >
                 {ready && backups.needs_agent && <AgentNotice servers={[backups.needs_agent]} />}
                 {ready && storage.length > 0 && <KeyNotice {...keyProps} />}
+                {restore && (
+                    <RestoreCard key={restore.id} restore={restore} siteName={siteName} canManage={can_manage} />
+                )}
                 {ready && storage.length > 0 && !blocked && (
                     <PlanCard siteId={siteId} siteName={siteName} backups={backups} />
                 )}
@@ -112,7 +116,27 @@ export function BackupsPanel({
                             }
                             actions={start}
                         />
-                        <BackupList backups={rows} canStop={can_start} canManage={can_manage} />
+                        <BackupList
+                            backups={rows}
+                            canStop={can_start}
+                            canManage={can_manage}
+                            restoreBlocked={
+                                backups.needs_agent
+                                    ? blocked
+                                    : restoreOpen(restore)
+                                      ? 'Finish the open restore first'
+                                      : undefined
+                            }
+                        />
+                        {total > rows.length && (
+                            <p className="border-t border-line px-4 py-3 text-[12px] text-fg-muted">
+                                {olderWords(rows.length, total)} Older ones are in{' '}
+                                <Link href="/backups?view=history" className="tap-compact text-fg underline">
+                                    the team’s history
+                                </Link>
+                                .
+                            </p>
+                        )}
                     </Card>
                 ) : (
                     <EmptyState

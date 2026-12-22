@@ -5,7 +5,7 @@
 //!
 //! A status holds only numbers, times and fixed words. Nothing from the request's secrets, the
 //! work's data or another program's error text fits in it. The one exception is the names of missing
-//! PHP extensions, which are few, short and checked.
+//! PHP or PostgreSQL extensions, which are few, short and checked.
 
 use std::time::Duration;
 
@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::{DatabaseIdentity, HELPER};
 use crate::php::PhpVersion;
+use crate::restore::{Download, Restored, Space, is_copy_name, plain_url};
 use crate::target::validate_health_path;
 use crate::{RemoteCommand, ValidationError};
 
@@ -86,6 +87,34 @@ pub enum JobWork {
         /// The page that must answer `200`, as in [`crate::SiteTarget::health_path`].
         health_path: String,
     },
+    /// Restore a backup into a new database beside the site's, and check it. The site's own database
+    /// is only read. A job that does not succeed leaves no new database.
+    RestoreDatabase {
+        /// The site's database on this server.
+        database: DatabaseIdentity,
+        /// The backup.
+        download: Download,
+        /// The name the new database gets, from [`crate::restore::copy_name`]. `None` removes it after
+        /// the check: a test of the backup.
+        keep_as: Option<String>,
+    },
+    /// Give a copy the name of the site's database, and that one another name, both or neither.
+    /// The app's connections are closed.
+    SwitchDatabase {
+        /// The site's database on this server.
+        database: DatabaseIdentity,
+        /// The copy the site will use.
+        copy: String,
+        /// The name the database it uses now gets.
+        keep_as: String,
+    },
+    /// Remove a copy of a site's database. Does nothing when it is already gone.
+    RemoveCopy {
+        /// The site's database on this server, which stays.
+        database: DatabaseIdentity,
+        /// The copy.
+        copy: String,
+    },
 }
 
 /// An upload the panel opened. It lets the server write parts of this one object and nothing else.
@@ -115,15 +144,8 @@ impl Upload {
             .recipient
             .strip_prefix("age1")
             .is_some_and(|key| key.len() == 58 && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()));
-        let url = (self.url.starts_with("https://") || self.url.starts_with("http://"))
-            && self.url.len() <= 4096
-            && self.url.contains('?')
-            && self
-                .url
-                .bytes()
-                .all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'\\'));
         recipient
-            && url
+            && plain_url(&self.url)
             && (5..=128).contains(&self.part_mib)
             && (1..=MAX_PARTS).contains(&self.signatures.len())
             && self.signatures.iter().all(|signature| {
@@ -146,6 +168,12 @@ pub enum JobKind {
     RemovePhp,
     /// See [`JobWork::ChangePhp`].
     ChangePhp,
+    /// See [`JobWork::RestoreDatabase`].
+    RestoreDatabase,
+    /// See [`JobWork::SwitchDatabase`].
+    SwitchDatabase,
+    /// See [`JobWork::RemoveCopy`].
+    RemoveCopy,
     /// A word from a newer agent.
     #[serde(other)]
     Unknown,
@@ -167,6 +195,9 @@ impl JobWork {
             Self::InstallPhp { .. } => JobKind::InstallPhp,
             Self::RemovePhp { .. } => JobKind::RemovePhp,
             Self::ChangePhp { .. } => JobKind::ChangePhp,
+            Self::RestoreDatabase { .. } => JobKind::RestoreDatabase,
+            Self::SwitchDatabase { .. } => JobKind::SwitchDatabase,
+            Self::RemoveCopy { .. } => JobKind::RemoveCopy,
         }
     }
 }
@@ -189,6 +220,20 @@ impl JobLimits {
     pub const STREAMED_DUMP: Self = Self {
         seconds: 6 * 60 * 60,
         memory_mib: 512,
+        file_mib: 1,
+    };
+
+    /// For a restore, which is streamed too. The file holds the list of what to restore.
+    pub const RESTORE: Self = Self {
+        seconds: 12 * 60 * 60,
+        memory_mib: 768,
+        file_mib: 32,
+    };
+
+    /// For a switch or a removal of a database.
+    pub const DATABASE: Self = Self {
+        seconds: 10 * 60,
+        memory_mib: 256,
         file_mib: 1,
     };
 
@@ -221,6 +266,25 @@ impl JobRequest {
                 health_path,
                 version: _,
             } => *site > 0 && crate::database::valid_owner(owner) && validate_health_path(health_path).is_ok(),
+            JobWork::RestoreDatabase {
+                database,
+                download,
+                keep_as,
+            } => {
+                identity(database)
+                    && download.valid()
+                    && keep_as.as_ref().is_none_or(|name| is_copy_name(name, &database.name))
+            }
+            JobWork::SwitchDatabase {
+                database,
+                copy,
+                keep_as,
+            } => {
+                identity(database)
+                    && copy != keep_as
+                    && [copy, keep_as].iter().all(|name| is_copy_name(name, &database.name))
+            }
+            JobWork::RemoveCopy { database, copy } => identity(database) && is_copy_name(copy, &database.name),
         };
         // A limit that is reached while dpkg works leaves apt broken.
         let work = work
@@ -290,6 +354,18 @@ pub enum JobStep {
     RestartingWorkers,
     /// Putting the site back on its old version.
     Restoring,
+    /// Reading the start of the backup, which says what is in it, and looking for room.
+    ReadingBackup,
+    /// Reading the backup from storage into the new database.
+    RestoringData,
+    /// All data is in. PostgreSQL builds the indexes and checks the keys.
+    BuildingIndexes,
+    /// Counting tables and rows in the new database.
+    CountingRows,
+    /// Closing the app's connections and changing the names.
+    SwitchingDatabase,
+    /// Removing a copy.
+    RemovingDatabase,
     /// A word from a newer agent.
     #[serde(other)]
     Unknown,
@@ -341,6 +417,33 @@ pub enum JobProblem {
     UploadFailed,
     /// The backup needs more parts than the panel signed.
     TooLarge,
+    /// Storage does not give the backup, and will say so again.
+    DownloadRefused,
+    /// Storage could not be reached or broke off, also after several tries.
+    DownloadFailed,
+    /// The file is cut off or was changed.
+    BackupDamaged,
+    /// The key does not open the file.
+    BackupKey,
+    /// The backup comes from a newer PostgreSQL than the server has.
+    OlderPostgres,
+    /// See [`JobStatus::missing`]: the server does not have these PostgreSQL extensions.
+    MissingDatabaseExtensions,
+    /// See [`JobStatus::missing`]: only a superuser may add these PostgreSQL extensions, and the site's
+    /// database does not have them.
+    ExtensionsNotAllowed,
+    /// See [`JobStatus::space`].
+    DiskSpace,
+    /// `pg_restore` ended with an error.
+    RestoreFailed,
+    /// The new database does not have what the backup lists.
+    RestoreIncomplete,
+    /// The databases could not change names. Nothing was changed.
+    SwitchFailed,
+    /// The copy is not on the server, or not Sokmo's.
+    CopyMissing,
+    /// PostgreSQL did not remove the copy.
+    RemoveFailed,
     /// It reached [`JobLimits::seconds`].
     TimeLimit,
     /// It reached [`JobLimits::memory_mib`].
@@ -395,6 +498,35 @@ impl JobProblem {
             Self::UploadRefused => "The storage service refused the upload. Test the storage connection.",
             Self::UploadFailed => "The server could not send the backup to storage, also after several tries.",
             Self::TooLarge => "The database grew too much during the backup. Try again.",
+            Self::DownloadRefused => {
+                "The storage service did not give the backup. Check that the file is still in the bucket, and test \
+                 the storage connection."
+            }
+            Self::DownloadFailed => "The server could not read the backup from storage, also after several tries.",
+            Self::BackupDamaged => {
+                "The backup file is damaged or cut off, so it cannot be restored. Choose another one."
+            }
+            Self::BackupKey => "The backup was made with another key, so this one does not open it.",
+            Self::OlderPostgres => {
+                "The backup comes from a newer PostgreSQL than this server has. Restore it on a newer server."
+            }
+            Self::MissingDatabaseExtensions => {
+                "The backup needs PostgreSQL extensions that this server does not have. Install them, then try again."
+            }
+            Self::ExtensionsNotAllowed => {
+                "The backup needs PostgreSQL extensions that only a superuser may add. Add them to the site's \
+                 database first, then try again."
+            }
+            Self::DiskSpace => "The server does not have enough free disk space for a second copy of the database.",
+            Self::RestoreFailed => {
+                "PostgreSQL refused a part of the backup. Its log, in /var/log/postgresql on the server, says which."
+            }
+            Self::RestoreIncomplete => "The new database does not have every table of the backup, so it was removed.",
+            Self::SwitchFailed => {
+                "The database was busy the whole time, so nothing was changed. Try again in a quieter moment."
+            }
+            Self::CopyMissing => "This copy of the database is no longer on the server.",
+            Self::RemoveFailed => "PostgreSQL could not remove the copy. Try again.",
             Self::TimeLimit => "It took longer than its time limit.",
             Self::MemoryLimit => "It needed more memory than its limit.",
             Self::Interrupted => "It was cut off, for example by a server restart.",
@@ -428,7 +560,8 @@ pub struct JobStatus {
     pub updated_at: u64,
     /// Set once the state is final.
     pub finished_at: Option<u64>,
-    /// The size of the compressed dump so far. For a backup, what storage has accepted so far.
+    /// The size of the compressed dump so far. For a backup, what storage has accepted so far. For a
+    /// restore, what was read from storage so far.
     pub bytes: u64,
     /// The major version of the PostgreSQL that made the dump. It restores into this one or newer.
     #[serde(default)]
@@ -436,7 +569,8 @@ pub struct JobStatus {
     /// Set when the job failed.
     pub problem: Option<JobProblem>,
     /// The PHP extensions the release needs and the server does not have, such as `gmp`. The app can
-    /// choose these words, so there are at most [`crate::laravel_php::MAX_MISSING`] short names.
+    /// choose these words, so there are at most [`crate::laravel_php::MAX_MISSING`] short names. For a
+    /// restore, PostgreSQL extensions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing: Vec<String>,
     /// What the health page answered last when it was not `200`. `None` when there was no answer.
@@ -445,6 +579,12 @@ pub struct JobStatus {
     /// After a change of PHP version: what still ran on the old one when the job ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub old_php: Option<OldPhp>,
+    /// What a restore made. The panel shows it before a person switches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restored: Option<Restored>,
+    /// Set with [`JobProblem::DiskSpace`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<Space>,
 }
 
 /// How many processes of a site run on the PHP version it had before. None of them is wrong: they
@@ -698,7 +838,7 @@ mod tests {
         // Nothing new is said about work that an older panel started.
         let said = serde_json::to_string(&status).unwrap();
         assert!(
-            ["missing", "health", "old_php"]
+            ["missing", "health", "old_php", "restored", "space"]
                 .iter()
                 .all(|field| !said.contains(field))
         );
@@ -768,6 +908,53 @@ mod tests {
     }
 
     #[test]
+    fn a_restore_names_only_copies_of_its_own_database() {
+        let start = |work: JobWork| {
+            start(&JobRequest {
+                work,
+                limits: JobLimits::RESTORE,
+                ..request()
+            })
+        };
+        let restore = |keep_as: Option<&str>, url: &str| {
+            start(JobWork::RestoreDatabase {
+                database: database(),
+                download: Download {
+                    url: url.into(),
+                    bytes: 1,
+                    file_key: "0a".repeat(16),
+                },
+                keep_as: keep_as.map(Into::into),
+            })
+        };
+        let (url, name) = ("https://s3.example.com/a?b", "shop_restored_20261223_040506");
+        let command = restore(Some(name), url).unwrap();
+        assert!(!command.display.contains("shop") && !command.script.contains("0a0a"));
+        assert!(restore(None, url).is_ok());
+        assert!(restore(Some("shop"), url).is_err() && restore(Some("blog"), url).is_err());
+        assert!(restore(Some(name), "https://s3.example.com/a?b\"").is_err());
+
+        let switch = |copy: &str, keep_as: &str| {
+            start(JobWork::SwitchDatabase {
+                database: database(),
+                copy: copy.into(),
+                keep_as: keep_as.into(),
+            })
+        };
+        let before = "shop_before_20261223_040507";
+        assert!(switch(name, before).is_ok() && switch(before, name).is_ok());
+        assert!(switch(name, name).is_err() && switch("shop", before).is_err() && switch(name, "postgres").is_err());
+
+        let remove = |copy: &str| {
+            start(JobWork::RemoveCopy {
+                database: database(),
+                copy: copy.into(),
+            })
+        };
+        assert!(remove(before).is_ok() && remove("shop").is_err() && remove("blog_before_20261223_040507").is_err());
+    }
+
+    #[test]
     fn answers_survive_the_trip_and_other_output_is_refused() {
         let status = JobStatus {
             id: ID.into(),
@@ -783,6 +970,12 @@ mod tests {
             missing: vec!["gmp".into()],
             health: Some(500),
             old_php: None,
+            restored: Some(Restored {
+                tables: 1,
+                rows: 2,
+                bytes: 3,
+            }),
+            space: Some(Space { needed: 2, free: 1 }),
         };
         for answer in [
             JobAnswer::Job(status),

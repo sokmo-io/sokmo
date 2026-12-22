@@ -2,6 +2,7 @@
 
 use sokmo_engine::RemoteCommand;
 use sokmo_engine::job::{self, JOB_AGENT, JobAnswer, JobLimits, JobRequest, JobWork, Upload};
+use sokmo_engine::restore::Download;
 
 use super::{commands, remote::Connection};
 use crate::models::Site;
@@ -27,6 +28,44 @@ pub fn back_up(site: &Site, upload: Upload) -> JobRequest {
             upload,
         },
         limits: JobLimits::STREAMED_DUMP,
+    }
+}
+
+/// A new job that restores a backup into a second database of the site.
+pub fn restore_database(site: &Site, download: Download, keep_as: &str) -> JobRequest {
+    JobRequest {
+        id: laravel::str::uuid7().to_string(),
+        work: JobWork::RestoreDatabase {
+            database: site.database_identity(),
+            download,
+            keep_as: Some(keep_as.to_owned()),
+        },
+        limits: JobLimits::RESTORE,
+    }
+}
+
+/// A new job that gives a copy the name of the site's database, and that one another name.
+pub fn switch_database(site: &Site, copy: &str, keep_as: &str) -> JobRequest {
+    JobRequest {
+        id: laravel::str::uuid7().to_string(),
+        work: JobWork::SwitchDatabase {
+            database: site.database_identity(),
+            copy: copy.to_owned(),
+            keep_as: keep_as.to_owned(),
+        },
+        limits: JobLimits::DATABASE,
+    }
+}
+
+/// A new job that removes a copy of the site's database.
+pub fn remove_copy(site: &Site, copy: &str) -> JobRequest {
+    JobRequest {
+        id: laravel::str::uuid7().to_string(),
+        work: JobWork::RemoveCopy {
+            database: site.database_identity(),
+            copy: copy.to_owned(),
+        },
+        limits: JobLimits::DATABASE,
     }
 }
 

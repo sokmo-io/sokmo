@@ -54,6 +54,7 @@ import type {
     BackupKey,
     BackupPlan,
     BackupSite,
+    Restore,
     BackupSummary,
     NewSitesPlan,
     OldServer,
@@ -480,7 +481,12 @@ export interface SiteBackups {
     plan: BackupPlan | null;
     /** No backup can run before this server is on the Sokmo agent. */
     needs_agent: OldServer | null;
+    /** The newest ones. */
     rows: Backup[];
+    /** How many there are in all. */
+    total: number;
+    /** The second database of the site, or why there is none. */
+    restore: Restore | null;
     /** The newest complete backup, also when it is too old for `rows`. */
     last_good: Backup | null;
     backup_key: BackupKey | null;

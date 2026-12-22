@@ -603,6 +603,8 @@ export interface Backup {
     created_at: Timestamp;
     started_at: Timestamp | null;
     finished_at: Timestamp | null;
+    /** When a restore of it last had every table. */
+    tested_at: Timestamp | null;
 }
 
 export type BackupEvery = 'off' | 'daily' | 'six_hours';
@@ -650,6 +652,57 @@ export interface BackupSummary {
     next_run_at: Timestamp | null;
     /** What all good backups take. Null where nobody counted. */
     stored_bytes: number | null;
+}
+
+export type RestoreStatus =
+    | 'queued'
+    | 'restoring'
+    | 'ready'
+    | 'switching'
+    | 'live'
+    | 'returning'
+    | 'removing'
+    | 'removed'
+    | 'failed'
+    | 'stopped';
+
+export interface RestoreLine {
+    at: Timestamp;
+    tone: 'step' | 'good' | 'bad';
+    text: string;
+}
+
+/** A backup restored beside the site's database. */
+export interface Restore {
+    id: PublicId;
+    status: RestoreStatus;
+    actor: string;
+    /** Null once the backup is deleted. */
+    backup_id: string | null;
+    backup_at: Timestamp;
+    backup_bytes: number;
+    /** The name that the site uses, before and after a switch. */
+    database: string;
+    restored_name: string;
+    /** The site's own database, while the site uses the restored one. */
+    kept_name: string | null;
+    log: RestoreLine[];
+    /** How much of the backup was read. */
+    bytes: number | null;
+    tables: number | null;
+    rows: number | null;
+    restored_bytes: number | null;
+    /** The site's own database when the restore began. */
+    live_tables: number | null;
+    live_bytes: number | null;
+    error: string | null;
+    /** The server has not got the current job yet. */
+    waiting: boolean;
+    /** Good deploys after the backup. */
+    deploys_since: number;
+    created_at: Timestamp;
+    switched_at: Timestamp | null;
+    finished_at: Timestamp | null;
 }
 
 /** The schedule that new sites get by themselves. */

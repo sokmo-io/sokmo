@@ -34,6 +34,7 @@ pub mod passkeys;
 pub mod project_hints;
 pub mod projects;
 pub mod remembered_devices;
+pub mod restores;
 pub mod search;
 pub mod server_agents;
 pub mod server_host_keys;

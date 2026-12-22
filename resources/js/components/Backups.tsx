@@ -1,6 +1,7 @@
 import { HttpResponseError } from '@inertiajs/core';
 import { Link, router } from '@inertiajs/react';
-import { Fragment, useState } from 'react';
+import { Fragment, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 
 import { ActionBar } from '@/components/ActionBar';
 import { StatusPill } from '@/components/Badge';
@@ -12,6 +13,7 @@ import { CommandBox } from '@/components/CommandBox';
 import { Dialog } from '@/components/Dialog';
 import { FormAlert } from '@/components/FormAlert';
 import { Menu, type MenuItem } from '@/components/Menu';
+import { RestoreStartDialog, useShown } from '@/components/Restore';
 import { StatusChip } from '@/components/SettingsNav';
 import { Time } from '@/components/Time';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -222,27 +224,55 @@ interface BackupListProps {
     showSite?: boolean;
     canStop: boolean;
     canManage: boolean;
+    /** Why no restore can start now. */
+    restoreBlocked?: string;
 }
 
-export function BackupList({ backups, showSite = false, canStop, canManage }: BackupListProps) {
+/** Up to this many rows are there at once. The newest matter most. */
+const FEW = 10;
+
+export function BackupList({ backups, showSite = false, canStop, canManage, restoreBlocked }: BackupListProps) {
+    const [starting, setStarting] = useState<Backup | null>(null);
     const [restoring, setRestoring] = useState<Backup | null>(null);
+    const [whole, setWhole] = useState(false);
+    const list = useRef<HTMLOListElement>(null);
+    const short = !showSite && !whole && backups.length > FEW;
+    // The one most people want has its own button. The others have it in their menu.
+    const newest = showSite ? undefined : backups.find((backup) => backup.status === 'succeeded')?.id;
     const [deleting, setDeleting] = useState<Backup | null>(null);
+
+    function showAll() {
+        flushSync(() => setWhole(true));
+        // The button is gone, so the keyboard goes on at the first new row.
+        list.current?.children[FEW]?.querySelector<HTMLElement>('button')?.focus({ preventScroll: true });
+    }
 
     return (
         <>
-            <ol className="flex flex-col divide-y divide-line-muted">
-                {backups.map((backup) => (
+            <ol ref={list} className="flex flex-col divide-y divide-line-muted">
+                {(short ? backups.slice(0, FEW) : backups).map((backup) => (
                     <BackupRow
                         key={backup.id}
                         backup={backup}
                         showSite={showSite}
                         canStop={canStop}
                         canManage={canManage}
+                        newest={backup.id === newest}
+                        restoreBlocked={restoreBlocked}
+                        onStart={() => setStarting(backup)}
                         onRestore={() => setRestoring(backup)}
                         onDelete={() => setDeleting(backup)}
                     />
                 ))}
             </ol>
+            {short && (
+                <div className="border-t border-line px-4 py-2">
+                    <Button size="sm" variant="invisible" onClick={showAll}>
+                        Show {plural(backups.length - FEW, 'more backup')}
+                    </Button>
+                </div>
+            )}
+            <RestoreStartDialog backup={starting} onClose={() => setStarting(null)} />
             <RestoreDialog backup={restoring} onClose={() => setRestoring(null)} />
             <DeleteDialog backup={deleting} onClose={() => setDeleting(null)} />
         </>
@@ -254,6 +284,9 @@ function BackupRow({
     showSite,
     canStop,
     canManage,
+    newest,
+    restoreBlocked,
+    onStart,
     onRestore,
     onDelete,
 }: {
@@ -261,6 +294,9 @@ function BackupRow({
     showSite: boolean;
     canStop: boolean;
     canManage: boolean;
+    newest: boolean;
+    restoreBlocked?: string;
+    onStart: () => void;
     onRestore: () => void;
     onDelete: () => void;
 }) {
@@ -300,7 +336,18 @@ function BackupRow({
         });
     }
 
+    const restorable = saved && canManage && backup.storage !== null && backup.site_id !== null;
     const items: MenuItem[] = [
+        ...(restorable
+            ? [
+                  {
+                      label: 'Restore',
+                      detail: restoreBlocked ?? 'Into a new database first',
+                      onSelect: onStart,
+                      disabled: restoreBlocked !== undefined,
+                  },
+              ]
+            : []),
         ...(saved && canManage && backup.storage
             ? [{ label: 'Download', detail: 'The encrypted file', onSelect: download, disabled: busy !== null }]
             : []),
@@ -353,8 +400,24 @@ function BackupRow({
                 </div>
                 <div className="ml-auto flex items-center gap-2">
                     {showSite && <Time at={at} className="text-[11.5px] text-fg-muted" />}
-                    {saved && <StatusChip tone="muted">not tested</StatusChip>}
+                    {saved && (
+                        <StatusChip tone={backup.tested_at ? 'ok' : 'muted'}>
+                            {backup.tested_at ? 'tested' : 'not tested'}
+                        </StatusChip>
+                    )}
                     <StatusPill tone={look.tone}>{look.label}</StatusPill>
+                    {newest && restorable && (
+                        <Button
+                            size="sm"
+                            variant="default"
+                            aria-haspopup="dialog"
+                            disabled={restoreBlocked !== undefined}
+                            title={restoreBlocked}
+                            onClick={onStart}
+                        >
+                            Restore
+                        </Button>
+                    )}
                     {active && canStop && (
                         <Button
                             size="sm"
@@ -388,13 +451,6 @@ function BackupRow({
             <FormAlert messages={[error]} />
         </li>
     );
-}
-
-/** Keeps what a dialog shows until it has closed. */
-function useShown(backup: Backup | null): Backup | null {
-    const [shown, setShown] = useState(backup);
-    if (backup && backup !== shown) setShown(backup);
-    return backup ?? shown;
 }
 
 const plain = /^[\w.-]+$/;
