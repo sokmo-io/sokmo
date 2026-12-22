@@ -137,6 +137,17 @@ const verbs: Record<string, Verb> = {
     'digitalocean.connect': verb('connected', 'connect'),
     'digitalocean.replace': verb('replaced the token of', 'replace the token of'),
     'digitalocean.remove': verb('removed the token of', 'remove the token of'),
+    'status_page.create': verb('created the status page', 'create the status page'),
+    'status_page.update': verb('changed the status page', 'change the status page'),
+    'status_page.publish': verb('published the status page', 'publish the status page'),
+    'status_page.unpublish': verb('unpublished the status page', 'unpublish the status page'),
+    'status_page.delete': verb('deleted the status page', 'delete the status page'),
+    'incident.open': verb('opened an incident on', 'open an incident on'),
+    'incident.note': verb('added a note to an incident on', 'add a note to an incident on'),
+    'incident.note.edit': verb('changed a note on an incident on', 'change a note on an incident on'),
+    'incident.edit': verb('renamed an incident on', 'rename an incident on'),
+    'incident.close': verb('resolved an incident on', 'resolve an incident on'),
+    'incident.delete': verb('deleted an incident on', 'delete an incident on'),
     'storage.create': verb('added the storage connection', 'add the storage connection'),
     'storage.update': verb('changed the storage connection', 'change the storage connection'),
     'storage.delete': verb('removed the storage connection', 'remove the storage connection'),
@@ -229,7 +240,7 @@ function readableTarget(target: string | null | undefined): string {
 function sentence(entry: AuditEntry): string {
     if (entry.action === 'login' && entry.meta?.method === 'passkey') return 'signed in with a passkey.';
     if (entry.action === 'oauth.grant') {
-        return `connected ${entry.target} with ${entry.meta?.grant_scope} access via ${entry.meta?.redirect_host}.`;
+        return `allowed ${entry.target} with ${entry.meta?.grant_scope} access via ${entry.meta?.redirect_host}.`;
     }
     if (entry.action === 'oauth.refresh_reuse') {
         return `blocked a reused refresh token for ${entry.target} and disconnected the app.`;
@@ -334,6 +345,7 @@ const targetPaths: Record<string, string> = {
     site: '/sites/',
     server: '/servers/',
     deployment: '/deployments/',
+    status_page: '/status-pages/',
 };
 
 /** Where a row leads: the backend's URL, else its target type and id, else a site of that domain. */
@@ -610,7 +622,7 @@ export default function AuditIndex({ entries, next_page, activity: counts }: Aud
                                     <section key={day.key} aria-labelledby={`day-${day.key}`} className="flex flex-col">
                                         <h2
                                             id={`day-${day.key}`}
-                                            className="sticky top-[52px] max-lg:top-[var(--header-height)] z-10 -mx-2 flex items-center justify-between rounded-t-lg bg-panel px-4 pt-3.5 pb-1.5"
+                                            className="sticky top-[52px] max-lg:top-[var(--stuck-top)] max-lg:[@media(height<30rem)]:static z-10 -mx-2 flex items-center justify-between rounded-t-lg bg-panel px-4 pt-3.5 pb-1.5"
                                         >
                                             <span className="lbl">{day.label}</span>
                                             <span className="lbl num tracking-normal normal-case">

@@ -1,0 +1,55 @@
+# Checking the layout
+
+The panel has to work from a 320 px phone to a wide desktop, with a finger and with a mouse, and when a page is zoomed
+to 400%. `scripts/responsive/check.mjs` opens every page at 13 sizes and lists what is wrong. Run it after a change to a
+shared component, a table or the app shell.
+
+## Run it
+
+You need [agent-browser](https://github.com/vercel-labs/agent-browser) on your PATH and a panel with its own throwaway
+database. Never point it at a panel you use: it signs in, and opens every menu and dialog. It never confirms one.
+
+```bash
+createdb sokmo_layout
+export DATABASE_URL=postgres://127.0.0.1/sokmo_layout APP_URL=http://localhost:8020 SOKMO_REQUIRE_TWO_FACTOR=false
+npx vp build
+cargo run -- migrate --seed
+psql sokmo_layout -f scripts/responsive/long-values.sql   # long names, IPv6, 40 sites, a failed server; run it once
+cargo run -- serve --port 8020
+node scripts/responsive/check.mjs http://localhost:8020   # in a second terminal
+dropdb sokmo_layout                                       # when you are done
+```
+
+It opens two browsers. With `--browsers 4` it takes about five minutes. For one page or size: `--page sites --view 320,1440`. `--shots folder`
+saves a picture of each state and `--json file` the full list. A new page of the panel needs a line in
+`scripts/responsive/pages.mjs`.
+
+## What it reports
+
+| Kind | Meaning |
+|---|---|
+| `sideways` | The page scrolls sideways. **Fails the run.** |
+| `past-edge` | A box runs past the edge of the screen. **Fails the run.** |
+| `broken` | The page did not open. **Fails the run.** |
+| `clipped`, `short` | Text is cut off, or ends in an ellipsis with no title to read the rest |
+| `long-line` | Running text has more than about 90 characters on a line |
+| `overlap`, `covered` | Two controls lie on each other, or something covers a control |
+| `off-screen`, `bars` | A menu or dialog leaves the screen, or fixed bars take over 40% of its height |
+| `target` | A finger has less than 44 px to hit, counted by where a tap really lands |
+| `small-text` | A field has text under 16 px, so Safari zooms in |
+| `hover-only` | A control shows only when a mouse is over it |
+
+Two controls are small on purpose and are skipped: the line numbers of a log, which keep the height of a line, and the
+six digits of a sign-in code, which share the width of a phone.
+
+## The rules behind it
+
+- Below 1024 px, and on any screen that can be touched, controls are 44 px. A small control keeps its look and gets an
+  invisible box around it: add `tap-compact`. The rules are at the end of `resources/css/app.css`.
+- `pointer-coarse:` in this project means *any* pointer is a finger, so it also covers a laptop with a touch screen.
+- What shows on hover must also be there without a mouse: visible, or in a menu.
+- A card that sits in columns of different widths asks for its own width (`@container`), not the window's.
+- Running text gets `prose-width`, about 75 characters on a line.
+- On a low screen, such as a phone on its side, only the tabs stay in place.
+
+It runs in Chrome with an emulated finger. It does not replace a look at a real phone or at Safari.

@@ -6,12 +6,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-sed -e '/^main "\$@"$/d' -e "s|/etc/systemd/system|$work/units|g" -e "s|/etc/cron.d|$work/cron|g" ops/install.sh > "$work/installer"
+sed -e "s|/etc/systemd/system|$work/units|g" -e "s|/etc/cron.d|$work/cron|g" -e "s|/etc/needrestart|$work/needrestart|g" \
+    -e "s|/usr/local/lib|$work/lib|g" -e "s|/var/lib/sokmo-update|$work/update|g" ops/install.sh > "$work/installer"
 # shellcheck source=/dev/null
 source "$work/installer"
 : "${asset:?Installer must name the release archive}"
 
-mkdir "$work/units" "$work/cron"
+mkdir -p "$work"/{units,cron,needrestart/conf.d,staging}
 systemctl() { echo "$*" >> "$work/systemctl"; }
 install_services
 grep -Fxq 'daemon-reload' "$work/systemctl"
@@ -29,6 +30,40 @@ check_worker worker 'high --concurrency=2' 21900
 check_worker maintenance maintenance 21900
 check_worker background 'default,background --concurrency=8' 6900
 
+# The updater: its files, and the units that systemd starts for the panel. Needs GNU mv, which macOS lacks.
+if mv --version >/dev/null 2>&1; then
+    install() {
+        local args=()
+        while (($# > 0)); do
+            case $1 in -o | -g) shift 2 ;; *) args+=("$1"); shift ;; esac
+        done
+        command install "${args[@]}"
+    }
+    cp -R ops "$work/staging/ops"
+    # shellcheck disable=SC2034 # install_updater reads them
+    staging=$work/staging release=v0.1.0-000000000000
+    install_updater
+    unset -f install
+    cmp ops/install.sh "$work/lib/sokmo-update/current/install.sh"
+    cmp ops/update.sh "$work/lib/sokmo-update/current/update.sh"
+    grep -Fxq 'enable sokmo-update.socket sokmo-update-boot.service' "$work/systemctl"
+    grep -Fxq 'restart sokmo-update.socket' "$work/systemctl"
+    for line in 'ListenStream=/run/sokmo-update.sock' 'SocketUser=root' 'SocketGroup=sokmo-panel' 'SocketMode=0660' 'Accept=yes' 'MaxConnections=1'; do
+        grep -Fxq "$line" "$work/units/sokmo-update.socket"
+    done
+    updater=$work/lib/sokmo-update/current/update.sh
+    grep -Fxq "ExecStart=/bin/bash $updater request" "$work/units/sokmo-update@.service"
+    grep -Fxq "ExecStart=/bin/bash $updater run %i" "$work/units/sokmo-update-run@.service"
+    grep -Fxq "ExecStopPost=/bin/bash $updater finish %i" "$work/units/sokmo-update-run@.service"
+    grep -Fxq "ExecStart=/bin/bash $updater finish" "$work/units/sokmo-update-boot.service"
+    if command -v perl >/dev/null; then perl -c "$work/needrestart/conf.d/51-sokmo-update.conf" 2>/dev/null; fi
+    if command -v systemd-analyze >/dev/null; then
+        systemd-analyze verify --recursive-errors=no "$work/units/sokmo-update.socket" "$work/units/sokmo-update-boot.service" \
+            "$work/units/sokmo-update@.service:sokmo-update@1.service" \
+            "$work/units/sokmo-update-run@.service:sokmo-update-run@v0.2.0.service"
+    fi
+fi
+
 export GNUPGHOME="$work/gnupg"
 mkdir -m 700 "$GNUPGHOME"
 # release_keyring comes from the sourced installer; the test redefines it further down.
@@ -38,12 +73,13 @@ gpg --batch --dearmor < ops/provision/sokmo-archive-keyring.asc | cmp - "$work/p
 
 version=v0.1.0
 mkdir -p "$work"/stage/{public,resources/views,ops/provision} "$work/dist"
-touch "$work/stage/sokmo"
+touch "$work"/stage/{sokmo,ops/install.sh,ops/update.sh}
 tar -czf "$work/dist/$asset" -C "$work/stage" .
 (cd "$work/dist" && { echo "# Sokmo $version"; sha256sum "$asset"; } > SHA256SUMS)
 
 curl() {
-    cp "$work/dist/${6##*/}" "$5"
+    local url=${!#}
+    cp "$work/dist/${url##*/}" "${*: -2:1}"
 }
 
 refuse() {
@@ -70,7 +106,7 @@ refuse 'Invalid SHA256SUMS signature'
 release_keyring() { gpg --batch --export; }
 mkdir "$work/valid"
 download_release "$work/valid"
-[[ -f $work/valid/release/sokmo ]]
+[[ -f $work/valid/release/sokmo && -f $work/valid/ops/install.sh ]]
 version=v0.1.1 refuse 'different release'
 echo corrupt >> "$work/dist/$asset"
 refuse 'Checksum mismatch'

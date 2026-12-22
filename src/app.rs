@@ -19,6 +19,7 @@ pub fn configure() -> ApplicationBuilder {
             routing
                 .web(routes::web::routes)
                 .routes(routes::mcp::routes)
+                .routes(routes::status::routes)
                 .health("/up");
         })
         .with_errors(|errors, _| {

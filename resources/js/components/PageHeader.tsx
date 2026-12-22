@@ -80,10 +80,11 @@ function Crumbs({
                     {crumbs.map((crumb, index) => (
                         <li
                             key={`${crumb.label}-${index}`}
-                            className="flex min-w-0 items-center gap-1 [overflow-wrap:anywhere]"
+                            // Finger-sized links leave no room for the whole path here: ← goes to the parent.
+                            className="flex min-w-0 items-center gap-1 [overflow-wrap:anywhere] pointer-coarse:has-[a]:min-w-11 max-xl:pointer-coarse:not-last:hidden"
                         >
                             {index > 0 && (
-                                <span aria-hidden="true" className="mr-1 text-line-strong">
+                                <span aria-hidden="true" className="mr-1 text-line-strong max-xl:pointer-coarse:hidden">
                                     /
                                 </span>
                             )}
@@ -91,7 +92,7 @@ function Crumbs({
                                 <Link
                                     href={crumb.href}
                                     title={crumb.label}
-                                    className="-mx-1 truncate rounded-sm px-1 py-1 hover:text-fg hover:underline hover:decoration-line-strong hover:underline-offset-4"
+                                    className="-mx-1 content-center truncate rounded-sm px-1 py-1 hover:text-fg hover:underline hover:decoration-line-strong hover:underline-offset-4"
                                 >
                                     {crumb.label}
                                 </Link>
@@ -157,7 +158,7 @@ export function PageHeader({
                     <div
                         className={cn(
                             'flex min-w-0 items-center gap-x-2.5 gap-y-1.5',
-                            !truncateTitle && 'flex-wrap',
+                            truncateTitle ? 'max-sm:flex-wrap' : 'flex-wrap',
                             compact && 'max-lg:sr-only',
                         )}
                     >

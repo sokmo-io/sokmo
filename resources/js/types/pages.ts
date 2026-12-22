@@ -33,6 +33,10 @@ import type {
     SiteRow,
     SiteStatus,
     SiteUnit,
+    SiteIncident,
+    StatusPageDetail,
+    StatusPageRow,
+    StatusSiteOption,
     StorageConnection,
     StorageOption,
     Timestamp,
@@ -333,7 +337,13 @@ export interface ConnectedApp {
     scope: TokenScope;
     workspace: string;
     signed_in_by: string;
+    /** The person looking is the one who allowed it. Only they see `waiting` and `expired`. */
+    mine: boolean;
+    /** Allowed and not back for its key yet, too late for it, or connected. */
+    state: 'waiting' | 'expired' | 'connected';
     last_used_at: Timestamp | null;
+    /** What to ask first; empty after the app's first tool call. */
+    examples: string[];
 }
 
 export interface SiteChoice {
@@ -436,6 +446,25 @@ export interface StorageIndexPageProps {
     connections: StorageConnection[];
     /** Owners and admins add, change, test and remove connections; everyone else reads. */
     can_manage: boolean;
+}
+
+export interface StatusPagesIndexPageProps {
+    pages: StatusPageRow[];
+    can_manage: boolean;
+    has_sites: boolean;
+}
+
+export interface StatusPageFormProps {
+    /** The address before the slug, such as "https://panel.example.com/status/". */
+    address: string;
+    sites: StatusSiteOption[];
+}
+
+export interface StatusPagesShowPageProps {
+    page: StatusPageDetail;
+    incidents: SiteIncident[];
+    can_manage: boolean;
+    can_deploy: boolean;
 }
 
 export interface NotificationsIndexPageProps {

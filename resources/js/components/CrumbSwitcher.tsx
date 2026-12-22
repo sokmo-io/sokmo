@@ -2,6 +2,7 @@ import { router } from '@inertiajs/react';
 import { ChevronDown } from '@/components/icons';
 import { useEffect, useId, useRef, useState } from 'react';
 
+import { useSurface } from '@/hooks/useSurface';
 import { cn } from '@/lib/cn';
 import type { Tone } from '@/lib/status';
 
@@ -34,6 +35,7 @@ export function CrumbSwitcher({
     const [active, setActive] = useState(0);
     const buttonRef = useRef<HTMLButtonElement>(null);
     const boxRef = useRef<HTMLDivElement>(null);
+    const inputRef = useRef<HTMLInputElement>(null);
     const listId = useId();
 
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
@@ -46,6 +48,7 @@ export function CrumbSwitcher({
         if (!open) {
             return;
         }
+        inputRef.current?.focus();
         const onDown = (event: PointerEvent) => {
             if (!boxRef.current?.contains(event.target as Node) && !buttonRef.current?.contains(event.target as Node)) {
                 setOpen(false);
@@ -57,9 +60,103 @@ export function CrumbSwitcher({
 
     function close() {
         setOpen(false);
-        setQuery('');
         buttonRef.current?.focus();
     }
+
+    const list = useSurface(
+        boxRef,
+        open && (
+            <div
+                ref={boxRef}
+                className="ui-popover max-lg:fixed max-lg:inset-x-4 max-lg:top-[calc(var(--stuck-top)+0.5rem)] max-lg:w-auto lg:absolute lg:top-[calc(100%+4px)] lg:left-0 z-40 flex w-[min(280px,calc(100vw-2rem))] flex-col rounded-lg border border-line-strong bg-overlay shadow-[0_8px_24px_-6px_var(--s-shadow-strong)]"
+                onKeyDown={(event) => {
+                    if (event.key === 'Escape') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        close();
+                    } else if (event.key === 'Tab') {
+                        // Tab goes on from the ▾, not from the end of a list that closes.
+                        close();
+                    }
+                }}
+            >
+                <input
+                    ref={inputRef}
+                    role="combobox"
+                    aria-expanded="true"
+                    aria-controls={listId}
+                    aria-activedescendant={shown[at] ? `${listId}-${at}` : undefined}
+                    aria-label={placeholder}
+                    placeholder={placeholder}
+                    value={query}
+                    onChange={(event) => {
+                        setQuery(event.target.value);
+                        setActive(0);
+                    }}
+                    onKeyDown={(event) => {
+                        if (event.key === 'ArrowDown') {
+                            event.preventDefault();
+                            setActive((at + 1) % Math.max(shown.length, 1));
+                        } else if (event.key === 'ArrowUp') {
+                            event.preventDefault();
+                            setActive((at - 1 + shown.length) % Math.max(shown.length, 1));
+                        } else if (event.key === 'Enter' && shown[at]) {
+                            event.preventDefault();
+                            close();
+                            router.visit(shown[at].href);
+                        }
+                    }}
+                    className="h-9 rounded-t-lg border-b border-line bg-transparent px-3 text-base outline-none placeholder:text-fg-subtle focus-visible:shadow-[inset_0_-1px_0_var(--color-accent-line)] sm:text-[12.5px]"
+                />
+                <div
+                    id={listId}
+                    role="listbox"
+                    aria-label={label}
+                    className="max-h-72 overflow-y-auto p-1 max-lg:max-h-[min(18rem,calc(100dvh-var(--stuck-top)-var(--tabs-height)-4.5rem))]"
+                >
+                    {shown.length === 0 && <p className="px-2.5 py-2 text-[12px] text-fg-muted">No match.</p>}
+                    {shown.map((item, index) => (
+                        <div
+                            key={item.href}
+                            id={`${listId}-${index}`}
+                            role="option"
+                            aria-selected={index === at}
+                            aria-current={item.current || undefined}
+                            onMouseMove={() => setActive(index)}
+                            onClick={() => {
+                                close();
+                                router.visit(item.href);
+                            }}
+                            className={cn(
+                                'flex min-h-8 cursor-pointer items-center gap-2 rounded-md px-2.5 py-1',
+                                index === at && 'bg-selected shadow-[inset_2px_0_0_var(--color-accent-fg)]',
+                            )}
+                        >
+                            {item.tone && <StatusMark tone={item.tone} size={8} pulse={false} />}
+                            <span
+                                title={item.label}
+                                className={cn(
+                                    'min-w-0 flex-1 truncate font-mono text-[12px]',
+                                    item.current ? 'font-medium text-fg' : 'text-fg',
+                                )}
+                            >
+                                {item.label}
+                            </span>
+                            {item.hint && (
+                                <span
+                                    title={item.hint}
+                                    className="max-w-[55%] truncate font-mono text-[10.5px] text-fg-subtle"
+                                >
+                                    {item.hint}
+                                </span>
+                            )}
+                        </div>
+                    ))}
+                </div>
+            </div>
+        ),
+        buttonRef,
+    );
 
     return (
         <span className="relative inline-flex">
@@ -71,6 +168,7 @@ export function CrumbSwitcher({
                 aria-label={label}
                 title={label}
                 onClick={() => {
+                    setQuery('');
                     setActive(
                         Math.max(
                             0,
@@ -83,91 +181,7 @@ export function CrumbSwitcher({
             >
                 <ChevronDown size={13} strokeWidth={2} aria-hidden="true" />
             </button>
-            {open && (
-                <div
-                    ref={boxRef}
-                    className="ui-popover origin-top-left max-lg:fixed max-lg:inset-x-4 max-lg:top-[calc(var(--header-height)+0.5rem)] max-lg:w-auto lg:absolute lg:top-[calc(100%+4px)] lg:left-0 z-40 flex w-[min(280px,calc(100vw-2rem))] flex-col rounded-lg border border-line-strong bg-overlay shadow-[0_8px_24px_-6px_var(--s-shadow-strong)]"
-                    onKeyDown={(event) => {
-                        if (event.key === 'Escape') {
-                            event.preventDefault();
-                            event.stopPropagation();
-                            close();
-                        } else if (event.key === 'Tab') {
-                            // Tab goes on from the ▾, not from the end of a list that closes.
-                            close();
-                        }
-                    }}
-                >
-                    <input
-                        autoFocus
-                        role="combobox"
-                        aria-expanded="true"
-                        aria-controls={listId}
-                        aria-activedescendant={shown[at] ? `${listId}-${at}` : undefined}
-                        aria-label={placeholder}
-                        placeholder={placeholder}
-                        value={query}
-                        onChange={(event) => {
-                            setQuery(event.target.value);
-                            setActive(0);
-                        }}
-                        onKeyDown={(event) => {
-                            if (event.key === 'ArrowDown') {
-                                event.preventDefault();
-                                setActive((at + 1) % Math.max(shown.length, 1));
-                            } else if (event.key === 'ArrowUp') {
-                                event.preventDefault();
-                                setActive((at - 1 + shown.length) % Math.max(shown.length, 1));
-                            } else if (event.key === 'Enter' && shown[at]) {
-                                event.preventDefault();
-                                setOpen(false);
-                                router.visit(shown[at].href);
-                            }
-                        }}
-                        className="h-9 rounded-t-lg border-b border-line bg-transparent px-3 text-base outline-none placeholder:text-fg-subtle focus-visible:shadow-[inset_0_-1px_0_var(--color-accent-line)] sm:text-[12.5px]"
-                    />
-                    <div id={listId} role="listbox" aria-label={label} className="max-h-72 overflow-y-auto p-1">
-                        {shown.length === 0 && <p className="px-2.5 py-2 text-[12px] text-fg-muted">No match.</p>}
-                        {shown.map((item, index) => (
-                            <div
-                                key={item.href}
-                                id={`${listId}-${index}`}
-                                role="option"
-                                aria-selected={index === at}
-                                aria-current={item.current || undefined}
-                                onMouseMove={() => setActive(index)}
-                                onClick={() => {
-                                    setOpen(false);
-                                    router.visit(item.href);
-                                }}
-                                className={cn(
-                                    'flex min-h-8 cursor-pointer items-center gap-2 rounded-md px-2.5 py-1',
-                                    index === at && 'bg-selected shadow-[inset_2px_0_0_var(--color-accent-fg)]',
-                                )}
-                            >
-                                {item.tone && <StatusMark tone={item.tone} size={8} pulse={false} />}
-                                <span
-                                    title={item.label}
-                                    className={cn(
-                                        'min-w-0 flex-1 truncate font-mono text-[12px]',
-                                        item.current ? 'font-medium text-fg' : 'text-fg',
-                                    )}
-                                >
-                                    {item.label}
-                                </span>
-                                {item.hint && (
-                                    <span
-                                        title={item.hint}
-                                        className="max-w-[55%] truncate font-mono text-[10.5px] text-fg-subtle"
-                                    >
-                                        {item.hint}
-                                    </span>
-                                )}
-                            </div>
-                        ))}
-                    </div>
-                </div>
-            )}
+            {list}
         </span>
     );
 }

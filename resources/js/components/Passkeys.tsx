@@ -16,7 +16,13 @@ const path = '/settings/security/passkeys';
 
 export function Passkeys({ keys, keepLast }: { keys: SavedPasskey[]; keepLast: boolean }) {
     const supported = usePasskeySupport();
-    const [action, setAction] = useState<Action>();
+    // Each opening gets a new id, so its form starts fresh while the last one may still be closing.
+    const [dialog, setDialog] = useState<{ id: number; open: boolean; action: Action }>({
+        id: 0,
+        open: false,
+        action: { mode: 'add' },
+    });
+    const ask = (action: Action) => setDialog(({ id }) => ({ id: id + 1, open: true, action }));
     const locked = keepLast && keys.length === 1;
 
     return (
@@ -45,7 +51,7 @@ export function Passkeys({ keys, keepLast }: { keys: SavedPasskey[]; keepLast: b
                                         variant="default"
                                         size="sm"
                                         aria-label={`Rename ${key.name}`}
-                                        onClick={() => setAction({ mode: 'rename', key })}
+                                        onClick={() => ask({ mode: 'rename', key })}
                                     >
                                         Rename
                                     </Button>
@@ -54,7 +60,7 @@ export function Passkeys({ keys, keepLast }: { keys: SavedPasskey[]; keepLast: b
                                         size="sm"
                                         aria-label={`Remove ${key.name}`}
                                         disabled={locked}
-                                        onClick={() => setAction({ mode: 'remove', key })}
+                                        onClick={() => ask({ mode: 'remove', key })}
                                     >
                                         Remove
                                     </Button>
@@ -74,7 +80,7 @@ export function Passkeys({ keys, keepLast }: { keys: SavedPasskey[]; keepLast: b
                         variant="default"
                         icon="token"
                         disabled={keys.length >= 10}
-                        onClick={() => setAction({ mode: 'add' })}
+                        onClick={() => ask({ mode: 'add' })}
                     >
                         Add a passkey
                     </Button>
@@ -82,12 +88,17 @@ export function Passkeys({ keys, keepLast }: { keys: SavedPasskey[]; keepLast: b
                     <p className="text-fg-muted">To add a passkey, use a supported browser over HTTPS.</p>
                 )}
             </div>
-            {action && <PasskeyDialog action={action} close={() => setAction(undefined)} />}
+            <PasskeyDialog
+                key={dialog.id}
+                open={dialog.open}
+                action={dialog.action}
+                onClose={() => setDialog((last) => ({ ...last, open: false }))}
+            />
         </Card>
     );
 }
 
-function PasskeyDialog({ action, close }: { action: Action; close: () => void }) {
+function PasskeyDialog({ open, action, onClose }: { open: boolean; action: Action; onClose: () => void }) {
     const removing = action.mode === 'remove';
     const form = useForm({
         name: action.mode === 'add' ? '' : action.key.name,
@@ -98,6 +109,10 @@ function PasskeyDialog({ action, close }: { action: Action; close: () => void })
     const [waiting, setWaiting] = useState(false);
     const pending = useRef<AbortController | null>(null);
     useEffect(() => () => pending.current?.abort(), []);
+    function close() {
+        pending.current?.abort();
+        onClose();
+    }
     const title = removing ? 'Remove passkey' : action.mode === 'add' ? 'Add a passkey' : 'Rename passkey';
 
     async function submit(event: FormEvent) {
@@ -137,7 +152,7 @@ function PasskeyDialog({ action, close }: { action: Action; close: () => void })
 
     return (
         <Dialog
-            open
+            open={open}
             title={title}
             onClose={close}
             locked={form.processing}

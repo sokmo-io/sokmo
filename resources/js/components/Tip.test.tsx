@@ -50,7 +50,7 @@ it('waits for a sustained hover, then shares warmth with other triggers and char
     pointer(first, 'pointerout');
     pointer(next, 'pointerover');
     act(() => {
-        vi.advanceTimersByTime(399);
+        vi.advanceTimersByTime(499);
     });
     expect(tip()).toBeNull();
     act(() => {
@@ -108,13 +108,13 @@ it('ignores touches even on a hybrid device, and mouse events on a touch-only de
     const button = document.querySelector('button')!;
     pointer(button, 'pointerover', 'touch');
     act(() => {
-        vi.advanceTimersByTime(500);
+        vi.advanceTimersByTime(600);
     });
     expect(tip()).toBeNull();
     vi.spyOn(window.matchMedia(''), 'matches', 'get').mockReturnValue(false);
     pointer(button, 'pointerover');
     act(() => {
-        vi.advanceTimersByTime(500);
+        vi.advanceTimersByTime(600);
     });
     expect(tip()).toBeNull();
 });
@@ -130,11 +130,12 @@ it('allows focus on a disabled control’s wrapper and flips below near the view
     const wrapper = document.querySelector('button')!.parentElement!;
     expect(wrapper.tabIndex).toBe(0);
     vi.spyOn(wrapper, 'getBoundingClientRect').mockReturnValue(new DOMRect(-10, 2, 12, 18));
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(60);
     act(() => wrapper.focus());
     expect(tip()?.textContent).toBe('Minimum');
     expect(tip()?.style.top).toBe('28px');
     expect(tip()?.style.left).toBe('8px');
-    expect(tip()?.style.transformOrigin).toBe('top center');
+    expect(tip()?.style.transformOrigin).toBe('0px 0px');
     act(() => wrapper.blur());
     expect(tip()).toBeNull();
 });

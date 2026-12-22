@@ -407,13 +407,14 @@ export function ServerCard({
               ? 'Setting up'
               : 'Ready';
     const provider = providerName(server.provider);
+    const size = [formatServerSize(server.size_label), server.ip_address].filter(Boolean).join(' · ');
     const step = provisionLabels[Math.min(done, total - 1)];
 
     return (
         <Component
             {...keys}
             className={cn(
-                'kbd-row ui-lift relative flex min-w-0 flex-col rounded-lg border bg-sunken px-[13px] py-3',
+                'kbd-row ui-lift @container relative flex min-w-0 flex-col rounded-lg border bg-sunken px-[13px] py-3',
                 failed || server.unreachable_since
                     ? 'border-danger-line bg-danger-muted'
                     : 'border-line hover:border-line-strong',
@@ -425,7 +426,10 @@ export function ServerCard({
                     <Link
                         href={`/servers/${server.id}`}
                         aria-label={`${server.name} status`}
-                        className={cn('tap-compact relative z-10 size-[7px] shrink-0 rounded-full', dot)}
+                        className={cn(
+                            'tap-compact relative z-10 size-[7px] shrink-0 rounded-full max-lg:pointer-events-none pointer-coarse:pointer-events-none',
+                            dot,
+                        )}
                     />
                 </Tip>
                 <Link
@@ -434,7 +438,8 @@ export function ServerCard({
                     title={server.name}
                 >
                     {server.name}
-                    <span className="sr-only">, {stateText}</span>
+                    {/* Kept at the card's left: after a long name it would widen the page. */}
+                    <span className="sr-only left-0">, {stateText}</span>
                 </Link>
                 <span className="num ml-auto shrink-0 text-[11px] text-fg-subtle">
                     {server.role === 'database' ? (
@@ -451,13 +456,13 @@ export function ServerCard({
                     )}
                 </span>
             </div>
-            <p className="mt-[3px] truncate font-mono text-[11px] text-fg-subtle">
-                {[formatServerSize(server.size_label), server.ip_address].filter(Boolean).join(' · ')}
+            <p title={size} className="mt-[3px] lg:truncate font-mono text-[11px] text-fg-subtle">
+                {size}
             </p>
-            <div className="mt-2 flex min-w-0 items-center justify-between gap-2 text-[11px] text-fg-subtle">
+            <div className="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-2 text-[11px] text-fg-subtle">
                 <RoleChip role={server.role} />
                 {server.status === 'ready' && !server.unreachable_since && (
-                    <span className="touch-only">{stateText}</span>
+                    <span className="touch-only shrink-0">{stateText}</span>
                 )}
                 {provider && <ProviderChip provider={server.provider} />}
             </div>

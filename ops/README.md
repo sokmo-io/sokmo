@@ -11,6 +11,7 @@ ops/
   sokmo-agent                             Linux x86_64 binary added when packaging the panel
   templates/                               systemd services, scheduler timer and Caddy site block
   install.sh                               one-line installer for the panel itself
+  update.sh                                the root half of "Update now" in the panel
   github-actions/deploy-rust.yml           release build workflow for Laravel for Rust apps
   github-actions/deploy-go.yml             release build workflow for Laravel for Go apps
 ```
@@ -284,6 +285,8 @@ See [`templates/README.md`](templates/README.md) for the placeholders, where eac
 
 ## Panel installer
 
+### Install
+
 `install.sh` installs the panel on its own droplet (decision 0008):
 
 ```shell
@@ -297,11 +300,75 @@ curl -fsSL "https://raw.githubusercontent.com/sokmo-io/sokmo/$tag/ops/install.sh
 3. Creates the `sokmo-panel` user and `/home/sokmo-panel/panel/{releases,shared}`, the same layout as a site. It stops (exit 3) if any of those paths, `shared/.env` or `current` is a symlink: the panel and the apps run as `sokmo`, and a root script that followed a planted link would change the file it points to.
 4. Unpacks the release into `releases/<tag>-<first 12 digits of its checksum>/`, links `shared/storage`. A rebuilt archive of the same tag gets its own directory, so the running build is never replaced in place.
 5. On the first install: gets `APP_KEY` from `./sokmo key:generate --show`, writes `shared/.env.installing` (mode 600, through `mktemp`) with `APP_ENV=production`, `APP_DEBUG=false` and `APP_URL=https://<domain>`, then creates the `sokmo` PostgreSQL role (random password, sent to `psql` on standard input, never on its command line) and database, and only then renames the file to `.env`. If the install stops in between, run it again: it finds `.env.installing` and continues with the same key and password. It refuses to continue if the database already exists without either file, or holds tables without its `.env`, because another key cannot decrypt the stored secrets.
-6. Runs `./sokmo migrate --force` from the new release, records the serving release and its units in `/var/lib/sokmo-installer/previous` (root only), then switches `current`.
-7. Writes `sokmo-web.service`, `sokmo-worker.service`, `sokmo-maintenance.service`, `sokmo-background.service` and `/etc/cron.d/sokmo-panel`, and restarts the units. Within 30 s, `sokmo-web` must be active, run the binary of the new release, be the only program listening on `127.0.0.1:8000`, and answer `/up` with exactly `200`. If anything fails before that, or the run is stopped, it puts back the release that was live before (when there is one) with its units and restarts them; migrations are not reversed. If the run was killed outright or the server lost power, the record stays, and the next run that fails goes back to that release.
-8. Once the panel is healthy, deletes the record, writes the Caddy site for the domain and keeps the last five releases, plus the one it replaced.
+6. On an upgrade, saves the database (see [Database backups](#database-backups)). Without a backup it stops here and changes nothing in the database. Then it runs `./sokmo migrate --force` from the new release, records the serving release and its units in `/var/lib/sokmo-installer/previous` (root only), then switches `current`.
+7. Writes `sokmo-web.service`, `sokmo-worker.service`, `sokmo-maintenance.service`, `sokmo-background.service` and `/etc/cron.d/sokmo-panel`, and restarts the units. Within 30 s, `sokmo-web` must be active, run the binary of the new release, be the only program listening on `127.0.0.1:8000`, and answer `/up` with exactly `200`. If anything fails before that, or the run is stopped, it puts back the release that was live before (when there is one) with its units and restarts them; migrations are not reversed. If the run was killed outright, the record stays, and the next run that fails goes back to that release. If the server restarted, `sokmo-update-boot.service` goes back to it at boot.
+8. Once the panel is healthy, deletes the record, writes the Caddy site for the domain, installs the updater, and keeps the last five releases, plus the one it replaced.
+9. Saves the domain, the email and the version in `/var/lib/sokmo-installer/settings` (root only). An update from the panel uses them.
 
-Rerunning it upgrades the panel: `.env`, the database and storage are kept. Only one run can be active at a time.
+Rerunning it upgrades the panel: `.env`, the database and storage are kept. Only one install or update can run at a time.
+
+### Update from the panel
+
+An owner starts it in Settings, About. The panel has no root rights: it sends a version number to a socket, and a root-owned updater does the rest.
+
+| Part | What it is |
+| --- | --- |
+| `/run/sokmo-update.sock` | Only root and `sokmo-panel` can connect. Takes one line, such as `v0.2.0`, and answers `accepted`, `refused busy`, `refused version` or `refused setup` |
+| `sokmo-update@.service` | Reads the line and answers it |
+| `sokmo-update-run@.service` | The update. It goes on when the panel restarts or the connection is lost, and stops after 50 minutes at the latest |
+| `sokmo-update-boot.service` | At boot, goes back to the old release if a restart cut an update or an install off |
+| `/usr/local/lib/sokmo-update/current/` | The updater and its own copy of the installer, with the signing key it trusts. Root only |
+| `/var/lib/sokmo-update/status.json` | The progress, which the panel shows. The panel can read it, not change it |
+| `/var/lib/sokmo-update/log` | Everything the last update printed |
+
+- It installs only releases of `sokmo-io/sokmo`, and only a version higher than the one that runs. It never installs a prerelease or an older version.
+- The installed copy of the installer downloads the release and checks its signature, tag and checksum before it unpacks anything. Then the installer inside the new release does the work, with the same steps as over SSH.
+- If a step fails, the old release keeps serving, or serves again. Migrations are not reversed; the backup from just before them is kept.
+- If the update stopped after the new release was healthy, the panel stays on the new release. The status then says `failed` and names the new version as `serving`. Update over SSH once to finish the last steps.
+
+To see what happened on the server:
+
+```sh
+sudo cat /var/lib/sokmo-update/status.json /var/lib/sokmo-update/log
+sudo journalctl -u 'sokmo-update*' -n 100
+```
+
+### Update over SSH
+
+Use this when the panel does not open, or when it says that the server has no saved settings. Sign in to the server as an administrator and run the installer from the new release, with the same domain and email as before:
+
+```shell
+tag=v0.2.0  # Replace with the reviewed release tag.
+curl -fsSL "https://raw.githubusercontent.com/sokmo-io/sokmo/$tag/ops/install.sh" |
+    sudo bash -s -- --version "$tag" --domain panel.example.com --email you@example.com
+```
+
+`Another run of the installer is still going` means that an update runs now. Wait for it to end.
+
+### Database backups
+
+Every upgrade, from the panel or over SSH, saves the database before the migrations run. The files are in `/var/backups/sokmo` (root only), such as `sokmo-20261222T081500Z-v0.1.0.dump`: the time in UTC, and the version that ran. The last three stay, and so does the first one since the last upgrade that worked, because later copies can hold half of a failed migration. The upgrade stops before the migrations if the disk has less free space than the size of the database plus 200 MB.
+
+These copies are on the same disk and exist only for updates. They do not replace a backup of the server.
+
+To go back to one, restore it and start the version in its name. Everything saved in the panel after that time is lost, so the old database is kept under another name:
+
+```sh
+sudo ls /var/backups/sokmo /home/sokmo-panel/panel/releases
+backup=sokmo-20261222T081500Z-v0.1.0.dump  # The file to restore.
+release=v0.1.0-0123456789ab                # The folder of the same version.
+
+sudo systemctl stop cron sokmo-web sokmo-worker sokmo-maintenance sokmo-background
+cd /
+sudo -u postgres psql -c 'ALTER DATABASE sokmo RENAME TO sokmo_before_restore'
+sudo -u postgres createdb --owner=sokmo sokmo
+sudo cat "/var/backups/sokmo/$backup" | sudo -u postgres pg_restore --exit-on-error --dbname=sokmo
+sudo -u sokmo-panel ln -sfn "releases/$release" /home/sokmo-panel/panel/current
+sudo systemctl start cron sokmo-web sokmo-worker sokmo-maintenance sokmo-background
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8000/up  # 200
+```
+
+Stopping the workers waits for their current jobs. When the panel works again, remove the old database with `sudo -u postgres dropdb sokmo_before_restore`.
 
 ### Panel queue workers
 
@@ -343,11 +410,13 @@ Managed sites keep their own worker settings. Ready servers normally report ever
 
 The installer expects each GitHub release of Sokmo to carry:
 
-- `sokmo-linux-x86_64.tar.gz`, built on Ubuntu 24.04, holding at its top level `sokmo` (the binary), `public/` (with `public/build/`), `resources/views/` and `ops/` (this directory);
+- `sokmo-linux-x86_64.tar.gz`, built on Ubuntu 24.04, holding at its top level `sokmo` (the binary), `public/` (with `public/build/`), `resources/views/` and `ops/` (this directory, with `install.sh` and `update.sh`);
 - `SHA256SUMS`, with a `# Sokmo <tag>` comment followed by a `sha256sum` line for that archive
 - `SHA256SUMS.sig`, a detached OpenPGP signature over the complete checksum file.
 
 `.github/workflows/release.yml` builds and publishes all three files when a `v*` tag that matches `Cargo.toml`'s version is pushed. A tag with a hyphen (`v0.2.0-rc.1`) becomes a prerelease, which the installer skips unless it is named with `--version`. The workflow marks the highest panel version as "Latest" on GitHub. Agent releases are published by hand, with `gh release create --latest=false`.
+
+An installed updater starts the next release's `ops/install.sh` with `--verified <folder> --version <tag> --domain <host> --email <addr>` and the installer's lock on file descriptor 9. Keep these options, `status.json` and `/var/lib/sokmo-installer/settings` working in every release, or older panels cannot update.
 
 The installer uses `gpgv` with the [pinned signing key](../SECURITY.md#panel-release-signatures).
 You can also verify build provenance with `gh attestation verify sokmo-linux-x86_64.tar.gz --repo sokmo-io/sokmo`.
@@ -455,5 +524,6 @@ Use a disposable x86-64 droplet with at least 1 GB RAM and 2 GB free. Choose an 
 - The health scripts' parsing was run on macOS against fixture `df`, `/proc/meminfo`, `/proc/loadavg`, `reboot-required.pkgs` and `apt-check` output (a `/home` mount with a space, btrfs-style `-` inode counts, duplicate and malformed package names). The provision additions (unattended-upgrades check, needrestart, journald, swap, fail2ban, Caddy log check) have only been checked with ShellCheck and `bash -n`; the needrestart file was checked with `perl -c`.
 - The Caddy templates (`Caddyfile.site`, the main Caddyfile that step 7 writes with and without an email, with an empty `sites/` directory, and the installer's panel block): `caddy adapt --validate` and `caddy validate` with Caddy 2.11. A local run behind `reverse_proxy` confirmed that `?Referrer-Policy` keeps the app's own header, HSTS is added, and `Server` is removed.
 - The systemd units: `systemd-analyze verify` runs in CI on Ubuntu 24.04 against the rendered templates (it cannot run on macOS, where these were written).
-- `scripts/test-installer-recovery.sh` runs the panel installer in a temporary directory with stubbed `systemctl`, `psql`, `curl` and `caddy`. It stops a first install and an upgrade at every command, with `KILL` and with `TERM`, and checks that a rerun finishes with the same credentials and that the previous build keeps running. On Linux it also checks the health check against the real `ss` and `/proc`. CI runs it on Ubuntu 24.04 for every 5th command; it needs bash 5 and GNU coreutils and findutils.
-- None of the scripts has been run on a real server yet.
+- `scripts/test-installer-recovery.sh` runs the panel installer and the updater in a temporary directory with stubbed `systemctl`, `psql`, `pg_dump`, `curl` and `caddy`. It stops a first install, an upgrade and an update from the panel at every command, with `KILL` and with `TERM`, and checks that a rerun finishes with the same credentials, that the previous build keeps running and that the update's status is final and true. It also covers wrong requests, bad releases, failed backups, planted symlinks and a power cut. On Linux it also checks the health check against the real `ss` and `/proc`. CI runs it on Ubuntu 24.04 for every 10th command; it needs bash 5, flock, gpg and the GNU tools.
+- The panel installer and the updater ran on two real servers, Ubuntu 24.04 and 26.04, with test releases signed by a test key (22 December 2026). That covers a first install, good updates, wrong requests, releases with a bad signature, a failing migration, a web server that does not start, a failed backup, a process killed or stopped while preparing, migrating and checking health, a reboot and a power cut during the migration and the health check, and restoring a backup. The previous release served again after every failure. The power cuts showed that the recorded step could be one behind, which is fixed.
+- The scripts for managed servers have not been run on a real server as a whole. The panel installer runs only the provision steps it needs.

@@ -340,7 +340,7 @@ export default function SitesShow({
                         >
                             <SiteMark site={site} size={20} />
                         </span>
-                        <span className="truncate" title={site.name}>
+                        <span className="min-w-0 sm:truncate" title={site.name}>
                             {site.name}
                         </span>
                     </span>
@@ -361,16 +361,16 @@ export default function SitesShow({
                             target="_blank"
                             rel="noopener noreferrer"
                             title={`Open ${site.domain} in a new tab`}
-                            className="tap-compact inline-flex max-w-full items-center gap-1.5 self-start pointer-coarse:-my-1 pointer-coarse:py-1.5 text-fg-muted underline-offset-4 hover:text-fg hover:underline pointer-coarse:min-h-7"
+                            className="tap-compact inline-flex max-w-full items-center gap-1.5 self-start pointer-coarse:my-2 pointer-coarse:py-1.5 text-fg-muted underline-offset-4 hover:text-fg hover:underline pointer-coarse:min-h-7"
                         >
-                            <span className="truncate">{site.domain}</span>
+                            <span className="min-w-0 sm:truncate">{site.domain}</span>
                             <ExternalLink size={13} aria-hidden="true" className="shrink-0" />
                             <span className="sr-only"> (opens in a new tab)</span>
                         </a>
-                        <span className="flex flex-wrap items-center gap-x-3.5 gap-y-1 font-mono text-[11.5px] text-fg-muted pointer-coarse:[&>span]:inline-flex pointer-coarse:[&>span]:min-h-7 pointer-coarse:[&>span]:items-center">
+                        <span className="flex flex-wrap items-center gap-x-3.5 gap-y-1 font-mono text-[11.5px] text-fg-muted pointer-coarse:gap-y-2 pointer-coarse:[&>span]:min-w-0 pointer-coarse:[&>span]:inline-flex pointer-coarse:[&>span]:min-h-9 pointer-coarse:[&>span]:items-center">
                             <RuntimeChip runtime={site.runtime} className="text-[11.5px]" />
                             {site.server_name && (
-                                <span className="inline-flex max-lg:flex-wrap items-center gap-1.5">
+                                <span className="inline-flex max-w-full min-w-0 max-lg:flex-wrap items-center gap-1.5">
                                     {site.server_id ? (
                                         <Link
                                             href={`/servers/${site.server_id}`}
@@ -939,7 +939,7 @@ function SiteTabs({ tab, onTab, releases }: { tab: SiteTab; onTab: (tab: SiteTab
         { value: 'settings', label: 'Settings' },
     ];
     const base =
-        'tap-compact focus-inset relative -mb-px flex h-10 shrink-0 items-center justify-center gap-1.5 border-b-2 px-1 text-[12.5px] whitespace-nowrap transition-colors duration-[120ms]';
+        'tap-compact focus-inset relative -mb-px flex h-10 max-lg:h-[46px] pointer-coarse:h-[46px] max-lg:min-w-11! shrink-0 items-center justify-center gap-1.5 border-b-2 px-1 text-[12.5px] whitespace-nowrap transition-colors duration-[120ms]';
     const row = useRef<HTMLDivElement>(null);
     const roving = useRovingFocus(tab);
     // On a phone the row scrolls sideways: keep the open tab in view, also when the page opens on it.
@@ -1043,7 +1043,7 @@ function ReleaseLineage({
                             >
                                 {deployment.message}
                             </Link>
-                            <small className="block sm:truncate font-mono text-[11px] text-fg-subtle">
+                            <small className="block font-mono text-[11px] text-fg-subtle">
                                 {byWhom(deployment.trigger, deployment.actor)}
                                 {deployment.duration_ms !== null &&
                                     deployment.duration_ms !== undefined &&

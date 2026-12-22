@@ -669,7 +669,7 @@ export default function ServersShow({
                         }
                     />
                     <div className="flex flex-col gap-3 px-4 pb-3">
-                        <p className="max-w-[80ch] text-[12.5px] leading-relaxed text-fg-muted">
+                        <p className="prose-width text-[12.5px] leading-relaxed text-fg-muted">
                             {hostKeyMismatch
                                 ? 'The server answered with a different SSH host key than the one Sokmo trusted, so nothing was sent to it. Read “SSH host key” below before you retry.'
                                 : failed
@@ -763,7 +763,7 @@ export default function ServersShow({
                                 {server.ssh_user === 'sokmo' ? (
                                     <p>Sokmo verified the agent. Finish switching to retire the panel’s root key.</p>
                                 ) : (
-                                    <p>
+                                    <p className="prose-width">
                                         Sokmo connects as root. Switching replaces the panel’s root key with a
                                         restricted agent key and reapplies each site’s services. SSH will accept keys
                                         only. Your own SSH keys stay in place.
@@ -933,7 +933,7 @@ export default function ServersShow({
                                 <h3 id="remove-server" className="scroll-mt-24 text-[13px] font-medium text-fg">
                                     Remove from Sokmo
                                 </h3>
-                                <p className="text-[12.5px] text-fg-muted">
+                                <p className="prose-width text-[12.5px] text-fg-muted">
                                     {databases.length > 0
                                         ? server.unreachable_since
                                             ? 'Remove the sites that keep their database here first.'
@@ -2013,7 +2013,7 @@ function VerifyHostKey({ server }: { server: ServerDetail }) {
                 form.post(`/servers/${server.id}/host-key`, { preserveScroll: true });
             }}
         >
-            <p>
+            <p className="prose-width">
                 Before Sokmo logs in, run this on the server’s console through your provider. Paste the part starting
                 with SHA256 below.
             </p>
@@ -2226,14 +2226,14 @@ function RemoveServerButton({ server, disabled }: { server: ServerDetail; disabl
                             Sokmo forgets this server: its setup steps, metrics and the SSH key it made for it.
                         </span>
                         {server.droplet?.may_still_run && (
-                            <strong className="mt-2 block font-medium text-fg">
+                            <strong className="mt-2 block prose-width font-medium text-fg">
                                 This does not delete the droplet. DigitalOcean bills you until you delete it there.
                             </strong>
                         )}
                         {server.droplet && !server.droplet.may_still_run ? (
                             <span className="mt-2 block">There is no droplet, so nothing is left to pay for.</span>
                         ) : (
-                            <span className="mt-2 block">
+                            <span className="mt-2 block prose-width">
                                 The server itself keeps running, and its root account still accepts that key. Delete the
                                 server at its provider, or remove the key from root’s authorized_keys, if you are done
                                 with it.

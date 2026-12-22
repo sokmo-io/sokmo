@@ -26,7 +26,7 @@ export function Tooltip({
     className,
     style,
     origin = 'bottom',
-    delay = 250,
+    delay = 500,
     id,
     focus = keyboardInput(),
     ref,
