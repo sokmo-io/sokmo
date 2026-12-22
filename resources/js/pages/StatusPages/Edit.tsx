@@ -1,20 +1,17 @@
 import { PageHeader } from '@/components/PageHeader';
-import { StatusPageForm, type StatusPageFields } from '@/components/StatusPageForm';
-import type { StatusPageImage } from '@/types/models';
-import type { StatusPageFormProps } from '@/types/pages';
+import { Editor } from '@/components/status-page/Editor';
+import type { StatusPagesEditPageProps } from '@/types/pages';
 
-interface EditProps extends StatusPageFormProps {
-    page: StatusPageFields & { id: string; published: boolean; images: StatusPageImage[] };
-}
-
-export default function EditStatusPage({ page, address, sites }: EditProps) {
+export default function EditStatusPage({ page, address, sites, new_sites }: StatusPagesEditPageProps) {
     const { id, published, images, ...fields } = page;
     return (
         <>
             <PageHeader
                 title={`Edit ${page.name}`}
                 description={
-                    published ? 'Visitors see your changes as soon as you save.' : 'This page is not public yet.'
+                    published
+                        ? 'Visitors see your changes as soon as you save.'
+                        : 'Nobody sees this page until you publish it.'
                 }
                 crumbs={[
                     { label: 'Status pages', href: '/status-pages' },
@@ -22,13 +19,14 @@ export default function EditStatusPage({ page, address, sites }: EditProps) {
                     { label: 'Edit' },
                 ]}
             />
-            <StatusPageForm
+            <Editor
                 id={id}
                 published={published}
                 initial={fields}
                 images={images}
                 address={address}
                 options={sites}
+                fresh={new_sites}
             />
         </>
     );

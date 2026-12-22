@@ -3,6 +3,7 @@
 pub mod images;
 pub mod previews;
 
+use laravel::db;
 use laravel::head::{self, Head};
 use laravel::http::UploadedFile;
 use laravel::inertia::{self, Page, props};
@@ -82,26 +83,56 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
     ))
 }
 
-#[derive(Serialize)]
+#[derive(db::FromRow, Serialize)]
 struct SiteOption {
     id: Uuid,
     name: String,
     domain: String,
+    project_id: Uuid,
+    project: String,
+    server_id: Uuid,
+    server: String,
 }
 
+/// Every site of the team, project by project.
 async fn site_options(team_id: u64) -> laravel::Result<Vec<SiteOption>> {
-    Ok(Site::query()
-        .filter(Site::team_id.eq(team_id))
-        .order_by(Site::domain)
-        .get()
-        .await?
-        .into_iter()
-        .map(|site| SiteOption {
-            id: site.public_id,
-            name: site.name,
-            domain: site.domain,
-        })
-        .collect())
+    let team_id = i64::try_from(team_id)?;
+    db::query!(
+        "SELECT s.public_id AS id, s.name, s.domain, p.public_id AS project_id, p.name AS project,
+            h.public_id AS server_id, h.name AS server
+         FROM sites s JOIN servers h ON h.id = s.server_id JOIN projects p ON p.id = h.project_id
+         WHERE s.team_id = {team_id} ORDER BY lower(p.name), p.id, lower(h.name), h.id, s.domain"
+    )
+    .select_as::<SiteOption>()
+    .await
+}
+
+/// Sites that came after the page was last saved, where the page shows most sites of their project or
+/// server. They are never public by themselves. A page with one site is about that site, and a page
+/// with a few of many was picked by hand, so nothing is offered there.
+async fn new_sites(page: &StatusPage) -> laravel::Result<Vec<SiteOption>> {
+    let page_id = i64::try_from(page.id)?;
+    let team_id = i64::try_from(page.team_id)?;
+    let saved = page.updated_at;
+    db::query!(
+        "WITH known AS (
+            SELECT s.server_id, h.project_id, l.id IS NOT NULL AS listed
+            FROM sites s JOIN servers h ON h.id = s.server_id
+            LEFT JOIN status_page_sites l ON l.site_id = s.id AND l.status_page_id = {page_id}
+            WHERE s.team_id = {team_id} AND (s.created_at <= {saved} OR l.id IS NOT NULL)
+         )
+         SELECT s.public_id AS id, s.name, s.domain, p.public_id AS project_id, p.name AS project,
+            h.public_id AS server_id, h.name AS server
+         FROM sites s JOIN servers h ON h.id = s.server_id JOIN projects p ON p.id = h.project_id
+         WHERE s.team_id = {team_id} AND s.created_at > {saved}
+            AND NOT EXISTS (SELECT 1 FROM status_page_sites l WHERE l.status_page_id = {page_id} AND l.site_id = s.id)
+            AND (SELECT count(*) FROM known WHERE listed) > 1
+            AND (EXISTS (SELECT 1 FROM known WHERE project_id = p.id HAVING count(*) FILTER (WHERE listed) * 2 > count(*))
+                OR EXISTS (SELECT 1 FROM known WHERE server_id = h.id HAVING count(*) FILTER (WHERE listed) * 2 > count(*)))
+         ORDER BY s.domain"
+    )
+    .select_as::<SiteOption>()
+    .await
 }
 
 /// The address before the slug, as visitors will see it.
@@ -111,16 +142,37 @@ fn address() -> laravel::Result<String> {
     Ok(url)
 }
 
-pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
+#[laravel::query]
+pub struct Start {
+    /// The project whose sites are chosen already.
+    project: Option<Uuid>,
+    /// The server whose sites are chosen already.
+    server: Option<Uuid>,
+    /// The one site that is chosen already.
+    site: Option<Uuid>,
+}
+
+pub async fn create(Authenticated(user): Authenticated<User>, Query(start): Query<Start>) -> laravel::Result<Page> {
     user.authorize(StatusPagePolicy::create, ()).await?;
     head::merge(Head::new().title("Add a status page"));
 
+    let sites = site_options(user.current_team_id).await?;
+    let chosen: Vec<Uuid> = sites
+        .iter()
+        .filter(|site| {
+            sites.len() == 1
+                || start.project == Some(site.project_id)
+                || start.server == Some(site.server_id)
+                || start.site == Some(site.id)
+        })
+        .map(|site| site.id)
+        .collect();
     Ok(inertia::render(
         "StatusPages/Create",
         props! {
             slug => StatusPage::random_slug(),
-            address => address()?,
-            sites => site_options(user.current_team_id).await?,
+            sites,
+            chosen,
         },
     ))
 }
@@ -153,6 +205,9 @@ pub struct PageInput {
     pub icon: Option<UploadedFile>,
     #[serde(default)]
     pub remove_images: Vec<ImageKind>,
+    /// Makes a draft public with the same press that saves it.
+    #[serde(default)]
+    pub publish: bool,
 }
 
 impl PageInput {
@@ -214,9 +269,9 @@ pub async fn store(
     let page = status_pages::create(&user, &input.draft(None).await?).await?;
     inertia::flash(
         "success",
-        format!("Created {}. Publish it when it is ready.", page.name),
+        format!("Created {}. Change what you like, then publish it.", page.name),
     )?;
-    Ok(redirect!(show, page))
+    Ok(redirect!(edit, page))
 }
 
 #[derive(Serialize)]
@@ -334,6 +389,11 @@ pub async fn show(Authenticated(user): Authenticated<User>, status_page: StatusP
     let can_deploy = user.can(StatusPagePolicy::open_incident, &status_page).await?;
     head::merge(Head::new().title(&status_page.name));
 
+    let new_sites = if can_manage {
+        new_sites(&status_page).await?
+    } else {
+        Vec::new()
+    };
     let page = PageView {
         id: status_page.public_id,
         url: route!(status::show, &status_page.slug)?,
@@ -346,7 +406,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, status_page: StatusP
     };
     Ok(inertia::render(
         "StatusPages/Show",
-        props! { page, incidents, can_manage, can_deploy },
+        props! { page, incidents, new_sites, can_manage, can_deploy },
     ))
 }
 
@@ -419,6 +479,7 @@ pub async fn edit(Authenticated(user): Authenticated<User>, status_page: StatusP
     head::merge(Head::new().title(format!("Edit {}", status_page.name)));
 
     let team_id = status_page.team_id;
+    let new_sites = new_sites(&status_page).await?;
     let page = SavedPage {
         look: Look::from(&status_page),
         images,
@@ -435,6 +496,7 @@ pub async fn edit(Authenticated(user): Authenticated<User>, status_page: StatusP
             page,
             address => address()?,
             sites => site_options(team_id).await?,
+            new_sites,
         },
     ))
 }
@@ -446,11 +508,16 @@ pub async fn update(
 ) -> laravel::Result<Redirect> {
     user.authorize(StatusPagePolicy::update, &status_page).await?;
     let old = status_page.slug.clone();
+    let publish = input.publish && !status_page.published;
     let draft = input.draft(Some(status_page.id)).await?;
     status_pages::change(&user, &mut status_page, &draft).await?;
+    if publish {
+        status_pages::publish(&user, &mut status_page, true).await?;
+    }
     status_page::forget(&old).await?;
     status_page::forget(&status_page.slug).await?;
-    inertia::flash("success", format!("Saved {}.", status_page.name))?;
+    let done = if publish { "Published" } else { "Saved" };
+    inertia::flash("success", format!("{done} {}.", status_page.name))?;
     Ok(redirect!(show, status_page))
 }
 

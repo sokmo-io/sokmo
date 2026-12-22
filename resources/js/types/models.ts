@@ -479,6 +479,11 @@ export interface StatusSiteOption {
     id: string;
     name: string;
     domain: string;
+    project_id: string;
+    project: string;
+    /** For the picker only; visitors never see it. */
+    server_id: string;
+    server: string;
 }
 
 /** A site on a page as the form holds it, in the order visitors see. */

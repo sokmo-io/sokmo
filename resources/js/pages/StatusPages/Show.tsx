@@ -11,11 +11,18 @@ import { StatusIncidents } from '@/components/StatusIncidents';
 import { StatusMark } from '@/components/StatusLed';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { FormLayout } from '@/layouts/FormLayout';
+import { plural } from '@/lib/format';
 import { publicLabel, publicTone } from '@/lib/statusPages';
 import type { StatusPageDetail } from '@/types/models';
 import type { StatusPagesShowPageProps } from '@/types/pages';
 
-export default function ShowStatusPage({ page, incidents, can_manage, can_deploy }: StatusPagesShowPageProps) {
+export default function ShowStatusPage({
+    page,
+    incidents,
+    new_sites,
+    can_manage,
+    can_deploy,
+}: StatusPagesShowPageProps) {
     const [busy, setBusy] = useState<'publish' | 'delete' | null>(null);
     const [error, setError] = useState<string | null>(null);
     useLivePoll(true, 30_000, ['page', 'incidents'], 'pause');
@@ -82,6 +89,19 @@ export default function ShowStatusPage({ page, incidents, can_manage, can_deploy
                 }
             />
             <FormAlert messages={[error]} />
+            {new_sites.length > 0 && (
+                <Card as="section" aria-label="New sites" className="flex flex-wrap items-center gap-3 px-4 py-3">
+                    <p className="min-w-0 flex-[1_1_16rem] text-[12.5px] [overflow-wrap:anywhere] text-fg-2">
+                        <span className="font-medium text-fg">
+                            {plural(new_sites.length, 'new site')} not on this page:
+                        </span>{' '}
+                        {new_sites.map((site) => site.domain).join(', ')}
+                    </p>
+                    <Button size="sm" variant="default" href={`/status-pages/${page.id}/edit`}>
+                        Review
+                    </Button>
+                </Card>
+            )}
             <FormLayout asideFirst aside={<LinkCard page={page} />}>
                 <Card as="section" aria-labelledby="sites-title">
                     <CardHeader id="sites-title" title="Sites" description="As visitors see them" />

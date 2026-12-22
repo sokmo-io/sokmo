@@ -9,13 +9,9 @@ import { PageFrame } from './PageFrame';
 const widths = { desktop: 1100, phone: 390 };
 
 export function Preview({ html, images, failed }: { html: string | null; images: StatusPageImage[]; failed: boolean }) {
-    const [screen, setScreen] = useState<keyof typeof widths>('desktop');
+    const [screen, setScreen] = useState<keyof typeof widths>(() => (window.innerWidth < 640 ? 'phone' : 'desktop'));
     return (
-        <Card
-            as="section"
-            aria-labelledby="preview-title"
-            className="overflow-hidden @min-[56rem]:sticky @min-[56rem]:top-17"
-        >
+        <Card as="section" aria-labelledby="preview-title" className="overflow-hidden">
             <CardHeader
                 id="preview-title"
                 title="Preview"
@@ -39,10 +35,10 @@ export function Preview({ html, images, failed }: { html: string | null; images:
                     html={html}
                     images={images}
                     width={widths[screen]}
-                    className="max-h-[min(44rem,75vh)] border-t border-line"
+                    className="h-[max(24rem,calc(100dvh-15rem))] border-t border-line"
                 />
             ) : (
-                <div className="h-72 border-t border-line bg-canvas" />
+                <div className="h-[max(24rem,calc(100dvh-15rem))] border-t border-line bg-canvas" />
             )}
         </Card>
     );

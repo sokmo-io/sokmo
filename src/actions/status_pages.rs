@@ -227,6 +227,9 @@ pub async fn change(user: &User, page: &mut StatusPage, draft: &Draft) -> larave
             name: draft.name.trim(),
             slug: &draft.slug,
             indexable: draft.indexable,
+            // Also when only the sites changed, or nothing: the sites that are new since now are
+            // the ones this person has not seen.
+            updated_at: laravel::now(),
         })
         .await?;
         StatusPageSite::query()
@@ -290,6 +293,17 @@ async fn save_look(page: &mut StatusPage, draft: &Draft) -> laravel::Result<()> 
         .await?;
     }
     Ok(())
+}
+
+/// A page that shows this site; the one about the fewest sites when there are more.
+pub async fn of_site(site_id: u64) -> laravel::Result<Option<Uuid>> {
+    let site_id = i64::try_from(site_id)?;
+    db::query!(
+        "SELECT p.public_id FROM status_pages p JOIN status_page_sites l ON l.status_page_id = p.id
+         GROUP BY p.id HAVING bool_or(l.site_id = {site_id}) ORDER BY count(*), p.id LIMIT 1"
+    )
+    .scalar::<Uuid>()
+    .await
 }
 
 pub async fn publish(user: &User, page: &mut StatusPage, published: bool) -> laravel::Result<()> {
