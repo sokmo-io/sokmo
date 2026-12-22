@@ -9,6 +9,7 @@ use laravel::str::Uuid;
 use laravel::validation::{Rule, Rules, invalid};
 use sokmo_engine::www_counterpart;
 
+use crate::actions::server_removal;
 use crate::jobs::{RemoveSite, SetUpSite};
 use crate::models::{
     AuditLog, Daemon, DaemonKind, DaemonStatus, Runtime, Server, ServerStatus, SetupStatus, Site, SitePolicy, Team,
@@ -498,16 +499,46 @@ async fn next_free_port(server_id: u64) -> laravel::Result<i32> {
     Ok(next)
 }
 
-pub async fn remove(user: &User, site: &Site, confirmation: &str, drop_database: bool) -> laravel::Result<()> {
+/// Whether a job is working on any of these sites.
+pub(super) async fn busy(sites: &[Site]) -> laravel::Result<bool> {
     use crate::models::{Deployment, DeploymentStatus, SetupStatus};
+    if sites.iter().any(|site| {
+        site.removing()
+            || site.revoking_database()
+            || site.environment_pending_at.is_some()
+            || site.setup_status == SetupStatus::Running
+    }) {
+        return Ok(true);
+    }
+    Deployment::query()
+        .filter(Deployment::site_id.is_in(sites.iter().map(|site| site.id)))
+        .filter(Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running]))
+        .exists()
+        .await
+}
+
+pub enum Removal {
+    /// A job removes the site from its server first.
+    Queued,
+    /// Its server does not answer, so only the panel's record went.
+    Forgotten,
+}
+
+pub async fn remove(user: &User, site: &Site, confirmation: &str, drop_database: bool) -> laravel::Result<Removal> {
     use sokmo_engine::agent;
     let removal_id = laravel::str::uuid();
     let result = db::transaction(async |_| {
-        let app = Server::query()
-            .filter(Server::id.eq(site.server_id) & Server::team_id.eq(site.team_id))
+        let ids = [site.server_id, site.database_server_id.unwrap_or(site.server_id)];
+        let servers = Server::query()
+            .filter(Server::id.is_in(ids) & Server::team_id.eq(site.team_id))
+            .order_by(Server::id)
             .lock_for_update()
-            .first_or_fail()
+            .get()
             .await?;
+        let app = servers
+            .iter()
+            .find(|server| server.id == site.server_id)
+            .or_abort(404)?;
         let mut site = Site::query()
             .filter(Site::id.eq(site.id) & Site::team_id.eq(app.team_id))
             .lock_for_update()
@@ -527,17 +558,14 @@ pub async fn remove(user: &User, site: &Site, confirmation: &str, drop_database:
         if site.removing() {
             invalid!(confirmation => "This site is already being removed.");
         }
-        if app.switching_agent
-            || site.environment_pending_at.is_some()
-            || site.revoking_database()
-            || site.setup_status == SetupStatus::Running
-            || site
-                .deployments()
-                .filter(Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running]))
-                .exists()
-                .await?
-        {
+        if app.switching_agent || busy(std::slice::from_ref(&site)).await? {
             invalid!(confirmation => "Wait for setup and deployments to finish.");
+        }
+        if drop_database && let Some(gone) = servers.iter().find(|server| server.unreachable_since().is_some()) {
+            invalid!(drop_database => format!("{} does not answer, so Sokmo cannot delete the database.", gone.name));
+        }
+        if app.unreachable_since().is_some() {
+            return Ok(Some(Box::pin(server_removal::forget(user, vec![site])).await?));
         }
         if app.ssh_user != agent::USER {
             invalid!(confirmation => "Switch the server to the Sokmo agent before removing this site.");
@@ -565,7 +593,7 @@ pub async fn remove(user: &User, site: &Site, confirmation: &str, drop_database:
         }
         .dispatch()
         .await?;
-        Ok(())
+        Ok(None)
     })
     .await;
 
@@ -580,5 +608,11 @@ pub async fn remove(user: &User, site: &Site, confirmation: &str, drop_database:
         Box::pin(job.dispatch_failed(reason)).await?;
         invalid!(confirmation => reason);
     }
-    result
+    match result? {
+        Some(revokes) => {
+            server_removal::queue(revokes).await?;
+            Ok(Removal::Forgotten)
+        }
+        None => Ok(Removal::Queued),
+    }
 }

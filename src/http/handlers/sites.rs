@@ -13,9 +13,9 @@ use serde::Serialize;
 use serde_json::json;
 use tokio::sync::OnceCell;
 
-use crate::actions::site_data;
 pub use crate::actions::sites::NewSite;
 use crate::actions::sites::{check_hostnames, check_name, check_port};
+use crate::actions::{site_data, sites};
 use crate::http::daily;
 use crate::http::handlers::deployments::step_timeline;
 use crate::http::handlers::site_ssh_keys::SshAccess;
@@ -511,6 +511,7 @@ async fn database_host(site: &Site) -> laravel::Result<Option<serde_json::Value>
             "network": site.database_network,
             "database": site.database_name(),
             "restart_required": crate::actions::databases::needs_restart(site, &host),
+            "unreachable": host.unreachable_since().is_some(),
         }))
     } else {
         None
@@ -654,7 +655,11 @@ pub async fn destroy(
     session: Session,
     Valid(input): Valid<DeleteSite>,
 ) -> laravel::Result<Redirect> {
-    crate::actions::sites::remove(&user, &site, &input.confirmation, input.drop_database).await?;
+    let removal = Box::pin(sites::remove(&user, &site, &input.confirmation, input.drop_database)).await?;
+    if matches!(removal, sites::Removal::Forgotten) {
+        inertia::flash("success", format!("{} is off the panel.", site.name))?;
+        return Ok(redirect!(index));
+    }
     watch_removal(&session, &site);
     inertia::flash("success", format!("Removing {}…", site.name))?;
     Ok(redirect!(show, &site))

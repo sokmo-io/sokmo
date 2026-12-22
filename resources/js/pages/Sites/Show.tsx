@@ -131,6 +131,7 @@ export default function SitesShow({
     storage_connections = [],
 }: SiteShowPageProps) {
     const canManage = can_manage === true;
+    const canRemove = ssh_access?.agent || site.server_unreachable;
     const canDeploy = can_deploy === true && !site.removing;
     const paletteSites = usePage().props.palette?.sites ?? [];
     const pageErrors = usePage().props.errors as Record<string, string | undefined> | undefined;
@@ -461,7 +462,14 @@ export default function SitesShow({
                     title="Site deletion failed"
                     actions={
                         canManage &&
-                        ssh_access?.agent && <RemoveSite site={site} database={database_choice} access={ssh_access} />
+                        canRemove && (
+                            <RemoveSite
+                                site={site}
+                                database={database_choice}
+                                databaseHost={database_host}
+                                access={ssh_access}
+                            />
+                        )
                     }
                 >
                     {site.removal_error}
@@ -608,9 +616,14 @@ export default function SitesShow({
                         workerUnit={daemons.find((daemon) => daemon.kind === 'worker')?.unit_name}
                     />
                     {ssh_access && <SshAccessCard siteId={site.id} access={ssh_access} canManage={canManage} />}
-                    {!site.removal_error && canManage && ssh_access?.agent && (
+                    {!site.removal_error && canManage && canRemove && (
                         <Card as="section" className="p-4 text-ui">
-                            <RemoveSite site={site} database={database_choice} access={ssh_access} />
+                            <RemoveSite
+                                site={site}
+                                database={database_choice}
+                                databaseHost={database_host}
+                                access={ssh_access}
+                            />
                         </Card>
                     )}
                 </FormLayout>
@@ -1556,12 +1569,15 @@ function ResponseCard({ pulse, path }: { pulse: ChartCheck[]; path: string }) {
 function RemoveSite({
     site,
     database,
+    databaseHost,
     access,
 }: {
     site: SiteDetail;
     database: SiteShowPageProps['database_choice'];
-    access: NonNullable<SiteShowPageProps['ssh_access']>;
+    databaseHost: SiteShowPageProps['database_host'];
+    access: SiteShowPageProps['ssh_access'];
 }) {
+    const gone = site.server_unreachable;
     const [open, setOpen] = useState(false);
     const form = useForm({ confirmation: '', drop_database: false });
     const confirmed = form.data.confirmation === site.name;
@@ -1601,24 +1617,40 @@ function RemoveSite({
                 description="This cannot be undone. Sokmo will not make a backup."
             >
                 <form className="grid gap-3 [overflow-wrap:anywhere]" onSubmit={submit} aria-busy={form.processing}>
-                    <ul className="list-disc space-y-1 pl-4">
-                        <li>Stop and remove the web service, workers, scheduler and timer.</li>
-                        <li>Remove Caddy routes for {domains.join(', ')}. DNS records stay unchanged.</li>
-                        <li>
-                            Delete <code className={code}>{site.base_dir}</code>, including releases, shared storage,
-                            .env and any database CA file.
-                        </li>
-                        <li>
-                            Remove this site’s SSH grants, firewall rules, port reservation
-                            {site.port && ` (${site.port})`}, saved configuration, deployment and uptime history.
-                        </li>
-                        <li>
-                            {access.shared_sites.length
-                                ? `Keep the Unix account ${access.user}, home and SSH access shared with ${access.shared_sites.join(', ')}.`
-                                : `Delete the Unix user ${access.user}, its group and everything in /home/${access.user}.`}
-                        </li>
-                    </ul>
-                    {(database === 'local' || database === 'server') && (
+                    {gone ? (
+                        <p>
+                            {site.server_name ?? 'Its server'} does not answer, so only the record in Sokmo goes, with
+                            its history. If the server still runs, the site, its files and any database on it stay
+                            there.
+                        </p>
+                    ) : (
+                        <ul className="list-disc space-y-1 pl-4">
+                            <li>Stop and remove the web service, workers, scheduler and timer.</li>
+                            <li>Remove Caddy routes for {domains.join(', ')}. DNS records stay unchanged.</li>
+                            <li>
+                                Delete <code className={code}>{site.base_dir}</code>, including releases, shared
+                                storage, .env and any database CA file.
+                            </li>
+                            <li>
+                                Remove this site’s SSH grants, firewall rules, port reservation
+                                {site.port && ` (${site.port})`}, saved configuration, deployment and uptime history.
+                            </li>
+                            {access && (
+                                <li>
+                                    {access.shared_sites.length
+                                        ? `Keep the Unix account ${access.user}, home and SSH access shared with ${access.shared_sites.join(', ')}.`
+                                        : `Delete the Unix user ${access.user}, its group and everything in /home/${access.user}.`}
+                                </li>
+                            )}
+                        </ul>
+                    )}
+                    {databaseHost?.unreachable && (
+                        <p>{databaseHost.name} does not answer, so the database and its user stay on that server.</p>
+                    )}
+                    {gone && databaseHost && !databaseHost.unreachable && (
+                        <p>Sokmo closes this site’s access on {databaseHost.name}. The database stays there.</p>
+                    )}
+                    {!gone && !databaseHost?.unreachable && (database === 'local' || database === 'server') && (
                         // No safe dump download until the agent supports database exports (#5).
                         <CheckboxCard
                             tone="danger"
@@ -1644,7 +1676,7 @@ function RemoveSite({
                         )}
                     </Field>
                     {form.processing ? (
-                        <p role="status">Removing site… This may take several minutes.</p>
+                        <p role="status">Removing site…{!gone && ' This may take several minutes.'}</p>
                     ) : (
                         <FormAlert messages={[error]} />
                     )}

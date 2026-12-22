@@ -313,6 +313,7 @@ pub struct SiteDetail {
     pub server_id: Uuid,
     pub server_name: String,
     pub server_ip: IpAddr,
+    pub server_unreachable: bool,
     /// `pending`, `running`, `ok` or `failed`: whether the units, Caddy, timer and database are on
     /// the server yet...
     pub setup_status: SetupStatus,
@@ -384,6 +385,7 @@ impl From<&Site> for SiteDetail {
             server_id: site.server.public_id,
             server_name: site.server.name.clone(),
             server_ip: site.server.ip_address,
+            server_unreachable: site.server.unreachable_since().is_some(),
             setup_status: site.setup_status,
             setup_error: site.setup_error.clone(),
             environment_status: site.environment_status(),
@@ -920,6 +922,14 @@ pub struct AuditDetail {
     pub restarted: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub database: Option<String>,
+    /// Only the panel's records went, because the server did not answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub panel_only: Option<bool>,
+    /// How many sites went with a server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sites: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -970,6 +980,13 @@ impl AuditDetail {
             database: meta
                 .filter(|_| entry.action == "site.delete")
                 .and_then(|meta| text(meta.get("database"))),
+            panel_only: meta.and_then(|meta| meta["panel_only"].as_bool()),
+            sites: meta
+                .filter(|_| entry.action == "server.delete")
+                .and_then(|meta| meta["sites"].as_u64()),
+            server: meta
+                .filter(|_| entry.action == "database.revoke")
+                .and_then(|meta| text(meta.get("server"))),
             method: text(meta.and_then(|meta| meta.get("method"))),
             redirect_host: text(meta.and_then(|meta| meta.get("redirect_host"))),
             grant_scope: entry
@@ -1013,6 +1030,8 @@ fn describe(entry: &AuditLog) -> String {
     } else {
         ""
     };
+
+    let panel_only = entry.meta.as_ref().is_some_and(|meta| meta["panel_only"] == true);
 
     match (entry.action.as_str(), entry.result.as_str()) {
         ("deploy", "waiting") => format!("is waiting to deploy {sha} to {target}."),
@@ -1059,7 +1078,26 @@ fn describe(entry: &AuditLog) -> String {
         ("server.provision", _) => format!("is setting up {target}."),
         ("site.delete", "started") => format!("started removing the site {target}."),
         ("site.delete", "failed") => format!("couldn't remove the site {target}."),
+        ("site.delete", "succeeded") if panel_only => format!("removed the site {target} from the panel only."),
         ("site.delete", "succeeded") => format!("removed the site {target}."),
+        ("server.delete", "succeeded") if panel_only => match entry.meta.as_ref().and_then(|m| m["sites"].as_u64()) {
+            Some(1) | None => format!("removed the server {target} and its site from the panel only."),
+            Some(sites) => format!("removed the server {target} and {sites} sites from the panel only."),
+        },
+        ("database.revoke", result) => {
+            let server = entry
+                .meta
+                .as_ref()
+                .and_then(|m| m["server"].as_str())
+                .unwrap_or("its database server");
+            if result == "failed" {
+                format!(
+                    "couldn’t close the database access of {target} on {server}. Its database user may still be there."
+                )
+            } else {
+                format!("closed the database access of {target} on {server}.")
+            }
+        }
         ("site.rename", _) => format!("renamed the site {target}."),
         ("site.create", _) => format!("created the site {target}."),
         ("environment.reveal" | "get_env", "succeeded") => {

@@ -230,7 +230,7 @@ pub async fn create(
                     .await?;
                     return Err(laravel::Error::msg(restart_message(&server)));
                 }
-                revoke(&db, site, false).await?;
+                revoke(&db, site.database_identity(), false).await?;
                 return Err(laravel::Error::msg(
                     "Could not create the remote database. Check the agent version, role ownership, TLS and ufw.",
                 ));
@@ -239,12 +239,12 @@ pub async fn create(
         let probe = commands::capture(&*connection.runner, &probe(address)).await;
         if probe.is_ok_and(|out| out.succeeded) {
             if public && let Err(error) = Box::pin(install_ca(connection, &mut server, site, output)).await {
-                revoke(&db, site, false).await?;
+                revoke(&db, site.database_identity(), false).await?;
                 return Err(error);
             }
             break (address, public);
         }
-        revoke(&db, site, false).await?;
+        revoke(&db, site.database_identity(), false).await?;
     };
     let name = site.database_name();
     let network = if public { "public" } else { "private" };
@@ -270,7 +270,7 @@ pub async fn create(
     })
     .await;
     if saved.is_err() {
-        revoke(&db, site, false).await?;
+        revoke(&db, site.database_identity(), false).await?;
     }
     saved
 }
@@ -287,12 +287,12 @@ fn probe(address: IpAddr) -> RemoteCommand {
     }
 }
 
-pub async fn revoke(connection: &Connection, site: &Site, drop_database: bool) -> laravel::Result<()> {
-    let command = RemoteDatabase::Revoke {
-        site: site.database_identity(),
-        drop_database,
-    }
-    .command()?;
+pub async fn revoke(
+    connection: &Connection,
+    site: agent::DatabaseIdentity,
+    drop_database: bool,
+) -> laravel::Result<()> {
+    let command = RemoteDatabase::Revoke { site, drop_database }.command()?;
     commands::require(connection, &command).await?;
     Ok(())
 }
@@ -356,7 +356,7 @@ pub async fn undo_setup(remote: &dyn Remote, site: &mut Site) -> laravel::Result
     .await?;
     let result = async {
         let connection = remote.connect(&server).await?;
-        revoke(&connection, &claimed, false).await
+        revoke(&connection, claimed.database_identity(), false).await
     }
     .await;
     *site = db::transaction(async |_| Box::pin(finish_revoke(&claimed, result.is_ok())).await).await?;

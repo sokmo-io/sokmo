@@ -6,6 +6,7 @@ mod fetch_favicon;
 mod provision_server;
 mod push_environment;
 mod remove_site;
+mod revoke_database_access;
 mod run_deployment;
 mod server_upkeep;
 mod set_up_site;
@@ -19,6 +20,7 @@ pub use fetch_favicon::FetchFavicon;
 pub use provision_server::ProvisionServer;
 pub use push_environment::PushEnvironment;
 pub use remove_site::RemoveSite;
+pub use revoke_database_access::RevokeDatabaseAccess;
 pub use run_deployment::RunDeployment;
 pub use server_upkeep::ServerUpkeep;
 pub use set_up_site::SetUpSite;
@@ -50,6 +52,7 @@ mod tests {
             DeployWorkflowRun::options(),
             PushEnvironment::options(),
             RemoveSite::options(),
+            RevokeDatabaseAccess::options(),
             RunDeployment::options(),
             SetUpSite::options(),
         ] {

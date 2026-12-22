@@ -10,7 +10,7 @@ use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde::Serialize;
 
-use crate::actions::connect;
+use crate::actions::{connect, server_removal};
 use crate::config::sokmo::Sokmo;
 use crate::http::resources::{ServerCard, ServerMetrics, SiteCard};
 use crate::models::{
@@ -497,45 +497,30 @@ impl ServerDetail {
     }
 }
 
+#[laravel::input]
+#[validate(authorize(ServerPolicy::delete, route))]
+pub struct DeleteServer {
+    pub confirmation: Option<String>,
+}
+
 /// Takes the server off the panel: its provisioning record, metrics and SSH key go with it. The
-/// machine itself is not touched, so it keeps running until it is deleted at its provider. A
-/// server that still has sites, or is being set up right now, stays.
-pub async fn destroy(Authenticated(user): Authenticated<User>, server: Server) -> laravel::Result<Redirect> {
-    user.authorize(ServerPolicy::delete, &server).await?;
-
-    let sites = Site::query()
-        .filter(Site::server_id.eq(server.id) | Site::database_server_id.eq(server.id))
-        .order_by(Site::domain)
-        .pluck(Site::domain)
-        .await?;
-    if !sites.is_empty() {
-        invalid!(server => format!(
-            "{} still runs {}. Move or remove its sites first.",
-            server.name,
-            sites.join(", ")
-        ));
-    }
-    let setting_up = crate::models::ProvisionStep::query()
-        .filter(
-            crate::models::ProvisionStep::server_id.eq(server.id)
-                & crate::models::ProvisionStep::status.eq(StepStatus::Running),
-        )
-        .exists()
-        .await?;
-    if setting_up {
-        invalid!(server => "Sokmo is setting this server up right now. Wait for the step to finish, then remove it.");
-    }
-
-    let name = server.name.clone();
-    server.delete().await?;
-
-    AuditLog::user(&user, "server.delete", &name, "succeeded", None).await?;
-    inertia::flash(
-        "success",
-        format!(
+/// machine itself is not touched, so it keeps running until it is deleted at its provider.
+pub async fn destroy(
+    server: Server,
+    Authenticated(user): Authenticated<User>,
+    Valid(input): Valid<DeleteServer>,
+) -> laravel::Result<Redirect> {
+    let removed = Box::pin(server_removal::remove(&user, &server, input.confirmation.as_deref())).await?;
+    let name = &server.name;
+    let message = match removed {
+        0 if server.unreachable_since().is_none() => format!(
             "{name} is off the panel. The server itself still runs: delete it at its provider if you are done with it."
         ),
-    )?;
+        0 => format!("{name} is off the panel."),
+        1 => format!("{name} and its site are off the panel."),
+        sites => format!("{name} and its {sites} sites are off the panel."),
+    };
+    inertia::flash("success", message)?;
 
     Ok(redirect!(index))
 }
