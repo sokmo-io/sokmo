@@ -56,9 +56,10 @@ if [[ ${1:-} == stubs ]]; then
     }
     pg_restore() { grep -q '^dump of base64' "$2"; }
     df() { printf 'Avail\n%s\n' "$(cat "$ROOT/free" 2>/dev/null || echo 9000000000)"; }
-    # Every state of the update's status, in order.
+    # Every state of the update's status, in order, and the ones that a power cut cannot take back.
     sync() {
         [[ $1 != */status.json.new ]] || cat "$1" >>"$ROOT/statuses"
+        [[ $1 != "${update_dir:?}" ]] || cat "$1/status.json" >>"$ROOT/statuses-on-disk"
         command sync "$@"
     }
     systemd-notify() { [[ $* == --ready ]] && touch "$ROOT/ready"; }
@@ -549,6 +550,7 @@ status_is succeeded health v1.1.0 "request"
 [[ $(sed 's/.*"state":"\([a-z]*\)","step":"\([a-z]*\)".*/\1 \2/' "$root/statuses" | uniq | tail -n 8 | tr '\n' ,) == \
     'running download,running verify,running prepare,running backup,running migrate,running restart,running health,succeeded health,' ]] ||
     die "steps: $(cat "$root/statuses")"
+cmp "$root/statuses" "$root/statuses-on-disk" || die "a power cut could show an older step"
 grep -q 'Sokmo v1.1.0 is installed' "$root/var/lib/sokmo-update/log" || die "the log is not complete"
 for secret in "$(sed -n 's/^APP_KEY=//p' "$(panel)/shared/.env")" "$(cat "$PG/password")"; do
     if grep -qF "$secret" "$root/var/lib/sokmo-update/log"; then die "a secret is in the log"; fi
@@ -573,13 +575,13 @@ echo "ok: refuses an update while an install over SSH runs"
 # nothing was switched yet.
 fails_at() {
     local kept
-    kept=$(find "$root/usr/local/lib/sokmo-update" "$root/etc/systemd" -type f -exec sha256sum {} +)
+    kept=$(find "$root/usr/local/lib/sokmo-update" "$root/etc/systemd" -type f -exec sha256sum {} + | sort)
     rm -f "$PG/migrations"
     if update_panel new v1.1.0; then die "$2 was accepted"; fi
     serves good "$2"
     status_is failed "$1" v1.0.0 "$2"
     no_leftovers "$2"
-    [[ $(find "$root/usr/local/lib/sokmo-update" "$root/etc/systemd" -type f -exec sha256sum {} +) == "$kept" ]] ||
+    [[ $(find "$root/usr/local/lib/sokmo-update" "$root/etc/systemd" -type f -exec sha256sum {} + | sort) == "$kept" ]] ||
         die "a failed update changed the updater or the units ($2)"
     if [[ $1 == download || $1 == verify ]]; then
         [[ ! -e $(panel)/releases/$(name new) ]] || die "unpacked: $2"

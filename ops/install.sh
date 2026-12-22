@@ -499,6 +499,7 @@ remember_previous() {
         done
         sync -f "$tmp"
         mv -T "$tmp" "$rollback_dir"
+        sync "$state_dir"
     fi
     previous=$(<"$rollback_dir/release")
 }
@@ -508,6 +509,7 @@ forget_previous() {
     [[ -d $rollback_dir ]] || return 0
     rm -rf "$rollback_dir.new"
     mv -T "$rollback_dir" "$rollback_dir.new"
+    sync "$state_dir"
     rm -rf "$rollback_dir.new"
 }
 
@@ -577,6 +579,8 @@ write_status() {
         "$from" "$to" "$1" "$2" "$(serving_version)" "$(</proc/sys/kernel/random/boot_id)" "$started" "$(date +%s)" >"$file.new"
     sync "$file.new"
     mv -fT "$file.new" "$file"
+    # A rename is on disk only once its folder is. After a power cut, the step must not be an older one.
+    sync "$update_dir"
 }
 
 # Only an update that the panel asked for has a status. An install over SSH does not touch it.
@@ -780,6 +784,7 @@ save_settings() {
     printf 'domain=%s\nemail=%s\nversion=%s\n' "$domain" "$email" "$version" >"$tmp"
     sync "$tmp"
     mv -fT "$tmp" "$settings"
+    sync "${settings%/*}"
 }
 
 configure_caddy() {
