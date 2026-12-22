@@ -85,6 +85,7 @@ make_site() {
 #!/usr/bin/python3
 """Answers like Laravel for Rust and Go: only the host in APP_URL and those below it."""
 import os
+import select
 import signal
 import sys
 import threading
@@ -124,6 +125,10 @@ class Server(ThreadingHTTPServer):
 server = Server((os.environ["SERVER_HOST"], int(os.environ["SERVER_PORT"])), App)
 signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown).start())
 server.serve_forever()
+# It stops without a look at connections that already wait, and Caddy never sends a form twice.
+server.timeout = 0
+while select.select([server], [], [], 0)[0]:
+    server.handle_request()
 server.server_close()
 EOF
     as_site chmod 750 "$base/releases/one/app"
@@ -141,6 +146,15 @@ get() { # <name> <path> [curl options]
         --resolve "$other:443:127.0.0.1" "$@" "https://$host$path"
 }
 code() { get "$@" -o /dev/null -w '%{http_code}' || true; }
+visit() { # Caddy itself refuses about one connection in 80 reloads. Nothing was sent, so a browser tries again.
+    local answer status=0
+    answer=$(get "$@" -o /dev/null -w '%{http_code}') || status=$?
+    if ((status == 7)); then
+        echo >>"$work/refused"
+        answer=$(code "$@")
+    fi
+    echo "$answer $(date +%s%3N)"
+}
 up() { [[ $(code "$1" /up) == 200 ]]; }
 answers() { [[ $(code "$1" /up) != 000 ]]; }
 goes_to() { get "$1" '/a/b?c=1&d=2' -o /dev/null -w '%{http_code} %{redirect_url}'; }
@@ -152,14 +166,15 @@ caddy_file() { cat /etc/caddy/sites/shop.caddy; }
 load_start() {
     local n
     : >"$work/go"
+    : >"$work/refused"
     rm -f "$work"/load.*
     for n in 1 2 3 4 5 6 7 8; do
         while [[ -e $work/go ]]; do
             if ((n % 2)); then
-                echo "$(code "$old" /visit -L) $(date +%s%3N)"
+                visit "$old" /visit -L
             else
                 # A form is not sent again to another name: the redirect is its answer.
-                echo "$(code "$old" /visit -d "a=$n") $(date +%s%3N)"
+                visit "$old" /visit -d "a=$n"
             fi
         done >"$work/load.$n" 2>/dev/null &
     done
@@ -174,7 +189,10 @@ load_stop() { # sets $lost, and $refused with $window: the answers of an app tha
     lost=$(grep -vcE '^(200|301|400) ' "$work/answers" || true)
     refused=$(grep -c '^400 ' "$work/answers" || true)
     window=$(awk '$1 == 400 { if (!from || $2 < from) from = $2; if ($2 > to) to = $2 } END { print to - from }' "$work/answers")
-    echo "       $(wc -l <"$work/answers") requests, $refused answered 400 within $window ms"
+    echo "       $(wc -l <"$work/answers") requests, $refused answered 400 within $window ms, $(wc -l <"$work/refused") connected at the second try"
+    if ((lost)); then
+        echo "       lost: $(grep -vE '^(200|301|400) ' "$work/answers" | cut -d' ' -f1 | sort | uniq -c | xargs)"
+    fi
     [[ $(wc -l <"$work/answers") -gt 50 ]] || lost="too few requests"
 }
 
