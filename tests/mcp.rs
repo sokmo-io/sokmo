@@ -373,7 +373,7 @@ async fn requests_without_a_valid_token_or_from_another_host_are_refused(app: Ap
         .token(&token.plain_text)
         .body(call("list_servers", json!({})))
         .await
-        .assert_status(403);
+        .assert_not_found();
     assert_eq!(AuditLog::query().count().await?, 0);
 
     Ok(())

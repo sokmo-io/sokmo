@@ -7,6 +7,15 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Give a status page your own domain, such as status.example.com, under Details in its editor. The panel shows the one DNS
+record to add, ready to copy, says what it sees now (not found yet, points somewhere else, behind a proxy, ready) and
+looks again by itself or with Check now. HTTPS comes by itself, and the old address then sends visitors to the new one.
+The domain gives the page, its history, JSON, badge and pictures, and nothing of the panel: no sign-in, no API, no
+cookie. The update sets up the panel's web server for this and puts the old configuration back if the new one is
+refused; with your own web server in front, add the domain and its certificate there. The panel now answers only at the
+address in `APP_URL`; every other name that leads to it gets "not found", and `/up` answers there and on the server
+itself. See [your own domain](docs/status-pages.md#your-own-domain).
+
 Projects are for sites too. Every site now has its own project, which can differ from its server's: the project is the
 product or client, the server is where it runs. Sites you have start in the project of their server. Each project has a
 page that begins with what is wrong, then shows its sites, servers, latest deploys and status page. The project

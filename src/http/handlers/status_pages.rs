@@ -13,11 +13,13 @@ use laravel::time::Timestamp;
 use laravel::validation::{InvalidInput, invalid};
 use serde::Serialize;
 
+use crate::actions::status_domains::{self, DomainChoice};
 use crate::actions::status_images::{self, Cleaned};
 use crate::actions::status_pages::{self, Draft, Look, SiteChoice};
 use crate::actions::status_report::{self, Progress, State};
 use crate::http::handlers::status;
 use crate::http::status_page;
+use crate::http::status_page::domain::{self, DomainView};
 use crate::models::{ImageKind, ImageVersion, IncidentState, Site, StatusPage, StatusPagePolicy, StatusPageSite, User};
 
 #[derive(Serialize)]
@@ -60,7 +62,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
                 .collect();
             Ok(PageRow {
                 id: page.public_id,
-                url: route!(status::show, &page.slug)?,
+                url: status_page::url(&page)?,
                 name: page.name,
                 published: page.published,
                 state: status_report::overall(&now),
@@ -197,6 +199,7 @@ pub struct PageInput {
     )]
     pub sites: Vec<SiteChoice>,
     pub look: Option<Look>,
+    pub domain: Option<DomainChoice>,
     #[validate(max_kilobytes(1_024).message("Choose a picture of at most 1 MB."))]
     pub logo: Option<UploadedFile>,
     #[validate(max_kilobytes(1_024).message("Choose a picture of at most 1 MB."))]
@@ -211,7 +214,7 @@ pub struct PageInput {
 }
 
 impl PageInput {
-    async fn draft(self, except: Option<u64>) -> laravel::Result<Draft> {
+    async fn draft(self, team_id: u64, except: Option<u64>) -> laravel::Result<Draft> {
         let taken = StatusPage::query()
             .filter(StatusPage::slug.eq(&self.slug))
             .filter(StatusPage::id.ne(except.unwrap_or_default()))
@@ -219,6 +222,9 @@ impl PageInput {
             .await?;
         if taken {
             invalid!(slug => "This address is already in use.");
+        }
+        if let Some(domain) = self.domain.as_ref().and_then(|domain| domain.name.as_deref()) {
+            status_domains::check_name(except, team_id, domain).await?;
         }
         let look = self.look.map(Look::check).transpose()?;
         let images = cleaned([
@@ -235,6 +241,7 @@ impl PageInput {
             look,
             images,
             remove_images: self.remove_images,
+            domain: self.domain,
         })
     }
 }
@@ -266,7 +273,7 @@ pub async fn store(
     Valid(input): Valid<PageInput>,
 ) -> laravel::Result<Redirect> {
     user.authorize(StatusPagePolicy::create, ()).await?;
-    let page = status_pages::create(&user, &input.draft(None).await?).await?;
+    let page = status_pages::create(&user, &input.draft(user.current_team_id, None).await?).await?;
     inertia::flash(
         "success",
         format!("Created {}. Change what you like, then publish it.", page.name),
@@ -279,6 +286,9 @@ struct PageView {
     id: Uuid,
     name: String,
     url: String,
+    json_url: String,
+    badge_url: String,
+    domain: Option<DomainView>,
     published: bool,
     indexable: bool,
     state: State,
@@ -396,7 +406,10 @@ pub async fn show(Authenticated(user): Authenticated<User>, status_page: StatusP
     };
     let page = PageView {
         id: status_page.public_id,
-        url: route!(status::show, &status_page.slug)?,
+        url: status_page::url(&status_page)?,
+        json_url: status_page::json_url(&status_page)?,
+        badge_url: status_page::badge_url(&status_page)?,
+        domain: DomainView::new(&status_page),
         name: status_page.name,
         published: status_page.published,
         indexable: status_page.indexable,
@@ -404,9 +417,17 @@ pub async fn show(Authenticated(user): Authenticated<User>, status_page: StatusP
         headline: status_report::headline(&states),
         sites,
     };
+    let has_domain = page.domain.is_some();
     Ok(inertia::render(
         "StatusPages/Show",
-        props! { page, incidents, new_sites, can_manage, can_deploy },
+        props! {
+            page,
+            incidents,
+            new_sites,
+            can_manage,
+            can_deploy,
+            record => inertia::defer(async move || if has_domain { domain::record().await.map(Some) } else { Ok(None) }),
+        },
     ))
 }
 
@@ -417,9 +438,15 @@ struct SavedPage {
     slug: String,
     published: bool,
     indexable: bool,
+    domain: SavedDomain,
     sites: Vec<SiteChoice>,
     look: Look,
     images: Vec<SavedImage>,
+}
+
+#[derive(Serialize)]
+struct SavedDomain {
+    name: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -480,6 +507,7 @@ pub async fn edit(Authenticated(user): Authenticated<User>, status_page: StatusP
 
     let team_id = status_page.team_id;
     let new_sites = new_sites(&status_page).await?;
+    let domain_status = DomainView::new(&status_page);
     let page = SavedPage {
         look: Look::from(&status_page),
         images,
@@ -488,15 +516,20 @@ pub async fn edit(Authenticated(user): Authenticated<User>, status_page: StatusP
         slug: status_page.slug,
         published: status_page.published,
         indexable: status_page.indexable,
+        domain: SavedDomain {
+            name: status_page.domain,
+        },
         sites,
     };
     Ok(inertia::render(
         "StatusPages/Edit",
         props! {
             page,
+            domain_status,
             address => address()?,
             sites => site_options(team_id).await?,
             new_sites,
+            record => inertia::defer(domain::record),
         },
     ))
 }
@@ -507,15 +540,15 @@ pub async fn update(
     Valid(input): Valid<PageInput>,
 ) -> laravel::Result<Redirect> {
     user.authorize(StatusPagePolicy::update, &status_page).await?;
-    let old = status_page.slug.clone();
+    let old = (status_page.slug.clone(), status_page.domain.clone());
     let publish = input.publish && !status_page.published;
-    let draft = input.draft(Some(status_page.id)).await?;
+    let draft = input.draft(status_page.team_id, Some(status_page.id)).await?;
     status_pages::change(&user, &mut status_page, &draft).await?;
     if publish {
         status_pages::publish(&user, &mut status_page, true).await?;
     }
-    status_page::forget(&old).await?;
-    status_page::forget(&status_page.slug).await?;
+    status_page::forget(&old.0, old.1.as_deref()).await?;
+    status_page::forget(&status_page.slug, status_page.domain.as_deref()).await?;
     let done = if publish { "Published" } else { "Saved" };
     inertia::flash("success", format!("{done} {}.", status_page.name))?;
     Ok(redirect!(show, status_page))
@@ -523,9 +556,13 @@ pub async fn update(
 
 pub async fn destroy(Authenticated(user): Authenticated<User>, status_page: StatusPage) -> laravel::Result<Redirect> {
     user.authorize(StatusPagePolicy::update, &status_page).await?;
-    let (name, slug) = (status_page.name.clone(), status_page.slug.clone());
+    let (name, slug, domain) = (
+        status_page.name.clone(),
+        status_page.slug.clone(),
+        status_page.domain.clone(),
+    );
     status_pages::delete(&user, status_page).await?;
-    status_page::forget(&slug).await?;
+    status_page::forget(&slug, domain.as_deref()).await?;
     inertia::flash("success", format!("Deleted {name}."))?;
     Ok(redirect!(index))
 }
