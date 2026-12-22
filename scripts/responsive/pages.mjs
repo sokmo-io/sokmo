@@ -73,6 +73,13 @@ export function pages({ longSite, shop, longServer, server, provisioning, failed
                 ],
             },
         },
+        {
+            name: 'oauth-allowed',
+            path: '/login',
+            guest: true,
+            component: 'OAuth/Allowed',
+            props: { app: null },
+        },
         { name: 'overview', path: '/' },
         { name: 'toast', path: '/', flash: { error: `Couldn’t deploy. ${longText}` } },
         { name: 'projects', path: '/projects', open: ['New project', 'Rename'] },
@@ -145,16 +152,23 @@ export function pages({ longSite, shop, longServer, server, provisioning, failed
             path: '/agents',
             flash: { token: 'sokmo_exampleexampleexampleexampleexampleexample' },
             props: {
-                grants: [
-                    {
-                        id: 'a',
-                        name: 'Claude Code on the self-hosted build machine',
-                        scope: 'deploy',
-                        workspace: 'Acme Logistics Europe',
-                        signed_in_by: 'Alexandra Featherstone-Richardson',
-                        last_used_at: before,
-                    },
-                ],
+                grants: ['connected', 'waiting', 'expired'].map((state) => ({
+                    id: state,
+                    name: 'Claude Code on the self-hosted build machine',
+                    scope: 'deploy',
+                    workspace: 'Acme Logistics Europe',
+                    signed_in_by: 'Alexandra Featherstone-Richardson',
+                    mine: true,
+                    state,
+                    last_used_at: state === 'connected' ? before : null,
+                    examples:
+                        state === 'connected'
+                            ? [
+                                  'Which of my sites are down?',
+                                  'What happened in the last deploy of customer-support-portal.eu-central.staging.acme-logistics.example.com?',
+                              ]
+                            : [],
+                })),
             },
         },
         { name: 'diary', path: '/audit' },

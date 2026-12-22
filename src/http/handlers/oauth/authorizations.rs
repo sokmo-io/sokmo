@@ -6,6 +6,7 @@ use laravel::str::Uuid;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+use super::allowed::{self, Allowed};
 use crate::actions::oauth;
 use crate::config::sokmo::Sokmo;
 use crate::models::{AccessTokenPolicy, Team, TokenScope, User};
@@ -51,13 +52,18 @@ impl Authorization {
         }
     }
 
-    fn send(&self, mut url: Url, key: &str, value: &str) -> laravel::Result<Response> {
-        url.query_pairs_mut().append_pair(key, value);
-        if let Some(state) = &self.state {
-            url.query_pairs_mut().append_pair("state", state);
-        }
-        Ok(inertia::location(url.as_str())?.into_response())
+    fn send(&self, url: Url, key: &str, value: &str) -> laravel::Result<Response> {
+        send_back(url, self.state.as_deref(), key, value)
     }
+}
+
+/// Leaves the panel for the app's own address, with the answer it waits for.
+pub(super) fn send_back(mut url: Url, state: Option<&str>, key: &str, value: &str) -> laravel::Result<Response> {
+    url.query_pairs_mut().append_pair(key, value);
+    if let Some(state) = state {
+        url.query_pairs_mut().append_pair("state", state);
+    }
+    Ok(inertia::location(url.as_str())?.into_response())
 }
 
 // Only this session can redeem the consent page, and its posted fields cannot
@@ -70,7 +76,7 @@ struct Pending {
     request: Authorization,
 }
 
-fn host(url: &Url) -> &str {
+pub(super) fn host(url: &Url) -> &str {
     &url[url::Position::BeforeHost..url::Position::AfterPort]
 }
 
@@ -112,8 +118,6 @@ pub async fn create(
             max_scope,
         },
     )
-    .with_header("x-frame-options", "DENY")
-    .with_header("referrer-policy", "no-referrer")
     .into_response())
 }
 
@@ -170,14 +174,16 @@ pub async fn store(
     if (config.require_two_factor && !user.has_two_factor()) || !user.can(AccessTokenPolicy::create, ()).await? {
         return params.send(url, "error", "access_denied");
     }
-    let code = oauth::authorize(
-        &user,
-        &client,
-        &params.redirect_uri,
-        host(&url),
-        params.code_challenge.as_deref().or_abort(400)?,
-        scope,
-    )
-    .await?;
-    params.send(url, "code", &code)
+    let code_challenge = params.code_challenge.or_abort(400)?;
+    let grant = oauth::allow(&user, &client, host(&url), scope).await?;
+    Allowed {
+        nonce: laravel::str::random(40),
+        user_id: user.id,
+        grant_id: grant.id,
+        redirect_uri: params.redirect_uri,
+        code_challenge,
+        state: params.state,
+    }
+    .remember(&session);
+    Ok(redirect!(allowed::show).into_response())
 }

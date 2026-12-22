@@ -20,6 +20,7 @@ if (typeof window !== 'undefined') {
 
 /** Pages drawn without the panel's navbar. */
 const standalonePages = new Set([
+    'OAuth/Allowed',
     'OAuth/Authorize',
     'Auth/Invitation',
     'Auth/Login',

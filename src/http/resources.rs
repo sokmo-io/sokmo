@@ -1174,7 +1174,7 @@ fn describe(entry: &AuditLog) -> String {
         }
         ("env.update", _) => format!("saved the environment of {target} without restarting."),
         ("environment.update", _) => format!("changed the environment of {target}."),
-        ("oauth.grant", _) => format!("connected {target}."),
+        ("oauth.grant", _) => format!("allowed {target}."),
         ("oauth.revoke", _) => format!("disconnected {target}."),
         ("oauth.refresh_reuse", _) => format!("blocked a reused refresh token for {target}."),
         ("token.create", _) => format!("created the access token {target}."),

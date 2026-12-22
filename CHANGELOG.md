@@ -11,6 +11,10 @@ Every page fits a 320 px phone and a page zoomed to 400% without scrolling sidew
 with a finger, also on a tablet or a laptop with a touch screen, long names wrap on a phone instead of being cut off, and
 a phone on its side keeps more room for the page.
 
+Connecting an MCP client ends on a clear page. After Allow, Sokmo shows the app, the workspace and the access it got, then
+takes you back to the app. The Agents page follows it without a reload: waiting for the app, connected with a few questions
+to try first, or not finished in time with the way to start again.
+
 Invite people to your team under Settings > Team. Each invitation is for one email address and one role, and its link
 works once, for 7 days. The panel shows the link to copy, and also emails it when a mail server is set up. People
 without an account make one from the link. Owners can change every role; admins manage deployers and viewers; a team
