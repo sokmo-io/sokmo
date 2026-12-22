@@ -30,13 +30,24 @@ pub fn count(host: &impl Host) -> Result<Vec<WaitingUpdate>> {
     )?;
     let plan = plan(&output)?;
     let mut packages = plan.packages;
-    if !plan.kept_back.is_empty() {
-        let mut args = vec!["policy", "--"];
-        args.extend(plan.kept_back.iter().map(String::as_str));
-        let output = host.exec("/usr/bin/apt-cache", &args)?;
-        for name in &plan.kept_back {
-            packages.push(candidate(&output, name)?);
+    // apt plans the newest version, and says nothing of a security fix that is older than that one.
+    let hidden: Vec<usize> = (0..packages.len())
+        .filter(|&at| packages[at].kind == WaitingKind::Other)
+        .collect();
+    if hidden.is_empty() && plan.kept_back.is_empty() {
+        return Ok(group(packages));
+    }
+    let mut args = vec!["policy", "--"];
+    args.extend(hidden.iter().map(|&at| packages[at].name.as_str()));
+    args.extend(plan.kept_back.iter().map(String::as_str));
+    let output = host.exec("/usr/bin/apt-cache", &args)?;
+    for at in hidden {
+        if security_waits(&output, &packages[at].name) {
+            packages[at] = package(&packages[at].name, &packages[at].release, WaitingKind::UbuntuSecurity);
         }
+    }
+    for name in &plan.kept_back {
+        packages.push(candidate(&output, name)?);
     }
     Ok(group(packages))
 }
@@ -137,18 +148,39 @@ fn planned(text: &str) -> Option<Package> {
     Some(package(name, version, kind))
 }
 
+/// The lines of `apt-cache policy` about one package.
+fn policy<'a>(output: &'a str, name: &str) -> impl Iterator<Item = &'a str> {
+    let title = format!("{name}:");
+    output
+        .lines()
+        .skip_while(move |line| *line != title)
+        .skip(1)
+        .take_while(|line| line.starts_with(' '))
+}
+
+/// Whether the security archive has a version above the installed one. The newest version comes first.
+fn security_waits(output: &str, name: &str) -> bool {
+    let mut found = false;
+    for line in policy(output, name) {
+        if line.starts_with(" *** ") {
+            return found;
+        }
+        if let [_, url, suite, ..] = line.split_whitespace().collect::<Vec<_>>().as_slice()
+            && url.contains("://")
+        {
+            found |= source_kind(url, suite) == WaitingKind::UbuntuSecurity;
+        }
+    }
+    // Not installed yet.
+    false
+}
+
 /// Reads one package from `apt-cache policy`: its candidate, and the sources that have it.
 fn candidate(output: &str, name: &str) -> Result<Package> {
-    let title = format!("{name}:");
-    let block = output
-        .lines()
-        .skip_while(|line| *line != title)
-        .skip(1)
-        .take_while(|line| line.starts_with(' '));
     let mut version = None;
     let mut inside = false;
     let mut kind = None;
-    for line in block {
+    for line in policy(output, name) {
         if let Some(found) = line.strip_prefix("  Candidate: ") {
             version = Some(found.trim());
         } else if line.starts_with("     ") || line.starts_with(" *** ") {
@@ -165,6 +197,9 @@ fn candidate(output: &str, name: &str) -> Result<Package> {
                 _ => {}
             }
         }
+    }
+    if kind == Some(WaitingKind::Other) && security_waits(output, name) {
+        kind = Some(WaitingKind::UbuntuSecurity);
     }
     match (version, kind) {
         (Some(version), Some(kind)) if version != "(none)" => Ok(package(name, version, kind)),

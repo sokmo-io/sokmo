@@ -136,6 +136,42 @@ php8.5-cli:
 }
 
 #[test]
+fn a_security_fix_behind_a_newer_ordinary_version_still_counts() {
+    // Real output on Ubuntu 24.04, where the security archive has nothing above the installed version.
+    let current = "linux-image-virtual:
+  Installed: 6.8.0-155.155
+  Candidate: 6.8.0-163.163
+  Version table:
+     6.8.0-163.163 500
+        500 http://mirrors.digitalocean.com/ubuntu noble-updates/main amd64 Packages
+ *** 6.8.0-155.155 500
+        500 http://security.ubuntu.com/ubuntu noble-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     6.8.0-31.31 500
+        500 http://mirrors.digitalocean.com/ubuntu noble/main amd64 Packages
+";
+    assert!(!security_waits(current, "linux-image-virtual"));
+    let ordinary = candidate(current, "linux-image-virtual").unwrap();
+    assert_eq!(ordinary.kind, WaitingKind::Other);
+    // The same server, one security fix later.
+    let behind = current.replace(
+        " *** 6.8.0-155.155 500\n",
+        "     6.8.0-160.160 500\n        500 http://security.ubuntu.com/ubuntu noble-security/main amd64 Packages\n *** 6.8.0-155.155 500\n",
+    );
+    assert!(security_waits(&behind, "linux-image-virtual"));
+    assert_eq!(
+        candidate(&behind, "linux-image-virtual").unwrap().kind,
+        WaitingKind::Kernel
+    );
+    // A new package has no installed version, so its archive decides.
+    assert!(!security_waits(
+        &behind.replace(" *** ", "     "),
+        "linux-image-virtual"
+    ));
+    assert!(!security_waits(&behind, "bc"));
+}
+
+#[test]
 fn packages_of_one_program_are_one_update() {
     let text = [
         SHARED_26,
