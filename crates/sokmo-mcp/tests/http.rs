@@ -142,7 +142,7 @@ fn fixture() -> Fixture {
         .with_member(
             1,
             Member {
-                name: "Aina".to_owned(),
+                name: "Anna".to_owned(),
                 role: MemberRole::Deployer,
                 last_active_at: None,
             },
@@ -371,7 +371,7 @@ async fn members_are_listed_for_the_tokens_own_team() {
     let (_, body) = post(&fixture.service, Some(READ_TOKEN), list()).await;
     assert_eq!(
         body["result"]["structuredContent"]["members"],
-        json!([{ "name": "Aina", "role": "deployer", "last_active_at": null }])
+        json!([{ "name": "Anna", "role": "deployer", "last_active_at": null }])
     );
     let (_, other) = post(&fixture.service, Some(OTHER_TEAM_TOKEN), list()).await;
     assert_eq!(other["result"]["structuredContent"]["members"], json!([]));

@@ -78,7 +78,7 @@ function teamAs(role: TeamRole, more: Partial<TeamPageProps> = {}) {
     const people: [string, TeamRole][] = [
         ['Alex', role],
         ['Olive', 'owner'],
-        ['Aina', 'deployer'],
+        ['Anna', 'deployer'],
     ];
     const members: TeamMember[] = people.map(([name, its], index) => ({
         id: name.toLowerCase(),
@@ -88,7 +88,7 @@ function teamAs(role: TeamRole, more: Partial<TeamPageProps> = {}) {
         last_active_at: null,
         is_you: index === 0,
         can_manage: allowed[role].includes(its),
-        root_servers: name === 'Aina' ? ['web-1'] : [],
+        root_servers: name === 'Anna' ? ['web-1'] : [],
     }));
     show(
         <Team
@@ -117,7 +117,7 @@ function teamAs(role: TeamRole, more: Partial<TeamPageProps> = {}) {
 
 it.each(['deployer', 'viewer'] as const)('shows a %s the list and only their own way out', (role) => {
     teamAs(role);
-    expect(text()).toContain('Aina');
+    expect(text()).toContain('Anna');
     expect(text()).not.toContain('@example.com');
     expect(text()).not.toContain('Pending invitations');
     const names = buttons().map(nameOf);
@@ -127,7 +127,7 @@ it.each(['deployer', 'viewer'] as const)('shows a %s the list and only their own
 
 it('gives an admin controls for deployers and viewers only', () => {
     teamAs('admin');
-    expect(text()).toContain('aina@example.com');
+    expect(text()).toContain('anna@example.com');
     expect(buttons().filter((item) => /^(Change role|Remove)/.test(nameOf(item) ?? ''))).toHaveLength(2);
     act(() => button('Invite').click());
     const roles = [...dialog().querySelectorAll<HTMLInputElement>('[name=role]')].map((item) => item.value);
@@ -144,25 +144,25 @@ it('tells the last owner why they cannot leave or step down', () => {
 it('says what removing someone does, then asks the server', () => {
     const remove = vi.spyOn(router, 'delete').mockImplementation(() => {});
     teamAs('owner');
-    act(() => button('Remove Aina').click());
-    expect(dialog().textContent).toContain('Remove Aina from Acme?');
+    act(() => button('Remove Anna').click());
+    expect(dialog().textContent).toContain('Remove Anna from Acme?');
     expect(dialog().textContent).toContain('stays on web-1');
     expect(remove).not.toHaveBeenCalled();
     act(() => button('Remove', dialog()).click());
-    expect(remove).toHaveBeenCalledExactlyOnceWith('/settings/team/members/aina', expect.anything());
+    expect(remove).toHaveBeenCalledExactlyOnceWith('/settings/team/members/anna', expect.anything());
 });
 
 it('changes a role, and warns only when the new one is lower', () => {
     const put = vi.spyOn(router, 'put').mockImplementation(() => {});
     teamAs('owner');
-    act(() => button('Change role of Aina').click());
+    act(() => button('Change role of Anna').click());
     const pick = (role: string) => act(() => dialog().querySelector<HTMLInputElement>(`[value=${role}]`)!.click());
     pick('admin');
     expect(dialog().textContent).not.toContain('stop working');
     pick('viewer');
     expect(dialog().textContent).toContain('stop working');
     act(() => button('Change role', dialog()).click());
-    expect(put.mock.lastCall?.[0]).toBe('/settings/team/members/aina');
+    expect(put.mock.lastCall?.[0]).toBe('/settings/team/members/anna');
     expect(put.mock.lastCall?.[1]).toMatchObject({ role: 'viewer' });
 });
 

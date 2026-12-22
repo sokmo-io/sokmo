@@ -124,7 +124,7 @@ async fn every_sensitive_action_asks_first_and_changes_nothing(app: Application)
         (
             "POST",
             "/settings/team/invitations".to_owned(),
-            json!({"email": "aina@example.com", "role": "viewer"}),
+            json!({"email": "anna@example.com", "role": "viewer"}),
         ),
         (
             "POST",

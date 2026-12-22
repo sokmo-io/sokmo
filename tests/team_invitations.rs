@@ -11,7 +11,7 @@ use support::SignsIn as _;
 const TEAM: &str = "/settings/team";
 const INVITATIONS: &str = "/settings/team/invitations";
 const INVITATION: &str = "/invitation";
-const EMAIL: &str = "aina@example.com";
+const EMAIL: &str = "anna@example.com";
 const PASSWORD: &str = "a-long-password";
 
 async fn joins(team: &Team, role: TeamRole) -> laravel::Result<User> {
@@ -122,7 +122,7 @@ async fn each_role_invites_only_whom_it_may(app: Application) -> laravel::Result
 async fn only_a_hash_is_kept_and_the_link_shows_once(app: Application) -> laravel::Result<()> {
     let mail = mail::fake();
     let (owner, team) = support::owner().await?;
-    let invited = invite(&app, &owner, "Aina@Example.com", "deployer").await;
+    let invited = invite(&app, &owner, "Anna@Example.com", "deployer").await;
     let shown = shown(&app, &owner, &invited).await;
     assert_eq!(shown["email"], EMAIL);
     // The test panel has the log mailer, which would write the link to the log.
@@ -148,7 +148,7 @@ async fn only_a_hash_is_kept_and_the_link_shows_once(app: Application) -> larave
     let browser = open(&app, None, &token).await;
     app.post("/invitation/account")
         .with_cookies_from(&browser)
-        .json(json!({ "name": "Aina", "password": PASSWORD }))
+        .json(json!({ "name": "Anna", "password": PASSWORD }))
         .await
         .assert_redirect_to("/");
     let diary = serde_json::to_string(&AuditLog::query().get().await?)?;
@@ -185,7 +185,7 @@ async fn a_real_mailer_also_emails_the_link(app: Application) -> laravel::Result
 async fn inviting_again_replaces_the_link(app: Application) -> laravel::Result<()> {
     let (owner, team) = support::owner().await?;
     let first = token(&app, &owner, EMAIL, "viewer").await;
-    let second = token(&app, &owner, "AINA@example.com", "deployer").await;
+    let second = token(&app, &owner, "ANNA@example.com", "deployer").await;
     app.assert_database_count("team_invitations", 1).await;
     assert_dead(&app, &first).await;
 
@@ -321,7 +321,7 @@ async fn the_wrong_account_never_joins_and_can_sign_out(app: Application) -> lar
     app.post("/invitation/account")
         .acting_as(&other)
         .with_cookies_from(&browser)
-        .json(json!({ "name": "Aina", "password": PASSWORD }))
+        .json(json!({ "name": "Anna", "password": PASSWORD }))
         .await
         .assert_redirect_to(INVITATION);
     assert_eq!(members(&team).await?, 1);
@@ -393,7 +393,7 @@ async fn someone_new_creates_an_account_and_is_in(app: Application) -> laravel::
         .await
         .assert_invalid(&["name", "password"]);
     // The address is the invitation's, whatever the form says.
-    let created = send(json!({ "name": "Aina", "password": PASSWORD, "email": "mallory@example.com" })).await;
+    let created = send(json!({ "name": "Anna", "password": PASSWORD, "email": "mallory@example.com" })).await;
     created.assert_redirect_to("/");
     let user = User::first_where(User::email.eq(EMAIL)).await?.or_abort(404)?;
     created.assert_authenticated_as(&user);
@@ -419,8 +419,8 @@ async fn a_link_works_once_when_two_requests_arrive_together(app: Application) -
     let digest = TeamInvitation::digest(&token(&app, &owner, EMAIL, "viewer").await);
     let password = laravel::hash::Password::from(PASSWORD);
     let (first, second) = tokio::join!(
-        team_invitations::register(&digest, "Aina", &password),
-        team_invitations::register(&digest, "Aina", &password),
+        team_invitations::register(&digest, "Anna", &password),
+        team_invitations::register(&digest, "Anna", &password),
     );
     assert_eq!([first?, second?].iter().flatten().count(), 1);
     assert_eq!(members(&team).await?, 2);
@@ -488,7 +488,7 @@ async fn a_dead_link_shows_the_same_page_whatever_the_reason(app: Application) -
     for browser in &open_pages {
         app.post("/invitation/account")
             .with_cookies_from(browser)
-            .json(json!({ "name": "Aina", "password": PASSWORD }))
+            .json(json!({ "name": "Anna", "password": PASSWORD }))
             .await
             .assert_redirect_to(INVITATION);
     }
@@ -552,8 +552,8 @@ async fn the_diary_tells_it_in_sentences(app: Application) -> laravel::Result<()
         ("team.invite", "", json!({ "email": EMAIL, "role": "admin" })),
         ("team.invite.cancel", "", json!({ "email": EMAIL, "role": "admin" })),
         ("team.join", "", json!({ "role": "deployer" })),
-        ("team.role", "Aina", json!({ "from": "viewer", "to": "admin" })),
-        ("team.remove", "Aina", json!({})),
+        ("team.role", "Anna", json!({ "from": "viewer", "to": "admin" })),
+        ("team.remove", "Anna", json!({})),
         ("team.leave", "", json!({})),
     ] {
         entries.push(
@@ -577,8 +577,8 @@ async fn the_diary_tells_it_in_sentences(app: Application) -> laravel::Result<()
             "invited someone as an admin.",
             "cancelled an invitation.",
             "joined the team as a deployer.",
-            "changed the role of Aina from viewer to admin.",
-            "removed Aina from the team.",
+            "changed the role of Anna from viewer to admin.",
+            "removed Anna from the team.",
             "left the team.",
         ]
     );
