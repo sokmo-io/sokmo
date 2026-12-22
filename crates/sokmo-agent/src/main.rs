@@ -5,6 +5,7 @@ mod registry;
 mod release;
 mod remote_db;
 mod system;
+mod updates;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
@@ -103,7 +104,10 @@ fn main() -> Result<()> {
         }
         // Jobs have their own lock: a deploy or a removal must not wait for one.
         ["job", rest @ ..] => return jobs::execute(rest, &data),
+        // The apt hook of agents before 0.13.0 calls it by this name.
+        ["php", "refresh"] => return updates::execute(&["refresh"], &data),
         ["php", rest @ ..] => return php::execute(rest, &data),
+        ["updates", rest @ ..] => return updates::execute(rest, &data),
         ["configure"] if data.is_empty() => return system::configure(),
         ["update"] if data.is_empty() => return system::update(),
         _ => {}

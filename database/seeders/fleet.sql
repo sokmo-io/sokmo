@@ -58,7 +58,7 @@ INSERT INTO servers(team_id, name, ip_address, private_ip_address, provider, siz
   agent_phase, agent_version, host_key, host_key_fingerprint, host_key_trusted_at, reached_at, next_metrics_at,
   metrics_failures, metrics_failed_at, metrics_error, metric_alerts, project_id, created_at, updated_at)
 SELECT team, p.name, '203.0.113.' || (10 + p.pos), '10.10.0.' || (10 + p.pos), p.provider, p.size, 'ready', 8, p.role, 'sokmo',
-  'verified', '0.12.0', 'ssh-ed25519 AAAAexample' || p.pos, 'SHA256:example' || p.pos, n, n, n + interval '10 years',
+  'verified', '0.13.0', 'ssh-ed25519 AAAAexample' || p.pos, 'SHA256:example' || p.pos, n, n, n + interval '10 years',
   CASE WHEN p.pos = 11 THEN 6 ELSE 0 END, CASE WHEN p.pos = 11 THEN n - interval '31 minutes' END,
   CASE WHEN p.pos = 11 THEN 'Connection timed out after 10 seconds.' END,
   CASE WHEN p.pos IN (12, 6) THEN jsonb_build_object('disk', jsonb_build_object('limit', null, 'last', n || 'Z', 'since', (n - interval '3 hours') || 'Z', 'open', true)) ELSE '{}' END::jsonb,
@@ -123,6 +123,23 @@ UPDATE sites SET setup_error = 'The unit did not start: port 8005 is already in 
 UPDATE sites SET project_id = p.id FROM my_projects p, t0
 WHERE sites.team_id = team AND p.name = CASE WHEN sites.name IN ('prototype-booking','newsletter') THEN 'Client sites'
   WHEN sites.name IN ('demo-shop','feature-flags','release-notes','fax-gateway') THEN 'Storefront' END;
+
+-- What each server says about its updates. Most have nothing to say.
+INSERT INTO server_updates(server_id, report, answered_at, created_at, updated_at)
+SELECT s.id, jsonb_build_object('now', clock.now, 'sources',
+    jsonb_build_array(jsonb_build_object('kind', 'ubuntu', 'name', 'security.ubuntu.com', 'read_at', clock.now - 2400, 'problem', null))
+    || CASE WHEN p.role <> 'database' THEN jsonb_build_array(jsonb_build_object('kind', 'php', 'name', 'packages.sury.org',
+         'read_at', clock.now - CASE p.pos WHEN 7 THEN 400000 ELSE 2400 END, 'problem', CASE p.pos WHEN 7 THEN 'signature' END)) ELSE '[]' END
+    || CASE WHEN p.role <> 'app' THEN jsonb_build_array(jsonb_build_object('kind', 'postgresql', 'name', 'apt.postgresql.org', 'read_at', clock.now - 2400, 'problem', null)) ELSE '[]' END,
+  'waiting', CASE p.pos
+    WHEN 9 THEN '[{"kind":"php","program":"8.4","release":"8.4.29","packages":14},{"kind":"postgresql","program":"18","release":"18.8","packages":2}]'
+    WHEN 12 THEN '[{"kind":"ubuntu_security","packages":4},{"kind":"kernel","packages":3}]'
+    WHEN 15 THEN '[{"kind":"other","packages":15}]'
+    ELSE '[]' END::jsonb,
+  'old_files', CASE p.pos WHEN 4 THEN (SELECT jsonb_agg(jsonb_build_object('kind', 'site', 'site', x.id)) FROM
+    (SELECT id FROM my_sites WHERE server_id = s.id AND runtime <> 'php' ORDER BY id LIMIT 6) x) || '[{"kind":"service","unit":"caddy.service"}]' ELSE '[]' END),
+  n, n, n
+FROM plan p JOIN my_servers s ON s.name = p.name, t0, LATERAL (SELECT extract(epoch FROM now())::bigint AS now) clock;
 
 INSERT INTO daemons(site_id, kind, unit_name, status, created_at, updated_at, last_run_at, last_run_failed, checked_at)
 SELECT s.id, k, s.slug || CASE k WHEN 'web' THEN '-web.service' WHEN 'worker' THEN '-worker@.service' ELSE '-scheduler.timer' END, CASE WHEN s.status = 'down' AND k = 'web' THEN 'failed' WHEN s.status = 'waiting' THEN 'inactive' ELSE 'active' END, n, n,

@@ -1,0 +1,352 @@
+//! What a server says about its updates, and what the pages may say about it.
+//!
+//! "Up to date" needs a fresh answer from the server and a fresh look at every package source.
+//! Everything else is "unknown", with the reason.
+
+use std::collections::HashMap;
+
+use laravel::model::row;
+use laravel::prelude::*;
+use laravel::str::Uuid;
+use laravel::time::Timestamp;
+use serde::Serialize;
+use sokmo_engine::agent;
+use sokmo_engine::updates::{
+    self, OldFilesKind, SourceKind, SourceProblem, UPDATES_AGENT, UpdatesState, UpdatesStatus, WaitingKind,
+    WaitingUpdate,
+};
+
+use crate::models::{Server, ServerUpdate, Site};
+use crate::services::commands::{Captured, capture_data};
+use crate::services::remote::Connection;
+
+/// A server with hundreds of sites needs far less.
+const REPORT_LIMIT: usize = 256 * 1024;
+
+/// Whether the server's agent answers `updates status`.
+pub fn supported(server: &Server) -> bool {
+    server.ssh_user == agent::USER
+        && server
+            .agent_version
+            .as_deref()
+            .and_then(|version| agent::parse_version(&format!("sokmo-agent {version}")))
+            .is_some_and(|version| version >= UPDATES_AGENT)
+}
+
+/// Asks the server and keeps the answer. An old agent is not asked.
+pub async fn refresh(connection: &Connection, server: &Server) -> laravel::Result<()> {
+    if !supported(server) {
+        return Ok(());
+    }
+    let answer = capture_data(&*connection.runner, &updates::status()).await?;
+    keep(server, &answer).await
+}
+
+/// Restarts what can restart without harm, and keeps what the server says afterwards. Returns how
+/// many things still use old files, apart from what only a restart of the server renews.
+pub async fn restart_services(connection: &Connection, server: &Server) -> laravel::Result<usize> {
+    let answer = capture_data(&*connection.runner, &updates::restart()).await?;
+    keep(server, &answer).await?;
+    Ok(UpdatesStatus::parse(&answer.lines.join("\n")).map_or(0, |status| {
+        status
+            .old_files
+            .iter()
+            .filter(|old| old.kind != OldFilesKind::Server)
+            .count()
+    }))
+}
+
+async fn keep(server: &Server, answer: &Captured) -> laravel::Result<()> {
+    if !answer.succeeded {
+        return Err(laravel::Error::msg(format!(
+            "The server did not finish ({}): {}",
+            answer.exit,
+            answer.last_line()
+        )));
+    }
+    let text = answer.lines.join("\n");
+    let report: serde_json::Value = match UpdatesStatus::parse(&text) {
+        Some(_) if text.len() <= REPORT_LIMIT => serde_json::from_str(text.trim())?,
+        _ => {
+            return Err(laravel::Error::msg(
+                "The server’s answer about updates was not readable.",
+            ));
+        }
+    };
+    let rows = row!([ServerUpdate {
+        server_id: server.id,
+        report: laravel::db::Json(report),
+        answered_at: laravel::now().timestamp(),
+    }]);
+    ServerUpdate::upsert(
+        rows,
+        [ServerUpdate::server_id],
+        (ServerUpdate::report, ServerUpdate::answered_at),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Why nobody knows whether the server is up to date.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnknownReason {
+    /// The server does not answer.
+    Silent,
+    /// Its agent cannot say.
+    Agent,
+    /// It has not answered this question yet.
+    NoAnswer,
+    /// A package source could not be read, or not for too long.
+    Source,
+    /// apt could not say what waits.
+    Plan,
+    /// The answer has parts this panel does not know.
+    Newer,
+}
+
+/// For the server page.
+#[derive(Debug, Serialize)]
+pub struct ServerUpdates {
+    pub state: UpdatesState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<UnknownReason>,
+    /// The oldest of the last good looks at its sources, by the panel's clock.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub looked_at: Option<Timestamp>,
+    /// Only the sources that have a problem.
+    pub sources: Vec<SourceRow>,
+    pub waiting: Vec<WaitingUpdate>,
+    pub old_files: Vec<OldFilesRow>,
+    /// Parts of the answer this panel does not know.
+    pub skipped: usize,
+    /// The first agent that can say what waits.
+    pub agent_needed: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SourceRow {
+    pub kind: SourceKind,
+    pub name: String,
+    pub read_at: Option<Timestamp>,
+    pub problem: Option<SourceProblem>,
+    /// Its last good look is recent enough, so the state does not depend on this problem.
+    pub current: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OldFilesRow {
+    pub kind: OldFilesKind,
+    /// The site's name, or the systemd unit.
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site_id: Option<Uuid>,
+    /// The site runs the older PHP.
+    pub php: bool,
+}
+
+/// For a server in a list. Missing when there is nothing to say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdatesNote {
+    Waiting,
+    OldFiles,
+    Unknown,
+}
+
+struct Answer {
+    status: UpdatesStatus,
+    at: Timestamp,
+}
+
+impl Answer {
+    fn read(row: &ServerUpdate) -> Option<Self> {
+        Some(Self {
+            status: serde_json::from_value(row.report.0.clone()).ok()?,
+            at: row.answered_at,
+        })
+    }
+
+    fn passed(&self) -> u64 {
+        u64::try_from(self.at.diff_in_seconds(&laravel::now().timestamp())).unwrap_or(0)
+    }
+
+    /// A time by the server's clock as a time by the panel's.
+    fn time(&self, at: u64) -> Option<Timestamp> {
+        let age = i64::try_from(self.status.age(at, self.passed())?).ok()?;
+        Some(laravel::now().minus(age.seconds()).timestamp())
+    }
+
+    fn reason(&self) -> UnknownReason {
+        let (status, passed) = (&self.status, self.passed());
+        if status.waiting.is_none() {
+            UnknownReason::Plan
+        } else if status.sources.iter().any(|source| !status.current(source, passed)) || status.sources.is_empty() {
+            UnknownReason::Source
+        } else {
+            UnknownReason::Newer
+        }
+    }
+}
+
+fn state(server: &Server, answer: Option<&Answer>) -> (UpdatesState, Option<UnknownReason>) {
+    let unknown = |reason| (UpdatesState::Unknown, Some(reason));
+    if server.unreachable_since().is_some() {
+        return unknown(UnknownReason::Silent);
+    }
+    if !supported(server) {
+        return unknown(UnknownReason::Agent);
+    }
+    match answer {
+        None => unknown(UnknownReason::NoAnswer),
+        Some(answer) => match answer.status.state(answer.passed()) {
+            UpdatesState::Unknown => unknown(answer.reason()),
+            state => (state, None),
+        },
+    }
+}
+
+/// Text from a server, for a page.
+fn short(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).take(80).collect()
+}
+
+impl ServerUpdates {
+    pub async fn for_server(server: &Server) -> laravel::Result<Self> {
+        let row = ServerUpdate::query()
+            .filter(ServerUpdate::server_id.eq(server.id))
+            .first()
+            .await?;
+        let answer = row.as_ref().and_then(Answer::read);
+        let (state, reason) = state(server, answer.as_ref());
+        let (major, minor, patch) = UPDATES_AGENT;
+        let mut updates = Self {
+            state,
+            reason,
+            looked_at: None,
+            sources: Vec::new(),
+            waiting: Vec::new(),
+            old_files: Vec::new(),
+            skipped: 0,
+            agent_needed: format!("{major}.{minor}.{patch}"),
+        };
+        let Some(answer) = answer else { return Ok(updates) };
+        let (status, passed) = (&answer.status, answer.passed());
+        updates.skipped = status.skipped();
+        // The age of the oldest look, as a time.
+        updates.looked_at = status
+            .looked(passed)
+            .and_then(|age| i64::try_from(age).ok())
+            .map(|age| laravel::now().minus(age.seconds()).timestamp());
+        updates.sources = status
+            .sources
+            .iter()
+            .map(|source| SourceRow {
+                kind: source.kind,
+                name: short(&source.name),
+                read_at: source.read_at.and_then(|at| answer.time(at)),
+                problem: source.problem,
+                current: status.current(source, passed),
+            })
+            .filter(|row| row.problem.is_some() || !row.current)
+            .collect();
+        updates.waiting = status
+            .waiting
+            .iter()
+            .flat_map(|waiting| waiting.iter())
+            .map(|update| WaitingUpdate {
+                program: update.program.as_deref().map(short),
+                release: update.release.as_deref().map(short),
+                ..update.clone()
+            })
+            .collect();
+
+        let ids: Vec<u64> = status.old_files.iter().filter_map(|old| old.site).collect();
+        let sites: HashMap<u64, (Uuid, String)> = if ids.is_empty() {
+            HashMap::new()
+        } else {
+            // The IDs come from the server, so only its own sites may answer to them.
+            Site::query()
+                .filter(Site::server_id.eq(server.id) & Site::id.is_in(ids))
+                .get()
+                .await?
+                .into_iter()
+                .map(|site| (site.id, (site.public_id, site.name)))
+                .collect()
+        };
+        updates.old_files = status
+            .old_files
+            .iter()
+            .filter_map(|old| {
+                let site = old.site.map(|id| sites.get(&id));
+                // A site that was just removed.
+                if site == Some(None) {
+                    return None;
+                }
+                let site = site.flatten();
+                Some(OldFilesRow {
+                    kind: old.kind,
+                    name: site.map_or_else(
+                        || short(old.unit.as_deref().unwrap_or_default()),
+                        |(_, name)| name.clone(),
+                    ),
+                    site_id: site.map(|(id, _)| *id),
+                    php: old.php,
+                })
+            })
+            .collect();
+        Ok(updates)
+    }
+}
+
+/// What the lists say about these servers. One that has nothing to say is left out.
+pub async fn notes(servers: &[Server]) -> laravel::Result<HashMap<u64, UpdatesNote>> {
+    let ready: Vec<&Server> = servers
+        .iter()
+        // The card already says that a server does not answer.
+        .filter(|server| server.status == crate::models::ServerStatus::Ready && server.unreachable_since().is_none())
+        .collect();
+    if ready.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows: HashMap<u64, ServerUpdate> = ServerUpdate::query()
+        .filter(ServerUpdate::server_id.is_in(ready.iter().map(|server| server.id).collect::<Vec<_>>()))
+        .get()
+        .await?
+        .into_iter()
+        .map(|row| (row.server_id, row))
+        .collect();
+    Ok(ready
+        .into_iter()
+        .filter_map(|server| {
+            let answer = rows.get(&server.id).and_then(Answer::read);
+            let note = match state(server, answer.as_ref()).0 {
+                UpdatesState::Unknown => UpdatesNote::Unknown,
+                UpdatesState::UpToDate => return None,
+                UpdatesState::Behind => {
+                    let waits = answer
+                        .iter()
+                        .flat_map(|answer| answer.status.waiting.iter())
+                        .flat_map(|waiting| waiting.iter())
+                        .any(|update| update.kind != WaitingKind::Other);
+                    // Waiting ends by itself. Old files can need a person.
+                    if waits {
+                        UpdatesNote::Waiting
+                    } else {
+                        UpdatesNote::OldFiles
+                    }
+                }
+            };
+            Some((server.id, note))
+        })
+        .collect())
+}
+
+/// Whether PostgreSQL runs files that an update replaced. Its restart then has a purpose.
+pub async fn postgres_is_old(server: &Server) -> laravel::Result<bool> {
+    Ok(ServerUpdates::for_server(server)
+        .await?
+        .old_files
+        .iter()
+        .any(|old| old.kind == OldFilesKind::Postgresql))
+}
