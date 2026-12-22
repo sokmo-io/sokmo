@@ -34,6 +34,10 @@ The panel can update itself. The owner of the panel sees a new release on the ov
 its notes, and starts it with one button after confirming who they are. Running deploys and setups finish first and new
 ones wait. The page shows each step and the log, and comes back by itself after the restart. The panel looks for a new
 release once a day, which can be turned off. The owner of the panel is an owner of its first team.
+A small updater on the panel's server does the work: it checks the signature before it unpacks anything, installs only
+newer versions from the official repository, and goes back to the old release by itself when a step fails or the server
+restarts in the middle. Every upgrade, also over SSH, first saves the database in `/var/backups/sokmo`. Run the installer
+over SSH once to turn this on.
 
 Whole numbers stay whole while the figures on the overview count up.
 

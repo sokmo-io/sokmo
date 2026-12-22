@@ -245,6 +245,12 @@ pub async fn progress(updater: &PanelUpdater) -> laravel::Result<Option<Progress
 }
 
 fn stopped(report: &Report) -> String {
+    if report.serving == report.to {
+        return format!(
+            "{} is running, but the last steps did not finish. Run the installer over SSH once to finish them.",
+            report.to
+        );
+    }
     format!("The update stopped. {} is running.", report.serving)
 }
 
