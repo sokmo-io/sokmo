@@ -375,6 +375,29 @@ pub fn parse_release_folder(name: &str) -> Result<(&str, Option<u64>), Validatio
     Ok((sha, Some(id)))
 }
 
+/// What compiled a release, as its build wrote it: `Go 1.27.1`, `Rust 1.95.0-nightly` or `PHP 8.5.14`.
+///
+/// The text comes from the app's own repository, so anything else is refused, not cleaned up.
+pub fn parse_built_with(text: &str) -> Option<&str> {
+    let (language, version) = text.split_once(' ')?;
+    if text.len() > 32 || !matches!(language, "Rust" | "Go" | "PHP") {
+        return None;
+    }
+    let end = version
+        .find(|c: char| c != '.' && !c.is_ascii_digit())
+        .unwrap_or(version.len());
+    let (numbers, suffix) = version.split_at(end);
+    let mut parts = numbers.split('.');
+    let numbered = (2..=3).contains(&parts.clone().count()) && parts.all(|part| (1..=4).contains(&part.len()));
+    // `rc1`, `RC1`, `-beta.3` or `-nightly`.
+    let tag = suffix.strip_prefix('-').unwrap_or(suffix);
+    let tagged = suffix.is_empty()
+        || (tag.starts_with(|c: char| c.is_ascii_alphabetic())
+            && tag.ends_with(|c: char| c.is_ascii_alphanumeric())
+            && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.'));
+    (numbered && tagged).then_some(text)
+}
+
 /// Checks a commit sha: 7 to 64 lowercase hex characters.
 pub fn validate_sha(sha: &str) -> Result<(), ValidationError> {
     let ok = (7..=64).contains(&sha.len()) && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
@@ -937,6 +960,49 @@ mod tests {
             .validate()
             .is_ok()
         );
+    }
+
+    #[test]
+    fn only_a_known_language_and_a_plain_version_count_as_built_with() {
+        for text in [
+            "Go 1.27.1",
+            "Go 1.27",
+            "Go 1.28rc1",
+            "Rust 1.100.1",
+            "Rust 1.95.0-nightly",
+            "Rust 1.95.0-beta.3",
+            "PHP 8.5.14",
+            "PHP 8.6.0RC1",
+        ] {
+            assert_eq!(parse_built_with(text), Some(text));
+        }
+        for text in [
+            "",
+            "Go",
+            "Go ",
+            "Go 1",
+            "Go 1.",
+            "Go .1",
+            "Go 1..2",
+            "Go 1.2.3.4",
+            "Go 12345.1",
+            "Go  1.27.1",
+            " Go 1.27.1",
+            "Go 1.27.1 ",
+            "Go 1.27.1\n",
+            "go 1.27.1",
+            "Zig 0.15.1",
+            "Go 1.27.1-",
+            "Go 1.27.1--x",
+            "Go 1.27.1-rc.",
+            "Go 1.27.1$(id)",
+            "Go 1.27.1;id",
+            "Go 1.27.1<b>",
+            "Go \u{661}.\u{662}",
+            "Go 1.27.1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ] {
+            assert_eq!(parse_built_with(text), None, "{text:?} passed");
+        }
     }
 
     #[test]

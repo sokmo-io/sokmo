@@ -35,6 +35,7 @@ fn release(id: i64, sha: &str) -> Release {
         id,
         sha: sha.to_owned(),
         message: format!("Release {id}"),
+        built_with: (id == 2).then(|| "Go 1.27.1".to_owned()),
         created_at: "2026-12-18T10:00:00Z".to_owned(),
     }
 }
@@ -99,6 +100,7 @@ fn finished_deploy(id: i64) -> DeployLog {
             id,
             sha: Some("b2c3d4e".to_owned()),
             message: Some("Release 2".to_owned()),
+            built_with: Some("Go 1.27.1".to_owned()),
             trigger: Trigger::Push,
             actor: "GitHub".to_owned(),
             status: DeploymentStatus::Succeeded,

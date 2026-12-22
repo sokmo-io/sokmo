@@ -268,6 +268,8 @@ export interface SiteDetail {
     server_ip?: string;
     server_unreachable?: boolean;
     release_sha?: string | null;
+    /** What compiled the live release, such as `Go 1.27.1`, when its build said so. */
+    built_with?: string | null;
     response_ms?: number | null;
     setup_status?: SetupStatus;
     /** Why the last setup run failed. */
@@ -321,6 +323,8 @@ export interface DeploymentDetail extends DeploymentRow {
     previous_release_id?: number | null;
     started_at?: Timestamp | null;
     finished_at?: Timestamp | null;
+    /** What compiled the release, such as `Go 1.27.1`, when its build said so. */
+    built_with?: string | null;
     /** The release a rollback restored, when there was one. */
     previous_sha?: string | null;
 }

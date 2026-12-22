@@ -58,6 +58,7 @@ impl State {
             id: self.next_deployment_id,
             sha,
             message: None,
+            built_with: None,
             trigger: Trigger::Mcp,
             actor: caller.token_name.clone(),
             status: DeploymentStatus::Queued,

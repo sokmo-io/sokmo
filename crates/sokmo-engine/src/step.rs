@@ -84,6 +84,11 @@ pub enum StepEvent {
         /// Why the step failed, or why it was skipped.
         message: Option<String>,
     },
+    /// The release says what compiled it. Builds that do not say send no event.
+    BuiltWith(
+        /// Such as `Go 1.27.1`. See [`crate::target::parse_built_with`].
+        String,
+    ),
 }
 
 /// Receives [`StepEvent`]s while a plan runs.

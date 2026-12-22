@@ -204,6 +204,7 @@ fn release(release: &Release) -> sokmo_mcp::Release {
         id: signed(release.id),
         sha: release.sha.clone(),
         message: release.message.lines().next().unwrap_or_default().to_owned(),
+        built_with: release.built_with.clone(),
         created_at: time(release.created_at),
     }
 }
@@ -213,6 +214,7 @@ fn deployment(deployment: &Deployment, release: Option<&Release>) -> sokmo_mcp::
         id: signed(deployment.id),
         sha: release.map(|release| release.sha.clone()),
         message: release.map(|release| release.message.lines().next().unwrap_or_default().to_owned()),
+        built_with: release.and_then(|release| release.built_with.clone()),
         trigger: match deployment.trigger {
             Trigger::Push => sokmo_mcp::Trigger::Push,
             Trigger::Manual => sokmo_mcp::Trigger::Manual,

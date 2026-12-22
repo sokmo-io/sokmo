@@ -387,6 +387,9 @@ pub struct SiteDetail {
     pub release_unknown: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub release_sha: Option<String>,
+    /// What compiled the live release, such as `Go 1.27.1`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub built_with: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response_ms: Option<i32>,
     /// Other domains that serve the app...
@@ -452,6 +455,10 @@ impl From<&Site> for SiteDetail {
             repeated_releases: Vec::new(),
             release_unknown: site.release_unknown(),
             release_sha: release_sha(site),
+            built_with: site
+                .current_release
+                .as_ref()
+                .and_then(|release| release.built_with.clone()),
             response_ms: site.latest_check.as_ref().and_then(|check| check.response_ms),
             aliases: site.aliases.0.clone(),
             www_redirect: site.www_redirect,
