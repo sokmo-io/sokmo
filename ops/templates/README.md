@@ -20,6 +20,7 @@ The agent embeds these templates and renders them locally on the server. For ser
 | `{{php}}` | `site-php-web.service` | The PHP version, such as `8.5` | one of the versions in `crates/sokmo-engine/src/php.rs` |
 | `{{processes}}` | `site-php-web.conf` | How many requests the site answers at once: 4 on 1 GB of memory, 8 on 2 GB, 16 from 4 GB | built by the agent |
 | `{{public}}`, `{{entry}}` | `Caddyfile.php` | Laravel's `public` and `index.php` | `crates/sokmo-engine/src/laravel_php.rs` |
+| `{{web_server}}`, `{{web_server_user}}` | services, `site-php-web.socket`, `site-php-web.conf` | The web server's name and its Unix user: `Caddy` and `caddy` | `crates/sokmo-engine/src/web_server.rs` |
 | `{{worker_stop_timeout}}` | worker and scheduler services | Seconds systemd waits for the worker to finish its jobs before killing it | an integer; `150` unless the app's longest job `timeout` is over 60 s, then more than twice that timeout |
 
 Values are inserted unescaped, so the engine must check each against the pattern above before rendering, and must refuse to write a file that still contains `{{` after rendering.
@@ -72,7 +73,7 @@ Caddy serves the aliases exactly like the domain and gets a certificate for each
 
 Other names can redirect to the domain too, such as the one the site had before. Their 301 has `Cache-Control: no-cache`: browsers may keep a 301 for good, and would go in circles between the two names once the main domain changes back.
 
-`scripts/test-agent-site-domains.sh` checks a change of the main domain under load on a real server.
+`scripts/test-agent-site-domains.sh` checks a change of the main domain under load on a real server. `scripts/test-web-server.sh caddy all` checks what every web server must do for a site.
 
 ## What the units expect on the server
 

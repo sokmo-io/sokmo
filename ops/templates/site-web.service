@@ -22,7 +22,7 @@ WorkingDirectory={{base_dir}}/current
 # and the site owns it, so a link to a root-only file would leak it into the app.
 # Variables set here win over .env.
 Environment=SERVER_SHUTDOWN_TIMEOUT=20
-# Caddy proxies to exactly this address.
+# {{web_server}} proxies to exactly this address.
 ExecStart=/usr/bin/env SERVER_HOST=127.0.0.1 SERVER_PORT={{port}} {{base_dir}}/current/{{binary}}
 Restart=always
 RestartSec=5

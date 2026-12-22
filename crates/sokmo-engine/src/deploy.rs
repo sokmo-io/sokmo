@@ -42,6 +42,7 @@ use crate::target::{
     Release, Runtime, ServerTarget, SiteTarget, parse_built_with, parse_release_folder, redact_url, release_folder,
     validate_artifact_url, validate_sha, validate_sha256,
 };
+use crate::web_server::WebServer;
 
 /// How many byte ranges a large artifact downloads in at once.
 const DOWNLOAD_PARTS: u32 = 8;
@@ -910,7 +911,7 @@ odd=$(find "$tmp" ! -type f ! -type d ! -type l | wc -l)
 [ "$odd" -eq 0 ] || fail "The artifact has files that are not plain files, such as devices or pipes."
 "#;
 
-/// Caddy follows links, and it can read more than a site may show, such as the certificates of other
+/// A web server follows links, and it can read more than a site may show, such as the certificates of other
 /// sites. PHP could move a link from another folder into `public/`, so this holds for the whole release.
 const PHP_LINKS_STAY_INSIDE: &str = r#"find "$rel" -type l -exec sh -c '
 root=$(realpath -- "$1") || exit 1
@@ -930,8 +931,8 @@ const PHP_PREPARE: &str = r#"mkdir -p -- "$rel/bootstrap/cache"
 if [ ! -L current ] || [ "$(basename "$(readlink current)")" != "$folder" ]; then
   rm -f -- "$rel/bootstrap/cache/config.php" "$rel/bootstrap/cache/events.php" "$rel"/bootstrap/cache/routes-*.php
 fi
-setfacl -m u:caddy:x -- "$rel"
-setfacl -R -m u:caddy:rX,d:u:caddy:rx -- "$rel/public"
+setfacl -m u:{user}:x -- "$rel"
+setfacl -R -m u:{user}:rX,d:u:{user}:rx -- "$rel/public"
 "#;
 
 /// Builds the shell scripts for one site. Every value is validated, then quoted once, into a
@@ -944,6 +945,7 @@ setfacl -R -m u:caddy:rX,d:u:caddy:rx -- "$rel/public"
 #[derive(Debug, Clone)]
 struct Scripts {
     site: SiteTarget,
+    web_server: WebServer,
     root: bool,
     agent: bool,
     keep_releases: usize,
@@ -962,6 +964,7 @@ impl Scripts {
         }
         Ok(Self {
             site,
+            web_server: server.web_server,
             root: !server.needs_sudo(),
             agent,
             keep_releases: options.keep_releases,
@@ -1215,7 +1218,10 @@ built_with
         let php = self.site.php.is_some();
         let (prepare, new_key) = if php {
             (
-                format!("{PHP_LINKS_STAY_INSIDE}{PHP_PREPARE}"),
+                format!(
+                    "{PHP_LINKS_STAY_INSIDE}{}",
+                    PHP_PREPARE.replace("{user}", self.web_server.user())
+                ),
                 "  key=base64:$(head -c 32 /dev/urandom | base64)\n",
             )
         } else {

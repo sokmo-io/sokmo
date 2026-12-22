@@ -12,6 +12,7 @@ use anyhow::{Context, Result, bail, ensure};
 
 use crate::host::{Host, System, metadata, read, remove, replace};
 use crate::{SYSTEMCTL, account, enable_site, postgres, registry};
+use sokmo_engine::WebServer;
 use sokmo_engine::database::ownership_sql;
 use sokmo_engine::provision::ProvisionRole;
 
@@ -125,6 +126,15 @@ pub fn role(host: &impl Host) -> Result<ProvisionRole> {
     match host.config("/var/lib/sokmo/role.json")? {
         Some(json) => Ok(serde_json::from_str(&json)?),
         None => Ok(ProvisionRole::AppDatabase),
+    }
+}
+
+/// Every server without this file has Caddy. An agent that does not know the name leaves the web server
+/// and the sites alone.
+pub fn web_server(host: &impl Host) -> Result<WebServer> {
+    match host.config("/var/lib/sokmo/web_server.json")? {
+        Some(json) => serde_json::from_str(&json).context("Unknown web server"),
+        None => Ok(WebServer::Caddy),
     }
 }
 
@@ -302,7 +312,6 @@ const REBOOT_PATH: &str = "/etc/apt/apt.conf.d/53sokmo-reboot";
 const REBOOT: &str = "Unattended-Upgrade::Automatic-Reboot \"true\";
 Unattended-Upgrade::Automatic-Reboot-Time \"03:30\";
 ";
-const CADDY: &str = "/etc/caddy/Caddyfile";
 const SLICE: &str = "/etc/systemd/system/sokmo-sites.slice";
 
 pub fn reboot_enabled(host: &impl Host) -> Result<bool> {
@@ -325,7 +334,7 @@ pub fn reboot_window(host: &impl Host, enabled: bool) -> Result<()> {
     })
 }
 
-/// Validate the whole set together. For example, every site shares one Caddy configuration.
+/// Validate the whole set together. For example, every site shares one web server configuration.
 pub fn change<'a>(
     host: &impl Host,
     files: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
@@ -492,9 +501,12 @@ fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<re
     );
     report.step("PHP source", crate::php::configure(host));
     report.step("updates", crate::updates::configure(host));
-    if role.needs("caddy") {
+    if role.has_sites() {
         report.step("PHP changes", crate::change::configure(host));
-        report.step("Caddy", tune_caddy(host));
+        match web_server(host) {
+            Ok(web_server) => report.step(web_server.name(), tune_web_server(host, web_server)),
+            Err(error) => report.step("web server", Err(error)),
+        }
         report.step(
             "slice",
             Tuning::memory(host).and_then(|ram| {
@@ -533,80 +545,19 @@ fn tune_postgres(host: &impl Host, empty: bool) -> Result<()> {
     Ok(())
 }
 
-const SERVERS: &str = "\tservers {\n\t\ttimeouts {\n\t\t\tread_header 10s\n\t\t\tidle 2m\n\t\t}\n\t}\n";
-
-fn tune_caddy(host: &impl Host) -> Result<()> {
-    host.check_directory("/etc/caddy")?;
-    host.check_directory("/etc/caddy/sites")?;
-    let current = host.config(CADDY)?.context("Missing Caddyfile")?;
-    let (next, custom) = caddyfile(&current)?;
-    change(host, [(CADDY, Some(next.as_str()))], || crate::reload_caddy(host))?;
-    ensure!(
-        !custom,
-        "Caddy servers block managed by someone else; timeouts not applied"
-    );
-    Ok(())
-}
-
-fn caddyfile(current: &str) -> Result<(String, bool)> {
-    let mut lines = current.split_inclusive('\n');
-    let mut next = String::new();
-    for line in lines.by_ref() {
-        next.push_str(line);
-        let code = line.split('#').next().unwrap_or_default().trim();
-        if !code.is_empty() {
-            ensure!(code == "{", "Missing Caddy global block");
-            break;
-        }
+fn tune_web_server(host: &impl Host, web_server: WebServer) -> Result<()> {
+    for folder in web_server.folders() {
+        host.check_directory(folder)?;
     }
-    let mut depth = 0usize;
-    let mut admin = false;
-    let mut grace = false;
-    let mut servers = false;
-    let mut custom = false;
-    while let Some(line) = lines.next() {
-        let code = line.split('#').next().unwrap_or_default().trim();
-        if depth == 0 {
-            match code.split_whitespace().next() {
-                Some("}") => {
-                    ensure!(admin, "Expected Sokmo's Caddy admin socket");
-                    if !grace {
-                        next.push_str("\tgrace_period 10s\n");
-                    }
-                    if !servers {
-                        next.push_str(SERVERS);
-                    }
-                    next.push_str(line);
-                    next.extend(lines);
-                    return Ok((next, custom));
-                }
-                Some("admin") => admin = code == "admin unix//run/caddy/admin.sock",
-                Some("grace_period") => {
-                    next.push_str(&line.replacen(code, "grace_period 10s", 1));
-                    grace = true;
-                    continue;
-                }
-                Some("servers") => {
-                    servers = true;
-                    let mut block = std::iter::once(line).chain(lines.clone());
-                    custom |= !SERVERS
-                        .split_inclusive('\n')
-                        .all(|expected| block.next() == Some(expected));
-                }
-                _ => {}
-            }
-        }
-        // Only standalone braces open blocks. Caddy placeholders contain their own braces.
-        for token in code.split_whitespace() {
-            match token {
-                "{" => depth += 1,
-                "}" => depth = depth.checked_sub(1).context("Unexpected Caddy closing brace")?,
-                _ => {}
-            }
-        }
-        next.push_str(line);
-    }
-    bail!("Unexpected Caddy global block")
+    let path = web_server.config();
+    let current = host
+        .config(path)?
+        .with_context(|| format!("Missing {}", path.rsplit('/').next().unwrap_or(path)))?;
+    let next = web_server.tune(&current).map_err(anyhow::Error::msg)?;
+    change(host, [(path, Some(next.config.as_str()))], || {
+        crate::reload_web_server(host, web_server)
+    })?;
+    next.warning.map_or(Ok(()), |warning| bail!(warning))
 }
 
 fn reconcile(
@@ -635,8 +586,8 @@ fn reconcile(
     let mut updated = record.clone();
     updated.remember(&files);
     let mut reloaded = false;
-    let mut caddy_reloaded = false;
-    let caddy_changed = host.config(&files.caddy.path)?.as_ref() != Some(&files.caddy.contents);
+    let mut front_reloaded = false;
+    let front_changed = host.config(&files.site.path)?.as_ref() != Some(&files.site.contents);
     let managed = registry::all(&files);
     let managed = managed.iter().map(|f| (f.path.as_str(), Some(f.contents.as_str())));
     let cron = legacy.as_deref().map(|path| (path, None));
@@ -644,9 +595,9 @@ fn reconcile(
         if changed {
             host.exec(SYSTEMCTL, &["daemon-reload"])?;
             reloaded = true;
-            if caddy_changed {
-                crate::reload_caddy(host)?;
-                caddy_reloaded = true;
+            if front_changed {
+                crate::reload_web_server(host, files.web_server)?;
+                front_reloaded = true;
             }
         }
         let result = enable_site(host, &site, None).and_then(|()| {
@@ -665,8 +616,8 @@ fn reconcile(
         if reloaded {
             host.exec(SYSTEMCTL, &["daemon-reload"])?;
         }
-        if caddy_reloaded {
-            crate::reload_caddy(host)?;
+        if front_reloaded {
+            crate::reload_web_server(host, files.web_server)?;
         }
     }
     result

@@ -1,0 +1,300 @@
+=== a new agent on a server of 0.4.0
+write /etc/systemd/system/app-1-web.service
+write /etc/systemd/system/app-1-worker@.service
+write /etc/caddy/sites/app-1.caddy
+write /etc/cron.d/sokmo-app-1
+write /etc/caddy/Caddyfile
+write /var/lib/sokmo/role.json
+write /etc/sysctl.d/60-sokmo-swap.conf
+write /etc/needrestart/conf.d/50-sokmo.conf
+write /etc/systemd/journald.conf.d/60-sokmo.conf
+/usr/bin/systemctl restart systemd-journald.service
+write /etc/systemd/system/sokmo-updates.service
+write /etc/systemd/system/sokmo-updates.timer
+write /etc/apt/apt.conf.d/55sokmo-updates
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl reenable sokmo-updates.timer
+/usr/bin/systemctl restart sokmo-updates.timer
+/usr/bin/systemctl --no-block start sokmo-updates.service
+write /etc/systemd/system/sokmo-php-repair.service
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl enable sokmo-php-repair.service
+write /etc/caddy/Caddyfile
+/usr/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+/usr/bin/systemctl reload caddy
+write /etc/systemd/system/sokmo-sites.slice
+/usr/bin/systemctl daemon-reload
+write /etc/systemd/system/app-1-web.service
+write /etc/systemd/system/app-1-worker@.service
+write /etc/systemd/system/app-1-scheduler.service
+write /etc/systemd/system/app-1-scheduler.timer
+write /etc/cron.d/sokmo-app-1
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl enable --now app-1-scheduler.timer
+write /var/lib/sokmo/sites/1.json
+write /var/lib/sokmo/tuning.json
+=== again
+/usr/bin/systemctl --no-block start sokmo-updates.service
+=== a database server
+write /etc/sysctl.d/60-sokmo-swap.conf
+write /etc/postgresql/18/main/conf.d/50-sokmo.conf
+write /etc/needrestart/conf.d/50-sokmo.conf
+write /etc/systemd/journald.conf.d/60-sokmo.conf
+/usr/bin/systemctl restart systemd-journald.service
+write /etc/systemd/system/sokmo-updates.service
+write /etc/systemd/system/sokmo-updates.timer
+write /etc/apt/apt.conf.d/55sokmo-updates
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl reenable sokmo-updates.timer
+/usr/bin/systemctl restart sokmo-updates.timer
+/usr/bin/systemctl --no-block start sokmo-updates.service
+write /var/lib/sokmo/tuning.json
+=== a site on a port: set up
+write /var/lib/sokmo/sites/1.creating
+write /var/lib/sokmo/sites/shop.pending
+write /etc/systemd/system/sokmo-guard.service
+write /etc/sokmo-guard.nft
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl enable sokmo-guard.service
+write /var/lib/sokmo/sites/1.json
+write /var/lib/sokmo/sites/shop.pending
+write /var/lib/sokmo/sites/1.creating
+write /etc/caddy/sites/app-1.caddy
+write /etc/systemd/system/app-1-web.service
+write /etc/systemd/system/app-1-worker@.service
+write /etc/systemd/system/app-1-scheduler.service
+write /etc/systemd/system/app-1-scheduler.timer
+/usr/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl enable --now app-1-scheduler.timer
+/usr/bin/systemctl reload caddy
+write /var/lib/sokmo/sites/1.json
+/usr/bin/systemctl try-restart app-1-web.service app-1-worker@1.service app-1-worker@2.service
+/usr/sbin/runuser -u shop -- /usr/bin/readlink -- /home/shop/app-1/current
+=== a site on a port: another main domain
+write /var/lib/sokmo/sites/shop.pending
+write /var/lib/sokmo/sites/1.creating
+write /etc/caddy/sites/app-1.caddy
+write /etc/systemd/system/app-1-web.service
+write /etc/systemd/system/app-1-worker@.service
+write /etc/systemd/system/app-1-scheduler.service
+/usr/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl reload caddy
+write /var/lib/sokmo/sites/1.json
+/usr/bin/systemctl try-restart app-1-web.service app-1-worker@1.service app-1-worker@2.service
+/usr/sbin/runuser -u shop -- /usr/bin/readlink -- /home/shop/app-1/current
+=== a site on a port: a PHP site of the same user is removed
+write /var/lib/sokmo/sites/2.removing
+write /var/lib/sokmo/sites/2.grants
+/usr/bin/systemctl disable --now app-2-scheduler.timer
+/usr/bin/systemctl stop app-2-scheduler.service
+/usr/bin/systemctl kill --kill-whom=all --signal=KILL app-2-scheduler.service
+/usr/bin/systemctl stop app-2-artisan.service
+/usr/bin/systemctl stop app-2-trial.service
+/usr/bin/systemctl disable --now app-2-web.socket
+/usr/bin/systemctl disable --now app-2-web.service
+/usr/bin/systemctl disable --now app-2-worker@1.service app-2-worker@2.service
+write /etc/caddy/sites/app-2.caddy
+/usr/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+/usr/bin/systemctl reload caddy
+write /etc/systemd/system/app-2-web.service
+write /etc/systemd/system/app-2-worker@.service
+write /etc/systemd/system/app-2-scheduler.service
+write /etc/systemd/system/app-2-scheduler.timer
+write /etc/systemd/system/app-2-web.socket
+write /etc/systemd/system/app-2-web.conf
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl reset-failed app-2-web.service app-2-worker@1.service app-2-worker@2.service app-2-scheduler.service
+/usr/sbin/runuser -u shop -- /usr/bin/rm -rf --one-file-system -- /home/shop/app-2
+/usr/sbin/runuser -u shop -- /usr/bin/setfacl -x u:caddy -- /home/shop
+write /etc/sokmo-guard.nft
+write /run/app-2-trial.conf
+write /var/lib/sokmo/sites/2.changing
+write /var/lib/sokmo/sites/2.deploying
+write /var/lib/sokmo/sites/2.keys-version
+write /var/lib/sokmo/sites/2.creating
+write /var/lib/sokmo/sites/2.json
+write /var/lib/sokmo/sites/2.removing
+=== a site on a port: removed
+write /var/lib/sokmo/sites/1.removing
+write /var/lib/sokmo/sites/1.grants
+/usr/bin/systemctl disable --now app-1-scheduler.timer
+/usr/bin/systemctl stop app-1-scheduler.service
+/usr/bin/systemctl disable --now app-1-web.service
+/usr/bin/systemctl disable --now app-1-worker@1.service app-1-worker@2.service
+write /etc/caddy/sites/app-1.caddy
+/usr/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+/usr/bin/systemctl reload caddy
+write /etc/systemd/system/app-1-web.service
+write /etc/systemd/system/app-1-worker@.service
+write /etc/systemd/system/app-1-scheduler.service
+write /etc/systemd/system/app-1-scheduler.timer
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl reset-failed app-1-web.service app-1-worker@1.service app-1-worker@2.service app-1-scheduler.service
+write /var/lib/sokmo/sites/1.removing
+write /var/lib/sokmo/account.shop
+write /var/lib/sokmo/sites/shop.pending
+write /var/lib/sokmo/sites/shop.retired
+write /etc/sokmo-guard.nft
+write /run/app-1-trial.conf
+write /var/lib/sokmo/sites/1.changing
+write /var/lib/sokmo/sites/1.deploying
+write /var/lib/sokmo/sites/1.keys-version
+write /var/lib/sokmo/sites/1.creating
+write /var/lib/sokmo/sites/1.json
+write /var/lib/sokmo/sites/1.removing
+=== a PHP site: set up
+write /var/lib/sokmo/sites/1.creating
+write /var/lib/sokmo/sites/shop.pending
+write /etc/systemd/system/sokmo-guard.service
+write /etc/sokmo-guard.nft
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl enable sokmo-guard.service
+write /var/lib/sokmo/sites/1.json
+write /var/lib/sokmo/sites/shop.pending
+write /var/lib/sokmo/sites/1.creating
+/usr/sbin/runuser -u shop -- /usr/bin/dash -c # Runs as the site's user, who owns every path here. A default ACL on `releases` and `shared` closes
+# each new file to Caddy, also when the app makes it world-readable. It replaces the umask too.
+set -eu
+umask 027
+home=$1 base=$2 public=$3
+shift 3
+closed=d:u::rwx,d:g::-,d:o::-,d:u:caddy:-
+mkdir -p -- "$base/releases" "$base/shared"
+setfacl -m u:caddy:x -- "$home" "$base"
+setfacl -m "$closed,u:caddy:x" -- "$base/releases" "$base/shared"
+for folder in "$@"; do
+    mkdir -p -- "$base/shared/$folder"
+    case $public/ in
+        "$folder"/) setfacl -m "$closed,d:u:caddy:rx,u:caddy:rx" -- "$base/shared/$folder" ;;
+        "$folder"/*) setfacl -m u:caddy:x -- "$base/shared/$folder" ;;
+    esac
+done
+ folders /home/shop /home/shop/app-1 storage/app/public storage storage/app storage/app/public storage/app/private storage/framework storage/framework/cache storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs
+write /etc/caddy/sites/app-1.caddy
+write /etc/systemd/system/app-1-web.service
+write /etc/systemd/system/app-1-worker@.service
+write /etc/systemd/system/app-1-scheduler.service
+write /etc/systemd/system/app-1-scheduler.timer
+write /etc/systemd/system/app-1-web.socket
+write /etc/systemd/system/app-1-web.conf
+/usr/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl enable --now app-1-scheduler.timer
+/usr/bin/systemctl reload caddy
+write /var/lib/sokmo/sites/1.json
+/usr/bin/systemctl try-restart app-1-web.service app-1-worker@1.service app-1-worker@2.service
+/usr/sbin/runuser -u shop -- /usr/bin/readlink -- /home/shop/app-1/current
+=== a PHP site: another main domain
+write /var/lib/sokmo/sites/shop.pending
+write /var/lib/sokmo/sites/1.creating
+/usr/sbin/runuser -u shop -- /usr/bin/dash -c # Runs as the site's user, who owns every path here. A default ACL on `releases` and `shared` closes
+# each new file to Caddy, also when the app makes it world-readable. It replaces the umask too.
+set -eu
+umask 027
+home=$1 base=$2 public=$3
+shift 3
+closed=d:u::rwx,d:g::-,d:o::-,d:u:caddy:-
+mkdir -p -- "$base/releases" "$base/shared"
+setfacl -m u:caddy:x -- "$home" "$base"
+setfacl -m "$closed,u:caddy:x" -- "$base/releases" "$base/shared"
+for folder in "$@"; do
+    mkdir -p -- "$base/shared/$folder"
+    case $public/ in
+        "$folder"/) setfacl -m "$closed,d:u:caddy:rx,u:caddy:rx" -- "$base/shared/$folder" ;;
+        "$folder"/*) setfacl -m u:caddy:x -- "$base/shared/$folder" ;;
+    esac
+done
+ folders /home/shop /home/shop/app-1 storage/app/public storage storage/app storage/app/public storage/app/private storage/framework storage/framework/cache storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs
+write /etc/caddy/sites/app-1.caddy
+write /etc/systemd/system/app-1-web.service
+write /etc/systemd/system/app-1-worker@.service
+write /etc/systemd/system/app-1-scheduler.service
+write /etc/systemd/system/app-1-web.socket
+write /etc/systemd/system/app-1-web.conf
+/usr/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl reload caddy
+write /var/lib/sokmo/sites/1.json
+/usr/bin/systemctl try-restart app-1-web.service app-1-worker@1.service app-1-worker@2.service
+/usr/sbin/runuser -u shop -- /usr/bin/readlink -- /home/shop/app-1/current
+=== a PHP site: a PHP site of the same user is removed
+write /var/lib/sokmo/sites/2.removing
+write /var/lib/sokmo/sites/2.grants
+/usr/bin/systemctl disable --now app-2-scheduler.timer
+/usr/bin/systemctl stop app-2-scheduler.service
+/usr/bin/systemctl kill --kill-whom=all --signal=KILL app-2-scheduler.service
+/usr/bin/systemctl stop app-2-artisan.service
+/usr/bin/systemctl stop app-2-trial.service
+/usr/bin/systemctl disable --now app-2-web.socket
+/usr/bin/systemctl disable --now app-2-web.service
+/usr/bin/systemctl disable --now app-2-worker@1.service app-2-worker@2.service
+write /etc/caddy/sites/app-2.caddy
+/usr/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+/usr/bin/systemctl reload caddy
+write /etc/systemd/system/app-2-web.service
+write /etc/systemd/system/app-2-worker@.service
+write /etc/systemd/system/app-2-scheduler.service
+write /etc/systemd/system/app-2-scheduler.timer
+write /etc/systemd/system/app-2-web.socket
+write /etc/systemd/system/app-2-web.conf
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl reset-failed app-2-web.service app-2-worker@1.service app-2-worker@2.service app-2-scheduler.service
+/usr/sbin/runuser -u shop -- /usr/bin/rm -rf --one-file-system -- /home/shop/app-2
+write /etc/sokmo-guard.nft
+write /run/app-2-trial.conf
+write /var/lib/sokmo/sites/2.changing
+write /var/lib/sokmo/sites/2.deploying
+write /var/lib/sokmo/sites/2.keys-version
+write /var/lib/sokmo/sites/2.creating
+write /var/lib/sokmo/sites/2.json
+write /var/lib/sokmo/sites/2.removing
+=== a PHP site: removed
+write /var/lib/sokmo/sites/1.removing
+write /var/lib/sokmo/sites/1.grants
+/usr/bin/systemctl disable --now app-1-scheduler.timer
+/usr/bin/systemctl stop app-1-scheduler.service
+/usr/bin/systemctl kill --kill-whom=all --signal=KILL app-1-scheduler.service
+/usr/bin/systemctl stop app-1-artisan.service
+/usr/bin/systemctl stop app-1-trial.service
+/usr/bin/systemctl disable --now app-1-web.socket
+/usr/bin/systemctl disable --now app-1-web.service
+/usr/bin/systemctl disable --now app-1-worker@1.service app-1-worker@2.service
+write /etc/caddy/sites/app-1.caddy
+/usr/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+/usr/bin/systemctl reload caddy
+write /etc/systemd/system/app-1-web.service
+write /etc/systemd/system/app-1-worker@.service
+write /etc/systemd/system/app-1-scheduler.service
+write /etc/systemd/system/app-1-scheduler.timer
+write /etc/systemd/system/app-1-web.socket
+write /etc/systemd/system/app-1-web.conf
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl reset-failed app-1-web.service app-1-worker@1.service app-1-worker@2.service app-1-scheduler.service
+write /var/lib/sokmo/sites/1.removing
+write /var/lib/sokmo/account.shop
+write /var/lib/sokmo/sites/shop.pending
+write /var/lib/sokmo/sites/shop.retired
+write /etc/sokmo-guard.nft
+write /run/app-1-trial.conf
+write /var/lib/sokmo/sites/1.changing
+write /var/lib/sokmo/sites/1.deploying
+write /var/lib/sokmo/sites/1.keys-version
+write /var/lib/sokmo/sites/1.creating
+write /var/lib/sokmo/sites/1.json
+write /var/lib/sokmo/sites/1.removing
+=== /etc/caddy/Caddyfile
+{
+	admin unix//run/caddy/admin.sock
+	email ops@example.com
+	grace_period 10s
+	servers {
+		timeouts {
+			read_header 10s
+			idle 2m
+		}
+	}
+}
+
+import /etc/caddy/sites/*.caddy

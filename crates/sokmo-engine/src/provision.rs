@@ -10,7 +10,7 @@
 //! | 4 | `ssh_keys_only` | `04-*.sh` |
 //! | 5 | `postgresql` | `05-*.sh` |
 //! | 6 | `firewall` | `06-*.sh` |
-//! | 7 | `caddy` | `07-*.sh` |
+//! | 7 | `caddy`, or the server's other [`WebServer`] | [`WebServer::script`] |
 //! | 8 | `agent` | `08-agent.sh` |
 //!
 //! The panel runs step 8 separately because it streams a binary and changes identities.
@@ -26,8 +26,9 @@ use crate::runner::{RemoteCommand, Runner};
 use crate::shell::quote;
 use crate::step::{self, Observer, PlannedStep};
 use crate::target::ServerTarget;
+use crate::web_server::WebServer;
 
-/// The keys and labels of the 8 steps, in order.
+/// The keys and labels of the 8 steps, in order, on a server with Caddy.
 pub const PROVISION_STEPS: [(&str, &str); 8] = [
     ("connect", "Connect to the server"),
     ("packages", "Install base packages"),
@@ -64,7 +65,16 @@ impl ProvisionRole {
 
     /// Whether a step runs for this role.
     pub fn needs(self, key: &str) -> bool {
-        !matches!((self, key), (Self::App, "postgresql") | (Self::Database, "caddy"))
+        match self {
+            Self::AppDatabase => true,
+            Self::App => key != "postgresql",
+            Self::Database => key.parse::<WebServer>().is_err(),
+        }
+    }
+
+    /// Whether the server has sites, and so a web server.
+    pub fn has_sites(self) -> bool {
+        self != Self::Database
     }
 
     /// Count any role skips immediately following the last finished step.
@@ -80,8 +90,9 @@ impl ProvisionRole {
     }
 
     /// Keep the original positions even for steps that do not apply.
-    pub fn steps(self) -> [(&'static str, &'static str); 8] {
+    pub fn steps(self, web_server: WebServer) -> [(&'static str, &'static str); 8] {
         let mut steps = PROVISION_STEPS;
+        steps[6] = (web_server.as_str(), web_server.install_label());
         if self == Self::Database {
             steps[5].1 = "Allow SSH only";
         }
@@ -122,8 +133,9 @@ impl ProvisionScripts {
         Ok(Self { scripts })
     }
 
-    /// Reads `01-*.sh` to `08-*.sh` from `dir`, such as the repository's `ops/provision/`.
-    pub fn from_dir(dir: &Path) -> Result<Self, ScriptsError> {
+    /// Reads `01-*.sh` to `08-*.sh` from `dir`, such as the repository's `ops/provision/`. Of the
+    /// scripts that install a web server it takes the one for `web_server`.
+    pub fn from_dir(dir: &Path, web_server: WebServer) -> Result<Self, ScriptsError> {
         let read_error = |path: &Path, source| ScriptsError::Read {
             path: path.to_owned(),
             source,
@@ -132,7 +144,8 @@ impl ProvisionScripts {
         for entry in std::fs::read_dir(dir).map_err(|e| read_error(dir, e))? {
             let entry = entry.map_err(|e| read_error(dir, e))?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            if is_script_name(&name) {
+            let other = |server: &WebServer| *server != web_server && server.script() == name;
+            if is_script_name(&name) && !WebServer::ALL.iter().any(other) {
                 names.push(name);
             }
         }
@@ -239,7 +252,9 @@ impl ProvisionPlan {
         let sudo = if server.needs_sudo() { "sudo -n " } else { "" };
         let mut steps = Vec::with_capacity(PROVISION_STEPS.len());
         let mut commands = Vec::with_capacity(PROVISION_STEPS.len());
-        for ((position, (key, label)), script) in (1u8..).zip(role.steps()).zip(&scripts.scripts).take(7) {
+        for ((position, (key, label)), script) in
+            (1u8..).zip(role.steps(server.web_server)).zip(&scripts.scripts).take(7)
+        {
             let display = format!("bash ops/provision/{}", script.name);
             let line = format!(
                 "set -eu\n{sudo}env{assignments} bash -c {} {}\n",
@@ -383,6 +398,7 @@ mod tests {
             port: 22,
             user: user.into(),
             key_path: "/tmp/key".into(),
+            web_server: WebServer::Caddy,
         }
     }
 
@@ -655,7 +671,7 @@ echo "$desired""#
     #[test]
     fn standalone_scripts_share_the_ubuntu_check() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/provision");
-        let scripts = ProvisionScripts::from_dir(&dir).unwrap();
+        let scripts = ProvisionScripts::from_dir(&dir, WebServer::Caddy).unwrap();
         let first = &scripts.scripts()[0].contents;
         let (_, start) = first.split_once("# BEGIN UBUNTU CHECK\n").unwrap();
         let (check, _) = start.split_once("# END UBUNTU CHECK").unwrap();
@@ -701,7 +717,7 @@ echo "$desired""#
             eprintln!("ops/provision is not there; skipping");
             return;
         }
-        let scripts = ProvisionScripts::from_dir(&dir).unwrap();
+        let scripts = ProvisionScripts::from_dir(&dir, WebServer::Caddy).unwrap();
         assert_eq!(scripts.scripts().len(), 8);
         let env = [("SOKMO_PUBLIC_KEY".to_owned(), "ssh-ed25519 AAAA sokmo".to_owned())];
         let plan = ProvisionPlan::new(&server("root"), scripts, &env).unwrap();
@@ -720,18 +736,18 @@ echo "$desired""#
             std::fs::write(dir.join(format!("{:02}-{name}.sh", i + 1)), format!("echo {name}\n")).unwrap();
         }
         std::fs::write(dir.join("README.md"), "not a script").unwrap();
-        let loaded = ProvisionScripts::from_dir(&dir).unwrap();
+        let loaded = ProvisionScripts::from_dir(&dir, WebServer::Caddy).unwrap();
         assert_eq!(loaded.scripts()[4].name, "05-pg.sh");
         assert_eq!(loaded.scripts()[4].contents, "echo pg\n");
 
         std::fs::write(dir.join("05-postgres.sh"), "echo again").unwrap();
         assert!(matches!(
-            ProvisionScripts::from_dir(&dir),
+            ProvisionScripts::from_dir(&dir, WebServer::Caddy),
             Err(ScriptsError::Duplicate { .. })
         ));
         std::fs::remove_file(dir.join("05-postgres.sh")).unwrap();
         std::fs::remove_file(dir.join("07-caddy.sh")).unwrap();
-        let missing = ProvisionScripts::from_dir(&dir).unwrap_err();
+        let missing = ProvisionScripts::from_dir(&dir, WebServer::Caddy).unwrap_err();
         assert!(missing.to_string().contains("07-"), "{missing}");
         let _ = std::fs::remove_dir_all(&dir);
 

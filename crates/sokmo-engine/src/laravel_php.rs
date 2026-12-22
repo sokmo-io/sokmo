@@ -1,5 +1,5 @@
 //! What is Laravel's own in a PHP site. The units, the socket, the pool, the sandbox and the way
-//! folders are closed to Caddy hold for any PHP app, and take these values from here.
+//! folders are closed to the web server hold for any PHP app, and take these values from here.
 
 use crate::php::PhpVersion;
 

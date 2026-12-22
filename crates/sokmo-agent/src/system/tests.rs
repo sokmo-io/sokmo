@@ -409,6 +409,7 @@ impl Host for Machine {
 const HBA: &str = "/etc/postgresql/18/main/pg_hba.conf";
 const IDENT: &str = "/etc/postgresql/18/main/pg_ident.conf";
 const PG: &str = "/etc/postgresql/18/main/conf.d/50-sokmo.conf";
+const CADDY: &str = "/etc/caddy/Caddyfile";
 const OLD_CADDY: &str =
     "{\n\tadmin unix//run/caddy/admin.sock\n\temail ops@example.com\n}\n\nimport /etc/caddy/sites/*.caddy\n";
 
@@ -418,7 +419,7 @@ fn upgrade() -> (Machine, registry::Record) {
     let site = spec.target().unwrap();
     let files = registry::previous(&site).unwrap();
     let cron = sokmo_engine::site::legacy_cron(&site).unwrap();
-    for f in [files.web, files.worker, files.caddy, cron] {
+    for f in [files.web, files.worker, files.site, cron] {
         host.install(&f.path, Some(&f.contents)).unwrap();
     }
     host.install(CADDY, Some(OLD_CADDY)).unwrap();
@@ -514,8 +515,8 @@ fn edited_files_and_failed_caddy_reloads_leave_the_previous_site_in_place() -> R
         let (host, mut record) = upgrade();
         if path.is_empty() {
             let mut previous = registry::previous(&record.site.target()?)?;
-            previous.caddy.contents.push_str("# Earlier version\n");
-            host.install(&previous.caddy.path, Some(&previous.caddy.contents))?;
+            previous.site.contents.push_str("# Earlier version\n");
+            host.install(&previous.site.path, Some(&previous.site.contents))?;
             record.remember(&previous);
             host.reject.set("reload caddy");
         } else {
@@ -685,7 +686,7 @@ fn failures_are_isolated_and_cleared_on_retry() -> Result<()> {
     };
     let site = second.site.target()?;
     let old = registry::previous(&site)?;
-    for f in [old.web, old.worker, old.caddy, sokmo_engine::site::legacy_cron(&site)?] {
+    for f in [old.web, old.worker, old.site, sokmo_engine::site::legacy_cron(&site)?] {
         host.install(&f.path, Some(&f.contents))?;
     }
     host.reject.set("sysctl");
@@ -810,22 +811,54 @@ fn preserves_postgres_extensions_and_reports_later_overrides() -> Result<()> {
 }
 
 #[test]
+fn a_server_with_an_unknown_web_server_keeps_its_files() -> Result<()> {
+    let (host, record) = upgrade();
+    assert_eq!(web_server(&host)?, WebServer::Caddy);
+    host.install("/var/lib/sokmo/web_server.json", Some("\"caddy\""))?;
+    assert_eq!(web_server(&host)?, WebServer::Caddy);
+    for unknown in ["\"nginx\"", "\"Caddy\"", "\"../caddy\"", ""] {
+        host.install("/var/lib/sokmo/web_server.json", Some(unknown))?;
+        let kept = |path: &str| path.contains("caddy") || path.contains("app-1");
+        let files = || -> std::collections::BTreeMap<_, _> {
+            let files = host.files.borrow();
+            files
+                .iter()
+                .filter(|(path, _)| kept(path))
+                .map(|(path, text)| (path.clone(), text.clone()))
+                .collect()
+        };
+        let before = files();
+        host.calls.take();
+        configure_server(&host, ProvisionRole::App, Ok((vec![record.clone()], None)));
+        let errors = tuning_errors(&host);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(errors[0].starts_with("web server: Unknown web server: "), "{errors:?}");
+        assert!(errors[1].starts_with("site 1: Unknown web server: "), "{errors:?}");
+        assert!(crate::apply(&host, record.site.clone(), std::slice::from_ref(&record)).is_err());
+        assert_eq!(files(), before);
+        assert!(!host.calls.take().iter().any(|call| call.contains("caddy")));
+    }
+    Ok(())
+}
+
+#[test]
 fn caddy_preserves_other_global_options_and_custom_servers() -> Result<()> {
+    const SERVERS: &str = "\tservers {\n\t\ttimeouts {\n\t\t\tread_header 10s\n\t\t\tidle 2m\n\t\t}\n\t}\n";
     let host = Machine::default();
     let options = "email ops@example.com\n\tacme_dns cloudflare {env.CF}\n\tlog { output file /var/log/caddy/x.log }";
     let initial = OLD_CADDY.replace("email ops@example.com", options);
     host.install(CADDY, Some(&initial))?;
-    tune_caddy(&host)?;
+    tune_web_server(&host, WebServer::Caddy)?;
     let updated = host.config(CADDY)?.unwrap();
     assert!(updated.contains(options) && updated.contains(SERVERS));
     host.calls.borrow_mut().clear();
-    tune_caddy(&host)?;
+    tune_web_server(&host, WebServer::Caddy)?;
     assert!(host.calls.borrow().is_empty());
 
     let commented = updated.replace("grace_period 10s", "grace_period 30s # drain");
-    let (edited, warning) = caddyfile(&commented)?;
-    assert!(!warning);
-    assert_eq!(edited, commented.replace("30s # drain", "10s # drain"));
+    let tuned = WebServer::Caddy.tune(&commented).unwrap();
+    assert_eq!(tuned.warning, None);
+    assert_eq!(tuned.config, commented.replace("30s # drain", "10s # drain"));
     let custom = "  servers {\n    trusted_proxies static private_ranges\n    grace_period 1s\n  }\n";
     let changed = updated
         .replace(SERVERS, custom)
@@ -2022,5 +2055,72 @@ fn the_start_of_a_server_repairs_a_change_but_costs_other_servers_nothing() -> R
     assert!(host.calls.borrow().is_empty());
     let postrm = include_str!("../../debian/postrm");
     assert!(postrm.contains(path));
+    Ok(())
+}
+
+/// What runs as root, and in which order. `caddy-commands.txt` comes from the agent before
+/// `WebServer`; `SOKMO_GOLDEN=write` writes it again.
+#[test]
+fn the_commands_and_files_for_caddy_stay_the_same() -> Result<()> {
+    let mut out = String::new();
+    let mut show = |title: &str, host: &Machine| {
+        out.push_str(&format!("=== {title}\n"));
+        for call in host.calls.take() {
+            let of_interest = ["write ", SYSTEMCTL, "/usr/bin/caddy ", "/usr/sbin/runuser -u shop"];
+            if of_interest.iter().any(|start| call.starts_with(start)) && !call.contains("systemctl is-") {
+                out.push_str(&call);
+                out.push('\n');
+            }
+        }
+    };
+    let app = |host: &Machine| host.install("/var/lib/sokmo/role.json", Some("\"app\""));
+
+    let (host, record) = upgrade();
+    app(&host)?;
+    configure_server(&host, ProvisionRole::App, Ok((vec![record], None)));
+    show("a new agent on a server of 0.4.0", &host);
+    let saved = registry::Record::decode(&host.config(&registry::path(1))?.unwrap())?;
+    configure_server(&host, ProvisionRole::App, Ok((vec![saved], None)));
+    show("again", &host);
+    let global = host.config(CADDY)?.unwrap();
+
+    let database = Machine::default();
+    configure_server(&database, ProvisionRole::Database, Ok((vec![], None)));
+    show("a database server", &database);
+
+    let mut plain = php_spec(1);
+    (plain.runtime, plain.php) = (None, None);
+    for (name, spec) in [("a site on a port", plain), ("a PHP site", php_spec(1))] {
+        let host = Machine::default();
+        host.php.set(true);
+        app(&host)?;
+        host.calls.take();
+        let site = || registry::Record::decode(&host.config(&registry::path(1))?.unwrap());
+        crate::apply(&host, spec.clone(), &[])?;
+        show(&format!("{name}: set up"), &host);
+        let mut moved = spec;
+        moved.redirects = vec![std::mem::replace(&mut moved.domain, "store.example.org".into())];
+        crate::apply(&host, moved, &[site()?])?;
+        show(&format!("{name}: another main domain"), &host);
+        let mut second = php_spec(2);
+        second.share_with = Some("owner-1".into());
+        crate::apply(&host, second, &[site()?])?;
+        host.calls.take();
+        let other = registry::Record::decode(&host.config(&registry::path(2))?.unwrap())?;
+        crate::unregister(&host, &[site()?, other], 2, false)?;
+        show(&format!("{name}: a PHP site of the same user is removed"), &host);
+        crate::unregister(&host, &[site()?], 1, false)?;
+        show(&format!("{name}: removed"), &host);
+    }
+    out.push_str(&format!("=== {CADDY}\n{global}"));
+
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/system/caddy-commands.txt");
+    if std::env::var("SOKMO_GOLDEN").is_ok_and(|mode| mode == "write") {
+        fs::write(path, &out)?;
+    }
+    for (number, (actual, expected)) in out.lines().zip(fs::read_to_string(path)?.lines()).enumerate() {
+        assert_eq!(actual, expected, "line {}", number + 1);
+    }
+    assert!(out == fs::read_to_string(path)?);
     Ok(())
 }

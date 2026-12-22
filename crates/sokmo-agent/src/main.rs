@@ -13,7 +13,7 @@ mod updates;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use sokmo_engine::{
-    SiteFile, SiteFiles, SiteTarget,
+    SiteFile, SiteFiles, SiteTarget, WebServer,
     agent::{PROTOCOL, SiteKeys, SiteSpec},
     database::{account_sql, database_sql, ownership_sql, unused_role_sql},
     laravel_php,
@@ -318,6 +318,8 @@ fn apply(host: &impl Host, spec: SiteSpec, records: &[Record]) -> Result<()> {
         None => None,
     };
     let site = validate(&spec, records, registry::panel_port()?)?;
+    let web_server = system::web_server(host)?;
+    ensure!(spec.web_server == web_server, "This server runs {}", web_server.name());
     ensure!(!host.exists(&registry::removing(spec.id))?, "Site removal in progress");
     for other in records.iter().filter(|r| r.user == site.user) {
         ensure!(
@@ -345,22 +347,22 @@ fn apply(host: &impl Host, spec: SiteSpec, records: &[Record]) -> Result<()> {
     let mut record = register(host, spec, records, import)?;
     system::peer(host, records.iter().filter(|r| r.site.id != site.id).chain([&record]))?;
     if site.php.is_some() {
-        close_folders(host, &site)?;
+        close_folders(host, web_server, &site)?;
     }
-    let caddy = &files.caddy;
-    let visible = host.config(&caddy.path)?.as_ref() != Some(&caddy.contents);
-    let all = std::iter::once(caddy).chain(registry::units(&files));
+    let front = &files.site;
+    let visible = host.config(&front.path)?.as_ref() != Some(&front.contents);
+    let all = std::iter::once(front).chain(registry::units(&files));
     let installed = system::install_files(host, all.map(|f| (&*f.path, Some(&*f.contents))), |_| {
-        // First, so that a configuration Caddy refuses changes nothing else.
+        // First, so that a configuration the web server refuses changes nothing else.
         if visible {
-            validate_caddy(host)?;
+            check_web_server(host, web_server)?;
         }
         host.exec(SYSTEMCTL, &["daemon-reload"])?;
         enable_site(host, &site, legacy.as_deref())?;
         // Last, right before the restart: an app answers only the domain in the `.env` it started
         // with, so until then it refuses visitors of a new main domain.
         if visible {
-            host.exec(SYSTEMCTL, &["reload", "caddy"])?;
+            host.exec(SYSTEMCTL, &["reload", web_server.unit()])?;
         }
         Ok(())
     });
@@ -387,8 +389,17 @@ fn apply(host: &impl Host, spec: SiteSpec, records: &[Record]) -> Result<()> {
     Ok(())
 }
 
-/// Caddy may read only what visitors may see. Only the site's user may touch paths below its home.
-fn close_folders(host: &impl Host, site: &SiteTarget) -> Result<()> {
+/// The web server may read only what visitors may see. Only the site's user may touch paths below its
+/// home.
+fn close_folders(host: &impl Host, web_server: WebServer, site: &SiteTarget) -> Result<()> {
+    let script = sokmo_engine::render_template(
+        "folders.sh",
+        include_str!("folders.sh"),
+        &[
+            ("web_server", web_server.name()),
+            ("web_server_user", web_server.user()),
+        ],
+    )?;
     let home = format!("/home/{}", site.user);
     let mut args = vec![
         "-u",
@@ -396,7 +407,7 @@ fn close_folders(host: &impl Host, site: &SiteTarget) -> Result<()> {
         "--",
         "/usr/bin/dash",
         "-c",
-        include_str!("folders.sh"),
+        &script,
         "folders",
         &home,
         &site.base_dir,
@@ -835,23 +846,21 @@ fn deny_cron(host: &impl Host, user: &str) -> Result<()> {
     host.install(path, Some(&next))
 }
 
-fn caddy(host: &impl Host, file: &SiteFile, install: bool) -> Result<()> {
+fn site_file(host: &impl Host, web_server: WebServer, file: &SiteFile, install: bool) -> Result<()> {
     system::change(host, [(&*file.path, install.then_some(file.contents.as_str()))], || {
-        reload_caddy(host)
+        reload_web_server(host, web_server)
     })
 }
 
-fn validate_caddy(host: &impl Host) -> Result<()> {
-    host.exec(
-        "/usr/bin/caddy",
-        &["validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"],
-    )?;
+fn check_web_server(host: &impl Host, web_server: WebServer) -> Result<()> {
+    let (program, args) = web_server.check();
+    host.exec(program, args)?;
     Ok(())
 }
 
-fn reload_caddy(host: &impl Host) -> Result<()> {
-    validate_caddy(host)?;
-    host.exec(SYSTEMCTL, &["reload", "caddy"])?;
+fn reload_web_server(host: &impl Host, web_server: WebServer) -> Result<()> {
+    check_web_server(host, web_server)?;
+    host.exec(SYSTEMCTL, &["reload", web_server.unit()])?;
     Ok(())
 }
 
@@ -929,7 +938,7 @@ fn unregister(host: &impl Host, records: &[Record], id: u64, drop_database: bool
                         "--",
                         php::SETFACL,
                         "-x",
-                        "u:caddy",
+                        &format!("u:{}", files.web_server.user()),
                         "--",
                         &format!("/home/{}", site.user),
                     ],
@@ -1045,11 +1054,11 @@ fn remove_services(
         let workers = site.worker_units();
         systemctl(host, &["disable", "--now"], &workers)?;
     }
-    if host.exists(&files.caddy.path)? {
-        caddy(host, &files.caddy, false)?;
+    if host.exists(&files.site.path)? {
+        site_file(host, files.web_server, &files.site, false)?;
     } else {
         // A previous process could have stopped between unlink and reload.
-        reload_caddy(host)?;
+        reload_web_server(host, files.web_server)?;
     }
     let mut units = Vec::new();
     for (file, names) in [
@@ -1159,7 +1168,7 @@ fn systemctl(host: &impl Host, options: &[&str], units: &[String]) -> Result<()>
 }
 
 fn unit(host: &impl Host, site: &SiteTarget, verb: &str, kind: &str) -> Result<()> {
-    // Caddy can keep sending requests during a reload, and PHP reads the environment again.
+    // The web server can keep sending requests during a reload, and PHP reads the environment again.
     let reload = |host| systemctl(host, &["reload-or-restart"], &[site.web_unit()]);
     match (verb, kind) {
         ("reload", "web") if site.php.is_some() => return reload(host),

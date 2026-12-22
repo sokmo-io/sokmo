@@ -574,6 +574,8 @@ is older than the version it needs and records each update in the Diary.
   databases that a restore made for the same site.
 - A restore that is stopped, killed or cut off by a server restart removes what it made.
 - Deleting a site with its database also deletes its copies.
+- Everything about Caddy is behind one interface, so that other web servers can follow. No file or command changes. A site
+  for a web server that the server does not run is refused.
 - `journal <site> <kind> <lines> follow [cursor]` follows a site's log for the panel. It says when the cursor is no longer
   in the journal, and ends when its connection ends, when nobody reads it, and after 30 minutes in any case.
 

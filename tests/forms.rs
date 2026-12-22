@@ -1,11 +1,13 @@
 mod support;
 
-use app::models::{Daemon, DaemonKind, Server, ServerRole, ServerStatus, Site, Team, TeamRole};
+use app::models::{Daemon, DaemonKind, Server, ServerRole, ServerStatus, Site, Team, TeamRole, WebServer};
 use laravel::testing::prelude::*;
 use support::SignsIn as _;
 
 #[path = "../database/migrations/2026_12_21_040002_add_role_to_servers_table.rs"]
 mod server_roles;
+#[path = "../database/migrations/2026_12_23_000410_add_web_server_to_servers.rs"]
+mod web_servers;
 
 #[laravel::test]
 async fn the_role_migration_backfills_existing_servers(_app: Application) -> laravel::Result<()> {
@@ -22,6 +24,22 @@ async fn the_role_migration_backfills_existing_servers(_app: Application) -> lar
         let existing = Server::find_or_fail(server.id).await?;
         assert_eq!(existing.role, ServerRole::AppDatabase);
         assert!(existing.private_ip_address.is_none());
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn servers_from_before_the_choice_have_caddy(_app: Application) -> laravel::Result<()> {
+    let server = Server::factory().create().await?;
+    laravel::db::transaction(async |tx| {
+        tx.query("ALTER TABLE servers RENAME COLUMN web_server TO original_web_server")
+            .statement()
+            .await?;
+        web_servers::migrate(tx).await?;
+        let existing = Server::find_or_fail(server.id).await?;
+        assert_eq!(existing.web_server, WebServer::Caddy);
+        assert_eq!(existing.web_server.engine(), sokmo_engine::WebServer::Caddy);
         Ok(())
     })
     .await

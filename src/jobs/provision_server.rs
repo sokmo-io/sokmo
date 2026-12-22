@@ -170,8 +170,11 @@ impl ProvisionServer {
 }
 
 fn plan(server: &Server, target: &ServerTarget, config: &Sokmo) -> Result<ProvisionPlan, String> {
-    let scripts = ProvisionScripts::from_dir(&laravel::config().app.base_path.join("ops/provision"))
-        .map_err(|error| format!("Sokmo could not read its provision scripts: {error}"))?;
+    let scripts = ProvisionScripts::from_dir(
+        &laravel::config().app.base_path.join("ops/provision"),
+        target.web_server,
+    )
+    .map_err(|error| format!("Sokmo could not read its provision scripts: {error}"))?;
     let mut env = vec![("SOKMO_POSTGRES_VERSION".to_owned(), server.postgres_version.to_string())];
     if server.role == crate::models::ServerRole::Database
         && let Some(IpAddr::V4(ip)) = server.private_ip_address
@@ -222,7 +225,7 @@ impl ProvisionSteps {
     /// Makes sure the 8 rows exist, and resets the steps that have not finished yet.
     async fn prepare(server: &Server) -> laravel::Result<Self> {
         let role = server.role.provisioning();
-        for (position, (key, label)) in (1i16..).zip(role.steps()) {
+        for (position, (key, label)) in (1i16..).zip(role.steps(server.web_server.engine())) {
             let status = if !role.needs(key) {
                 StepStatus::Skipped
             } else if position <= server.provision_step {

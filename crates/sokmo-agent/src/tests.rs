@@ -19,6 +19,7 @@ pub(crate) fn spec(id: u64) -> SiteSpec {
         runtime: None,
         php: None,
         redirects: vec![],
+        web_server: WebServer::Caddy,
     }
 }
 
@@ -175,7 +176,7 @@ fn embeds_site_templates_without_privileged_mounts_inside_the_home() {
             .contents
             .contains("ConditionPathExists=/home/site_7/app-7/current")
     );
-    assert!(files.caddy.contents.contains("127.0.0.1:8107"));
+    assert!(files.site.contents.contains("127.0.0.1:8107"));
     assert!(files.worker.contents.contains("--queue=high,default"));
     for file in [files.web, files.worker, files.scheduler] {
         assert!(file.contents.contains("User=site_7\n"));
@@ -233,7 +234,7 @@ fn an_existing_account_cannot_be_claimed_or_rebound() {
 }
 
 #[test]
-fn rejected_caddy_changes_restore_the_previous_file_without_reloading() {
+fn rejected_web_server_changes_restore_the_previous_file_without_reloading() {
     struct Reject(RefCell<Option<String>>);
     impl Host for Reject {
         fn config(&self, _: &str) -> Result<Option<String>> {
@@ -249,10 +250,10 @@ fn rejected_caddy_changes_restore_the_previous_file_without_reloading() {
             bail!("invalid config")
         }
     }
-    let file = render(&System, &spec(2).target().unwrap()).unwrap().caddy;
+    let files = render(&System, &spec(2).target().unwrap()).unwrap();
     for previous in [None, Some("old".to_owned())] {
         let host = Reject(RefCell::new(previous.clone()));
-        assert!(caddy(&host, &file, true).is_err());
+        assert!(site_file(&host, files.web_server, &files.site, true).is_err());
         assert_eq!(host.0.into_inner(), previous);
     }
 }
@@ -291,7 +292,7 @@ fn downsizing_batches_all_stops_and_budgets_for_the_restart() {
     let stops: Vec<_> = calls.iter().filter(|c| c.contains("disable --now")).collect();
     assert_eq!(stops.len(), 1);
     assert!(stops[0].ends_with("app-1-worker@3.service app-1-worker@4.service app-1-worker@5.service app-1-worker@6.service app-1-worker@7.service app-1-worker@8.service"));
-    let apply = sokmo_engine::agent::apply(None, spec(1).owner, &site).unwrap();
+    let apply = sokmo_engine::agent::apply(None, spec(1).owner, &site, WebServer::Caddy).unwrap();
     assert!(apply.timeout >= sokmo_engine::UNIT_RESTART_TIMEOUT * 2);
 }
 

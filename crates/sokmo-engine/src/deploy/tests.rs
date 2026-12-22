@@ -17,6 +17,7 @@ fn server(user: &str) -> ServerTarget {
         port: 22,
         user: user.into(),
         key_path: "/tmp/key".into(),
+        web_server: WebServer::Caddy,
     }
 }
 

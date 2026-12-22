@@ -1,0 +1,1372 @@
+=== /etc/caddy/sites/plain-example-com.caddy
+# Managed by Sokmo: plain.example.com. Edits are overwritten when the site changes.
+# Installed as /etc/caddy/sites/plain-example-com.caddy (imported by /etc/caddy/Caddyfile).
+# Caddy gets and renews the HTTPS certificate for each name once its DNS points
+# here, and redirects HTTP to HTTPS. The first name is the site's domain; the
+# others are its aliases, which serve the same app.
+plain.example.com {
+	encode zstd gzip
+
+	# Caddy sets X-Forwarded-For, -Proto and -Host. The app must trust
+	# 127.0.0.1 as a proxy to see the visitor's IP and the https scheme.
+	reverse_proxy 127.0.0.1:8011 {
+		transport http {
+			# Below the app's idle timeout (75 s for Laravel for Rust, 2 minutes
+			# for Laravel for Go), so Caddy never reuses a connection the app is
+			# closing. Caddy's own default is 2 minutes.
+			keepalive 60s
+		}
+
+		# A deploy restarts the app with `systemctl restart`: the old process
+		# drains for up to SERVER_SHUTDOWN_TIMEOUT, then the new one binds the
+		# port. While nothing listens, Caddy cannot connect and would answer 502.
+		# Instead it holds each request and tries again every 250 ms for up to
+		# 10 s. A request whose connection failed never reached the app, so it
+		# is always retried; a request that reached the app is retried only when
+		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
+		# twice. A request still waiting after 10 s gets the 502.
+		lb_try_duration 10s
+		lb_try_interval 250ms
+	}
+
+	# The app already sends X-Frame-Options and X-Content-Type-Options, so
+	# they are not repeated here. `?` keeps any value the app sets itself.
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
+
+=== /etc/systemd/system/plain-example-com-web.service
+# Managed by Sokmo: plain.example.com web server. Edits are overwritten when the site changes.
+# Installed as /etc/systemd/system/plain-example-com-web.service
+[Unit]
+Description=plain.example.com web server (Sokmo)
+After=network-online.target postgresql.service
+Wants=network-online.target
+# Keep restarting a crashing app instead of giving up after five tries.
+StartLimitIntervalSec=0
+
+[Service]
+# exec, not simple: `systemctl start` and `restart` fail at once when the binary
+# cannot be run (missing, not executable, wrong architecture).
+Type=exec
+User=site_11
+Group=site_11
+Environment=DB_MAX_CONNECTIONS=10
+# systemd resolves the `current` symlink when the service starts, so each
+# restart runs the release that `current` points to at that moment.
+WorkingDirectory=/home/site_11/plain-example-com/current
+# The app reads its .env itself, from current/.env (a link to shared/.env), as
+# the site's user. No EnvironmentFile=: systemd would read that file as root,
+# and the site owns it, so a link to a root-only file would leak it into the app.
+# Variables set here win over .env.
+Environment=SERVER_SHUTDOWN_TIMEOUT=20
+# Caddy proxies to exactly this address.
+ExecStart=/usr/bin/env SERVER_HOST=127.0.0.1 SERVER_PORT=8011 /home/site_11/plain-example-com/current/shop
+Restart=always
+RestartSec=5
+RestartSteps=5
+RestartMaxDelaySec=60s
+# On SIGTERM the server finishes in-flight requests for up to
+# SERVER_SHUTDOWN_TIMEOUT (20 s); systemd waits longer before it kills.
+KillSignal=SIGTERM
+TimeoutStopSec=30
+SyslogIdentifier=plain-example-com-web
+
+# Hardening. Only the site's own home is visible under /home.
+NoNewPrivileges=yes
+UMask=0027
+ProtectSystem=strict
+ReadWritePaths=/home/site_11
+ProtectHome=tmpfs
+BindPaths=/home/site_11
+Slice=sokmo-sites.slice
+MemoryHigh=70%
+MemoryMax=75%
+OOMScoreAdjust=500
+IPAddressDeny=169.254.169.254/32
+LimitNOFILE=65536
+ProtectProc=invisible
+# IPC belongs to the shared site user and must survive other units stopping.
+CPUWeight=100
+IOWeight=100
+TasksMax=512
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target
+
+=== /etc/systemd/system/plain-example-com-worker@.service
+# Managed by Sokmo: plain.example.com queue workers. Edits are overwritten when the site changes.
+# Installed as /etc/systemd/system/plain-example-com-worker@.service, a template: each worker
+# is an instance, plain-example-com-worker@1.service, plain-example-com-worker@2.service, and so on.
+[Unit]
+Description=plain.example.com queue worker %i (Sokmo)
+After=network-online.target postgresql.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=site_11
+Group=site_11
+Environment=DB_MAX_CONNECTIONS=2
+WorkingDirectory=/home/site_11/plain-example-com/current
+# The app reads its .env itself, as the site's user (see the web unit).
+ExecStart=/home/site_11/plain-example-com/current/shop queue:work
+# A worker exits after `queue:restart` (and runs the code it started with), so
+# systemd must always start it again.
+Restart=always
+RestartSec=5
+RestartSteps=5
+RestartMaxDelaySec=60s
+# On SIGTERM the worker stops claiming jobs and finishes the ones it holds.
+# Keep this above twice the longest job timeout (60 s by default).
+KillSignal=SIGTERM
+TimeoutStopSec=150
+# Every instance logs under one tag: journalctl -t plain-example-com-worker
+SyslogIdentifier=plain-example-com-worker
+
+NoNewPrivileges=yes
+UMask=0027
+ProtectSystem=strict
+ReadWritePaths=/home/site_11
+ProtectHome=tmpfs
+BindPaths=/home/site_11
+Slice=sokmo-sites.slice
+MemoryHigh=70%
+MemoryMax=75%
+OOMScoreAdjust=500
+IPAddressDeny=169.254.169.254/32
+LimitNOFILE=65536
+ProtectProc=invisible
+CPUWeight=50
+IOWeight=50
+TasksMax=512
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target
+
+=== /etc/caddy/sites/aliases-example-com.caddy
+# Managed by Sokmo: aliases.example.com. Edits are overwritten when the site changes.
+# Installed as /etc/caddy/sites/aliases-example-com.caddy (imported by /etc/caddy/Caddyfile).
+# Caddy gets and renews the HTTPS certificate for each name once its DNS points
+# here, and redirects HTTP to HTTPS. The first name is the site's domain; the
+# others are its aliases, which serve the same app.
+aliases.example.com, acme.test, shop.acme.test {
+	encode zstd gzip
+
+	# Caddy sets X-Forwarded-For, -Proto and -Host. The app must trust
+	# 127.0.0.1 as a proxy to see the visitor's IP and the https scheme.
+	reverse_proxy 127.0.0.1:8012 {
+		transport http {
+			# Below the app's idle timeout (75 s for Laravel for Rust, 2 minutes
+			# for Laravel for Go), so Caddy never reuses a connection the app is
+			# closing. Caddy's own default is 2 minutes.
+			keepalive 60s
+		}
+
+		# A deploy restarts the app with `systemctl restart`: the old process
+		# drains for up to SERVER_SHUTDOWN_TIMEOUT, then the new one binds the
+		# port. While nothing listens, Caddy cannot connect and would answer 502.
+		# Instead it holds each request and tries again every 250 ms for up to
+		# 10 s. A request whose connection failed never reached the app, so it
+		# is always retried; a request that reached the app is retried only when
+		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
+		# twice. A request still waiting after 10 s gets the 502.
+		lb_try_duration 10s
+		lb_try_interval 250ms
+	}
+
+	# The app already sends X-Frame-Options and X-Content-Type-Options, so
+	# they are not repeated here. `?` keeps any value the app sets itself.
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
+
+=== /etc/caddy/sites/apex-example-com.caddy
+# Managed by Sokmo: apex.example.com. Edits are overwritten when the site changes.
+# Installed as /etc/caddy/sites/apex-example-com.caddy (imported by /etc/caddy/Caddyfile).
+# Caddy gets and renews the HTTPS certificate for each name once its DNS points
+# here, and redirects HTTP to HTTPS. The first name is the site's domain; the
+# others are its aliases, which serve the same app.
+apex.example.com {
+	encode zstd gzip
+
+	# Caddy sets X-Forwarded-For, -Proto and -Host. The app must trust
+	# 127.0.0.1 as a proxy to see the visitor's IP and the https scheme.
+	reverse_proxy 127.0.0.1:8013 {
+		transport http {
+			# Below the app's idle timeout (75 s for Laravel for Rust, 2 minutes
+			# for Laravel for Go), so Caddy never reuses a connection the app is
+			# closing. Caddy's own default is 2 minutes.
+			keepalive 60s
+		}
+
+		# A deploy restarts the app with `systemctl restart`: the old process
+		# drains for up to SERVER_SHUTDOWN_TIMEOUT, then the new one binds the
+		# port. While nothing listens, Caddy cannot connect and would answer 502.
+		# Instead it holds each request and tries again every 250 ms for up to
+		# 10 s. A request whose connection failed never reached the app, so it
+		# is always retried; a request that reached the app is retried only when
+		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
+		# twice. A request still waiting after 10 s gets the 502.
+		lb_try_duration 10s
+		lb_try_interval 250ms
+	}
+
+	# The app already sends X-Frame-Options and X-Content-Type-Options, so
+	# they are not repeated here. `?` keeps any value the app sets itself.
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
+
+# www.apex.example.com redirects to apex.example.com, keeping the path and query.
+www.apex.example.com {
+	redir https://apex.example.com{uri} permanent
+}
+
+=== /etc/caddy/sites/www-main-example-com.caddy
+# Managed by Sokmo: www.main.example.com. Edits are overwritten when the site changes.
+# Installed as /etc/caddy/sites/www-main-example-com.caddy (imported by /etc/caddy/Caddyfile).
+# Caddy gets and renews the HTTPS certificate for each name once its DNS points
+# here, and redirects HTTP to HTTPS. The first name is the site's domain; the
+# others are its aliases, which serve the same app.
+www.main.example.com {
+	encode zstd gzip
+
+	# Caddy sets X-Forwarded-For, -Proto and -Host. The app must trust
+	# 127.0.0.1 as a proxy to see the visitor's IP and the https scheme.
+	reverse_proxy 127.0.0.1:8014 {
+		transport http {
+			# Below the app's idle timeout (75 s for Laravel for Rust, 2 minutes
+			# for Laravel for Go), so Caddy never reuses a connection the app is
+			# closing. Caddy's own default is 2 minutes.
+			keepalive 60s
+		}
+
+		# A deploy restarts the app with `systemctl restart`: the old process
+		# drains for up to SERVER_SHUTDOWN_TIMEOUT, then the new one binds the
+		# port. While nothing listens, Caddy cannot connect and would answer 502.
+		# Instead it holds each request and tries again every 250 ms for up to
+		# 10 s. A request whose connection failed never reached the app, so it
+		# is always retried; a request that reached the app is retried only when
+		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
+		# twice. A request still waiting after 10 s gets the 502.
+		lb_try_duration 10s
+		lb_try_interval 250ms
+	}
+
+	# The app already sends X-Frame-Options and X-Content-Type-Options, so
+	# they are not repeated here. `?` keeps any value the app sets itself.
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
+
+# main.example.com redirects to www.main.example.com, keeping the path and query.
+main.example.com {
+	redir https://www.main.example.com{uri} permanent
+}
+
+=== /etc/caddy/sites/moved-example-com.caddy
+# Managed by Sokmo: moved.example.com. Edits are overwritten when the site changes.
+# Installed as /etc/caddy/sites/moved-example-com.caddy (imported by /etc/caddy/Caddyfile).
+# Caddy gets and renews the HTTPS certificate for each name once its DNS points
+# here, and redirects HTTP to HTTPS. The first name is the site's domain; the
+# others are its aliases, which serve the same app.
+moved.example.com {
+	encode zstd gzip
+
+	# Caddy sets X-Forwarded-For, -Proto and -Host. The app must trust
+	# 127.0.0.1 as a proxy to see the visitor's IP and the https scheme.
+	reverse_proxy 127.0.0.1:8015 {
+		transport http {
+			# Below the app's idle timeout (75 s for Laravel for Rust, 2 minutes
+			# for Laravel for Go), so Caddy never reuses a connection the app is
+			# closing. Caddy's own default is 2 minutes.
+			keepalive 60s
+		}
+
+		# A deploy restarts the app with `systemctl restart`: the old process
+		# drains for up to SERVER_SHUTDOWN_TIMEOUT, then the new one binds the
+		# port. While nothing listens, Caddy cannot connect and would answer 502.
+		# Instead it holds each request and tries again every 250 ms for up to
+		# 10 s. A request whose connection failed never reached the app, so it
+		# is always retried; a request that reached the app is retried only when
+		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
+		# twice. A request still waiting after 10 s gets the 502.
+		lb_try_duration 10s
+		lb_try_interval 250ms
+	}
+
+	# The app already sends X-Frame-Options and X-Content-Type-Options, so
+	# they are not repeated here. `?` keeps any value the app sets itself.
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
+
+# These redirect to moved.example.com, keeping the path and query.
+old.example.info, older.example.info {
+	header Cache-Control no-cache
+	redir https://moved.example.com{uri} permanent
+}
+
+=== /etc/caddy/sites/everything-example-com.caddy
+# Managed by Sokmo: everything.example.com. Edits are overwritten when the site changes.
+# Installed as /etc/caddy/sites/everything-example-com.caddy (imported by /etc/caddy/Caddyfile).
+# Caddy gets and renews the HTTPS certificate for each name once its DNS points
+# here, and redirects HTTP to HTTPS. The first name is the site's domain; the
+# others are its aliases, which serve the same app.
+everything.example.com, everything.example.info {
+	encode zstd gzip
+
+	# Caddy sets X-Forwarded-For, -Proto and -Host. The app must trust
+	# 127.0.0.1 as a proxy to see the visitor's IP and the https scheme.
+	reverse_proxy 127.0.0.1:8016 {
+		transport http {
+			# Below the app's idle timeout (75 s for Laravel for Rust, 2 minutes
+			# for Laravel for Go), so Caddy never reuses a connection the app is
+			# closing. Caddy's own default is 2 minutes.
+			keepalive 60s
+		}
+
+		# A deploy restarts the app with `systemctl restart`: the old process
+		# drains for up to SERVER_SHUTDOWN_TIMEOUT, then the new one binds the
+		# port. While nothing listens, Caddy cannot connect and would answer 502.
+		# Instead it holds each request and tries again every 250 ms for up to
+		# 10 s. A request whose connection failed never reached the app, so it
+		# is always retried; a request that reached the app is retried only when
+		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
+		# twice. A request still waiting after 10 s gets the 502.
+		lb_try_duration 10s
+		lb_try_interval 250ms
+	}
+
+	# The app already sends X-Frame-Options and X-Content-Type-Options, so
+	# they are not repeated here. `?` keeps any value the app sets itself.
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
+
+# www.everything.example.com redirects to everything.example.com, keeping the path and query.
+www.everything.example.com {
+	redir https://everything.example.com{uri} permanent
+}
+
+# These redirect to everything.example.com, keeping the path and query.
+before.example.info {
+	header Cache-Control no-cache
+	redir https://everything.example.com{uri} permanent
+}
+
+=== /etc/caddy/sites/shop10-203-0-113-10-sslip-io.caddy
+# Managed by Sokmo: shop10.203-0-113-10.sslip.io. Edits are overwritten when the site changes.
+# Installed as /etc/caddy/sites/shop10-203-0-113-10-sslip-io.caddy (imported by /etc/caddy/Caddyfile).
+# Caddy gets and renews the HTTPS certificate for each name once its DNS points
+# here, and redirects HTTP to HTTPS. The first name is the site's domain; the
+# others are its aliases, which serve the same app.
+shop10.203-0-113-10.sslip.io {
+	encode zstd gzip
+
+	# Caddy sets X-Forwarded-For, -Proto and -Host. The app must trust
+	# 127.0.0.1 as a proxy to see the visitor's IP and the https scheme.
+	reverse_proxy 127.0.0.1:8017 {
+		transport http {
+			# Below the app's idle timeout (75 s for Laravel for Rust, 2 minutes
+			# for Laravel for Go), so Caddy never reuses a connection the app is
+			# closing. Caddy's own default is 2 minutes.
+			keepalive 60s
+		}
+
+		# A deploy restarts the app with `systemctl restart`: the old process
+		# drains for up to SERVER_SHUTDOWN_TIMEOUT, then the new one binds the
+		# port. While nothing listens, Caddy cannot connect and would answer 502.
+		# Instead it holds each request and tries again every 250 ms for up to
+		# 10 s. A request whose connection failed never reached the app, so it
+		# is always retried; a request that reached the app is retried only when
+		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
+		# twice. A request still waiting after 10 s gets the 502.
+		lb_try_duration 10s
+		lb_try_interval 250ms
+	}
+
+	# The app already sends X-Frame-Options and X-Content-Type-Options, so
+	# they are not repeated here. `?` keeps any value the app sets itself.
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
+
+=== /etc/caddy/sites/plain-example-net.caddy
+# Managed by Sokmo: plain.example.net. Edits are overwritten when the site changes.
+# Installed as /etc/caddy/sites/plain-example-net.caddy (imported by /etc/caddy/Caddyfile).
+# Caddy gets and renews the HTTPS certificate for each name once its DNS points
+# here, and redirects HTTP to HTTPS. The first name is the site's domain; the
+# others are its aliases, which serve the same app.
+plain.example.net {
+	encode zstd gzip
+
+	# Caddy sets X-Forwarded-For, -Proto and -Host. The app must trust
+	# 127.0.0.1 as a proxy to see the visitor's IP and the https scheme.
+	reverse_proxy 127.0.0.1:8021 {
+		transport http {
+			# Below the app's idle timeout (75 s for Laravel for Rust, 2 minutes
+			# for Laravel for Go), so Caddy never reuses a connection the app is
+			# closing. Caddy's own default is 2 minutes.
+			keepalive 60s
+		}
+
+		# A deploy restarts the app with `systemctl restart`: the old process
+		# drains for up to SERVER_SHUTDOWN_TIMEOUT, then the new one binds the
+		# port. While nothing listens, Caddy cannot connect and would answer 502.
+		# Instead it holds each request and tries again every 250 ms for up to
+		# 10 s. A request whose connection failed never reached the app, so it
+		# is always retried; a request that reached the app is retried only when
+		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
+		# twice. A request still waiting after 10 s gets the 502.
+		lb_try_duration 10s
+		lb_try_interval 250ms
+	}
+
+	# The app already sends X-Frame-Options and X-Content-Type-Options, so
+	# they are not repeated here. `?` keeps any value the app sets itself.
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
+
+=== /etc/caddy/sites/aliases-example-net.caddy
+# Managed by Sokmo: aliases.example.net. Edits are overwritten when the site changes.
+# Installed as /etc/caddy/sites/aliases-example-net.caddy (imported by /etc/caddy/Caddyfile).
+# Caddy gets and renews the HTTPS certificate for each name once its DNS points
+# here, and redirects HTTP to HTTPS. The first name is the site's domain; the
+# others are its aliases, which serve the same app.
+aliases.example.net, acme.test, shop.acme.test {
+	encode zstd gzip
+
+	# Caddy sets X-Forwarded-For, -Proto and -Host. The app must trust
+	# 127.0.0.1 as a proxy to see the visitor's IP and the https scheme.
+	reverse_proxy 127.0.0.1:8022 {
+		transport http {
+			# Below the app's idle timeout (75 s for Laravel for Rust, 2 minutes
+			# for Laravel for Go), so Caddy never reuses a connection the app is
+			# closing. Caddy's own default is 2 minutes.
+			keepalive 60s
+		}
+
+		# A deploy restarts the app with `systemctl restart`: the old process
+		# drains for up to SERVER_SHUTDOWN_TIMEOUT, then the new one binds the
+		# port. While nothing listens, Caddy cannot connect and would answer 502.
+		# Instead it holds each request and tries again every 250 ms for up to
+		# 10 s. A request whose connection failed never reached the app, so it
+		# is always retried; a request that reached the app is retried only when
+		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
+		# twice. A request still waiting after 10 s gets the 502.
+		lb_try_duration 10s
+		lb_try_interval 250ms
+	}
+
+	# The app already sends X-Frame-Options and X-Content-Type-Options, so
+	# they are not repeated here. `?` keeps any value the app sets itself.
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
+
+=== /etc/caddy/sites/apex-example-net.caddy
+# Managed by Sokmo: apex.example.net. Edits are overwritten when the site changes.
+# Installed as /etc/caddy/sites/apex-example-net.caddy (imported by /etc/caddy/Caddyfile).
+# Caddy gets and renews the HTTPS certificate for each name once its DNS points
+# here, and redirects HTTP to HTTPS. The first name is the site's domain; the
+# others are its aliases, which serve the same app.
+apex.example.net {
+	encode zstd gzip
+
+	# Caddy sets X-Forwarded-For, -Proto and -Host. The app must trust
+	# 127.0.0.1 as a proxy to see the visitor's IP and the https scheme.
+	reverse_proxy 127.0.0.1:8023 {
+		transport http {
+			# Below the app's idle timeout (75 s for Laravel for Rust, 2 minutes
+			# for Laravel for Go), so Caddy never reuses a connection the app is
+			# closing. Caddy's own default is 2 minutes.
+			keepalive 60s
+		}
+
+		# A deploy restarts the app with `systemctl restart`: the old process
+		# drains for up to SERVER_SHUTDOWN_TIMEOUT, then the new one binds the
+		# port. While nothing listens, Caddy cannot connect and would answer 502.
+		# Instead it holds each request and tries again every 250 ms for up to
+		# 10 s. A request whose connection failed never reached the app, so it
+		# is always retried; a request that reached the app is retried only when
+		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
+		# twice. A request still waiting after 10 s gets the 502.
+		lb_try_duration 10s
+		lb_try_interval 250ms
+	}
+
+	# The app already sends X-Frame-Options and X-Content-Type-Options, so
+	# they are not repeated here. `?` keeps any value the app sets itself.
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
+
+# www.apex.example.net redirects to apex.example.net, keeping the path and query.
+www.apex.example.net {
+	redir https://apex.example.net{uri} permanent
+}
+
+=== /etc/caddy/sites/www-main-example-net.caddy
+# Managed by Sokmo: www.main.example.net. Edits are overwritten when the site changes.
+# Installed as /etc/caddy/sites/www-main-example-net.caddy (imported by /etc/caddy/Caddyfile).
+# Caddy gets and renews the HTTPS certificate for each name once its DNS points
+# here, and redirects HTTP to HTTPS. The first name is the site's domain; the
+# others are its aliases, which serve the same app.
+www.main.example.net {
+	encode zstd gzip
+
+	# Caddy sets X-Forwarded-For, -Proto and -Host. The app must trust
+	# 127.0.0.1 as a proxy to see the visitor's IP and the https scheme.
+	reverse_proxy 127.0.0.1:8024 {
+		transport http {
+			# Below the app's idle timeout (75 s for Laravel for Rust, 2 minutes
+			# for Laravel for Go), so Caddy never reuses a connection the app is
+			# closing. Caddy's own default is 2 minutes.
+			keepalive 60s
+		}
+
+		# A deploy restarts the app with `systemctl restart`: the old process
+		# drains for up to SERVER_SHUTDOWN_TIMEOUT, then the new one binds the
+		# port. While nothing listens, Caddy cannot connect and would answer 502.
+		# Instead it holds each request and tries again every 250 ms for up to
+		# 10 s. A request whose connection failed never reached the app, so it
+		# is always retried; a request that reached the app is retried only when
+		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
+		# twice. A request still waiting after 10 s gets the 502.
+		lb_try_duration 10s
+		lb_try_interval 250ms
+	}
+
+	# The app already sends X-Frame-Options and X-Content-Type-Options, so
+	# they are not repeated here. `?` keeps any value the app sets itself.
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
+
+# main.example.net redirects to www.main.example.net, keeping the path and query.
+main.example.net {
+	redir https://www.main.example.net{uri} permanent
+}
+
+=== /etc/caddy/sites/moved-example-net.caddy
+# Managed by Sokmo: moved.example.net. Edits are overwritten when the site changes.
+# Installed as /etc/caddy/sites/moved-example-net.caddy (imported by /etc/caddy/Caddyfile).
+# Caddy gets and renews the HTTPS certificate for each name once its DNS points
+# here, and redirects HTTP to HTTPS. The first name is the site's domain; the
+# others are its aliases, which serve the same app.
+moved.example.net {
+	encode zstd gzip
+
+	# Caddy sets X-Forwarded-For, -Proto and -Host. The app must trust
+	# 127.0.0.1 as a proxy to see the visitor's IP and the https scheme.
+	reverse_proxy 127.0.0.1:8025 {
+		transport http {
+			# Below the app's idle timeout (75 s for Laravel for Rust, 2 minutes
+			# for Laravel for Go), so Caddy never reuses a connection the app is
+			# closing. Caddy's own default is 2 minutes.
+			keepalive 60s
+		}
+
+		# A deploy restarts the app with `systemctl restart`: the old process
+		# drains for up to SERVER_SHUTDOWN_TIMEOUT, then the new one binds the
+		# port. While nothing listens, Caddy cannot connect and would answer 502.
+		# Instead it holds each request and tries again every 250 ms for up to
+		# 10 s. A request whose connection failed never reached the app, so it
+		# is always retried; a request that reached the app is retried only when
+		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
+		# twice. A request still waiting after 10 s gets the 502.
+		lb_try_duration 10s
+		lb_try_interval 250ms
+	}
+
+	# The app already sends X-Frame-Options and X-Content-Type-Options, so
+	# they are not repeated here. `?` keeps any value the app sets itself.
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
+
+# These redirect to moved.example.net, keeping the path and query.
+old.example.info, older.example.info {
+	header Cache-Control no-cache
+	redir https://moved.example.net{uri} permanent
+}
+
+=== /etc/caddy/sites/everything-example-net.caddy
+# Managed by Sokmo: everything.example.net. Edits are overwritten when the site changes.
+# Installed as /etc/caddy/sites/everything-example-net.caddy (imported by /etc/caddy/Caddyfile).
+# Caddy gets and renews the HTTPS certificate for each name once its DNS points
+# here, and redirects HTTP to HTTPS. The first name is the site's domain; the
+# others are its aliases, which serve the same app.
+everything.example.net, everything.example.info {
+	encode zstd gzip
+
+	# Caddy sets X-Forwarded-For, -Proto and -Host. The app must trust
+	# 127.0.0.1 as a proxy to see the visitor's IP and the https scheme.
+	reverse_proxy 127.0.0.1:8026 {
+		transport http {
+			# Below the app's idle timeout (75 s for Laravel for Rust, 2 minutes
+			# for Laravel for Go), so Caddy never reuses a connection the app is
+			# closing. Caddy's own default is 2 minutes.
+			keepalive 60s
+		}
+
+		# A deploy restarts the app with `systemctl restart`: the old process
+		# drains for up to SERVER_SHUTDOWN_TIMEOUT, then the new one binds the
+		# port. While nothing listens, Caddy cannot connect and would answer 502.
+		# Instead it holds each request and tries again every 250 ms for up to
+		# 10 s. A request whose connection failed never reached the app, so it
+		# is always retried; a request that reached the app is retried only when
+		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
+		# twice. A request still waiting after 10 s gets the 502.
+		lb_try_duration 10s
+		lb_try_interval 250ms
+	}
+
+	# The app already sends X-Frame-Options and X-Content-Type-Options, so
+	# they are not repeated here. `?` keeps any value the app sets itself.
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
+
+# www.everything.example.net redirects to everything.example.net, keeping the path and query.
+www.everything.example.net {
+	redir https://everything.example.net{uri} permanent
+}
+
+# These redirect to everything.example.net, keeping the path and query.
+before.example.info {
+	header Cache-Control no-cache
+	redir https://everything.example.net{uri} permanent
+}
+
+=== /etc/caddy/sites/shop20-203-0-113-10-sslip-io.caddy
+# Managed by Sokmo: shop20.203-0-113-10.sslip.io. Edits are overwritten when the site changes.
+# Installed as /etc/caddy/sites/shop20-203-0-113-10-sslip-io.caddy (imported by /etc/caddy/Caddyfile).
+# Caddy gets and renews the HTTPS certificate for each name once its DNS points
+# here, and redirects HTTP to HTTPS. The first name is the site's domain; the
+# others are its aliases, which serve the same app.
+shop20.203-0-113-10.sslip.io {
+	encode zstd gzip
+
+	# Caddy sets X-Forwarded-For, -Proto and -Host. The app must trust
+	# 127.0.0.1 as a proxy to see the visitor's IP and the https scheme.
+	reverse_proxy 127.0.0.1:8027 {
+		transport http {
+			# Below the app's idle timeout (75 s for Laravel for Rust, 2 minutes
+			# for Laravel for Go), so Caddy never reuses a connection the app is
+			# closing. Caddy's own default is 2 minutes.
+			keepalive 60s
+		}
+
+		# A deploy restarts the app with `systemctl restart`: the old process
+		# drains for up to SERVER_SHUTDOWN_TIMEOUT, then the new one binds the
+		# port. While nothing listens, Caddy cannot connect and would answer 502.
+		# Instead it holds each request and tries again every 250 ms for up to
+		# 10 s. A request whose connection failed never reached the app, so it
+		# is always retried; a request that reached the app is retried only when
+		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
+		# twice. A request still waiting after 10 s gets the 502.
+		lb_try_duration 10s
+		lb_try_interval 250ms
+	}
+
+	# The app already sends X-Frame-Options and X-Content-Type-Options, so
+	# they are not repeated here. `?` keeps any value the app sets itself.
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
+
+=== /etc/caddy/sites/plain-example-org.caddy
+# Managed by Sokmo: plain.example.org. Edits are overwritten when the site changes.
+# Installed as /etc/caddy/sites/plain-example-org.caddy (imported by /etc/caddy/Caddyfile).
+# Caddy gets and renews the HTTPS certificate for each name once its DNS points
+# here, and redirects HTTP to HTTPS. The first name is the site's domain; the
+# others are its aliases, which serve the same app.
+plain.example.org {
+	encode zstd gzip
+	root /home/site_31/plain-example-org/current/public
+
+	request_body {
+		max_size 64MB
+	}
+
+	# `?` keeps any value the app sets itself.
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		?X-Content-Type-Options "nosniff"
+		?X-Frame-Options "SAMEORIGIN"
+		-Server
+	}
+
+	route {
+		# Never served and never run, also when an app lets visitors upload them.
+		@dotfile {
+			path_regexp /\.
+			not path_regexp ^/\.well-known(/[^./][^/]*)*/?$
+		}
+		respond @dotfile 404
+		@php path_regexp (?i)\.(php\d?|phps|pht|phtml|phar)(/|$)
+		respond @php 404
+
+		@asset {
+			file {path}
+			not path */
+		}
+		file_server @asset
+
+		# The app's one entry answers everything else.
+		rewrite * /index.php
+		reverse_proxy unix//run/plain-example-org-web.sock {
+			transport fastcgi {
+				split .php
+				# PHP sees the release and not `current`, so a request never mixes two.
+				resolve_root_symlink
+			}
+			# systemd holds the socket during a restart, so this helps only while
+			# the site starts for the first time.
+			lb_try_duration 10s
+			lb_try_interval 250ms
+		}
+	}
+}
+
+=== /etc/systemd/system/plain-example-org-web.service
+# Managed by Sokmo: plain.example.org web server. Edits are overwritten when the site changes.
+# Installed as /etc/systemd/system/plain-example-org-web.service
+[Unit]
+Description=plain.example.org web server (Sokmo)
+After=network-online.target postgresql.service plain-example-org-web.socket
+Wants=network-online.target
+Requires=plain-example-org-web.socket
+ConditionPathExists=/home/site_31/plain-example-org/current
+# Keep restarting a crashing server instead of giving up after five tries.
+StartLimitIntervalSec=0
+
+[Service]
+# PHP-FPM tells systemd when it is ready.
+Type=notify
+User=site_31
+Group=site_31
+# Not `current`: a reload keeps the directory, and an old release may be gone.
+WorkingDirectory=/home/site_31/plain-example-org
+# systemd passes the open socket as file descriptor 3.
+Environment=FPM_SOCKETS=/run/plain-example-org-web.sock=3
+RuntimeDirectory=plain-example-org-web
+RuntimeDirectoryMode=0700
+ExecStart=/usr/sbin/php-fpm8.5 --nodaemonize --force-stderr --fpm-config /etc/systemd/system/plain-example-org-web.conf
+ExecReload=/bin/kill -USR2 $MAINPID
+Restart=always
+RestartSec=5
+RestartSteps=5
+RestartMaxDelaySec=60s
+# On SIGQUIT the processes finish their requests for up to 10 s (process_control_timeout).
+KillSignal=SIGQUIT
+KillMode=mixed
+TimeoutStopSec=30
+SyslogIdentifier=plain-example-org-web
+
+# Hardening. Only the site's own home is visible under /home.
+NoNewPrivileges=yes
+UMask=0027
+ProtectSystem=strict
+ReadWritePaths=/home/site_31
+ProtectHome=tmpfs
+BindPaths=/home/site_31
+Slice=sokmo-sites.slice
+MemoryHigh=70%
+MemoryMax=75%
+OOMScoreAdjust=500
+IPAddressDeny=169.254.169.254/32
+LimitNOFILE=65536
+ProtectProc=invisible
+# IPC belongs to the shared site user and must survive other units stopping.
+CPUWeight=100
+IOWeight=100
+TasksMax=512
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+# Caddy would follow a link in public/ to files that only Caddy may read.
+SystemCallFilter=~symlink symlinkat io_uring_setup io_uring_enter io_uring_register
+
+[Install]
+WantedBy=multi-user.target
+
+=== /etc/systemd/system/plain-example-org-worker@.service
+# Managed by Sokmo: plain.example.org queue workers. Edits are overwritten when the site changes.
+# Installed as /etc/systemd/system/plain-example-org-worker@.service, a template: each worker
+# is an instance, plain-example-org-worker@1.service, plain-example-org-worker@2.service, and so on.
+[Unit]
+Description=plain.example.org queue worker %i (Sokmo)
+After=network-online.target postgresql.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=site_31
+Group=site_31
+Environment=DB_MAX_CONNECTIONS=2
+WorkingDirectory=/home/site_31/plain-example-org/current
+# The app reads its .env itself, as the site's user (see the web unit).
+ExecStart=/usr/bin/php8.5 /home/site_31/plain-example-org/current/artisan queue:work --max-time=3600
+# A worker exits after `queue:restart` (and runs the code it started with), so
+# systemd must always start it again.
+Restart=always
+RestartSec=5
+RestartSteps=5
+RestartMaxDelaySec=60s
+# On SIGTERM the worker stops claiming jobs and finishes the ones it holds.
+# Keep this above twice the longest job timeout (60 s by default).
+KillSignal=SIGTERM
+TimeoutStopSec=150
+# Every instance logs under one tag: journalctl -t plain-example-org-worker
+SyslogIdentifier=plain-example-org-worker
+
+NoNewPrivileges=yes
+UMask=0027
+ProtectSystem=strict
+ReadWritePaths=/home/site_31
+ProtectHome=tmpfs
+BindPaths=/home/site_31
+Slice=sokmo-sites.slice
+MemoryHigh=70%
+MemoryMax=75%
+OOMScoreAdjust=500
+IPAddressDeny=169.254.169.254/32
+LimitNOFILE=65536
+ProtectProc=invisible
+CPUWeight=50
+IOWeight=50
+TasksMax=512
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+# Caddy would follow a link in public/ to files that only Caddy may read.
+SystemCallFilter=~symlink symlinkat io_uring_setup io_uring_enter io_uring_register
+
+[Install]
+WantedBy=multi-user.target
+
+=== /etc/systemd/system/plain-example-org-web.socket
+# Managed by Sokmo: plain.example.org. Edits are overwritten when the site changes.
+# Installed as /etc/systemd/system/plain-example-org-web.socket
+# systemd holds the socket, so requests wait during a restart instead of failing. A request also
+# starts a stopped web server: to stop the site, stop this unit too.
+[Unit]
+Description=plain.example.org web socket (Sokmo)
+ConditionPathExists=/home/site_31/plain-example-org/current
+
+[Socket]
+ListenStream=/run/plain-example-org-web.sock
+# FastCGI has no login: who can connect can run code as the site.
+SocketUser=caddy
+SocketMode=0600
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
+
+=== /etc/systemd/system/plain-example-org-web.conf
+; Managed by Sokmo: plain.example.org PHP-FPM. Edits are overwritten when the site changes.
+; Installed as /etc/systemd/system/plain-example-org-web.conf
+[global]
+daemonize = no
+; The service passes --force-stderr, so the log goes to the journal.
+error_log = /dev/null
+process_control_timeout = 10s
+
+[plain-example-org]
+listen = /run/plain-example-org-web.sock
+; With a fixed number, a burst of slow requests never waits for new processes.
+pm = static
+pm.max_children = 8
+; Gives back memory that an app or an extension leaks.
+pm.max_requests = 1000
+; Answers also when every process is busy. Only the site's user can open it.
+pm.status_path = /status
+pm.status_listen = /run/plain-example-org-web/status.sock
+
+catch_workers_output = yes
+decorate_workers_output = no
+env[HOME] = /home/site_31
+env[PATH] = /usr/local/bin:/usr/bin:/bin
+
+security.limit_extensions = .php
+php_admin_flag[expose_php] = off
+php_admin_flag[log_errors] = on
+php_admin_value[error_log] = /dev/stderr
+; Caddy refuses larger requests first.
+php_admin_value[post_max_size] = 64M
+php_admin_value[upload_max_filesize] = 64M
+
+=== /etc/caddy/sites/aliases-example-org.caddy
+# Managed by Sokmo: aliases.example.org. Edits are overwritten when the site changes.
+# Installed as /etc/caddy/sites/aliases-example-org.caddy (imported by /etc/caddy/Caddyfile).
+# Caddy gets and renews the HTTPS certificate for each name once its DNS points
+# here, and redirects HTTP to HTTPS. The first name is the site's domain; the
+# others are its aliases, which serve the same app.
+aliases.example.org, acme.test, shop.acme.test {
+	encode zstd gzip
+	root /home/site_32/aliases-example-org/current/public
+
+	request_body {
+		max_size 64MB
+	}
+
+	# `?` keeps any value the app sets itself.
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		?X-Content-Type-Options "nosniff"
+		?X-Frame-Options "SAMEORIGIN"
+		-Server
+	}
+
+	route {
+		# Never served and never run, also when an app lets visitors upload them.
+		@dotfile {
+			path_regexp /\.
+			not path_regexp ^/\.well-known(/[^./][^/]*)*/?$
+		}
+		respond @dotfile 404
+		@php path_regexp (?i)\.(php\d?|phps|pht|phtml|phar)(/|$)
+		respond @php 404
+
+		@asset {
+			file {path}
+			not path */
+		}
+		file_server @asset
+
+		# The app's one entry answers everything else.
+		rewrite * /index.php
+		reverse_proxy unix//run/aliases-example-org-web.sock {
+			transport fastcgi {
+				split .php
+				# PHP sees the release and not `current`, so a request never mixes two.
+				resolve_root_symlink
+			}
+			# systemd holds the socket during a restart, so this helps only while
+			# the site starts for the first time.
+			lb_try_duration 10s
+			lb_try_interval 250ms
+		}
+	}
+}
+
+=== /etc/caddy/sites/apex-example-org.caddy
+# Managed by Sokmo: apex.example.org. Edits are overwritten when the site changes.
+# Installed as /etc/caddy/sites/apex-example-org.caddy (imported by /etc/caddy/Caddyfile).
+# Caddy gets and renews the HTTPS certificate for each name once its DNS points
+# here, and redirects HTTP to HTTPS. The first name is the site's domain; the
+# others are its aliases, which serve the same app.
+apex.example.org {
+	encode zstd gzip
+	root /home/site_33/apex-example-org/current/public
+
+	request_body {
+		max_size 64MB
+	}
+
+	# `?` keeps any value the app sets itself.
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		?X-Content-Type-Options "nosniff"
+		?X-Frame-Options "SAMEORIGIN"
+		-Server
+	}
+
+	route {
+		# Never served and never run, also when an app lets visitors upload them.
+		@dotfile {
+			path_regexp /\.
+			not path_regexp ^/\.well-known(/[^./][^/]*)*/?$
+		}
+		respond @dotfile 404
+		@php path_regexp (?i)\.(php\d?|phps|pht|phtml|phar)(/|$)
+		respond @php 404
+
+		@asset {
+			file {path}
+			not path */
+		}
+		file_server @asset
+
+		# The app's one entry answers everything else.
+		rewrite * /index.php
+		reverse_proxy unix//run/apex-example-org-web.sock {
+			transport fastcgi {
+				split .php
+				# PHP sees the release and not `current`, so a request never mixes two.
+				resolve_root_symlink
+			}
+			# systemd holds the socket during a restart, so this helps only while
+			# the site starts for the first time.
+			lb_try_duration 10s
+			lb_try_interval 250ms
+		}
+	}
+}
+
+# www.apex.example.org redirects to apex.example.org, keeping the path and query.
+www.apex.example.org {
+	redir https://apex.example.org{uri} permanent
+}
+
+=== /etc/caddy/sites/www-main-example-org.caddy
+# Managed by Sokmo: www.main.example.org. Edits are overwritten when the site changes.
+# Installed as /etc/caddy/sites/www-main-example-org.caddy (imported by /etc/caddy/Caddyfile).
+# Caddy gets and renews the HTTPS certificate for each name once its DNS points
+# here, and redirects HTTP to HTTPS. The first name is the site's domain; the
+# others are its aliases, which serve the same app.
+www.main.example.org {
+	encode zstd gzip
+	root /home/site_34/www-main-example-org/current/public
+
+	request_body {
+		max_size 64MB
+	}
+
+	# `?` keeps any value the app sets itself.
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		?X-Content-Type-Options "nosniff"
+		?X-Frame-Options "SAMEORIGIN"
+		-Server
+	}
+
+	route {
+		# Never served and never run, also when an app lets visitors upload them.
+		@dotfile {
+			path_regexp /\.
+			not path_regexp ^/\.well-known(/[^./][^/]*)*/?$
+		}
+		respond @dotfile 404
+		@php path_regexp (?i)\.(php\d?|phps|pht|phtml|phar)(/|$)
+		respond @php 404
+
+		@asset {
+			file {path}
+			not path */
+		}
+		file_server @asset
+
+		# The app's one entry answers everything else.
+		rewrite * /index.php
+		reverse_proxy unix//run/www-main-example-org-web.sock {
+			transport fastcgi {
+				split .php
+				# PHP sees the release and not `current`, so a request never mixes two.
+				resolve_root_symlink
+			}
+			# systemd holds the socket during a restart, so this helps only while
+			# the site starts for the first time.
+			lb_try_duration 10s
+			lb_try_interval 250ms
+		}
+	}
+}
+
+# main.example.org redirects to www.main.example.org, keeping the path and query.
+main.example.org {
+	redir https://www.main.example.org{uri} permanent
+}
+
+=== /etc/caddy/sites/moved-example-org.caddy
+# Managed by Sokmo: moved.example.org. Edits are overwritten when the site changes.
+# Installed as /etc/caddy/sites/moved-example-org.caddy (imported by /etc/caddy/Caddyfile).
+# Caddy gets and renews the HTTPS certificate for each name once its DNS points
+# here, and redirects HTTP to HTTPS. The first name is the site's domain; the
+# others are its aliases, which serve the same app.
+moved.example.org {
+	encode zstd gzip
+	root /home/site_35/moved-example-org/current/public
+
+	request_body {
+		max_size 64MB
+	}
+
+	# `?` keeps any value the app sets itself.
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		?X-Content-Type-Options "nosniff"
+		?X-Frame-Options "SAMEORIGIN"
+		-Server
+	}
+
+	route {
+		# Never served and never run, also when an app lets visitors upload them.
+		@dotfile {
+			path_regexp /\.
+			not path_regexp ^/\.well-known(/[^./][^/]*)*/?$
+		}
+		respond @dotfile 404
+		@php path_regexp (?i)\.(php\d?|phps|pht|phtml|phar)(/|$)
+		respond @php 404
+
+		@asset {
+			file {path}
+			not path */
+		}
+		file_server @asset
+
+		# The app's one entry answers everything else.
+		rewrite * /index.php
+		reverse_proxy unix//run/moved-example-org-web.sock {
+			transport fastcgi {
+				split .php
+				# PHP sees the release and not `current`, so a request never mixes two.
+				resolve_root_symlink
+			}
+			# systemd holds the socket during a restart, so this helps only while
+			# the site starts for the first time.
+			lb_try_duration 10s
+			lb_try_interval 250ms
+		}
+	}
+}
+
+# These redirect to moved.example.org, keeping the path and query.
+old.example.info, older.example.info {
+	header Cache-Control no-cache
+	redir https://moved.example.org{uri} permanent
+}
+
+=== /etc/caddy/sites/everything-example-org.caddy
+# Managed by Sokmo: everything.example.org. Edits are overwritten when the site changes.
+# Installed as /etc/caddy/sites/everything-example-org.caddy (imported by /etc/caddy/Caddyfile).
+# Caddy gets and renews the HTTPS certificate for each name once its DNS points
+# here, and redirects HTTP to HTTPS. The first name is the site's domain; the
+# others are its aliases, which serve the same app.
+everything.example.org, everything.example.info {
+	encode zstd gzip
+	root /home/site_36/everything-example-org/current/public
+
+	request_body {
+		max_size 64MB
+	}
+
+	# `?` keeps any value the app sets itself.
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		?X-Content-Type-Options "nosniff"
+		?X-Frame-Options "SAMEORIGIN"
+		-Server
+	}
+
+	route {
+		# Never served and never run, also when an app lets visitors upload them.
+		@dotfile {
+			path_regexp /\.
+			not path_regexp ^/\.well-known(/[^./][^/]*)*/?$
+		}
+		respond @dotfile 404
+		@php path_regexp (?i)\.(php\d?|phps|pht|phtml|phar)(/|$)
+		respond @php 404
+
+		@asset {
+			file {path}
+			not path */
+		}
+		file_server @asset
+
+		# The app's one entry answers everything else.
+		rewrite * /index.php
+		reverse_proxy unix//run/everything-example-org-web.sock {
+			transport fastcgi {
+				split .php
+				# PHP sees the release and not `current`, so a request never mixes two.
+				resolve_root_symlink
+			}
+			# systemd holds the socket during a restart, so this helps only while
+			# the site starts for the first time.
+			lb_try_duration 10s
+			lb_try_interval 250ms
+		}
+	}
+}
+
+# www.everything.example.org redirects to everything.example.org, keeping the path and query.
+www.everything.example.org {
+	redir https://everything.example.org{uri} permanent
+}
+
+# These redirect to everything.example.org, keeping the path and query.
+before.example.info {
+	header Cache-Control no-cache
+	redir https://everything.example.org{uri} permanent
+}
+
+=== /etc/caddy/sites/shop30-203-0-113-10-sslip-io.caddy
+# Managed by Sokmo: shop30.203-0-113-10.sslip.io. Edits are overwritten when the site changes.
+# Installed as /etc/caddy/sites/shop30-203-0-113-10-sslip-io.caddy (imported by /etc/caddy/Caddyfile).
+# Caddy gets and renews the HTTPS certificate for each name once its DNS points
+# here, and redirects HTTP to HTTPS. The first name is the site's domain; the
+# others are its aliases, which serve the same app.
+shop30.203-0-113-10.sslip.io {
+	encode zstd gzip
+	root /home/site_37/shop30-203-0-113-10-sslip-io/current/public
+
+	request_body {
+		max_size 64MB
+	}
+
+	# `?` keeps any value the app sets itself.
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		?X-Content-Type-Options "nosniff"
+		?X-Frame-Options "SAMEORIGIN"
+		-Server
+	}
+
+	route {
+		# Never served and never run, also when an app lets visitors upload them.
+		@dotfile {
+			path_regexp /\.
+			not path_regexp ^/\.well-known(/[^./][^/]*)*/?$
+		}
+		respond @dotfile 404
+		@php path_regexp (?i)\.(php\d?|phps|pht|phtml|phar)(/|$)
+		respond @php 404
+
+		@asset {
+			file {path}
+			not path */
+		}
+		file_server @asset
+
+		# The app's one entry answers everything else.
+		rewrite * /index.php
+		reverse_proxy unix//run/shop30-203-0-113-10-sslip-io-web.sock {
+			transport fastcgi {
+				split .php
+				# PHP sees the release and not `current`, so a request never mixes two.
+				resolve_root_symlink
+			}
+			# systemd holds the socket during a restart, so this helps only while
+			# the site starts for the first time.
+			lb_try_duration 10s
+			lb_try_interval 250ms
+		}
+	}
+}
+

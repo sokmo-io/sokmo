@@ -178,6 +178,7 @@ impl app::services::remote::Remote for FakeRemote {
             port: server.ssh_port as u16,
             user: server.ssh_user.clone(),
             key_path: "/tmp/sokmo-fake-key".into(),
+            web_server: server.web_server.engine(),
         };
 
         let runner: std::sync::Arc<dyn sokmo_engine::Runner> = match &self.paused {

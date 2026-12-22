@@ -1,0 +1,247 @@
+=== app_database
+connect: Connect to the server, runs
+packages: Install base packages, runs
+sokmo_user: Create the sokmo user, runs
+ssh_keys_only: Allow SSH keys only, runs
+postgresql: Install PostgreSQL, runs
+firewall: Open ports 22, 80 and 443, runs
+caddy: Install Caddy, runs
+agent: Switch to the Sokmo agent, runs
+=== app
+connect: Connect to the server, runs
+packages: Install base packages, runs
+sokmo_user: Create the sokmo user, runs
+ssh_keys_only: Allow SSH keys only, runs
+postgresql: Install PostgreSQL, skipped
+firewall: Open ports 22, 80 and 443, runs
+caddy: Install Caddy, runs
+agent: Switch to the Sokmo agent, runs
+=== database
+connect: Connect to the server, runs
+packages: Install base packages, runs
+sokmo_user: Create the sokmo user, runs
+ssh_keys_only: Allow SSH keys only, runs
+postgresql: Install PostgreSQL, runs
+firewall: Allow SSH only, runs
+caddy: Install Caddy, skipped
+agent: Switch to the Sokmo agent, runs
+=== Add the site to Caddy
+=== site.caddy: install /etc/caddy/sites/everything-example-com.caddy, caddy validate, reload
+set -eu
+target='/etc/caddy/sites/everything-example-com.caddy'
+backup='/etc/caddy/sites/.everything-example-com.caddy.sokmo-old'
+mkdir -p /etc/caddy/sites
+if [ -f "$target" ]; then cp -p "$target" "$backup"; else rm -f "$backup"; fi
+tmp='/etc/caddy/sites/.everything-example-com.caddy.sokmo-new'
+printf '%s' '# Managed by Sokmo: everything.example.com. Edits are overwritten when the site changes.
+# Installed as /etc/caddy/sites/everything-example-com.caddy (imported by /etc/caddy/Caddyfile).
+# Caddy gets and renews the HTTPS certificate for each name once its DNS points
+# here, and redirects HTTP to HTTPS. The first name is the site'\''s domain; the
+# others are its aliases, which serve the same app.
+everything.example.com, everything.example.info {
+	encode zstd gzip
+
+	# Caddy sets X-Forwarded-For, -Proto and -Host. The app must trust
+	# 127.0.0.1 as a proxy to see the visitor'\''s IP and the https scheme.
+	reverse_proxy 127.0.0.1:8016 {
+		transport http {
+			# Below the app'\''s idle timeout (75 s for Laravel for Rust, 2 minutes
+			# for Laravel for Go), so Caddy never reuses a connection the app is
+			# closing. Caddy'\''s own default is 2 minutes.
+			keepalive 60s
+		}
+
+		# A deploy restarts the app with `systemctl restart`: the old process
+		# drains for up to SERVER_SHUTDOWN_TIMEOUT, then the new one binds the
+		# port. While nothing listens, Caddy cannot connect and would answer 502.
+		# Instead it holds each request and tries again every 250 ms for up to
+		# 10 s. A request whose connection failed never reached the app, so it
+		# is always retried; a request that reached the app is retried only when
+		# it is a GET (Caddy'\''s default `lb_retry_match`), so a POST never runs
+		# twice. A request still waiting after 10 s gets the 502.
+		lb_try_duration 10s
+		lb_try_interval 250ms
+	}
+
+	# The app already sends X-Frame-Options and X-Content-Type-Options, so
+	# they are not repeated here. `?` keeps any value the app sets itself.
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
+
+# www.everything.example.com redirects to everything.example.com, keeping the path and query.
+www.everything.example.com {
+	redir https://everything.example.com{uri} permanent
+}
+
+# These redirect to everything.example.com, keeping the path and query.
+before.example.info {
+	header Cache-Control no-cache
+	redir https://everything.example.com{uri} permanent
+}
+' > "$tmp"
+chmod 644 "$tmp"
+mv -f "$tmp" '/etc/caddy/sites/everything-example-com.caddy'
+if ! caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile || ! systemctl reload caddy; then
+  if [ -f "$backup" ]; then mv -f "$backup" "$target"; else rm -f "$target"; fi
+  echo 'Caddy rejected the site file, so the previous one was put back.' >&2
+  exit 3
+fi
+rm -f "$backup"
+echo 'Caddy now serves everything.example.com, everything.example.info, before.example.info, www.everything.example.com'
+
+=== Add the site to Caddy
+=== site.caddy: install /etc/caddy/sites/everything-example-com.caddy, caddy validate, reload
+set -eu
+exec sudo -n sh -c 'umask 022
+set -eu
+target='\''/etc/caddy/sites/everything-example-com.caddy'\''
+backup='\''/etc/caddy/sites/.everything-example-com.caddy.sokmo-old'\''
+mkdir -p /etc/caddy/sites
+if [ -f "$target" ]; then cp -p "$target" "$backup"; else rm -f "$backup"; fi
+tmp='\''/etc/caddy/sites/.everything-example-com.caddy.sokmo-new'\''
+printf '\''%s'\'' '\''# Managed by Sokmo: everything.example.com. Edits are overwritten when the site changes.
+# Installed as /etc/caddy/sites/everything-example-com.caddy (imported by /etc/caddy/Caddyfile).
+# Caddy gets and renews the HTTPS certificate for each name once its DNS points
+# here, and redirects HTTP to HTTPS. The first name is the site'\''\'\'''\''s domain; the
+# others are its aliases, which serve the same app.
+everything.example.com, everything.example.info {
+	encode zstd gzip
+
+	# Caddy sets X-Forwarded-For, -Proto and -Host. The app must trust
+	# 127.0.0.1 as a proxy to see the visitor'\''\'\'''\''s IP and the https scheme.
+	reverse_proxy 127.0.0.1:8016 {
+		transport http {
+			# Below the app'\''\'\'''\''s idle timeout (75 s for Laravel for Rust, 2 minutes
+			# for Laravel for Go), so Caddy never reuses a connection the app is
+			# closing. Caddy'\''\'\'''\''s own default is 2 minutes.
+			keepalive 60s
+		}
+
+		# A deploy restarts the app with `systemctl restart`: the old process
+		# drains for up to SERVER_SHUTDOWN_TIMEOUT, then the new one binds the
+		# port. While nothing listens, Caddy cannot connect and would answer 502.
+		# Instead it holds each request and tries again every 250 ms for up to
+		# 10 s. A request whose connection failed never reached the app, so it
+		# is always retried; a request that reached the app is retried only when
+		# it is a GET (Caddy'\''\'\'''\''s default `lb_retry_match`), so a POST never runs
+		# twice. A request still waiting after 10 s gets the 502.
+		lb_try_duration 10s
+		lb_try_interval 250ms
+	}
+
+	# The app already sends X-Frame-Options and X-Content-Type-Options, so
+	# they are not repeated here. `?` keeps any value the app sets itself.
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
+
+# www.everything.example.com redirects to everything.example.com, keeping the path and query.
+www.everything.example.com {
+	redir https://everything.example.com{uri} permanent
+}
+
+# These redirect to everything.example.com, keeping the path and query.
+before.example.info {
+	header Cache-Control no-cache
+	redir https://everything.example.com{uri} permanent
+}
+'\'' > "$tmp"
+chmod 644 "$tmp"
+mv -f "$tmp" '\''/etc/caddy/sites/everything-example-com.caddy'\''
+if ! caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile || ! systemctl reload caddy; then
+  if [ -f "$backup" ]; then mv -f "$backup" "$target"; else rm -f "$target"; fi
+  echo '\''Caddy rejected the site file, so the previous one was put back.'\'' >&2
+  exit 3
+fi
+rm -f "$backup"
+echo '\''Caddy now serves everything.example.com, everything.example.info, before.example.info, www.everything.example.com'\''
+'
+
+=== deploy.link_shared: ln -s shared/.env shared/storage into releases/4f2a9c1e-7
+set -eu
+sudo -n -u site_31 /usr/bin/dash -c 'set -eu
+umask 027
+fail() { printf '\''%s\n'\'' "$*" >&2; exit 1; }
+base='\''/home/site_31/plain-example-org'\''
+bin='\''shop'\''
+folder='\''4f2a9c1e-7'\''
+rel="releases/$folder"
+cd "$base" || fail "The site directory $base does not exist."
+views_present() { :; }
+
+complete() {
+  dir="releases/$1"
+  [ ! -L "$dir" ] && [ -f "$dir/.sokmo-release" ] && [ ! -L "$dir/.sokmo-release" ] &&
+    printf '\''%s\n'\'' "$1" | cmp -s - "$dir/.sokmo-release" &&
+    [ -f "$dir/artisan" ] && [ -f "$dir/vendor/autoload.php" ] &&
+    [ -d "$dir/public" ] && [ ! -L "$dir/public" ] && [ -f "$dir/public/index.php" ] &&
+    views_present
+}
+linked() {
+  complete "$1" && [ -L "releases/$1/.env" ] && [ -L "releases/$1/storage" ]
+}
+kept() {
+  set --
+  for marker in releases/*/.sokmo-release; do
+    name=${marker#releases/}
+    name=${name%/.sokmo-release}
+    case "$name" in '\'''\''|*[!0-9a-f-]*) continue ;; esac
+    printf '\''%s\n'\'' "$name" | grep -Eq '\''^[0-9a-f]{7,64}(-[1-9][0-9]{0,19})?$'\'' || continue
+    if linked "$name"; then set -- "$@" "$marker"; fi
+  done
+  if [ "$#" -gt 0 ]; then
+    markers=$(ls -1t "$@") || return 1
+    for marker in $markers; do
+      name=${marker#releases/}
+      echo "${name%/.sokmo-release}"
+    done
+  fi
+}
+
+complete "$folder" || fail "Release $folder was not downloaded completely."
+[ -f shared/.env ] || fail "shared/.env is missing. Save the site'\''s environment before deploying."
+mkdir -p shared/storage
+for item in .env storage; do
+  if [ -L "$rel/$item" ] && [ "$(readlink "$rel/$item")" = "$base/shared/$item" ]; then
+    continue
+  fi
+  rm -rf -- "$rel/$item"
+  ln -s "$base/shared/$item" "$rel/$item"
+done
+echo "Linked shared/.env and shared/storage into $rel"
+find "$rel" -type l -exec sh -c '\''
+root=$(realpath -- "$1") || exit 1
+shift
+for link do
+  to=$(realpath -m -- "$link") || to=
+  case "$to" in
+    "$root"/*) ;;
+    *) printf "%s\n" "$link" | tr -d "[:cntrl:]" >&2; echo >&2; exit 1 ;;
+  esac
+done'\'' sh "$base" {} + || fail "The release has a link that leads out of the site (above). Remove it from the build."
+mkdir -p -- "$rel/bootstrap/cache"
+if [ ! -L current ] || [ "$(basename "$(readlink current)")" != "$folder" ]; then
+  rm -f -- "$rel/bootstrap/cache/config.php" "$rel/bootstrap/cache/events.php" "$rel"/bootstrap/cache/routes-*.php
+fi
+setfacl -m u:caddy:x -- "$rel"
+setfacl -R -m u:caddy:rX,d:u:caddy:rx -- "$rel/public"
+if ! grep -Eq '\''^APP_KEY=.*[[:alnum:]]'\'' shared/.env; then
+  key=base64:$(head -c 32 /dev/urandom | base64)
+  case "$key" in
+    base64:?*) ;;
+    *) fail "key:generate --show did not print a key." ;;
+  esac
+  (umask 077; { grep -v '\''^APP_KEY='\'' shared/.env || true; printf '\''APP_KEY=%s\n'\'' "$key"; } > shared/.env.sokmo-new)
+  mv -f shared/.env.sokmo-new shared/.env
+  echo "Generated APP_KEY on the server and saved it in shared/.env. It is not shown here."
+fi
+'
+sudo -n /usr/sbin/sokmo-agent site release 31 '4f2a9c1e-7' check
+
