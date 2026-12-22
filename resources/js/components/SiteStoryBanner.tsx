@@ -1,0 +1,159 @@
+import type { ReactNode } from 'react';
+
+import { Banner } from '@/components/Banner';
+import { Button, type ButtonVariant } from '@/components/Button';
+import type { IconName } from '@/lib/status';
+import type { SiteStory, StoryStep } from '@/lib/siteStory';
+
+/** What a step does here, for the steps that are not a link. */
+export interface StoryActions {
+    onRollback?: () => void;
+    onRestartWeb?: () => void;
+    onAppLog?: () => void;
+    onRedeploy?: () => void;
+    onLogLine?: (line: number) => void;
+}
+
+interface StepLook {
+    label: string;
+    icon: IconName;
+    href?: string;
+    onClick?: () => void;
+    /** On another site, in a new tab. */
+    external?: boolean;
+}
+
+function look(step: StoryStep, siteId: string, actions: StoryActions): StepLook {
+    switch (step.kind) {
+        case 'rollback':
+            return {
+                label: `Roll back to ${step.sha}`,
+                icon: 'rollback',
+                ...(actions.onRollback
+                    ? { onClick: actions.onRollback }
+                    : { href: `/sites/${siteId}?confirm=rollback` }),
+            };
+        case 'restart-web':
+            return { label: 'Restart the web server', icon: 'restart', onClick: actions.onRestartWeb };
+        case 'deploy-log':
+            return {
+                label: step.running ? 'Follow the deploy' : 'See the deploy log',
+                icon: 'logs',
+                href: `/deployments/${step.deployment}`,
+            };
+        case 'app-log':
+            return { label: 'Open the app’s logs', icon: 'logs', onClick: actions.onAppLog };
+        case 'server':
+            return { label: 'View server', icon: 'server', href: `/servers/${step.server}` };
+        case 'host-key':
+            return { label: 'Check the host key', icon: 'server', href: `/servers/${step.server}#host-key` };
+        case 'build':
+            return { label: 'Open the build', icon: 'github', href: step.url, external: true };
+        case 'environment':
+            return {
+                label: 'Add to environment',
+                icon: 'env',
+                href: `/sites/${siteId}/environment?key=${encodeURIComponent(step.key)}`,
+            };
+        case 'redeploy':
+            return { label: 'Deploy again', icon: 'rocket', onClick: actions.onRedeploy };
+        case 'github':
+            return { label: 'Set up GitHub', icon: 'github', href: '/github' };
+        case 'log-line':
+            return {
+                label: `See line ${step.line} of the log`,
+                icon: 'logs',
+                onClick: () => actions.onLogLine?.(step.line),
+            };
+    }
+}
+
+function StepButton({
+    step,
+    variant,
+    siteId,
+    actions,
+}: {
+    step: StoryStep;
+    variant: ButtonVariant;
+    siteId: string;
+    actions: StoryActions;
+}) {
+    const { label, icon, href, onClick, external } = look(step, siteId, actions);
+    return href ? (
+        <Button size="sm" variant={variant} icon={icon} href={href} external={external} newTab={external}>
+            {label}
+        </Button>
+    ) : (
+        <Button size="sm" variant={variant} icon={icon} onClick={onClick}>
+            {label}
+        </Button>
+    );
+}
+
+/**
+ * The one banner about a site that needs a look: how it is now, why, and the next step as the primary button.
+ * `thin` leaves the reasons out, for the tabs that are about something else.
+ */
+export function SiteStoryBanner({
+    story,
+    siteId,
+    said,
+    meta,
+    children,
+    thin = false,
+    ...actions
+}: {
+    story: SiteStory;
+    siteId: string;
+    /** The app's own last words about it, as it printed them. */
+    said?: string | null;
+    meta?: ReactNode;
+    /** Quiet actions beside the steps. */
+    children?: ReactNode;
+    thin?: boolean;
+} & StoryActions) {
+    const { tone, title, facts, step, more } = story;
+    return (
+        <Banner
+            tone={tone}
+            icon="alert"
+            role={tone === 'bad' ? 'alert' : 'status'}
+            title={title}
+            wide={!thin}
+            thin={thin}
+            meta={thin ? undefined : meta}
+            detail={
+                !thin &&
+                said && (
+                    <p className="mt-1 font-mono text-[12.5px] leading-snug text-fg [overflow-wrap:anywhere]">{said}</p>
+                )
+            }
+            actions={
+                <>
+                    {!thin && children}
+                    {!thin &&
+                        more.map((entry) => (
+                            <StepButton
+                                key={entry.kind}
+                                step={entry}
+                                variant="default"
+                                siteId={siteId}
+                                actions={actions}
+                            />
+                        ))}
+                    {step && (
+                        <StepButton
+                            step={step}
+                            variant={thin ? 'default' : 'primary'}
+                            siteId={siteId}
+                            actions={actions}
+                        />
+                    )}
+                </>
+            }
+        >
+            {!thin && facts.length > 0 && <span className="text-fg-2">{facts.join(' ')}</span>}
+        </Banner>
+    );
+}

@@ -373,6 +373,19 @@ export interface ListedDeployment {
     created_at: Timestamp;
 }
 
+/** A build that failed on GitHub, so nothing was deployed. */
+export interface FailedBuild {
+    site: { id: PublicId; name: string };
+    sha: string;
+    message: string;
+    reason: 'failed' | 'timed_out' | 'not_started';
+    /** The run on github.com. */
+    url: string;
+    failed_at: Timestamp;
+    live_sha: string | null;
+    live_unknown: boolean;
+}
+
 export interface DeploymentDetail extends DeploymentRow {
     full_sha: string;
     previous_release_id?: number | null;

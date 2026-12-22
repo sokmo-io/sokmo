@@ -7,6 +7,14 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+A failed deploy now says first how your site is: up on which commit, down, or nothing live yet. Then the cause, then one
+next step as the main button, such as rolling back, adding the missing key, or the line of the log with the error. It only
+offers what can work now and what you may do; when there is no earlier healthy release to go back to, it says so. The page
+of a site has one such banner instead of two, and one line of it on the other tabs. A build that failed on GitHub no
+longer goes unnoticed: the site and Deploys show it, with the commit that is still live and a link to the build, until a
+good build comes after it. The page of a deploy shows its steps once, and on a phone they fold into one line, so the log
+is near the top. Search (`⌘K`) can restart the web server, the worker, or everything of a site.
+
 Every page below another one has a Back button above its title, and in the top bar on a phone. It names where it goes and
 returns to the page you came from, with its filters and scroll position; after a direct visit it goes one level up.
 
