@@ -450,7 +450,12 @@ async fn a_deploy_stops_a_running_backup(app: Application) -> laravel::Result<()
         .await
         .assert_redirect();
     assert_eq!(world.latest().await?.status, BackupStatus::Stopped);
+    Ok(())
+}
 
+#[laravel::test(app = local_storage)]
+async fn a_deploy_leaves_a_backup_that_has_ended_or_not_begun(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
     // One that has ended well on its server is still finished.
     let (backup, file) = world.sent().await?;
     let runner = FakeRunner::new();
