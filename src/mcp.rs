@@ -762,7 +762,9 @@ impl PanelApi for Panel {
                     }
                 };
                 input.validate().await.map_err(|e| invalid(e.into()))?;
-                let (site, _) = actions::sites::create(team(caller), input).await.map_err(invalid)?;
+                let (site, _) = Box::pin(actions::sites::create(team(caller), input))
+                    .await
+                    .map_err(invalid)?;
                 Ok(sokmo_mcp::SiteCreated {
                     site_id: signed(site.id),
                 })
@@ -780,7 +782,7 @@ impl PanelApi for Panel {
                 if !user.can(ServerPolicy::create, ()).await.map_err(internal)? {
                     return Err(admin_required());
                 }
-                let command = actions::connect::draft(&user, None, None, None, Default::default())
+                let command = actions::connect::draft(&user, None, None, None, Default::default(), None)
                     .await
                     .map_err(internal)?;
                 Ok(sokmo_mcp::ConnectCommand {
@@ -806,11 +808,17 @@ impl PanelApi for Panel {
                         .map_err(internal)?;
                     query = query.filter(Server::id.is_in(hosts.iter().map(|site| site.server_id).collect::<Vec<_>>()));
                 }
-                let servers = query.order_by(Server::name).get().await.map_err(internal)?;
+                let servers = query
+                    .with(Server::project)
+                    .order_by(Server::name)
+                    .get()
+                    .await
+                    .map_err(internal)?;
 
                 Ok(servers
                     .into_iter()
                     .map(|server| sokmo_mcp::Server {
+                        project: server.project.name.clone(),
                         id: signed(server.id),
                         name: server.name,
                         ip_address: if server.ip_address.is_unspecified() {

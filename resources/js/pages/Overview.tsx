@@ -22,9 +22,9 @@ import {
     siteCellState,
     SLOW_MS,
     byUrgency,
-    ServerCard,
+    ServerGroups,
+    useServerGroups,
     SiteHealthRows,
-    serverGrid,
 } from '@/components/ServerRack';
 import { Time } from '@/components/Time';
 import { Topology, type TopologyLink } from '@/components/Topology';
@@ -348,7 +348,7 @@ function median(values: number[]): number | null {
 // ---------------------------------------------------------------- page
 
 export default function Overview({ summary, servers, diary, deploys_per_day }: OverviewPageProps) {
-    const fleet = useFleetCounts();
+    const fleet = useFleetCounts('overview');
     const look = fleetLooks[fleet.overall] ?? fleetLooks.ok;
     const [hl, setHl] = useState<string | null>(null);
 
@@ -356,7 +356,7 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
     useLivePoll(
         servers.some((server) => server.status !== 'waiting'),
         15000,
-        ['summary', 'servers', 'diary', 'fleet', 'counts', 'deploys_per_day'],
+        ['summary', 'servers', 'diary', 'fleet', 'counts', 'project_overall', 'deploys_per_day'],
     );
 
     const siteServers = servers.filter((server) => server.role !== 'database');
@@ -385,7 +385,8 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
 
     // J and K run down the "needs a look" rows and the server cards.
     const lookRows = attention.slice(0, 12);
-    const cards = byUrgency(servers).slice(0, SHOWN_SERVERS);
+    const groups = useServerGroups(byUrgency(servers).slice(0, SHOWN_SERVERS));
+    const cards = groups.flatMap((group) => group.servers);
     const nav = useListNav([...lookRows.map((item) => item.href), ...cards.map((s) => `/servers/${s.id}`)]);
 
     const failing = head.tone === 'bad';
@@ -633,11 +634,7 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                             </>
                         }
                     />
-                    <ul className={serverGrid}>
-                        {cards.map((server, i) => (
-                            <ServerCard key={server.id} server={server} {...nav.rowProps(lookRows.length + i)} />
-                        ))}
-                    </ul>
+                    <ServerGroups groups={groups} rowProps={nav.rowProps} offset={lookRows.length} />
                 </Card>
             )}
         </>

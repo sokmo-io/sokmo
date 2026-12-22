@@ -1,5 +1,5 @@
 import { Tip } from '@/components/Tip';
-import { Link, router, useHttp } from '@inertiajs/react';
+import { Link, router, useHttp, usePage } from '@inertiajs/react';
 import { useState } from 'react';
 
 import { useNow } from '@/hooks/useNow';
@@ -615,4 +615,50 @@ function RenewCommand({ id }: { id: string }) {
             {error && <span role="alert">Couldn’t get a new command. Reload the page and try again.</span>}
         </>
     );
+}
+
+interface ServerGroup {
+    heading?: string;
+    servers: ServerSummary[];
+    start: number;
+}
+
+export function useServerGroups(servers: ServerSummary[]): ServerGroup[] {
+    const { projects = [], current_project } = usePage().props;
+    if (projects.length < 2 || current_project) return [{ servers, start: 0 }];
+    const groups = new Map<string | undefined, ServerSummary[]>();
+    for (const server of servers) {
+        const group = groups.get(server.project_id) ?? [];
+        group.push(server);
+        groups.set(server.project_id, group);
+    }
+    let start = 0;
+    return Array.from(groups, ([id, items]) => {
+        const group = { heading: projects.find((project) => project.id === id)?.name, servers: items, start };
+        start += items.length;
+        return group;
+    });
+}
+
+export function ServerGroups({
+    groups,
+    rowProps,
+    offset,
+}: {
+    groups: ServerGroup[];
+    rowProps: ReturnType<typeof import('@/hooks/useHotkeys').useListNav>['rowProps'];
+    offset: number;
+}) {
+    return groups.map(({ heading, servers, start }) => (
+        <div key={start}>
+            {heading && (
+                <h3 className="px-4 pt-4 text-ui font-semibold text-fg-2 [overflow-wrap:anywhere]">{heading}</h3>
+            )}
+            <ul className={serverGrid}>
+                {servers.map((server, i) => (
+                    <ServerCard key={server.id} server={server} {...rowProps(offset + start + i)} />
+                ))}
+            </ul>
+        </div>
+    ));
 }

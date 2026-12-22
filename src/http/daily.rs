@@ -124,10 +124,15 @@ struct DeployCount {
 }
 
 /// The team's deploys per day over the last [`RECENT_DAYS`], by the day they were started.
-pub async fn deploys_per_day(team_id: u64, now: &ZonedDateTime) -> laravel::Result<Vec<DeployDay>> {
+pub async fn deploys_per_day(
+    team_id: u64,
+    project_id: Option<u64>,
+    now: &ZonedDateTime,
+) -> laravel::Result<Vec<DeployDay>> {
     let window = Window::new(now, RECENT_DAYS)?;
     let (since, bounds) = (window.since(), window.bounds());
     let team_id = signed(team_id);
+    let project = project_id.map(signed);
 
     let counts = db::query!(
         "SELECT width_bucket(created_at, {bounds}::timestamp[]) AS day,
@@ -135,6 +140,9 @@ pub async fn deploys_per_day(team_id: u64, now: &ZonedDateTime) -> laravel::Resu
             COUNT(*) FILTER (WHERE status IN ('failed', 'rolled_back')) AS failed
         FROM deployments
         WHERE team_id = {team_id} AND created_at >= {since}
+          AND ({project}::bigint IS NULL OR site_id IN (
+             SELECT s.id FROM sites s JOIN servers h ON h.id = s.server_id WHERE h.project_id = {project}
+          ))
         GROUP BY 1"
     )
     .select_as::<DeployCount>()

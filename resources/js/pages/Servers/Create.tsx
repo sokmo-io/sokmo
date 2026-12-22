@@ -1,3 +1,4 @@
+import { useQueryParam } from '@/hooks/useQueryParam';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { BrandMark, ProviderMark, providerChoices, providerName } from '@/components/icons/Chips';
 import { RoleChoices } from '@/components/ServerRole';
@@ -6,7 +7,7 @@ import { Icon } from '@/components/Icon';
 import type { ReactNode } from 'react';
 import { FormLayout, Context } from '@/layouts/FormLayout';
 import { ActionBar } from '@/components/ActionBar';
-import { router, useHttp } from '@inertiajs/react';
+import { router, useHttp, usePage } from '@inertiajs/react';
 import { useRef, useState } from 'react';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
@@ -20,10 +21,13 @@ interface ServersCreateProps {
 }
 
 export default function ServersCreate({ postgres_versions, postgres_default }: ServersCreateProps) {
+    const { projects = [], current_project } = usePage().props;
+    const wanted = useQueryParam('project');
     const form = useHttp<
-        { role: ServerRole; name: string; provider?: string; postgres_version: number },
+        { project_id?: string; role: ServerRole; name: string; provider?: string; postgres_version: number },
         InstallCommand
     >({
+        project_id: projects.find((p) => p.id === wanted)?.id ?? current_project ?? projects[0]?.id,
         role: 'app_database',
         name: '',
         // Left out until one is picked: the install command then reads it from the machine.
@@ -104,6 +108,26 @@ export default function ServersCreate({ postgres_versions, postgres_default }: S
                             void submit();
                         }}
                     >
+                        {projects.length > 1 && (
+                            <Field label="Project" error={form.errors.project_id}>
+                                {({ id, describedBy, invalid }) => (
+                                    <Select
+                                        id={id}
+                                        aria-describedby={describedBy}
+                                        aria-invalid={invalid}
+                                        name="project_id"
+                                        value={form.data.project_id}
+                                        onChange={(e) => form.setData('project_id', e.target.value)}
+                                    >
+                                        {projects.map((p) => (
+                                            <option key={p.id} value={p.id}>
+                                                {p.name}
+                                            </option>
+                                        ))}
+                                    </Select>
+                                )}
+                            </Field>
+                        )}
                         <RoleChoices
                             value={form.data.role}
                             onChange={(role) => form.setData('role', role)}

@@ -15,7 +15,7 @@ use tokio::sync::OnceCell;
 
 use crate::actions::site_data;
 pub use crate::actions::sites::NewSite;
-use crate::actions::sites::{check_hostnames, check_name, check_port, lock_team};
+use crate::actions::sites::{check_hostnames, check_name, check_port};
 use crate::http::daily;
 use crate::http::handlers::deployments::step_timeline;
 use crate::http::handlers::site_ssh_keys::SshAccess;
@@ -104,6 +104,7 @@ struct ShareOption {
 
 #[derive(Serialize)]
 struct ServerOption {
+    project_id: Uuid,
     role: crate::models::ServerRole,
     private_ip_address: Option<std::net::IpAddr>,
     taken_names: Vec<String>,
@@ -174,8 +175,8 @@ pub async fn index(Authenticated(user): Authenticated<User>, session: Session) -
     let team = Team::current(&user).await?;
     let live_since = live_since(team.id).await?;
 
-    let sites: Vec<SiteRow> = Site::query()
-        .filter(Site::team_id.eq(team.id))
+    let sites: Vec<SiteRow> = user
+        .visible_sites()
         .order_by(Site::domain)
         .with((
             Site::server,
@@ -211,7 +212,12 @@ pub async fn index(Authenticated(user): Authenticated<User>, session: Session) -
 
     let key = format!("removing_sites_{}", team.id);
     let pending = session.pull::<Vec<Uuid>>(&key).unwrap_or_default();
-    let removed = pending.iter().any(|id| !sites.iter().any(|site| site.id == *id));
+    let removed = !pending.is_empty()
+        && Site::query()
+            .filter(Site::team_id.eq(team.id) & Site::public_id.is_in(pending.clone()))
+            .count()
+            .await?
+            < pending.len() as u64;
     let removing: Vec<_> = sites.iter().filter(|site| site.removing).map(|site| site.id).collect();
     if !removing.is_empty() {
         session.put(&key, removing);
@@ -230,9 +236,14 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
     let mut servers = Vec::new();
     let mut has_database_servers = false;
     let mut database_servers = Vec::new();
-    let mut site_names = Vec::new();
-    for server in Server::query()
-        .filter(Server::team_id.eq(user.current_team_id))
+    let site_names = Site::query()
+        .filter(Site::team_id.eq(user.current_team_id))
+        .order_by(Site::domain)
+        .pluck(Site::name)
+        .await?;
+    for server in user
+        .visible_servers()
+        .with(Server::project)
         .order_by(Server::name)
         .with(Server::sites.query(|sites| sites.order_by(Site::domain)))
         .get()
@@ -242,13 +253,13 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
             has_database_servers |= server.role == crate::models::ServerRole::Database;
             if server.status == ServerStatus::Ready {
                 database_servers.push(
-                    json!({"id": server.public_id, "name":server.name,"private_ip_address":server.private_ip_address}),
+                    json!({"project_id":server.project.public_id,"id": server.public_id, "name":server.name,"private_ip_address":server.private_ip_address}),
                 );
             }
             continue;
         }
         let sites = &server.sites;
-        site_names.extend(sites.iter().map(|site| site.name.clone()));
+
         let site_users = sites
             .iter()
             .filter(|site| crate::actions::sites::can_share(&server, site))
@@ -260,6 +271,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
             })
             .collect();
         servers.push(ServerOption {
+            project_id: server.project.public_id,
             role: server.role,
             private_ip_address: server.private_ip_address,
             site_users,
@@ -291,7 +303,7 @@ pub async fn store(
     Authenticated(user): Authenticated<User>,
     Valid(input): Valid<NewSite>,
 ) -> laravel::Result<Redirect> {
-    let (site, server) = crate::actions::sites::create(user.current_team_id, input).await?;
+    let (site, server) = Box::pin(crate::actions::sites::create(user.current_team_id, input)).await?;
 
     AuditLog::user(
         &user,
@@ -515,7 +527,7 @@ pub async fn update(
     let reconfigure = db::transaction(async |_| {
         let server = Server::query().lock_for_update().find_or_fail(site.server_id).await?;
         site = Site::query().lock_for_update().find_or_fail(site.id).await?;
-        lock_team(site.team_id).await?;
+        Team::lock(site.team_id).await?;
 
         let port = input.port.unwrap_or(site.port);
         let aliases = input.aliases.present().unwrap_or(&site.aliases.0);

@@ -8,6 +8,7 @@ use std::net::IpAddr;
 #[laravel::input]
 #[validate(authorize(ServerPolicy::create))]
 pub struct Draft {
+    project_id: Option<laravel::str::Uuid>,
     #[validate(max_length(64), regex(r"\A[a-z0-9][a-z0-9-]*\z").message("Use lowercase letters, digits and dashes."))]
     name: Option<String>,
     provider: Option<Provider>,
@@ -21,13 +22,14 @@ pub async fn store(Authenticated(user): Authenticated<User>, Valid(input): Valid
     if connect::origin().is_err() {
         invalid!(name => "Set APP_URL to the panel’s HTTPS domain first.");
     }
-    let command = connect::draft(
+    let command = Box::pin(connect::draft(
         &user,
         input.name.as_deref(),
         input.postgres_version,
         input.provider,
         input.role,
-    )
+        input.project_id,
+    ))
     .await?;
     Ok(Json(command).with_header("cache-control", "no-store"))
 }

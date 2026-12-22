@@ -14,6 +14,7 @@ import { control } from '@/components/Field';
 import { Ident } from '@/components/Ident';
 import { Kbd } from '@/components/Kbd';
 import { PageHeader } from '@/components/PageHeader';
+import { useCurrentProject } from '@/components/ProjectSwitcher';
 import { Pulse } from '@/components/Pulse';
 import { siteCellState } from '@/components/ServerRack';
 import { Time } from '@/components/Time';
@@ -613,16 +614,18 @@ const stateDot: Record<CellState, string> = {
 /** No sites: what a site needs first, with links to check each. */
 function SitesEmpty() {
     const { manage } = usePermissions();
+    const project = useCurrentProject();
+    const title = project ? `No sites in ${project.name}` : 'No sites yet';
     if (!manage)
         return (
-            <EmptyState art="sites" title="No sites yet">
+            <EmptyState art="sites" title={title}>
                 Ask an owner or admin to add a site.
             </EmptyState>
         );
     return (
         <EmptyState
             art="sites"
-            title="No sites yet"
+            title={title}
             action={<EmptyStateAction href="/sites/create">Create a site</EmptyStateAction>}
         >
             Connect a GitHub repository and domain to a ready server.

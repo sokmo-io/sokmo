@@ -4,7 +4,7 @@ use laravel::str::Uuid;
 use serde::Serialize;
 
 use crate::http::resources::release_sha;
-use crate::models::{Runtime, Server, ServerStatus, Site, SiteStatus, Team, TeamRole, User};
+use crate::models::{Project, Runtime, Server, ServerStatus, Site, SiteStatus, Team, TeamRole, User};
 use crate::support::status::{FleetCounts, Overall};
 
 pub struct HandleInertiaRequests;
@@ -24,6 +24,15 @@ impl inertia::Middleware for HandleInertiaRequests {
         };
 
         let team_id = user.current_team_id;
+        let projects = Project::for_team(team_id).order_by(Project::name).get().await?;
+        let current_project = projects
+            .iter()
+            .find(|p| Some(p.id) == user.current_project_id)
+            .map(|p| p.public_id);
+        let projects = projects
+            .into_iter()
+            .map(|p| serde_json::json!({"id":p.public_id,"name":p.name}))
+            .collect::<Vec<_>>();
         let auth = Auth {
             user: Some(UserSummary {
                 id: user.id,
@@ -34,6 +43,7 @@ impl inertia::Middleware for HandleInertiaRequests {
 
         Ok(props! {
             request_id => request.id(),
+            projects, current_project,
             panel_version => env!("CARGO_PKG_VERSION"),
             auth,
             team => inertia::lazy(async move || {
@@ -113,6 +123,7 @@ struct Palette {
 
 #[derive(Serialize)]
 struct PaletteSite {
+    project_id: Uuid,
     id: Uuid,
     name: String,
     domain: String,
@@ -137,12 +148,17 @@ impl Palette {
     async fn for_team(team_id: u64) -> laravel::Result<Self> {
         let sites = Site::query()
             .filter(Site::team_id.eq(team_id))
-            .with((Site::server, Site::favicon_version, Site::current_release))
+            .with((
+                Site::server.with(Server::project),
+                Site::favicon_version,
+                Site::current_release,
+            ))
             .order_by(Site::domain)
             .get()
             .await?
             .into_iter()
             .map(|site| PaletteSite {
+                project_id: site.server.project.public_id,
                 runtime: site.runtime,
                 favicon_url: site.favicon_url(),
                 id: site.public_id,

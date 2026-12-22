@@ -9,7 +9,7 @@ use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::models::{
-    ConnectToken, MetricAlerts, ServerMetric, Site, SiteSshKey, StepStatus, Team, TeamRole, User, team_access,
+    ConnectToken, MetricAlerts, Project, ServerMetric, Site, SiteSshKey, StepStatus, Team, TeamRole, User, team_access,
 };
 
 /// The provisioning steps as `(key, label)`, in order: the engine's own list. `provision_step` counts
@@ -25,13 +25,15 @@ pub const POSTGRES_VERSIONS: [i16; 3] = [19, 18, 17];
 /// `.0` release is new; it becomes the default once its first minor releases are out.
 pub const POSTGRES_DEFAULT: i16 = 18;
 
-#[model(route_key = "public_id")]
+#[model(hooks, route_key = "public_id")]
 pub struct Server {
     pub id: u64,
     /// The ID in URLs: a version 7 UUID the database assigns, so URLs do not reveal or walk row IDs.
     #[default]
     pub public_id: Uuid,
     pub team_id: u64,
+    #[default]
+    pub project_id: u64,
     pub name: String,
     pub ip_address: IpAddr,
     pub private_ip_address: Option<IpAddr>,
@@ -110,6 +112,8 @@ pub struct Server {
 
     #[belongs_to]
     pub team: BelongsTo<Team>,
+    #[belongs_to]
+    pub project: BelongsTo<Project>,
     #[has_many]
     pub sites: HasMany<Site>,
     #[has_many(foreign_key = "database_server_id", filter = !Site::database_network.is_null())]
@@ -120,6 +124,18 @@ pub struct Server {
     pub metrics: HasMany<ServerMetric>,
     #[has_one(latest_of_many = ServerMetric::captured_at)]
     pub latest_metric: HasOne<Option<ServerMetric>>,
+}
+
+impl laravel::model::Hooks for Server {
+    async fn creating(server: &mut laravel::model::Draft<Self>) -> laravel::Result<()> {
+        if server.get(Server::project_id).is_none()
+            && let Some(team_id) = server.get(Server::team_id)
+        {
+            let project = Project::resolve(*team_id, None).await?;
+            server.set(Server::project_id, project.id);
+        }
+        Ok(())
+    }
 }
 
 impl Server {

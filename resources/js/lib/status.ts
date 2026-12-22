@@ -36,6 +36,7 @@ export type IconName =
     | 'environment'
     | 'filter'
     | 'firewall'
+    | 'folder'
     | 'git-branch'
     | 'github'
     | 'grid'

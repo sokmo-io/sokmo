@@ -14,14 +14,16 @@ use crate::actions::connect;
 use crate::config::sokmo::Sokmo;
 use crate::http::resources::{ServerCard, ServerMetrics, SiteCard};
 use crate::models::{
-    AuditLog, ConnectToken, POSTGRES_DEFAULT, POSTGRES_VERSIONS, PROVISION_STEPS, Provider, Server, ServerPolicy,
-    ServerRole, ServerStatus, Site, SshKey, StepStatus, Team, User,
+    AuditLog, ConnectToken, POSTGRES_DEFAULT, POSTGRES_VERSIONS, PROVISION_STEPS, Project, Provider, Server,
+    ServerPolicy, ServerRole, ServerStatus, Site, SshKey, StepStatus, Team, User,
 };
 use crate::services::ssh_keys;
 
 #[laravel::input(fills = Server)]
 #[validate(authorize(ServerPolicy::create))]
 pub struct NewServer {
+    #[fill(skip)]
+    pub project_id: Option<Uuid>,
     #[validate(required, max_length(64), regex(r"\A[a-z0-9][a-z0-9-]*\z").message("Use lowercase letters, digits and dashes, like sg-prod-1."))]
     pub name: String,
     pub ip_address: IpAddr,
@@ -68,6 +70,7 @@ struct RootKeyRow {
 
 #[derive(Serialize)]
 struct ServerDetail {
+    project_id: Uuid,
     #[serde(skip_serializing_if = "Option::is_none")]
     root_key_choices: Option<Vec<RootKeyRow>>,
     connection: Option<ConnectionState>,
@@ -126,7 +129,7 @@ struct ProvisionStepRow {
 
 pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
     let team = Team::current(&user).await?;
-    let servers = ServerCard::for_team(team.id).await?;
+    let servers = Box::pin(ServerCard::for_team(team.id, user.current_project_id)).await?;
 
     head::merge(Head::new().title("Servers"));
 
@@ -150,9 +153,11 @@ pub async fn store(
     Authenticated(user): Authenticated<User>,
     Valid(input): Valid<NewServer>,
 ) -> laravel::Result<Redirect> {
+    let project = Project::resolve(user.current_team_id, input.project_id).await?;
     let keys = ssh_keys::generate(&format!("sokmo@{}", input.name))?;
     let server = create!(Server {
         team_id: user.current_team_id,
+        project_id: project.id,
         size_label: input.size_label.as_deref().unwrap_or_default(),
         ssh_private_key: &keys.private_key,
         ssh_public_key: &keys.public_key,
@@ -251,10 +256,11 @@ pub async fn update(
 
 pub async fn show(
     Authenticated(user): Authenticated<User>,
-    server: Server,
+    mut server: Server,
     config: Section<Sokmo>,
 ) -> laravel::Result<Page> {
     user.authorize(ServerPolicy::view, &server).await?;
+    server.load(Server::project).await?;
 
     let sites: Vec<SiteCard> = Site::query()
         .filter(Site::server_id.eq(server.id))
@@ -452,6 +458,7 @@ impl ServerDetail {
         root_key_choices: Option<Vec<RootKeyRow>>,
     ) -> Self {
         Self {
+            project_id: server.project.public_id,
             open_alerts: server.metric_alerts.open(),
             unreachable_since: server.unreachable_since(),
             metrics_error: server.unreachable_since().and(server.metrics_error),

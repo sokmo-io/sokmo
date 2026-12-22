@@ -7,6 +7,7 @@ import { Icon } from './Icon';
 import { Menu } from './icons';
 import { MobileMenu, useMobileMenu } from './MobileMenu';
 import { settingsPages } from './SettingsNav';
+import { ProjectSwitcher } from './ProjectSwitcher';
 import { TeamSwitcher } from './TeamSwitcher';
 
 const tabClass =
@@ -22,7 +23,9 @@ export function MobileNavigation() {
     const { hints } = useHints();
     const { trigger, open, close } = useMobileMenu();
     const groups = [
-        ...useMainMenu().filter(({ label }) => label && label !== 'Fleet'),
+        ...useMainMenu()
+            .map((group) => ({ ...group, links: group.links.filter((link) => !mainTabs.includes(link)) }))
+            .filter((group) => group.label && group.links.length),
         { label: 'Settings', links: settingsPages.map((page) => ({ ...page, match: [page.href] })) },
     ];
     const user = auth?.user;
@@ -70,6 +73,7 @@ export function MobileNavigation() {
             </nav>
             <MobileMenu open={open} onClose={close} title="More">
                 <TeamSwitcher rail={false} />
+                <ProjectSwitcher />
                 <nav aria-label="More sections" className="flex flex-col gap-2 text-sm">
                     {groups.map(({ label, links }) => (
                         <div key={label} className="border-t border-line pt-3 first:border-0 first:pt-0">

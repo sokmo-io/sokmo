@@ -4,7 +4,8 @@ import { Card, CardHeader } from '@/components/Card';
 import { SegBar } from '@/components/charts';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { PageHeader } from '@/components/PageHeader';
-import { byUrgency, ServerCard, serverGrid, siteRank } from '@/components/ServerRack';
+import { byUrgency, ServerGroups, useServerGroups, siteRank } from '@/components/ServerRack';
+import { useCurrentProject } from '@/components/ProjectSwitcher';
 import { useListNav } from '@/hooks/useHotkeys';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { plural } from '@/lib/format';
@@ -21,8 +22,10 @@ function state(server: ServerSummary) {
  */
 export default function ServersIndex({ servers }: ServersIndexPageProps) {
     const { manage } = usePermissions();
+    const project = useCurrentProject();
     const settingUp = servers.some((server) => server.status === 'provisioning');
-    const ordered = byUrgency(servers);
+    const groups = useServerGroups(byUrgency(servers));
+    const ordered = groups.flatMap((group) => group.servers);
 
     useLivePoll(settingUp, 4000, ['servers', 'fleet']);
     const nav = useListNav(ordered.map((server) => `/servers/${server.id}`));
@@ -56,8 +59,14 @@ export default function ServersIndex({ servers }: ServersIndexPageProps) {
             {servers.length === 0 ? (
                 <EmptyState
                     art="servers"
-                    title="No servers yet"
-                    action={manage && <EmptyStateAction href="/servers/create">Add your first server</EmptyStateAction>}
+                    title={project ? `No servers in ${project.name}` : 'No servers yet'}
+                    action={
+                        manage && (
+                            <EmptyStateAction href="/servers/create">
+                                {project ? 'Add a server' : 'Add your first server'}
+                            </EmptyStateAction>
+                        )
+                    }
                 >
                     {manage
                         ? 'Connect a fresh Ubuntu 24.04 or 26.04 LTS server for sites, PostgreSQL or both.'
@@ -67,7 +76,7 @@ export default function ServersIndex({ servers }: ServersIndexPageProps) {
                 <Card as="section" aria-labelledby="servers-title">
                     <CardHeader
                         id="servers-title"
-                        title="All servers"
+                        title={project?.name ?? 'All servers'}
                         icon="server"
                         description="Problems first"
                         actions={
@@ -97,11 +106,7 @@ export default function ServersIndex({ servers }: ServersIndexPageProps) {
                             )
                         }
                     />
-                    <ul className={serverGrid}>
-                        {ordered.map((server, index) => (
-                            <ServerCard key={server.id} server={server} {...nav.rowProps(index)} />
-                        ))}
-                    </ul>
+                    <ServerGroups groups={groups} rowProps={nav.rowProps} offset={0} />
                 </Card>
             )}
         </>

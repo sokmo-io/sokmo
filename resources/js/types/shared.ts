@@ -35,6 +35,7 @@ export interface FlashMessages {
 
 /** A site the command palette can jump to or deploy. */
 export interface PaletteSite {
+    project_id?: PublicId;
     id: PublicId;
     name: string;
     domain: string;
@@ -66,7 +67,14 @@ export interface PaletteIndex {
 }
 
 /** Props the backend shares with every page (HandleInertiaRequests::share). */
+export interface Project {
+    id: PublicId;
+    name: string;
+}
+
 export interface SharedProps {
+    projects?: Project[];
+    current_project?: PublicId | null;
     panel_version?: string;
     auth: { user: AuthUser | null };
     team: Team | null;

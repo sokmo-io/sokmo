@@ -1,10 +1,11 @@
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { ActionBar } from '@/components/ActionBar';
 import { Link, router, useForm, usePage } from '@inertiajs/react';
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useId, useRef, useState, type FormEvent } from 'react';
 
 import { Check, ChevronsUpDown, Plus } from '@/components/icons';
 
+import { useDismiss } from '@/hooks/useDismiss';
 import { cn } from '@/lib/cn';
 import { initials } from '@/lib/format';
 import type { PublicId } from '@/types/models';
@@ -44,30 +45,8 @@ export function TeamSwitcher({ rail, tip }: TeamSwitcherProps) {
     const menuId = useId();
     const rootRef = useRef<HTMLDivElement>(null);
 
-    // The in-place menu closes on Escape and on a click anywhere else.
-    useEffect(() => {
-        if (!open || rail) {
-            return;
-        }
-        const onPointer = (event: PointerEvent) => {
-            if (!rootRef.current?.contains(event.target as Node)) {
-                setOpen(false);
-            }
-        };
-        const onKey = (event: KeyboardEvent) => {
-            if (event.key === 'Escape') {
-                event.preventDefault();
-                setOpen(false);
-                rootRef.current?.querySelector<HTMLElement>('button')?.focus();
-            }
-        };
-        document.addEventListener('pointerdown', onPointer);
-        document.addEventListener('keydown', onKey);
-        return () => {
-            document.removeEventListener('pointerdown', onPointer);
-            document.removeEventListener('keydown', onKey);
-        };
-    }, [open, rail]);
+    const close = useCallback(() => setOpen(false), []);
+    useDismiss(rootRef, open && !rail, close);
 
     if (!team) {
         return null;

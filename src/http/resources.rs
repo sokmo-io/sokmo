@@ -22,6 +22,7 @@ use crate::models::{
 
 #[derive(Serialize)]
 pub struct ServerCard {
+    pub project_id: Uuid,
     pub id: Uuid,
     pub name: String,
     pub ip_address: String,
@@ -407,9 +408,13 @@ impl From<&Site> for SiteDetail {
 
 impl ServerCard {
     /// The team's servers with their sites, as the overview and the servers page show them...
-    pub async fn for_team(team_id: u64) -> laravel::Result<Vec<ServerCard>> {
-        let servers = Server::query()
-            .filter(Server::team_id.eq(team_id))
+    pub async fn for_team(team_id: u64, project_id: Option<u64>) -> laravel::Result<Vec<ServerCard>> {
+        let mut query = Server::query().filter(Server::team_id.eq(team_id));
+        if let Some(id) = project_id {
+            query = query.filter(Server::project_id.eq(id));
+        }
+        let servers = query
+            .with(Server::project)
             .order_by(Server::name)
             .order_by(Server::id)
             .with(
@@ -460,6 +465,7 @@ impl ServerCard {
         });
 
         Self {
+            project_id: server.project.public_id,
             open_alerts: server.metric_alerts.open(),
             unreachable_since: server.unreachable_since(),
             metrics_error: server.unreachable_since().and(server.metrics_error),
@@ -905,6 +911,10 @@ fn path_of(url: &str) -> String {
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub struct AuditDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub restart: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restarted: Option<bool>,
@@ -949,6 +959,12 @@ impl AuditDetail {
 
         let environment = meta.filter(|_| entry.action == "env.update");
         let detail = Self {
+            project: meta
+                .filter(|_| entry.action == "server.moved")
+                .and_then(|m| text(m.get("project"))),
+            previous_name: meta
+                .filter(|_| entry.action == "project.renamed")
+                .and_then(|m| text(m.get("from"))),
             restart: environment.and_then(|m| m["restart"].as_bool()),
             restarted: environment.and_then(|m| m["restarted"].as_bool()),
             database: meta
@@ -1020,6 +1036,20 @@ fn describe(entry: &AuditLog) -> String {
         ("create_connect_command", "succeeded") => "created a server install command over MCP.".to_owned(),
         ("create_connect_command", _) => "couldn’t create a server install command over MCP.".to_owned(),
         ("server.create", _) => format!("added the server {target}."),
+        ("project.created", _) => format!("created the project {target}."),
+        ("project.renamed", _) => format!(
+            "renamed the project {} to {target}.",
+            entry.meta.as_ref().and_then(|m| m["from"].as_str()).unwrap_or("")
+        ),
+        ("project.deleted", _) => format!("deleted the project {target}."),
+        ("server.moved", _) => format!(
+            "moved the server {target} to {}.",
+            entry
+                .meta
+                .as_ref()
+                .and_then(|m| m["project"].as_str())
+                .unwrap_or("another project")
+        ),
         ("team.create", _) => format!("created the team {target}."),
         ("server.agent", "succeeded") => format!("switched {target} to the Sokmo agent."),
         ("server.agent", "failed") => format!("couldn’t switch {target} to the Sokmo agent."),

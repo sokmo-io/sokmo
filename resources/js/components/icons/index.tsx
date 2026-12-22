@@ -30,6 +30,11 @@ export const Site = glyph(
     </>,
 );
 
+export const Folder = glyph(
+    'Folder',
+    <path d="M1.5 4.5a2 2 0 0 1 2-2h2.75l2 2h4.25a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2z" {...tint} />,
+);
+
 export const Server = glyph(
     'Server',
     <>

@@ -109,6 +109,7 @@ export default function ServersShow({
     /** The server-side fix whose command dialog is open. */
     const [fix, setFix] = useState<FixKind | null>(null);
     const canManage = can_manage === true;
+    const project = <ServerProject key={server.id} server={server} manage={canManage} />;
     const owner = usePermissions().role === 'owner';
     const pinned = Boolean(server.host_key_fingerprint);
 
@@ -224,6 +225,7 @@ export default function ServersShow({
                     icon="server"
                     crumbs={[{ label: 'Servers', href: '/servers' }, { label: server.name }]}
                     title="Connect your server"
+                    actions={project}
                     badge={<RoleChip role={server.role} />}
                 />
                 {canManage ? (
@@ -242,6 +244,7 @@ export default function ServersShow({
                     icon="server"
                     crumbs={[{ label: 'Servers', href: '/servers' }, { label: server.name }]}
                     title="Confirm server address"
+                    actions={project}
                 />
                 {nonce ? (
                     <Banner tone="warning" title="The addresses don’t match">
@@ -293,7 +296,12 @@ export default function ServersShow({
                     title={server.name}
                     description={address}
                     badge={<RoleChip role={server.role} />}
-                    actions={waiting && canManage && <EditServer server={server} />}
+                    actions={
+                        <>
+                            {project}
+                            {waiting && canManage && <EditServer server={server} />}
+                        </>
+                    }
                 />
                 {canManage ? (
                     <FormLayout aside={<ConnectionStatus server={server} reveal={awaitingReport} />}>
@@ -420,6 +428,7 @@ export default function ServersShow({
                 }
                 actions={
                     <>
+                        {project}
                         {canManage && (waiting || ready) && <EditServer server={server} />}
                         <Menu label={`More actions for ${server.name}`} items={menu} />
                         {available && canManage && sites.length > 0 && (
@@ -2528,6 +2537,70 @@ function EditServer({ server, manual = false }: { server: ServerDetail; manual?:
                         </Button>
                         <Button size="sm" type="submit" loading={form.processing}>
                             Save changes
+                        </Button>
+                    </ActionBar>
+                </form>
+            </Dialog>
+        </>
+    );
+}
+
+function ServerProject({ server, manage }: { server: ServerDetail; manage: boolean }) {
+    const { projects = [] } = usePage().props;
+    const project = projects.find((p) => p.id === server.project_id);
+    const [open, setOpen] = useState(false);
+    const form = useForm({ project_id: server.project_id ?? '' });
+    if (!project || projects.length < 2) return null;
+    function close() {
+        form.clearErrors();
+        setOpen(false);
+    }
+    const name = <span className="truncate">Project · {project.name}</span>;
+    if (!manage) return <span className="max-w-full truncate text-ui text-fg-muted">{name}</span>;
+    return (
+        <>
+            <Button
+                variant="default"
+                className="max-w-full min-w-0 sm:max-w-56"
+                aria-label={`Move server from ${project.name}`}
+                onClick={() => {
+                    form.setData('project_id', project.id);
+                    setOpen(true);
+                }}
+            >
+                {name}
+            </Button>
+            <Dialog open={open} title="Move server" locked={form.processing} onClose={close}>
+                <form
+                    className="grid gap-4"
+                    onSubmit={(e) => {
+                        e.preventDefault();
+                        form.put(`/servers/${server.id}/project`, { onSuccess: close });
+                    }}
+                >
+                    <Field label="Project" error={form.errors.project_id}>
+                        {({ id, describedBy, invalid }) => (
+                            <Select
+                                id={id}
+                                aria-describedby={describedBy}
+                                aria-invalid={invalid}
+                                value={form.data.project_id}
+                                onChange={(e) => {
+                                    form.clearErrors();
+                                    form.setData('project_id', e.target.value);
+                                }}
+                            >
+                                {projects.map((p) => (
+                                    <option key={p.id} value={p.id}>
+                                        {p.name}
+                                    </option>
+                                ))}
+                            </Select>
+                        )}
+                    </Field>
+                    <ActionBar cancel={close} busy={form.processing}>
+                        <Button type="submit" disabled={form.data.project_id === project.id} loading={form.processing}>
+                            Move server
                         </Button>
                     </ActionBar>
                 </form>
