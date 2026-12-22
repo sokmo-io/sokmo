@@ -246,6 +246,8 @@ const pageTitles: Record<string, string> = {
     'Agents/Index': 'Agents',
     'Audit/Index': 'Diary',
     'Notifications/Index': 'Notifications',
+    'StatusPages/Index': 'Status pages',
+    'StatusPages/Create': 'New status page',
 };
 
 /** The current page's name for the phone top bar: a site's name, a server's name, or the page. */
@@ -254,12 +256,19 @@ function usePageTitle(): string {
     const props = page.props as Record<string, unknown>;
     const site = props.site as { name?: string } | undefined;
     const server = props.server as ServerDetail | undefined;
+    const statusPage = props.page as { name?: string } | undefined;
     const deployment = props.deployment as { sha?: string } | undefined;
     if (page.component === 'Deployments/Show' && deployment?.sha) {
         return `Deploy ${deployment.sha.slice(0, 7)}`;
     }
     if (page.component === 'Sites/Environment') {
         return 'Environment';
+    }
+    if (statusPage?.name && page.component === 'StatusPages/Show') {
+        return statusPage.name;
+    }
+    if (statusPage?.name && page.component === 'StatusPages/Edit') {
+        return `Edit ${statusPage.name}`;
     }
     if (site?.name && page.component.startsWith('Sites/')) {
         return site.name;

@@ -2,6 +2,7 @@
  * Props of each Inertia page, one interface per page in
  * docs/build/CONTRACT.md. Shared props come from ./shared.
  */
+import type { StatusPageFields } from '@/lib/statusPages';
 import type {
     AccessToken,
     AuditEntry,
@@ -37,6 +38,7 @@ import type {
     SiteUnit,
     SiteIncident,
     StatusPageDetail,
+    StatusPageImage,
     StatusPageRow,
     StatusSiteOption,
     Backup,
@@ -221,6 +223,8 @@ export interface SiteShowPageProps {
     can_deploy: boolean;
     /** Daily uptime for the last 90 days, oldest first (always 90 entries), for the calendar heatmap. */
     uptime_days: Array<{ date: string; percent: number | null }>;
+    /** A status page that shows this site. */
+    status_page?: string | null;
     /** The latest deploy's steps, for the step timeline on the site page; empty before the first deploy. */
     latest_steps: DeploymentStep[];
     setup_stage?: string | null;
@@ -488,15 +492,28 @@ export interface StatusPagesIndexPageProps {
     has_sites: boolean;
 }
 
-export interface StatusPageFormProps {
+export interface StatusPagesCreatePageProps {
+    slug: string;
+    /** Every site of the team, project by project. */
+    sites: StatusSiteOption[];
+    /** The sites that are ticked already: of a project or a server, or one site. */
+    chosen: string[];
+}
+
+export interface StatusPagesEditPageProps {
+    page: StatusPageFields & { id: string; published: boolean; images: StatusPageImage[] };
     /** The address before the slug, such as "https://panel.example.com/status/". */
     address: string;
     sites: StatusSiteOption[];
+    /** Sites that joined a project of the page after it was last saved. */
+    new_sites: StatusSiteOption[];
 }
 
 export interface StatusPagesShowPageProps {
     page: StatusPageDetail;
     incidents: SiteIncident[];
+    /** Sites that joined a project of the page after it was last saved; empty for people who can't add them. */
+    new_sites: StatusSiteOption[];
     can_manage: boolean;
     can_deploy: boolean;
 }

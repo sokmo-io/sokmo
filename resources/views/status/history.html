@@ -1,0 +1,28 @@
+{% extends "status.layout" %}
+{% block head %}
+    <title>Incident history · {{ name }}</title>
+    <meta name="description" content="{{ name }}: the incidents of the last {{ days }} days">
+{% endblock %}
+{% block body %}
+{% import "status.parts" as ui %}
+<main class="history">
+    {{ ui.masthead(frame) }}
+    <header class="top">
+        <a class="more back" href="/status/{{ frame.slug }}">{{ ui.icon("left") }}{{ name }}</a>
+        <h1>Incident history</h1>
+        <p class="intro">{% if shown %}The newest {{ shown }} incidents of the last {{ days }} days.{% else %}Every incident of the last {{ days }} days.{% endif %} Older ones are not kept.</p>
+    </header>
+    {% for month in months %}
+    <section aria-labelledby="month-{{ loop.index }}">
+        <div class="head">
+            <h2 id="month-{{ loop.index }}">{{ month.name }}</h2>
+            <p class="count">{{ month.count }}</p>
+        </div>
+        {{ ui.incidents(month.incidents) }}
+    </section>
+    {% else %}
+    <section><p class="quiet">No incidents in the last {{ days }} days.</p></section>
+    {% endfor %}
+    <footer><p>Times are in UTC.</p></footer>
+</main>
+{% endblock %}

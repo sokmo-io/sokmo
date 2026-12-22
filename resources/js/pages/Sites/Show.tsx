@@ -123,6 +123,7 @@ export default function SitesShow({
     can_manage,
     can_deploy,
     uptime_days,
+    status_page,
     latest_steps,
     setup_stage,
     ssh_access,
@@ -666,6 +667,18 @@ export default function SitesShow({
                                         <span className="text-[12px] text-fg-muted">
                                             {plural(uptime_days.length, 'day')} (UTC)
                                         </span>
+                                        {(status_page || canManage) && (
+                                            <Link
+                                                href={
+                                                    status_page
+                                                        ? `/status-pages/${status_page}`
+                                                        : `/status-pages/create?site=${site.id}`
+                                                }
+                                                className="ml-auto text-[12px] text-accent-fg hover:underline"
+                                            >
+                                                {status_page ? 'Status page' : 'Create a status page'}
+                                            </Link>
+                                        )}
                                     </div>
                                     <Heatmap
                                         days={uptime_days}
