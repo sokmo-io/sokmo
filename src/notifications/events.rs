@@ -127,7 +127,9 @@ pub async fn deploy_finished(
             } else {
                 format!("Deploy of {sha} to {name} failed")
             },
-            if site_up {
+            if site.release_unknown() {
+                format!("It stopped at {step}. The live release is unknown. Check current on the server. {by}.")
+            } else if site_up {
                 format!("It stopped at {step}: {reason}. The release that was live still is. {by}.")
             } else {
                 format!("It stopped at {step}: {reason}. The site isn't answering /up. {by}.")

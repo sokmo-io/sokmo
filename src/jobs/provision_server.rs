@@ -23,25 +23,42 @@ use crate::services::step_log::{self, StepSink};
 #[derive(Queueable)]
 pub struct ProvisionServer {
     pub server: Server,
+    #[serde(default)]
+    pub maintenance_id: Option<laravel::str::Uuid>,
 }
 
-#[job(name = "servers.provision", queue = "maintenance", tries = 1, timeout = 3.hours(), unique_for = 3.hours())]
 impl ProvisionServer {
-    fn unique_id(&self) -> u64 {
-        self.server.id
-    }
-
-    async fn handle(self, remote: Inject<dyn Remote>, config: Section<Sokmo>) -> laravel::Result<()> {
-        let mut server = Server::find_or_fail(self.server.id).await?;
-        if server.status == ServerStatus::Ready {
-            return Ok(());
+    pub fn new(server: Server) -> Self {
+        Self {
+            maintenance_id: server.maintenance_id,
+            server,
         }
+    }
+}
 
-        update!(server {
-            status: ServerStatus::Provisioning,
-            provision_error: None::<String>,
+#[job(name = "servers.provision", queue = "maintenance", tries = 1, timeout = 3.hours())]
+impl ProvisionServer {
+    async fn handle(self, remote: Inject<dyn Remote>, config: Section<Sokmo>) -> laravel::Result<()> {
+        let Some(server) = laravel::db::transaction(async |_| {
+            let mut server = Server::query().lock_for_update().find_or_fail(self.server.id).await?;
+            if server.status != ServerStatus::Provisioning
+                || server.maintenance_claimed
+                || server.maintenance_id != self.maintenance_id
+            {
+                return Ok(None);
+            }
+            update!(server {
+                maintenance_claimed: true,
+                provision_started_at: laravel::now(),
+                provision_error: None::<String>,
+            })
+            .await?;
+            Ok(Some(server))
         })
-        .await?;
+        .await?
+        else {
+            return Ok(());
+        };
 
         let mut sink = ProvisionSteps::prepare(&server).await?;
         let completed = server
@@ -123,6 +140,9 @@ impl ProvisionServer {
                 sink.fail_unstarted(i16::from(*position), reason).await?;
                 update!(server {
                     status: ServerStatus::Failed,
+                    provision_started_at: None::<laravel::time::Timestamp>,
+                    maintenance_id: None::<laravel::str::Uuid>,
+                    maintenance_claimed: false,
                     provision_error: Some(reason.as_str()),
                 })
                 .await?;

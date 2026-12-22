@@ -318,6 +318,7 @@ pub struct SiteDetail {
     pub removing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub removal_error: Option<String>,
+    pub release_unknown: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub release_sha: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -374,6 +375,7 @@ impl From<&Site> for SiteDetail {
             environment_error: site.environment_error.clone(),
             removing: site.removing(),
             removal_error: site.removal_error.clone(),
+            release_unknown: site.release_unknown(),
             release_sha: release_sha(site),
             response_ms: site.latest_check.as_ref().and_then(|check| check.response_ms),
             aliases: site.aliases.0.clone(),
@@ -514,6 +516,9 @@ pub fn release_sha(site: &Site) -> Option<String> {
 
 /// One line about the site's last deploy...
 fn note(site: &Site) -> String {
+    if site.release_unknown() {
+        return "Live release unknown. Check current on the server.".into();
+    }
     let current = release_sha(site);
 
     let Some(deployment) = site.latest_deployment.as_ref() else {

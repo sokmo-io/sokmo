@@ -67,6 +67,7 @@ async fn record_answer(
     let changed = update!(Site::query()
         .filter(Site::id.eq(site.id))
         .filter(Site::status.is_in([SiteStatus::Up, SiteStatus::Down]))
+        .filter(Site::current_release_id.eq(site.current_release_id))
         .filter(Site::status.ne(status)) {
         status,
     })
@@ -75,6 +76,7 @@ async fn record_answer(
     if changed > 0
         || Site::query()
             .filter(Site::id.eq(site.id) & Site::status.eq(status))
+            .filter(Site::current_release_id.eq(site.current_release_id))
             .exists()
             .await?
     {

@@ -11,10 +11,12 @@ use laravel::db;
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::queue::Job;
+use laravel::str::Uuid;
 use laravel::stream::TryStreamExt;
 use laravel::time::ToSpan;
 use serde_json::json;
 
+use crate::jobs::{ProvisionServer, PushEnvironment, RemoveSite, RunDeployment, SwitchServerAgent};
 use crate::models::{
     ActorType, AuditLog, Deployment, DeploymentStatus, ProvisionStep, Server, ServerStatus, SetupStatus, Site,
     SiteStatus, StepStatus,
@@ -31,7 +33,7 @@ pub const ENVIRONMENT_LOST_AFTER_MINUTES: i64 = crate::jobs::PushEnvironment::TI
 
 pub const REMOVAL_LOST_AFTER_MINUTES: i64 = crate::jobs::RemoveSite::TIMEOUT_MINUTES + 5;
 
-/// A provisioning job stops after 3 hours (`ProvisionServer`).
+/// Both provisioning and agent switches stop after three hours.
 pub const PROVISION_LOST_AFTER_MINUTES: i64 = 185;
 
 const LOST: &str = "The panel stopped while this was running (a queue worker or the panel restarted), so it never finished. Nothing more will happen to it; start it again.";
@@ -44,27 +46,27 @@ pub struct Recovered {
     pub environments: usize,
     pub removals: usize,
     pub provisions: usize,
+    pub agent_switches: usize,
 }
 
 pub async fn recover_lost_runs() -> laravel::Result<Recovered> {
     // Each pass builds a large future (transactions and notifications). Box them so debug
     // builds of the scheduler do not overflow the worker thread's stack.
     Box::pin(interrupted_revocations()).await?;
+    let (provisions, agent_switches) = Box::pin(lost_server_operations()).await?;
     Ok(Recovered {
         deployments: Box::pin(lost_deployments()).await?,
         setups: Box::pin(lost_setups()).await?,
         environments: Box::pin(lost_environments()).await?,
         removals: Box::pin(lost_removals()).await?,
-        provisions: Box::pin(lost_provisions()).await?,
+        provisions,
+        agent_switches,
     })
 }
 
-async fn missing_deploy_messages(deployments: &[Deployment]) -> laravel::Result<HashSet<u64>> {
-    let mut missing: HashSet<_> = deployments
-        .iter()
-        .filter(|run| run.status == DeploymentStatus::Queued)
-        .map(|run| run.id)
-        .collect();
+type Message = (&'static str, u64, Option<Uuid>);
+
+async fn missing_messages(mut missing: HashSet<Message>) -> laravel::Result<HashSet<Message>> {
     if missing.is_empty() {
         return Ok(missing);
     }
@@ -86,12 +88,19 @@ async fn missing_deploy_messages(deployments: &[Deployment]) -> laravel::Result<
         let Ok(message) = serde_json::from_str::<serde_json::Value>(&payload) else {
             continue;
         };
-        if message["job"] != crate::jobs::RunDeployment::NAME {
-            continue;
-        }
-        let deployment = &message["data"]["deployment"];
-        if let Some(id) = deployment.as_u64().or_else(|| deployment["key"].as_u64()) {
-            missing.remove(&id);
+        let data = &message["data"];
+        let (job, model, operation) = match message["job"].as_str() {
+            Some(RunDeployment::NAME) => (RunDeployment::NAME, "deployment", None),
+            Some(ProvisionServer::NAME) => (ProvisionServer::NAME, "server", Some("maintenance_id")),
+            Some(SwitchServerAgent::NAME) => (SwitchServerAgent::NAME, "server", Some("maintenance_id")),
+            Some(PushEnvironment::NAME) => (PushEnvironment::NAME, "site_id", Some("environment_id")),
+            Some(RemoveSite::NAME) => (RemoveSite::NAME, "site_id", Some("removal_id")),
+            _ => continue,
+        };
+        let key = &data[model];
+        if let Some(id) = key.as_u64().or_else(|| key["key"].as_u64()) {
+            let operation_id = operation.and_then(|field| data[field].as_str()?.parse().ok());
+            missing.remove(&(job, id, operation_id));
         }
         if missing.is_empty() {
             break;
@@ -111,12 +120,20 @@ async fn lost_deployments() -> laravel::Result<usize> {
         .get()
         .await?;
 
-    let missing = missing_deploy_messages(&lost).await?;
+    let queued = lost
+        .iter()
+        .filter(|run| run.status == DeploymentStatus::Queued)
+        .map(|run| (RunDeployment::NAME, run.id, None))
+        .collect();
+    let missing = missing_messages(queued).await?;
     let mut recovered = 0;
     for mut deployment in lost {
-        if deployment.status == DeploymentStatus::Queued && !missing.contains(&deployment.id) {
+        if deployment.status == DeploymentStatus::Queued
+            && !missing.contains(&(RunDeployment::NAME, deployment.id, None))
+        {
             continue;
         }
+        let check_release = deployment.status == DeploymentStatus::Running;
         let ended = db::transaction(async |_| {
             let mut site = Site::query().lock_for_update().find_or_fail(deployment.site_id).await?;
             // A worker may have claimed a queued deploy or finished a running one since the scan.
@@ -133,13 +150,6 @@ async fn lost_deployments() -> laravel::Result<usize> {
             let is_rollback = !steps
                 .iter()
                 .any(|step| step.key == super::deployments::DEPLOY_STEPS[0].0);
-            let switched = steps
-                .iter()
-                .any(|step| step.key == "switch" && step.status == StepStatus::Ok);
-            let restoring = steps.iter().any(|step| {
-                step.key == super::deployments::ROLLBACK_IF_FAILED
-                    && !matches!(step.status, StepStatus::Pending | StepStatus::Skipped)
-            });
             let mut failed_step = None;
             for mut step in steps {
                 match step.status {
@@ -162,23 +172,11 @@ async fn lost_deployments() -> laravel::Result<usize> {
                     _ => {}
                 }
             }
-            if site.status == SiteStatus::Deploying {
-                // A completed switch changes current before the job records the health result.
-                let resting = if switched {
-                    SiteStatus::Down
-                } else if site.current_release_id.is_some() {
-                    SiteStatus::Up
-                } else {
-                    SiteStatus::Waiting
-                };
-                let current = if switched && !restoring {
-                    Some(deployment.release_id)
-                } else {
-                    site.current_release_id
-                };
+            // Step events are buffered. Even a pending switch may have changed current.
+            if check_release {
                 update!(site {
-                    status: resting,
-                    current_release_id: current
+                    status: SiteStatus::Down,
+                    current_release_id: None::<u64>,
                 })
                 .await?;
             }
@@ -186,7 +184,7 @@ async fn lost_deployments() -> laravel::Result<usize> {
                 team_id: deployment.team_id,
                 actor_type: ActorType::Sokmo,
                 actor_name: "Sokmo",
-                action: "deploy",
+                action: if is_rollback { "rollback" } else { "deploy" },
                 target: &site.domain,
                 result: "failed",
                 meta: Some(json!({ "deployment_id": deployment.id, "reason": "lost" })),
@@ -197,6 +195,9 @@ async fn lost_deployments() -> laravel::Result<usize> {
         .await?;
         if let Some((site, is_rollback, failed_step)) = ended {
             recovered += 1;
+            if check_release {
+                crate::jobs::CheckLiveRelease::queue_for(deployment.id).await;
+            }
             deployment.status = DeploymentStatus::Failed;
             crate::notifications::deploy_finished(
                 &deployment,
@@ -257,6 +258,15 @@ async fn lost_environments() -> laravel::Result<usize> {
             .skip_locked()
             .get()
             .await?;
+        let message = |site: &Site| (PushEnvironment::NAME, site.id, site.environment_id);
+        let missing = missing_messages(
+            lost.iter()
+                .filter(|site| !site.environment_claimed)
+                .map(message)
+                .collect(),
+        )
+        .await?;
+        lost.retain(|site| site.environment_claimed || missing.contains(&message(site)));
         for site in &mut lost {
             crate::jobs::PushEnvironment::record_failure(site, LOST).await?;
         }
@@ -278,6 +288,9 @@ async fn lost_removals() -> laravel::Result<usize> {
             .skip_locked()
             .get()
             .await?;
+        let message = |site: &Site| (RemoveSite::NAME, site.id, site.removal_id);
+        let missing = missing_messages(lost.iter().filter(|site| !site.removal_claimed).map(message).collect()).await?;
+        lost.retain(|site| site.removal_claimed || missing.contains(&message(site)));
         for site in &mut lost {
             crate::jobs::RemoveSite::record_failure(site, LOST).await?;
         }
@@ -307,64 +320,84 @@ async fn interrupted_revocations() -> laravel::Result<()> {
     .await
 }
 
-async fn lost_provisions() -> laravel::Result<usize> {
+async fn lost_server_operations() -> laravel::Result<(usize, usize)> {
+    const SWITCH: &str = "The agent switch stopped. Check SSH access and retry the switch.";
+    const PROVISION: &str = "Server setup stopped. Check SSH access and click Retry to resume setup.";
     let cutoff = laravel::now().minus(PROVISION_LOST_AFTER_MINUTES.minutes());
-    let interrupted = Server::query()
-        .filter(Server::switching_agent.eq(true) & Server::updated_at.lt(&cutoff))
-        .get()
-        .await?;
-    for mut server in interrupted {
-        update!(server {
-            switching_agent: false,
-            agent_error: Some(LOST)
-        })
-        .await?;
-        create!(AuditLog {
-            team_id: server.team_id,
-            actor_type: ActorType::Sokmo,
-            actor_name: "Sokmo",
-            action: "server.agent",
-            target: &server.name,
-            result: "failed",
-            meta: Some(json!({"reason":"lost"})),
-        })
-        .await?;
-    }
-    let stuck_steps = ProvisionStep::query()
-        .filter(ProvisionStep::status.eq(StepStatus::Running) & ProvisionStep::updated_at.lt(cutoff))
-        .get()
-        .await?;
-
-    let mut servers = 0;
-    for mut step in stuck_steps {
-        let output = format!("{}{LOST}\n", step.output);
-        update!(step {
-            status: StepStatus::Failed,
-            output: output.as_str(),
-        })
-        .await?;
-
-        let mut server = Server::find_or_fail(step.server_id).await?;
-        if server.status != ServerStatus::Provisioning {
-            continue;
+    db::transaction(async |_| {
+        let expired = Server::query()
+            .filter(
+                (Server::switching_agent.eq(true) & Server::agent_switch_started_at.lt(&cutoff))
+                    | (Server::status.eq(ServerStatus::Provisioning) & Server::provision_started_at.lt(&cutoff)),
+            )
+            .lock_for_update()
+            .skip_locked()
+            .get()
+            .await?;
+        let message = |server: &Server| {
+            let job = if server.switching_agent {
+                SwitchServerAgent::NAME
+            } else {
+                ProvisionServer::NAME
+            };
+            (job, server.id, server.maintenance_id)
+        };
+        let missing =
+            missing_messages(expired.iter().filter(|s| !s.maintenance_claimed).map(message).collect()).await?;
+        let mut provisions = 0;
+        let mut switches = 0;
+        for mut server in expired {
+            if !server.maintenance_claimed && !missing.contains(&message(&server)) {
+                continue;
+            }
+            let action = if server.switching_agent {
+                update!(server {
+                    switching_agent: false,
+                    agent_switch_started_at: None::<laravel::time::Timestamp>,
+                    maintenance_id: None::<Uuid>,
+                    maintenance_claimed: false,
+                    agent_error: Some(SWITCH),
+                })
+                .await?;
+                switches += 1;
+                "server.agent"
+            } else {
+                for mut step in server
+                    .provision_steps()
+                    .filter(ProvisionStep::status.eq(StepStatus::Running))
+                    .get()
+                    .await?
+                {
+                    let output = format!("{}{PROVISION}\n", step.output);
+                    update!(step {
+                        status: StepStatus::Failed,
+                        output,
+                    })
+                    .await?;
+                }
+                update!(server {
+                    status: ServerStatus::Failed,
+                    provision_started_at: None::<laravel::time::Timestamp>,
+                    maintenance_id: None::<Uuid>,
+                    maintenance_claimed: false,
+                    provision_error: Some(PROVISION),
+                })
+                .await?;
+                provisions += 1;
+                "server.provision"
+            };
+            create!(AuditLog {
+                team_id: server.team_id,
+                actor_type: ActorType::Sokmo,
+                actor_name: "Sokmo",
+                action,
+                target: &server.name,
+                result: "failed",
+                meta: Some(json!({ "reason": "lost" })),
+            })
+            .await?;
         }
-        update!(server {
-            status: ServerStatus::Failed,
-            provision_error: Some(LOST),
-        })
-        .await?;
-        create!(AuditLog {
-            team_id: server.team_id,
-            actor_type: ActorType::Sokmo,
-            actor_name: "Sokmo",
-            action: "server.provision",
-            target: &server.name,
-            result: "failed",
-            meta: Some(json!({ "reason": "lost" })),
-        })
-        .await?;
-        servers += 1;
-    }
-
-    Ok(servers)
+        Ok((provisions, switches))
+    })
+    .await
 }

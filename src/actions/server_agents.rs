@@ -145,6 +145,10 @@ pub async fn finish(server: &mut Server) -> laravel::Result<()> {
         ssh_public_key: None::<String>,
         agent_error: None::<String>,
         switching_agent: false,
+        agent_switch_started_at: None::<laravel::time::Timestamp>,
+        provision_started_at: None::<laravel::time::Timestamp>,
+        maintenance_id: None::<laravel::str::Uuid>,
+        maintenance_claimed: false,
     })
     .await?;
     let waiting = server

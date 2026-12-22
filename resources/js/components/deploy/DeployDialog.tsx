@@ -19,6 +19,7 @@ interface Plan {
     failed_at: string | null;
     redeploy: boolean;
     live_sha: string | null;
+    release_unknown: boolean;
 }
 
 const eventName = 'sokmo:preview-deploy';
@@ -133,7 +134,9 @@ export function DeployDialog() {
                             ? 'This redeploys the live commit.'
                             : plan.live_sha
                               ? 'This replaces the live commit.'
-                              : 'This is the first deploy.'}{' '}
+                              : plan.release_unknown
+                                ? 'The live release is unknown. Check the server before deploying.'
+                                : 'This is the first deploy.'}{' '}
                         Sokmo switches releases before checking health.
                     </p>
                 </div>

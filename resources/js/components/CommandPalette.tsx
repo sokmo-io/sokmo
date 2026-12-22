@@ -157,7 +157,7 @@ function workspaceHistory() {
                 server_name: str(value.server_name) ?? serverName ?? before?.server_name,
                 runtime: (str(value.runtime) as Runtime | undefined) ?? before?.runtime,
                 favicon_url: str(value.favicon_url) ?? before?.favicon_url,
-                release_sha: str(value.release_sha) ?? before?.release_sha,
+                release_sha: str(value.release_sha) ?? (value.status === 'down' ? undefined : before?.release_sha),
             });
         }
     }

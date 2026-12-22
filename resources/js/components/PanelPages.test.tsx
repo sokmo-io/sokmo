@@ -5,6 +5,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
+import DeploymentShow from '@/pages/Deployments/Show';
 import SiteShow from '@/pages/Sites/Show';
 import Overview from '@/pages/Overview';
 import SitesIndex from '@/pages/Sites/Index';
@@ -260,7 +261,12 @@ it('retains GitHub rate-limit feedback through the panel client', async () => {
 
 function renderSite(
     database: 'local' | 'server' | 'none',
-    state: { removing?: boolean; removal_error?: string; environment_status?: 'pending' | 'applied' } = {},
+    state: {
+        release_unknown?: boolean;
+        removing?: boolean;
+        removal_error?: string;
+        environment_status?: 'pending' | 'applied';
+    } = {},
 ) {
     act(() =>
         root.render(
@@ -273,7 +279,7 @@ function renderSite(
                     base_dir: '/home/app/shop',
                     domain: 'shop.test',
                     runtime: 'go',
-                    status: 'up',
+                    status: state.release_unknown ? 'down' : 'up',
                     port: 8101,
                 }}
                 can_manage
@@ -299,6 +305,56 @@ function renderSite(
         ),
     );
 }
+
+it('shows an unknown release until a failed deploy has a confirmed target', () => {
+    page.url = '/sites/shop';
+    renderSite('local', { release_unknown: true });
+    expect(document.body.textContent).toContain('Live release unknown');
+    expect(document.body.textContent).toContain('/home/app/shop/current');
+
+    page.url = '/deployments/run';
+    function show(release?: string) {
+        act(() =>
+            root.render(
+                <DeploymentShow
+                    site={{
+                        id: 'shop',
+                        name: 'Store',
+                        slug: 'shop',
+                        base_dir: '/home/app/shop',
+                        domain: 'shop.test',
+                        runtime: 'go',
+                        status: 'down',
+                        release_unknown: !release,
+                        release_sha: release,
+                    }}
+                    deployment={{
+                        id: 'run',
+                        sha: 'abc1234',
+                        full_sha: 'abc1234'.padEnd(40, '0'),
+                        previous_sha: 'def4567',
+                        message: 'Update',
+                        trigger: 'manual',
+                        actor: 'Owner',
+                        status: 'failed',
+                        cause: null,
+                        findings: null,
+                        restored_healthy: null,
+                        created_at: '2026-12-21T10:00:00Z',
+                    }}
+                    steps={[]}
+                    log={[]}
+                    can_deploy
+                />,
+            ),
+        );
+        return document.querySelector('[aria-label="What happened"]')?.textContent;
+    }
+    expect(show()).toContain('live release unknown');
+    expect(document.body.textContent).not.toContain('still serving');
+    expect(show('abc1234')).toContain('abc1234current');
+    expect(show('def4567')).toContain('def4567current');
+});
 
 it('labels uptime in UTC and keeps the recorded calendar date', () => {
     page.url = '/sites/shop';
