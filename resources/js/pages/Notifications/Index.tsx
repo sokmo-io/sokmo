@@ -18,10 +18,23 @@ import { Menu, type MenuItem } from '@/components/Menu';
 import { PageHeader } from '@/components/PageHeader';
 import { Spinner } from '@/components/Spinner';
 import { Time } from '@/components/Time';
+import {
+    LevelField,
+    LevelNote,
+    RulesFields,
+    rulesForm,
+    rulesPayload,
+    rulesProblems,
+    rulesSummary,
+    type RulesForm,
+} from '@/components/notifications/ChannelRules';
+import { DownNow } from '@/components/notifications/Outages';
+import { SignOfLife } from '@/components/notifications/SignOfLife';
 import { StatusChip, type ChipTone } from '@/components/SettingsNav';
 import { useFlash } from '@/hooks/useFlash';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useLivePoll } from '@/hooks/useLivePoll';
+import { usePermissions } from '@/hooks/usePermissions';
 import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
 import type {
@@ -31,6 +44,7 @@ import type {
     ChannelTypeOption,
     DeliveryStatus,
     EventTypeOption,
+    MinSeverity,
     NotificationChannel,
     NotificationDelivery,
 } from '@/types/models';
@@ -45,6 +59,16 @@ const deliveryLook: Record<DeliveryStatus, { label: string; tone: ChipTone }> = 
     sent: { label: 'sent', tone: 'ok' },
     retrying: { label: 'retrying', tone: 'warn' },
     failed: { label: 'failed', tone: 'bad' },
+    held: { label: 'waits: quiet hours', tone: 'muted' },
+    grouped: { label: 'sent together', tone: 'ok' },
+};
+
+/** Messages no channel subscribes to: they follow from its settings or a button. */
+const extraEvents: Record<string, string> = {
+    test: 'Test message',
+    still_down: 'Still down',
+    daily_digest: 'Daily summary',
+    quiet_hours: 'After quiet hours',
 };
 
 const typeIcon: Record<ChannelType, GlyphComponent> = {
@@ -146,7 +170,10 @@ export default function NotificationsIndex({
     deliveries,
     channel_types,
     can_manage,
+    outages = [],
+    heartbeat,
 }: NotificationsIndexPageProps) {
+    const { deploy: canReact } = usePermissions();
     const { secret: flashedSecret } = useFlash();
     const [secret, setSecret] = useState(flashedSecret);
     useEffect(() => {
@@ -156,7 +183,7 @@ export default function NotificationsIndex({
     const [watchUntil, setWatchUntil] = useState(0);
     const [now, setNow] = useState(() => Date.now());
     const eventLabel = useMemo(() => new Map(event_types.map((event) => [event.value, event.label])), [event_types]);
-    const label = (event: string) => (event === 'test' ? 'Test message' : (eventLabel.get(event) ?? event));
+    const label = (event: string) => extraEvents[event] ?? eventLabel.get(event) ?? event;
     const sending = deliveries.some((delivery) => delivery.status === 'pending');
     const watching = now < watchUntil;
 
@@ -225,18 +252,19 @@ export default function NotificationsIndex({
             />
             <FormLayout
                 aside={
-                    channels.length > 0 && (
-                        <Context icon="bell" title="Alert routing">
-                            <p>
-                                {channels.length
-                                    ? plural(channels.length, 'channel') + ' configured for this team.'
-                                    : 'Alerts are recorded in the Diary until you add a channel.'}
-                            </p>
-                            <p>
-                                Choose events for each destination. Send a test after changing a channel and check
-                                recent deliveries for errors.
-                            </p>
-                        </Context>
+                    (channels.length > 0 || heartbeat) && (
+                        <>
+                            {channels.length > 0 && (
+                                <Context icon="bell" title="Alert routing">
+                                    <p>{plural(channels.length, 'channel')} configured for this team.</p>
+                                    <p>
+                                        Choose events for each destination. Send a test after changing a channel and
+                                        check recent deliveries for errors.
+                                    </p>
+                                </Context>
+                            )}
+                            {heartbeat && <SignOfLife heartbeat={heartbeat} />}
+                        </>
                     )
                 }
             >
@@ -279,6 +307,8 @@ export default function NotificationsIndex({
                         You can see where alerts go. Only team owners and admins can add, change or test channels.
                     </Banner>
                 )}
+
+                {outages.length > 0 && <DownNow outages={outages} canReact={canReact} />}
 
                 <section aria-labelledby="channels-title" className="flex min-w-0 flex-col">
                     {channels.length === 0 ? (
@@ -418,6 +448,7 @@ function ChannelCard({ channel, eventTypes, types, label, canManage, onTested }:
 
     const shownEvents = channel.events.map(label);
     const hearsAll = shownEvents.length === eventTypes.length && eventTypes.length > 0;
+    const rules = rulesSummary(channel);
     const [asking, setAsking] = useState<'delete' | 'rotate' | null>(null);
     const locked = busy !== null;
     const menuItems: MenuItem[] = [
@@ -514,8 +545,11 @@ function ChannelCard({ channel, eventTypes, types, label, canManage, onTested }:
                         ))}
                     </ul>
                 ) : (
-                    <p className="text-[11.5px] text-fg-muted">Nothing yet.</p>
+                    <p className="text-[11.5px] text-fg-muted">
+                        {rules.length > 0 ? 'No single events, only what is set below.' : 'Nothing yet.'}
+                    </p>
                 )}
+                {rules.length > 0 && <p className="text-[12px] leading-normal text-fg-2">{rules.join(' · ')}</p>}
             </div>
 
             <div aria-live="polite" className="flex flex-col gap-1 sm:pl-10">
@@ -616,10 +650,12 @@ interface EventPickerProps {
     onChange: (events: string[]) => void;
     error?: string;
     legend: ReactNode;
+    level: MinSeverity;
+    onLevel: (level: MinSeverity) => void;
 }
 
 /** Checkbox cards for the events a channel hears about, each with what it means. */
-function EventPicker({ eventTypes, value, onChange, error, legend }: EventPickerProps) {
+function EventPicker({ eventTypes, value, onChange, error, legend, level, onLevel }: EventPickerProps) {
     const id = useId();
     const toggle = (event: string, on: boolean) =>
         onChange(
@@ -647,6 +683,8 @@ function EventPicker({ eventTypes, value, onChange, error, legend }: EventPicker
                     </button>
                 </span>
             </div>
+            <LevelField value={level} onChange={onLevel} />
+            <LevelNote events={eventTypes.filter((event) => value.includes(event.value))} level={level} />
             <div className="-mx-2 grid grid-cols-1 gap-x-2 gap-y-1 sm:grid-cols-[repeat(auto-fill,minmax(230px,1fr))]">
                 {eventTypes.map((event) => (
                     <label
@@ -678,7 +716,7 @@ function eventsError(errors: Record<string, string | undefined>): string | undef
 
 // --------------------------------------------------------------- add channel
 
-interface ChannelFormData {
+interface ChannelFormData extends RulesForm {
     type: ChannelType;
     name: string;
     events: string[];
@@ -706,6 +744,7 @@ function AddChannel({ types, eventTypes, signal, onClose }: AddChannelProps) {
         bot_token: '',
         chat_id: '',
         email: '',
+        ...rulesForm(),
     });
     const formRef = useRef<HTMLFormElement>(null);
     const focusError = useFocusFirstError(formRef, form.errors);
@@ -719,12 +758,12 @@ function AddChannel({ types, eventTypes, signal, onClose }: AddChannelProps) {
 
     function submit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
-        const problems: Record<string, string> = {};
+        const problems = rulesProblems(form.data);
         if (!form.data.name.trim()) {
             problems.name = 'Give the channel a name, like “#ops on Slack” or “On-call email”.';
         }
-        if (form.data.events.length === 0) {
-            problems.events = 'Pick at least one event, or there is nothing to send here.';
+        if (form.data.events.length === 0 && !form.data.digest && !form.data.escalate) {
+            problems.events = 'Pick at least one event, or turn on the summary or “Step in” below.';
         }
         for (const field of fields) {
             const message = checkField(field, form.data[field]);
@@ -742,12 +781,13 @@ function AddChannel({ types, eventTypes, signal, onClose }: AddChannelProps) {
             type: data.type,
             name: data.name.trim(),
             events: data.events,
+            ...rulesPayload(data),
             ...Object.fromEntries(fields.map((field) => [field, data[field].trim()])),
         }));
         form.post(`${BASE}/channels`, {
             preserveScroll: true,
             onSuccess: () => {
-                form.reset('name', 'url', 'bot_token', 'chat_id', 'email', 'events');
+                form.reset();
                 onClose();
             },
             onError: focusError,
@@ -850,6 +890,14 @@ function AddChannel({ types, eventTypes, signal, onClose }: AddChannelProps) {
                         }
                     }}
                     error={eventsError(errors)}
+                    level={form.data.min_severity}
+                    onLevel={(min_severity) => form.setData('min_severity', min_severity)}
+                />
+
+                <RulesFields
+                    form={form.data}
+                    errors={errors}
+                    onChange={(changes) => form.setData((data) => ({ ...data, ...changes }))}
                 />
 
                 <ActionBar sticky cancel={onClose} busy={form.processing}>
@@ -903,7 +951,7 @@ function DestinationField({
 
 // -------------------------------------------------------------- edit channel
 
-interface EditFormData {
+interface EditFormData extends RulesForm {
     name: string;
     events: string[];
     url: string;
@@ -930,6 +978,7 @@ function EditChannel({
         bot_token: '',
         chat_id: '',
         email: '',
+        ...rulesForm(channel),
     });
     const formRef = useRef<HTMLFormElement>(null);
     const focusError = useFocusFirstError(formRef, form.errors);
@@ -937,12 +986,13 @@ function EditChannel({
 
     function submit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
-        const problems: Record<string, string> = {};
+        const problems = rulesProblems(form.data);
         if (!form.data.name.trim()) {
             problems.name = 'Give the channel a name.';
         }
-        if (form.data.events.length === 0) {
-            problems.events = 'Pick at least one event. To silence the channel, delete it.';
+        if (form.data.events.length === 0 && !form.data.digest && !form.data.escalate) {
+            problems.events =
+                'Pick at least one event, or turn on the summary or “Step in” below. To silence the channel, delete it.';
         }
         // Only the destination fields that were filled in change; the rest stay as they are.
         const changed = fields.filter((field) => form.data[field].trim() !== '');
@@ -961,6 +1011,7 @@ function EditChannel({
         form.transform((data) => ({
             name: data.name.trim(),
             events: data.events,
+            ...rulesPayload(data),
             ...Object.fromEntries(changed.map((field) => [field, data[field].trim()])),
         }));
         form.patch(`${BASE}/channels/${channel.id}`, {
@@ -1008,6 +1059,13 @@ function EditChannel({
                 value={form.data.events}
                 onChange={(events) => form.setData('events', events)}
                 error={eventsError(errors)}
+                level={form.data.min_severity}
+                onLevel={(min_severity) => form.setData('min_severity', min_severity)}
+            />
+            <RulesFields
+                form={form.data}
+                errors={errors}
+                onChange={(changes) => form.setData((data) => ({ ...data, ...changes }))}
             />
             <ActionBar sticky cancel={onDone} busy={form.processing}>
                 <Button type="submit" loading={form.processing} loadingText="Saving…" disabled={!form.isDirty}>

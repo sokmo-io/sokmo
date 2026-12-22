@@ -7,6 +7,20 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Back up a site's database to your own bucket, from the new Backups tab of a site. The server encrypts the backup before it
+leaves and sends it straight to the bucket; storage keys never reach the server. The owner downloads the backup key first,
+because only that key opens the backups. A deploy goes before a backup, and a failed backup leaves nothing behind. The new
+Backups page lists the backups of all sites, also of removed ones, with the commands to restore one by hand. There is no
+schedule and no restore button yet, and the page says "not tested". A storage connection that holds backups cannot be
+removed. Servers need sokmo-agent 0.12.0. See [backups](docs/backups.md).
+
+Choose what each notification channel hears and when. A channel can take only warnings and problems, keep quiet hours in
+its own time zone, and get a daily summary. What waits during quiet hours arrives as one message; a site or server that is
+down is still reported at once, unless you choose otherwise. Press "I am on it" when something is down. If nobody does,
+a second channel can step in after a time you pick. The panel can also call an address every minute, so an outside service
+warns you when the panel's own server is down. Channels you already have work as before. See
+[Notifications](docs/notifications.md).
+
 Create a server without leaving the panel. Connect your DigitalOcean account once with a token that has only the scopes
 the panel lists, then pick a region, a size and an Ubuntu version under Servers > Add a server > Create a droplet. The
 panel shows the monthly price before anything is created. The new droplet connects itself. Setup then starts right away
@@ -18,9 +32,12 @@ Menus, lists and tooltips grow out of the button that opened them, open upwards 
 smoothly as they came. A dialog keeps its text until it is gone, and you can already click the page or open the next one
 while it closes. Search and anything opened with a key still appear at once.
 
-Tell your visitors whether your sites work with a public status page, under Activity > Status pages. Choose the sites,
-their public names and order, look at the live preview and publish. The page shows the state now, 90 days of uptime and
-the incidents, in light or dark, and there is a JSON address and a badge. Sokmo opens and closes incidents from its own
+Tell your visitors whether your sites work with a public status page, under Activity > Status pages. Start from a
+project, a server or a single site, set the public names, order and groups beside a live preview, and publish. A site that
+joins the project later never shows by itself; the panel offers to add it. The page shows the state now, uptime for the
+last 90 days, 30 at a time, what happened on each day and the incidents, with a history page by month. There is a JSON
+address and a badge. Make it yours: three layouts, your logo, tab icon and main colour, light or dark, a short text, links, and sites
+in groups. "Back to the default look" undoes all of it and keeps the sites. Sokmo opens and closes incidents from its own
 checks; members who can deploy add notes or open one by hand. Domains stay hidden unless you show them, and server names,
 addresses, commits and errors are never public. See [status pages](docs/status-pages.md). When the panel itself has no
 internet connection, site checks are now skipped instead of counted as failed.
@@ -64,6 +81,8 @@ restarts in the middle. Every upgrade, also over SSH, first saves the database i
 over SSH once to turn this on.
 
 Whole numbers stay whole while the figures on the overview count up.
+
+The text of a button that shows its progress sits in the middle of the button again.
 
 Server cards keep one size however many sites a server has. Up to three sites show by name; with more, the card counts
 them by state, names the one that needs a look first and links to the full list. The bars show amounts as well as
@@ -306,13 +325,12 @@ Work towards v0.1. Everything below has been tested end to end on DigitalOcean d
 The root program on every managed server. Servers update it from apt.sokmo.io; the panel updates a server that
 is older than the version it needs and records each update in the Diary.
 
-### 0.11.0 — 2026-12-22
+### 0.12.0 — 2026-12-22
 
-- `job start`, `job status <id>` and `job stop <id>` run work that goes on when the panel or its connection goes
-  away. The first kind measures a dump of a site's database: it keeps nothing and reports the time and size.
-- An ID runs once, a server runs one job at a time, and systemd holds each job to its limits of time, memory and
-  file size. The state files hold only numbers and fixed words, and are removed after 7 days.
-- needrestart leaves running jobs alone.
+- New kind of job: `back_up` dumps a site's database, encrypts it for the team's public key and sends it to storage in
+  parts, with URLs the panel signed for this one upload. Nothing is written to the disk, and the server gets no storage key.
+- A part that fails is sent again up to four times. When storage refuses a part, the job ends at once.
+- `job start` accepts a request of up to 1 MiB. A job's status also says the PostgreSQL version.
 - Two more kinds of job install and remove a PHP version: 8.3, 8.4, 8.5 or 8.6, beside each other, on Ubuntu 24.04
   and 26.04. The packages come from packages.sury.org. The agent carries that source's key, and an apt pin lets in
   only PHP and the `libpcre2` it needs. The packages' own FPM service never starts. An install that was cut off can
@@ -320,6 +338,15 @@ is older than the version it needs and records each update in the Diary.
 - `php status` lists the installed versions, the sites on each and whether one is in use.
 - unattended-upgrades keeps PHP current. After each update, `php refresh` reloads sites and restarts workers that
   still run replaced files. Nothing about PHP is set up until the first install.
+- A job whose dump or package program the kernel ended for memory now says so, and no longer that the program failed.
+
+### 0.11.0 — 2026-12-22
+
+- `job start`, `job status <id>` and `job stop <id>` run work that goes on when the panel or its connection goes
+  away. The first kind measures a dump of a site's database: it keeps nothing and reports the time and size.
+- An ID runs once, a server runs one job at a time, and systemd holds each job to its limits of time, memory and
+  file size. The state files hold only numbers and fixed words, and are removed after 7 days.
+- needrestart leaves running jobs alone.
 
 ### 0.10.0 — 2026-12-22
 

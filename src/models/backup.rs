@@ -1,0 +1,162 @@
+use laravel::auth::{Access, policy};
+use laravel::crypt::Encrypted;
+use laravel::model::{BelongsTo, model};
+use laravel::prelude::*;
+use laravel::str::Uuid;
+use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
+
+use crate::models::{Server, Site, StorageConnection, Team, TeamRole, User, team_access};
+
+/// The team's age key. Servers get the public half. The private half opens every backup of the
+/// team, so the panel keeps it encrypted and the owner keeps a copy.
+#[model]
+pub struct BackupKey {
+    pub id: u64,
+    pub team_id: u64,
+    pub public_key: String,
+    #[serde(skip)]
+    pub private_key: Encrypted<String>,
+    /// When the owner last took a copy. There are no backups before the first one.
+    pub downloaded_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+
+    #[belongs_to]
+    pub team: BelongsTo<Team>,
+}
+
+pub struct BackupKeyPolicy;
+
+#[policy]
+impl BackupKeyPolicy {
+    pub async fn download(user: &User) -> laravel::Result<Access> {
+        team_access(user, user.current_team_id, |role| role == TeamRole::Owner).await
+    }
+}
+
+/// One backup, from the click to the file in the team's bucket. The row outlives its site.
+#[model(route_key = "public_id")]
+pub struct Backup {
+    pub id: u64,
+    /// The ID in URLs: a version 7 UUID the database assigns.
+    #[default]
+    pub public_id: Uuid,
+    pub team_id: u64,
+    pub site_id: Option<u64>,
+    /// The server the database is on.
+    pub server_id: Option<u64>,
+    /// Empty once a failed backup's connection is removed. A connection that holds backups stays.
+    pub storage_connection_id: Option<u64>,
+    pub kind: BackupKind,
+    pub site_name: String,
+    pub domain: String,
+    pub database_name: String,
+    pub actor: String,
+    pub status: BackupStatus,
+    /// The object's full name in the bucket. Only this exact name is ever deleted.
+    pub object_key: Option<String>,
+    /// The key it is encrypted for.
+    pub public_key: String,
+    /// The job on the server.
+    pub job_id: Option<Uuid>,
+    pub part_mib: Option<i32>,
+    #[serde(skip)]
+    pub upload_id: Option<String>,
+    /// Storage may hold parts of an unfinished upload, which cost money until they are removed.
+    #[default]
+    pub upload_open: bool,
+    /// When to try again to remove those parts.
+    pub clean_up_at: Option<Timestamp>,
+    /// The PostgreSQL major version that made it. It restores into this one or a newer one.
+    pub postgres_version: Option<i16>,
+    /// The size of the encrypted file, or of the part that storage has while it runs.
+    pub bytes: Option<i64>,
+    /// Why it failed or stopped, in words safe to show.
+    pub error: Option<String>,
+    /// A worker is starting it since then.
+    pub claimed_at: Option<Timestamp>,
+    pub started_at: Option<Timestamp>,
+    pub finished_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+
+    #[belongs_to]
+    pub team: BelongsTo<Team>,
+    #[belongs_to]
+    pub site: BelongsTo<Option<Site>>,
+    #[belongs_to]
+    pub server: BelongsTo<Option<Server>>,
+    #[belongs_to]
+    pub storage_connection: BelongsTo<Option<StorageConnection>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupKind {
+    Database,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupStatus {
+    /// It waits for a deploy or for another backup on the same server, or it is about to start.
+    Queued,
+    /// The server has the job.
+    Running,
+    /// The whole file is in the bucket.
+    Succeeded,
+    Failed,
+    /// A deploy, a removal or a person stopped it.
+    Stopped,
+}
+
+impl BackupStatus {
+    pub const ACTIVE: [Self; 2] = [Self::Queued, Self::Running];
+
+    pub fn active(self) -> bool {
+        Self::ACTIVE.contains(&self)
+    }
+}
+
+impl Backup {
+    /// The backups that need their storage connection: the good ones, and the ones on their way.
+    pub fn is_held() -> impl laravel::db::IntoCondition {
+        Self::status.is_in([BackupStatus::Queued, BackupStatus::Running, BackupStatus::Succeeded])
+    }
+
+    /// A name for the downloaded file that says what is in it.
+    pub fn file_name(&self) -> String {
+        self.object_key
+            .as_deref()
+            .and_then(|key| {
+                let mut parts = key.rsplit('/');
+                let (file, folder) = (parts.next()?, parts.next()?);
+                Some(format!("{folder}-{file}"))
+            })
+            .unwrap_or_else(|| "backup.dump.age".to_owned())
+    }
+}
+
+pub struct BackupPolicy;
+
+#[policy]
+impl BackupPolicy {
+    /// Every member may see which backups there are.
+    pub async fn view_any(user: &User) -> laravel::Result<Access> {
+        team_access(user, user.current_team_id, TeamRole::can_view).await
+    }
+
+    /// Who may start one may stop it.
+    pub async fn stop(user: &User, backup: &Backup) -> laravel::Result<Access> {
+        team_access(user, backup.team_id, TeamRole::can_deploy).await
+    }
+
+    pub async fn download(user: &User, backup: &Backup) -> laravel::Result<Access> {
+        team_access(user, backup.team_id, TeamRole::can_manage).await
+    }
+
+    pub async fn delete(user: &User, backup: &Backup) -> laravel::Result<Access> {
+        team_access(user, backup.team_id, TeamRole::can_manage).await
+    }
+}

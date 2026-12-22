@@ -112,12 +112,12 @@ export function Choice<T extends string>({ legend, name, value, options, onChang
             aria-describedby={error ? `${id}-error` : undefined}
         >
             <legend className="mb-1.5 text-[12.5px] font-medium text-fg">{legend}</legend>
-            <div className="-mx-2 grid grid-cols-1 gap-1 sm:grid-cols-[repeat(auto-fit,minmax(190px,1fr))]">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-[repeat(auto-fit,minmax(190px,1fr))]">
                 {options.map((option) => (
                     <label
                         key={option.value}
                         className={cn(
-                            'flex min-h-10 cursor-pointer items-start gap-2.5 rounded-md border border-transparent px-2 py-2 transition-colors duration-[120ms] hover:bg-hover has-checked:border-accent-line has-checked:bg-accent-muted has-disabled:cursor-not-allowed has-disabled:opacity-55 has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-(--color-ring)',
+                            'flex min-h-10 cursor-pointer items-start gap-2.5 rounded-md border border-line px-2.5 py-2 transition-colors duration-[120ms] hover:border-line-strong has-checked:border-accent-line has-checked:bg-accent-muted has-disabled:cursor-not-allowed has-disabled:opacity-55 has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-(--color-ring)',
                         )}
                     >
                         <input

@@ -487,7 +487,7 @@ fn step_label(key: &str) -> String {
         .unwrap_or_else(|| key.replace(['_', '-'], " "))
 }
 
-fn minutes(duration: Duration) -> String {
+pub(super) fn minutes(duration: Duration) -> String {
     match duration.as_secs() / 60 {
         0 | 1 => "about a minute".to_owned(),
         minutes if minutes < 120 => format!("{minutes} minutes"),

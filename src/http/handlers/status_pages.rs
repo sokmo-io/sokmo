@@ -1,20 +1,24 @@
 //! The panel's side of status pages. Visitors get [`super::status`].
 
+pub mod images;
 pub mod previews;
 
+use laravel::db;
 use laravel::head::{self, Head};
+use laravel::http::UploadedFile;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
-use laravel::validation::invalid;
+use laravel::validation::{InvalidInput, invalid};
 use serde::Serialize;
 
-use crate::actions::status_pages::{self, Draft, SiteChoice};
+use crate::actions::status_images::{self, Cleaned};
+use crate::actions::status_pages::{self, Draft, Look, SiteChoice};
 use crate::actions::status_report::{self, Progress, State};
 use crate::http::handlers::status;
 use crate::http::status_page;
-use crate::models::{IncidentState, Site, StatusPage, StatusPagePolicy, StatusPageSite, User};
+use crate::models::{ImageKind, ImageVersion, IncidentState, Site, StatusPage, StatusPagePolicy, StatusPageSite, User};
 
 #[derive(Serialize)]
 struct PageRow {
@@ -79,26 +83,56 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
     ))
 }
 
-#[derive(Serialize)]
+#[derive(db::FromRow, Serialize)]
 struct SiteOption {
     id: Uuid,
     name: String,
     domain: String,
+    project_id: Uuid,
+    project: String,
+    server_id: Uuid,
+    server: String,
 }
 
+/// Every site of the team, project by project.
 async fn site_options(team_id: u64) -> laravel::Result<Vec<SiteOption>> {
-    Ok(Site::query()
-        .filter(Site::team_id.eq(team_id))
-        .order_by(Site::domain)
-        .get()
-        .await?
-        .into_iter()
-        .map(|site| SiteOption {
-            id: site.public_id,
-            name: site.name,
-            domain: site.domain,
-        })
-        .collect())
+    let team_id = i64::try_from(team_id)?;
+    db::query!(
+        "SELECT s.public_id AS id, s.name, s.domain, p.public_id AS project_id, p.name AS project,
+            h.public_id AS server_id, h.name AS server
+         FROM sites s JOIN servers h ON h.id = s.server_id JOIN projects p ON p.id = h.project_id
+         WHERE s.team_id = {team_id} ORDER BY lower(p.name), p.id, lower(h.name), h.id, s.domain"
+    )
+    .select_as::<SiteOption>()
+    .await
+}
+
+/// Sites that came after the page was last saved, where the page shows most sites of their project or
+/// server. They are never public by themselves. A page with one site is about that site, and a page
+/// with a few of many was picked by hand, so nothing is offered there.
+async fn new_sites(page: &StatusPage) -> laravel::Result<Vec<SiteOption>> {
+    let page_id = i64::try_from(page.id)?;
+    let team_id = i64::try_from(page.team_id)?;
+    let saved = page.updated_at;
+    db::query!(
+        "WITH known AS (
+            SELECT s.server_id, h.project_id, l.id IS NOT NULL AS listed
+            FROM sites s JOIN servers h ON h.id = s.server_id
+            LEFT JOIN status_page_sites l ON l.site_id = s.id AND l.status_page_id = {page_id}
+            WHERE s.team_id = {team_id} AND (s.created_at <= {saved} OR l.id IS NOT NULL)
+         )
+         SELECT s.public_id AS id, s.name, s.domain, p.public_id AS project_id, p.name AS project,
+            h.public_id AS server_id, h.name AS server
+         FROM sites s JOIN servers h ON h.id = s.server_id JOIN projects p ON p.id = h.project_id
+         WHERE s.team_id = {team_id} AND s.created_at > {saved}
+            AND NOT EXISTS (SELECT 1 FROM status_page_sites l WHERE l.status_page_id = {page_id} AND l.site_id = s.id)
+            AND (SELECT count(*) FROM known WHERE listed) > 1
+            AND (EXISTS (SELECT 1 FROM known WHERE project_id = p.id HAVING count(*) FILTER (WHERE listed) * 2 > count(*))
+                OR EXISTS (SELECT 1 FROM known WHERE server_id = h.id HAVING count(*) FILTER (WHERE listed) * 2 > count(*)))
+         ORDER BY s.domain"
+    )
+    .select_as::<SiteOption>()
+    .await
 }
 
 /// The address before the slug, as visitors will see it.
@@ -108,16 +142,37 @@ fn address() -> laravel::Result<String> {
     Ok(url)
 }
 
-pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
+#[laravel::query]
+pub struct Start {
+    /// The project whose sites are chosen already.
+    project: Option<Uuid>,
+    /// The server whose sites are chosen already.
+    server: Option<Uuid>,
+    /// The one site that is chosen already.
+    site: Option<Uuid>,
+}
+
+pub async fn create(Authenticated(user): Authenticated<User>, Query(start): Query<Start>) -> laravel::Result<Page> {
     user.authorize(StatusPagePolicy::create, ()).await?;
     head::merge(Head::new().title("Add a status page"));
 
+    let sites = site_options(user.current_team_id).await?;
+    let chosen: Vec<Uuid> = sites
+        .iter()
+        .filter(|site| {
+            sites.len() == 1
+                || start.project == Some(site.project_id)
+                || start.server == Some(site.server_id)
+                || start.site == Some(site.id)
+        })
+        .map(|site| site.id)
+        .collect();
     Ok(inertia::render(
         "StatusPages/Create",
         props! {
             slug => StatusPage::random_slug(),
-            address => address()?,
-            sites => site_options(user.current_team_id).await?,
+            sites,
+            chosen,
         },
     ))
 }
@@ -141,6 +196,18 @@ pub struct PageInput {
         max_items(50).message("A page can list at most 50 sites."),
     )]
     pub sites: Vec<SiteChoice>,
+    pub look: Option<Look>,
+    #[validate(max_kilobytes(1_024).message("Choose a picture of at most 1 MB."))]
+    pub logo: Option<UploadedFile>,
+    #[validate(max_kilobytes(1_024).message("Choose a picture of at most 1 MB."))]
+    pub logo_dark: Option<UploadedFile>,
+    #[validate(max_kilobytes(1_024).message("Choose a picture of at most 1 MB."))]
+    pub icon: Option<UploadedFile>,
+    #[serde(default)]
+    pub remove_images: Vec<ImageKind>,
+    /// Makes a draft public with the same press that saves it.
+    #[serde(default)]
+    pub publish: bool,
 }
 
 impl PageInput {
@@ -153,12 +220,44 @@ impl PageInput {
         if taken {
             invalid!(slug => "This address is already in use.");
         }
+        let look = self.look.map(Look::check).transpose()?;
+        let images = cleaned([
+            (ImageKind::Logo, self.logo),
+            (ImageKind::LogoDark, self.logo_dark),
+            (ImageKind::Icon, self.icon),
+        ])
+        .await?;
         Ok(Draft {
             name: self.name,
             slug: self.slug,
             indexable: self.indexable,
             sites: self.sites,
+            look,
+            images,
+            remove_images: self.remove_images,
         })
+    }
+}
+
+/// New pictures from the uploads. What the browser sent is never kept.
+async fn cleaned(
+    uploads: impl IntoIterator<Item = (ImageKind, Option<UploadedFile>)>,
+) -> laravel::Result<Vec<(ImageKind, Cleaned)>> {
+    let mut images = Vec::new();
+    let mut errors = InvalidInput::new();
+    for (kind, upload) in uploads {
+        let Some(upload) = upload else { continue };
+        match status_images::clean(kind, upload.bytes().await?.to_vec()).await? {
+            Ok(image) => images.push((kind, image)),
+            Err(refused) => {
+                errors.add(status_page::field(kind), refused.to_string());
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(images)
+    } else {
+        Err(errors.into())
     }
 }
 
@@ -170,9 +269,9 @@ pub async fn store(
     let page = status_pages::create(&user, &input.draft(None).await?).await?;
     inertia::flash(
         "success",
-        format!("Created {}. Publish it when it is ready.", page.name),
+        format!("Created {}. Change what you like, then publish it.", page.name),
     )?;
-    Ok(redirect!(show, page))
+    Ok(redirect!(edit, page))
 }
 
 #[derive(Serialize)]
@@ -239,7 +338,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, status_page: StatusP
     let mut uptime = status_report::uptime_days(&ids).await?;
     let now = laravel::now().timestamp();
 
-    let incidents: Vec<IncidentView> = status_report::history(&ids)
+    let incidents: Vec<IncidentView> = status_report::history(&ids, status_report::INCIDENTS_SHOWN)
         .await?
         .into_iter()
         .map(|told| {
@@ -290,6 +389,11 @@ pub async fn show(Authenticated(user): Authenticated<User>, status_page: StatusP
     let can_deploy = user.can(StatusPagePolicy::open_incident, &status_page).await?;
     head::merge(Head::new().title(&status_page.name));
 
+    let new_sites = if can_manage {
+        new_sites(&status_page).await?
+    } else {
+        Vec::new()
+    };
     let page = PageView {
         id: status_page.public_id,
         url: route!(status::show, &status_page.slug)?,
@@ -302,7 +406,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, status_page: StatusP
     };
     Ok(inertia::render(
         "StatusPages/Show",
-        props! { page, incidents, can_manage, can_deploy },
+        props! { page, incidents, new_sites, can_manage, can_deploy },
     ))
 }
 
@@ -314,6 +418,31 @@ struct SavedPage {
     published: bool,
     indexable: bool,
     sites: Vec<SiteChoice>,
+    look: Look,
+    images: Vec<SavedImage>,
+}
+
+#[derive(Serialize)]
+struct SavedImage {
+    kind: ImageKind,
+    src: String,
+    width: i32,
+    height: i32,
+    clear_on_light: bool,
+    clear_on_dark: bool,
+}
+
+impl SavedImage {
+    fn new(page: Uuid, image: ImageVersion) -> laravel::Result<Self> {
+        Ok(Self {
+            kind: image.kind,
+            src: route!(images::show, (page, format!("{}.png", image.version)))?,
+            width: image.width,
+            height: image.height,
+            clear_on_light: image.clear_on_light,
+            clear_on_dark: image.clear_on_dark,
+        })
+    }
 }
 
 pub async fn edit(Authenticated(user): Authenticated<User>, status_page: StatusPage) -> laravel::Result<Page> {
@@ -338,13 +467,22 @@ pub async fn edit(Authenticated(user): Authenticated<User>, status_page: StatusP
                 id: *public_ids.get(&site.site_id)?,
                 name: site.public_name,
                 show_domain: site.show_domain,
+                group: site.group_name,
             })
         })
         .collect();
+    let images = status_pages::images(status_page.id)
+        .await?
+        .into_iter()
+        .map(|image| SavedImage::new(status_page.public_id, image))
+        .collect::<laravel::Result<_>>()?;
     head::merge(Head::new().title(format!("Edit {}", status_page.name)));
 
     let team_id = status_page.team_id;
+    let new_sites = new_sites(&status_page).await?;
     let page = SavedPage {
+        look: Look::from(&status_page),
+        images,
         id: status_page.public_id,
         name: status_page.name,
         slug: status_page.slug,
@@ -358,6 +496,7 @@ pub async fn edit(Authenticated(user): Authenticated<User>, status_page: StatusP
             page,
             address => address()?,
             sites => site_options(team_id).await?,
+            new_sites,
         },
     ))
 }
@@ -369,11 +508,16 @@ pub async fn update(
 ) -> laravel::Result<Redirect> {
     user.authorize(StatusPagePolicy::update, &status_page).await?;
     let old = status_page.slug.clone();
+    let publish = input.publish && !status_page.published;
     let draft = input.draft(Some(status_page.id)).await?;
     status_pages::change(&user, &mut status_page, &draft).await?;
+    if publish {
+        status_pages::publish(&user, &mut status_page, true).await?;
+    }
     status_page::forget(&old).await?;
     status_page::forget(&status_page.slug).await?;
-    inertia::flash("success", format!("Saved {}.", status_page.name))?;
+    let done = if publish { "Published" } else { "Saved" };
+    inertia::flash("success", format!("{done} {}.", status_page.name))?;
     Ok(redirect!(show, status_page))
 }
 

@@ -456,6 +456,40 @@ export interface StorageConnection {
     tested_at: Timestamp | null;
     /** Why the last test failed. */
     test_error: string | null;
+    /** The backups kept there. While there are any, the endpoint and the bucket stay as they are. */
+    backups: number;
+}
+
+export type BackupStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'stopped';
+
+export interface Backup {
+    id: string;
+    /** Null once the site is removed; the names below stay. */
+    site_id: string | null;
+    site_name: string;
+    domain: string;
+    database: string;
+    status: BackupStatus;
+    /** Why it failed or stopped, or what is in its way right now. */
+    error: string | null;
+    actor: string;
+    /** The size of the encrypted file; while it runs, what was sent so far. */
+    bytes: number | null;
+    postgres_version: number | null;
+    /** The connection's name; null once the connection is removed. */
+    storage: string | null;
+    bucket: string | null;
+    object_key: string | null;
+    file_name: string;
+    created_at: Timestamp;
+    started_at: Timestamp | null;
+    finished_at: Timestamp | null;
+}
+
+/** The team's backup key. The private half is only in the file the owner downloads. */
+export interface BackupKey {
+    public_key: string;
+    downloaded_at: Timestamp | null;
 }
 
 /** A connection as a site's Environment tab offers it. */
@@ -481,6 +515,11 @@ export interface StatusSiteOption {
     id: string;
     name: string;
     domain: string;
+    project_id: string;
+    project: string;
+    /** For the picker only; visitors never see it. */
+    server_id: string;
+    server: string;
 }
 
 /** A site on a page as the form holds it, in the order visitors see. */
@@ -488,11 +527,39 @@ export interface StatusSiteChoice {
     id: string;
     name: string;
     show_domain: boolean;
+    /** Sites with the same heading stand together. */
+    group: string | null;
+}
+
+export type StatusPageLayout = 'classic' | 'compact' | 'cards';
+export type StatusPageTheme = 'system' | 'light' | 'dark';
+export type StatusPageImageKind = 'logo' | 'logo_dark' | 'icon';
+
+export interface StatusPageLook {
+    layout: StatusPageLayout;
+    theme: StatusPageTheme;
+    /** The main colour as "#0b5394". */
+    accent: string | null;
+    intro: string | null;
+    links: { label: string; url: string }[];
+    show_bars: boolean;
+    show_uptime: boolean;
+    show_past_incidents: boolean;
+}
+
+export interface StatusPageImage {
+    kind: StatusPageImageKind;
+    src: string;
+    width: number;
+    height: number;
+    /** Whether the picture can be seen on a light and on a dark page. */
+    clear_on_light: boolean;
+    clear_on_dark: boolean;
 }
 
 export interface StatusPageDetail extends Omit<StatusPageRow, 'sites'> {
     indexable: boolean;
-    sites: (StatusSiteChoice & { domain: string; state: PublicState; uptime_percent: number | null })[];
+    sites: (Omit<StatusSiteChoice, 'group'> & { domain: string; state: PublicState; uptime_percent: number | null })[];
 }
 
 export interface IncidentNote {
@@ -518,7 +585,10 @@ export interface SiteIncident {
 }
 
 export type ChannelType = 'webhook' | 'slack' | 'discord' | 'telegram' | 'email';
-export type DeliveryStatus = 'pending' | 'sent' | 'retrying' | 'failed';
+/** `held` waits for the end of the quiet hours; `grouped` was then sent as part of one message. */
+export type DeliveryStatus = 'pending' | 'sent' | 'retrying' | 'failed' | 'held' | 'grouped';
+/** How important a message must be to reach a channel. */
+export type MinSeverity = 'all' | 'warning' | 'danger';
 /** A form field a channel type needs. */
 export type ChannelField = 'url' | 'bot_token' | 'chat_id' | 'email';
 /** site_down, deploy_failed, …; `test` for a message sent from the Notifications page. */
@@ -534,7 +604,39 @@ export interface ChannelLastDelivery {
     created_at: Timestamp;
 }
 
-export interface NotificationChannel {
+/** What a channel hears and when. Times of day are `22:00` in `time_zone`; null is off. */
+export interface ChannelRuleSettings {
+    min_severity: MinSeverity;
+    time_zone: string;
+    quiet_from: string | null;
+    quiet_until: string | null;
+    /** Whether "a site is down" waits for the end of the quiet hours too. */
+    quiet_holds_down: boolean;
+    digest_at: string | null;
+    /** Minutes something may be down without a reaction before this channel is told. */
+    escalate_after: number | null;
+}
+
+/** A site or server that is down now. */
+export interface Outage {
+    id: Id;
+    kind: 'site' | 'server';
+    name: string;
+    url: string;
+    since: Timestamp;
+    reacted_at: Timestamp | null;
+    reacted_by: string | null;
+}
+
+/** The panel's own sign of life. The address holds a token, so only its host is sent. */
+export interface Heartbeat {
+    host: string | null;
+    last_ok_at: Timestamp | null;
+    failing_since: Timestamp | null;
+    error: string | null;
+}
+
+export interface NotificationChannel extends Partial<ChannelRuleSettings> {
     id: Id;
     type: ChannelType;
     name: string;
@@ -566,6 +668,8 @@ export interface EventTypeOption {
     description: string;
     /** Whether a new channel starts subscribed to it. */
     default: boolean;
+    /** The highest level it can have. */
+    level?: MinSeverity;
 }
 
 export interface ChannelTypeOption {

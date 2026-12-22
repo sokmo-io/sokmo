@@ -1,0 +1,779 @@
+//! Backups of a site's database, from the click to the file in the team's bucket.
+//!
+//! The database's server does the work and goes on without the panel. The panel opens the upload,
+//! signs its parts, asks how the job is going, and completes the upload only when `pg_dump` ended
+//! well and storage has every byte. So half a dump never becomes a backup.
+//! See `docs/decisions/0025-backups.md`.
+
+use std::time::Duration;
+
+use laravel::db;
+use laravel::model::{create, update};
+use laravel::prelude::*;
+use laravel::str::Uuid;
+use laravel::time::Timestamp;
+use laravel::validation::invalid;
+use serde_json::{Value, json};
+use sokmo_engine::job::{BACKUP_AGENT, JobAnswer, JobState, MAX_PARTS, Upload};
+
+use super::{agent_updates, deployments, site_data, storage};
+use crate::jobs::{FollowBackup, StartBackup};
+use crate::models::{
+    ActorType, AuditLog, Backup, BackupKey, BackupKind, BackupStatus, Server, ServerStatus, SetupStatus, Site,
+    StorageConnection, User,
+};
+use crate::services::jobs;
+use crate::services::object_storage::{Bucket, StorageError};
+use crate::services::public_http::Resolver;
+use crate::services::remote::Remote;
+
+/// How long the signatures of the parts work. A job ends long before that.
+const SIGNED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The server keeps a job's result for 7 days, but the upload can only be finished while it is new.
+const GIVE_UP_HOURS: i64 = 24;
+
+/// How long a server may say that it does not know a job that was just sent.
+const ARRIVAL_MINUTES: i64 = 3;
+
+const MIB: u64 = 1024 * 1024;
+
+/// How to cut an upload into parts.
+#[derive(Debug, PartialEq, Eq)]
+struct Parts {
+    mib: u32,
+    count: usize,
+}
+
+impl Parts {
+    /// Enough for twice the database, which is far more than its compressed dump. Unused
+    /// signatures cost nothing. Parts are equal because some services demand it.
+    fn for_database(bytes: Option<u64>) -> Self {
+        let Some(bytes) = bytes else {
+            return Self { mib: 16, count: 1_000 };
+        };
+        let needed = bytes.saturating_mul(2);
+        let mib = [16, 32, 64]
+            .into_iter()
+            .find(|mib| needed <= u64::from(*mib) * MIB * MAX_PARTS as u64)
+            .unwrap_or(128);
+        let count = usize::try_from(needed.div_ceil(u64::from(mib) * MIB)).unwrap_or(MAX_PARTS);
+        Self {
+            mib,
+            count: count.clamp(64, MAX_PARTS),
+        }
+    }
+}
+
+/// The server a site's database is on.
+fn database_server(site: &Site) -> u64 {
+    site.database_server_id.unwrap_or(site.server_id)
+}
+
+/// Puts a backup in line. It starts as soon as no deploy and no other backup is in its way.
+pub async fn request(user: &User, site: &Site, connection: Uuid) -> laravel::Result<Backup> {
+    let backup = db::transaction(async |_| {
+        let site = Site::query()
+            .filter(Site::id.eq(site.id))
+            .lock_for_update()
+            .first_or_fail()
+            .await?;
+        // Locked, so it cannot be removed or pointed elsewhere while it gets a backup.
+        let connection = StorageConnection::query()
+            .filter(StorageConnection::public_id.eq(connection) & StorageConnection::team_id.eq(site.team_id))
+            .lock_for_update()
+            .first()
+            .await?;
+        let Some(connection) = connection else {
+            invalid!(storage => "Choose one of this team's storage connections.");
+        };
+        if site.removing() || !site.databases().exists().await? {
+            invalid!(backup => "This site has no database to back up.");
+        }
+        let key = BackupKey::first_where(BackupKey::team_id.eq(site.team_id)).await?;
+        let Some(key) = key.filter(|key| key.downloaded_at.is_some()) else {
+            invalid!(backup => "The owner must download the backup key first. Without it, nobody can open a backup.");
+        };
+        if Backup::query()
+            .filter(Backup::site_id.eq(site.id) & Backup::status.is_in(BackupStatus::ACTIVE))
+            .exists()
+            .await?
+        {
+            invalid!(backup => "A backup of this site is already on its way.");
+        }
+        let backup = create!(Backup {
+            team_id: site.team_id,
+            site_id: Some(site.id),
+            server_id: Some(database_server(&site)),
+            storage_connection_id: Some(connection.id),
+            kind: BackupKind::Database,
+            site_name: &site.name,
+            domain: &site.domain,
+            database_name: site.database_name(),
+            actor: &user.name,
+            status: BackupStatus::Queued,
+            public_key: key.public_key,
+        })
+        .await?;
+        AuditLog::for_team(
+            user,
+            site.team_id,
+            "backup.start",
+            &site.domain,
+            "succeeded",
+            Some(json!({ "storage": connection.name })),
+        )
+        .await?;
+        Ok(backup)
+    })
+    .await?;
+    // The minute's check sends it too, so a queue that is down only delays it.
+    if let Err(error) = (StartBackup { backup_id: backup.id }).dispatch().await {
+        tracing::warn!(backup_id = backup.id, %error, "could not queue the backup");
+    }
+    Ok(backup)
+}
+
+/// Takes a waiting backup if nothing is in its way. The locks and their order are those of a new
+/// deploy, so a deploy sees this backup or this sees the deploy.
+async fn claim(id: u64) -> laravel::Result<Option<Backup>> {
+    let lost = laravel::now()
+        .minus(StartBackup::TIMEOUT_MINUTES.minutes())
+        .minus(1.minute())
+        .timestamp();
+    db::transaction(async |_| {
+        let waiting = Backup::query().find(id).await?;
+        let Some((server_id, site_id)) = waiting.and_then(|backup| Some((backup.server_id?, backup.site_id?))) else {
+            return Ok(None);
+        };
+        let server = Server::query()
+            .filter(Server::id.eq(server_id))
+            .lock_for_update()
+            .first()
+            .await?;
+        let site = Site::query()
+            .filter(Site::id.eq(site_id))
+            .lock_for_update()
+            .first()
+            .await?;
+        let backup = Backup::query()
+            .filter(Backup::id.eq(id))
+            .lock_for_update()
+            .first()
+            .await?;
+        let (Some(server), Some(site), Some(mut backup)) = (server, site, backup) else {
+            return Ok(None);
+        };
+        let free = Backup::claimed_at.is_null() | Backup::claimed_at.lt(lost);
+        let in_the_way = backup.status != BackupStatus::Queued
+            || backup.claimed_at.is_some_and(|at| at >= lost)
+            || server.status != ServerStatus::Ready
+            || server.switching_agent
+            || site.removing()
+            || site.setup_status == SetupStatus::Running
+            || deployments::active(&site).await?
+            || Backup::query()
+                .filter(Backup::server_id.eq(server.id) & Backup::id.ne(backup.id))
+                .filter(Backup::status.eq(BackupStatus::Running) | (Backup::status.eq(BackupStatus::Queued) & !free))
+                .exists()
+                .await?;
+        if in_the_way {
+            return Ok(None);
+        }
+        update!(backup {
+            claimed_at: Some(laravel::now().timestamp())
+        })
+        .await?;
+        Ok(Some(backup))
+    })
+    .await
+}
+
+/// Starts a waiting backup on its server. Returns whether a job may be running there now.
+pub async fn start(remote: &dyn Remote, resolver: &Resolver, id: u64) -> laravel::Result<bool> {
+    let Some(mut backup) = Box::pin(claim(id)).await? else {
+        return Ok(false);
+    };
+    match Box::pin(launch(remote, resolver, &mut backup)).await {
+        Ok(()) => Ok(true),
+        Err(reason) => {
+            Box::pin(finish(resolver, id, BackupStatus::Failed, Some(&reason))).await?;
+            Ok(false)
+        }
+    }
+}
+
+/// An error here is the reason a person reads.
+async fn launch(remote: &dyn Remote, resolver: &Resolver, backup: &mut Backup) -> Result<(), String> {
+    let id = backup.id;
+    let unexpected = |error: laravel::Error| {
+        tracing::error!(backup_id = id, %error, "could not start the backup");
+        "The panel could not start the backup. Try again.".to_owned()
+    };
+    backup
+        .load((
+            Backup::site.with(Site::server),
+            Backup::server,
+            Backup::storage_connection,
+        ))
+        .await
+        .map_err(unexpected)?;
+    let (Some(site), Some(server), Some(connection)) = (
+        Option::<Site>::clone(&backup.site),
+        Option::<Server>::clone(&backup.server),
+        Option::<StorageConnection>::clone(&backup.storage_connection),
+    ) else {
+        return Err("The site, its server or the storage connection was removed.".to_owned());
+    };
+    let mut server = server;
+
+    let ssh = remote.connect(&server).await.map_err(|error| {
+        tracing::warn!(backup_id = id, %error, "could not connect for a backup");
+        format!("Could not connect to {}. Check the server and try again.", server.name)
+    })?;
+    if !ssh.agent() {
+        return Err(format!(
+            "Switch {} to the Sokmo agent first, on its server page.",
+            server.name
+        ));
+    }
+    let version = Box::pin(agent_updates::keep_current_now(&ssh, &mut server, BACKUP_AGENT))
+        .await
+        .map_err(unexpected)?;
+    if version.is_none_or(|version| version < BACKUP_AGENT) {
+        let (major, minor, patch) = BACKUP_AGENT;
+        return Err(format!(
+            "Backups need sokmo-agent {major}.{minor}.{patch} on {}, and it could not be updated. Its server page says why.",
+            server.name
+        ));
+    }
+
+    // An earlier start that was cut off can have opened an upload.
+    if backup.upload_open
+        && let Some(key) = &backup.object_key
+    {
+        Box::pin(sweep(&connection, resolver, key, backup.upload_id.as_deref()))
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+
+    // Only a guide for the number of parts, so a backup goes on without it.
+    let bytes = Box::pin(site_data::database(&site, true))
+        .await
+        .ok()
+        .map(|data| data.bytes());
+    let parts = Parts::for_database(bytes);
+    let bucket = storage::open(&connection, resolver)
+        .await
+        .map_err(|error| error.to_string())?;
+    let time = laravel::now().timestamp().strftime("%Y%m%d-%H%M%S").to_string();
+    let key = connection.object_key(&format!(
+        "backups/{}/{time}-{}.dump.age",
+        folder(&backup.domain),
+        backup.public_id
+    ));
+    // Saved before the upload exists: if the panel stops now, the clean-up finds it by this name.
+    update!(backup {
+        object_key: Some(key.clone()),
+        upload_open: true,
+        upload_id: None::<String>,
+    })
+    .await
+    .map_err(unexpected)?;
+    let upload = bucket.begin(&key).await.map_err(|error| error.to_string())?;
+    update!(backup {
+        upload_id: Some(upload.clone()),
+        part_mib: Some(i32::try_from(parts.mib).unwrap_or(i32::MAX)),
+    })
+    .await
+    .map_err(unexpected)?;
+    let (url, signatures) = bucket
+        .sign_parts(&key, &upload, parts.count, SIGNED_FOR)
+        .map_err(|error| error.to_string())?;
+    let request = jobs::back_up(
+        &site,
+        Upload {
+            recipient: backup.public_key.clone(),
+            url,
+            part_mib: parts.mib,
+            signatures,
+        },
+    );
+
+    // Saved before it is sent: after a lost connection, the ID is how the panel finds the job.
+    let job_id: Uuid = request.id.parse().map_err(|_| "Could not name the job.".to_owned())?;
+    let running = update!(Backup::query().filter(Backup::id.eq(id) & Backup::status.eq(BackupStatus::Queued)) {
+        status: BackupStatus::Running,
+        job_id: Some(job_id),
+        started_at: Some(laravel::now().timestamp()),
+    })
+    .await
+    .map_err(unexpected)?;
+    if running == 0 {
+        clean_up(resolver, id).await.map_err(unexpected)?;
+        return Ok(());
+    }
+    let answer = match jobs::start(&ssh, &request).await {
+        Ok(answer) => answer,
+        Err(error) => {
+            tracing::warn!(backup_id = id, %error, "the server did not confirm the backup job");
+            // The connection can break after the server took the job.
+            match jobs::status(&ssh, &request.id).await {
+                Ok(answer) => answer,
+                Err(_) => return Ok(()),
+            }
+        }
+    };
+    match answer {
+        JobAnswer::Job(_) => {}
+        JobAnswer::Busy { .. } => {
+            return Err(format!(
+                "{} is still busy with another job. Try again later.",
+                server.name
+            ));
+        }
+        JobAnswer::Unknown => {
+            return Err(format!(
+                "{} did not accept the backup. Check the server and try again.",
+                server.name
+            ));
+        }
+    }
+    // A deploy can have stopped the backup before the job arrived there.
+    let current = Backup::query().find(id).await.map_err(unexpected)?;
+    if current.is_none_or(|backup| backup.status != BackupStatus::Running) {
+        jobs::stop(&ssh, &request.id).await.map_err(unexpected)?;
+        clean_up(resolver, id).await.map_err(unexpected)?;
+    }
+    Ok(())
+}
+
+/// The domain as a folder name. A wildcard or anything else unusual becomes a hyphen.
+fn folder(domain: &str) -> String {
+    domain
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+/// Asks the server how a running backup is going, and ends it here when it ended there. Returns
+/// whether it is still running.
+pub async fn follow(remote: &dyn Remote, resolver: &Resolver, id: u64) -> laravel::Result<bool> {
+    let backup = Backup::query()
+        .with((Backup::server, Backup::storage_connection))
+        .find(id)
+        .await?
+        .filter(|backup| backup.status == BackupStatus::Running);
+    let Some(mut backup) = backup else {
+        return Ok(false);
+    };
+    match Box::pin(check(remote, &mut backup)).await? {
+        Progress::Running => Ok(true),
+        Progress::Trouble(note) => {
+            let started = backup.started_at.unwrap_or(backup.created_at);
+            if started <= laravel::now().minus(GIVE_UP_HOURS.hours()).timestamp() {
+                Box::pin(finish(resolver, id, BackupStatus::Failed, Some(&note))).await?;
+                return Ok(false);
+            }
+            if backup.error.as_deref() != Some(note.as_str()) {
+                update!(Backup::query().filter(Backup::id.eq(id) & Backup::status.eq(BackupStatus::Running)) {
+                    error: Some(note.clone())
+                })
+                .await?;
+            }
+            Ok(true)
+        }
+        Progress::Done => {
+            let stored = match Box::pin(store(resolver, &backup)).await {
+                Ok(stored) => stored,
+                Err(error) => {
+                    // The parts wait in storage, so the next check can still complete them.
+                    let started = backup.started_at.unwrap_or(backup.created_at);
+                    if started > laravel::now().minus(GIVE_UP_HOURS.hours()).timestamp() {
+                        update!(Backup::query().filter(Backup::id.eq(id) & Backup::status.eq(BackupStatus::Running)) {
+                            error: Some(error.to_string())
+                        })
+                        .await?;
+                        return Ok(true);
+                    }
+                    Err(error.to_string())
+                }
+            };
+            let (status, reason) = match &stored {
+                Ok(()) => (BackupStatus::Succeeded, None),
+                Err(reason) => (BackupStatus::Failed, Some(reason.as_str())),
+            };
+            Box::pin(finish(resolver, id, status, reason)).await?;
+            Ok(false)
+        }
+        Progress::Ended(status, reason) => {
+            Box::pin(finish(resolver, id, status, Some(&reason))).await?;
+            Ok(false)
+        }
+    }
+}
+
+enum Progress {
+    Running,
+    /// The dump is complete and storage accepted every part.
+    Done,
+    Ended(BackupStatus, String),
+    /// Nothing is known right now. The job goes on without the panel.
+    Trouble(String),
+}
+
+async fn check(remote: &dyn Remote, backup: &mut Backup) -> laravel::Result<Progress> {
+    let (Some(server), Some(job)) = (Option::<Server>::clone(&backup.server), backup.job_id) else {
+        return Ok(Progress::Ended(
+            BackupStatus::Failed,
+            "The server was removed during the backup.".to_owned(),
+        ));
+    };
+    let unreachable = Progress::Trouble(format!(
+        "Sokmo cannot reach {} right now. The backup goes on there, and Sokmo keeps asking.",
+        server.name
+    ));
+    let Ok(ssh) = remote.connect_for_poll(&server).await else {
+        return Ok(unreachable);
+    };
+    let status = match jobs::status(&ssh, &job.to_string()).await {
+        Ok(JobAnswer::Job(status)) => status,
+        Ok(_) => {
+            let arriving = backup
+                .started_at
+                .is_some_and(|at| at > laravel::now().minus(ARRIVAL_MINUTES.minutes()).timestamp());
+            return Ok(if arriving {
+                Progress::Running
+            } else {
+                Progress::Ended(
+                    BackupStatus::Failed,
+                    format!("{} does not know this backup. It never started there.", server.name),
+                )
+            });
+        }
+        Err(error) => {
+            tracing::warn!(backup_id = backup.id, %error, "could not read the backup job");
+            return Ok(unreachable);
+        }
+    };
+    let progress = match (status.state, status.problem) {
+        (JobState::Running, _) => Progress::Running,
+        (JobState::Succeeded, _) => Progress::Done,
+        (JobState::Stopped, _) => Progress::Ended(BackupStatus::Stopped, "It was stopped on the server.".to_owned()),
+        (JobState::Failed, problem) => Progress::Ended(
+            BackupStatus::Failed,
+            problem
+                .map_or("The backup failed on the server.", |problem| problem.message())
+                .to_owned(),
+        ),
+    };
+    let running = Backup::query().filter(Backup::id.eq(backup.id) & Backup::status.eq(BackupStatus::Running));
+    update!(running {
+        bytes: Some(i64::try_from(status.bytes)?),
+        postgres_version: status.postgres.and_then(|version| i16::try_from(version).ok()),
+        error: None::<String>,
+    })
+    .await?;
+    backup.bytes = Some(i64::try_from(status.bytes)?);
+    Ok(progress)
+}
+
+/// Turns the parts into the backup. The outer error is worth another try, the inner one is final.
+async fn store(resolver: &Resolver, backup: &Backup) -> Result<Result<(), String>, StorageError> {
+    let (Some(connection), Some(key), Some(upload), Some(bytes)) = (
+        backup.storage_connection.as_ref(),
+        &backup.object_key,
+        &backup.upload_id,
+        backup.bytes.and_then(|bytes| u64::try_from(bytes).ok()),
+    ) else {
+        return Ok(Err("The storage connection was removed during the backup.".to_owned()));
+    };
+    let bucket = storage::open(connection, resolver).await?;
+    match assemble(&bucket, key, upload, bytes, backup.part_mib).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return Ok(Err(
+                "Storage does not have every part of the backup, so Sokmo threw it away. Try again.".to_owned(),
+            ));
+        }
+        // An earlier check can have completed it without hearing the answer. The size decides.
+        Err(error) if error.missing => {}
+        Err(error) => return Err(error),
+    }
+    Ok(match bucket.size(key).await? {
+        Some(size) if size == bytes => Ok(()),
+        Some(_) => Err("The file in storage does not have the size of the backup, so Sokmo threw it away.".to_owned()),
+        None => Err("The backup is not in storage. A clean-up rule of the bucket can remove uploads.".to_owned()),
+    })
+}
+
+async fn assemble(
+    bucket: &Bucket<'_>,
+    key: &str,
+    upload: &str,
+    bytes: u64,
+    part_mib: Option<i32>,
+) -> Result<bool, StorageError> {
+    let parts = bucket.parts(key, upload).await?;
+    let size = part_mib.and_then(|mib| u64::try_from(mib).ok()).unwrap_or_default() * MIB;
+    let whole = !parts.is_empty()
+        && parts.iter().zip(1..).all(|(part, number)| part.number == number)
+        && parts[..parts.len() - 1].iter().all(|part| part.bytes == size)
+        && parts.iter().map(|part| part.bytes).sum::<u64>() == bytes;
+    if whole {
+        bucket.complete(key, upload, &parts).await?;
+    }
+    Ok(whole)
+}
+
+/// Ends a backup once. Later news about it changes nothing.
+async fn finish(resolver: &Resolver, id: u64, status: BackupStatus, reason: Option<&str>) -> laravel::Result<()> {
+    let ended = db::transaction(async |_| {
+        let backup = Backup::query()
+            .filter(Backup::id.eq(id))
+            .lock_for_update()
+            .first()
+            .await?;
+        let Some(mut backup) = backup.filter(|backup| backup.status.active()) else {
+            return Ok(false);
+        };
+        let now = laravel::now().timestamp();
+        let succeeded = status == BackupStatus::Succeeded;
+        let open = backup.upload_open && !succeeded;
+        update!(backup {
+            status,
+            error: reason,
+            finished_at: Some(now),
+            upload_open: open,
+            clean_up_at: open.then_some(now),
+        })
+        .await?;
+        let mut meta = json!({ "bytes": backup.bytes });
+        if let Some(reason) = reason {
+            meta["reason"] = Value::from(reason);
+        }
+        create!(AuditLog {
+            team_id: backup.team_id,
+            actor_type: ActorType::Sokmo,
+            actor_name: "Sokmo",
+            action: "backup.finish",
+            target: &backup.domain,
+            result: match status {
+                BackupStatus::Succeeded => "succeeded",
+                BackupStatus::Stopped => "stopped",
+                _ => "failed",
+            },
+            meta: Some(meta),
+        })
+        .await?;
+        Ok(true)
+    })
+    .await?;
+    if ended {
+        clean_up(resolver, id).await?;
+    }
+    Ok(())
+}
+
+/// Removes what an ended backup left in storage. A failure is tried again later, less and less
+/// often, because the keys or the bucket can be gone for good.
+pub async fn clean_up(resolver: &Resolver, id: u64) -> laravel::Result<()> {
+    let backup = Backup::query().with(Backup::storage_connection).find(id).await?;
+    let Some(mut backup) = backup.filter(|backup| backup.upload_open && !backup.status.active()) else {
+        return Ok(());
+    };
+    let result = match (backup.storage_connection.as_ref(), &backup.object_key) {
+        (Some(connection), Some(key)) => Box::pin(sweep(connection, resolver, key, backup.upload_id.as_deref())).await,
+        _ => Ok(()),
+    };
+    if let Err(error) = result {
+        tracing::warn!(backup_id = id, %error, "could not remove an unfinished upload");
+        let now = laravel::now();
+        let since = backup.finished_at.unwrap_or(backup.created_at);
+        let age = now.timestamp().duration_since(since).as_secs();
+        update!(backup {
+            clean_up_at: Some(now.plus(age.clamp(60, 24 * 60 * 60).seconds()).timestamp())
+        })
+        .await?;
+        return Ok(());
+    }
+    update!(backup {
+        upload_open: false,
+        upload_id: None::<String>,
+        clean_up_at: None::<Timestamp>,
+    })
+    .await?;
+    Ok(())
+}
+
+async fn sweep(
+    connection: &StorageConnection,
+    resolver: &Resolver,
+    key: &str,
+    upload: Option<&str>,
+) -> Result<(), StorageError> {
+    let bucket = storage::open(connection, resolver).await?;
+    let uploads = match upload {
+        Some(upload) => vec![upload.to_owned()],
+        // The panel stopped between opening the upload and saving its ID.
+        None => bucket.uploads_of(key).await?,
+    };
+    for upload in uploads {
+        bucket.abort(key, &upload).await?;
+    }
+    // It can have been completed without the panel hearing the answer.
+    if bucket.size(key).await?.is_some() {
+        bucket.delete(key).await?;
+    }
+    Ok(())
+}
+
+/// Stops one backup, on its server first. One that already ended well there is left to finish.
+pub async fn stop(remote: &dyn Remote, resolver: &Resolver, backup: &Backup, reason: &str) -> laravel::Result<()> {
+    if let (Some(server_id), Some(job)) = (backup.server_id, backup.job_id) {
+        let server = Server::find_or_fail(server_id).await?;
+        let ssh = remote.connect(&server).await?;
+        if let JobAnswer::Job(status) = jobs::stop(&ssh, &job.to_string()).await?
+            && status.state == JobState::Succeeded
+        {
+            return Ok(());
+        }
+    }
+    Box::pin(finish(resolver, backup.id, BackupStatus::Stopped, Some(reason))).await
+}
+
+/// Makes room for a deploy: `pg_dump` holds locks that a migration would wait for, and every later
+/// query would wait behind the migration. A backup that has not started yet just waits.
+pub async fn give_way(remote: &dyn Remote, resolver: &Resolver, site: &Site) -> laravel::Result<()> {
+    let started = Backup::status.eq(BackupStatus::Running) | Backup::claimed_at.is_not_null();
+    stop_active(
+        remote,
+        resolver,
+        site,
+        started,
+        "A deploy stopped it, because deploys go first.",
+    )
+    .await
+}
+
+/// Stops the site's backup before its database is removed.
+pub async fn stop_for_removal(remote: &dyn Remote, resolver: &Resolver, site: &Site) -> laravel::Result<()> {
+    let any = Backup::id.gt(0);
+    stop_active(remote, resolver, site, any, "The site was removed during the backup.").await
+}
+
+async fn stop_active(
+    remote: &dyn Remote,
+    resolver: &Resolver,
+    site: &Site,
+    which: impl db::IntoCondition,
+    reason: &str,
+) -> laravel::Result<()> {
+    let active = Backup::query()
+        .filter(Backup::site_id.eq(site.id) & Backup::status.is_in(BackupStatus::ACTIVE))
+        .filter(which)
+        .get()
+        .await?;
+    for backup in active {
+        Box::pin(stop(remote, resolver, &backup, reason)).await?;
+    }
+    Ok(())
+}
+
+/// Every minute: starts what waits, asks about what runs and removes what failed ones left.
+pub async fn move_along(resolver: &Resolver) -> laravel::Result<()> {
+    let now = laravel::now();
+    let unfinished = Backup::query()
+        .filter(
+            Backup::status.is_in(BackupStatus::ACTIVE)
+                | (Backup::upload_open.eq(true) & Backup::clean_up_at.le(now.timestamp())),
+        )
+        .order_by(Backup::id)
+        .get()
+        .await?;
+    for backup in unfinished {
+        let backup_id = backup.id;
+        if backup.status != BackupStatus::Queued {
+            FollowBackup { backup_id }.dispatch().await?;
+        } else if backup.site_id.is_none() || backup.server_id.is_none() {
+            let reason = "The site or its server was removed before the backup started.";
+            Box::pin(finish(resolver, backup_id, BackupStatus::Stopped, Some(reason))).await?;
+        } else if backup.created_at <= now.minus(GIVE_UP_HOURS.hours()).timestamp() {
+            let reason = "It could not start for a day. Check the server, its deploys and its other backups.";
+            Box::pin(finish(resolver, backup_id, BackupStatus::Failed, Some(reason))).await?;
+        } else {
+            StartBackup { backup_id }.dispatch().await?;
+        }
+    }
+    Ok(())
+}
+
+/// Deletes a backup and its file. With `keep_file` only the panel forgets it, for a bucket that is
+/// gone. The inner error says why storage did not delete the file; the backup then stays.
+pub async fn remove(
+    user: &User,
+    resolver: &Resolver,
+    backup: &Backup,
+    keep_file: bool,
+) -> laravel::Result<Result<(), StorageError>> {
+    if !keep_file && let (Some(connection), Some(key)) = (backup.storage_connection.as_ref(), &backup.object_key) {
+        let removed = if backup.upload_open {
+            Box::pin(sweep(connection, resolver, key, backup.upload_id.as_deref())).await
+        } else if backup.status == BackupStatus::Succeeded {
+            match storage::open(connection, resolver).await {
+                Ok(bucket) => bucket.delete(key).await,
+                Err(error) => Err(error),
+            }
+        } else {
+            Ok(())
+        };
+        if let Err(error) = removed {
+            return Ok(Err(error));
+        }
+    }
+    Backup::query().filter(Backup::id.eq(backup.id)).delete().await?;
+    AuditLog::for_team(
+        user,
+        backup.team_id,
+        "backup.delete",
+        &backup.domain,
+        "succeeded",
+        Some(json!({ "file_kept": keep_file })),
+    )
+    .await?;
+    Ok(Ok(()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parts_hold_twice_the_database_within_the_limits_of_s3() {
+        const GIB: u64 = 1024 * MIB;
+        for (bytes, mib, count) in [
+            (Some(0), 16, 64),
+            (Some(8 * MIB), 16, 64),
+            (Some(GIB), 16, 128),
+            (Some(100 * GIB), 32, 6400),
+            (Some(300 * GIB), 64, 9600),
+            (Some(600 * GIB), 128, 9600),
+            (Some(u64::MAX), 128, 10_000),
+            (None, 16, 1000),
+        ] {
+            assert_eq!(Parts::for_database(bytes), Parts { mib, count }, "{bytes:?}");
+        }
+    }
+
+    #[test]
+    fn a_domain_cannot_leave_its_folder() {
+        assert_eq!(folder("shop.example.com"), "shop.example.com");
+        assert_eq!(folder("*.example.com/../a?b"), "-.example.com-..-a-b");
+    }
+}

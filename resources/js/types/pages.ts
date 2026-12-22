@@ -2,6 +2,7 @@
  * Props of each Inertia page, one interface per page in
  * docs/build/CONTRACT.md. Shared props come from ./shared.
  */
+import type { StatusPageFields } from '@/lib/statusPages';
 import type {
     AccessToken,
     AuditEntry,
@@ -16,11 +17,13 @@ import type {
     EventTypeOption,
     FleetCountsProp,
     HealthCheck,
+    Heartbeat,
     ListedDeployment,
     LogLine,
     McpTool,
     NotificationChannel,
     NotificationDelivery,
+    Outage,
     OverviewSummary,
     ProvisionStep,
     PublicId,
@@ -35,8 +38,11 @@ import type {
     SiteUnit,
     SiteIncident,
     StatusPageDetail,
+    StatusPageImage,
     StatusPageRow,
     StatusSiteOption,
+    Backup,
+    BackupKey,
     StorageConnection,
     StorageOption,
     Timestamp,
@@ -162,6 +168,8 @@ export interface CreateDropletPageProps {
 }
 
 export interface ServerShowPageProps {
+    /** Set while the team was told that it is down. */
+    outage?: Outage | null;
     database_sizes?: Record<string, number>;
     databases?: {
         name: string;
@@ -201,6 +209,8 @@ export interface SiteCreatePageProps {
 
 export interface SiteShowPageProps {
     site: SiteDetail;
+    /** Set while the team was told that it is down. */
+    outage?: Outage | null;
     deployments: DeploymentRow[];
     daemons: Daemon[];
     /** The last 60 health checks, oldest first. */
@@ -213,6 +223,8 @@ export interface SiteShowPageProps {
     can_deploy: boolean;
     /** Daily uptime for the last 90 days, oldest first (always 90 entries), for the calendar heatmap. */
     uptime_days: Array<{ date: string; percent: number | null }>;
+    /** A status page that shows this site. */
+    status_page?: string | null;
     /** The latest deploy's steps, for the step timeline on the site page; empty before the first deploy. */
     latest_steps: DeploymentStep[];
     setup_stage?: string | null;
@@ -234,6 +246,32 @@ export interface SiteShowPageProps {
     env_keys?: EnvKey[];
     /** The team's buckets, for the Environment tab; empty for people who can't change settings. */
     storage_connections?: StorageOption[];
+    /** The Backups tab, loaded when it opens; null for a site without a database. */
+    backups?: SiteBackups | null;
+}
+
+export interface SiteBackups {
+    rows: Backup[];
+    /** The newest complete backup, also when it is too old for `rows`. */
+    last_good: Backup | null;
+    backup_key: BackupKey | null;
+    can_download_key: boolean;
+    /** The one the site used last comes first. */
+    storage: StorageOption[];
+    can_start: boolean;
+    can_manage: boolean;
+}
+
+export interface BackupsIndexPageProps {
+    backups: Backup[];
+    newer_page: string | null;
+    older_page: string | null;
+    backup_key: BackupKey | null;
+    /** Only the owner gets the key. */
+    can_download_key: boolean;
+    can_stop: boolean;
+    /** Download and delete. */
+    can_manage: boolean;
 }
 
 export interface SiteDatabase {
@@ -454,15 +492,28 @@ export interface StatusPagesIndexPageProps {
     has_sites: boolean;
 }
 
-export interface StatusPageFormProps {
+export interface StatusPagesCreatePageProps {
+    slug: string;
+    /** Every site of the team, project by project. */
+    sites: StatusSiteOption[];
+    /** The sites that are ticked already: of a project or a server, or one site. */
+    chosen: string[];
+}
+
+export interface StatusPagesEditPageProps {
+    page: StatusPageFields & { id: string; published: boolean; images: StatusPageImage[] };
     /** The address before the slug, such as "https://panel.example.com/status/". */
     address: string;
     sites: StatusSiteOption[];
+    /** Sites that joined a project of the page after it was last saved. */
+    new_sites: StatusSiteOption[];
 }
 
 export interface StatusPagesShowPageProps {
     page: StatusPageDetail;
     incidents: SiteIncident[];
+    /** Sites that joined a project of the page after it was last saved; empty for people who can't add them. */
+    new_sites: StatusSiteOption[];
     can_manage: boolean;
     can_deploy: boolean;
 }
@@ -475,6 +526,10 @@ export interface NotificationsIndexPageProps {
     channel_types: ChannelTypeOption[];
     /** Owners and admins add, change and test channels; everyone else reads. */
     can_manage: boolean;
+    /** What is down now, oldest first. */
+    outages?: Outage[];
+    /** Null for everyone but the panel's owner. */
+    heartbeat?: Heartbeat | null;
 }
 
 export type PanelUpdateStatus = 'waiting' | 'running' | 'succeeded' | 'failed' | 'cancelled';

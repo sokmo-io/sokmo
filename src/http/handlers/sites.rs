@@ -15,10 +15,12 @@ use tokio::sync::OnceCell;
 
 pub use crate::actions::sites::NewSite;
 use crate::actions::sites::{check_hostnames, check_name, check_port};
-use crate::actions::{site_data, sites};
+use crate::actions::{site_data, sites, status_pages};
 use crate::http::daily;
 use crate::http::handlers::deployments::step_timeline;
+use crate::http::handlers::site_backups::SiteBackups;
 use crate::http::handlers::site_ssh_keys::SshAccess;
+use crate::http::outages::OutageRow;
 use crate::http::resources::{PulseCheck, SiteDetail, pulse_strip, recent_checks, release_sha};
 use crate::jobs::SetUpSite;
 use crate::models::{
@@ -351,6 +353,7 @@ pub async fn show(
     head::merge(Head::new().title(&site.name));
 
     let site_id = site.id;
+    let team_id = site.team_id;
     let refresh = request.header("x-sokmo-refresh") == Some("database");
     let page = Arc::new(SitePage {
         site,
@@ -379,6 +382,7 @@ pub async fn show(
             }),
             daemons => inertia::lazy(async move || daemons(site_id).await),
             pulse => inertia::lazy(async move || pulse(site_id).await),
+            outage => inertia::lazy(async move || OutageRow::for_site(team_id, site_id).await),
             releases_kept => inertia::lazy(page.callback(async |page| {
                 page.site.releases().filter(Release::kept_position.is_not_null()).count().await
             })),
@@ -391,6 +395,7 @@ pub async fn show(
             can_manage => inertia::lazy(page.callback(async |page| page.can_manage().await)),
             can_deploy => inertia::lazy(page.callback(async |page| page.user.can(SitePolicy::deploy, &page.site).await)),
             uptime_days => inertia::lazy(async move || daily::uptime_days(site_id).await),
+            status_page => inertia::lazy(async move || status_pages::of_site(site_id).await),
             setup_stage => inertia::lazy(page.callback(async |page| SetUpSite::stage(&page.site).await)),
             ssh_access => inertia::lazy(page.callback(async |page| {
                 let (site, can_manage) = laravel::task::try_join!(page.with_server(), page.can_manage())?;
@@ -405,6 +410,7 @@ pub async fn show(
                     Ok(Vec::new())
                 }
             })),
+            backups => inertia::lazy(page.callback(async |page| SiteBackups::load(&page.site, &page.user).await)),
             env_keys => inertia::lazy(page.callback(async |page| crate::actions::environments::keys(&page.site))),
             database => inertia::optional(page.callback(async move |page| {
                 Ok::<_, laravel::Error>(site_data::database(page.with_server().await?, refresh).await.ok())
