@@ -59,12 +59,13 @@ export function useSeen<T extends Element>(ref: RefObject<T | null>): boolean {
  * A number that counts up to its value once, over 280 ms on the panel's
  * ease-out curve, the first time it is shown on a page's first visit
  * (inside data-intro). Any other time, and on later changes (a poll), it
- * shows the value at once.
+ * shows the value at once. The second value is true until that is over.
  */
-export function useCountUp(value: number, run: boolean, ref: RefObject<Element | null>): number {
+export function useCountUp(value: number, run: boolean, ref: RefObject<Element | null>): [number, boolean] {
     const reduced = useReducedMotion();
     const [shown, setShown] = useState(value);
     const done = useRef(reduced);
+    const [counting, setCounting] = useState(!reduced);
     const started = useRef(false);
     useIsoLayoutEffect(() => {
         // Decide once, before the first paint: count up only on a page's first visit.
@@ -74,6 +75,7 @@ export function useCountUp(value: number, run: boolean, ref: RefObject<Element |
                 setShown(0);
             } else {
                 done.current = true;
+                setCounting(false);
             }
         }
     }, []);
@@ -98,10 +100,11 @@ export function useCountUp(value: number, run: boolean, ref: RefObject<Element |
                 frame = requestAnimationFrame(tick);
             } else {
                 done.current = true;
+                setCounting(false);
             }
         };
         frame = requestAnimationFrame(tick);
         return () => cancelAnimationFrame(frame);
     }, [value, run]);
-    return shown;
+    return counting ? [shown, true] : [value, false];
 }

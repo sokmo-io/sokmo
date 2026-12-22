@@ -7,12 +7,12 @@ import { SegBar } from '@/components/charts';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { useFirstRun } from '@/components/FirstRun';
 import { PageHeader } from '@/components/PageHeader';
-import { byUrgency, ServerGroups, useServerGroups, siteRank } from '@/components/ServerRack';
+import { byUrgency, ServerGroups, useRack, useServerGroups, siteRank } from '@/components/ServerRack';
 import { SelectButton, SelectionBar } from '@/components/MoveToProject';
 import { ProjectFilter } from '@/components/ProjectFilter';
 import { useListNav } from '@/hooks/useHotkeys';
-import { useLivePoll } from '@/hooks/useLivePoll';
 import { useSelection } from '@/hooks/useSelection';
+import { useSitesPoll } from '@/hooks/useSitesPoll';
 import { whoCan } from '@/lib/firstRun';
 import { plural } from '@/lib/format';
 import type { ServerSummary } from '@/types/models';
@@ -26,21 +26,20 @@ function state(server: ServerSummary) {
  * Every server as a card (direction E): its state, size and address, CPU,
  * memory and disk as level bars, and its sites. Problems first, then by name.
  */
-export default function ServersIndex({ servers, project }: ServersIndexPageProps) {
+export default function ServersIndex({ servers, sites, project }: ServersIndexPageProps) {
     const { manage } = usePermissions();
     const { projects = [] } = usePage().props;
     const run = useFirstRun();
     const settingUp = servers.some((server) => server.status === 'provisioning');
-    const groups = useServerGroups(byUrgency(servers), !project);
+    const groups = useServerGroups(byUrgency(useRack(servers, sites)), !project);
     const ordered = groups.flatMap((group) => group.servers);
 
-    useLivePoll(settingUp, 4000, ['servers', 'fleet']);
+    useSitesPoll(settingUp, 4000, ['servers', 'fleet']);
     const selection = useSelection(useMemo(() => servers.map((server) => server.id), [servers]));
     // Projects come up once there is something to sort: a second project or a long list.
     const canMove = manage && servers.length > 1 && (projects.length > 1 || servers.length > 10);
     const nav = useListNav(ordered.map((server) => `/servers/${server.id}`));
 
-    const sites = servers.flatMap((server) => server.sites ?? []);
     const counts = { waiting: 0, ready: 0, provisioning: 0, failed: 0, unreachable: 0 };
     servers.forEach((server) => {
         counts[state(server)] += 1;

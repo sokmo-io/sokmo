@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use laravel::db;
@@ -16,13 +16,15 @@ use tokio::sync::OnceCell;
 pub use crate::actions::sites::NewSite;
 use crate::actions::sites::{check_hostnames, check_name, check_port};
 use crate::actions::{projects, site_data, sites, status_pages};
+use crate::http::changes::Changes;
+use crate::http::checks::{self, PulseStrip};
 use crate::http::daily;
 use crate::http::handlers::deployments::step_timeline;
 use crate::http::handlers::projects::ProjectFilter;
 use crate::http::handlers::site_backups::SiteBackups;
 use crate::http::handlers::site_ssh_keys::SshAccess;
 use crate::http::outages::OutageRow;
-use crate::http::resources::{ProjectRef, PulseCheck, SiteDetail, pulse_strip, recent_checks, release_sha};
+use crate::http::resources::{ProjectRef, PulseCheck, SiteDetail, release_sha};
 use crate::jobs::SetUpSite;
 use crate::models::{
     AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_LENGTH, Project, Release,
@@ -95,8 +97,9 @@ struct SiteRow {
     last_deploy_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     response_ms: Option<i32>,
-    /// The last 24 health checks, oldest first.
-    pulse: Vec<PulseCheck>,
+    /// Left out before the first health check.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pulse: Option<PulseStrip>,
 }
 
 #[derive(Serialize)]
@@ -160,8 +163,10 @@ fn watch_removal(session: &Session, site: &Site) {
 }
 
 /// Only show a deploy time for the release the server is using.
-async fn live_since(team_id: u64) -> laravel::Result<HashMap<i64, Timestamp>> {
-    let team_id = i64::try_from(team_id)?;
+async fn live_since(sites: &[i64]) -> laravel::Result<HashMap<i64, Timestamp>> {
+    if sites.is_empty() {
+        return Ok(HashMap::new());
+    }
     let rows: Vec<(i64, Timestamp)> = db::query!(
         "SELECT sites.id, live.created_at FROM sites
          CROSS JOIN LATERAL (
@@ -169,7 +174,7 @@ async fn live_since(team_id: u64) -> laravel::Result<HashMap<i64, Timestamp>> {
             WHERE site_id = sites.id AND release_id = sites.current_release_id AND status = 'succeeded'
             ORDER BY id DESC LIMIT 1
          ) AS live
-         WHERE sites.team_id = {team_id}"
+         WHERE sites.id IN ({...sites})"
     )
     .select_as()
     .await?;
@@ -198,35 +203,37 @@ pub async fn index(
     Authenticated(user): Authenticated<User>,
     Query(filter): Query<ProjectFilter>,
     session: Session,
+    request: Request,
 ) -> laravel::Result<Page> {
     let team = Team::current(&user).await?;
     let project = Project::chosen(team.id, filter.project).await?;
-    let live_since = live_since(team.id).await?;
+    let project_id = project.as_ref().map(|project| project.id);
+    let changes = Changes::asked_by(&request);
 
-    let sites: Vec<SiteRow> = Site::in_project(team.id, project.as_ref().map(|project| project.id))
+    let sites = changes
+        .of(Site::in_project(team.id, project_id))
         .order_by(Site::domain)
-        .with((
-            Site::server,
-            Site::favicon_version,
-            Site::current_release,
-            Site::latest_check,
-            recent_checks(),
-        ))
+        .with((Site::server, Site::favicon_version, Site::current_release))
         .get()
-        .await?
+        .await?;
+    let ids: Vec<i64> = sites.iter().map(|site| site.id.cast_signed()).collect();
+    let live_since = live_since(&ids).await?;
+    let mut strips = checks::strips(&ids).await?;
+    let sites: Vec<SiteRow> = sites
         .into_iter()
-        .map(|site| SiteRow {
+        .map(|site| (strips.remove(&site.id.cast_signed()), site))
+        .map(|(pulse, site)| SiteRow {
             favicon_url: site.favicon_url(),
             id: site.public_id,
             removing: site.removing(),
             removal_error: site.removal_error.clone(),
-            pulse: pulse_strip(&site),
+            response_ms: pulse.as_ref().and_then(PulseStrip::last_response_ms),
+            pulse,
             release_sha: release_sha(&site),
             release_message: site.current_release.as_ref().map(|release| release.message.clone()),
             server_id: site.server.public_id,
             repository: site.repository,
             last_deploy_at: live_since.get(&site.id.cast_signed()).copied(),
-            response_ms: site.latest_check.as_ref().and_then(|check| check.response_ms),
             name: site.name,
             domain: site.domain,
             runtime: site.runtime,
@@ -239,20 +246,39 @@ pub async fn index(
 
     let key = format!("removing_sites_{}", team.id);
     let pending = session.pull::<Vec<Uuid>>(&key).unwrap_or_default();
-    let removed = !pending.is_empty()
-        && Site::query()
+    let left = if pending.is_empty() {
+        Vec::new()
+    } else {
+        Site::query()
             .filter(Site::team_id.eq(team.id) & Site::public_id.is_in(pending.clone()))
-            .count()
+            .get()
             .await?
-            < pending.len() as u64;
-    let removing: Vec<_> = sites.iter().filter(|site| site.removing).map(|site| site.id).collect();
+    };
+    let removed = left.len() < pending.len();
+    let removing: BTreeSet<_> = left
+        .iter()
+        .filter(|site| site.removing())
+        .map(|site| site.public_id)
+        .chain(sites.iter().filter(|site| site.removing).map(|site| site.id))
+        .collect();
     if !removing.is_empty() {
         session.put(&key, removing);
     }
     let projects_hint = project.is_none() && projects_hint(&user).await?;
+    let sites_total = if changes.is_partial() {
+        Site::in_project(team.id, project_id).count().await?
+    } else {
+        sites.len() as u64
+    };
     let page = inertia::render(
         "Sites/Index",
-        props! { sites, projects_hint, project => project.as_ref().map(ProjectRef::from) },
+        props! {
+            projects_hint,
+            project => project.as_ref().map(ProjectRef::from),
+            sites => changes.prop(sites),
+            sites_total,
+            read_at => changes.read_at,
+        },
     );
     Ok(if removed {
         page.flash("success", "Site removed.")

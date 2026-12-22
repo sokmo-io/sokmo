@@ -1,7 +1,7 @@
 import { Link } from '@inertiajs/react';
 import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
-import { useNewIds } from '@/hooks/useChanges';
+import { useListMotion } from '@/hooks/useListMotion';
 import { cn } from '@/lib/cn';
 import { actorIconFor, type IconName } from '@/lib/status';
 import type { DiaryEntry, DiaryMeta } from '@/types/models';
@@ -102,7 +102,7 @@ export function DiaryChip({ entry, className }: { entry: { actor_type: string; t
  * The activity feed, newest first, as E's feed: a glyph tile that says what
  * happened (a rollback in amber, a failure in red, an agent in green), the
  * sentence, a mono line of ids, and the time on the right. New rows from a
- * poll fade in, settle 6px down, and carry a brief green wash.
+ * poll push the others down and fade in.
  */
 export function DiaryList({
     entries,
@@ -114,17 +114,17 @@ export function DiaryList({
     shown?: number;
     className?: string;
 }) {
-    const fresh = useNewIds(entries.map((entry) => entry.id));
+    const list = useListMotion<HTMLOListElement>(entries.map((entry) => entry.id));
     return (
-        <ol className={cn('flex flex-col', className)}>
+        <ol ref={list} className={cn('relative flex flex-col', className)}>
             {entries.map((entry, index) => {
                 const extra = metaText(entry.meta);
                 return (
                     <li
                         key={entry.id}
+                        data-item={entry.id}
                         className={cn(
                             'relative grid grid-cols-[28px_minmax(0,1fr)_auto] items-start gap-x-[11px] rounded-md px-2 py-[9px] transition-colors duration-[120ms] hover:bg-hover',
-                            fresh.has(entry.id) && 'ui-new-row',
                             index >= shown && 'invisible',
                         )}
                     >
@@ -173,11 +173,10 @@ export function FittedDiaryList({ entries, stacked }: { entries: DiaryEntry[]; s
             return;
         }
         const measure = () => {
-            const bottom = element.getBoundingClientRect().bottom;
-            const rows = [...element.querySelectorAll('li')];
-            setShown(
-                wide.matches ? rows.filter((row) => row.getBoundingClientRect().bottom <= bottom).length : stacked,
-            );
+            // Offsets, because rows on their way to a new place have a transform.
+            const rows = [...element.querySelectorAll<HTMLElement>('[data-item]')];
+            const fits = rows.filter((row) => row.offsetTop + row.offsetHeight <= element.clientHeight);
+            setShown(wide.matches ? fits.length : stacked);
         };
         measure();
         const observer = new ResizeObserver(measure);

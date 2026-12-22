@@ -79,6 +79,27 @@ struct AppliedFilters {
     result: Option<ResultFilter>,
 }
 
+/// Up to this many sites go along with the page. With more, the filter reads them from `/search`.
+const FEW_SITES: usize = 10;
+
+/// A site in the filter.
+#[derive(Serialize)]
+struct SiteOption {
+    id: Uuid,
+    name: String,
+    domain: String,
+}
+
+impl From<&Site> for SiteOption {
+    fn from(site: &Site) -> Self {
+        Self {
+            id: site.public_id,
+            name: site.name.clone(),
+            domain: site.domain.clone(),
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct ListedDeployment {
     id: Uuid,
@@ -234,6 +255,20 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(filters): Que
     let active: Vec<_> = active.iter().map(listed).collect();
     let finished: Vec<_> = finished.iter().map(listed).collect();
 
+    let few = Site::in_project(team.id, project.as_ref().map(|project| project.id))
+        .order_by(Site::domain)
+        .limit(FEW_SITES as u64 + 1)
+        .get()
+        .await?;
+    let many_sites = few.len() > FEW_SITES;
+    let mut sites: Vec<_> = few.iter().filter(|_| !many_sites).map(SiteOption::from).collect();
+    if let Some(site) = &site
+        && !many_sites
+        && !sites.iter().any(|option| option.id == site.public_id)
+    {
+        sites.push(SiteOption::from(site));
+    }
+
     head::merge(Head::new().title("Deploys"));
 
     Ok(inertia::render(
@@ -244,6 +279,9 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(filters): Que
             newer_page,
             older_page,
             project => project.as_ref().map(ProjectRef::from),
+            sites,
+            many_sites,
+            site => site.as_ref().map(SiteOption::from),
             filters => AppliedFilters {
                 site: site.map(|site| site.public_id),
                 result: filters.result,

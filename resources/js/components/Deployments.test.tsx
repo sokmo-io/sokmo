@@ -16,7 +16,6 @@ const page = vi.hoisted(() => ({
         auth: { user: { name: 'Ada' } },
         team: { id: 'acme' },
         teams: [{ id: 'acme', name: 'Acme', role: 'admin' }],
-        palette: { sites: [] as Array<{ id: string; name: string; domain: string }>, servers: [] },
     },
 }));
 vi.mock('@inertiajs/react', async (original) => ({
@@ -38,7 +37,6 @@ beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     page.url = '/deployments';
     page.props.teams[0].role = 'admin';
-    page.props.palette.sites = [shop, docs];
     root = createRoot(document.body.appendChild(document.createElement('div')));
 });
 afterEach(() => {
@@ -75,6 +73,9 @@ function show(props: Partial<DeploymentsIndexPageProps> = {}) {
                 newer_page={null}
                 older_page={null}
                 filters={{ site: null, result: null }}
+                sites={[shop, docs]}
+                many_sites={false}
+                site={null}
                 {...props}
             />,
         ),
@@ -161,11 +162,10 @@ it('names the next step when there are no deploys', () => {
     expect(button('Deploy a site')).toBeDefined();
     expect(document.querySelector('[role="search"]')).toBeNull();
 
-    page.props.palette.sites = [];
-    show();
+    show({ sites: [] });
     expect(document.querySelector('a[href="/sites/create"]')?.textContent).toContain('Create a site');
 
     page.props.teams[0].role = 'viewer';
-    show();
+    show({ sites: [] });
     expect(document.querySelector('a[href="/sites/create"]')).toBeNull();
 });

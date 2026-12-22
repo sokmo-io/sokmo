@@ -1,13 +1,11 @@
-use std::collections::HashMap;
-
 use laravel::inertia::{self, Props, props};
 use laravel::prelude::*;
 use laravel::str::Uuid;
 use serde::Serialize;
 
 use crate::actions::panel_updates;
-use crate::http::resources::{ProjectRef, release_sha};
-use crate::models::{PanelUpdate, Project, Runtime, Server, ServerStatus, Site, SiteStatus, Team, TeamRole, User};
+use crate::http::resources::ProjectRef;
+use crate::models::{PanelUpdate, Project, Team, TeamRole, User};
 use crate::support::first_run::FirstRun;
 use crate::support::status::{FleetCounts, Overall};
 
@@ -47,7 +45,6 @@ impl inertia::Middleware for HandleInertiaRequests {
         let team_id = team.model.id;
         let member = user.clone();
         let projects = Project::for_team(team_id).order_by(Project::name).get().await?;
-        let project_ids: HashMap<_, _> = projects.iter().map(|project| (project.id, project.public_id)).collect();
         let projects: Vec<_> = projects.iter().map(ProjectRef::from).collect();
 
         Ok(props! {
@@ -80,7 +77,6 @@ impl inertia::Middleware for HandleInertiaRequests {
                 Ok::<_, laravel::Error>(Fleet { overall, counts })
             }),
             first_run => inertia::lazy(async move || FirstRun::for_member(&member, &team.join).await),
-            palette => inertia::lazy(async move || Palette::for_team(team_id, &project_ids).await),
         })
     }
 
@@ -125,79 +121,4 @@ struct TeamOption {
 struct Fleet {
     overall: Overall,
     counts: FleetCounts,
-}
-
-/// What the Cmd+K palette can jump to: the current team's sites and servers...
-#[derive(Serialize)]
-struct Palette {
-    sites: Vec<PaletteSite>,
-    servers: Vec<PaletteServer>,
-}
-
-#[derive(Serialize)]
-struct PaletteSite {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    project_id: Option<Uuid>,
-    id: Uuid,
-    name: String,
-    domain: String,
-    runtime: Runtime,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    favicon_url: Option<String>,
-    status: SiteStatus,
-    server_name: String,
-    release_sha: Option<String>,
-}
-
-#[derive(Serialize)]
-struct PaletteServer {
-    id: Uuid,
-    name: String,
-    status: ServerStatus,
-    ip_address: String,
-    ssh_port: i32,
-}
-
-impl Palette {
-    async fn for_team(team_id: u64, projects: &HashMap<u64, Uuid>) -> laravel::Result<Self> {
-        let sites = Site::query()
-            .filter(Site::team_id.eq(team_id))
-            .with((Site::server, Site::favicon_version, Site::current_release))
-            .order_by(Site::domain)
-            .get()
-            .await?
-            .into_iter()
-            .map(|site| PaletteSite {
-                project_id: projects.get(&site.project_id).copied(),
-                runtime: site.runtime,
-                favicon_url: site.favicon_url(),
-                id: site.public_id,
-                release_sha: release_sha(&site),
-                server_name: site.server.name.clone(),
-                name: site.name,
-                domain: site.domain,
-                status: site.status,
-            })
-            .collect();
-        let servers = Server::query()
-            .filter(Server::team_id.eq(team_id))
-            .order_by(Server::name)
-            .get()
-            .await?
-            .into_iter()
-            .map(|server| PaletteServer {
-                id: server.public_id,
-                name: server.name,
-                status: server.status,
-                ip_address: if server.ip_address.is_unspecified() {
-                    String::new()
-                } else {
-                    server.ip_address.to_string()
-                },
-                ssh_port: server.ssh_port,
-            })
-            .collect();
-
-        Ok(Self { sites, servers })
-    }
 }

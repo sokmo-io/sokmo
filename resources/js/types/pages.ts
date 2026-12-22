@@ -114,9 +114,21 @@ export interface OverviewPageProps {
     /** Counts for the project of the filter, or the whole team. */
     counts?: FleetCountsProp | null;
     servers: ServerSummary[];
+    sites: SiteUnit[];
+    /** The last 24 checks of every site lined up by age, oldest first. */
+    check_rounds: CheckRound[];
     diary: DiaryEntry[];
     /** Deploys per day for the last 14 days, oldest first (always 14 entries), for the Overview's bar chart. */
     deploys_per_day: DeployDay[];
+}
+
+/** Each site's newest check, or the one before it, and so on. The times are of the checks that passed. */
+export interface CheckRound {
+    at: Timestamp;
+    p50: number | null;
+    p95: number | null;
+    passed: number;
+    total: number;
 }
 
 /** One day of deploys: `date` is YYYY-MM-DD in the team's time zone. */
@@ -130,6 +142,7 @@ export interface DeployDay {
 export interface ServersIndexPageProps {
     project?: Project | null;
     servers: ServerSummary[];
+    sites: SiteUnit[];
 }
 
 export interface DropletSize {
@@ -401,6 +414,12 @@ export interface SiteEnvironmentPageProps {
 
 export type DeploymentResult = 'running' | 'failed' | 'rolled_back' | 'succeeded';
 
+export interface SiteOption {
+    id: PublicId;
+    name: string;
+    domain: string;
+}
+
 export interface DeploymentsIndexPageProps {
     project?: Project | null;
     /** Running deploys, then waiting ones; only on the first page. */
@@ -411,6 +430,11 @@ export interface DeploymentsIndexPageProps {
     older_page: string | null;
     /** The filters this list was made with. */
     filters: { site: PublicId | null; result: DeploymentResult | null };
+    /** The sites to filter by; empty with `many_sites`, when the field finds them in the search index. */
+    sites: SiteOption[];
+    many_sites: boolean;
+    /** The site of the filter. */
+    site: SiteOption | null;
 }
 
 export interface DeploymentShowPageProps {

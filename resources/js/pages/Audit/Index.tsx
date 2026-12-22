@@ -1,6 +1,6 @@
-import { Link, router, usePage } from '@inertiajs/react';
+import { Link, router, usePage, useRemember } from '@inertiajs/react';
 import { ChevronRight, Search } from '@/components/icons';
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
@@ -10,17 +10,23 @@ import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { control } from '@/components/Field';
 import { FirstRunEmpty, useFirstRun } from '@/components/FirstRun';
 import { Ident } from '@/components/Ident';
+import { NewPill } from '@/components/NewPill';
 import { PageHeader } from '@/components/PageHeader';
 import { Segmented } from '@/components/Segmented';
 import { Time } from '@/components/Time';
 import { Unknown } from '@/components/Unknown';
-import { useNewIds } from '@/hooks/useChanges';
 import { useHotkey, useListNav } from '@/hooks/useHotkeys';
+import { useLeaving } from '@/hooks/useLeaving';
+import { useListMotion } from '@/hooks/useListMotion';
+import { useLiveHold } from '@/hooks/useLiveHold';
+import { useLivePoll } from '@/hooks/useLivePoll';
 import { useQueryParam } from '@/hooks/useQueryParam';
 import { useStuck } from '@/hooks/useStuck';
+import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
 import { calendarDay, dayHeading, dayKey, formatNumber, plural, pluralWord } from '@/lib/format';
 import { ariaKeys } from '@/lib/hotkeys';
+import { mergePages, type Pages } from '@/lib/liveFeed';
 import { aRole } from '@/lib/roles';
 import { type Tone } from '@/lib/status';
 import type { AuditEntry } from '@/types/models';
@@ -366,8 +372,8 @@ const targetPaths: Record<string, string> = {
     status_page: '/status-pages/',
 };
 
-/** Where a row leads: the backend's URL, else its target type and id, else a site of that domain. */
-function linkFor(entry: AuditEntry, domains: Map<string, string>): string | null {
+/** Where a row leads: the backend's URL, else its target type and id. */
+function linkFor(entry: AuditEntry): string | null {
     if (entry.target_url) {
         return entry.target_url;
     }
@@ -380,8 +386,7 @@ function linkFor(entry: AuditEntry, domains: Map<string, string>): string | null
             return `${base}${entry.target_id}`;
         }
     }
-    const site = entry.target ? domains.get(entry.target) : undefined;
-    return site !== undefined ? `/sites/${site}` : null;
+    return null;
 }
 
 const actorWord: Record<string, string> = {
@@ -408,6 +413,7 @@ const DAYS = 14;
 /** Entries per day for the last 14 days, ending today: ok in the cell green, failed or denied in red. */
 function activityDays(days: AuditIndexPageProps['activity']) {
     const data: BarDatum[] = days.map(({ date, total, bad }) => ({
+        id: date,
         label: calendarDay(date),
         detail: dayHeading(`${date}T12:00:00`),
         parts: [
@@ -422,8 +428,38 @@ function activityDays(days: AuditIndexPageProps['activity']) {
     };
 }
 
-export default function AuditIndex({ entries, next_page, activity: counts }: AuditIndexPageProps) {
-    const palette = usePage().props.palette;
+/**
+ * Everything read so far under one address: polls bring the first page again and again, and "Load older" adds
+ * to the end. Remembered with the page, so that going back finds the older entries too.
+ */
+function useDiary(url: string, page: Pages<AuditEntry>): Pages<AuditEntry> {
+    const [kept, keep] = useRemember({ url, ...page }, 'diary');
+    const diary = useMemo(
+        () => (kept.url === url ? mergePages(kept, page) : page),
+        // `kept` is what this made the last time.
+        [url, page.entries, page.next],
+    );
+    useEffect(() => keep({ url, ...diary }), [url, diary]);
+    return diary;
+}
+
+/** Says once what a poll brought: the entry itself, or how many. */
+function useSpokenArrivals(view: string, entries: AuditEntry[]) {
+    const last = useRef({ view, newest: entries[0]?.id });
+    useEffect(() => {
+        const before = last.current;
+        last.current = { view, newest: entries[0]?.id };
+        if (before.view !== view || before.newest === undefined || before.newest === entries[0]?.id) return;
+        const at = entries.findIndex((entry) => entry.id === before.newest);
+        if (at === 1) announce(`${entries[0].actor_name} ${sentence(entries[0])}`);
+        else announce(at === -1 ? 'Many new entries.' : `${formatNumber(at)} new entries.`);
+    }, [view, entries]);
+}
+
+export default function AuditIndex({ entries: page, next_page, activity: counts }: AuditIndexPageProps) {
+    const { url } = usePage();
+    const { entries: known, next } = useDiary(url, { entries: page, next: next_page });
+    useSpokenArrivals(url, known);
     const run = useFirstRun();
     const [actor, setActor] = useState(useQueryParam('actor') ?? 'all');
     const [result, setResult] = useState(useQueryParam('result') ?? 'all');
@@ -463,10 +499,10 @@ export default function AuditIndex({ entries, next_page, activity: counts }: Aud
     }
 
     function loadOlder() {
-        if (!next_page || loading) return;
+        if (!next || loading) return;
         const visit = ++request.current;
         router.get(
-            next_page,
+            next,
             {},
             {
                 only: ['entries', 'next_page'],
@@ -489,15 +525,38 @@ export default function AuditIndex({ entries, next_page, activity: counts }: Aud
         group: 'This page',
     });
 
-    const domains = useMemo(
-        () => new Map((palette?.sites ?? []).map((site) => [site.domain, site.id] as const)),
-        [palette],
-    );
-
     const activity = useMemo(() => activityDays(counts), [counts]);
-    const freshIds = useNewIds(entries.map((entry) => entry.id));
-    const links = entries.map((entry) => linkFor(entry, domains));
+    const leaving = useLeaving();
+    useLivePoll(!loading && !leaving, 15_000, ['entries', 'next_page', 'activity'], 'pause', ['entries']);
+
+    // The live end is the top of the list. Someone who scrolled past it, or picked a row with J and K, is reading.
+    const list = useRef<HTMLDivElement | null>(null);
+    const picked = useRef(-1);
+    function atTop() {
+        const box = list.current;
+        if (!box) return true;
+        const under = Number.parseFloat(getComputedStyle(box).scrollMarginTop) || 0;
+        return picked.current < 0 && box.getBoundingClientRect().top >= under;
+    }
+    const { held, check, release } = useLiveHold(known[0]?.id, true, atTop, url);
+    useEffect(() => {
+        window.addEventListener('scroll', check, { passive: true });
+        return () => window.removeEventListener('scroll', check);
+    }, [check]);
+    const from = held === null ? 0 : known.findIndex((entry) => entry.id === held);
+    // So much is new that the held entry is on a later page: what is on the screen stays until the reader is back.
+    const last = useRef(known);
+    const lost = from === -1 && known.length > 0;
+    const entries = useMemo(() => (lost ? last.current : known.slice(Math.max(from, 0))), [known, from, lost]);
+    useLayoutEffect(() => {
+        last.current = entries;
+    }, [entries]);
+    const waiting = lost ? known.length : Math.max(from, 0);
+
+    const links = entries.map((entry) => linkFor(entry));
     const nav = useListNav(links);
+    picked.current = nav.active;
+    useEffect(check, [nav.active, check]);
 
     const days: Array<{
         key: string;
@@ -517,6 +576,34 @@ export default function AuditIndex({ entries, next_page, activity: counts }: Aud
             });
         }
     });
+
+    // More rows at the end are older ones that someone asked for.
+    // Entries that arrive by themselves are spoken as they come; this counts what a filter or "Load older" shows.
+    const view = `${url} ${entries.at(-1)?.id}`;
+    const shown = useRef({ view, count: entries.length });
+    if (shown.current.view !== view) shown.current = { view, count: entries.length };
+    const counted = shown.current.count;
+
+    const listMotion = useListMotion<HTMLDivElement>(
+        [...days.flatMap((day) => [day.key, ...day.rows.map(({ entry }) => entry.id)]), 'more'],
+        view,
+    );
+    const listRef = useCallback(
+        (element: HTMLDivElement | null) => {
+            list.current = element;
+            listMotion(element);
+        },
+        [listMotion],
+    );
+
+    function showNew() {
+        // Scroll first: the list then moves from where the reader sees it.
+        list.current?.scrollIntoView({ block: 'start', behavior: 'instant' });
+        list.current?.focus({ preventScroll: true });
+        nav.setActive(-1);
+        picked.current = -1;
+        release();
+    }
 
     const filtering = actor !== 'all' || result !== 'all' || query !== '';
 
@@ -621,7 +708,7 @@ export default function AuditIndex({ entries, next_page, activity: counts }: Aud
                             />
                         </div>
                         <p role="status" className="sr-only">
-                            {loading ? 'Loading entries…' : `${plural(entries.length, 'entry', 'entries')} shown.`}
+                            {loading ? 'Loading entries…' : `${plural(counted, 'entry', 'entries')} shown.`}
                         </p>
 
                         {entries.length === 0 ? (
@@ -641,34 +728,67 @@ export default function AuditIndex({ entries, next_page, activity: counts }: Aud
                             </EmptyState>
                         ) : (
                             <Card className="px-2 pb-2">
-                                {days.map((day) => (
-                                    <section key={day.key} aria-labelledby={`day-${day.key}`} className="flex flex-col">
-                                        <DayHeading id={`day-${day.key}`} label={day.label} count={day.rows.length} />
-                                        <ol className="flex flex-col">
-                                            {day.rows.map(({ entry, index }) => (
-                                                <DiaryRow
-                                                    key={entry.id}
-                                                    entry={entry}
-                                                    href={links[index]}
-                                                    open={open.has(entry.id)}
-                                                    fresh={freshIds.has(entry.id)}
-                                                    onToggle={() => toggle(entry.id)}
-                                                    {...nav.rowProps(index)}
-                                                />
-                                            ))}
-                                        </ol>
-                                    </section>
-                                ))}
-                                {next_page && (
-                                    <div className="mt-1 flex items-center gap-3 border-t border-line px-2 pt-3 pb-1">
-                                        <Button variant="default" size="sm" onClick={loadOlder} disabled={loading}>
-                                            Load older
-                                        </Button>
-                                        <span className="num text-[11px] text-fg-subtle">
-                                            {formatNumber(entries.length)} shown
-                                        </span>
+                                {waiting > 0 && (
+                                    <div className="pointer-events-none sticky top-[calc(var(--stuck-top)+2.75rem)] z-20 flex h-0 justify-center">
+                                        <NewPill
+                                            count={waiting}
+                                            more={lost && next !== null}
+                                            noun={pluralWord(waiting, 'entry', 'entries')}
+                                            to="top"
+                                            onClick={showNew}
+                                            className="pointer-events-auto shrink-0"
+                                        />
                                     </div>
                                 )}
+                                <div
+                                    ref={listRef}
+                                    tabIndex={-1}
+                                    className={cn(
+                                        'relative scroll-mt-(--stuck-top) outline-none',
+                                        // The browser would hold on to the old rows when new ones come in above them.
+                                        held === null && '[overflow-anchor:none]',
+                                    )}
+                                >
+                                    {days.map((day) => (
+                                        <section
+                                            key={day.key}
+                                            aria-labelledby={`day-${day.key}`}
+                                            className="flex flex-col"
+                                        >
+                                            <DayHeading
+                                                id={`day-${day.key}`}
+                                                item={day.key}
+                                                label={day.label}
+                                                count={day.rows.length}
+                                            />
+                                            <ol className="flex flex-col">
+                                                {day.rows.map(({ entry, index }) => (
+                                                    <DiaryRow
+                                                        key={entry.id}
+                                                        entry={entry}
+                                                        href={links[index]}
+                                                        open={open.has(entry.id)}
+                                                        onToggle={() => toggle(entry.id)}
+                                                        {...nav.rowProps(index)}
+                                                    />
+                                                ))}
+                                            </ol>
+                                        </section>
+                                    ))}
+                                    {next && !lost && (
+                                        <div
+                                            data-item="more"
+                                            className="mt-1 flex items-center gap-3 border-t border-line px-2 pt-3 pb-1"
+                                        >
+                                            <Button variant="default" size="sm" onClick={loadOlder} disabled={loading}>
+                                                Load older
+                                            </Button>
+                                            <span className="num text-[11px] text-fg-subtle">
+                                                {formatNumber(entries.length)} shown
+                                            </span>
+                                        </div>
+                                    )}
+                                </div>
                             </Card>
                         )}
                     </section>
@@ -678,7 +798,7 @@ export default function AuditIndex({ entries, next_page, activity: counts }: Aud
     );
 }
 
-function DayHeading({ id, label, count }: { id: string; label: string; count: number }) {
+function DayHeading({ id, item, label, count }: { id: string; item: string; label: string; count: number }) {
     const { mark, head, stuck } = useStuck<HTMLHeadingElement>();
     return (
         <>
@@ -686,6 +806,7 @@ function DayHeading({ id, label, count }: { id: string; label: string; count: nu
             <h2
                 ref={head}
                 id={id}
+                data-item={item}
                 className={cn(
                     'sticky top-[var(--stuck-top)] z-10 -mx-2 flex items-center justify-between rounded-t-lg bg-panel px-4 pt-3.5 pb-1.5 transition-shadow duration-150 max-lg:[@media(height<30rem)]:static',
                     stuck && 'shadow-stuck',
@@ -700,8 +821,6 @@ function DayHeading({ id, label, count }: { id: string; label: string; count: nu
 
 interface DiaryRowProps {
     entry: AuditEntry;
-    /** Arrived since the page opened: slides in. */
-    fresh?: boolean;
     href: string | null;
     open: boolean;
     onToggle: () => void;
@@ -717,7 +836,7 @@ const resultChip: Partial<Record<Tone, string>> = {
     info: 'bg-info-muted text-info-fg',
 };
 
-function DiaryRow({ entry, href, open, onToggle, fresh, ...keys }: DiaryRowProps) {
+function DiaryRow({ entry, href, open, onToggle, ...keys }: DiaryRowProps) {
     const kind = resultKind(entry.result);
     const tone = resultTone(entry.result);
     const expandable = kind === 'denied' || kind === 'failed';
@@ -731,7 +850,7 @@ function DiaryRow({ entry, href, open, onToggle, fresh, ...keys }: DiaryRowProps
     );
 
     return (
-        <li {...keys} className={cn('kbd-row relative rounded-md', fresh && 'ui-new-row')}>
+        <li {...keys} data-item={entry.id} className="kbd-row relative rounded-md">
             <div className="ui-lift grid grid-cols-[28px_minmax(0,1fr)_auto] items-start gap-x-[11px] rounded-md px-2 py-[9px] hover:bg-hover">
                 <DiaryChip entry={{ actor_type: entry.actor_type, text }} />
                 <div className="min-w-0">

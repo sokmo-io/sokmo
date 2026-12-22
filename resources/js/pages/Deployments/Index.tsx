@@ -1,5 +1,5 @@
 import { Link, router, usePage } from '@inertiajs/react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 
 import { StatusPill } from '@/components/Badge';
 import { Button } from '@/components/Button';
@@ -15,11 +15,13 @@ import { PageHeader } from '@/components/PageHeader';
 import { ProjectFilter } from '@/components/ProjectFilter';
 import { releaseLook } from '@/components/Release';
 import { Segmented } from '@/components/Segmented';
+import { SitePicker } from '@/components/SitePicker';
 import { SiteMark } from '@/components/SiteMark';
 import { Time } from '@/components/Time';
 import { Unknown } from '@/components/Unknown';
 import { useChangedKeys } from '@/hooks/useChanges';
 import { useListNav } from '@/hooks/useHotkeys';
+import { useLeaving } from '@/hooks/useLeaving';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { useNow } from '@/hooks/useNow';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -27,10 +29,10 @@ import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
 import { buildStep } from '@/lib/firstRun';
 import { formatDuration, formatNumber, plural } from '@/lib/format';
+import { loadsSearchIndex, useSearchIndex } from '@/lib/searchIndex';
 import { byWhom, deploymentLook } from '@/lib/status';
 import type { ListedDeployment } from '@/types/models';
-import type { DeploymentResult, DeploymentsIndexPageProps } from '@/types/pages';
-import type { PaletteSite } from '@/types/shared';
+import type { DeploymentResult, DeploymentsIndexPageProps, SiteOption } from '@/types/pages';
 
 type Filters = DeploymentsIndexPageProps['filters'];
 
@@ -43,42 +45,35 @@ const results: Array<{ value: DeploymentResult | 'all'; label: string }> = [
 ];
 
 const noFilters: Filters = { site: null, result: null };
-const listProps = ['project', 'active', 'deployments', 'newer_page', 'older_page', 'filters'];
+const listProps = [
+    'project',
+    'active',
+    'deployments',
+    'newer_page',
+    'older_page',
+    'filters',
+    'sites',
+    'many_sites',
+    'site',
+];
 
 /** Two sites on different servers may share a name; then the domain tells them apart. */
-function siteOption(site: PaletteSite, sites: PaletteSite[]): string {
+function siteOption(site: SiteOption, sites: SiteOption[]): string {
     return sites.some((other) => other.id !== site.id && other.name === site.name)
         ? `${site.name} (${site.domain})`
         : site.name;
 }
 
 export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
-    const { active, deployments, newer_page, older_page, filters, project } = props;
-    const { url, props: shared } = usePage();
-    const sites = (shared.palette?.sites ?? []).filter(
-        (site) => !project || site.project_id === project.id || site.id === filters.site,
-    );
+    const { active, deployments, newer_page, older_page, filters, sites, many_sites, project } = props;
+    const { url } = usePage();
     const { manage, deploy } = usePermissions();
     const [wanted, setWanted] = useState<Filters | null>(null);
-    const [leaving, setLeaving] = useState(false);
+    const leaving = useLeaving();
     const run = useFirstRun();
     const shown = wanted ?? filters;
+    const found = useSearchIndex().index?.sites.find((site) => site.id === shown.site);
 
-    // A poll that answers after a filter or page change would put the old list back.
-    useEffect(() => {
-        const offStart = router.on('start', ({ detail: { visit } }) => {
-            if (visit.async) return;
-            setLeaving(true);
-            router.cancelAll({ sync: false, prefetch: false });
-        });
-        const offFinish = router.on('finish', ({ detail: { visit } }) => {
-            if (!visit.async) setLeaving(false);
-        });
-        return () => {
-            offStart();
-            offFinish();
-        };
-    }, []);
     useLivePoll(active.length > 0 && !leaving, 3000, [...listProps, 'fleet'], 'pause');
 
     function filter(next: Filters) {
@@ -103,11 +98,18 @@ export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
 
     const filtering = filters.site !== null || filters.result !== null;
     const count = active.length + deployments.length;
-    const target = sites.length === 1 ? sites[0] : sites.find((site) => site.id === shown.site);
-    const deployButton = deploy && sites.length > 0 && (
+    // The picker fills in the name of a site that was just picked.
+    const target =
+        sites.length === 1
+            ? sites[0]
+            : [...sites, ...(props.site ? [props.site] : []), ...(found ? [found] : [])].find(
+                  (site) => site.id === shown.site,
+              );
+    const deployButton = deploy && (many_sites || sites.length > 0) && (
         <Button
             icon="rocket"
             aria-haspopup="dialog"
+            {...(!target && loadsSearchIndex)}
             onClick={() => (target ? previewDeploy(target.id) : openPalette('deploy '))}
         >
             {target ? `Deploy ${target.name}` : 'Deploy a site'}
@@ -123,7 +125,7 @@ export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
                     <FirstRunEmpty run={run} art="deploys" title="No deploys yet">
                         Every deploy will show here.
                     </FirstRunEmpty>
-                ) : sites.length === 0 ? (
+                ) : sites.length === 0 && !many_sites ? (
                     <EmptyState
                         art="deploys"
                         title="No deploys yet"
@@ -154,6 +156,14 @@ export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
 
             <div role="search" aria-label="Filter deploys" className="flex flex-wrap items-center gap-2">
                 <ProjectFilter project={project} className="self-center" />
+                {many_sites && (
+                    <SitePicker
+                        site={target ?? null}
+                        among={({ id, project_id }) => !project || project_id === project.id || id === filters.site}
+                        onPick={(site) => filter({ ...shown, site })}
+                        className="w-full sm:w-64"
+                    />
+                )}
                 {sites.length > 1 && (
                     <label className="flex min-w-0 max-sm:w-full">
                         <span className="sr-only">Site</span>
@@ -296,8 +306,7 @@ interface DeployRowProps {
 /** A row on a wide screen; on a phone the same parts stack into a card. */
 function DeployRow({ deployment, changed, ...keys }: DeployRowProps) {
     const { site } = deployment;
-    const { state, word, tone } = releaseLook(deployment, deployment.serving);
-    const [status, note] = word.split(' · ');
+    const { state, word, note, tone } = releaseLook(deployment, deployment.serving);
     return (
         <Row
             {...keys}
@@ -334,7 +343,7 @@ function DeployRow({ deployment, changed, ...keys }: DeployRowProps) {
                 </small>
             </Cell>
             <Cell className="flex flex-col items-start gap-0.5 @max-[50rem]:col-start-2 @max-[50rem]:row-start-1 @max-[50rem]:items-end">
-                <StatusPill tone={tone}>{status}</StatusPill>
+                <StatusPill tone={tone}>{word}</StatusPill>
                 {note && <span className="px-2 text-[11px] text-danger-fg">{note}</span>}
             </Cell>
             <Cell className="num text-[11px] text-fg-muted @max-[50rem]:row-start-3 @min-[50rem]:text-right">

@@ -29,6 +29,9 @@ const props = vi.hoisted(() => ({
         sites_deploying: 0,
         sites_up: 0,
         sites_waiting: 0,
+        servers_total: 0,
+        servers_waiting: 0,
+        servers_unreachable: 0,
         servers_failed: 0,
         servers_provisioning: 0,
     },
@@ -39,6 +42,9 @@ const props = vi.hoisted(() => ({
             sites_deploying: 0,
             sites_up: 0,
             sites_waiting: 0,
+            servers_total: 0,
+            servers_waiting: 0,
+            servers_unreachable: 0,
             servers_failed: 0,
             servers_provisioning: 0,
         },
@@ -80,11 +86,12 @@ const servers: ServerSummary[] = Array.from({ length: 7 }, (_, i) => ({
     provider: 'custom',
     role: 'app_database',
     provision_step: 0,
-    sites: [],
 }));
 const overview = (
     <Overview
         servers={servers}
+        sites={[]}
+        check_rounds={[]}
         diary={[]}
         deploys_per_day={[]}
         summary={{
@@ -149,7 +156,7 @@ it('shows nothing about projects to a small team', () => {
         root.render(
             <>
                 {add}
-                <Servers servers={servers} />
+                <Servers servers={servers} sites={[]} />
                 <Sites sites={sites.slice(0, 3)} />
                 {overview}
             </>,
@@ -160,7 +167,7 @@ it('shows nothing about projects to a small team', () => {
 });
 
 it('takes the six most urgent before grouping on the overview and groups all servers on Servers', () => {
-    for (const page of [overview, <Servers key="all" servers={servers} />]) {
+    for (const page of [overview, <Servers key="all" servers={servers} sites={[]} />]) {
         act(() => root.render(page));
         const section = document.querySelector('[aria-labelledby="servers-title"]')!;
         expect(
@@ -172,7 +179,7 @@ it('takes the six most urgent before grouping on the overview and groups all ser
         expect(!!section.querySelector('[href="/servers/5"]')).toBe(page !== overview);
     }
     const shop = { id: '1', name: 'Shop' };
-    act(() => root.render(<Servers project={shop} servers={servers.filter((s) => s.project_id === '1')} />));
+    act(() => root.render(<Servers project={shop} servers={servers.filter((s) => s.project_id === '1')} sites={[]} />));
     expect(Array.from(document.querySelectorAll('h3'), (h) => h.textContent)).not.toContain('Shop');
     expect(document.querySelector('[data-project-filter]')?.textContent).toContain('Shop');
 });

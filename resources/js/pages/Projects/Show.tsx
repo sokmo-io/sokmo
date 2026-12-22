@@ -134,11 +134,14 @@ export default function ProjectShow(props: ProjectShowPageProps) {
                             ? {
                                   label: 'Switch to another project',
                                   placeholder: 'Find a project',
-                                  items: projects.map(({ id, name }) => ({
-                                      label: name,
-                                      href: `/projects/${id}`,
-                                      current: id === project.id,
-                                  })),
+                                  find: (query) =>
+                                      projects
+                                          .filter(({ name }) => name.toLowerCase().includes(query.trim().toLowerCase()))
+                                          .map(({ id, name }) => ({
+                                              label: name,
+                                              href: `/projects/${id}`,
+                                              current: id === project.id,
+                                          })),
                               }
                             : undefined,
                     },

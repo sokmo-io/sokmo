@@ -18,8 +18,8 @@ use crate::http::handlers::{
 };
 use crate::models::{
     ActorType, AuditLog, Backup, BackupStatus, ConnectToken, Deployment, DeploymentStatus, Droplet, DropletState,
-    GitHubApp, HealthCheck, PULSE_STRIP_LENGTH, Project, Provider, Runtime, Server, ServerMetric, ServerRole,
-    ServerStatus, SetupStatus, Site, SiteStatus, TeamRole, short_sha,
+    GitHubApp, HealthCheck, Project, Provider, Runtime, Server, ServerMetric, ServerRole, ServerStatus, SetupStatus,
+    Site, SiteStatus, TeamRole, short_sha,
 };
 use crate::support::counted;
 
@@ -140,7 +140,6 @@ pub struct ServerCard {
     pub agent_version: Option<String>,
     /// The agent is out of date or its settings are not applied (the server page says why).
     pub agent_needs_attention: bool,
-    pub sites: Vec<SiteCard>,
 }
 
 /// A site whose database lives on another server.
@@ -310,6 +309,7 @@ impl From<ServerMetric> for MetricsSnapshot {
 #[derive(Serialize)]
 pub struct SiteCard {
     pub id: Uuid,
+    pub server_id: Uuid,
     pub name: String,
     pub domain: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -324,11 +324,11 @@ pub struct SiteCard {
     /// When the deploy in `note` shipped; the page says how long ago that is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deployed_at: Option<Timestamp>,
-    /// The last [`PULSE_STRIP_LENGTH`] health checks, oldest first.
-    pub pulse: Vec<PulseCheck>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<Timestamp>,
 }
 
-/// One health check, for a pulse strip or the site page's chart.
+/// One health check, for the site page's chart.
 #[derive(Serialize)]
 pub struct PulseCheck {
     pub status_code: i32,
@@ -346,22 +346,6 @@ impl From<&HealthCheck> for PulseCheck {
             checked_at: check.checked_at,
         }
     }
-}
-
-/// The site's last [`PULSE_STRIP_LENGTH`] checks, per site in one query: eager loads limit per
-/// parent. Read them with [`pulse_strip`].
-pub fn recent_checks() -> impl IntoEager<Site> {
-    Site::health_checks.query(|checks| {
-        checks
-            .order_by(HealthCheck::checked_at.desc())
-            .order_by(HealthCheck::id.desc())
-            .limit(PULSE_STRIP_LENGTH)
-    })
-}
-
-/// The checks [`recent_checks`] loaded, oldest first.
-pub fn pulse_strip(site: &Site) -> Vec<PulseCheck> {
-    site.health_checks.iter().rev().map(PulseCheck::from).collect()
 }
 
 /// A site as the site, environment and deployment pages show it...
@@ -488,25 +472,13 @@ impl From<&Site> for SiteDetail {
 }
 
 impl ServerCard {
-    /// These servers of the team with their sites, as the overview and the servers page show them.
-    /// With `project_id`, only the sites of that project.
-    pub async fn load(
-        team_id: u64,
-        servers: Builder<Server>,
-        project_id: Option<u64>,
-    ) -> laravel::Result<Vec<ServerCard>> {
+    /// These servers of the team, as the overview and the servers page show them. Their sites are
+    /// [`SiteCard`]s of their own, so that a page can ask for the sites that changed.
+    pub async fn load(team_id: u64, servers: Builder<Server>) -> laravel::Result<Vec<ServerCard>> {
         let servers = servers
             .with(Server::project)
             .order_by(Server::name)
             .order_by(Server::id)
-            .with(
-                Server::sites
-                    .query(move |sites| match project_id {
-                        Some(id) => sites.filter(Site::project_id.eq(id)).order_by(Site::domain),
-                        None => sites.order_by(Site::domain),
-                    })
-                    .with(SiteCard::relations()),
-            )
             .with(Server::hosted_databases.query(|sites| sites.filter(Site::team_id.eq(team_id)).order_by(Site::name)))
             .with(Server::latest_metric)
             .get()
@@ -543,7 +515,6 @@ impl ServerCard {
     }
 
     fn new(server: Server, command_expires_at: Option<Timestamp>, droplet_state: Option<DropletState>) -> Self {
-        let sites = server.sites.iter().map(SiteCard::from).collect();
         let hosted: Option<Vec<_>> = (server.role == ServerRole::Database).then(|| {
             server
                 .hosted_databases
@@ -592,21 +563,24 @@ impl ServerCard {
                 .then(|| server.agent_version.clone())
                 .flatten(),
             agent_needs_attention: server.ssh_user == sokmo_engine::agent::USER && server.agent_update_error.is_some(),
-            sites,
         }
     }
 }
 
 impl SiteCard {
-    /// What a site card reads besides the site's own columns...
-    pub fn relations() -> impl IntoEager<Site> {
-        (
-            Site::favicon_version,
-            Site::current_release,
-            Site::latest_check,
-            Site::latest_deployment.with(Deployment::release),
-            recent_checks(),
-        )
+    pub async fn list(sites: db::Builder<Site>) -> laravel::Result<Vec<Self>> {
+        let sites = sites
+            .order_by(Site::domain)
+            .with((
+                Site::server,
+                Site::favicon_version,
+                Site::current_release,
+                Site::latest_check,
+                Site::latest_deployment.with(Deployment::release),
+            ))
+            .get()
+            .await?;
+        Ok(sites.iter().map(Self::from).collect())
     }
 }
 
@@ -615,6 +589,7 @@ impl From<&Site> for SiteCard {
         Self {
             favicon_url: site.favicon_url(),
             id: site.public_id,
+            server_id: site.server.public_id,
             name: site.name.clone(),
             domain: site.domain.clone(),
             runtime: site.runtime,
@@ -627,7 +602,7 @@ impl From<&Site> for SiteCard {
                 .as_ref()
                 .filter(|deployment| deployment.status == DeploymentStatus::Succeeded)
                 .map(|deployment| deployment.created_at),
-            pulse: pulse_strip(site),
+            checked_at: site.latest_check.as_ref().map(|check| check.checked_at),
         }
     }
 }
@@ -871,8 +846,38 @@ impl AuditTarget {
                 target_url,
             });
         }
+        Self::link_to_sites(team_id, entries, &mut resolved).await?;
 
         Ok(resolved)
+    }
+
+    /// An entry whose own record is gone, such as an old deploy, still leads to the site it names.
+    async fn link_to_sites(team_id: u64, entries: &[AuditLog], resolved: &mut [Self]) -> laravel::Result<()> {
+        let domains: Vec<&str> = entries
+            .iter()
+            .zip(&*resolved)
+            .filter(|(_, target)| target.target_url.is_none())
+            .map(|(entry, _)| entry.target.as_str())
+            .collect();
+        if domains.is_empty() {
+            return Ok(());
+        }
+        let sites: HashMap<String, Uuid> = Site::query()
+            .filter(Site::team_id.eq(team_id) & Site::domain.is_in(domains))
+            .get()
+            .await?
+            .into_iter()
+            .map(|site| (site.domain, site.public_id))
+            .collect();
+        for (entry, target) in entries.iter().zip(resolved) {
+            if target.target_url.is_none() {
+                target.target_url = match sites.get(&entry.target) {
+                    Some(site) => url_for(TargetKind::Site, Some(*site))?,
+                    None => None,
+                };
+            }
+        }
+        Ok(())
     }
 }
 

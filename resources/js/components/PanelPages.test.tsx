@@ -433,9 +433,10 @@ it('restores the selected deploy history on Overview', () => {
                     ip_address: '192.0.2.1',
                     size_label: null,
                     provision_step: 8,
-                    sites: [listedSite],
                 },
             ]}
+            sites={[{ ...listedSite, server_id: 'web' }]}
+            check_rounds={[]}
             diary={[]}
             summary={{
                 sites_up: 1,
@@ -797,13 +798,14 @@ it('shows saved server alerts in Needs a look and on the server card', () => {
         ip_address: '',
         size_label: null,
         provision_step: 8,
-        sites: [listedSite],
         open_alerts: ['Memory', 'Disk'],
     };
     act(() =>
         root.render(
             <Overview
                 servers={[server]}
+                sites={[{ ...listedSite, server_id: 'web' }]}
+                check_rounds={[]}
                 diary={[]}
                 summary={{
                     sites_up: 1,

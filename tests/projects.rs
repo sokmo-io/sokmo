@@ -599,7 +599,8 @@ async fn the_address_filters_pages_by_the_sites_own_project(app: Application) ->
         .equals("counts.sites_down", 0)
         .equals("fleet.counts.sites_down", 1)
         .has_count("servers", 1)
-        .has_count("servers.0.sites", 1);
+        .equals("sites_total", 1)
+        .has_count("sites", 1);
     // Default's own server, and the one that also runs a site of it.
     get(format!("/?project={}", default.public_id))
         .await
@@ -612,7 +613,8 @@ async fn the_address_filters_pages_by_the_sites_own_project(app: Application) ->
         .assert_inertia()
         .has_count("servers", 1)
         .equals("servers.0.id", web.public_id)
-        .has_count("servers.0.sites", 2);
+        .equals("sites_total", 2)
+        .has_count("sites", 2);
     get(format!("/sites?project={shop_id}"))
         .await
         .assert_inertia()

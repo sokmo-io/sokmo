@@ -5,9 +5,10 @@ use laravel::task;
 use laravel::time::{Dates, Timestamp, ZonedDateTime};
 use serde::Serialize;
 
-use crate::http::daily;
+use crate::http::changes::Changes;
 use crate::http::handlers::projects::ProjectFilter;
-use crate::http::resources::{DiaryEntry, ProjectRef, ServerCard};
+use crate::http::resources::{DiaryEntry, ProjectRef, ServerCard, SiteCard};
+use crate::http::{checks, daily};
 use crate::models::{AuditLog, Deployment, DeploymentStatus, HealthCheck, Project, Server, Site, Team, User};
 use crate::support::status::FleetCounts;
 
@@ -34,14 +35,13 @@ pub async fn show(
     let team = Team::current(&user).await?;
     let project = Project::chosen(team.id, filter.project).await?;
     let project_id = project.as_ref().map(|project| project.id);
+    let changes = Changes::asked_by(&request);
 
     let now = daily::local_now(&request);
-    let (servers, counts, entries, deploys_per_day) = task::try_join!(
-        Box::pin(ServerCard::load(
-            team.id,
-            Server::serving_project(team.id, project_id),
-            project_id
-        )),
+    let (servers, sites, site_ids, counts, entries, deploys_per_day) = task::try_join!(
+        Box::pin(ServerCard::load(team.id, Server::serving_project(team.id, project_id))),
+        Box::pin(SiteCard::list(changes.of(Site::in_project(team.id, project_id)))),
+        Site::in_project(team.id, project_id).pluck(Site::id),
         FleetCounts::for_project(team.id, project_id),
         AuditLog::query()
             .filter(AuditLog::team_id.eq(team.id))
@@ -61,11 +61,23 @@ pub async fn show(
     } else {
         None
     };
+    let sites_total = if changes.is_partial() {
+        site_ids.len()
+    } else {
+        sites.len()
+    };
     head::merge(Head::new().title("Overview"));
 
     Ok(inertia::render(
         "Overview",
-        props! { summary, counts, project_overall, servers, diary, deploys_per_day, project => project.as_ref().map(ProjectRef::from) },
+        props! {
+            project => project.as_ref().map(ProjectRef::from),
+            summary, counts, project_overall, servers, diary, deploys_per_day,
+            sites => changes.prop(sites),
+            sites_total,
+            read_at => changes.read_at,
+            check_rounds => inertia::lazy(async move || checks::rounds(&site_ids).await),
+        },
     ))
 }
 
