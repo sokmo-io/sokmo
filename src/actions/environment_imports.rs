@@ -1,0 +1,196 @@
+//! A whole `.env`, pasted in one go. The browser reads the text; the panel says what would change
+//! and saves the chosen keys as one update. Neither answer holds a value.
+
+use laravel::validation::invalid;
+use serde::Serialize;
+
+use super::environments::{self, UpdateEnvironment};
+use crate::models::{SetupStatus, Site, User, environment_key};
+
+#[laravel::input]
+pub struct PastedKey {
+    #[validate(required, max_length(128), regex(r"\A[A-Z_][A-Z0-9_]*\z").message("Use capital letters, digits and underscores, like ORDER_EXPORT_BUCKET."))]
+    pub key: String,
+    #[validate(required, max_length(4096), not_regex(r"[\x00\x0B\x0C\r\x{85}\x{2028}\x{2029}]").message("This value has a character that .env can’t hold."))]
+    pub value: String,
+    /// Whether the app fills in `${OTHER_KEY}`. Every other `$` is just a dollar sign.
+    #[serde(default)]
+    pub expand: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Difference {
+    New,
+    Changed,
+    Same,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Comparison {
+    pub key: String,
+    pub state: Difference,
+    /// Why the site is probably better off without this one. The person can still take it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hold: Option<&'static str>,
+}
+
+pub fn compare(site: &Site, pasted: &[PastedKey]) -> Vec<Comparison> {
+    // Setup adds these to a new site, so the paste is compared with what the site will have.
+    let coming = if site.setup_status == SetupStatus::Ok {
+        Vec::new()
+    } else {
+        environments::baseline(site, None)
+    };
+    pasted
+        .iter()
+        .map(|entry| {
+            let key = entry.key.as_str();
+            let same = environments::contents(site)
+                .lines()
+                .find(|line| environment_key(line) == Some(key))
+                .and_then(|line| line.split_once('='))
+                .map(|(_, raw)| entry.is(raw))
+                .or_else(|| {
+                    let (_, value) = coming.iter().find(|(name, _)| *name == key)?;
+                    Some(*value == entry.value)
+                });
+            let own_database = key == "DATABASE_URL" && site.database != "none";
+            // The first deploy makes this key on the server, where the panel may not have seen it.
+            let own_key = key == "APP_KEY" && site.current_release_id.is_some();
+            let state = match same {
+                Some(true) => Difference::Same,
+                Some(false) => Difference::Changed,
+                None if own_database || own_key => Difference::Changed,
+                None => Difference::New,
+            };
+            let hold = match key {
+                "SERVER_HOST" | "SERVER_PORT" => Some("Sokmo sets this itself and ignores the one in .env."),
+                _ if state != Difference::Changed => None,
+                "DATABASE_URL" if own_database => Some("Sokmo sets this for the site’s own database."),
+                "APP_KEY" => Some("With another key, the app can’t read what it encrypted before."),
+                "APP_ENV" | "APP_DEBUG" | "APP_URL" => Some("The site’s own value fits a live site."),
+                _ => None,
+            };
+            Comparison {
+                key: entry.key.clone(),
+                state,
+                hold: hold.filter(|_| state != Difference::Same),
+            }
+        })
+        .collect()
+}
+
+/// Saves the keys that differ, as one update with one restart. Returns how many there were.
+pub async fn save(user: &User, site: &Site, pasted: &[PastedKey], restart: bool) -> laravel::Result<(Site, usize)> {
+    let mut changes: Vec<UpdateEnvironment> = Vec::new();
+    for (entry, comparison) in pasted.iter().zip(compare(site, pasted)) {
+        if changes.iter().any(|change| change.key == entry.key) {
+            invalid!(entries => format!("{} is in the list twice.", entry.key));
+        }
+        // A key that setup only will add is saved too: the person chose it.
+        let kept = comparison.state == Difference::Same && site.setup_status == SetupStatus::Ok;
+        if !kept {
+            changes.push(entry.change(restart));
+        }
+    }
+    if changes.is_empty() {
+        invalid!(entries => "Every key already has this value. There is nothing to save.");
+    }
+    let saved = Box::pin(environments::save(user, site, &changes)).await?;
+    Ok((saved, changes.len()))
+}
+
+impl PastedKey {
+    fn change(&self, restart: bool) -> UpdateEnvironment {
+        UpdateEnvironment {
+            key: self.key.clone(),
+            value: Some(self.value.clone()),
+            kind: None,
+            remove: false,
+            restart,
+            written: Some(self.written()),
+        }
+    }
+
+    /// Whether the site's `.env` already gives the app this value.
+    fn is(&self, raw: &str) -> bool {
+        raw == self.written()
+            || (!self.value.contains(['$', '\\', '\'', '\n']) && environments::unquote(raw) == self.value)
+    }
+
+    /// The value as dotenvy (Rust) and godotenv (Go) both read it back, on one line.
+    fn written(&self) -> String {
+        let bare = |byte: u8| byte.is_ascii_alphanumeric() || b"_-./:,=+@%".contains(&byte);
+        if self.value.bytes().all(bare) {
+            return self.value.clone();
+        }
+        let mut written = String::from("\"");
+        for (at, letter) in self.value.char_indices() {
+            match letter {
+                '\n' => written.push_str("\\n"),
+                '$' if self.expand && starts_with_reference(&self.value[at..]) => written.push('$'),
+                '"' | '\\' | '$' => written.extend(['\\', letter]),
+                _ => written.push(letter),
+            }
+        }
+        written.push('"');
+        written
+    }
+}
+
+/// `${NAME}`. Bare `$NAME` is not one: the two loaders end the name at different letters.
+fn starts_with_reference(text: &str) -> bool {
+    text.strip_prefix("${")
+        .and_then(|rest| rest.split_once('}'))
+        .is_some_and(|(name, _)| {
+            !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pasted(value: &str, expand: bool) -> PastedKey {
+        PastedKey {
+            key: "NAME".to_owned(),
+            value: value.to_owned(),
+            expand,
+        }
+    }
+
+    #[test]
+    fn a_pasted_value_stays_on_one_line_and_reads_back_whole() {
+        for value in [
+            "plain",
+            "two words",
+            "pa$$word",
+            "${NOT_A_REFERENCE}",
+            r#"it's "quoted" \ and \n"#,
+            "a#b",
+            "-----BEGIN KEY-----\nabc+/=\n-----END KEY-----",
+        ] {
+            let written = pasted(value, false).written();
+            assert!(!written.contains('\n'), "{written}");
+            assert_eq!(environments::unquote(&written), value);
+        }
+    }
+
+    #[test]
+    fn only_a_wanted_reference_keeps_its_dollar_sign() {
+        assert_eq!(pasted("${APP_NAME} for $5", true).written(), r#""${APP_NAME} for \$5""#);
+        assert_eq!(pasted("${APP_NAME}", false).written(), r#""\${APP_NAME}""#);
+        assert_eq!(pasted("${", true).written(), r#""\${""#);
+    }
+
+    #[test]
+    fn a_value_written_another_way_is_still_the_same() {
+        assert!(pasted("two words", false).is(r#""two words""#));
+        assert!(pasted("a@b", false).is("a@b"));
+        assert!(pasted("a!b", false).is("a!b"));
+        // Unquoted, the app would read something else than a dollar sign here.
+        assert!(!pasted("pa$word", false).is("pa$word"));
+        assert!(!pasted("other", false).is("two"));
+    }
+}

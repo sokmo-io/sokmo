@@ -96,7 +96,9 @@ it('opens with the detected provider and submits the selected correction', () =>
     }
 });
 it('offers optional provider logos, an optional name, and PostgreSQL 18 in Advanced', () => {
-    const html = renderToStaticMarkup(<Create postgres_default={18} postgres_versions={[19, 18, 17]} />);
+    const html = renderToStaticMarkup(
+        <Create missing_address={null} postgres_default={18} postgres_versions={[19, 18, 17]} />,
+    );
     expect(html.match(/name="provider"/g)).toHaveLength(12);
     expect(html.match(/name="role"/g)).toHaveLength(3);
     expect(html.match(/checked=""/g)).toHaveLength(1);
@@ -114,7 +116,9 @@ it('changes the installation summary and PostgreSQL control with the selected ro
     const container = document.body.appendChild(document.createElement('div'));
     const root = createRoot(container);
     try {
-        act(() => root.render(<Create postgres_default={18} postgres_versions={[19, 18, 17]} />));
+        act(() =>
+            root.render(<Create missing_address={null} postgres_default={18} postgres_versions={[19, 18, 17]} />),
+        );
         const choose = (role: string) => {
             const input = container.querySelector<HTMLInputElement>(`input[name="role"][value="${role}"]`)!;
             act(() => input.click());

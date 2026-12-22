@@ -110,7 +110,7 @@ const overview = (
         summary={{ sites: { ...states, up: 14 }, servers: { total: 7, waiting: 0, unreachable: 0, failed: 0 } }}
     />
 );
-const add = <Create postgres_default={18} postgres_versions={[18]} />;
+const add = <Create missing_address={null} postgres_default={18} postgres_versions={[18]} />;
 
 const text = () => document.body.textContent ?? '';
 const button = (label: string) =>

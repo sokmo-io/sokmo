@@ -147,7 +147,7 @@ async fn a_rejected_caddy_block_fails_the_setup_with_the_reason(app: Application
 #[laravel::test]
 async fn a_site_on_a_provisioning_server_waits(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);
-    let site = Site::factory().create().await?;
+    let site = Site::factory().create().setup_status(SetupStatus::Pending).await?;
     let mut server = Server::find_or_fail(site.server_id).await?;
     update!(server {
         status: ServerStatus::Provisioning
@@ -217,7 +217,11 @@ async fn a_site_that_is_not_set_up_gets_its_env_from_the_setup(app: Application)
     let runner = support::FakeRemote::new().install(&app);
     let queue = laravel::queue::fake();
     let (owner, team) = support::owner().await?;
-    let site = Site::factory().recycle(&team).create().await?;
+    let site = Site::factory()
+        .recycle(&team)
+        .create()
+        .setup_status(SetupStatus::Pending)
+        .await?;
     app.post(format!("/sites/{}/environment", site.public_id))
         .acting_as(&owner)
         .form([("key", "REGION"), ("value", "west")])

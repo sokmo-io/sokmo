@@ -407,11 +407,14 @@ it('shows a stopped scheduler with its last run and opens its log', () => {
         checked_at: new Date().toISOString(),
         stopped_at: null,
     } as const;
-    act(() => root.render(<Show {...props} daemons={[scheduler]} />));
+    const live = { ...props.site, release_id: 1 };
+    act(() => root.render(<Show {...props} site={live} daemons={[scheduler]} />));
     expect(document.body.textContent).toContain('Last seen running 3\u00a0min ago');
     expect(document.body.textContent).not.toContain('Open the log');
 
-    act(() => root.render(<Show {...props} daemons={[{ ...scheduler, stopped_at: scheduler.checked_at }]} />));
+    act(() =>
+        root.render(<Show {...props} site={live} daemons={[{ ...scheduler, stopped_at: scheduler.checked_at }]} />),
+    );
     expect(document.body.textContent).toContain('Not running');
     expect(document.body.textContent).toContain('Scheduled tasks are not running. Last run 3\u00a0min ago');
     click('Open the log');

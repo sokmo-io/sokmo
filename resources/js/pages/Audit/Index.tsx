@@ -214,6 +214,7 @@ const verbs: Record<string, Verb> = {
     'environment.push': verb('pushed the environment to', 'push the environment to'),
     get_env: verb('revealed a Config value on', 'reveal a Config value on'),
     'environment.reveal': verb('revealed a Config value on', 'reveal a Config value on'),
+    'environment.show': verb('made settings readable on', 'make settings readable on'),
     'server.connect.create': verb('made an install command for', 'make an install command for'),
     create_connect_command: verb('made an install command for', 'make an install command for'),
     'server.connect.confirm': verb('confirmed the address of', 'confirm the address of'),
@@ -341,6 +342,9 @@ function sentence(entry: AuditEntry): string {
     }
     if ((entry.action === 'environment.reveal' || entry.action === 'get_env') && entry.result === 'succeeded') {
         return `revealed ${entry.meta?.key ?? 'a Config value'} on ${target}${over}.`;
+    }
+    if (entry.action === 'environment.show') {
+        return `made ${entry.meta?.key ?? 'a setting'} readable on ${target}.`;
     }
     if (entry.action === 'storage.attach' && entry.meta?.site) {
         return `attached the storage connection ${target} to ${entry.meta.site}.`;

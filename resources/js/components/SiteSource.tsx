@@ -31,7 +31,7 @@ export interface Detection {
     workflow: boolean | null;
 }
 
-interface Answer {
+export interface Answer {
     addresses: string[];
     status: 'matches' | 'elsewhere' | 'missing';
     name: string;
@@ -243,10 +243,10 @@ export function DnsHelp({
         window.addEventListener('focus', retry);
         return () => window.removeEventListener('focus', retry);
     }, [query, retry]);
-    if (!server) return null;
+    if (!server) return <p className="text-xs text-fg-muted">Pick a server to see the DNS record to add.</p>;
     return (
         <div className="flex flex-col items-start gap-2 text-xs text-fg-muted">
-            <div role="status" className="w-full [overflow-wrap:anywhere]">
+            <div role="status" className="w-full [overflow-wrap:anywhere] empty:hidden">
                 {loading && !data && 'Checking DNS…'}
                 {error && (
                     <>
@@ -256,7 +256,8 @@ export function DnsHelp({
                 )}
                 {data && <DnsAnswer answer={data} />}
             </div>
-            <div className="flex w-full flex-wrap justify-end gap-2">
+            <div className="flex w-full flex-wrap items-center gap-2 empty:hidden">
+                {!domain && <span>No domain yet? Start with one that works right away.</span>}
                 {ip && domain !== temporaryAddress(ip) && (
                     <Button variant="default" size="sm" onClick={() => fill(temporaryAddress(ip))}>
                         Use a temporary address
