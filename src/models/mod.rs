@@ -26,7 +26,7 @@ pub use daemon::{Daemon, DaemonKind, DaemonStatus};
 pub use deployment::{
     Deployment, DeploymentFactory, DeploymentPolicy, DeploymentStatus, DeploymentStep, StepStatus, Trigger,
 };
-pub use github_app::{GitHubApp, GitHubAppPolicy, GitHubDelivery};
+pub use github_app::{GitHubApp, GitHubAppPolicy, GitHubDelivery, PendingBuild};
 pub use health_check::{HealthCheck, PULSE_LENGTH, PULSE_STRIP_LENGTH, UPTIME_DAYS};
 pub use oauth::{OAuthClient, OAuthCode, OAuthGrant, OAuthToken};
 pub use passkey::Passkey;

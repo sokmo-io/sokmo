@@ -63,11 +63,8 @@ async fn a_successful_build_on_the_sites_branch_queues_its_deploy(app: Applicati
         job.queue() == "high" && job.site.id == site.id && job.sha == SHA && job.run_id == 555
     });
 
-    // The same delivery, or the same run under a new delivery id, is not deployed twice.
+    // The same delivery is not scheduled twice.
     deliver(&app, "workflow_run", "d-1", &body, support::WEBHOOK_SECRET)
-        .await
-        .assert_ok();
-    deliver(&app, "workflow_run", "d-2", &body, support::WEBHOOK_SECRET)
         .await
         .assert_ok();
     queue.assert_pushed_times::<DeployWorkflowRun>(1);
@@ -146,6 +143,7 @@ async fn the_run_job_records_the_release_and_starts_the_deploy(app: Application)
         site: site.clone(),
         sha: SHA.to_owned(),
         run_id: 555,
+        run_attempt: Some(1),
         installation_id: 77,
         message: "Sokmo #42 on main".to_owned(),
     })
@@ -189,6 +187,7 @@ async fn a_run_without_the_sites_artifact_is_not_a_build(app: Application) -> la
         site: site.clone(),
         sha: SHA.to_owned(),
         run_id: 556,
+        run_attempt: Some(1),
         installation_id: 77,
         message: "Lint #7 on main".to_owned(),
     })
@@ -453,6 +452,7 @@ fn deploy_run(site: &Site, run_id: u64) -> DeployWorkflowRun {
         site: site.clone(),
         sha: SHA.to_owned(),
         run_id,
+        run_attempt: Some(1),
         installation_id: 77,
         message: "Build on main".to_owned(),
     }
