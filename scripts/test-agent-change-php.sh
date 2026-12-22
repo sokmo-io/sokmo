@@ -150,6 +150,7 @@ set_up() {
     mkdir -p "$work"
     echo "== PHP 8.4, and no other"
     same "8.4 is installed" "$(job install 8.4 | field state)" succeeded
+    "$agent" php terminal 8.4 </dev/null
     for version in 8.3 8.5 8.6; do
         same "$version is not" "$(job remove "$version" | field state)" succeeded
     done

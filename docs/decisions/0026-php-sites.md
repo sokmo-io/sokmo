@@ -81,6 +81,20 @@ A change takes 1 to 2 seconds, after a trial of about 2. OPcache starts empty. T
 - **A rollback after a change** stays on the new version. The kept release is checked and cached again with it before the switch. If it cannot run there, the rollback stops and says what is missing, and the live release keeps serving. To go back to such a release, change the version back first.
 - **A site without a live release** cannot change its version, because there is nothing to try.
 
+### In the terminal
+
+`php` typed in a site's folder is the site's version, elsewhere the one chosen for the server. A short shell program finds it. It adds about 3 ms in a site's folder and 2 ms elsewhere; PHP itself needs about 65 ms to start.
+
+| Way | Why not, or why |
+|---|---|
+| Debian's `update-alternatives` alone | One version for the whole server, and by itself always the newest |
+| A `PATH` or a link per Linux user | Two sites of one user can differ; cron, `sudo` and scripts have their own `PATH` |
+| A list of folders and versions for the program | A second copy of the version, which a change and its undo would have to keep right |
+| **A program behind `update-alternatives` that reads the site's unit file** (chosen) | One name for every way in, nothing to keep right, and a `php` put there by hand still comes first |
+
+- **Shell, not Rust.** The agent's own binary cannot do it: its login may run it as root, so `php` inside it would be root for everyone with that login. A second binary would need its own place in the package, to save about 2 ms. The shell passes on arguments, input, signals and exit code, as it becomes PHP. It drops environment variables with names a shell cannot have, such as `A.B`.
+- **By folder only.** `php /home/shop/shop/current/artisan` typed elsewhere runs on the server's version. A cron line needs `cd` first or the full name.
+
 ## 6. Workers and scheduler
 
 - **Workers:** the same units, with `php8.5 artisan queue:work --max-time=3600`. A restart waited for the job in hand. **Horizon** needs Redis ([#49](https://github.com/sokmo-io/sokmo/issues/49)).
