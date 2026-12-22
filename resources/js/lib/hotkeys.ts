@@ -87,7 +87,7 @@ export function dispatchHotkey(event: KeyboardEvent): void {
     if (!on || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.isComposing) {
         return;
     }
-    if (isTyping(event.target) || document.querySelector('dialog[open], [role="menu"]')) {
+    if (isTyping(event.target) || document.querySelector('dialog[open], [role="menu"]:not([inert])')) {
         pending = null;
         return;
     }

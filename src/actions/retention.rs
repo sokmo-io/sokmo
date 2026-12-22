@@ -3,7 +3,8 @@
 use laravel::db;
 use laravel::time::{Dates, Timestamp, ToSpan};
 
-use crate::models::{GitHubDelivery, RememberedDevice};
+use crate::actions::incidents::INCIDENT_DAYS;
+use crate::models::{GitHubDelivery, RememberedDevice, SiteIncident};
 
 /// A year of the Diary answers who changed what, and when.
 pub const AUDIT_LOGS_KEPT_YEARS: i64 = 1;
@@ -31,6 +32,8 @@ pub async fn delete_old_history() -> laravel::Result<()> {
     log("deployments", delete_deployments(year_old_deployments).await);
     log("github_deliveries", delete_github_deliveries(old_deliveries).await);
     log("remembered_devices", delete_expired_devices(now.timestamp()).await);
+    let old_incidents = now.minus(INCIDENT_DAYS.days()).timestamp();
+    log("site_incidents", delete_old_incidents(old_incidents).await);
     Ok(())
 }
 
@@ -142,6 +145,22 @@ async fn delete_expired_devices(now: Timestamp) -> laravel::Result<u64> {
     loop {
         let deleted = RememberedDevice::query()
             .filter(RememberedDevice::expires_at.le(now))
+            .limit(BATCH)
+            .delete()
+            .await?;
+        total += deleted;
+        if deleted < BATCH {
+            return Ok(total);
+        }
+    }
+}
+
+/// No status page shows them any more. Their notes go with them.
+async fn delete_old_incidents(before: Timestamp) -> laravel::Result<u64> {
+    let mut total = 0;
+    loop {
+        let deleted = SiteIncident::query()
+            .filter(SiteIncident::ended_at.lt(before))
             .limit(BATCH)
             .delete()
             .await?;

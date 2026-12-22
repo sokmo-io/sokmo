@@ -3,7 +3,9 @@ mod support;
 use app::actions::deployments::{deploy_target, rollback_target};
 use app::actions::retention::delete_old_history;
 use app::http::resources::AuditTarget;
-use app::models::{ActorType, AuditLog, Deployment, DeploymentStatus, GitHubDelivery, Release, Site, Team};
+use app::models::{
+    ActorType, AuditLog, Deployment, DeploymentStatus, GitHubDelivery, Release, Site, SiteIncident, Team,
+};
 use laravel::db;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
@@ -243,6 +245,35 @@ async fn a_large_first_run_deletes_everything_in_batches(app: Application) -> la
     assert_eq!(left(&site).await?, ids[2_000..]);
     app.assert_database_count("audit_logs", 0).await;
     app.assert_database_count("github_deliveries", 0).await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn ended_incidents_go_when_no_status_page_shows_them(_app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let days_ago = |days: i64| laravel::now().minus(days.days()).timestamp();
+    for (title, ended_at) in [
+        ("old", Some(days_ago(91))),
+        ("recent", Some(days_ago(89))),
+        ("open", None),
+    ] {
+        create!(SiteIncident {
+            site_id: site.id,
+            title,
+            started_at: days_ago(200),
+            ended_at,
+        })
+        .await?;
+    }
+
+    delete_old_history().await?;
+
+    let kept = SiteIncident::query()
+        .order_by(SiteIncident::id)
+        .pluck(SiteIncident::title)
+        .await?;
+    assert_eq!(kept, [Some("recent".to_owned()), Some("open".to_owned())]);
     Ok(())
 }
 

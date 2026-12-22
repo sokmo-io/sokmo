@@ -16,6 +16,7 @@ import { Button } from './Button';
 import { Dialog } from './Dialog';
 import { Field, TextInput } from './Field';
 import { FormAlert } from './FormAlert';
+import { SwitcherMenu } from './SwitcherMenu';
 
 const roleLabel: Record<TeamRole, string> = {
     owner: 'Owner',
@@ -45,6 +46,7 @@ export function TeamSwitcher({ rail, tip }: TeamSwitcherProps) {
     const [error, setError] = useState<string | null>(null);
     const menuId = useId();
     const rootRef = useRef<HTMLDivElement>(null);
+    const buttonRef = useRef<HTMLButtonElement>(null);
 
     const close = useCallback(() => setOpen(false), []);
     const { row, item } = useRovingFocus(team?.id ?? '');
@@ -152,6 +154,7 @@ export function TeamSwitcher({ rail, tip }: TeamSwitcherProps) {
             ) : (
                 <div ref={rootRef} {...row} className="relative mx-2 flex flex-col">
                     <button
+                        ref={buttonRef}
                         type="button"
                         data-roving=""
                         onClick={() => setOpen((value) => !value)}
@@ -164,14 +167,9 @@ export function TeamSwitcher({ rail, tip }: TeamSwitcherProps) {
                         <ChevronsUpDown size={14} aria-hidden="true" className="shrink-0 text-fg-2" />
                         <span className="sr-only">, switch team</span>
                     </button>
-                    {open && (
-                        <div
-                            id={menuId}
-                            className="ui-popover origin-top max-lg:static lg:absolute top-full right-0 left-0 z-30 mt-1 rounded-lg bg-overlay p-1 shadow-overlay"
-                        >
-                            {list}
-                        </div>
-                    )}
+                    <SwitcherMenu id={menuId} open={open} trigger={buttonRef}>
+                        {list}
+                    </SwitcherMenu>
                 </div>
             )}
             <CreateTeamDialog open={creating} onClose={() => setCreating(false)} />

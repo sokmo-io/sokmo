@@ -672,7 +672,7 @@ export function LogViewer({
             if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) {
                 return;
             }
-            if (isTyping(event.target) || document.querySelector('dialog[open], [role="menu"]')) {
+            if (isTyping(event.target) || document.querySelector('dialog[open], [role="menu"]:not([inert])')) {
                 return;
             }
             event.preventDefault();
