@@ -425,6 +425,7 @@ is older than the version it needs and records each update in the Diary.
 - `site apply` takes `redirects`: other domains of a site that send visitors to its main domain with a 301, keeping the
   path and query. Browsers ask again each time, so a site can go back to its old domain. They count towards the 20 other
   domains of a site, and no other site can have them.
+
 - `updates status` says which updates wait, by origin, when each package source was last read without an error, and
   what still runs files that an update replaced. It changes nothing.
 - `sokmo-updates.timer` looks every 3 hours, at a minute that stays the same on one server. A look waits for apt's own
