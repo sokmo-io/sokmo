@@ -1,13 +1,14 @@
 import { PageHeader } from '@/components/PageHeader';
 import { StatusPageForm, type StatusPageFields } from '@/components/StatusPageForm';
+import type { StatusPageImage } from '@/types/models';
 import type { StatusPageFormProps } from '@/types/pages';
 
 interface EditProps extends StatusPageFormProps {
-    page: StatusPageFields & { id: string; published: boolean };
+    page: StatusPageFields & { id: string; published: boolean; images: StatusPageImage[] };
 }
 
 export default function EditStatusPage({ page, address, sites }: EditProps) {
-    const { id, published, ...fields } = page;
+    const { id, published, images, ...fields } = page;
     return (
         <>
             <PageHeader
@@ -21,7 +22,14 @@ export default function EditStatusPage({ page, address, sites }: EditProps) {
                     { label: 'Edit' },
                 ]}
             />
-            <StatusPageForm id={id} published={published} initial={fields} address={address} options={sites} />
+            <StatusPageForm
+                id={id}
+                published={published}
+                initial={fields}
+                images={images}
+                address={address}
+                options={sites}
+            />
         </>
     );
 }

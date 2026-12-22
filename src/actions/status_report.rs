@@ -19,7 +19,7 @@ pub const SLOW_MS: i32 = 2_000;
 const RECENT_CHECKS: i64 = 10;
 
 /// A page shows the newest incidents only, so a site that goes up and down all day stays readable.
-const INCIDENTS_SHOWN: usize = 30;
+pub const INCIDENTS_SHOWN: u64 = 30;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -48,6 +48,7 @@ pub struct Listed {
     pub site_id: u64,
     pub name: String,
     pub domain: Option<String>,
+    pub group: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -62,6 +63,10 @@ pub struct Report {
 
 #[derive(Debug, Serialize)]
 pub struct SiteReport {
+    #[serde(skip)]
+    pub site_id: u64,
+    #[serde(skip)]
+    pub group: Option<String>,
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
@@ -74,6 +79,10 @@ pub struct SiteReport {
 
 #[derive(Debug, Serialize)]
 pub struct Day {
+    #[serde(skip)]
+    pub checks: i64,
+    #[serde(skip)]
+    pub passed: i64,
     pub date: Date,
     pub state: State,
     pub percent: Option<f64>,
@@ -81,6 +90,10 @@ pub struct Day {
 
 #[derive(Debug, Serialize)]
 pub struct IncidentReport {
+    #[serde(skip)]
+    pub site_id: u64,
+    #[serde(skip)]
+    pub automatic: bool,
     pub site: String,
     pub title: String,
     pub state: Progress,
@@ -172,6 +185,8 @@ impl Report {
             .map(|site| {
                 let (uptime_percent, days) = days.remove(&site.site_id).unwrap_or_default();
                 SiteReport {
+                    site_id: site.site_id,
+                    group: site.group.clone(),
                     name: site.name.clone(),
                     domain: site.domain.clone(),
                     state: states.get(&site.site_id).copied().unwrap_or(State::NoData),
@@ -181,32 +196,7 @@ impl Report {
             })
             .collect();
 
-        let names: HashMap<u64, &str> = listed.iter().map(|site| (site.site_id, site.name.as_str())).collect();
-        let incidents = history(&ids)
-            .await?
-            .into_iter()
-            .map(|told| {
-                let site = names.get(&told.incident.site_id).copied().unwrap_or_default();
-                IncidentReport {
-                    title: told.title(site, now),
-                    state: told.progress(now),
-                    started_at: told.incident.started_at,
-                    ended_at: told.incident.ended_by(now),
-                    duration_seconds: told.seconds(now),
-                    site: site.to_owned(),
-                    notes: told
-                        .notes
-                        .into_iter()
-                        .map(|note| NoteReport {
-                            state: note.state,
-                            text: note.body,
-                            at: note.created_at,
-                        })
-                        .collect(),
-                }
-            })
-            .collect();
-
+        let incidents = incidents(listed, INCIDENTS_SHOWN).await?;
         let now_each: Vec<(&str, State)> = sites.iter().map(|site| (site.name.as_str(), site.state)).collect();
         Ok(Self {
             name: name.to_owned(),
@@ -217,6 +207,39 @@ impl Report {
             incidents,
         })
     }
+}
+
+/// The newest incidents of the listed sites, as [`history`] orders them.
+pub async fn incidents(listed: &[Listed], limit: u64) -> laravel::Result<Vec<IncidentReport>> {
+    let now = laravel::now().timestamp();
+    let ids: Vec<u64> = listed.iter().map(|site| site.site_id).collect();
+    let names: HashMap<u64, &str> = listed.iter().map(|site| (site.site_id, site.name.as_str())).collect();
+    Ok(history(&ids, limit)
+        .await?
+        .into_iter()
+        .map(|told| {
+            let site = names.get(&told.incident.site_id).copied().unwrap_or_default();
+            IncidentReport {
+                site_id: told.incident.site_id,
+                automatic: told.incident.automatic,
+                title: told.title(site, now),
+                state: told.progress(now),
+                started_at: told.incident.started_at,
+                ended_at: told.incident.ended_by(now),
+                duration_seconds: told.seconds(now),
+                site: site.to_owned(),
+                notes: told
+                    .notes
+                    .into_iter()
+                    .map(|note| NoteReport {
+                        state: note.state,
+                        text: note.body,
+                        at: note.created_at,
+                    })
+                    .collect(),
+            }
+        })
+        .collect())
 }
 
 /// The worst state wins, and an unknown one is worse than a good one.
@@ -231,24 +254,38 @@ pub fn overall(sites: &[(&str, State)]) -> State {
         })
 }
 
-/// The one sentence a visitor came for.
+/// The one line a visitor came for. The names stand where singular and plural ones both fit.
 pub fn headline(sites: &[(&str, State)]) -> String {
     let state = overall(sites);
-    let affected: Vec<&str> = sites
+    let affected = affected(sites, state);
+    let who = match affected.as_slice() {
+        [] => return "No sites to show yet".to_owned(),
+        [_] | [_, _] => and(&affected),
+        _ => format!("{} sites", affected.len()),
+    };
+    match state {
+        State::Operational => "All systems operational".to_owned(),
+        State::Degraded => format!("Problems with {who}"),
+        State::Down => format!("Down now: {who}"),
+        State::NoData => format!("No data for {who}"),
+    }
+}
+
+/// The sites in this state, in the order of the page.
+pub fn affected<'a>(sites: &[(&'a str, State)], state: State) -> Vec<&'a str> {
+    sites
         .iter()
         .filter(|(_, site)| *site == state)
         .map(|(name, _)| *name)
-        .collect();
-    match (state, affected.as_slice()) {
-        (_, []) => "No sites to show yet".to_owned(),
-        (State::Operational, [name]) => format!("{name} is operational"),
-        (State::Operational, _) => "All systems operational".to_owned(),
-        (State::Degraded, [name]) => format!("{name} has problems"),
-        (State::Degraded, names) => format!("{} sites have problems", names.len()),
-        (State::Down, [name]) => format!("{name} is down"),
-        (State::Down, names) => format!("{} sites are down", names.len()),
-        (State::NoData, [name]) => format!("No data for {name}"),
-        (State::NoData, names) => format!("No data for {} sites", names.len()),
+        .collect()
+}
+
+/// "Shop, Blog and Docs".
+pub fn and(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [name] => (*name).to_owned(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
     }
 }
 
@@ -381,8 +418,11 @@ pub async fn uptime_days(site_ids: &[u64]) -> laravel::Result<HashMap<u64, Uptim
                         checks += of;
                         passed += good;
                     }
-                    let percent = count.and_then(|&(checks, passed)| percent(passed, checks));
+                    let &(checks, passed) = count.unwrap_or(&(0, 0));
+                    let percent = percent(passed, checks);
                     Day {
+                        checks,
+                        passed,
                         date,
                         state: day_state(percent),
                         percent,
@@ -405,20 +445,20 @@ fn day_state(percent: Option<f64>) -> State {
 }
 
 /// Rounded down to two decimals, so 100% means that every check passed.
-fn percent(passed: i64, checks: i64) -> Option<f64> {
+pub fn percent(passed: i64, checks: i64) -> Option<f64> {
     (checks > 0).then(|| (passed * 10_000 / checks) as f64 / 100.0)
 }
 
-/// The sites' newest incidents of the last [`INCIDENT_DAYS`] with their notes: open ones first, then
+/// At most `limit` of the sites' incidents of the last [`INCIDENT_DAYS`] with their notes: open ones first, then
 /// the ones that ended last.
-pub async fn history(site_ids: &[u64]) -> laravel::Result<Vec<Told>> {
+pub async fn history(site_ids: &[u64], limit: u64) -> laravel::Result<Vec<Told>> {
     let since = laravel::now().minus(INCIDENT_DAYS.days()).timestamp();
     let incidents = SiteIncident::query()
         .filter(SiteIncident::site_id.is_in(site_ids))
         .filter(SiteIncident::ended_at.is_null() | SiteIncident::ended_at.ge(since))
         .order_by(SiteIncident::ended_at.desc())
         .order_by(SiteIncident::started_at.desc())
-        .limit(INCIDENTS_SHOWN as u64)
+        .limit(limit)
         .get()
         .await?;
     let ids: Vec<u64> = incidents.iter().map(|incident| incident.id).collect();
@@ -528,14 +568,12 @@ mod tests {
     fn the_headline_names_the_worst_state() {
         use State::{Degraded, Down, NoData, Operational};
         for (sites, expected) in [
-            (vec![("Shop", Operational)], "Shop is operational"),
-            (
-                vec![("Shop", Operational), ("Blog", Operational)],
-                "All systems operational",
-            ),
-            (vec![("Shop", Down), ("Blog", Degraded)], "Shop is down"),
-            (vec![("Shop", Down), ("Blog", Down)], "2 sites are down"),
-            (vec![("Shop", NoData), ("Blog", Degraded)], "Blog has problems"),
+            (vec![("Shop", Operational)], "All systems operational"),
+            (vec![("Shop", Down), ("Blog", Degraded)], "Down now: Shop"),
+            (vec![("Shop", Down), ("Payments", Down)], "Down now: Shop and Payments"),
+            (vec![("Shop", Down); 3], "Down now: 3 sites"),
+            (vec![("Shop", NoData), ("Blog", Degraded)], "Problems with Blog"),
+            (vec![("Shop", Degraded); 4], "Problems with 4 sites"),
             (vec![("Shop", NoData), ("Blog", Operational)], "No data for Shop"),
             (vec![], "No sites to show yet"),
         ] {

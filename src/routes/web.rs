@@ -1,4 +1,5 @@
 use laravel::auth::{Authenticate, RedirectIfAuthenticated};
+use laravel::http::middleware::LimitUploads;
 use laravel::http::middleware::Throttle;
 use laravel::prelude::*;
 use laravel::rate_limit::Limit;
@@ -245,13 +246,22 @@ pub fn routes(route: &mut Router) {
 
         route.get("/status-pages", status_pages::index);
         route.get("/status-pages/create", status_pages::create);
-        route.post("/status-pages", status_pages::store);
+        route
+            .post("/status-pages", status_pages::store)
+            .middleware(LimitUploads::megabytes(4));
         route
             .post("/status-pages/preview", status_pages::previews::store)
             .middleware(Throttle::per_minute(60).bucket("status-page-previews"));
+        route
+            .post("/status-pages/images/preview", status_pages::images::store)
+            .middleware(LimitUploads::megabytes(2))
+            .middleware(Throttle::per_minute(20).bucket("status-page-images"));
         route.get("/status-pages/{status_page}", status_pages::show);
         route.get("/status-pages/{status_page}/edit", status_pages::edit);
-        route.put("/status-pages/{status_page}", status_pages::update);
+        route.get("/status-pages/{status_page}/images/{file}", status_pages::images::show);
+        route
+            .put("/status-pages/{status_page}", status_pages::update)
+            .middleware(LimitUploads::megabytes(4));
         route.delete("/status-pages/{status_page}", status_pages::destroy);
         route.put(
             "/status-pages/{status_page}/publication",

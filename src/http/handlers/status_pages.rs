@@ -1,20 +1,23 @@
 //! The panel's side of status pages. Visitors get [`super::status`].
 
+pub mod images;
 pub mod previews;
 
 use laravel::head::{self, Head};
+use laravel::http::UploadedFile;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
-use laravel::validation::invalid;
+use laravel::validation::{InvalidInput, invalid};
 use serde::Serialize;
 
-use crate::actions::status_pages::{self, Draft, SiteChoice};
+use crate::actions::status_images::{self, Cleaned};
+use crate::actions::status_pages::{self, Draft, Look, SiteChoice};
 use crate::actions::status_report::{self, Progress, State};
 use crate::http::handlers::status;
 use crate::http::status_page;
-use crate::models::{IncidentState, Site, StatusPage, StatusPagePolicy, StatusPageSite, User};
+use crate::models::{ImageKind, ImageVersion, IncidentState, Site, StatusPage, StatusPagePolicy, StatusPageSite, User};
 
 #[derive(Serialize)]
 struct PageRow {
@@ -141,6 +144,15 @@ pub struct PageInput {
         max_items(50).message("A page can list at most 50 sites."),
     )]
     pub sites: Vec<SiteChoice>,
+    pub look: Option<Look>,
+    #[validate(max_kilobytes(1_024).message("Choose a picture of at most 1 MB."))]
+    pub logo: Option<UploadedFile>,
+    #[validate(max_kilobytes(1_024).message("Choose a picture of at most 1 MB."))]
+    pub logo_dark: Option<UploadedFile>,
+    #[validate(max_kilobytes(1_024).message("Choose a picture of at most 1 MB."))]
+    pub icon: Option<UploadedFile>,
+    #[serde(default)]
+    pub remove_images: Vec<ImageKind>,
 }
 
 impl PageInput {
@@ -153,12 +165,44 @@ impl PageInput {
         if taken {
             invalid!(slug => "This address is already in use.");
         }
+        let look = self.look.map(Look::check).transpose()?;
+        let images = cleaned([
+            (ImageKind::Logo, self.logo),
+            (ImageKind::LogoDark, self.logo_dark),
+            (ImageKind::Icon, self.icon),
+        ])
+        .await?;
         Ok(Draft {
             name: self.name,
             slug: self.slug,
             indexable: self.indexable,
             sites: self.sites,
+            look,
+            images,
+            remove_images: self.remove_images,
         })
+    }
+}
+
+/// New pictures from the uploads. What the browser sent is never kept.
+async fn cleaned(
+    uploads: impl IntoIterator<Item = (ImageKind, Option<UploadedFile>)>,
+) -> laravel::Result<Vec<(ImageKind, Cleaned)>> {
+    let mut images = Vec::new();
+    let mut errors = InvalidInput::new();
+    for (kind, upload) in uploads {
+        let Some(upload) = upload else { continue };
+        match status_images::clean(kind, upload.bytes().await?.to_vec()).await? {
+            Ok(image) => images.push((kind, image)),
+            Err(refused) => {
+                errors.add(status_page::field(kind), refused.to_string());
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(images)
+    } else {
+        Err(errors.into())
     }
 }
 
@@ -239,7 +283,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, status_page: StatusP
     let mut uptime = status_report::uptime_days(&ids).await?;
     let now = laravel::now().timestamp();
 
-    let incidents: Vec<IncidentView> = status_report::history(&ids)
+    let incidents: Vec<IncidentView> = status_report::history(&ids, status_report::INCIDENTS_SHOWN)
         .await?
         .into_iter()
         .map(|told| {
@@ -314,6 +358,31 @@ struct SavedPage {
     published: bool,
     indexable: bool,
     sites: Vec<SiteChoice>,
+    look: Look,
+    images: Vec<SavedImage>,
+}
+
+#[derive(Serialize)]
+struct SavedImage {
+    kind: ImageKind,
+    src: String,
+    width: i32,
+    height: i32,
+    clear_on_light: bool,
+    clear_on_dark: bool,
+}
+
+impl SavedImage {
+    fn new(page: Uuid, image: ImageVersion) -> laravel::Result<Self> {
+        Ok(Self {
+            kind: image.kind,
+            src: route!(images::show, (page, format!("{}.png", image.version)))?,
+            width: image.width,
+            height: image.height,
+            clear_on_light: image.clear_on_light,
+            clear_on_dark: image.clear_on_dark,
+        })
+    }
 }
 
 pub async fn edit(Authenticated(user): Authenticated<User>, status_page: StatusPage) -> laravel::Result<Page> {
@@ -338,13 +407,21 @@ pub async fn edit(Authenticated(user): Authenticated<User>, status_page: StatusP
                 id: *public_ids.get(&site.site_id)?,
                 name: site.public_name,
                 show_domain: site.show_domain,
+                group: site.group_name,
             })
         })
         .collect();
+    let images = status_pages::images(status_page.id)
+        .await?
+        .into_iter()
+        .map(|image| SavedImage::new(status_page.public_id, image))
+        .collect::<laravel::Result<_>>()?;
     head::merge(Head::new().title(format!("Edit {}", status_page.name)));
 
     let team_id = status_page.team_id;
     let page = SavedPage {
+        look: Look::from(&status_page),
+        images,
         id: status_page.public_id,
         name: status_page.name,
         slug: status_page.slug,

@@ -108,10 +108,10 @@ async fn visitors_need_no_session_and_get_no_cookie(app: Application) -> laravel
     }
     app.get("/status/acme")
         .await
-        .assert_see_html("<h1>All systems operational</h1>")
+        .assert_see_html("<h2>All systems operational</h2>")
         .assert_see_html("content=\"noindex\"")
         .assert_see_text_in_order(&["Acme", "Shop", "Blog", "Days and times are in UTC"])
-        .assert_see_text("No incidents in the last 90 days.")
+        .assert_see_text("No incidents ended in the last 7 days.")
         .assert_header_contains("content-security-policy", "default-src 'none'");
     app.get("/status/acme/badge.svg")
         .await
@@ -127,7 +127,7 @@ async fn an_unpublished_page_looks_like_one_that_never_existed(app: Application)
     let mut page = page_for(&team, &[&site]).await?;
     update!(page { published: false }).await?;
 
-    for end in ["", ".json", "/badge.svg"] {
+    for end in ["", ".json", "/badge.svg", "/history", "/images/0123456789abcdef.png"] {
         let unpublished = app.get(format!("/status/acme{end}")).await;
         let unknown = app.get(format!("/status/nobody{end}")).await;
         unpublished
@@ -207,7 +207,13 @@ async fn the_public_answer_holds_these_keys_and_nothing_private(app: Application
         incident.public_id.to_string(),
         "502".to_owned(),
     ];
-    for path in ["/status/acme", "/status/acme.json", "/status/acme/badge.svg"] {
+    for path in [
+        "/status/acme",
+        "/status/acme?ago=30",
+        "/status/acme/history",
+        "/status/acme.json",
+        "/status/acme/badge.svg",
+    ] {
         let body = app.get(path).await.text();
         // The health path is `/up`, which "/uptime" could hold too, so look for it as a value.
         for secret in private.iter().filter(|secret| secret.len() > 3) {
@@ -329,7 +335,7 @@ async fn the_checks_open_and_close_an_incident(app: Application) -> laravel::Res
     page_for(&team, &[&shop]).await?;
 
     minutes(&app, 2, 200).await?;
-    assert_eq!(public(&app).await["headline"], "Shop is operational");
+    assert_eq!(public(&app).await["headline"], "All systems operational");
 
     minutes(&app, 2, 502).await?;
     let answer = public(&app).await;
@@ -338,7 +344,7 @@ async fn the_checks_open_and_close_an_incident(app: Application) -> laravel::Res
 
     minutes(&app, 1, 502).await?;
     let answer = public(&app).await;
-    assert_eq!(answer["headline"], "Shop is down");
+    assert_eq!(answer["headline"], "Down now: Shop");
     assert_eq!(answer["incidents"][0]["title"], "Shop is down");
     assert_eq!(answer["incidents"][0]["state"], "ongoing");
     assert_eq!(answer["incidents"][0]["ended_at"], Value::Null);
@@ -449,7 +455,7 @@ async fn slow_answers_make_a_site_degraded(app: Application) -> laravel::Result<
         .statement()
         .await?;
     let answer = public(&app).await;
-    assert_eq!(answer["headline"], "Shop has problems");
+    assert_eq!(answer["headline"], "Problems with Shop");
     assert_eq!(answer["sites"][0]["state"], "degraded");
     Ok(())
 }
@@ -485,7 +491,7 @@ async fn members_with_deploy_rights_tell_visitors_about_an_incident(app: Applica
         .await
         .assert_redirect();
     let answer = public(&app).await;
-    assert_eq!(answer["headline"], "Shop has problems");
+    assert_eq!(answer["headline"], "Problems with Shop");
     assert_eq!(answer["incidents"][0]["title"], "Slow payments");
     assert_eq!(answer["incidents"][0]["state"], "investigating");
     app.get("/status/acme")
@@ -679,6 +685,10 @@ async fn the_preview_is_the_public_page_with_sites_of_the_team_only(app: Applica
         app.post("/status-pages/preview").acting_as(&user).json(json!({
             "name": "Acme",
             "sites": [{ "id": site.public_id, "name": "Shop", "show_domain": true }],
+            "look": {
+                "layout": "classic", "theme": "system",
+                "show_bars": true, "show_uptime": true, "show_past_incidents": true,
+            },
         }))
     };
     let response = preview(&site).await;
@@ -686,8 +696,8 @@ async fn the_preview_is_the_public_page_with_sites_of_the_team_only(app: Applica
         .as_str()
         .unwrap_or_default()
         .to_owned();
-    assert!(html.contains("<h1>Shop is operational</h1>") && html.contains(&site.domain));
-    assert!(!html.contains("<script"));
+    assert!(html.contains("<h2>All systems operational</h2>") && html.contains(&site.domain));
+    assert!(!html.contains("<script") && !html.contains(" href=\"?ago") && !html.contains("/status/"));
     preview(&foreign).await.assert_invalid(&["sites"]);
     Ok(())
 }

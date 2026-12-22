@@ -1,60 +1,102 @@
-//! The public side of a status page: its HTML, JSON and badge, all made from one [`Report`] and kept
-//! in memory for a short time, so many visitors cost one build.
+//! The public side of a status page: its HTML, JSON, badge and images. The first three are made from
+//! one [`Report`] and kept in memory for a short time, so many visitors cost one build.
 
+mod view;
+
+use base64ct::{Base64, Encoding};
 use laravel::cache::{self, LockTimeout};
 use laravel::prelude::*;
-use laravel::time::Timestamp;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
-use crate::actions::status_pages;
-use crate::actions::status_report::{Progress, Report, State, duration};
-use crate::models::StatusPage;
+use crate::actions::status_pages::{self, Look};
+use crate::actions::status_report::{self, Report};
+use crate::models::{ImageKind, StatusPage, StatusPageImage};
+
+pub use view::{PERIOD_DAYS, PERIODS, Picture, preview};
 
 /// How old a public page can be, in seconds. Browsers and proxies keep it as long.
 pub const FRESH_SECONDS: i64 = 20;
 
+/// The history page shows this many incidents.
+const HISTORY_SHOWN: usize = 100;
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Published {
-    pub html: String,
+    id: u64,
+    /// The newest period, then the earlier ones.
+    html: Vec<String>,
     pub json: String,
     pub badge: String,
     pub indexable: bool,
+    /// What the security policy allows for the page's own colours.
+    pub style: Option<String>,
+    past_incidents: bool,
+    images: Vec<String>,
+}
+
+impl Published {
+    /// The page for the period that ends `ago` days ago. An address nobody made shows the newest one.
+    pub fn html(&self, ago: Option<&str>) -> &str {
+        let period = PERIODS.iter().position(|days| ago == Some(days.to_string().as_str()));
+        self.html
+            .get(period.unwrap_or_default())
+            .or(self.html.first())
+            .map_or("", String::as_str)
+    }
 }
 
 fn key(slug: &str) -> String {
     format!("status-page:{slug}")
 }
 
-/// The published page at `slug`, or `None` for one that is unknown or not published.
-pub async fn published(slug: &str) -> laravel::Result<Option<Published>> {
+fn history_key(slug: &str) -> String {
+    format!("status-page-history:{slug}")
+}
+
+/// What `make` gives, kept for [`FRESH_SECONDS`]. One visitor makes it; the others wait.
+async fn fresh<T: Serialize + DeserializeOwned>(
+    key: &str,
+    make: impl AsyncFnOnce() -> laravel::Result<T>,
+) -> laravel::Result<T> {
     // The default store can be the database; this one asks nobody.
     let store = cache::store("memory")?;
-    let key = key(slug);
-    if let Some(page) = store.get::<Published>(&key).await? {
-        return Ok(Some(page));
+    if let Some(kept) = store.get::<T>(key).await? {
+        return Ok(kept);
     }
-    let Some(found) = StatusPage::first_where(StatusPage::slug.eq(slug) & StatusPage::published.eq(true)).await? else {
-        return Ok(None);
-    };
-
-    // One visitor builds; the others wait for it.
-    let built = store
+    let made = store
         .lock(&format!("{key}:build"), 10.seconds())
         .block(5.seconds())
         .get(async || {
-            if let Some(page) = store.get::<Published>(&key).await? {
-                return Ok(page);
+            if let Some(kept) = store.get::<T>(key).await? {
+                return Ok(kept);
             }
-            let page = build(&found).await?;
-            store.put(&key, &page, FRESH_SECONDS.seconds()).await?;
-            Ok(page)
+            let made = make().await?;
+            store.put(key, &made, FRESH_SECONDS.seconds()).await?;
+            Ok(made)
         })
         .await;
-    match built {
-        Ok(page) => Ok(Some(page)),
+    match made {
         Err(error) if error.is::<LockTimeout>() => Err(laravel::abort(503).with_header("retry-after", "10")),
-        Err(error) => Err(error),
+        made => made,
     }
+}
+
+/// The published page at `slug`, or `None` for one that is unknown or not published.
+pub async fn published(slug: &str) -> laravel::Result<Option<Published>> {
+    let key = key(slug);
+    if let Some(page) = cache::store("memory")?.get::<Published>(&key).await? {
+        return Ok(Some(page));
+    }
+    let Some(found) = find(slug).await? else {
+        return Ok(None);
+    };
+    Ok(Some(fresh(&key, async || build(&found).await).await?))
+}
+
+async fn find(slug: &str) -> laravel::Result<Option<StatusPage>> {
+    StatusPage::first_where(StatusPage::slug.eq(slug) & StatusPage::published.eq(true)).await
 }
 
 async fn build(page: &StatusPage) -> laravel::Result<Published> {
@@ -63,168 +105,102 @@ async fn build(page: &StatusPage) -> laravel::Result<Published> {
         .remove(&page.id)
         .unwrap_or_default();
     let report = Report::build(&page.name, &listed).await?;
+    let look = Look::from(page);
+    let pictures = pictures(page).await?;
+    let rendered = view::show(&report, &look, &pictures, &page.slug, page.indexable)?;
     Ok(Published {
-        html: render(&report, Some(&page.slug), page.indexable)?,
+        id: page.id,
+        html: rendered.html,
         json: serde_json::to_string(&report)?,
-        badge: badge(&report)?,
+        badge: view::badge(&report)?,
         indexable: page.indexable,
+        style: rendered.style.as_deref().map(allowed),
+        past_incidents: page.show_past_incidents,
+        images: pictures.into_iter().map(|picture| picture.version).collect(),
     })
+}
+
+/// A page's style as the security policy names it.
+fn allowed(style: &str) -> String {
+    format!("'sha256-{}'", Base64::encode_string(&Sha256::digest(style)))
+}
+
+async fn pictures(page: &StatusPage) -> laravel::Result<Vec<Picture>> {
+    Ok(status_pages::images(page.id)
+        .await?
+        .into_iter()
+        .map(|image| Picture {
+            kind: image.kind,
+            src: Some(format!("/status/{}/images/{}.png", page.slug, image.version)),
+            version: image.version,
+            width: image.width,
+            height: image.height,
+            clear_on_light: image.clear_on_light,
+            clear_on_dark: image.clear_on_dark,
+        })
+        .collect())
+}
+
+/// Every incident that is still kept, by month. `None` when the page has none to show.
+pub async fn history(slug: &str) -> laravel::Result<Option<Published>> {
+    let Some(page) = published(slug).await?.filter(|page| page.past_incidents) else {
+        return Ok(None);
+    };
+    let made = fresh(&history_key(slug), async || {
+        let Some(found) = find(slug).await? else {
+            return Ok(None);
+        };
+        let listed = status_pages::listed_on(&[found.id])
+            .await?
+            .remove(&found.id)
+            .unwrap_or_default();
+        let incidents = status_report::incidents(&listed, HISTORY_SHOWN as u64 + 1).await?;
+        let pictures = pictures(&found).await?;
+        view::history(&found, incidents, listed.len(), &Look::from(&found), &pictures).map(Some)
+    })
+    .await?;
+    Ok(made.map(|html| Published {
+        html: vec![html],
+        ..page
+    }))
+}
+
+/// A PNG the published page uses now. An older version is as unknown as a wrong one.
+pub async fn image(slug: &str, version: &str) -> laravel::Result<Option<Vec<u8>>> {
+    let Some(page) = published(slug)
+        .await?
+        .filter(|page| page.images.iter().any(|known| known == version))
+    else {
+        return Ok(None);
+    };
+    let store = cache::store("memory")?;
+    let key = format!("status-page-image:{}:{version}", page.id);
+    if let Some(kept) = store.get::<String>(&key).await? {
+        return Ok(Base64::decode_vec(&kept).ok());
+    }
+    let bytes = StatusPageImage::query()
+        .filter(StatusPageImage::status_page_id.eq(page.id) & StatusPageImage::version.eq(version))
+        .value(StatusPageImage::bytes)
+        .await?;
+    if let Some(bytes) = &bytes {
+        store.put(&key, &Base64::encode_string(bytes), 10.minutes()).await?;
+    }
+    Ok(bytes)
 }
 
 /// After a change in the panel, so the public page does not lag behind it.
 pub async fn forget(slug: &str) -> laravel::Result<()> {
-    cache::store("memory")?.forget(&key(slug)).await?;
+    let store = cache::store("memory")?;
+    store.forget(&key(slug)).await?;
+    store.forget(&history_key(slug)).await?;
     Ok(())
 }
 
-#[derive(Serialize)]
-struct DayView {
-    state: State,
-    label: String,
-}
-
-#[derive(Serialize)]
-struct SiteView<'a> {
-    name: &'a str,
-    domain: Option<&'a str>,
-    state: State,
-    state_label: &'static str,
-    uptime: Option<String>,
-    summary: String,
-    days: Vec<DayView>,
-}
-
-#[derive(Serialize)]
-struct NoteView<'a> {
-    state: &'static str,
-    text: &'a str,
-    at: Moment,
-}
-
-#[derive(Serialize)]
-struct IncidentView<'a> {
-    /// Only when the title does not name it already.
-    site: Option<&'a str>,
-    title: &'a str,
-    ongoing: bool,
-    state: &'static str,
-    started: Moment,
-    duration: String,
-    notes: Vec<NoteView<'a>>,
-}
-
-#[derive(Serialize)]
-struct Moment {
-    iso: String,
-    text: String,
-}
-
-impl Moment {
-    fn new(at: Timestamp) -> Self {
-        Self {
-            iso: at.to_string(),
-            text: at.strftime("%-d %b %Y, %H:%M UTC").to_string(),
-        }
+/// The name of a kind of image in the panel's forms.
+pub fn field(kind: ImageKind) -> &'static str {
+    match kind {
+        ImageKind::Logo => "logo",
+        ImageKind::LogoDark => "logo_dark",
+        ImageKind::Icon => "icon",
     }
-}
-
-/// The page's HTML. Without a `slug` it is a preview in the panel, which has no address yet.
-pub fn render(report: &Report, slug: Option<&str>, indexable: bool) -> laravel::Result<String> {
-    let sites: Vec<SiteView> = report
-        .sites
-        .iter()
-        .map(|site| {
-            let count = |state: State| site.days.iter().filter(|day| day.state == state).count();
-            let uptime = site.uptime_percent.map(percent);
-            SiteView {
-                name: &site.name,
-                domain: site.domain.as_deref(),
-                state: site.state,
-                state_label: site.state.label(),
-                summary: format!(
-                    "Uptime by day: {} operational, {} degraded, {} down, {} without data",
-                    count(State::Operational),
-                    count(State::Degraded),
-                    count(State::Down),
-                    count(State::NoData),
-                ),
-                uptime,
-                days: site
-                    .days
-                    .iter()
-                    .map(|day| DayView {
-                        state: day.state,
-                        label: match day.percent {
-                            Some(value) => format!(
-                                "{}: {}, {}",
-                                day.date.strftime("%-d %b %Y"),
-                                day.state.label(),
-                                percent(value)
-                            ),
-                            None => format!("{}: No data", day.date.strftime("%-d %b %Y")),
-                        },
-                    })
-                    .collect(),
-            }
-        })
-        .collect();
-    let incidents: Vec<IncidentView> = report
-        .incidents
-        .iter()
-        .map(|incident| IncidentView {
-            site: Some(incident.site.as_str()).filter(|site| report.sites.len() > 1 && !incident.title.contains(site)),
-            title: &incident.title,
-            ongoing: incident.ended_at.is_none(),
-            state: incident.state.label(),
-            started: Moment::new(incident.started_at),
-            duration: duration(incident.duration_seconds),
-            notes: incident
-                .notes
-                .iter()
-                .rev()
-                .map(|note| NoteView {
-                    state: Progress::from(note.state).label(),
-                    text: &note.text,
-                    at: Moment::new(note.at),
-                })
-                .collect(),
-        })
-        .collect();
-
-    Ok(view(
-        "status.show",
-        data! {
-            name => &report.name,
-            headline => &report.headline,
-            state => report.state,
-            updated => Moment::new(report.updated_at),
-            sites,
-            incidents,
-            slug,
-            indexable,
-        },
-    )
-    .render()?
-    .into_string())
-}
-
-/// "99.98%", and a plain "100%".
-fn percent(value: f64) -> String {
-    if value.fract() == 0.0 {
-        format!("{value:.0}%")
-    } else {
-        format!("{value:.2}%")
-    }
-}
-
-fn badge(report: &Report) -> laravel::Result<String> {
-    let label = report.state.label().to_lowercase();
-    // Verdana at 11px is close to 6.6px a letter, and textLength makes it exact.
-    let text = label.len() * 66 / 10;
-    Ok(view(
-        "status.badge",
-        data! { state => report.state, label, text, value_width => text + 26, width => text + 26 + 48 },
-    )
-    .render()?
-    .into_string())
 }

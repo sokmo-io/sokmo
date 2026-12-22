@@ -5,9 +5,11 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import CreateStatusPage from '@/pages/StatusPages/Create';
+import EditStatusPage from '@/pages/StatusPages/Edit';
 import StatusPagesIndex from '@/pages/StatusPages/Index';
 import ShowStatusPage from '@/pages/StatusPages/Show';
-import type { SiteIncident, StatusPageDetail } from '@/types/models';
+import { defaultLook } from '@/lib/statusPages';
+import type { SiteIncident, StatusPageDetail, StatusPageImage } from '@/types/models';
 
 const page = vi.hoisted(() => ({
     url: '/status-pages',
@@ -33,7 +35,7 @@ const acme: StatusPageDetail = {
     published: true,
     indexable: false,
     state: 'down',
-    headline: 'Shop is down',
+    headline: 'Down now: Shop',
     sites: [
         {
             id: 'shop',
@@ -90,10 +92,7 @@ function choose(select: HTMLSelectElement, value: string) {
 }
 
 const names = () =>
-    Array.from(
-        document.querySelectorAll<HTMLInputElement>('[data-site] input[type=text], [data-site] input:not([type])'),
-        (input) => input.value,
-    );
+    Array.from(document.querySelectorAll<HTMLInputElement>('[data-site] input[id^=site-]'), (input) => input.value);
 
 it('tells what a status page is for before there is one', () => {
     act(() => root.render(<StatusPagesIndex pages={[]} can_manage has_sites />));
@@ -141,6 +140,122 @@ it('adds, orders and removes sites, and previews what the form holds', async () 
 
     act(() => button('Remove shop')!.click());
     expect(names()).toEqual(['blog']);
+});
+
+const logo: StatusPageImage = {
+    kind: 'logo',
+    src: '/status-pages/acme/images/0123.png',
+    width: 90,
+    height: 30,
+    clear_on_light: true,
+    clear_on_dark: false,
+};
+
+function edit() {
+    act(() =>
+        root.render(
+            <EditStatusPage
+                page={{
+                    id: 'acme',
+                    name: 'Acme',
+                    slug: 'acme',
+                    published: true,
+                    indexable: false,
+                    sites: [{ id: 'shop', name: 'Shop', show_domain: false, group: 'Website' }],
+                    look: {
+                        ...defaultLook,
+                        layout: 'cards',
+                        accent: '#0b5394',
+                        links: [{ label: 'Help', url: 'https://example.com/help' }],
+                    },
+                    images: [logo],
+                }}
+                address="https://panel.example.com/status/"
+                sites={sites}
+            />,
+        ),
+    );
+}
+
+function type(input: HTMLInputElement, value: string) {
+    act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+}
+
+const checked = (name: string) => document.querySelector<HTMLInputElement>(`input[name=${name}]:checked`)!.value;
+const sent = () => request.mock.lastCall![0] as { url: string; method: string; data: FormData & Record<string, any> };
+
+it('goes back to the default look after a question, and keeps the sites', async () => {
+    edit();
+    expect(checked('layout')).toBe('cards');
+    act(() => button('Back to the default look')!.click());
+    expect(text()).toContain('Go back to the default look?');
+    expect(checked('layout')).toBe('cards');
+    act(() => button('Use the default look')!.click());
+    expect(checked('layout')).toBe('classic');
+    expect(button('Back to the default look')).toBeUndefined();
+    expect(document.querySelectorAll('[data-link]')).toHaveLength(0);
+
+    const put = vi.spyOn(router, 'put').mockImplementation(() => {});
+    act(() => button('Save')!.click());
+    const data = put.mock.lastCall![1] as Record<string, unknown>;
+    expect(data.look).toEqual(defaultLook);
+    expect(data.remove_images).toEqual(['logo']);
+    expect(data.sites).toEqual([{ id: 'shop', name: 'Shop', show_domain: false, group: 'Website' }]);
+});
+
+it('says what is wrong with a colour and a link, and leaves them out of the preview', async () => {
+    edit();
+    const colour = document.querySelector<HTMLInputElement>('input[placeholder="#0b5394"]')!;
+    type(colour, 'blue');
+    type(document.querySelector<HTMLInputElement>('[aria-label="Address of link 1"]')!, 'javascript:alert(1)');
+    await act(() => vi.advanceTimersByTimeAsync(400));
+    expect(sent().data.look).toMatchObject({ layout: 'cards', accent: null, links: [] });
+    // The panel sends the picture's shape, and not the picture.
+    expect(sent().data.images).toEqual([
+        { kind: 'logo', width: 90, height: 30, clear_on_light: true, clear_on_dark: false },
+    ]);
+
+    const put = vi.spyOn(router, 'put').mockImplementation(() => {});
+    act(() => button('Save')!.click());
+    expect(put).not.toHaveBeenCalled();
+    expect(text()).toContain('Write the colour as # and six digits');
+    expect(text()).toContain('Start the address with https:// or http://.');
+    type(colour, '#0b5394');
+    expect(text()).not.toContain('Write the colour as # and six digits');
+    expect(text()).toContain('Start the address with https:// or http://.');
+});
+
+it('shows a chosen picture as the server cleaned it, and sends the file when the page is saved', async () => {
+    edit();
+    expect(text()).toContain('stands on a white plate there');
+    const input = () => document.querySelector<HTMLInputElement>('input[type=file][aria-label="Logo"]')!;
+    const choose = (file: File) =>
+        act(async () => {
+            Object.defineProperty(input(), 'files', { configurable: true, value: [file] });
+            input().dispatchEvent(new Event('change', { bubbles: true }));
+            await vi.advanceTimersByTimeAsync(10);
+        });
+
+    const calls = request.mock.calls.length;
+    await choose(new File([new Uint8Array(1024 * 1024 + 1)], 'big.png'));
+    expect(text()).toContain('Choose a picture of at most 1 MB.');
+    expect(request.mock.calls).toHaveLength(calls);
+
+    const cleaned = { ...logo, src: 'data:image/png;base64,AAAA', clear_on_dark: true };
+    request.mockResolvedValueOnce({ status: 200, headers: {}, data: JSON.stringify(cleaned) });
+    const file = new File(['x'], 'logo.webp');
+    await choose(file);
+    expect(sent().url).toBe('/status-pages/images/preview');
+    expect(sent().data.get('kind')).toBe('logo');
+    expect(document.querySelector('img[src^="data:image/png"]')).not.toBeNull();
+    expect(text()).not.toContain('stands on a white plate there');
+
+    const put = vi.spyOn(router, 'put').mockImplementation(() => {});
+    act(() => button('Save')!.click());
+    expect(put.mock.lastCall![1]).toMatchObject({ logo: file, logo_dark: null, remove_images: [] });
 });
 
 it('publishes at once and asks before it unpublishes', () => {

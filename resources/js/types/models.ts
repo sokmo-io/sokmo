@@ -459,11 +459,39 @@ export interface StatusSiteChoice {
     id: string;
     name: string;
     show_domain: boolean;
+    /** Sites with the same heading stand together. */
+    group: string | null;
+}
+
+export type StatusPageLayout = 'classic' | 'compact' | 'cards';
+export type StatusPageTheme = 'system' | 'light' | 'dark';
+export type StatusPageImageKind = 'logo' | 'logo_dark' | 'icon';
+
+export interface StatusPageLook {
+    layout: StatusPageLayout;
+    theme: StatusPageTheme;
+    /** The main colour as "#0b5394". */
+    accent: string | null;
+    intro: string | null;
+    links: { label: string; url: string }[];
+    show_bars: boolean;
+    show_uptime: boolean;
+    show_past_incidents: boolean;
+}
+
+export interface StatusPageImage {
+    kind: StatusPageImageKind;
+    src: string;
+    width: number;
+    height: number;
+    /** Whether the picture can be seen on a light and on a dark page. */
+    clear_on_light: boolean;
+    clear_on_dark: boolean;
 }
 
 export interface StatusPageDetail extends Omit<StatusPageRow, 'sites'> {
     indexable: boolean;
-    sites: (StatusSiteChoice & { domain: string; state: PublicState; uptime_percent: number | null })[];
+    sites: (Omit<StatusSiteChoice, 'group'> & { domain: string; state: PublicState; uptime_percent: number | null })[];
 }
 
 export interface IncidentNote {

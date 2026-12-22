@@ -1,0 +1,70 @@
+{% macro icon(name, more="") -%}
+<svg class="icon {{ more }}" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+{%- if name == "operational" %}<circle cx="8" cy="8" r="6.5"/><path d="m5.25 8.25 2 2 3.5-4.25"/>
+{%- elif name == "degraded" %}<path d="M8 2 1.5 13.5h13Z"/><path d="M8 6.5v3m0 2v.01"/>
+{%- elif name == "down" %}<circle cx="8" cy="8" r="6.5"/><path d="m5.75 5.75 4.5 4.5m0-4.5-4.5 4.5"/>
+{%- elif name == "left" %}<path d="M10 3.5 5.5 8l4.5 4.5"/>
+{%- elif name == "right" %}<path d="M6 3.5 10.5 8 6 12.5"/>
+{%- else %}<circle cx="8" cy="8" r="6.5" stroke-dasharray="2.1 3"/>{% endif -%}
+</svg>
+{%- endmacro %}
+
+{% macro state(name, label) -%}
+<span class="state state-{{ name }}">{{ icon(name) }}<span class="word">{{ label }}</span></span>
+{%- endmacro %}
+
+{% macro masthead(frame) -%}
+{% if frame.logo or frame.links %}
+<div class="masthead">
+    {% if frame.logo %}
+    <picture class="logo{% if frame.logo.plate_on_light %} plate-light{% endif %}{% if frame.logo.plate_on_dark %} plate-dark{% endif %}">
+        {% if frame.logo.dark %}<source media="(prefers-color-scheme: dark)" data-image="{{ frame.logo.dark.kind }}"{% if frame.logo.dark.src %} srcset="{{ frame.logo.dark.src }}"{% endif %}>{% endif %}
+        <img data-image="{{ frame.logo.kind }}"{% if frame.logo.src %} src="{{ frame.logo.src }}"{% endif %} alt="Logo" width="{{ frame.logo.width }}" height="{{ frame.logo.height }}">
+    </picture>
+    {% endif %}
+    {% if frame.links %}
+    <nav aria-label="Links">
+        <ul class="links">
+            {% for link in frame.links %}
+            <li><a{% if frame.slug %} href="{{ link.url }}" rel="nofollow noreferrer"{% endif %}{% if loop.first %} class="button"{% endif %}>{{ link.label }}</a></li>
+            {% endfor %}
+        </ul>
+    </nav>
+    {% endif %}
+</div>
+{% endif %}
+{%- endmacro %}
+
+{% macro note(note) -%}
+<li>
+    <p class="note-head"><strong>{{ note.state }}</strong> <time datetime="{{ note.at.iso }}">{{ note.at.text }}</time></p>
+    <p class="note">{{ note.text }}</p>
+</li>
+{%- endmacro %}
+
+{% macro incidents(list) -%}
+<ol class="incidents">
+    {% for incident in list %}
+    <li class="incident">
+        <div class="what">
+            <div class="row">
+                <h3>{{ incident.title }}{% if incident.site %} <span class="domain">{{ incident.site }}</span>{% endif %}</h3>
+                {{ state(incident.tone, incident.state) }}
+            </div>
+            <p class="when"><time datetime="{{ incident.started.iso }}">{{ incident.started.text }}</time> · {% if incident.ongoing %}{{ incident.duration }} so far{% else %}lasted {{ incident.duration }}{% endif %}</p>
+        </div>
+        {% if incident.notes %}
+        <div class="said">
+            <ol class="notes">{% for one in incident.notes %}{{ note(one) }}{% endfor %}</ol>
+            {% if incident.earlier %}
+            <details class="earlier" data-keep="{{ incident.started.iso }} {{ incident.title }}">
+                <summary>{{ icon("right", "chevron") }}{{ incident.earlier | length }} earlier update{% if incident.earlier | length > 1 %}s{% endif %}</summary>
+                <ol class="notes">{% for one in incident.earlier %}{{ note(one) }}{% endfor %}</ol>
+            </details>
+            {% endif %}
+        </div>
+        {% endif %}
+    </li>
+    {% endfor %}
+</ol>
+{%- endmacro %}

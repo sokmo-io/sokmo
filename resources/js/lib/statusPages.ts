@@ -1,5 +1,5 @@
 import type { Tone } from '@/lib/status';
-import type { IncidentState, PublicState } from '@/types/models';
+import type { IncidentState, PublicState, StatusPageLook } from '@/types/models';
 
 export const publicTone: Record<PublicState, Tone> = {
     operational: 'ok',
@@ -22,3 +22,20 @@ export const incidentLabel: Record<IncidentState | 'ongoing', string> = {
     monitoring: 'Monitoring',
     resolved: 'Resolved',
 };
+
+export const defaultLook: StatusPageLook = {
+    layout: 'classic',
+    theme: 'system',
+    accent: null,
+    intro: null,
+    links: [],
+    show_bars: true,
+    show_uptime: true,
+    show_past_incidents: true,
+};
+
+export const COLOUR = /^#[0-9a-f]{6}$/i;
+
+export function isWebAddress(text: string): boolean {
+    return /^https?:\/\//i.test(text.trim()) && URL.canParse(text.trim());
+}
