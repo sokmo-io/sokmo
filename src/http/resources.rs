@@ -108,6 +108,8 @@ pub struct ServerCard {
     pub ip_address: String,
     pub size_label: String,
     pub provider: Provider,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
     pub role: ServerRole,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub database_count: Option<usize>,
@@ -721,6 +723,7 @@ impl ServerCard {
             },
             size_label: server.size_label,
             provider: server.provider,
+            region: server.region,
             role: server.role,
             database_count: hosted.as_ref().map(Vec::len),
             hosted,

@@ -111,6 +111,8 @@ export interface ServerSummary {
     name: string;
     ip_address: string;
     size_label: string | null;
+    /** The provider's code of its place, such as `fsn1-dc14`. */
+    region?: string | null;
     status: ServerStatus;
     unreachable_since?: Timestamp;
     metrics_error?: string;

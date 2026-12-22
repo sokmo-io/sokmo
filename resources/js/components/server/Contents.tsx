@@ -3,10 +3,12 @@ import { Fragment, type ReactNode } from 'react';
 
 import { Card, CardHeader } from '@/components/Card';
 import { Icon } from '@/components/Icon';
+import { PlaceName } from '@/components/icons/Flag';
 import { BrandMark, ProviderMark, providerName, RuntimeMark, runtimeName, runtimeTint } from '@/components/icons/Chips';
 import { Time } from '@/components/Time';
 import { networkLabel } from '@/components/Topology';
 import { cn } from '@/lib/cn';
+import { placeOf } from '@/lib/places';
 import { formatBytes, formatDuration, formatNumber, formatServerSize, plural } from '@/lib/format';
 import { FEW_SITES, tabHref } from '@/lib/serverParts';
 import type { IconName } from '@/lib/status';
@@ -208,19 +210,20 @@ export function Contents({ page, beside }: { page: ServerShowPageProps; beside: 
 export function Machine({ page }: { page: ServerShowPageProps }) {
     const { server, contents } = page;
     const uptime = server.unreachable_since ? null : page.metrics?.latest.uptime_seconds;
-    // "16 GB · 8 vCPU · FSN1", where the last part is its place, or the size of its disk.
+    // "16 GB · 8 vCPU · 160 GB": memory, cores and disk.
     const parts = formatServerSize(server.size_label).split(' · ').filter(Boolean);
-    const place = parts.find((part) => !/(MB|GB|TB|vCPU)$/.test(part));
-    const known = (unit: RegExp) => parts.find((part) => unit.test(part));
+    const known = (unit: RegExp) => parts.filter((part) => unit.test(part));
+    const [memory, storage] = known(/(MB|GB|TB)$/);
+    const place = placeOf(server.provider, server.region);
     const latest = page.metrics?.latest;
-    const cores = latest?.cpus ?? Number.parseInt(known(/vCPU$/) ?? '', 10);
+    const cores = latest?.cpus ?? Number.parseInt(known(/vCPU$/)[0] ?? '', 10);
     const disk = latest?.root_total_bytes;
     const specs = [
         cores > 0 && plural(cores, 'core'),
-        known(/(MB|GB)$/) && `${known(/(MB|GB)$/)} RAM`,
-        typeof disk === 'number' && `${formatBytes(disk)} disk`,
+        memory && `${memory} RAM`,
+        typeof disk === 'number' ? `${formatBytes(disk)} disk` : storage && `${storage} disk`,
     ].filter(Boolean);
-    const facts: Array<{ mark: ReactNode; name: string; value: string | null | undefined | false }> = [
+    const facts: Array<{ mark: ReactNode; name: string; value: ReactNode }> = [
         { mark: <BrandMark name="ubuntu" size={18} />, name: 'Ubuntu', value: server.os_version },
         {
             mark: <BrandMark name="caddy" size={18} />,
@@ -240,8 +243,8 @@ export function Machine({ page }: { page: ServerShowPageProps }) {
         { mark: <Line name="cpu" />, name: 'Specs', value: specs.join(' · ') },
         {
             mark: <ProviderMark provider={server.provider} size={18} />,
-            name: 'Provider',
-            value: [providerName(server.provider), place].filter(Boolean).join(' · '),
+            name: (place && providerName(server.provider)) || 'Provider',
+            value: place ? <PlaceName place={place} /> : providerName(server.provider),
         },
         {
             mark: <Line name="price" />,

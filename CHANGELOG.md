@@ -14,7 +14,8 @@ other pages if you had it open. On a phone or tablet they are tabs.
 
 The overview starts with one sentence about the server and the one thing to do: which site is down, slow or failed its
 last deploy, that no reading came for a while, or that all is well. Under it stands what the server is: Ubuntu, web
-server, agent, cores, memory and disk, provider, uptime, and its price where Sokmo made it. Load, CPU, memory and disk
+server, agent, cores, memory and disk, provider, the city it stands in with the flag of its country, uptime, and its price
+where Sokmo made it. The server knows its place from its provider; you type nothing. Load, CPU, memory and disk
 are four lines on one time: point at one and the others show the same moment. Beside them stands what the server
 carries: sites by language, databases, how many are backed up, and queue workers. Then every site as a mark, with the
 names of those that need a look, how fast they answer, and the deploys of the last 14 days. The overview of the team

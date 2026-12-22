@@ -30,6 +30,8 @@ import {
     formatServerSize,
     plural,
 } from '@/lib/format';
+import { PlaceName } from '@/components/icons/Flag';
+import { placeOf } from '@/lib/places';
 import { groupingChoices, groupRows, several, type Grouping } from '@/lib/groups';
 import { searchRows } from '@/lib/siteSearch';
 import { sortRows, UNSORTED, type Sorting } from '@/lib/sort';
@@ -293,6 +295,7 @@ const nameLine =
 
 function ServerLine({ server, sites, picked, onPick, ...keys }: ServerLineProps) {
     const state = listedLook(server);
+    const place = placeOf(server.provider, server.region);
     const facts = [server.ip_address, formatServerSize(server.size_label)].filter(Boolean).join(' · ');
     return (
         <Row
@@ -335,6 +338,12 @@ function ServerLine({ server, sites, picked, onPick, ...keys }: ServerLineProps)
                         className="font-mono text-[11px] text-fg-muted [overflow-wrap:anywhere] @min-[50rem]:truncate"
                     >
                         {facts}
+                        {place && (
+                            <>
+                                {' · '}
+                                <PlaceName place={place} />
+                            </>
+                        )}
                     </span>
                 </span>
             </Cell>
