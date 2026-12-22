@@ -121,12 +121,6 @@ fn root_dir(path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Site operations take both locks. Configure takes only this one because the
-/// bootstrap holds the main lock across apt and its postinst.
-pub fn configure_lock() -> Result<crate::host::Lock> {
-    crate::host::lock("/run/sokmo-configure.lock")
-}
-
 pub fn role(host: &impl Host) -> Result<ProvisionRole> {
     match host.config("/var/lib/sokmo/role.json")? {
         Some(json) => Ok(serde_json::from_str(&json)?),
@@ -136,7 +130,7 @@ pub fn role(host: &impl Host) -> Result<ProvisionRole> {
 
 /// Reconcile server settings and every registered site after installation or upgrade.
 pub fn configure() -> Result<()> {
-    let _lock = configure_lock()?;
+    let _lock = crate::host::configure_lock(&System)?;
     crate::host::private_dir("/var/lib/sokmo")?;
     let role = role(&System)?;
     let records = match security(role) {
@@ -499,6 +493,7 @@ fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<re
     report.step("PHP source", crate::php::configure(host));
     report.step("updates", crate::updates::configure(host));
     if role.needs("caddy") {
+        report.step("PHP changes", crate::change::configure(host));
         report.step("Caddy", tune_caddy(host));
         report.step(
             "slice",
@@ -623,6 +618,8 @@ fn reconcile(
     if host.exists(&registry::removing(record.site.id))? {
         return Ok(());
     }
+    // During a change this is an error, so the panel runs `configure` again later.
+    crate::change::settle(host, record)?;
     let site = registry::validate(&record.site, records, port)?;
     account(host, &site.user, Some(record.uid), None, false)?;
     crate::upgrade_site_keys(host, record, records)?;

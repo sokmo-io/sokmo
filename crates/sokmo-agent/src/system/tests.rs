@@ -74,12 +74,16 @@ struct Machine {
     live_rules: RefCell<String>,
     php: Cell<bool>,
     php_lock: std::cell::OnceCell<tempfile::NamedTempFile>,
+    locks: std::cell::OnceCell<tempfile::TempDir>,
 }
 
 impl Host for Machine {
     fn php_lock(&self) -> std::path::PathBuf {
         let lock = self.php_lock.get_or_init(|| tempfile::NamedTempFile::new().unwrap());
         lock.path().into()
+    }
+    fn lock_dir(&self) -> std::path::PathBuf {
+        self.locks.get_or_init(|| tempfile::tempdir().unwrap()).path().into()
     }
     fn kill_user_slice(&self, _: u32) -> Result<()> {
         Ok(())
@@ -134,6 +138,7 @@ impl Host for Machine {
                 assert_eq!(args, ["-n", "list", "table", "inet", "sokmo_guard"]);
                 return Ok(self.live_rules.borrow().clone());
             }
+            (SYSTEMCTL, "enable") if args[1] == "sokmo-php-repair.service" => "",
             (SYSTEMCTL, "enable" | "disable") if args[1] == "sokmo-guard.service" => {
                 self.guard_enabled.set(args[0] == "enable");
                 ""
@@ -1876,5 +1881,95 @@ fn removing_a_php_site_ends_its_socket_and_background_tasks() -> Result<()> {
 
     crate::unregister(&host, &both[..1], 1, false)?;
     assert!(!host.files.borrow().keys().any(|path| path.contains("app-1")));
+    Ok(())
+}
+
+/// The files and the marker of a change to 8.5 that was killed after its first file.
+fn cut_off_change(host: &Machine) -> Result<registry::Record> {
+    host.php.set(true);
+    crate::apply(host, php_spec(1), &[])?;
+    let record = registry::Record::decode(&host.config(&registry::path(1))?.unwrap())?;
+    host.save(&registry::changing(1), br#"{"php":"8.5"}"#)?;
+    let mut next = php_spec(1);
+    next.php = Some(sokmo_engine::php::PhpVersion::V8_5);
+    let files = registry::render(host, &next.target()?)?;
+    host.install(&files.web.path, Some(&files.web.contents))?;
+    host.install("/run/app-1-trial.conf", Some("trial"))?;
+    host.calls.borrow_mut().clear();
+    Ok(record)
+}
+
+#[test]
+fn a_new_agent_and_an_apply_repair_a_change_that_was_cut_off() -> Result<()> {
+    type Next = fn(&Machine, &registry::Record) -> Result<()>;
+    let commands: [Next; 2] = [
+        |host, record| reconcile(host, record, std::slice::from_ref(record), None),
+        |host, record| crate::apply(host, php_spec(1), std::slice::from_ref(record)),
+    ];
+    for command in commands {
+        let host = Machine::default();
+        let record = cut_off_change(&host)?;
+        command(&host, &record)?;
+        for (path, text) in &record.installed {
+            assert_eq!(host.config(path)?.as_ref(), Some(text), "{path}");
+        }
+        assert!(!host.exists(&registry::changing(1))? && !host.exists("/run/app-1-trial.conf")?);
+        let calls = host.calls.borrow().join("\n");
+        let at = |text: &str| calls.find(text).expect(text);
+        assert!(at("stop app-1-trial.service") < at("daemon-reload"));
+        assert!(at("daemon-reload") < at("restart app-1-web.service"));
+        drop(calls);
+
+        // While a change runs, both leave the site alone.
+        let host = Machine::default();
+        let record = cut_off_change(&host)?;
+        let running = crate::change::hold(&host, &record)?;
+        assert!(running.is_some());
+        let error = command(&host, &record).unwrap_err().to_string();
+        assert!(error.contains("is being changed"), "{error}");
+        assert!(!host.calls.borrow().iter().any(|call| call.starts_with("write ")));
+    }
+    Ok(())
+}
+
+#[test]
+fn removing_a_site_takes_a_change_that_was_cut_off_with_it() -> Result<()> {
+    let host = Machine::default();
+    let record = cut_off_change(&host)?;
+    crate::change::deploy_goes_on(&host, 1, std::time::Duration::ZERO)?;
+    crate::unregister(&host, &[record], 1, false)?;
+    let left: Vec<_> = host
+        .files
+        .borrow()
+        .keys()
+        .filter(|path| path.contains("app-1") || path.starts_with(registry::DIR))
+        .cloned()
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    let calls = host.calls.borrow().join("\n");
+    assert!(calls.contains("stop app-1-trial.service") && !calls.contains(" restart app-1"));
+    Ok(())
+}
+
+#[test]
+fn the_start_of_a_server_repairs_a_change_but_costs_other_servers_nothing() -> Result<()> {
+    let host = Machine::default();
+    crate::change::configure(&host)?;
+    let path = "/etc/systemd/system/sokmo-php-repair.service";
+    let unit = host.config(path)?.unwrap();
+    let marker = registry::changing(7).replace('7', "*");
+    assert!(unit.contains(&format!("\nConditionPathExistsGlob={marker}\n")));
+    assert!(unit.contains("\nExecStart=/usr/sbin/sokmo-agent php repair\n") && unit.contains("WantedBy="));
+    assert!(
+        host.calls
+            .borrow()
+            .iter()
+            .any(|call| call.contains("enable sokmo-php-repair.service"))
+    );
+    host.calls.borrow_mut().clear();
+    crate::change::configure(&host)?;
+    assert!(host.calls.borrow().is_empty());
+    let postrm = include_str!("../../debian/postrm");
+    assert!(postrm.contains(path));
     Ok(())
 }

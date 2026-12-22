@@ -488,4 +488,61 @@ fn the_check_names_what_the_server_lacks() {
     let newer = "<?php throw new RuntimeException('Your Composer dependencies require a PHP version \">= 9.0.0\".');";
     let (passed, says) = check(r#"{"packages":[]}"#, newer).unwrap();
     assert!(!passed && says.contains(">= 9.0.0"), "{says}");
+    assert!(crate::laravel_php::needs_newer(&says) && crate::laravel_php::missing(&says).is_empty());
+
+    // Composer's check also stops at extensions. One answer names everything.
+    let (passed, says) = check(missing, newer).unwrap();
+    assert!(!passed && crate::laravel_php::needs_newer(&says), "{says}");
+    assert_eq!(crate::laravel_php::missing(&says), ["acme"]);
+    let older = "<?php trigger_error('Your Composer dependencies require a PHP version \">= 9.0.0\".', E_USER_ERROR);";
+    let (passed, says) = check(missing, older).unwrap();
+    assert!(!passed && crate::laravel_php::needs_newer(&says), "{says}");
+    assert_eq!(crate::laravel_php::missing(&says), ["acme"]);
+}
+
+/// The change checked the live release only. A kept one was built for the old version.
+#[tokio::test]
+async fn a_rollback_after_a_change_of_version_stays_on_the_new_one() {
+    let lab = lab("php-changed");
+    for n in 1..=2 {
+        assert!(succeeded(&lab.deploy_php(n, 200).await.0));
+    }
+    lab.asked();
+    let mut site = lab.site(Runtime::Php);
+    site.php = Some(crate::php::PhpVersion::V8_6);
+    let plan = RollbackPlan::new(&server("sokmo"), site, &sha(1), fast()).unwrap();
+    let roll_back = async || run_rollback(&plan, &lab.runner(), &FakeHealthChecker::always(200), &mut |_| {}).await;
+
+    // The kept release cannot run on it: the live one stays, and the reason is the check's own.
+    lab.flag("fail-check");
+    let outcome = roll_back().await;
+    let RollbackOutcome::Failed {
+        switched: false,
+        reason,
+        ..
+    } = &outcome
+    else {
+        panic!("{outcome:?}")
+    };
+    assert!(reason.ends_with("check says no"), "{reason}");
+    assert_eq!(lab.current(), format!("releases/{}", sha(2)));
+    assert_eq!(lab.asked(), [format!("{} check", sha(1))], "nothing else ran");
+
+    // It can: its caches are written again, by the version the agent has for the site.
+    std::fs::remove_file(lab.root.join("fail-check")).unwrap();
+    assert!(matches!(roll_back().await, RollbackOutcome::Succeeded { .. }));
+    assert_eq!(lab.current(), format!("releases/{}", sha(1)));
+    let asked = lab.asked();
+    assert_eq!(
+        asked[..2],
+        [format!("{} check", sha(1)), format!("{} optimize", sha(1))]
+    );
+    // No request of a rollback names a version, so it can never bring the old one back.
+    for command in &plan.commands {
+        assert!(
+            !command.script.contains("8.6") && !command.script.contains("8.5"),
+            "{}",
+            command.script
+        );
+    }
 }

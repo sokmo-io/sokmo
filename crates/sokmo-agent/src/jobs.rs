@@ -22,6 +22,7 @@ use sokmo_engine::job::{
 use upload::{Parts, Sent};
 
 use crate::SYSTEMCTL;
+use crate::change::{self, Change, Told, Wanted};
 use crate::host::{self, Host, System, private_dir};
 use crate::php::{self, Php};
 use crate::remote_db::query;
@@ -110,6 +111,9 @@ impl<H: Host> Jobs<'_, H> {
             bytes: 0,
             postgres: None,
             problem: None,
+            missing: Vec::new(),
+            health: None,
+            old_php: None,
         };
         self.write(&mut status)?;
         if self.launch(&request, data).is_err() {
@@ -149,7 +153,7 @@ impl<H: Host> Jobs<'_, H> {
         ensure!(status.state == JobState::Running, "The job has ended");
         status.step = match request.work {
             JobWork::MeasureDump { .. } | JobWork::BackUp { .. } => JobStep::Dumping,
-            JobWork::InstallPhp { .. } => JobStep::Installing,
+            JobWork::InstallPhp { .. } | JobWork::ChangePhp { .. } => JobStep::Installing,
             JobWork::RemovePhp { .. } => JobStep::Removing,
         };
         self.write(&mut status)?;
@@ -158,6 +162,17 @@ impl<H: Host> Jobs<'_, H> {
             JobWork::BackUp { database, upload } => self.dump(&mut status, database, Some(upload))?,
             JobWork::InstallPhp { version } => problem(Php::new(self.host, APT_WAIT).install(*version))?,
             JobWork::RemovePhp { version } => problem(Php::new(self.host, APT_WAIT).remove(*version))?,
+            work @ JobWork::ChangePhp { version, .. } => {
+                match problem(Php::new(self.host, APT_WAIT).install(*version))? {
+                    None => {
+                        php::go_on()?;
+                        let wanted = wanted(work).context("Not a change")?;
+                        let change = Change::new(self.host, unit(id));
+                        problem(change.run(&wanted, &mut |told| self.tell(&mut status, told)))?
+                    }
+                    failed => failed,
+                }
+            }
         };
         let problem = self.cause(&status, problem)?;
         let state = if problem.is_some() {
@@ -166,6 +181,16 @@ impl<H: Host> Jobs<'_, H> {
             JobState::Succeeded
         };
         self.end(&mut status, state, problem)
+    }
+
+    fn tell(&self, status: &mut JobStatus, told: Told) -> Result<()> {
+        match told {
+            Told::Step(step) => status.step = step,
+            Told::Missing(names) => status.missing = names,
+            Told::Health(answer) => status.health = answer,
+            Told::OldPhp(left) => status.old_php = Some(left),
+        }
+        self.write(status)
     }
 
     fn dump(
@@ -218,7 +243,11 @@ impl<H: Host> Jobs<'_, H> {
         if status.state != JobState::Running {
             return Ok(());
         }
-        self.repair(status.kind);
+        // Visitors come first: apt can wait.
+        if status.kind == JobKind::ChangePhp && change::repair_all(self.host).is_err() {
+            return self.end(&mut status, JobState::Failed, Some(JobProblem::PhpNotRestored));
+        }
+        self.repair(&status);
         self.cut_off(
             &mut status,
             match result {
@@ -231,8 +260,10 @@ impl<H: Host> Jobs<'_, H> {
 
     /// The kernel may end only pg_dump or apt, which then looks like an error of their own.
     fn cause(&self, status: &JobStatus, problem: Option<JobProblem>) -> Result<Option<JobProblem>> {
-        if problem.is_some() && self.out_of_memory(&status.id)? {
-            self.repair(status.kind);
+        // In a change, only apt runs in this unit. PHP has units of its own.
+        let own = status.kind != JobKind::ChangePhp || status.step == JobStep::Installing;
+        if problem.is_some() && own && self.out_of_memory(&status.id)? {
+            self.repair(status);
             return Ok(Some(JobProblem::MemoryLimit));
         }
         Ok(problem)
@@ -240,8 +271,9 @@ impl<H: Host> Jobs<'_, H> {
 
     /// A killed dpkg leaves apt broken. The result matters more than the repair, which the next PHP
     /// job tries again.
-    fn repair(&self, kind: JobKind) {
-        if kind.changes_packages() {
+    fn repair(&self, status: &JobStatus) {
+        let begun = status.kind != JobKind::ChangePhp || status.step == JobStep::Installing;
+        if status.kind.changes_packages() && begun {
             let _ = Php::new(self.host, Duration::ZERO).repair();
         }
     }
@@ -309,6 +341,9 @@ impl<H: Host> Jobs<'_, H> {
                 database
             }
             JobWork::InstallPhp { .. } | JobWork::RemovePhp { .. } => return php::supported(self.host),
+            work @ JobWork::ChangePhp { .. } => {
+                return change::check(self.host, &wanted(work).context("Not a change")?);
+            }
         };
         // The same mark that guards a site's database everywhere else.
         let DatabaseIdentity { name, owner } = database;
@@ -404,6 +439,23 @@ impl<H: Host> Jobs<'_, H> {
     /// Tells a requested stop from any other end. The next job's start removes it.
     fn stopping(&self, id: &str) -> PathBuf {
         self.dir.join(format!("{id}.stop"))
+    }
+}
+
+fn wanted(work: &JobWork) -> Option<Wanted<'_>> {
+    match work {
+        JobWork::ChangePhp {
+            site,
+            owner,
+            version,
+            health_path,
+        } => Some(Wanted {
+            site: *site,
+            owner,
+            version: *version,
+            health_path,
+        }),
+        _ => None,
     }
 }
 

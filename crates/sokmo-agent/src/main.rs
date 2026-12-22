@@ -1,3 +1,5 @@
+mod change;
+mod fastcgi;
 mod host;
 mod jobs;
 mod php;
@@ -112,8 +114,7 @@ fn main() -> Result<()> {
         ["update"] if data.is_empty() => return system::update(),
         _ => {}
     }
-    let lock = host::lock("/run/sokmo-agent.lock")?;
-    let configure = system::configure_lock()?;
+    let locks = host::site_locks(&System)?;
     if data.is_empty() {
         match args.as_slice() {
             ["reboot-window", "on"] => return system::reboot_window(&System, true),
@@ -157,6 +158,12 @@ fn main() -> Result<()> {
         ensure!(data.is_empty(), "Unexpected input");
         return unregister(&System, &records, id, args.len() == 4);
     }
+    if matches!(args.as_slice(), ["site", "release", ..] | ["unit", ..])
+        && !matches!(args.as_slice(), ["unit", _, "is-active", _])
+        && let Some(record) = records.iter().find(|r| r.site.id == id)
+    {
+        change::settle(&System, record)?;
+    }
     let (record, site, files, _) = registered(&System, &records, id)?;
     if let ["site", "release", _, folder, task] = args.as_slice() {
         ensure!(data.is_empty(), "Unexpected input");
@@ -164,10 +171,24 @@ fn main() -> Result<()> {
             println!("The site has no release yet.");
             return Ok(());
         };
+        let deploy = *folder != sokmo_engine::agent::CURRENT;
+        if deploy {
+            change::deploy_goes_on(&System, id, release::limit(task) + change::BETWEEN_COMMANDS)?;
+        }
         // Migrations can take minutes, and other sites must not wait for them.
-        drop((lock, configure));
+        drop(locks);
+        let code = System.stream("/usr/bin/systemd-run", &command)?;
+        if deploy {
+            let silent = if code == 0 {
+                change::BETWEEN_COMMANDS
+            } else {
+                change::LAST_COMMAND
+            };
+            // What the task said matters more.
+            let _ = change::deploy_goes_on(&System, id, silent);
+        }
         // No message of its own: the last line is the app's, which says what went wrong.
-        std::process::exit(System.stream("/usr/bin/systemd-run", &command)?);
+        std::process::exit(code);
     }
     if matches!(args.as_slice(), ["site", "pg-ca", _]) {
         ensure!(
@@ -200,7 +221,13 @@ fn main() -> Result<()> {
     }
     ensure!(data.is_empty(), "Unexpected input");
     match args.as_slice() {
-        ["unit", _, verb, kind] => unit(&System, &site, verb, kind),
+        ["unit", _, verb, kind] => {
+            let done = unit(&System, &site, verb, kind);
+            if site.php.is_some() && *verb != "is-active" {
+                let _ = change::after_unit(&System, id, verb, kind);
+            }
+            done
+        }
         ["journal", _, kind, lines, options @ ..] => journal(&System, &site, record.uid, kind, lines.parse()?, options),
         _ => bail!("Unknown operation"),
     }
@@ -216,7 +243,12 @@ fn registered<'a>(
     let site = validate(&record.site, records, registry::panel_port()?)?;
     account(host, &site.user, Some(record.uid), None, false)?;
     let files = render(host, &site)?;
-    let legacy = check_files(host, &site, &files, registry::Access::Registered(record))?;
+    let next = change::pending(host, record)?;
+    let access = match &next {
+        Some(next) => registry::Access::Update(record, next),
+        None => registry::Access::Registered(record),
+    };
+    let legacy = check_files(host, &site, &files, access)?;
     Ok((record, site, files, legacy))
 }
 
@@ -281,6 +313,9 @@ fn apply(host: &impl Host, spec: SiteSpec, records: &[Record]) -> Result<()> {
         );
     }
     let old = records.iter().find(|r| r.site.id == spec.id);
+    if let Some(record) = old {
+        change::settle(host, record)?;
+    }
     let import = old.is_none() && registry::import_allowed(&spec)?;
     let files = render(host, &site)?;
     let previous = old.map(|r| r.site.target()).transpose()?;
@@ -802,6 +837,7 @@ fn unregister(host: &impl Host, records: &[Record], id: u64, drop_database: bool
         }
         return Ok(());
     };
+    let _hold = change::hold(host, record)?;
     let site = validate(&record.site, records, registry::panel_port()?)?;
     let mut shared = false;
     for other in records.iter().filter(|r| r.site.id != id && r.user == record.user) {
@@ -822,8 +858,11 @@ fn unregister(host: &impl Host, records: &[Record], id: u64, drop_database: bool
         );
         let (_, gid) = account(host, &site.user, Some(record.uid), None, !shared)?;
         let files = render(host, &site)?;
-        // Like a repair, allow missing managed files after an interrupted setup or removal.
-        let legacy = check_files(host, &site, &files, registry::Access::Update(record, &files))?;
+        // Like a repair, allow missing managed files after an interrupted setup or removal, and
+        // the new ones of a change of PHP version that was cut off.
+        let next = change::pending(host, record)?;
+        let next = next.as_ref().unwrap_or(&files);
+        let legacy = check_files(host, &site, &files, registry::Access::Update(record, next))?;
         let local = system::role(host)?.needs("postgresql");
         ensure!(!drop_database || local, "No local PostgreSQL");
         if pending.is_none() {
@@ -882,6 +921,7 @@ fn unregister(host: &impl Host, records: &[Record], id: u64, drop_database: bool
             host.save(imports, remaining.as_bytes())?;
         }
     }
+    change::forget(host, &site)?;
     host.install(&registry::keys_version_path(id), None)?;
     host.install(&registry::creating(id), None)?;
     host.install(&registry::path(id), None)?;
@@ -953,7 +993,9 @@ fn remove_services(
     }
     if files.php.is_some() {
         // Exit 5: none is running.
-        host.run(SYSTEMCTL, &["stop", &release::unit(site)], &[], &[0, 5])?;
+        for unit in [release::unit(site), change::trial_unit(site)] {
+            host.run(SYSTEMCTL, &["stop", &unit], &[], &[0, 5])?;
+        }
     }
     // Before the web unit, or a visitor starts that again.
     if let Some(php) = &files.php

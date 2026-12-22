@@ -613,7 +613,7 @@ fn validate_base_dir(dir: &str) -> Result<(), ValidationError> {
     }
 }
 
-fn validate_health_path(path: &str) -> Result<(), ValidationError> {
+pub(crate) fn validate_health_path(path: &str) -> Result<(), ValidationError> {
     let ok = path.starts_with('/')
         && path.len() <= 256
         && !path.split('/').any(|part| part == "..")

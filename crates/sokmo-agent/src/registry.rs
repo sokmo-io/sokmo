@@ -60,6 +60,16 @@ pub fn removing(id: u64) -> String {
     format!("{DIR}/{id}.removing")
 }
 
+/// A change of PHP version that has begun. See [`crate::change`].
+pub fn changing(id: u64) -> String {
+    format!("{DIR}/{id}.changing")
+}
+
+/// Until when a deploy may be between two of its commands, in seconds since 1970.
+pub fn deploying(id: u64) -> String {
+    format!("{DIR}/{id}.deploying")
+}
+
 pub fn account_marker(user: &str) -> String {
     if user.starts_with("site_") {
         format!("/var/lib/sokmo/{user}")
@@ -126,8 +136,12 @@ pub fn validate(spec: &SiteSpec, records: &[Record], panel_port: Option<u16>) ->
                 "Site identity changed"
             );
             ensure!(
+                site.php.is_some() == bound.php.is_some(),
+                "The kind of a site cannot change"
+            );
+            ensure!(
                 site.php == bound.php,
-                "Changing the PHP version or the kind of a site is not supported yet"
+                "The PHP version of a site changes only with a job, which tries the new one first"
             );
         } else {
             ensure!(

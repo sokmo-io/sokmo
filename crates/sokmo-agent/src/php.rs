@@ -5,12 +5,14 @@
 
 use std::fs::{self, File};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
-use sokmo_engine::job::JobProblem;
+use sokmo_engine::SiteTarget;
+use sokmo_engine::job::{JobProblem, OldPhp};
 use sokmo_engine::php::{InstalledPhp, PhpStatus, PhpVersion};
 
 use crate::SYSTEMCTL;
@@ -61,6 +63,7 @@ pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
             println!("{}", serde_json::to_string(&php.status(&records)?)?);
             Ok(())
         }
+        ["repair"] => crate::change::repair_all(&System),
         _ => bail!("Unknown operation"),
     }
 }
@@ -93,7 +96,7 @@ impl<'a, H: Host> Php<'a, H> {
     pub fn new(host: &'a H, patience: Duration) -> Self {
         Self {
             host,
-            proc: "/proc".into(),
+            proc: host.proc(),
             give_up: Instant::now() + patience,
             pause: Duration::from_secs(3),
         }
@@ -312,8 +315,36 @@ impl<'a, H: Host> Php<'a, H> {
         Ok(found.lines().map(String::from).collect())
     }
 
+    /// What still runs on `version` for one site, by its units. A site that shares the account is not
+    /// counted; a command in a login session is, because nothing tells whose it is.
+    pub fn left(&self, version: PhpVersion, site: &SiteTarget, uid: u32) -> Result<OldPhp> {
+        let mut left = OldPhp::default();
+        let worker = format!("{}-worker@", site.slug());
+        for (process, _) in self.running()?.into_iter().filter(|(_, found)| *found == version) {
+            let (Ok(group), Ok(owner)) = (fs::read_to_string(process.join("cgroup")), fs::metadata(&process)) else {
+                continue;
+            };
+            let unit = group.trim_end().rsplit('/').next().unwrap_or_default();
+            if unit == site.web_unit() {
+                left.web += 1;
+            } else if unit.starts_with(&worker) {
+                left.workers += 1;
+            } else if unit == site.scheduler_unit() {
+                left.scheduler += 1;
+            } else if owner.uid() == uid && !group.contains("sokmo-sites.slice/") {
+                left.other += 1;
+            }
+        }
+        Ok(left)
+    }
+
     /// The versions that a running process uses.
     fn processes(&self) -> Result<Vec<PhpVersion>> {
+        Ok(self.running()?.into_iter().map(|(_, version)| version).collect())
+    }
+
+    /// Every process that runs PHP, as its folder in `/proc`.
+    fn running(&self) -> Result<Vec<(PathBuf, PhpVersion)>> {
         let mut processes = Vec::new();
         for entry in fs::read_dir(&self.proc)? {
             let entry = entry?;
@@ -328,7 +359,7 @@ impl<'a, H: Host> Php<'a, H> {
             if let Ok(maps) = fs::read(entry.path().join("maps"))
                 && let Some(version) = running(&String::from_utf8_lossy(&maps))
             {
-                processes.push(version);
+                processes.push((entry.path(), version));
             }
         }
         Ok(processes)
@@ -407,6 +438,12 @@ impl Drop for FinishFirst {
     fn drop(&mut self) {
         unsafe { libc::signal(libc::SIGTERM, self.0) };
     }
+}
+
+/// A stop during the work with packages only set a flag, and more work comes after it.
+pub fn go_on() -> Result<()> {
+    ensure!(!STOPPED.load(Ordering::Relaxed), "Stopped");
+    Ok(())
 }
 
 /// After a stop the job must not decide on a result: systemd knows why it ended.
