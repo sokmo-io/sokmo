@@ -14,6 +14,7 @@ import { formatBytes, formatLatency, formatList, formatNumber, formatPercent, pl
 import { tabHref } from '@/lib/serverParts';
 import { restartsNeeded } from '@/lib/serverRestarts';
 import type { ServerAnswer } from '@/lib/serverState';
+import { siteCellState } from '@/lib/siteState';
 import { tidyNote } from '@/lib/status';
 import type { SiteUnit } from '@/types/models';
 import type { ServerShowPageProps } from '@/types/pages';
@@ -199,11 +200,11 @@ export function Answer({
                 ) : (
                     <Names
                         sites={about}
-                        detail={(site) =>
-                            trouble !== 'failed' && !site.deploy_failed && typeof site.response_ms === 'number'
-                                ? `answers in ${formatLatency(site.response_ms)}`
-                                : undefined
-                        }
+                        detail={(site) => {
+                            if (trouble === 'failed') return undefined;
+                            if (siteCellState(site) === 'failed') return 'has a failed deploy';
+                            return `answers in ${formatLatency(site.response_ms)}`;
+                        }}
                     />
                 );
             actions = openSites;

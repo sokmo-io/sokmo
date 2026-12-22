@@ -32,7 +32,18 @@ export interface Cell {
     mark?: ReactNode;
 }
 
-export function CellGrid({ cells, label, className }: { cells: Cell[]; label: string; className?: string }) {
+export function CellGrid({
+    cells,
+    label,
+    fill = false,
+    className,
+}: {
+    cells: Cell[];
+    label: string;
+    /** One row of them takes the whole width: no empty half beside a few. */
+    fill?: boolean;
+    className?: string;
+}) {
     const gridRef = useRef<HTMLDivElement>(null);
     const [active, setActive] = useState(0);
     const { show, hide, tip } = usePointTip();
@@ -95,7 +106,13 @@ export function CellGrid({ cells, label, className }: { cells: Cell[]; label: st
                 ref={gridRef}
                 role="group"
                 aria-label={label}
-                className={cn('grid grid-cols-[repeat(auto-fill,14px)] gap-1', entering && 'ui-cells-in')}
+                className={cn(
+                    'grid gap-1',
+                    fill
+                        ? 'ui-cells-fill grid-cols-[repeat(auto-fit,minmax(14px,1fr))]'
+                        : 'grid-cols-[repeat(auto-fill,14px)]',
+                    entering && 'ui-cells-in',
+                )}
                 onPointerLeave={hide}
             >
                 {cells.map((cell, index) => (

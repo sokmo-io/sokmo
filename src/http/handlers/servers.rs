@@ -25,6 +25,7 @@ use crate::http::outages::OutageRow;
 use crate::http::resources::{
     MetricsSnapshot, MetricsWeek, ProjectRef, ServerCard, ServerMetrics, ServerReading, SiteCard, SiteState,
 };
+use crate::http::server_contents::ServerContents;
 use crate::models::{
     AuditLog, ConnectToken, Droplet, DropletProblem, DropletState, POSTGRES_DEFAULT, POSTGRES_VERSIONS,
     PROVISION_STEPS, Project, Provider, Server, ServerPolicy, ServerRole, ServerStatus, Site, SshKey, StepStatus, Team,
@@ -146,6 +147,8 @@ struct ServerDetail {
     role: ServerRole,
     size_label: String,
     status: ServerStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    os_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     unreachable_since: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -591,6 +594,7 @@ pub async fn show(
     } else {
         None
     };
+    let carrier = server.clone();
     let trends = tab == Some(ServerTab::Overview) && server.role != ServerRole::Database;
     let (team_id, now) = (server.team_id, daily::local_now(&request));
     head::merge(Head::new().title(match tab {
@@ -618,6 +622,9 @@ pub async fn show(
             if trends {
                 answer_times => inertia::lazy(async move || AnswerTimes::of(team_id, None, Some(id)).await),
                 deploys_per_day => inertia::lazy(async move || daily::deploys_per_day(team_id, None, Some(id), &now).await),
+            }
+            if tab == Some(ServerTab::Overview) {
+                contents => inertia::lazy(async move || ServerContents::of(&carrier).await),
             }
             databases,
             if let Some(host) = database_server {
@@ -710,6 +717,7 @@ impl ServerDetail {
             switching_agent: server.switching_agent,
             agent_error: server.agent_error,
             agent_version: server.agent_version,
+            os_version: server.os_version,
             agent_update_error: server.agent_update_error,
             tuning_error: server.tuning_error,
             reboot_window: server.reboot_window,

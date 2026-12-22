@@ -117,7 +117,7 @@ export function CardHeader({
             {actions && (
                 <div
                     className={cn(
-                        'flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2 text-[12px] [&>a]:inline-flex [&>a]:min-h-6 [&>a]:items-center',
+                        'flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2 text-[12px] [&>a]:inline-flex [&>a]:min-h-6 [&>a]:items-center [&>a]:leading-4',
                         description ? 'max-sm:ml-auto' : 'ml-auto',
                     )}
                 >

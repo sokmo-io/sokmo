@@ -432,8 +432,13 @@ export default function ServersShow(page: ServerShowPageProps) {
 
     const meta = [
         server.ssh_port && server.ssh_port !== 22 ? `port ${server.ssh_port}` : null,
-        formatServerSize(server.size_label),
-        server.role !== 'app' && server.postgres_version ? `PostgreSQL ${server.postgres_version}` : null,
+        // A server that is ready has the rest beside its charts.
+        ...(ready
+            ? []
+            : [
+                  formatServerSize(server.size_label),
+                  server.role !== 'app' && server.postgres_version ? `PostgreSQL ${server.postgres_version}` : null,
+              ]),
     ]
         .filter(Boolean)
         .join(' · ');
@@ -480,7 +485,7 @@ export default function ServersShow(page: ServerShowPageProps) {
                             {meta && <span className="nums [overflow-wrap:anywhere]">{meta}</span>}
                             <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
                                 <RoleChip role={server.role} />
-                                {provider && (
+                                {!ready && provider && (
                                     <span className="inline-flex items-center gap-1.5">
                                         <ProviderChip provider={server.provider} />
                                     </span>
@@ -509,7 +514,7 @@ export default function ServersShow(page: ServerShowPageProps) {
                                     aria-label="Add a site"
                                     title="Add a site"
                                     className={cn(
-                                        'ui-press grid h-8 w-8 place-items-center rounded-md border sm:hidden pointer-coarse:h-9 pointer-coarse:w-9',
+                                        'ui-press grid h-8 w-8 place-items-center rounded-md border lg:hidden pointer-coarse:h-9 pointer-coarse:w-9',
                                         headerLeads
                                             ? 'border-transparent bg-accent text-fg-on-accent'
                                             : 'border-line-strong/70 bg-subtle text-fg light:bg-panel',
@@ -543,7 +548,13 @@ export default function ServersShow(page: ServerShowPageProps) {
                     )
                 }
                 // There the button stands with the list, so the tabs come right after the name.
-                actionsClassName={tab === 'sites' ? 'max-lg:hidden' : ready ? 'max-sm:hidden' : 'max-sm:justify-end!'}
+                actionsClassName={
+                    tab === 'sites'
+                        ? 'max-lg:hidden'
+                        : ready && tab === 'overview'
+                          ? 'max-lg:hidden'
+                          : 'max-sm:justify-end!'
+                }
             />
 
             {tab && <ServerTabs tab={tab} parts={serverParts(page)} />}

@@ -7,7 +7,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use app::models::{
-    Deployment, DeploymentStatus, HealthCheck, Server, ServerMetric, ServerStatus, Site, SiteStatus, Team, User,
+    Deployment, DeploymentStatus, HealthCheck, Server, ServerMetric, ServerStatus, Site, SiteDatabase, SiteStatus,
+    Team, User,
 };
 use app::notifications::SiteMonitor;
 use laravel::db;
@@ -309,23 +310,37 @@ async fn the_page_of_a_server_counts_only_its_own_sites(app: Application) -> lar
             .await?;
     }
 
+    for site in [&own, &other] {
+        create!(SiteDatabase {
+            site_id: site.id,
+            name: site.slug.as_str(),
+            username: site.slug.as_str(),
+        })
+        .await?;
+    }
     let mut host = Server::find_or_fail(own.server_id).await?;
     update!(host {
         host_key: Some("ssh-ed25519 AAAA"),
     })
     .await?;
-    let page = app.get(&format!("/servers/{}", host.public_id)).acting_as(&user).await;
+    let page = app.get(format!("/servers/{}", host.public_id)).acting_as(&user).await;
     page.assert_ok();
     let page = json!(page.assert_inertia().page().props);
     assert_eq!(page["answer_times"]["typical"], 100.0);
     assert_eq!(page["deploys_per_day"][13]["succeeded"], 2);
+    let contents = &page["contents"];
+    assert_eq!(contents["databases"], 1);
+    assert_eq!(contents["backed_up"], 0);
+    assert_eq!(contents["latest_deploy"]["site"], own.name.as_str());
+    assert_eq!(contents["others"], json!([]));
     let access = app
-        .get(&format!("/servers/{}/access", host.public_id))
+        .get(format!("/servers/{}/access", host.public_id))
         .acting_as(&user)
         .await;
     access
         .assert_inertia()
         .missing("answer_times")
+        .missing("contents")
         .missing("deploys_per_day");
     assert_eq!(overview(&app, &user).await["deploys_per_day"][13]["succeeded"], 3);
     Ok(())

@@ -331,6 +331,21 @@ export interface CreateDropletPageProps {
 
 export type ServerTab = 'overview' | 'sites' | 'access' | 'updates' | 'settings';
 
+/** What a server carries. */
+export interface ServerContents {
+    databases: number;
+    /** Those that keep the databases of its sites, or those whose sites use its databases. */
+    others: Array<{ id: PublicId; name: string }>;
+    workers: number;
+    /** Sites whose queue workers stopped by themselves. */
+    workers_failed: number;
+    backed_up: number;
+    last_backup_at?: Timestamp;
+    latest_deploy?: { id: PublicId; site: string; status: DeploymentStatus; at: Timestamp };
+    /** In US dollars, when Sokmo made the server. */
+    price_monthly?: string;
+}
+
 export interface ServerShowPageProps {
     /** Set while the team was told that it is down. */
     outage?: Outage | null;
@@ -362,6 +377,8 @@ export interface ServerShowPageProps {
     /** What waits and what uses old files. Missing until the server is set up. */
     updates?: ServerUpdates | null;
     metric_limits?: { cpu: number; memory: number; disk: number };
+    /** On the overview. */
+    contents?: ServerContents;
     /** On the overview of a server with sites. */
     answer_times?: AnswerTimes;
     deploys_per_day?: DeployDay[];

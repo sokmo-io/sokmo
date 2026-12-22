@@ -1,9 +1,17 @@
 import { Link, router } from '@inertiajs/react';
 import { useEffect, useRef, useState, type ComponentProps } from 'react';
 
+import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
-import { LineChart, RangeControl, Roll, TableToggle, type LinePoint, type LineTone } from '@/components/charts';
-import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
+import {
+    ChartsTogether,
+    LineChart,
+    RangeControl,
+    Roll,
+    TableToggle,
+    type LinePoint,
+    type LineTone,
+} from '@/components/charts';
 import { Icon } from '@/components/Icon';
 import { meterTone } from '@/components/Meters';
 import { Time } from '@/components/Time';
@@ -41,7 +49,7 @@ const lineTone: Record<Tone, LineTone> = {
     neutral: 'neutral',
 };
 
-const CHART_H = 88;
+const CHART_H = 68;
 
 const CHART_PAD = 6;
 
@@ -50,7 +58,7 @@ const NEAR = 10;
 
 export type ServerRange = (typeof serverRanges)[number];
 
-type Reading = 'cpu_percent' | 'mem_used_percent' | 'disk_used_percent';
+type Reading = 'load_1m' | 'cpu_percent' | 'mem_used_percent' | 'disk_used_percent';
 
 const HOUR = 3_600_000;
 
@@ -83,6 +91,8 @@ function inSteps(series: ServerMetrics['series'], start: number, end: number, pi
 /** What all charts of the card share, and the points of one reading. */
 interface History {
     points: (pick: Reading) => LinePoint[];
+    /** Each reading by itself. A step has only the time it began. */
+    readings?: (pick: Reading) => LinePoint[];
     /** Without it the readings are on their way. */
     ready: boolean;
     /** A day alone is told by the time, a week needs the date too. */
@@ -132,16 +142,17 @@ function historyOf(metrics: ServerMetrics, week: MetricsWeek | undefined, range:
         };
     }
     const end = Date.parse(metrics.at);
-    const start = end - (range === '1h' ? 1 : 24) * HOUR;
-    const series = metrics.series.filter((point) => Date.parse(point.captured_at) >= start);
     const day = range === '24h';
+    // The steps begin on the clock's half hours, so that a past one never changes.
+    const start = day ? Math.floor((end - 24 * HOUR) / STEP) * STEP : end - HOUR;
+    const series = metrics.series.filter((point) => Date.parse(point.captured_at) >= start);
+    const readings = (pick: Reading): LinePoint[] =>
+        series.map((point) => ({ t: point.captured_at, v: point[pick], missing: 'not measured' }));
     return {
         ready: true,
         time: formatTime,
-        points: (pick) =>
-            day
-                ? inSteps(series, start, end, pick)
-                : series.map((point) => ({ t: point.captured_at, v: point[pick], missing: 'not measured' })),
+        readings,
+        points: (pick) => (day ? inSteps(series, start, end, pick) : readings(pick)),
         chart: {
             ...shared,
             from: new Date(start).toISOString(),
@@ -179,16 +190,21 @@ function NoTrend({ view }: { view: History }) {
     );
 }
 
-/** One level from 0 to 100%: how full it is now, of what, and how it went. */
+/** Round marks of the scale need no decimals. */
+const loadOf = (load: number) => (Number.isInteger(load) ? String(load) : formatLoad(load));
+
+/** One lane: how busy or how full it is now, of what, and how it went. From 0 to 100% if nothing else is said. */
 function Level({
     name,
     icon,
     percent,
+    of,
     amount,
     says,
     notes = [],
     view,
     pick,
+    last = false,
     limit,
     limitsHref,
     tone,
@@ -196,6 +212,8 @@ function Level({
     name: string;
     icon: IconName;
     percent: number | null | undefined;
+    /** A number that is no share: how it is written, and where it is full. */
+    of?: { format: (value: number) => string; full?: number | null; words: string };
     amount?: string;
     /** What the readings mean. Without it: the highest one. */
     says?: string;
@@ -203,23 +221,30 @@ function Level({
     notes?: Array<{ text: string; matters: boolean }>;
     view: History;
     pick: Reading;
+    /** The lowest lane has the times of all of them. */
+    last?: boolean;
     limit?: number | null;
     limitsHref?: string;
     tone: Tone;
 }) {
     const points = view.points(pick);
     const enough = points.filter((point) => typeof point.v === 'number').length >= 2;
-    const peak = enough ? peakOf(points) : null;
-    const highest = !peak ? '' : peak.steady ? 'Steady' : `Highest ${formatPercent(peak.value)}, ${view.time(peak.at)}`;
-    const near = Boolean(limit) && ((peak?.value ?? 0) >= limit! || (percent ?? 0) >= limit! - NEAR);
+    const peak = enough ? peakOf(view.readings?.(pick) ?? points) : null;
+    const format = of?.format ?? formatPercent;
+    const most = of ? of.full : limit;
+    const steady = peak?.steady && !of;
+    const highest = !peak ? '' : steady ? 'Steady' : `Peak ${format(peak.value)}, ${view.time(peak.at)}`;
+    const near = Boolean(most) && ((peak?.value ?? 0) >= most! || (percent ?? 0) >= most! - (of ? most! * 0.1 : NEAR));
     const more = notes.filter((note) => note.matters || view.chart.table);
-    const alert = limit ? `Alert at ${formatPercent(limit)}` : '';
+    const alert = of ? of.words : limit ? `Alert at ${formatPercent(limit)}` : '';
     return (
         <div
             className={cn(
-                'flex min-w-0 flex-col gap-x-4 gap-y-3 px-4 py-3.5',
-                // On a phone the figure stands beside its chart, so that all three fit on one screen.
-                !view.chart.table && 'max-md:grid max-md:grid-cols-[6.5rem_minmax(0,1fr)] max-md:gap-y-1.5',
+                'min-w-0 gap-x-4 px-4',
+                // The lanes stand under each other on one time, so a peak in one is seen beside the others.
+                view.chart.table
+                    ? 'flex flex-col gap-y-3 py-3.5'
+                    : 'grid grid-cols-[6.5rem_minmax(0,1fr)] items-center gap-y-1 py-2.5 md:grid-cols-[8.5rem_minmax(0,1fr)_7rem]',
             )}
         >
             <div className="min-w-0">
@@ -234,11 +259,7 @@ function Level({
                             tone === 'neutral' ? 'text-fg' : toneText[tone],
                         )}
                     >
-                        {typeof percent === 'number' ? (
-                            <Roll value={percent} text={formatPercent(percent)} />
-                        ) : (
-                            'Not measured'
-                        )}
+                        {typeof percent === 'number' ? <Roll value={percent} text={format(percent)} /> : 'Not measured'}
                     </span>
                     {amount && <span className="nums text-ui text-fg-muted">{amount}</span>}
                 </p>
@@ -247,27 +268,35 @@ function Level({
                 <LineChart
                     key={view.chart.every}
                     {...view.chart}
+                    axis={last ? view.chart.axis : undefined}
                     points={points}
                     label={[
-                        `${name}, ${rangeWords[view.chart.range as ServerRange].toLowerCase()}: now ${formatPercent(percent)}`,
+                        `${name}, ${rangeWords[view.chart.range as ServerRange].toLowerCase()}: now ${typeof percent === 'number' ? format(percent) : 'not measured'}`,
                         highest,
                         alert,
                     ]
                         .filter(Boolean)
                         .join('. ')}
+                    valueRoom={4}
                     yMin={0}
-                    yMax={100}
+                    yMax={of ? ((peak?.value ?? 0) <= (of.full ?? 0) ? of.full! : undefined) : 100}
+                    yAtLeast={of?.full ?? undefined}
                     tone={lineTone[tone]}
-                    threshold={near ? { value: limit!, tone: 'bad' } : undefined}
-                    format={formatPercent}
+                    threshold={near ? { value: most!, tone: 'bad' } : undefined}
+                    format={format}
                 />
             ) : (
                 <NoTrend view={view} />
             )}
-            <div className="col-span-full mt-auto flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-[12px] leading-5 text-fg-muted">
+            <div
+                className={cn(
+                    'col-span-full flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-[12px] leading-[18px] text-fg-muted',
+                    view.chart.table ? 'mt-auto' : 'md:col-span-1 md:flex-col md:items-stretch md:text-right',
+                )}
+            >
                 <p className="nums min-w-0">{says || highest}</p>
                 {alert && (
-                    <span className="nums ml-auto">
+                    <span className={cn('nums', view.chart.table ? 'ml-auto' : 'max-md:ml-auto')}>
                         {near && (
                             <i
                                 aria-hidden="true"
@@ -295,21 +324,28 @@ const outOf = (use: string) => use.replace(/\s\/\s/, ' of ');
 
 export function NotMeasured() {
     return (
-        <Card as="section" aria-labelledby="health-title">
-            <CardHeader id="health-title" title="CPU, memory and disk" />
-            <EmptyState
-                bare
-                art="metrics"
-                title="Not measured yet"
-                level="h3"
-                action={
-                    <EmptyStateAction onClick={() => router.reload({ only: ['metrics', 'server', 'disk'] })}>
-                        Refresh readings
-                    </EmptyStateAction>
-                }
+        <Card
+            as="section"
+            aria-labelledby="health-title"
+            className="flex flex-wrap items-center gap-x-4 gap-y-2.5 px-4 py-3"
+        >
+            <Icon name="cpu" size={18} className="shrink-0 text-fg-subtle" />
+            <div className="min-w-0 flex-1 basis-56">
+                <h2 id="health-title" className="text-title text-fg">
+                    CPU, memory and disk are not measured yet
+                </h2>
+                <p className="text-[12.5px] text-fg-muted">
+                    They appear shortly after the server is ready, then every five minutes.
+                </p>
+            </div>
+            <Button
+                variant="default"
+                size="sm"
+                onClick={() => router.reload({ only: ['metrics', 'server', 'disk'] })}
+                className="ml-auto"
             >
-                They appear shortly after the server is ready, then every five minutes.
-            </EmptyState>
+                Refresh readings
+            </Button>
         </Card>
     );
 }
@@ -361,7 +397,7 @@ export function Usage({
     const loads = [
         ['5', m.load_5m],
         ['15', m.load_15m],
-    ].flatMap(([minutes, load]) => (typeof load === 'number' ? [`${formatLoad(load)} over ${minutes} min`] : []));
+    ].flatMap(([minutes, load]) => (typeof load === 'number' ? [`${minutes}\u00a0min\u00a0${formatLoad(load)}`] : []));
 
     const own = m.home_same_fs === false;
     const onHome = own && (m.home_used_percent ?? 0) > (m.root_used_percent ?? 0);
@@ -373,19 +409,24 @@ export function Usage({
         : `/home ${formatPercent(m.home_used_percent)} used, ${formatBytes(m.home_free_bytes)} free`;
 
     return (
-        <Card as="section" aria-labelledby="health-title">
+        <Card as="section" aria-labelledby="health-title" className="flex flex-col">
             <CardHeader
                 id="health-title"
                 title="Usage"
                 beside
                 className="mb-0 max-sm:gap-y-2.5 max-sm:[&>div]:basis-full max-sm:[&_[role=toolbar]]:flex-1 max-sm:[&_[role=toolbar]>button]:flex-1"
                 description={
-                    <Time
-                        at={m.captured_at}
-                        mode={stale && said === 'old' ? 'datetime' : undefined}
-                        prefix={stale ? 'last measured ' : 'measured '}
-                        className={stale && said !== 'old' ? 'font-medium text-attention-fg' : undefined}
-                    />
+                    <>
+                        <Time
+                            at={m.captured_at}
+                            mode={stale && said === 'old' ? 'datetime' : undefined}
+                            prefix={stale ? 'last measured ' : 'measured '}
+                            className={stale && said !== 'old' ? 'font-medium text-attention-fg' : undefined}
+                        />
+                        {range === '7d' && week?.since && Date.parse(week.since) > Date.parse(week.from) + HOUR && (
+                            <> · first reading {formatDateTime(week.since)}</>
+                        )}
+                    </>
                 }
                 actions={
                     <>
@@ -407,95 +448,100 @@ export function Usage({
                     Sokmo couldn’t measure this server for a while, so these numbers may be out of date.
                 </p>
             )}
-            {range === '7d' && <WeekNote week={week} failed={weekFailed} retry={retryWeek} />}
-            <div className="grid grid-cols-1 divide-y divide-line md:grid-cols-3 md:divide-x md:divide-y-0">
-                <Level
-                    {...shared}
-                    name="CPU"
-                    icon="cpu"
-                    percent={m.cpu_percent}
-                    amount={
-                        typeof m.load_1m === 'number'
-                            ? `load ${formatLoad(m.load_1m)}${m.cpus ? ` on\u00a0${plural(m.cpus, 'core').replace(' ', '\u00a0')}` : ''}`
-                            : undefined
-                    }
-                    notes={loads.length > 0 ? [{ text: `Load ${loads.join(', ')}`, matters: false }] : []}
-                    pick="cpu_percent"
-                    limit={limits?.cpu}
-                    tone={plain(meterTone(m.cpu_percent))}
-                />
-                <Level
-                    {...shared}
-                    name="Memory"
-                    icon="memory"
-                    percent={m.mem_used_percent}
-                    amount={
-                        typeof m.mem_used_bytes === 'number' && typeof m.mem_total_bytes === 'number'
-                            ? outOf(formatMemoryUse([m.mem_used_bytes, m.mem_total_bytes]))
-                            : undefined
-                    }
-                    notes={
-                        m.swap_total_bytes === 0
-                            ? [{ text: 'No swap', matters: false }]
-                            : typeof m.swap_used_bytes === 'number'
-                              ? [
-                                    {
-                                        text: `Swap ${formatMemory(m.swap_used_bytes)} of ${formatMemory(m.swap_total_bytes)}`,
-                                        matters: (m.swap_used_percent ?? 0) >= 50,
-                                    },
-                                ]
-                              : []
-                    }
-                    pick="mem_used_percent"
-                    limit={limits?.memory}
-                    tone={plain(meterTone(m.mem_used_percent))}
-                />
-                <Level
-                    {...shared}
-                    name={own ? `Disk ${onHome ? '/home' : '/'}` : 'Disk'}
-                    icon="disk"
-                    percent={percent}
-                    amount={
-                        typeof used === 'number' && typeof total === 'number'
-                            ? outOf(formatDiskUse([used, total]))
-                            : undefined
-                    }
-                    says={said === 'disk' ? undefined : diskSays(disk, total)}
-                    notes={[
-                        ...(own ? [{ text: other, matters: true }] : []),
-                        ...(typeof places === 'number'
-                            ? [
-                                  {
-                                      text: `${formatPercent(places)} of the places for files (inodes) used`,
-                                      matters: places >= 80,
-                                  },
-                              ]
-                            : []),
-                    ]}
-                    pick="disk_used_percent"
-                    limit={limits?.disk}
-                    tone={disk?.almost_full ? 'bad' : plain(meterTone(percent))}
-                />
-            </div>
+            {range === '7d' && weekFailed && <WeekFailed retry={retryWeek} />}
+            <ChartsTogether>
+                <div
+                    className={cn(
+                        'grid flex-1 grid-cols-1 divide-y divide-line-muted',
+                        table && 'md:grid-cols-2 xl:grid-cols-4 md:divide-x md:divide-y-0',
+                    )}
+                >
+                    <Level
+                        {...shared}
+                        name="Load"
+                        icon="bolt"
+                        percent={m.load_1m}
+                        of={{ format: loadOf, full: m.cpus, words: m.cpus ? plural(m.cpus, 'core') : '' }}
+                        amount={loads.join(' · ')}
+                        pick="load_1m"
+                        limitsHref={undefined}
+                        tone={plain(meterTone(m.cpu_percent))}
+                    />
+                    <Level
+                        {...shared}
+                        name="CPU"
+                        icon="cpu"
+                        percent={m.cpu_percent}
+                        pick="cpu_percent"
+                        limit={limits?.cpu}
+                        tone={plain(meterTone(m.cpu_percent))}
+                    />
+                    <Level
+                        {...shared}
+                        name="Memory"
+                        icon="memory"
+                        percent={m.mem_used_percent}
+                        amount={
+                            typeof m.mem_used_bytes === 'number' && typeof m.mem_total_bytes === 'number'
+                                ? outOf(formatMemoryUse([m.mem_used_bytes, m.mem_total_bytes]))
+                                : undefined
+                        }
+                        notes={
+                            m.swap_total_bytes === 0
+                                ? [{ text: 'No swap', matters: false }]
+                                : typeof m.swap_used_bytes === 'number'
+                                  ? [
+                                        {
+                                            text: `Swap ${formatMemory(m.swap_used_bytes)} of ${formatMemory(m.swap_total_bytes)}`,
+                                            matters: (m.swap_used_percent ?? 0) >= 50,
+                                        },
+                                    ]
+                                  : []
+                        }
+                        pick="mem_used_percent"
+                        limit={limits?.memory}
+                        tone={plain(meterTone(m.mem_used_percent))}
+                    />
+                    <Level
+                        {...shared}
+                        name={own ? `Disk ${onHome ? '/home' : '/'}` : 'Disk'}
+                        icon="disk"
+                        percent={percent}
+                        amount={
+                            typeof used === 'number' && typeof total === 'number'
+                                ? outOf(formatDiskUse([used, total]))
+                                : undefined
+                        }
+                        says={said === 'disk' ? undefined : diskSays(disk, total)}
+                        notes={[
+                            ...(own ? [{ text: other, matters: true }] : []),
+                            ...(typeof places === 'number'
+                                ? [
+                                      {
+                                          text: `${formatPercent(places)} of the places for files (inodes) used`,
+                                          matters: places >= 80,
+                                      },
+                                  ]
+                                : []),
+                        ]}
+                        last
+                        pick="disk_used_percent"
+                        limit={limits?.disk}
+                        tone={disk?.almost_full ? 'bad' : plain(meterTone(percent))}
+                    />
+                </div>
+            </ChartsTogether>
         </Card>
     );
 }
 
-function WeekNote({ week, failed, retry }: { week?: MetricsWeek; failed: boolean; retry: () => void }) {
-    if (failed) {
-        return (
-            <p className="border-t border-line px-4 py-2.5 text-[12px] text-fg-muted">
-                Couldn’t load the last 7 days.{' '}
-                <button type="button" onClick={retry} className="tap-compact text-accent-fg hover:underline">
-                    Try again
-                </button>
-            </p>
-        );
-    }
-    if (!week?.since || Date.parse(week.since) <= Date.parse(week.from) + HOUR) return null;
+function WeekFailed({ retry }: { retry: () => void }) {
     return (
         <p className="border-t border-line px-4 py-2.5 text-[12px] text-fg-muted">
-            Readings since {formatDateTime(week.since)}. Sokmo keeps 7 days.
+            Couldn’t load the last 7 days.{' '}
+            <button type="button" onClick={retry} className="tap-compact text-accent-fg hover:underline">
+                Try again
+            </button>
         </p>
     );
 }

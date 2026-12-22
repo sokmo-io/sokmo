@@ -156,7 +156,7 @@ export function Menu({ label, items, trigger, align = 'end', size = 'sm', classN
                     }
                 }}
                 className={cn(
-                    'ui-press inline-flex items-center justify-center gap-1.5 rounded-md border border-line-strong/70 bg-subtle px-1.5 text-[12px] font-medium text-fg-2 hover:border-line-strong hover:bg-raised hover:text-fg aria-expanded:border-line-strong aria-expanded:text-fg light:bg-panel',
+                    'ui-press inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md border border-line-strong/70 bg-subtle px-1.5 text-[12px] font-medium text-fg-2 hover:border-line-strong hover:bg-raised hover:text-fg aria-expanded:border-line-strong aria-expanded:text-fg light:bg-panel',
                     size === 'sm'
                         ? 'h-[26px] min-w-[26px] pointer-coarse:h-8 pointer-coarse:min-w-8'
                         : 'h-8 min-w-8 pointer-coarse:h-9 pointer-coarse:min-w-9',

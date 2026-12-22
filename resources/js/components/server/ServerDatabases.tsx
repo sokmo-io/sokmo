@@ -2,8 +2,10 @@ import { Link } from '@inertiajs/react';
 
 import { Card, CardHeader } from '@/components/Card';
 import { ShortList } from '@/components/ShortList';
-import { Topology } from '@/components/Topology';
+import { StatusMark } from '@/components/StatusLed';
+import { cn } from '@/lib/cn';
 import { exactBytes, formatBytes } from '@/lib/format';
+import { cellLabel, cellTone, siteCellState } from '@/lib/siteState';
 import type { ServerShowPageProps } from '@/types/pages';
 
 /** What a database server hosts, and for whom. */
@@ -14,6 +16,7 @@ export function ServerDatabases({ page }: { page: ServerShowPageProps }) {
     const known = Object.values(sizes ?? {});
     const largest = Math.max(...known, 1);
     const unknown = !available || (sizes && known.length === 0);
+    const measured = sizes !== undefined && !unknown;
     const rows = databases.toSorted((a, b) => (sizes?.[b.name] ?? -1) - (sizes?.[a.name] ?? -1));
     return (
         <Card as="section">
@@ -30,23 +33,6 @@ export function ServerDatabases({ page }: { page: ServerShowPageProps }) {
                             : 'Loading sizes…'
                 }
             />
-            {databases.length > 0 && (
-                <div className="border-b border-line px-4 pt-1 pb-4">
-                    <Topology
-                        database={server}
-                        links={databases.map((db) => ({
-                            site: {
-                                id: db.site_id,
-                                name: db.site_name,
-                                status: db.status,
-                                response_ms: db.response_ms,
-                            },
-                            app: { id: db.app_server_id, name: db.app_server },
-                            network: db.network,
-                        }))}
-                    />
-                </div>
-            )}
             {databases.length ? (
                 <ShortList
                     rows={rows}
@@ -54,13 +40,29 @@ export function ServerDatabases({ page }: { page: ServerShowPageProps }) {
                     label={`Databases on ${server.name}`}
                     placeholder="Search by database or site"
                     textOf={(db) => [db.name, db.site_name]}
-                    className="mx-4 mb-3 divide-y divide-line text-ui"
+                    className={cn(
+                        'gap-x-px text-ui [&>li]:border-t [&>li]:border-line',
+                        !measured && 'grid grid-cols-1 lg:grid-cols-2',
+                    )}
                 >
                     {(db) => (
-                        <li key={db.site_id} className="flex items-center justify-between gap-4 py-3">
-                            <div className="min-w-0 flex-1">
-                                <code className="block truncate text-fg">{db.name}</code>
-                                <p className="mt-0.5 truncate text-[12px] text-fg-muted">
+                        <li key={db.site_id} className="flex items-center justify-between gap-4 px-4 py-3">
+                            <div
+                                className={cn(
+                                    'min-w-0 flex-1',
+                                    !measured && 'sm:flex sm:items-baseline sm:justify-between sm:gap-4',
+                                )}
+                            >
+                                <code className="block truncate text-fg" title={db.name}>
+                                    {db.name}
+                                </code>
+                                <p className="truncate text-[12px] text-fg-muted max-sm:mt-0.5 sm:max-w-[60%]">
+                                    <StatusMark
+                                        tone={cellTone[siteCellState(db)]}
+                                        label={cellLabel[siteCellState(db)]}
+                                        size={9}
+                                        className="mr-1.5 inline"
+                                    />
                                     Used by{' '}
                                     <Link
                                         className="tap-compact text-fg-2 hover:underline"
@@ -70,7 +72,7 @@ export function ServerDatabases({ page }: { page: ServerShowPageProps }) {
                                     </Link>
                                 </p>
                             </div>
-                            {sizes && !unknown && (
+                            {measured && (
                                 <span className="flex w-24 shrink-0 flex-col gap-1.5 text-right text-[12px] text-fg-muted sm:w-64 sm:flex-row sm:items-center sm:gap-4">
                                     <span
                                         title={db.name in sizes ? exactBytes(sizes[db.name]) : undefined}

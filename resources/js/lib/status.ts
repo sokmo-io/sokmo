@@ -56,6 +56,7 @@ export type IconName =
     | 'overview'
     | 'pause'
     | 'pending'
+    | 'price'
     | 'refresh'
     | 'release'
     | 'restart'

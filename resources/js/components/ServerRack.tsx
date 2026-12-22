@@ -125,7 +125,7 @@ export function StateWord({ tone, label, className }: { tone: Tone; label: strin
  * of detail, and on the right its state in words and response time. Rows
  * take a hover fill; put them in a `divide-y` list inside a Card.
  */
-export function RackUnit({ site, server }: { site: SiteUnit; server?: string }) {
+export function RackUnit({ site, server, told }: { site: SiteUnit; server?: string; told?: boolean }) {
     const state = siteCellState(site);
     const label = state === 'warn' || state === 'failed' ? cellLabel[state] : lookFor(siteStatus, site.status).label;
     return (
@@ -144,8 +144,8 @@ export function RackUnit({ site, server }: { site: SiteUnit; server?: string }) 
                         {site.domain}
                     </span>
                     <span className="truncate font-mono text-[11px] text-fg-subtle">
-                        {unitNote(site)}
-                        {site.note && (
+                        {unitNote(told ? { ...site, note: undefined } : site)}
+                        {!told && site.note && (
                             <>
                                 {' '}
                                 <Time at={site.deployed_at} />

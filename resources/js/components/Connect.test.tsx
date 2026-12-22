@@ -242,7 +242,7 @@ it('remembers the metrics range across servers', () => {
     );
     try {
         act(() => root.render(health('one')));
-        expect(document.body.textContent).toContain('load 0.40 on\u00a02\u00a0cores');
+        expect(document.body.textContent).toContain('Load0.40');
         expect(document.body.textContent).toContain('Alert at 80%');
         expect(document.body.textContent).toContain('Alert at 94%');
         expect(document.body.textContent).not.toContain('Alert at 0%');
@@ -301,9 +301,9 @@ it('asks for the seven days of a server when they are chosen and says since when
         expect(document.body.textContent).toContain('Loading…');
         show(week);
         expect(document.body.textContent).not.toContain('Loading…');
-        expect(document.body.textContent).toContain('Readings since ');
+        expect(document.body.textContent).toContain('first reading ');
         // The highest reading of an hour, not only its average.
-        expect(document.body.textContent).toContain('Highest 97%');
+        expect(document.body.textContent).toContain('Peak 97%');
         expect(document.body.textContent).toContain('Not enough history for a trend yet.');
     } finally {
         act(() => root.unmount());
@@ -605,6 +605,7 @@ it.each([390, 1440])('shows hosted sites before loading their sizes at %i px', (
         sites: [],
         steps: [],
         can_manage: true,
+        contents: { databases: 1, others: [{ id: 'app', name: 'app-1' }], workers: 0, workers_failed: 0, backed_up: 0 },
     };
     try {
         act(() => root.render(<Show {...props} />));

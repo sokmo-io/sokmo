@@ -5,7 +5,7 @@ import { Card, CardHeader } from '@/components/Card';
 import { Bars, LineChart } from '@/components/charts';
 import { Time } from '@/components/Time';
 import { cn } from '@/lib/cn';
-import { calendarDay, formatLatency, formatNumber, plural } from '@/lib/format';
+import { calendarDay, formatDuration, formatLatency, formatNumber, plural } from '@/lib/format';
 import type { DiaryEntry } from '@/types/models';
 import type { AnswerTimes, DeployDay } from '@/types/pages';
 
@@ -40,6 +40,7 @@ export function Trend({
     range,
     figure,
     note,
+    foot,
     children,
 }: {
     id: string;
@@ -47,16 +48,23 @@ export function Trend({
     range: string;
     figure: ReactNode;
     note?: ReactNode;
+    /** The one that stands out, in a line under the chart. */
+    foot?: ReactNode;
     children: ReactNode;
 }) {
     return (
-        <Card as="section" aria-labelledby={id} className="flex flex-col pb-3.5">
+        <Card as="section" aria-labelledby={id} className={cn('flex flex-col', !foot && 'pb-3.5')}>
             <CardHeader id={id} title={title} description={range} beside />
             <p className="flex items-baseline gap-2 px-4 pb-3 text-[12px] text-fg-muted">
                 <span className="display text-[20px] leading-7 text-fg">{figure}</span>
                 {note}
             </p>
             <div className="flex flex-1 flex-col px-4">{children}</div>
+            {foot && (
+                <p className="mt-3 flex items-center gap-2 border-t border-line px-4 py-2.5 text-[12px] leading-[18px] text-fg-muted">
+                    {foot}
+                </p>
+            )}
         </Card>
     );
 }
@@ -82,17 +90,24 @@ const POINT = 120_000;
 const SHARES_FROM = 10;
 
 /** The slowest 5% is worth a band only with enough sites. */
-export function AnswerTimeCard({ times, sites }: { times?: AnswerTimes; sites: number }) {
+export function AnswerTimeCard({ times, sites, foot }: { times?: AnswerTimes; sites: number; foot?: ReactNode }) {
     const typical = times?.typical ?? null;
     const shares = sites >= SHARES_FROM;
     const points = times?.points ?? [];
+    // The newest point has only just begun.
+    const unasked = points.length - 1 - points.findLastIndex((point) => point.checks > 0);
+    const silent = unasked > 1 ? `no checks for ${formatDuration(unasked * POINT)}` : '';
     return (
         <Trend
             id="answers-title"
+            foot={foot}
             title="Answer time"
             range="last hour"
             figure={typical === null ? (times ? 'None' : ' ') : formatLatency(Math.round(typical))}
-            note={typical !== null && (shares ? 'typical, band to the slowest 5%' : 'typical')}
+            note={
+                typical !== null &&
+                ['typical', silent || (shares && 'band to the slowest 5%')].filter(Boolean).join(', ')
+            }
         >
             {!times ? (
                 <Loading />
@@ -129,7 +144,7 @@ export function AnswerTimeCard({ times, sites }: { times?: AnswerTimes; sites: n
     );
 }
 
-export function DeploysCard({ days }: { days: DeployDay[] }) {
+export function DeploysCard({ days, foot }: { days: DeployDay[]; foot?: ReactNode }) {
     const today = days.at(-1);
     const count = today ? today.succeeded + today.went_back + today.failed : 0;
     const any = (part: 'succeeded' | 'went_back' | 'failed') => days.some((day) => day[part] > 0);
@@ -138,12 +153,13 @@ export function DeploysCard({ days }: { days: DeployDay[] }) {
         today?.failed && `${formatNumber(today.failed)} failed`,
     ].filter(Boolean);
     const legend = [
-        any('went_back') && { name: 'went back', colour: 'bg-cell-bad' },
-        any('failed') && { name: 'failed', colour: 'bg-cell-warn' },
+        any('went_back') && { name: 'went back', colour: 'bg-cell-warn' },
+        any('failed') && { name: 'failed', colour: 'bg-cell-bad' },
     ].filter((entry) => entry !== false);
     return (
         <Trend
             id="deploys-title"
+            foot={foot}
             title="Deploys"
             range={`${days.length} days`}
             figure={count > 0 ? `${formatNumber(count)} today` : 'None today'}
@@ -161,10 +177,10 @@ export function DeploysCard({ days }: { days: DeployDay[] }) {
                                 parts: [
                                     { value: day.succeeded, tone: 'neutral', name: 'live' },
                                     ...(any('failed')
-                                        ? [{ value: day.failed, tone: 'warn' as const, name: 'failed' }]
+                                        ? [{ value: day.failed, tone: 'bad' as const, name: 'failed' }]
                                         : []),
                                     ...(any('went_back')
-                                        ? [{ value: day.went_back, tone: 'bad' as const, name: 'went back' }]
+                                        ? [{ value: day.went_back, tone: 'warn' as const, name: 'went back' }]
                                         : []),
                                 ],
                             }))}

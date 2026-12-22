@@ -6,8 +6,10 @@ import { CellGrid } from '@/components/charts';
 import { ChevronRight } from '@/components/icons';
 import { RackUnit, siteCell } from '@/components/ServerRack';
 import { ShortList } from '@/components/ShortList';
+import { StatusMark } from '@/components/StatusLed';
+import { cn } from '@/lib/cn';
 import { formatNumber, plural } from '@/lib/format';
-import { siteCellState, siteRank, type SiteCellState } from '@/lib/siteState';
+import { cellTone, siteCellState, siteRank, type SiteCellState } from '@/lib/siteState';
 import type { ServerDetail, SiteUnit } from '@/types/models';
 
 import { FEW_SITES, tabHref } from '@/lib/serverParts';
@@ -36,6 +38,33 @@ function summary(sites: SiteUnit[]): string {
         .join(', ');
 }
 
+const NAMED = 4;
+
+/** The ones that are not simply up, by name: a mark alone does not tell which site it is. */
+function Standing({ sites }: { sites: SiteUnit[] }) {
+    const cells = sites.filter((site) => siteCellState(site) !== 'ok').map(siteCell);
+    if (cells.length === 0) return null;
+    return (
+        <ul className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(min(15rem,100%),1fr))] gap-x-8 text-[12.5px] leading-[18px]">
+            {cells.slice(0, NAMED).map((cell) => (
+                <li key={cell.id} className="flex min-w-0 items-center gap-2 border-t border-line-muted py-2">
+                    <StatusMark tone={cellTone[cell.state]} size={10} />
+                    <Link
+                        href={cell.href}
+                        title={cell.name}
+                        className="tap-compact min-w-0 truncate font-medium text-fg hover:underline"
+                    >
+                        {cell.name}
+                    </Link>
+                    <span className="nums ml-auto shrink-0 text-fg-muted">
+                        {cell.state === 'warn' ? `${cell.stateLabel}, ${cell.detail}` : cell.stateLabel}
+                    </span>
+                </li>
+            ))}
+        </ul>
+    );
+}
+
 export function ServerSites({
     server,
     sites,
@@ -49,9 +78,12 @@ export function ServerSites({
     short?: boolean;
 }) {
     const ordered = byUrgency(sites);
+    const troubled = sites.filter((site) => ['bad', 'warn', 'failed'].includes(siteCellState(site)));
+    const troubledOrMoving = sites.some((site) => siteCellState(site) !== 'ok');
     const cells = ordered.length > FEW_SITES && (
-        <div className="px-4 pb-3">
-            <CellGrid cells={ordered.map(siteCell)} label={`Sites on ${server.name}`} />
+        <div className={cn('px-4', short && troubledOrMoving ? 'pb-1.5' : 'pb-3.5')}>
+            <CellGrid fill={short} cells={ordered.map(siteCell)} label={`Sites on ${server.name}`} />
+            {short && <Standing sites={ordered} />}
         </div>
     );
     return (
@@ -67,7 +99,8 @@ export function ServerSites({
                             href={tabHref(server.id, 'sites')}
                             className="tap-compact inline-flex items-center gap-1 text-fg-muted hover:text-fg hover:underline"
                         >
-                            See all {plural(sites.length, 'site')}
+                            See all
+                            <span className="sr-only"> {plural(sites.length, 'site')}</span>
                             <ChevronRight size={14} aria-hidden="true" />
                         </Link>
                     ) : (
@@ -100,7 +133,14 @@ export function ServerSites({
                     above={cells}
                     className="flex flex-col divide-y border-t border-line"
                 >
-                    {(site) => <RackUnit key={site.id} site={site} />}
+                    {(site) => (
+                        <RackUnit
+                            key={site.id}
+                            site={site}
+                            // The sentence on top of the overview tells of a single one.
+                            told={short && troubled.length === 1 && troubled[0].id === site.id}
+                        />
+                    )}
                 </ShortList>
             )}
         </Card>

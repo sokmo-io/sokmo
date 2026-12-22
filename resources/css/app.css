@@ -1316,6 +1316,27 @@
         height: 25%;
         border-radius: 99px 99px 0 0;
     }
+    /* A row that fills its card: every mark keeps its height and its shape. */
+    .ui-cells-fill .ui-cell {
+        aspect-ratio: auto;
+        height: 22px;
+    }
+    .ui-cells-fill .ui-cell[data-state='bad']::after {
+        width: 7px;
+        height: 7px;
+    }
+    .ui-cells-fill .ui-cell[data-state='warn']::after {
+        width: 9px;
+        height: 2px;
+    }
+    .ui-cells-fill .ui-cell[data-state='failed']::after {
+        width: 9px;
+        height: 9px;
+    }
+    .ui-cells-fill .ui-cell[data-state='info']::after {
+        width: 8px;
+        height: 4px;
+    }
     /* No data: hollow. Grey beside the quiet green would look fine. */
     .ui-cell[data-state='off'],
     .cell-hollow {

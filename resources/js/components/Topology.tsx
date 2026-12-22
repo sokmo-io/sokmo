@@ -31,7 +31,7 @@ function byApp(links: TopologyLink[]): AppNode[] {
     return [...nodes.values()].sort((a, b) => a.app.name.localeCompare(b.app.name));
 }
 
-function networkLabel(links: TopologyLink[]): string {
+export function networkLabel(links: Array<Pick<TopologyLink, 'network'>>): string {
     const open = links.filter((link) => link.network === 'public').length;
     if (open === 0) return 'Private network';
     return open === links.length ? 'Internet, encrypted' : 'Private network and internet, encrypted';

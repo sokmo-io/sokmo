@@ -3,11 +3,13 @@ import { Banner } from '@/components/FormAlert';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { useOnDemand } from '@/hooks/useOnDemand';
 import { usePersistentChoice } from '@/hooks/usePersistentChoice';
+import { cn } from '@/lib/cn';
 import type { ServerAnswer } from '@/lib/serverState';
 import type { ServerDetail } from '@/types/models';
 import type { ServerShowPageProps } from '@/types/pages';
 
 import { Answer } from './Answer';
+import { carries, Contents, Machine } from './Contents';
 import type { FixKind } from './FixDialog';
 import { NotMeasured, serverRanges, Usage } from './Health';
 import { ServerDatabases } from './ServerDatabases';
@@ -33,7 +35,15 @@ export function Overview({
     useLivePoll(
         !server.switching_agent,
         60_000,
-        ['metrics', 'disk', 'updates', 'answer_times', 'deploys_per_day', ...(wantsWeek ? ['metrics_week'] : [])],
+        [
+            'metrics',
+            'disk',
+            'updates',
+            'contents',
+            'answer_times',
+            'deploys_per_day',
+            ...(wantsWeek ? ['metrics_week'] : []),
+        ],
         'pause',
     );
     const errors = metrics?.latest.errors ?? [];
@@ -41,43 +51,53 @@ export function Overview({
     return (
         <>
             <Answer answer={answer} page={page} onFix={onFix} />
+            <Machine page={page} />
             {available && server.role !== 'database' && sites.length === 0 && (
                 <NoSites server={server} manage={manage} />
             )}
-            {metrics ? (
-                <>
-                    <Usage
-                        serverId={server.id}
-                        metrics={metrics}
-                        disk={disk}
-                        week={week}
-                        limits={limits}
-                        manage={manage}
-                        range={range}
-                        setRange={setRange}
-                        weekFailed={failed}
-                        retryWeek={retry}
-                        said={
-                            answer.trouble === 'stale' || answer.trouble === 'silent'
-                                ? 'old'
-                                : answer.trouble === 'disk'
-                                  ? 'disk'
-                                  : null
-                        }
-                    />
-                    {errors.length > 0 && (
-                        <Banner title="Some measurements couldn’t be read this time">
-                            <ul className="list-disc pl-5 font-mono text-[11.5px] [overflow-wrap:anywhere]">
-                                {errors.map((error) => (
-                                    <li key={error}>{error}</li>
-                                ))}
-                            </ul>
-                        </Banner>
-                    )}
-                </>
-            ) : (
-                available && <NotMeasured />
-            )}
+            {/* Two cards of one height; everything after them takes the whole width, so no side is left empty. */}
+            <div
+                className={cn(
+                    'grid grid-cols-1 gap-3.5 *:min-w-0',
+                    metrics && carries(page) && 'xl:grid-cols-[minmax(0,1fr)_304px]',
+                )}
+            >
+                {metrics ? (
+                    <div className="flex flex-col gap-3.5 *:first:grow">
+                        <Usage
+                            serverId={server.id}
+                            metrics={metrics}
+                            disk={disk}
+                            week={week}
+                            limits={limits}
+                            manage={manage}
+                            range={range}
+                            setRange={setRange}
+                            weekFailed={failed}
+                            retryWeek={retry}
+                            said={
+                                answer.trouble === 'stale' || answer.trouble === 'silent'
+                                    ? 'old'
+                                    : answer.trouble === 'disk'
+                                      ? 'disk'
+                                      : null
+                            }
+                        />
+                        {errors.length > 0 && (
+                            <Banner title="Some measurements couldn’t be read this time">
+                                <ul className="list-disc pl-5 font-mono text-[11.5px] [overflow-wrap:anywhere]">
+                                    {errors.map((error) => (
+                                        <li key={error}>{error}</li>
+                                    ))}
+                                </ul>
+                            </Banner>
+                        )}
+                    </div>
+                ) : (
+                    available && <NotMeasured />
+                )}
+                <Contents page={page} beside={Boolean(metrics)} />
+            </div>
             {server.role === 'database' && <ServerDatabases page={page} />}
             {sites.length > 0 && <ServerSites server={server} sites={sites} manage={available && manage} short />}
             {sites.length > 0 && <ServerTrends page={page} />}

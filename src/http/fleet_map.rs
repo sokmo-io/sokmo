@@ -460,9 +460,9 @@ async fn sites(team_id: u64, project_id: Option<u64>) -> laravel::Result<Vec<Fou
          ) AS c ON true
          LEFT JOIN LATERAL (
             SELECT created_at FROM deployments
-            WHERE site_id = s.id AND release_id = s.current_release_id AND status = 'succeeded'
+            WHERE s.status = 'down' AND release_id = s.current_release_id AND status = 'succeeded'
             ORDER BY id DESC LIMIT 1
-         ) AS live ON s.status = 'down'
+         ) AS live ON true
          WHERE s.team_id = {team_id} AND ({project}::bigint IS NULL OR s.project_id = {project})
          ORDER BY s.name, s.id"
     )

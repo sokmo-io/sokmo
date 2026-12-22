@@ -1,0 +1,277 @@
+import { Link } from '@inertiajs/react';
+import { Fragment, type ReactNode } from 'react';
+
+import { Card, CardHeader } from '@/components/Card';
+import { Icon } from '@/components/Icon';
+import { BrandMark, ProviderMark, providerName, RuntimeMark, runtimeName, runtimeTint } from '@/components/icons/Chips';
+import { Time } from '@/components/Time';
+import { networkLabel } from '@/components/Topology';
+import { cn } from '@/lib/cn';
+import { formatBytes, formatDuration, formatNumber, formatServerSize, plural } from '@/lib/format';
+import { FEW_SITES, tabHref } from '@/lib/serverParts';
+import type { IconName } from '@/lib/status';
+import type { ServerShowPageProps } from '@/types/pages';
+
+const NAMED = 2;
+const runtimes = ['php', 'rust', 'go'] as const;
+const link = 'tap-compact [overflow-wrap:anywhere] hover:underline';
+
+const Line = ({ name }: { name: IconName }) => <Icon name={name} size={16} className="shrink-0 text-fg-subtle" />;
+
+/** One thing it carries: its mark and name, and on the right how many, with a word more under it. */
+function Fact({
+    mark,
+    name,
+    more,
+    children,
+}: {
+    mark: ReactNode;
+    name: string;
+    more?: ReactNode;
+    children: ReactNode;
+}) {
+    return (
+        // The rows share the height of the card beside them, so the card never ends in an empty half.
+        <div className="flex flex-1 items-center gap-2.5 py-1.5 text-[12.5px] leading-[18px]">
+            <span className="grid size-4 shrink-0 place-items-center">{mark}</span>
+            <dt className="shrink-0 text-fg-muted">{name}</dt>
+            <dd className="nums ml-auto min-w-0 text-right font-medium text-fg [overflow-wrap:anywhere]">
+                {children}
+                {more && <span className="block text-[12px] font-normal text-fg-muted">{more}</span>}
+            </dd>
+        </div>
+    );
+}
+
+/** How much of the whole it is, as a bar. The number stands beside it. */
+function Share({ count, of, className }: { count: number; of: number; className: string }) {
+    return (
+        <span aria-hidden="true" className="h-2 min-w-0 flex-1 overflow-hidden rounded-[3px] bg-line-muted">
+            <i
+                className={cn('block h-full min-w-1 rounded-[3px] bg-current', className)}
+                style={{ width: `${(Math.min(count, of) / of) * 100}%` }}
+            />
+        </span>
+    );
+}
+
+/** The other servers by name, as far as there is room. */
+function Others({ servers }: { servers: Array<{ id: string; name: string }> }) {
+    return (
+        <>
+            {servers.slice(0, NAMED).map(({ id, name }, i) => (
+                <Fragment key={id}>
+                    {i > 0 && ', '}
+                    <Link href={`/servers/${id}`} className={link}>
+                        {name}
+                    </Link>
+                </Fragment>
+            ))}
+            {servers.length > NAMED && ` and ${formatNumber(servers.length - NAMED)} more`}
+        </>
+    );
+}
+
+/** Whether there is something to say beside the charts. */
+export function carries({ server, sites, contents }: ServerShowPageProps) {
+    return Boolean(contents) && (sites.length > 0 || (server.role !== 'app' && contents!.databases > 0));
+}
+
+/** What this server carries: as high as the charts beside it, or without them as wide as the page. */
+export function Contents({ page, beside }: { page: ServerShowPageProps; beside: boolean }) {
+    const { server, sites, contents } = page;
+    if (!contents || !carries(page)) return null;
+    const keeps = server.role === 'database';
+    const { databases, others, backed_up: backedUp, workers, workers_failed: stopped } = contents;
+    const counts = runtimes
+        .map((runtime) => ({ runtime, count: sites.filter((site) => site.runtime === runtime).length }))
+        .filter(({ count }) => count > 0);
+    const lastBackup = contents.last_backup_at && (
+        <Time at={contents.last_backup_at} prefix={keeps ? '' : 'last one '} />
+    );
+    return (
+        <Card as="section" aria-labelledby="contents-title" className="flex h-full flex-col">
+            <CardHeader id="contents-title" title="On this server" />
+            <div
+                className={cn(
+                    'grid flex-1 grid-cols-1 gap-x-8 px-4 pt-1 pb-2 sm:grid-cols-2',
+                    beside && 'xl:flex xl:flex-col',
+                )}
+            >
+                {keeps ? (
+                    <div>
+                        <p className="display nums text-[20px] leading-7 text-fg">{plural(databases, 'database')}</p>
+                        <p className="mt-2 flex">
+                            <Share of={databases} count={backedUp} className="text-accent-fg/65" />
+                        </p>
+                        <p className="nums mt-2 text-[12.5px] leading-[18px] text-fg-muted">
+                            {backedUp === 0
+                                ? 'None is backed up yet'
+                                : backedUp >= databases
+                                  ? 'All are backed up'
+                                  : `${formatNumber(backedUp)} backed up, ${formatNumber(databases - backedUp)} not yet`}
+                        </p>
+                    </div>
+                ) : (
+                    <div>
+                        <p className="display nums text-[20px] leading-7 text-fg">
+                            {sites.length > FEW_SITES ? (
+                                <Link href={tabHref(server.id, 'sites')} className="tap-compact hover:underline">
+                                    {plural(sites.length, 'site')}
+                                </Link>
+                            ) : (
+                                plural(sites.length, 'site')
+                            )}
+                        </p>
+                        <ul className="mt-1.5 flex flex-col gap-y-1 text-[12.5px] leading-6 text-fg-muted">
+                            {counts.map(({ runtime, count }) => (
+                                <li key={runtime} className="flex items-center gap-2.5">
+                                    <RuntimeMark runtime={runtime} />
+                                    <span className="w-8 shrink-0">{runtimeName(runtime)}</span>
+                                    <Share of={sites.length} count={count} className={runtimeTint(runtime)} />
+                                    <span className="nums w-8 shrink-0 text-right font-medium text-fg">
+                                        {formatNumber(count)}
+                                    </span>
+                                </li>
+                            ))}
+                        </ul>
+                    </div>
+                )}
+                <dl
+                    className={cn(
+                        'flex flex-1 flex-col divide-y divide-line-muted max-sm:mt-3 max-sm:border-t max-sm:border-line-muted',
+                        beside && 'xl:mt-3 xl:border-t xl:border-line-muted',
+                    )}
+                >
+                    {keeps && others.length > 0 && (
+                        <Fact mark={<Line name="server" />} name="Used by" more={networkLabel(page.databases ?? [])}>
+                            <Others servers={others} />
+                        </Fact>
+                    )}
+                    {!keeps && databases > 0 && (
+                        <Fact
+                            mark={<BrandMark name="postgresql" />}
+                            name="Databases"
+                            more={
+                                others.length > 0 ? (
+                                    <>
+                                        on <Others servers={others} />
+                                    </>
+                                ) : (
+                                    server.postgres_version && `PostgreSQL ${server.postgres_version}`
+                                )
+                            }
+                        >
+                            {formatNumber(databases)}
+                        </Fact>
+                    )}
+                    {databases > 0 && (
+                        <Fact
+                            mark={<Line name="backup" />}
+                            name={keeps ? 'Last backup' : 'Backed up'}
+                            more={!keeps && (lastBackup || (backedUp > 0 && 'the first one is still to come'))}
+                        >
+                            <Link href="/backups" className={cn(link, backedUp === 0 && 'text-attention-fg')}>
+                                {backedUp === 0
+                                    ? 'Not yet'
+                                    : keeps
+                                      ? lastBackup || 'Still to come'
+                                      : backedUp >= databases
+                                        ? 'All'
+                                        : `${formatNumber(backedUp)} of ${formatNumber(databases)}`}
+                            </Link>
+                        </Fact>
+                    )}
+                    {/* The workers of its sites run on their own servers. */}
+                    {!keeps && workers > 0 && (
+                        <Fact
+                            mark={<Line name="worker" />}
+                            name="Queue workers"
+                            more={
+                                stopped > 0 ? (
+                                    <span className="text-danger-fg">stopped on {plural(stopped, 'site')}</span>
+                                ) : (
+                                    'all running'
+                                )
+                            }
+                        >
+                            {formatNumber(workers)}
+                        </Fact>
+                    )}
+                </dl>
+            </div>
+        </Card>
+    );
+}
+
+/** What the machine is made of, in one strip: it hardly ever changes. */
+export function Machine({ page }: { page: ServerShowPageProps }) {
+    const { server, contents } = page;
+    const uptime = server.unreachable_since ? null : page.metrics?.latest.uptime_seconds;
+    // "16 GB · 8 vCPU · FSN1", where the last part is its place, or the size of its disk.
+    const parts = formatServerSize(server.size_label).split(' · ').filter(Boolean);
+    const place = parts.find((part) => !/(MB|GB|TB|vCPU)$/.test(part));
+    const known = (unit: RegExp) => parts.find((part) => unit.test(part));
+    const latest = page.metrics?.latest;
+    const cores = latest?.cpus ?? Number.parseInt(known(/vCPU$/) ?? '', 10);
+    const disk = latest?.root_total_bytes;
+    const specs = [
+        cores > 0 && plural(cores, 'core'),
+        known(/(MB|GB)$/) && `${known(/(MB|GB)$/)} RAM`,
+        typeof disk === 'number' && `${formatBytes(disk)} disk`,
+    ].filter(Boolean);
+    const facts: Array<{ mark: ReactNode; name: string; value: string | null | undefined | false }> = [
+        { mark: <BrandMark name="ubuntu" size={18} />, name: 'Ubuntu', value: server.os_version },
+        {
+            mark: <BrandMark name="caddy" size={18} />,
+            name: 'Web server',
+            value: server.role !== 'database' && 'Caddy',
+        },
+        {
+            mark: <BrandMark name="postgresql" size={18} />,
+            name: 'PostgreSQL',
+            // Said beside its databases, once it has some.
+            value:
+                server.role !== 'app' &&
+                !(page.contents?.databases && !page.contents.others.length) &&
+                server.postgres_version?.toString(),
+        },
+        { mark: <Line name="agent" />, name: 'Sokmo agent', value: server.agent_version },
+        { mark: <Line name="cpu" />, name: 'Specs', value: specs.join(' · ') },
+        {
+            mark: <ProviderMark provider={server.provider} size={18} />,
+            name: 'Provider',
+            value: [providerName(server.provider), place].filter(Boolean).join(' · '),
+        },
+        {
+            mark: <Line name="price" />,
+            name: 'Price',
+            value: contents?.price_monthly && `$${Number(contents.price_monthly)} a month`,
+        },
+        {
+            mark: <Line name="clock" />,
+            name: 'Uptime',
+            value: typeof uptime === 'number' && formatDuration(uptime * 1000),
+        },
+    ];
+    return (
+        <Card as="section" aria-label="The machine">
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-3 px-4 py-3 sm:flex sm:flex-wrap sm:justify-between sm:gap-x-6">
+                {facts
+                    .filter(({ value }) => value)
+                    .map(({ mark, name, value }) => (
+                        <div
+                            key={name}
+                            className="grid min-w-0 grid-cols-[18px_minmax(0,1fr)] content-start items-center gap-x-2.5 max-sm:last:odd:col-span-2"
+                        >
+                            <span className="row-span-2 grid place-items-center">{mark}</span>
+                            <dt className="text-[11.5px] leading-4 text-fg-muted">{name}</dt>
+                            <dd className="nums col-start-2 text-[12.5px] leading-[18px] font-medium text-fg [overflow-wrap:anywhere]">
+                                {value}
+                            </dd>
+                        </div>
+                    ))}
+            </dl>
+        </Card>
+    );
+}

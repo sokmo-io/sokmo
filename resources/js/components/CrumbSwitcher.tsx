@@ -67,7 +67,7 @@ export function CrumbSwitcher({
                 }}
                 className={
                     className ??
-                    'tap-compact grid size-6 shrink-0 place-items-center rounded-sm text-fg-subtle transition-colors duration-[120ms] hover:bg-hover hover:text-fg aria-expanded:bg-hover aria-expanded:text-fg max-lg:size-8 max-lg:rounded-md max-lg:border max-lg:border-line pointer-coarse:size-8 max-lg:pointer-coarse:size-9'
+                    'tap-compact grid size-6 shrink-0 place-items-center rounded-sm text-fg-subtle transition-colors duration-[120ms] hover:bg-hover hover:text-fg aria-expanded:bg-hover aria-expanded:text-fg max-lg:size-8 max-lg:rounded-md max-lg:border max-lg:border-line-strong/70 max-lg:bg-subtle max-lg:text-fg-2 max-lg:light:bg-panel pointer-coarse:size-8 max-lg:pointer-coarse:size-9'
                 }
             >
                 {children ? (

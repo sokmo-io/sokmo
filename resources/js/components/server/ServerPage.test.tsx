@@ -230,19 +230,41 @@ it('shows how its sites did lately, and names the slowest only when they have no
     };
     const timed = (count: number) =>
         Array.from({ length: count }, (_, i) => ({ ...site(i + 1), response_ms: i === 2 ? 1800 : 100 + i }));
-    const slowest = (box: Element) => box.querySelector('[aria-labelledby="slowest-title"]');
+    const slowest = (box: Element) =>
+        box.querySelector('[aria-labelledby="answers-title"]')!.textContent!.match(/Slowest now(.*)/)?.[1];
 
-    const few = page('overview', 0, { ...lately, sites: timed(3) });
-    expect(few.querySelector('[aria-labelledby="deploys-title"]')).not.toBeNull();
-    expect(slowest(few)).toBeNull();
-
-    const many = slowest(page('overview', 0, { ...lately, sites: timed(48) }))!;
-    expect([...many.querySelectorAll('a')].map((link) => link.textContent)).toEqual([
-        'site-3',
-        'site-48',
-        'site-47',
-        'site-46',
-        'site-45',
-    ]);
+    expect(slowest(page('overview', 0, { ...lately, sites: timed(3) }))).toBeUndefined();
+    expect(slowest(page('overview', 0, { ...lately, sites: timed(48) }))).toBe('site-31.80\u00a0s');
     expect(page('overview', 0, { ...lately, sites: [] }).querySelector('[aria-labelledby="deploys-title"]')).toBeNull();
+});
+
+it('says what a server carries and what it is made of', () => {
+    const contents = {
+        databases: 3,
+        others: [],
+        workers: 4,
+        workers_failed: 1,
+        backed_up: 2,
+        latest_deploy: { id: 'd1', site: 'shop', status: 'rolled_back' as const, at: '2026-12-22T12:00:00Z' },
+        price_monthly: '24.00',
+    };
+    const sites = [site(1), site(2), { ...site(3), runtime: 'php' as const }];
+    const deploys_per_day = [{ date: '2026-12-22', succeeded: 2, went_back: 1, failed: 0 }];
+    const box = page('overview', 0, {
+        contents,
+        sites,
+        deploys_per_day,
+        answer_times: { typical: 80, points: [] },
+        server: { ...server, os_version: '26.04' },
+    });
+    const card = box.querySelector('[aria-labelledby="contents-title"]')!;
+    for (const words of ['3 sites', 'PHP1', 'Rust2', 'Databases3', 'Backed up2 of 3', 'stopped on 1 site'])
+        expect(card.textContent).toContain(words);
+    const machine = box.querySelector('[aria-label="The machine"]')!;
+    for (const words of ['Ubuntu26.04', 'Web serverCaddy', 'Price$24 a month'])
+        expect(machine.textContent).toContain(words);
+    expect(box.querySelector('a[href="/deployments/d1"]')?.textContent).toBe('shop');
+
+    const empty = page('overview', 0, { contents: { ...contents, databases: 0, workers: 0 }, sites: [] });
+    expect(empty.querySelector('[aria-labelledby="contents-title"]')).toBeNull();
 });

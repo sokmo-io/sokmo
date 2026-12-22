@@ -100,6 +100,15 @@ pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> la
     let memory = parsed(outputs.next(), Memory::parse, &mut errors);
     let reboot = parsed(outputs.next(), Reboot::parse, &mut errors);
 
+    if let Some(version) = reboot.as_ref().and_then(|report| report.os_version.as_deref())
+        && server.os_version.as_deref() != Some(version)
+    {
+        Server::query()
+            .filter(Server::id.eq(server.id))
+            .update()
+            .os_version(Some(version))
+            .await?;
+    }
     let metric = if disk.is_none() && memory.is_none() && reboot.is_none() {
         tracing::warn!(server_id = server.id, errors = %errors.join("; "), "no health script reported");
         None

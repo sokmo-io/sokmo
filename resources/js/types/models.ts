@@ -246,6 +246,8 @@ export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
     agent_error: string | null;
     /** The sokmo-agent version the server last reported; null until the first check. */
     agent_version?: string | null;
+    /** The Ubuntu release, such as 26.04. */
+    os_version?: string;
     /** Why the last automatic agent update failed. */
     agent_update_error?: string | null;
     /** The oldest sokmo-agent this panel works with. */

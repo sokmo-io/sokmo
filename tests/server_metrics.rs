@@ -144,7 +144,32 @@ async fn the_three_scripts_run_on_stdin_and_fill_one_snapshot(app: Application) 
     assert_eq!(metric.services_need_restart, None, "-1 means unknown");
     assert_eq!(metric.uptime_seconds, Some(1_209_600));
     assert_eq!(metric.errors, None);
+    // Agents before 0.14.0 do not say it.
+    assert_eq!(Server::find_or_fail(server.id).await?.os_version, None);
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_measurement_tells_which_ubuntu_a_server_runs(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    answer(
+        &runner,
+        "health.reboot_required",
+        &format!("{REBOOT}os_version=26.04\n"),
+    );
+    healthy(&runner, &disk(42, 29 * GB, None));
+    let server = Server::factory().create().await?;
+
+    app.job(CollectServerMetrics { server: server.clone() })
+        .await
+        .assert_succeeded();
+
+    assert_eq!(
+        Server::find_or_fail(server.id).await?.os_version.as_deref(),
+        Some("26.04")
+    );
     Ok(())
 }
 
