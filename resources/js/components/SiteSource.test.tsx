@@ -81,7 +81,9 @@ it('starts with a searchable picker and labels private repositories and push tim
 it('selects the repo default and only ready server, hiding detected fields and advanced defaults', () => {
     state.selected = true;
     const html = render(<Create {...naming} github_connected servers={[server, { ...second, status: 'failed' }]} />);
-    expect(html).toMatch(/Site details.*?>Name<\/label><input[^>]*name="name"[^>]*value="shop".*?>Branch<\/label>/s);
+    expect(html).toMatch(
+        /Site details.*?>Web address<\/label>.*?Use a temporary address.*?>Server<\/label>.*?name="name"[^>]*value="shop"/s,
+    );
     expect(html).toContain('value="trunk" selected=""');
     expect(html).toContain('value="one" selected=""');
     expect(html).toContain('>Change<');
@@ -90,9 +92,7 @@ it('selects the repo default and only ready server, hiding detected fields and a
     expect(html).toMatch(/<details[^>]*>.*?Advanced.*?>Port<.*?placeholder="auto".*?Health path.*?value="\/up"/s);
     expect(html).toContain('This repo needs a build workflow');
     expect(html).toContain('https://github.com/acme/shop/new/trunk?filename=.github/workflows/sokmo.yml');
-    expect(html).toMatch(
-        /<aside.*?Deployment source.*?acme\/shop.*?trunk.*?Build workflow missing.*?DNS record.*?After creation/s,
-    );
+    expect(html).toMatch(/<aside.*?Deployment source.*?acme\/shop.*?trunk.*?Build workflow missing.*?After creation/s);
     expect(html).toMatch(/sticky.*?>Cancel<.*?>Create site</s);
 });
 it('previews the slug and skips workspace names and retained server folders', () => {

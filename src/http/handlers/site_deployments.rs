@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 use serde_json::{Value, json};
 
-use crate::actions::deployments::{self, Actor, SiteBusy};
+use crate::actions::deployments::{self, Actor, NotSetUp, SiteBusy};
 use crate::http::handlers;
 use crate::models::{Deployment, DeploymentStatus, Release, Site, SitePolicy, Trigger, User};
 use crate::services::github::GitHub;
@@ -23,6 +23,9 @@ pub async fn show(
     Query(input): Query<Preview>,
 ) -> laravel::Result<Json<Value>> {
     user.authorize(SitePolicy::deploy, &site).await?;
+    if let Err(error) = deployments::check_set_up(&site) {
+        return Ok(Json(json!({ "error": error.to_string() })));
+    }
     site.load((Site::server, Site::current_release)).await?;
     let release = if let Some(sha) = input.sha {
         let mut query = site.releases().filter(Release::sha.eq(sha));
@@ -161,11 +164,14 @@ pub async fn store(
         }
     };
     let deployment = match deployments::deploy(&site, &release, Trigger::Manual, Actor::User(&user)).await {
-        Err(error) if error.is::<SiteBusy>() || error.is::<deployments::ReleaseChanged>() => {
+        Err(error) if error.is::<SiteBusy>() || error.is::<NotSetUp>() || error.is::<deployments::ReleaseChanged>() => {
             invalid!(deploy => error.to_string())
         }
         result => result?,
     };
-    inertia::flash("success", format!("Deploying {}.", release.short_sha()))?;
+    inertia::flash(
+        "started",
+        format!("Deploying {}. This page shows each step.", release.short_sha()),
+    )?;
     Ok(redirect!(handlers::deployments::show, &deployment))
 }

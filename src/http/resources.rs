@@ -375,6 +375,7 @@ pub struct SiteDetail {
     pub server_name: String,
     pub server_ip: IpAddr,
     pub server_unreachable: bool,
+    pub server_status: ServerStatus,
     /// `pending`, `running`, `ok` or `failed`: whether the units, Caddy, timer and database are on
     /// the server yet...
     pub setup_status: SetupStatus,
@@ -455,6 +456,7 @@ impl From<&Site> for SiteDetail {
             server_name: site.server.name.clone(),
             server_ip: site.server.ip_address,
             server_unreachable: site.server.unreachable_since().is_some(),
+            server_status: site.server.status,
             setup_status: site.setup_status,
             setup_error: site.setup_error.clone(),
             environment_status: site.environment_status(),
@@ -995,7 +997,9 @@ fn target_of(entry: &AuditLog) -> Option<(TargetKind, TargetKey)> {
             }
             TargetKind::Site
         }
-        "env.update" | "environment.update" | "environment.push" | "environment.reveal" => TargetKind::Environment,
+        "env.update" | "environment.update" | "environment.push" | "environment.reveal" | "environment.show" => {
+            TargetKind::Environment
+        }
         "daemon.restart" | "site_status" | "deploy_log" | "app_log" | "deploy_site" | "rollback_site"
         | "restart_daemon" | "queue_status" | "retry_failed_job" => TargetKind::Site,
         "token.create" | "token.revoke" => TargetKind::Token,
@@ -1308,6 +1312,10 @@ fn describe(entry: &AuditLog) -> String {
                 .and_then(Value::as_str)
                 .unwrap_or("a Config value");
             format!("revealed {key} on {target}{over_mcp}.")
+        }
+        ("environment.show", _) => {
+            let key = entry.meta.as_ref().and_then(|meta| meta["key"].as_str());
+            format!("made {} readable on {target}.", key.unwrap_or("a setting"))
         }
         ("set_env", "succeeded") => format!("changed the environment of {target}{over_mcp}."),
         ("list_env", "succeeded") => format!("listed the environment keys on {target}{over_mcp}."),

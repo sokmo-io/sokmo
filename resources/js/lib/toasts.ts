@@ -3,7 +3,7 @@
  * notify('error', 'Couldn’t reach the clipboard.').
  */
 
-export type ToastKind = 'success' | 'info' | 'warning' | 'error' | 'loading';
+export type ToastKind = 'success' | 'started' | 'info' | 'warning' | 'error' | 'loading';
 
 export interface ToastAction {
     label: string;
@@ -233,16 +233,17 @@ const raised = new WeakSet<object>();
 export function notifyFlash(flash: object | null | undefined): void {
     if (!flash || raised.has(flash)) return;
     raised.add(flash);
-    const { success, error } = flash as { success?: unknown; error?: unknown };
+    const { success, started, error } = flash as { success?: unknown; started?: unknown; error?: unknown };
     const target = flashTarget;
     for (const [kind, message] of [
         ['success', success],
+        ['started', started],
         ['error', error],
     ] as const) {
         if (typeof message !== 'string' || message === '') continue;
         if (target && flashTarget === target) {
             flashTarget = null;
-            updateToast(target.id, kind, message, { action: kind === 'success' ? target.action : undefined });
+            updateToast(target.id, kind, message, { action: kind === 'error' ? undefined : target.action });
         } else {
             notify(kind, message);
         }

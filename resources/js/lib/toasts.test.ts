@@ -229,6 +229,17 @@ describe('server messages', () => {
         ]);
     });
 
+    it('says that queued work started, not that it is done', () => {
+        const visit = visitToast({ loading: 'Restarting…', failed: 'Not restarted' });
+        visit.onStart();
+        vi.advanceTimersByTime(700);
+        notifyFlash({ started: 'Restarting the app. This page shows when it is done.' });
+        visit.onFinish();
+        expect(getToasts()).toMatchObject([
+            { kind: 'started', message: 'Restarting the app. This page shows when it is done.' },
+        ]);
+    });
+
     it('puts a visit’s flash, with its Undo, in the visit’s own toast', () => {
         const visit = visitToast({ loading: 'Turning off…', failed: 'Not changed', action: undo });
         visit.onStart();

@@ -23,6 +23,7 @@ import { previewDeploy } from '@/components/deploy/DeployDialog';
 import { Ident } from '@/components/Ident';
 import { Time } from '@/components/Time';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
+import { FirstDeploy } from '@/components/FirstDeploy';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { PageHeader } from '@/components/PageHeader';
 import { StepChecklist, type ChecklistItem } from '@/components/Steps';
@@ -158,6 +159,7 @@ export default function SitesShow({
     queue_status,
     worker_states,
     env_keys = [],
+    env_plain,
     storage_connections = [],
     backups,
     outage,
@@ -180,6 +182,10 @@ export default function SitesShow({
         site.status === 'deploying' || deployments.some((d) => d.status === 'running' || d.status === 'queued');
     const environmentPending = site.environment_status === 'pending';
     const setupStatus = site.setup_status ?? 'ok';
+    // Before the first setup ends there is nothing to deploy to. Later a setup only writes new settings.
+    const setUp = setupStatus === 'ok' || Boolean(site.release_id);
+    // Until the first deploy a checklist leads, and it holds the only deploy button.
+    const beforeFirst = !site.release_id && !site.release_unknown && deployments.length === 0;
     const setupBusy = setupStatus === 'running' || setupStatus === 'pending';
 
     // Everything a deploy changes: the step list and the kept releases too, and the top bar's
@@ -327,7 +333,7 @@ export default function SitesShow({
     useHotkey('d', () => previewDeploy(site.id), {
         description: 'Deploy now',
         group: 'This site',
-        enabled: canDeploy && !environmentPending && !deploying && !busy && !dirty,
+        enabled: canDeploy && setUp && !setupBusy && !environmentPending && !deploying && !busy && !dirty,
     });
     useHotkey('r', () => setRollback(rollback_target), {
         description: 'Roll back',
@@ -470,10 +476,10 @@ export default function SitesShow({
                         </span>
                     </div>
                 }
-                actionsClassName={dirty ? 'max-lg:hidden' : canDeploy ? 'site-actions' : undefined}
+                actionsClassName={dirty ? 'max-lg:hidden' : canDeploy && !beforeFirst ? 'site-actions' : undefined}
                 actions={
                     <>
-                        {canDeploy && (
+                        {canDeploy && !beforeFirst && (
                             <>
                                 <span
                                     className="grid max-sm:flex-1"
@@ -504,7 +510,7 @@ export default function SitesShow({
                                     onClick={() => previewDeploy(site.id)}
                                     loading={deploying}
                                     loadingText="Deploying…"
-                                    disabled={busy || environmentPending}
+                                    disabled={busy || environmentPending || setupBusy || !setUp}
                                     className="max-sm:order-last"
                                 >
                                     Deploy now
@@ -577,6 +583,8 @@ export default function SitesShow({
                     error={site.setup_error}
                     serverName={site.server_name}
                     serverId={site.server_id}
+                    serverStatus={site.server_status}
+                    update={Boolean(site.release_id)}
                     busy={settingUp}
                     actionError={setupError ?? pageErrors?.setup ?? pageErrors?.operation}
                     onRetry={runSetup}
@@ -622,6 +630,7 @@ export default function SitesShow({
                         remoteDatabase={database_choice === 'server'}
                         site={site}
                         keys={env_keys}
+                        plain={env_plain}
                         storage={storage_connections}
                         can_manage={can_manage}
                     />
@@ -680,6 +689,15 @@ export default function SitesShow({
                             </Card>
                         )}
                     </FormLayout>
+                ) : beforeFirst ? (
+                    <FirstDeploy
+                        site={site}
+                        keys={env_keys.length}
+                        canManage={canManage}
+                        canDeploy={canDeploy}
+                        onEnvironment={() => setTab('environment')}
+                        onDeploy={() => previewDeploy(site.id)}
+                    />
                 ) : (
                     <>
                         <div className="grid grid-cols-1 items-stretch gap-3.5 lg:grid-cols-[minmax(0,1fr)_auto]">
@@ -1352,6 +1370,9 @@ interface SetupBannerProps {
     error?: string | null;
     serverName?: string;
     serverId?: string;
+    serverStatus?: SiteDetail['server_status'];
+    /** The site already runs: this setup only brings new settings to the server. */
+    update: boolean;
     busy: boolean;
     actionError?: string | null;
     onRetry: (restartHost?: string) => void;
@@ -1367,6 +1388,8 @@ function SetupBanner({
     error,
     serverName,
     serverId,
+    serverStatus,
+    update,
     busy,
     actionError,
     onRetry,
@@ -1392,6 +1415,30 @@ function SetupBanner({
               }));
     const hostKey = failed && isHostKeyMismatch(error);
     const on = serverName ? ` on ${serverName}` : '';
+    const server = serverName ?? 'the server';
+    const waiting =
+        serverStatus === 'ready' || serverStatus === undefined
+            ? {
+                  title: 'The site setup is in the queue',
+                  text: 'It normally starts within seconds. If it stays here, the panel’s own worker (sokmo-worker) may not be running.',
+              }
+            : serverStatus === 'failed'
+              ? {
+                    title: `The setup of ${server} failed`,
+                    text: 'Fix the server first. The site setup then starts by itself.',
+                    link: true,
+                }
+              : serverStatus === 'waiting'
+                ? {
+                      title: `${server} is not connected yet`,
+                      text: 'Connect the server first. The site setup then starts by itself.',
+                      link: true,
+                  }
+                : {
+                      title: `Waiting for ${server}`,
+                      text: 'The server is still being set up. The site setup then starts by itself.',
+                      link: true,
+                  };
     return (
         <Card
             as="section"
@@ -1402,15 +1449,22 @@ function SetupBanner({
             <div className="flex min-w-0 flex-1 flex-col gap-2" aria-live="polite">
                 <h2 id="site-setup-title" className="text-sm font-semibold">
                     {failed
-                        ? 'The site setup failed'
+                        ? update
+                            ? 'The update on the server failed'
+                            : 'The site setup failed'
                         : status === 'running'
-                          ? `Setting the site up${on}`
-                          : 'The site setup is waiting'}
+                          ? update
+                              ? `Updating the site${on}`
+                              : `Setting the site up${on}`
+                          : waiting.title}
                 </h2>
-                {status === 'pending' && (
-                    <p className="text-ui text-fg-muted">Setup starts when {serverName ?? 'the server'} is ready.</p>
+                {status === 'pending' && <p className="text-ui text-fg-muted">{waiting.text}</p>}
+                {status === 'pending' && waiting.link && serverId && (
+                    <Button size="sm" variant="default" href={`/servers/${serverId}`} className="self-end">
+                        Open {server}
+                    </Button>
                 )}
-                <StepChecklist className="-mx-4" items={items} />
+                {status !== 'pending' && <StepChecklist className="-mx-4" items={items} />}
                 {failed && error && (
                     <pre
                         tabIndex={0}

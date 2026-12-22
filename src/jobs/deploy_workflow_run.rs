@@ -69,6 +69,12 @@ impl DeployWorkflowRun {
                 attempt.release(30.seconds());
                 Ok(())
             }
+            // The first push often comes before the setup is done. Its build goes live after that.
+            Err(error) if error.is::<actions::deployments::NotSetUp>() => {
+                self.record_once(build, "waiting", &error.to_string()).await?;
+                attempt.release(30.seconds());
+                Ok(())
+            }
             Err(error) => Err(error),
         }
     }

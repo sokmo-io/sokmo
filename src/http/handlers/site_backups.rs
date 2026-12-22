@@ -77,7 +77,10 @@ pub async fn store(
     Valid(input): Valid<NewBackup>,
 ) -> laravel::Result<Redirect> {
     Box::pin(backups::request(&user, &site, input.storage)).await?;
-    inertia::flash("success", format!("Backing up {}.", site.name))?;
+    inertia::flash(
+        "started",
+        format!("Backing up {}. The Backups tab shows when it is done.", site.name),
+    )?;
 
     Ok(Redirect::back())
 }
