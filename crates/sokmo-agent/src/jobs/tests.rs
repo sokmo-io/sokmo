@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::sync::mpsc::{Receiver, channel};
 
 use sokmo_engine::agent::DatabaseIdentity;
-use sokmo_engine::job::{JobKind, JobLimits};
+use sokmo_engine::job::{JobKind, JobLimits, OldPhp};
 use sokmo_engine::php::PhpVersion;
 
 /// Stands in for systemd and PostgreSQL. `systemd-run` reads the pipe as the unit would.
@@ -17,9 +17,20 @@ struct Server {
     memory_events: Cell<&'static str>,
     pipes: PathBuf,
     received: RefCell<Option<Receiver<Vec<u8>>>>,
+    /// Reading the sites fails, and with it putting one back.
+    damaged: Cell<bool>,
 }
 
 impl Host for Server {
+    fn lock_dir(&self) -> PathBuf {
+        self.pipes.parent().unwrap().into()
+    }
+
+    fn records(&self) -> Result<Vec<crate::registry::Record>> {
+        ensure!(!self.damaged.get(), "Invalid registry entry");
+        Ok(Vec::new())
+    }
+
     fn config(&self, path: &str) -> Result<Option<String>> {
         Ok(match path {
             "/proc/self/cgroup" => Some(self.cgroup.borrow().clone()),
@@ -85,6 +96,7 @@ impl Fixture {
             memory_events: Cell::new("oom 0\noom_kill 0\noom_group_kill 0\n"),
             pipes,
             received: RefCell::default(),
+            damaged: Cell::new(false),
         };
         Self { server, dir }
     }
@@ -366,6 +378,105 @@ fn a_php_job_that_was_cut_off_repairs_apt_before_it_reports() {
     assert_eq!(repairs(), 1);
 }
 
+fn change_request(id: &str) -> JobRequest {
+    JobRequest {
+        work: JobWork::ChangePhp {
+            site: 7,
+            owner: "owner-7".into(),
+            version: PhpVersion::V8_5,
+            health_path: "/up".into(),
+        },
+        ..php_request(id)
+    }
+}
+
+#[test]
+fn a_change_of_an_unknown_site_starts_nothing_and_says_so() {
+    let fixture = Fixture::new();
+    let request = serde_json::to_vec(&change_request(&id(NEW, 1))).unwrap();
+    let error = fixture.jobs().start(&request).unwrap_err();
+    assert_eq!(error.to_string(), "This server has no such site");
+    assert_eq!((fixture.started(), fixture.kept()), (0, String::new()));
+}
+
+#[test]
+fn a_change_that_was_cut_off_puts_the_site_back_before_it_reports() {
+    for (damaged, stop, step, state, problem) in [
+        (
+            false,
+            false,
+            JobStep::Changing,
+            JobState::Failed,
+            Some(JobProblem::TimeLimit),
+        ),
+        (false, true, JobStep::Changing, JobState::Stopped, None),
+        // Also a requested stop must not hide a site that is still broken.
+        (
+            true,
+            true,
+            JobStep::Changing,
+            JobState::Failed,
+            Some(JobProblem::PhpNotRestored),
+        ),
+        (
+            false,
+            false,
+            JobStep::Installing,
+            JobState::Failed,
+            Some(JobProblem::TimeLimit),
+        ),
+    ] {
+        let fixture = Fixture::new();
+        let jobs = fixture.jobs();
+        let id = id(NEW, 1);
+        let mut status = job(fixture.start(&id).unwrap());
+        status.kind = JobKind::ChangePhp;
+        status.step = step;
+        jobs.write(&mut status).unwrap();
+        if stop {
+            fs::write(jobs.stopping(&id), "").unwrap();
+        }
+        fixture
+            .server
+            .cgroup
+            .replace(format!("0::/system.slice/{}\n", unit(&id)));
+        fixture.server.damaged.set(damaged);
+        jobs.finish(&id, "timeout").unwrap();
+        let status = job(jobs.status(&id).unwrap());
+        assert_eq!((status.state, status.problem), (state, problem));
+        // apt was at work only in the first step.
+        let calls = fixture.server.calls.borrow();
+        let repaired = calls.iter().any(|call| call.contains("--configure -a"));
+        assert_eq!(repaired, step == JobStep::Installing);
+    }
+}
+
+#[test]
+fn what_a_change_reports_is_kept_for_the_panel() {
+    let fixture = Fixture::new();
+    let jobs = fixture.jobs();
+    let id = id(NEW, 1);
+    let mut status = job(fixture.start(&id).unwrap());
+    let old = OldPhp {
+        scheduler: 1,
+        ..OldPhp::default()
+    };
+    for told in [
+        Told::Step(JobStep::Trying),
+        Told::Missing(vec!["gmp".into()]),
+        Told::Health(Some(500)),
+        Told::OldPhp(old),
+    ] {
+        jobs.tell(&mut status, told).unwrap();
+    }
+    let kept = jobs.read(&id).unwrap().unwrap();
+    assert_eq!(
+        (kept.step, kept.health, kept.old_php),
+        (JobStep::Trying, Some(500), Some(old))
+    );
+    assert_eq!(kept.missing, ["gmp"]);
+}
+
 #[test]
 fn a_program_that_the_kernel_ended_for_memory_is_not_blamed() {
     let fixture = Fixture::new();
@@ -440,15 +551,36 @@ fn a_job_never_keeps_or_answers_a_url_a_key_or_data() {
     // A new field must be a number or a fixed word too, or be added here with a reason.
     let JobStatus {
         id: _, // checked: a UUID in one spelling
-        kind: JobKind::MeasureDump | JobKind::BackUp | JobKind::InstallPhp | JobKind::RemovePhp | JobKind::Unknown,
+        kind:
+            JobKind::MeasureDump
+            | JobKind::BackUp
+            | JobKind::InstallPhp
+            | JobKind::RemovePhp
+            | JobKind::ChangePhp
+            | JobKind::Unknown,
         state: JobState::Running | JobState::Succeeded | JobState::Failed | JobState::Stopped | JobState::Unknown,
-        step: JobStep::Starting | JobStep::Dumping | JobStep::Installing | JobStep::Removing | JobStep::Unknown,
+        step:
+            JobStep::Starting
+            | JobStep::Dumping
+            | JobStep::Installing
+            | JobStep::Removing
+            | JobStep::Checking
+            | JobStep::Trying
+            | JobStep::Changing
+            | JobStep::RestartingWorkers
+            | JobStep::Restoring
+            | JobStep::Unknown,
         started_at: 0..=u64::MAX,
         updated_at: 0..=u64::MAX,
         finished_at: None | Some(0..=u64::MAX),
         bytes: 0..=u64::MAX,
         postgres: None | Some(0..=u16::MAX),
         problem: _, // `JobProblem` is `Copy`, so it cannot hold text
+        // Names from the app itself. `laravel_php::missing` lets only a few short, plain words pass,
+        // because "an extension is missing" helps nobody without its name.
+        missing: _,
+        health: None | Some(0..=u16::MAX),
+        old_php: _, // `OldPhp` is `Copy`: four numbers
     } = status;
 }
 

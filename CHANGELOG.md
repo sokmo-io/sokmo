@@ -479,6 +479,24 @@ Work towards v0.1. Everything below has been tested end to end on DigitalOcean d
 The root program on every managed server. Servers update it from apt.sokmo.io; the panel updates a server that
 is older than the version it needs and records each update in the Diary.
 
+### 0.14.0 — 2026-12-23
+
+- A new job changes the PHP version of a live Laravel site. It installs the version when it is missing, checks the live
+  release for it, and names the PHP extensions that are missing. The panel does not offer it yet.
+- Before the site is touched, a second PHP-FPM with the new version must answer the health page. Then the site changes,
+  must answer three times, and its workers restart. If anything fails, the old version comes back.
+- A change that was killed halfway is put back by the end of the job, the next command for the site, or
+  `sokmo-php-repair.service` when the server starts. `php repair` does it by hand.
+- During a change, a deploy, rollback, restart, new settings or removal of the same site is refused with the reason.
+  Other sites go on. A change is refused while a deploy or rollback of the site runs.
+- The job says how many processes of the site still run on the old version afterwards.
+- The release check names missing extensions also when the release needs a newer PHP.
+- `site apply` still refuses another PHP version for a site, and now says that a job changes it.
+- Purging the package also removes `sokmo-php-repair.service`.
+- A command that is killed while it writes a site's record leaves a copy behind. The agent now removes such copies, and one
+  no longer keeps an unused PHP version from being removed.
+- Removing a site while its scheduler runs no longer leaves a failed unit in `systemctl list-units`.
+
 ### 0.13.0 — 2026-12-22
 
 - `site apply` also sets up Laravel PHP sites, each on its own PHP version: PHP-FPM in the same sandbox as other sites,
