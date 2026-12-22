@@ -1,6 +1,7 @@
 import { useScrub } from './Scrub';
 
 import { cn } from '@/lib/cn';
+import { calendarDay, formatPercent } from '@/lib/format';
 
 /*
  * A calendar heatmap of daily uptime: one square per day in week columns,
@@ -22,12 +23,13 @@ function tone(percent: number | null): string {
     return 'var(--color-cell-bad)';
 }
 
+/** "19 Dec · 99.93%", the UTC day the checks were counted on. */
+function readout({ date, percent }: DayUptime): string {
+    return `${calendarDay(date)} · ${percent === null ? 'no checks' : formatPercent(percent, 2)}`;
+}
+
 export function Heatmap({ days, label, className }: { days: DayUptime[]; label: string; className?: string }) {
-    const { hover, setHover, controls } = useScrub(
-        days.length,
-        label,
-        (i) => `${days[i].date} · ${days[i].percent === null ? 'no checks' : days[i].percent.toFixed(2) + ' %'}`,
-    );
+    const { hover, setHover, controls } = useScrub(days.length, label, (i) => readout(days[i]));
     const first = days[0] ? new Date(`${days[0].date}T00:00:00Z`) : new Date();
     const offset = (first.getUTCDay() + 6) % 7; // Monday first
     const slots: Array<DayUptime | null> = [...Array.from({ length: offset }, () => null), ...days];
@@ -52,12 +54,8 @@ export function Heatmap({ days, label, className }: { days: DayUptime[]; label: 
                 )}
             </div>
             <div className="mt-1.5 flex justify-between gap-3 font-mono text-[10.5px] text-fg-muted" aria-hidden="true">
-                <span>{days[0]?.date}</span>
-                <span>
-                    {hd
-                        ? `${hd.date} · ${hd.percent === null ? 'no checks' : `${hd.percent.toFixed(2)} %`}`
-                        : 'today (UTC)'}
-                </span>
+                <span>{days[0] && calendarDay(days[0].date)}</span>
+                <span>{hd ? readout(hd) : 'today (UTC)'}</span>
             </div>
         </div>
     );

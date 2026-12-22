@@ -1,13 +1,14 @@
 import { router } from '@inertiajs/react';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 
 import { ConfirmButton } from '@/components/Actions';
 import { StatusBadge } from '@/components/Badge';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Banner } from '@/components/FormAlert';
-import { formatUptime } from '@/components/Meters';
 import { Time } from '@/components/Time';
+import { Unknown } from '@/components/Unknown';
+import { formatDuration, formatNumber } from '@/lib/format';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { lookFor, processStatus } from '@/lib/status';
 import type { Daemon, SiteDetail } from '@/types/models';
@@ -145,11 +146,11 @@ export function QueuePanel({ site, worker, states, status, canDeploy }: QueuePro
                                         <Count
                                             label="Oldest"
                                             value={
-                                                row.oldest_seconds === null
-                                                    ? '—'
-                                                    : row.oldest_seconds < 60
-                                                      ? `${row.oldest_seconds} s`
-                                                      : formatUptime(row.oldest_seconds)
+                                                row.oldest_seconds === null ? (
+                                                    <Unknown label="No jobs waiting" />
+                                                ) : (
+                                                    formatDuration(row.oldest_seconds * 1000)
+                                                )
                                             }
                                         />
                                         <Count label="Running" value={row.reserved} />
@@ -244,11 +245,11 @@ export function QueuePanel({ site, worker, states, status, canDeploy }: QueuePro
     );
 }
 
-function Count({ label, value }: { label: string; value: number | string }) {
+function Count({ label, value }: { label: string; value: ReactNode }) {
     return (
         <div>
             <dt className="text-xs text-fg-muted">{label}</dt>
-            <dd>{value}</dd>
+            <dd>{typeof value === 'number' ? formatNumber(value) : value}</dd>
         </div>
     );
 }

@@ -1,55 +1,5 @@
-import { useEffect, useState } from 'react';
-
 import { cn } from '@/lib/cn';
-
-/**
- * The current time, refreshed every `interval` ms while `active`. It skips
- * ticks while the tab is hidden and catches up the moment it is shown again.
- */
-export function useNow(interval = 1000, active = true): number {
-    const [now, setNow] = useState(() => Date.now());
-
-    useEffect(() => {
-        if (!active) {
-            return;
-        }
-        const tick = () => {
-            if (!document.hidden) {
-                setNow(Date.now());
-            }
-        };
-        tick();
-        const timer = window.setInterval(tick, interval);
-        document.addEventListener('visibilitychange', tick);
-        return () => {
-            window.clearInterval(timer);
-            document.removeEventListener('visibilitychange', tick);
-        };
-    }, [interval, active]);
-
-    return now;
-}
-
-/** "0:07", "2:41", "1:02:03": a stopwatch, never negative. */
-export function formatElapsed(ms: number): string {
-    const total = Math.max(0, Math.floor(ms / 1000));
-    const hours = Math.floor(total / 3600);
-    const minutes = Math.floor((total % 3600) / 60);
-    const seconds = String(total % 60).padStart(2, '0');
-    return hours > 0 ? `${hours}:${String(minutes).padStart(2, '0')}:${seconds}` : `${minutes}:${seconds}`;
-}
-
-/** Spoken form of a stopwatch value: "12 seconds", "2 minutes 41 seconds". */
-export function spokenElapsed(ms: number): string {
-    const total = Math.max(0, Math.floor(ms / 1000));
-    const minutes = Math.floor(total / 60);
-    const seconds = total % 60;
-    const parts = [
-        minutes > 0 && `${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`,
-        `${seconds} ${seconds === 1 ? 'second' : 'seconds'}`,
-    ].filter(Boolean);
-    return parts.join(' ');
-}
+import { formatElapsed, spokenElapsed } from '@/lib/format';
 
 /**
  * A ticking stopwatch from `since` to now, in tabular mono so the digits

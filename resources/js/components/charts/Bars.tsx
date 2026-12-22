@@ -1,4 +1,5 @@
 import { cn } from '@/lib/cn';
+import { formatNumber } from '@/lib/format';
 
 import { Tooltip } from '../Tooltip';
 
@@ -26,7 +27,7 @@ export function Bars({
     data,
     label,
     height = 64,
-    format = (v: number) => String(v),
+    format = formatNumber,
     axis,
     className,
     gap = 3,

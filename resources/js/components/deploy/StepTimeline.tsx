@@ -2,10 +2,11 @@ import { useEffect, useRef } from 'react';
 import { Link } from '@inertiajs/react';
 import { StepIcon } from '@/components/Steps';
 import { cn } from '@/lib/cn';
+import { useNow } from '@/hooks/useNow';
 import { formatDuration } from '@/lib/format';
 import { stepStatusLabel } from '@/lib/status';
 import type { DeploymentStep } from '@/types/models';
-import { Elapsed, useNow } from './Elapsed';
+import { Elapsed } from './Elapsed';
 
 const labels: Record<string, string> = {
     download: 'Download',

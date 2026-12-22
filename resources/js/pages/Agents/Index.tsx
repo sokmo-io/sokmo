@@ -19,6 +19,7 @@ import { useFlash } from '@/hooks/useFlash';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { usePersistentChoice } from '@/hooks/usePersistentChoice';
 import { cn } from '@/lib/cn';
+import { formatNumber, plural } from '@/lib/format';
 import type { AccessToken, McpTool, TokenScope } from '@/types/models';
 import type { AgentsIndexPageProps, ConnectedApp, SiteChoice } from '@/types/pages';
 
@@ -455,7 +456,7 @@ function TokenSites({ sites }: { sites: string[] }) {
     }
     return (
         <span className="truncate text-[11.5px] text-fg-muted" title={sites.join(', ')}>
-            {sites.length <= 2 ? sites.join(', ') : `${sites[0]} and ${sites.length - 1} more sites`}
+            {sites.length <= 2 ? sites.join(', ') : `${sites[0]} and ${plural(sites.length - 1, 'more site')}`}
         </span>
     );
 }
@@ -491,7 +492,7 @@ function TokenRow({ token, revoke }: { token: AccessToken; revoke: ReactNode }) 
                             v: day.count,
                             t: day.date,
                         }))}
-                        label={`Calls per day by ${token.name}: ${calls[calls.length - 1]?.count ?? 0} on the last day`}
+                        label={`Calls per day by ${token.name}: ${formatNumber(calls.at(-1)?.count)} today`}
                         height={24}
                         tone="neutral"
                         yMin={0}

@@ -1,35 +1,256 @@
-/** The first seven characters of a commit SHA. */
-export function shortSha(sha: string | null | undefined): string {
-    return sha ? sha.slice(0, 7) : '';
+/*
+ * How the panel writes numbers, sizes, durations, plurals and dates. Screens use these helpers and
+ * nothing else. Logs, exports, copied text and form values keep their raw values.
+ *
+ * Sizes: GB always means 1000³ bytes, as on a disk's label. Memory and swap come in powers of two,
+ * so they are shown in GiB (1024³): a 64 GB server reads 62.7 GiB, not a puzzling 67.4 GB.
+ */
+
+type Maybe<T> = T | null | undefined;
+
+/** What an unknown value shows. In JSX use <Unknown>, which also says it in words. */
+export const UNKNOWN = '—';
+
+const NBSP = '\u00a0';
+
+function known(value: Maybe<number>): value is number {
+    return typeof value === 'number' && Number.isFinite(value);
 }
 
-/** "0.9 s", "41 s", "2 min 5 s". */
-export function formatDuration(ms: number | null | undefined): string {
-    if (ms === null || ms === undefined) {
-        return '';
+// ---------------------------------------------------------------- numbers
+
+const numberFormats = new Map<string, Intl.NumberFormat>();
+
+/** Displayed negatives take a real minus sign (U+2212). */
+function digits(value: number, options: Intl.NumberFormatOptions): string {
+    const key = JSON.stringify(options);
+    let format = numberFormats.get(key);
+    if (!format) {
+        format = new Intl.NumberFormat('en', { signDisplay: 'negative', ...options });
+        numberFormats.set(key, format);
     }
-    if (ms < 100) {
-        return '<\u00a00.1\u00a0s';
+    return format.format(value).replace('-', '\u2212');
+}
+
+/** "12,480", or "0.60" with two decimals. Every digit, for exact values and columns. */
+export function formatNumber(value: Maybe<number>, decimals = 0): string {
+    return known(value) ? digits(value, { minimumFractionDigits: decimals, maximumFractionDigits: decimals }) : UNKNOWN;
+}
+
+/** "7", "1.2K", "48.2K": at most three significant digits, for tiles and axes. */
+export function formatCompact(value: Maybe<number>): string {
+    return known(value) ? digits(value, { notation: 'compact', maximumSignificantDigits: 3 }) : UNKNOWN;
+}
+
+/** Load average: "0.62", "12.4", "128". */
+export function formatLoad(value: Maybe<number>): string {
+    return formatNumber(value, known(value) && value >= 9.995 ? (value >= 99.95 ? 0 : 1) : 2);
+}
+
+/** A percentage without its sign, for a figure that draws the unit on its own. */
+export function percentDigits(value: Maybe<number>, decimals = 0): string {
+    if (!known(value)) {
+        return UNKNOWN;
     }
-    if (ms < 1000) {
-        return `${(ms / 1000).toFixed(1)}\u00a0s`;
+    const step = 10 ** -decimals;
+    if (value > 0 && value < step) {
+        return `<${formatNumber(step, decimals)}`;
+    }
+    // One failed check in a thousand is not 100 %.
+    const shown = value < 100 && value > 100 - step ? 100 - step : value;
+    return formatNumber(shown, shown === 0 || shown === 100 ? 0 : decimals);
+}
+
+/** "42%", "99.5%", "<0.1%"; only a real zero reads "0%", only a full share reads "100%". */
+export function formatPercent(value: Maybe<number>, decimals = 0): string {
+    return known(value) ? `${percentDigits(value, decimals)}%` : UNKNOWN;
+}
+
+/** "+12 ms", "−0.4 pt", "0": a change, signed except when it is zero. */
+export function formatChange(value: Maybe<number>, unit: string, decimals = 0): string {
+    if (!known(value)) {
+        return UNKNOWN;
+    }
+    if (decimals > 0 && value !== 0 && Math.abs(value) < 10 ** -decimals) {
+        return `<${formatNumber(10 ** -decimals, decimals)}${NBSP}${unit}`;
+    }
+    const shown = digits(value, {
+        signDisplay: 'exceptZero',
+        minimumFractionDigits: decimals,
+        maximumFractionDigits: decimals,
+    });
+    return /[1-9]/.test(shown) ? `${shown}${NBSP}${unit}` : '0';
+}
+
+// ---------------------------------------------------------------- plurals
+
+const pluralRules = new Intl.PluralRules('en');
+
+/** The word that goes with a count: "site" or "sites", "is" or "are". */
+export function pluralWord(count: number, one: string, many = `${one}s`): string {
+    return pluralRules.select(count) === 'one' ? one : many;
+}
+
+/** "1 site", "1,240 sites". */
+export function plural(count: number, one: string, many?: string): string {
+    return `${formatNumber(count)} ${pluralWord(count, one, many)}`;
+}
+
+// ---------------------------------------------------------------- sizes
+
+const byteUnits = ['B', 'kB', 'MB', 'GB', 'TB', 'PB'];
+const memoryUnits = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
+
+/** The unit that leaves at most three digits before the point. */
+function unitIndex(value: number, base: number): number {
+    let index = 0;
+    while (Math.round(value) >= 1000 && index < byteUnits.length - 1) {
+        value /= base;
+        index += 1;
+    }
+    return index;
+}
+
+function size(value: Maybe<number>, base: number, units: string[]): string {
+    if (!known(value)) {
+        return UNKNOWN;
+    }
+    const index = unitIndex(value, base);
+    const scaled = value / base ** index;
+    return `${digits(scaled, { maximumFractionDigits: index === 0 || scaled >= 99.95 ? 0 : 1 })}${NBSP}${units[index]}`;
+}
+
+/** Disks, databases and files: "512 MB", "41.9 GB". */
+export function formatBytes(bytes: Maybe<number>): string {
+    return size(bytes, 1000, byteUnits);
+}
+
+/** Memory and swap: "985 MiB", "3.8 GiB". */
+export function formatMemory(bytes: Maybe<number>): string {
+    return size(bytes, 1024, memoryUnits);
+}
+
+/** "41,943,040 bytes", for a title. */
+export function exactBytes(bytes: number): string {
+    return plural(bytes, 'byte');
+}
+
+/** One unit and one decimal for a whole column of sizes; the unit goes in its header. */
+export function bytesColumn(values: number[]): { unit: string; format: (bytes: number) => string } {
+    const index = unitIndex(Math.max(0, ...values), 1000);
+    const decimals = index === 0 ? 0 : 1;
+    return {
+        unit: byteUnits[index],
+        format: (bytes) => {
+            const scaled = bytes / 1000 ** index;
+            return scaled > 0 && scaled < 0.1 && decimals ? '<0.1' : formatNumber(scaled, decimals);
+        },
+    };
+}
+
+/**
+ * The size stored when a server connects ("3915 MB · 2 vCPU · 78 GB") counts in 1024s: show it in
+ * the panel's units. A label someone typed stays as it is.
+ */
+export function formatServerSize(label: Maybe<string>): string {
+    const measured = /^(\d+) MB · (\d+) vCPU · (\d+) GB$/.exec(label ?? '');
+    if (!measured) {
+        return label ?? '';
+    }
+    const [, ram, cpus, disk] = measured.map(Number);
+    return `${formatMemory(ram * 1024 ** 2)} · ${cpus}${NBSP}vCPU · ${formatBytes(Math.round((disk * 1024 ** 3) / 1e9) * 1e9)}`;
+}
+
+// ---------------------------------------------------------------- durations
+
+/** A response time for a tile that draws the figure ("412", "1.23") and its unit ("ms", "s") apart. */
+export function latencyFigure(ms: number): { value: number; unit: string; format: (value: number) => string } {
+    if (Math.round(ms) < 1000) {
+        return { value: ms, unit: 'ms', format: (value) => formatNumber(value) };
     }
     const seconds = ms / 1000;
-    if (seconds < 60) {
-        return seconds < 10 ? `${seconds.toFixed(1)}\u00a0s` : `${Math.round(seconds)}\u00a0s`;
-    }
-    const minutes = Math.floor(seconds / 60);
-    const rest = Math.round(seconds % 60);
-    return rest === 0 ? `${minutes}\u00a0min` : `${minutes}\u00a0min ${rest}\u00a0s`;
+    const decimals = seconds < 9.995 ? 2 : seconds < 99.95 ? 1 : 0;
+    return { value: seconds, unit: 's', format: (value) => formatNumber(value, decimals) };
 }
 
-function toDate(value: string): Date | null {
+/** "412 ms", "1.23 s". */
+export function formatLatency(ms: Maybe<number>): string {
+    if (!known(ms)) {
+        return UNKNOWN;
+    }
+    const { value, unit, format } = latencyFigure(ms);
+    return `${format(value)}${NBSP}${unit}`;
+}
+
+const spans: Array<[seconds: number, unit: string]> = [
+    [86400, 'd'],
+    [3600, 'h'],
+    [60, 'min'],
+    [1, 's'],
+];
+
+/** "0.9 s", "41 s", "2 min 5 s", "3 d 4 h": how long something took or has been up. */
+export function formatDuration(ms: Maybe<number>): string {
+    if (!known(ms)) {
+        return UNKNOWN;
+    }
+    if (ms <= 0) {
+        return `0${NBSP}s`;
+    }
+    if (ms < 100) {
+        return `<0.1${NBSP}s`;
+    }
+    if (ms < 9950) {
+        return `${formatNumber(ms / 1000, 1)}${NBSP}s`;
+    }
+    const total = Math.round(ms / 1000);
+    const first = spans.findIndex(([seconds]) => total >= seconds);
+    let rest = total;
+    return spans
+        .slice(first, first + 2)
+        .map(([seconds, unit]) => {
+            const count = Math.floor(rest / seconds);
+            rest %= seconds;
+            return count > 0 ? `${count}${NBSP}${unit}` : '';
+        })
+        .filter(Boolean)
+        .join(' ');
+}
+
+/** "0:07", "2:41", "1:02:03": a stopwatch, never negative. */
+export function formatElapsed(ms: number): string {
+    const total = Math.max(0, Math.floor(ms / 1000));
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    const seconds = String(total % 60).padStart(2, '0');
+    return hours > 0 ? `${hours}:${String(minutes).padStart(2, '0')}:${seconds}` : `${minutes}:${seconds}`;
+}
+
+/** A stopwatch in words: "12 seconds", "2 minutes 41 seconds". */
+export function spokenElapsed(ms: number): string {
+    const total = Math.max(0, Math.floor(ms / 1000));
+    const minutes = Math.floor(total / 60);
+    const seconds = plural(total % 60, 'second');
+    return minutes > 0 ? `${plural(minutes, 'minute')} ${seconds}` : seconds;
+}
+
+// ---------------------------------------------------------------- dates, in the viewer's time zone
+
+function toDate(value: string | Date): Date | null {
     const date = new Date(value);
     return Number.isNaN(date.getTime()) ? null : date;
 }
 
-/** The one clock format in the panel: 24-hour HH:MM:SS in the viewer's time zone. */
-export function clock24(date: Date): string {
+function day(date: Date, options: Intl.DateTimeFormatOptions = {}): string {
+    return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...options }).replace(/,/g, '');
+}
+
+/** The year only when it is not this year. */
+function yearUnless(now: Date, date: Date): Intl.DateTimeFormatOptions {
+    return date.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' };
+}
+
+function clock(date: Date): string {
     return date.toLocaleTimeString('en-GB', {
         hour: '2-digit',
         minute: '2-digit',
@@ -38,76 +259,100 @@ export function clock24(date: Date): string {
     });
 }
 
-/** "17:53:24" for an ISO timestamp; a value that already starts with HH:MM:SS keeps that part. */
-export function formatClock(value: string | null | undefined): string {
+/** "17:53:24". A value that already starts with HH:MM:SS keeps that part. */
+export function formatClock(value: Maybe<string | Date>): string {
     if (!value) {
         return '';
     }
-    const plain = /^\s*(\d{2}:\d{2}:\d{2})/.exec(value);
+    const plain = typeof value === 'string' && /^\s*(\d{2}:\d{2}:\d{2})/.exec(value);
     if (plain) {
         return plain[1];
     }
     const date = toDate(value);
-    return date ? clock24(date) : value;
+    return date ? clock(date) : String(value);
 }
 
-/** "19 Dec 17:53:24", 24-hour, in the viewer's time zone. */
-export function formatDateTime(value: string | null | undefined): string {
-    if (!value) {
-        return '';
-    }
+/** "17:53", or nothing without a readable time. */
+export function formatTime(value: Maybe<string>): string {
+    const date = value ? toDate(value) : null;
+    return date ? clock(date).slice(0, 5) : '';
+}
+
+/** "19 Dec", "19 Dec 2025" in another year. */
+export function formatDate(value: string, now: Date = new Date()): string {
     const date = toDate(value);
-    if (!date) {
-        return value;
-    }
-    const day = date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-    return `${day} ${clock24(date)}`;
+    return date ? day(date, yearUnless(now, date)) : value;
 }
 
-/** "17:53:24" for a time today, "18 Dec 17:53:24" for any other day, as the diary page shows it. */
-export function formatWhen(value: string | null | undefined, now: Date = new Date()): string {
-    if (!value) {
-        return '';
-    }
-    const date = toDate(value);
-    if (!date) {
-        return formatClock(value);
-    }
-    return date.toDateString() === now.toDateString() ? clock24(date) : formatDateTime(value);
+/** "19 Dec 17:53": a date and time that reads well inside a sentence. */
+export function formatDateTime(value: string, now: Date = new Date()): string {
+    return `${formatDate(value, now)} ${formatTime(value)}`.trim();
 }
 
-const relative = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
-
-/** "3 minutes ago", "yesterday". Falls back to the raw value. */
-export function timeAgo(value: string | null | undefined, now: number = Date.now()): string {
-    if (!value) {
-        return '';
-    }
-    const date = toDate(value);
-    if (!date) {
-        return value;
-    }
-    const seconds = Math.round((date.getTime() - now) / 1000);
-    const abs = Math.abs(seconds);
-    if (abs < 45) {
-        return 'just now';
-    }
-    if (abs < 3600) {
-        return relative.format(Math.round(seconds / 60), 'minute');
-    }
-    if (abs < 86400) {
-        return relative.format(Math.round(seconds / 3600), 'hour');
-    }
-    return relative.format(Math.round(seconds / 86400), 'day');
-}
+const minute = 60;
+const hour = 3600;
 
 function startOfDay(date: Date): number {
     return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 }
 
 /** Whole calendar days between two dates in the viewer's zone: 0 today, 1 yesterday. */
-export function daysBetween(date: Date, now: Date): number {
+function daysBetween(date: Date, now: Date): number {
     return Math.round((startOfDay(now) - startOfDay(date)) / 86400000);
+}
+
+type Age = { count: number; unit: 'minute' | 'hour' | 'day' | 'month' | 'year' };
+
+/** How long ago, in one unit; negative in the future, null within 45 seconds. */
+function age(date: Date, now: number): Age | null {
+    const seconds = Math.round((now - date.getTime()) / 1000);
+    const sign = Math.sign(seconds);
+    const size = Math.abs(seconds);
+    if (size < 45) {
+        return null;
+    }
+    if (size < hour) {
+        return { count: sign * Math.min(59, Math.max(1, Math.round(size / minute))), unit: 'minute' };
+    }
+    if (size < 24 * hour) {
+        return { count: sign * Math.min(23, Math.round(size / hour)), unit: 'hour' };
+    }
+    const days = Math.abs(daysBetween(date, new Date(now)));
+    if (days < 60) {
+        return { count: sign * days, unit: 'day' };
+    }
+    return days < 365
+        ? { count: sign * Math.round(days / 30.4), unit: 'month' }
+        : { count: sign * Math.floor(days / 365), unit: 'year' };
+}
+
+const relativeDays = new Intl.RelativeTimeFormat('en-GB', { numeric: 'auto', style: 'short' });
+const relativeCounts = new Intl.RelativeTimeFormat('en-GB', { numeric: 'always', style: 'short' });
+
+/** "just now", "3 min ago", "yesterday", "in 3 days". */
+export function timeAgo(value: string, now: number = Date.now()): string {
+    const date = toDate(value);
+    if (!date) {
+        return value;
+    }
+    const past = age(date, now);
+    if (!past) {
+        return 'just now';
+    }
+    const format = past.unit === 'day' ? relativeDays : relativeCounts;
+    return format.format(-past.count, past.unit).replace(/(\d) /, `$1${NBSP}`);
+}
+
+const shortUnits: Record<Age['unit'], string> = { minute: 'min', hour: 'h', day: 'd', month: 'mo', year: 'y' };
+
+/** "now", "5 min", "14 h", "3 d": the age in a list's narrow time column. */
+export function shortAgo(value: string, now: number = Date.now()): string {
+    const date = toDate(value);
+    if (!date) {
+        return '';
+    }
+    const past = age(date, now);
+    return past && past.count > 0 ? `${past.count}${NBSP}${shortUnits[past.unit]}` : 'now';
 }
 
 /** "GMT+8", the viewer's offset, for absolute times. */
@@ -119,39 +364,27 @@ function zoneName(date: Date): string {
 }
 
 /** "Fri 19 Dec 2026, 17:53:24 GMT+8": the full time, for titles and screen readers. */
-export function formatAbsolute(value: string | null | undefined): string {
-    if (!value) {
-        return '';
-    }
+export function formatAbsolute(value: string): string {
     const date = toDate(value);
-    if (!date) {
-        return value;
-    }
-    const day = date.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
-    return `${day.replace(/,/g, '')}, ${clock24(date)} ${zoneName(date)}`.trim();
+    return date
+        ? `${day(date, { weekday: 'short', year: 'numeric' })}, ${clock(date)} ${zoneName(date)}`.trim()
+        : value;
 }
 
 /** "17:53" today, "Yesterday 17:53", "16 Dec 17:53", "16 Dec 2025" in another year. */
-export function formatDay(value: string | null | undefined, now: Date = new Date(), seconds = false): string {
-    if (!value) {
-        return '';
-    }
+export function formatDay(value: string, now: Date = new Date()): string {
     const date = toDate(value);
     if (!date) {
         return value;
     }
-    const time = seconds ? clock24(date) : clock24(date).slice(0, 5);
     const days = daysBetween(date, now);
     if (days === 0) {
-        return time;
+        return formatTime(value);
     }
     if (days === 1) {
-        return `Yesterday ${time}`;
+        return `Yesterday ${formatTime(value)}`;
     }
-    if (date.getFullYear() !== now.getFullYear()) {
-        return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
-    }
-    return `${date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${time}`;
+    return date.getFullYear() === now.getFullYear() ? formatDateTime(value, now) : formatDate(value, now);
 }
 
 /** A day heading for grouped lists: "Today", "Yesterday", "Tue 16 Dec". */
@@ -167,11 +400,13 @@ export function dayHeading(value: string, now: Date = new Date()): string {
     if (days === 1) {
         return 'Yesterday';
     }
-    const options: Intl.DateTimeFormatOptions = { weekday: 'short', day: 'numeric', month: 'short' };
-    if (date.getFullYear() !== now.getFullYear()) {
-        options.year = 'numeric';
-    }
-    return date.toLocaleDateString('en-GB', options).replace(/,/g, '');
+    return day(date, { weekday: 'short', ...yearUnless(now, date) });
+}
+
+/** A calendar day from the server ("2026-12-19") as "19 Dec". It is a date, not a moment: no zone moves it. */
+export function calendarDay(date: string, now: Date = new Date()): string {
+    const noon = toDate(`${date}T12:00:00Z`);
+    return noon ? day(noon, { timeZone: 'UTC', ...yearUnless(now, noon) }) : date;
 }
 
 /** The local calendar day of a timestamp, as a stable key ("2026-12-19"). */
@@ -183,13 +418,16 @@ export function dayKey(value: string): string {
     return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 
+// ---------------------------------------------------------------- names
+
+/** The first seven characters of a commit SHA. */
+export function shortSha(sha: Maybe<string>): string {
+    return sha ? sha.slice(0, 7) : '';
+}
+
 /** Initials for an avatar: "Asyraf Hussin" → "AH". */
 export function initials(name: string): string {
     const parts = name.trim().split(/\s+/).filter(Boolean);
     const letters = parts.length > 1 ? parts[0][0] + parts[parts.length - 1][0] : (parts[0] ?? '?').slice(0, 2);
     return letters.toUpperCase();
-}
-
-export function plural(count: number, one: string, many = `${one}s`): string {
-    return `${count} ${count === 1 ? one : many}`;
 }

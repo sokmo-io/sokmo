@@ -7,13 +7,14 @@ import { StatusPill } from '@/components/Badge';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { DeployRail, type RailEvent, type RailRelease } from '@/components/deploy/DeployRail';
-import { Elapsed, useNow } from '@/components/deploy/Elapsed';
+import { Elapsed } from '@/components/deploy/Elapsed';
 import { goToLines, LOG_LINES_EVENT, lineNumber, LogViewer, parseLineHash } from '@/components/deploy/LogViewer';
 import { StepTimeline } from '@/components/deploy/StepTimeline';
 import { PageHeader } from '@/components/PageHeader';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { cn } from '@/lib/cn';
-import { clock24, formatClock, formatDuration, shortSha } from '@/lib/format';
+import { useNow } from '@/hooks/useNow';
+import { formatClock, formatDuration, plural, shortSha } from '@/lib/format';
 import { isHostKeyMismatch } from '@/lib/hostKey';
 import { deploymentLook } from '@/lib/status';
 import type { DeploymentCause, DeploymentDetail, DeploymentStep, LogLine, SiteDetail } from '@/types/models';
@@ -178,7 +179,7 @@ function timeline(deployment: DeploymentDetail, steps: DeploymentStep[], log: Lo
         endOf: (step) => {
             const finished = parse(step.finished_at);
             if (finished) {
-                return clock24(finished);
+                return formatClock(finished);
             }
             const match = isHealthStep(step) ? /health check failed/i : isRollbackStep(step) ? /rollback done/i : null;
             const logged = fromLog(step, match);
@@ -188,9 +189,9 @@ function timeline(deployment: DeploymentDetail, steps: DeploymentStep[], log: Lo
             if (anchor === null) {
                 return null;
             }
-            return clock24(new Date(anchor + (before.get(step.position) ?? 0) + (step.duration_ms ?? 0)));
+            return formatClock(new Date(anchor + (before.get(step.position) ?? 0) + (step.duration_ms ?? 0)));
         },
-        requested: lineClock(log[0]) ?? (started ? clock24(started) : null),
+        requested: lineClock(log[0]) ?? (started ? formatClock(started) : null),
     };
 }
 
@@ -631,9 +632,7 @@ export default function DeploymentsShow({ deployment, site, steps, log, cause, c
                     <h2 id="log-title" className="text-title">
                         Log
                         <span className="num ml-2 text-[12px] font-normal text-fg-muted">
-                            {log.length === 0
-                                ? 'no output yet'
-                                : `${log.length} ${log.length === 1 ? 'line' : 'lines'}`}
+                            {log.length === 0 ? 'no output yet' : plural(log.length, 'line')}
                         </span>
                     </h2>
                     {!live && log.length > 0 && (

@@ -21,6 +21,11 @@ One GitHub build of a site is deployed once, even when a job is retried or GitHu
 cannot queue a deploy when the webhook arrives, it tries again every minute. Running the workflow again on GitHub, or
 pressing Deploy now, still deploys.
 
+Numbers, sizes and dates read the same way on every page. Disk and database sizes count in 1000s (GB); memory counts
+in 1024s and says so (GiB). Slow response times show in seconds, dates have a month name, and a value Sokmo does not
+know yet shows as a dash instead of zero. "3 min ago" labels keep counting while the page is open, and point to the
+exact time.
+
 The Overview shows why a site or server needs a look without cutting the text off, and the Diary beside it fills the
 space it has. Every Diary entry reads as a sentence; some showed an internal name such as `server.update`.
 

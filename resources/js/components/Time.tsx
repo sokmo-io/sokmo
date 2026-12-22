@@ -1,36 +1,33 @@
 import { useNow } from '@/hooks/useNow';
 import { cn } from '@/lib/cn';
-import { formatAbsolute, formatClock, formatDay, timeAgo } from '@/lib/format';
+import { formatAbsolute, formatDate, formatDateTime, formatDay, shortAgo, timeAgo } from '@/lib/format';
 
-export type TimeMode = 'relative' | 'short' | 'clock' | 'date';
-
-/** "now", "2m", "14h", "3d": the compact age a feed's right column shows. */
-export function shortAgo(value: string, now: number): string {
-    const seconds = Math.max(0, Math.round((now - new Date(value).getTime()) / 1000));
-    if (!Number.isFinite(seconds)) return '';
-    if (seconds < 45) return 'now';
-    if (seconds < 3600) return `${Math.max(1, Math.round(seconds / 60))}m`;
-    if (seconds < 86400) return `${Math.round(seconds / 3600)}h`;
-    if (seconds < 86400 * 60) return `${Math.round(seconds / 86400)}d`;
-    return `${Math.round(seconds / (86400 * 30))}mo`;
-}
+export type TimeMode = 'relative' | 'short' | 'date' | 'datetime' | 'day';
 
 interface TimeProps {
     at: string | null | undefined;
     /**
-     * `relative` ("5 minutes ago", refreshed every 30 s) for lists, the
-     * default. `short` ("5m") in a feed's narrow time column. `date` ("Yesterday 17:53") where the day matters. `clock`
-     * ("17:53:24") only in logs and event rails.
+     * `relative` ("5 min ago") for lists, the default. `short` ("5 min") in a list's narrow time
+     * column. `date` ("Yesterday 17:53") where the day matters. Inside a sentence, `datetime`
+     * ("19 Dec 17:53") or `day` ("19 Dec").
      */
     mode?: TimeMode;
     /** Shown when there is no time. */
     fallback?: string;
-    /** Text before the value, read as part of it: "Used " → "Used 5 minutes ago". */
+    /** Text before the value, read as part of it: "used " → "used 5 min ago". */
     prefix?: string;
     /** Put it in the tab order, so keyboard users can read the absolute time too (detail headers). */
     focusable?: boolean;
     className?: string;
 }
+
+const shownAs: Record<TimeMode, (at: string, now: number) => string> = {
+    relative: timeAgo,
+    short: shortAgo,
+    date: (at, now) => formatDay(at, new Date(now)),
+    datetime: (at, now) => formatDateTime(at, new Date(now)),
+    day: (at, now) => formatDate(at, new Date(now)),
+};
 
 /**
  * The panel's one way to print a time. Always a `<time dateTime>` with the
@@ -38,19 +35,14 @@ interface TimeProps {
  * as a tooltip on hover and on keyboard focus, and spoken to screen readers.
  */
 export function Time({ at, mode = 'relative', fallback = '', prefix, focusable = false, className }: TimeProps) {
-    const now = useNow(mode === 'relative' || mode === 'short' ? 30000 : 60000);
+    const now = useNow(30000);
     if (!at) {
         return fallback ? <span className={className}>{fallback}</span> : null;
     }
     const absolute = formatAbsolute(at);
-    const shown =
-        mode === 'clock'
-            ? formatClock(at)
-            : mode === 'date'
-              ? formatDay(at, new Date(now))
-              : mode === 'short'
-                ? shortAgo(at, now)
-                : timeAgo(at, now);
+    const text = shownAs[mode](at, now);
+    const shown = prefix ? text.replace(/^Yesterday/, 'yesterday') : text;
+    // The server renders in its own time zone, so the first client render may differ from it.
     return (
         <time
             dateTime={at}
@@ -58,10 +50,13 @@ export function Time({ at, mode = 'relative', fallback = '', prefix, focusable =
             data-tip={absolute}
             tabIndex={focusable ? 0 : undefined}
             className={cn('time-tip whitespace-nowrap', className)}
+            suppressHydrationWarning
         >
             {prefix}
-            <span aria-hidden={shown === absolute || undefined}>{shown}</span>
-            {shown !== absolute && <span className="sr-only">, {absolute}</span>}
+            <span suppressHydrationWarning>{shown}</span>
+            <span className="sr-only" suppressHydrationWarning>
+                , {absolute}
+            </span>
         </time>
     );
 }

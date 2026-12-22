@@ -373,6 +373,10 @@ fn minutes(duration: Duration) -> String {
     match duration.as_secs() / 60 {
         0 | 1 => "about a minute".to_owned(),
         minutes if minutes < 120 => format!("{minutes} minutes"),
-        minutes => format!("{} hours {} minutes", minutes / 60, minutes % 60),
+        minutes => {
+            let rest = minutes % 60;
+            let unit = if rest == 1 { "minute" } else { "minutes" };
+            format!("{} hours {rest} {unit}", minutes / 60)
+        }
     }
 }

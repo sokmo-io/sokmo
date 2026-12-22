@@ -15,7 +15,7 @@ import {
 
 import { usePersistentChoice } from '@/hooks/usePersistentChoice';
 import { cn } from '@/lib/cn';
-import { formatClock } from '@/lib/format';
+import { formatClock, formatNumber, pluralWord } from '@/lib/format';
 import type { LogKind, LogLine } from '@/types/models';
 
 /*
@@ -1051,7 +1051,7 @@ export function LogViewer({
                 >
                     <ArrowDown size={13} aria-hidden="true" />
                     <span className="nums">
-                        {newLines} new {newLines === 1 ? 'line' : 'lines'}
+                        {formatNumber(newLines)} new {pluralWord(newLines, 'line')}
                     </span>
                 </button>
             )}

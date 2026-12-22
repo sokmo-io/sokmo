@@ -141,7 +141,7 @@ mem_mb=$(awk '/^MemTotal:/ { printf "%d", $2 / 1024 }' /proc/meminfo)
 disk_free_mb=$(df -Pm / | awk 'NR == 2 { print $4 }')
 info "Host $(hostname), $cpus CPU, ${mem_mb} MB memory, ${disk_free_mb} MB free on /"
 ((disk_free_mb >= 2048)) || fail 2 "Only ${disk_free_mb} MB is free on /. Provisioning needs at least 2048 MB."
-((mem_mb >= 900)) || fail 2 "Needs at least 1 GB of RAM (found $mem_mb MB)"
+((mem_mb >= 900)) || fail 2 "Needs at least 1 GB of RAM (found $mem_mb MiB)"
 
 hosts=()
 urls=()

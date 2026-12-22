@@ -17,6 +17,7 @@ import { PageHeader } from '@/components/PageHeader';
 import { Pulse } from '@/components/Pulse';
 import { siteCellState } from '@/components/ServerRack';
 import { Time } from '@/components/Time';
+import { Unknown } from '@/components/Unknown';
 import { previewDeploy } from '@/components/deploy/DeployDialog';
 import { useChangedKeys } from '@/hooks/useChanges';
 import { useHotkey, useListNav } from '@/hooks/useHotkeys';
@@ -25,7 +26,7 @@ import { usePersistentChoice } from '@/hooks/usePersistentChoice';
 import { useUrlState } from '@/hooks/useUrlState';
 import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
-import { plural } from '@/lib/format';
+import { formatNumber, plural } from '@/lib/format';
 import { lookFor, siteStatus } from '@/lib/status';
 import type { SiteRow, SiteStatus } from '@/types/models';
 import type { SitesIndexPageProps } from '@/types/pages';
@@ -158,8 +159,8 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
     const columns = cn(
         'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4',
         hasPulse
-            ? 'lg:grid-cols-[minmax(0,1.1fr)_6.5rem_6rem_4.5rem_minmax(0,1fr)_7.5rem]'
-            : 'lg:grid-cols-[minmax(0,1.1fr)_6.5rem_4.5rem_minmax(0,1fr)_7.5rem]',
+            ? 'lg:grid-cols-[minmax(0,1.1fr)_6.5rem_6rem_5.5rem_minmax(0,1fr)_7.5rem]'
+            : 'lg:grid-cols-[minmax(0,1.1fr)_6.5rem_5.5rem_minmax(0,1fr)_7.5rem]',
     );
 
     return (
@@ -168,7 +169,7 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
                 title="Sites"
                 description={
                     sites.length > 0
-                        ? `${up} of ${plural(sites.length, 'site')} up. Pick one to view its releases and logs.`
+                        ? `${formatNumber(up)} of ${plural(sites.length, 'site')} up. Pick one to view its releases and logs.`
                         : undefined
                 }
                 actions={
@@ -282,7 +283,7 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
                     <p role="status" className="sr-only">
                         {shown.length === sites.length
                             ? `Showing all ${plural(sites.length, 'site')}.`
-                            : `Showing ${shown.length} of ${plural(sites.length, 'site')}.`}
+                            : `Showing ${formatNumber(shown.length)} of ${plural(sites.length, 'site')}.`}
                     </p>
                     {shown.length === 0 ? (
                         <EmptyState
@@ -329,7 +330,7 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
                                     sortKey={sortKey}
                                     onSort={setSort}
                                     value="response"
-                                    label="Resp."
+                                    label="Resp. ms"
                                     align="right"
                                 />
                                 <span className="max-lg:hidden">
@@ -397,7 +398,7 @@ function SortHead({ value, label, align = 'left', sortKey, onSort }: SortHeadPro
             aria-label={response ? name : undefined}
             title={response ? undefined : hint}
             className={cn(
-                'group/sort inline-flex items-center gap-1 rounded-sm tracking-[inherit] uppercase hover:text-fg',
+                'group/sort inline-flex items-center gap-1 rounded-sm tracking-[inherit] whitespace-nowrap uppercase hover:text-fg',
                 // The hidden arrow goes before the label, so the label lines up with its numbers.
                 align === 'right' && 'flex-row-reverse justify-self-end',
                 on && 'font-medium text-fg',
@@ -442,7 +443,6 @@ function SiteLine({ site, columns, hasPulse, canDeploy, changed, onDeploy, ...ke
             ? 'Slow'
             : look.label;
     const deployable = canDeploy && !site.removing && site.status !== 'deploying';
-    const has = site.response_ms !== null && site.response_ms !== undefined;
     return (
         <li
             {...keys}
@@ -504,13 +504,13 @@ function SiteLine({ site, columns, hasPulse, canDeploy, changed, onDeploy, ...ke
                             state === 'warn' ? 'text-attention-fg' : 'text-fg-2',
                         )}
                     >
-                        {has ? (
+                        {typeof site.response_ms === 'number' ? (
                             <>
-                                {site.response_ms}
-                                <span className="text-fg-subtle"> ms</span>
+                                {formatNumber(site.response_ms)}
+                                <span className="sr-only"> ms</span>
                             </>
                         ) : (
-                            <span className="text-fg-subtle">—</span>
+                            <Unknown label="No response time yet" />
                         )}
                     </span>
                     {deployable && (

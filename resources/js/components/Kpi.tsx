@@ -1,8 +1,10 @@
 import type { ReactNode } from 'react';
 
 import { cn } from '@/lib/cn';
+import { formatCompact, formatNumber, latencyFigure } from '@/lib/format';
 
 import { Icon, type IconSource } from './Icon';
+import { Unknown } from './Unknown';
 
 import { CountUp } from './charts';
 
@@ -27,6 +29,11 @@ const dot: Record<KpiTone, string> = {
     brand: 'bg-accent-fg',
 };
 
+/** The figure of a response time tile; the title keeps the milliseconds. */
+export function latencyTile(ms: number | null) {
+    return ms === null ? { value: null } : { ...latencyFigure(ms), exact: `${formatNumber(ms)}\u00a0ms` };
+}
+
 /**
  * A KPI tile (direction E): a tiny mono label with a status icon (or a
  * dot when it has none), one figure
@@ -38,7 +45,8 @@ export function Kpi({
     tone = 'neutral',
     icon,
     value,
-    decimals = 0,
+    format = formatCompact,
+    exact,
     unit,
     foot,
     alarm = false,
@@ -49,9 +57,12 @@ export function Kpi({
     tone?: KpiTone;
     /** A 14 px line icon in front of the label, in the tone's colour. */
     icon?: IconSource;
-    /** A number counts up; text (a sha) is shown as is. */
-    value: number | string;
-    decimals?: number;
+    /** A number counts up; anything else (a sha, a time) is shown as is; null is unknown. */
+    value: number | ReactNode;
+    /** How a number is written: at most three significant digits. */
+    format?: (value: number) => string;
+    /** The exact value, for the title. A shortened count supplies its own. */
+    exact?: string;
     unit?: ReactNode;
     foot?: ReactNode;
     /** Red outline and figure: this number is the problem. */
@@ -60,6 +71,7 @@ export function Kpi({
     mono?: boolean;
     className?: string;
 }) {
+    const shortened = typeof value === 'number' && format === formatCompact && value >= 1000;
     return (
         <div
             className={cn(
@@ -76,11 +88,14 @@ export function Kpi({
                 )}
                 <span className="truncate">{label}</span>
             </p>
-            <p className="mt-3 flex items-baseline gap-1.5 whitespace-nowrap max-sm:mt-1.5">
+            <p
+                title={exact ?? (shortened ? formatNumber(value) : undefined)}
+                className="mt-3 flex items-baseline gap-1.5 whitespace-nowrap max-sm:mt-1.5"
+            >
                 {typeof value === 'number' ? (
                     <CountUp
                         value={value}
-                        decimals={decimals}
+                        format={format}
                         className={cn(
                             'num text-[23px] leading-7 font-medium tracking-[-0.03em] max-sm:text-[21px]',
                             alarm ? 'text-danger-fg' : 'text-fg',
@@ -94,7 +109,7 @@ export function Kpi({
                             alarm ? 'text-danger-fg' : 'text-fg',
                         )}
                     >
-                        {value}
+                        {value ?? <Unknown />}
                     </span>
                 )}
                 {unit && <small className="num text-[11.5px] text-fg-subtle">{unit}</small>}

@@ -23,7 +23,7 @@ import { ProviderChip, providerChoices, ProviderMark, providerName, RuntimeChip 
 import { copyText, Ident, sshCommand } from '@/components/Ident';
 import { Kpi, type KpiTone } from '@/components/Kpi';
 import { Menu, type MenuItem } from '@/components/Menu';
-import { formatBytes, formatUptime, meterTone } from '@/components/Meters';
+import { meterTone } from '@/components/Meters';
 import { PageHeader } from '@/components/PageHeader';
 import { RoleChip, RoleChoices } from '@/components/ServerRole';
 import { RackUnit, SetupBar, siteCell, siteRank } from '@/components/ServerRack';
@@ -31,11 +31,25 @@ import { StatusMark } from '@/components/StatusLed';
 import { Topology } from '@/components/Topology';
 import { visitToast } from '@/components/Toast';
 import { Time } from '@/components/Time';
+import { Unknown } from '@/components/Unknown';
+import { useNow } from '@/hooks/useNow';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { usePersistentChoice } from '@/hooks/usePersistentChoice';
 import { cn } from '@/lib/cn';
-import { formatDateTime, plural } from '@/lib/format';
+import {
+    bytesColumn,
+    exactBytes,
+    formatBytes,
+    formatDuration,
+    formatLoad,
+    formatMemory,
+    formatPercent,
+    formatServerSize,
+    formatTime,
+    percentDigits,
+    plural,
+} from '@/lib/format';
 import { FINGERPRINT_COMMAND, isHostKeyMismatch } from '@/lib/hostKey';
 import { lookFor, provisionLabels, serverStatus, type IconName, type Tone } from '@/lib/status';
 import type { FoundRootKey, MetricsPoint, ProvisionStep, ServerDetail, ServerMetrics, SiteUnit } from '@/types/models';
@@ -336,7 +350,7 @@ export default function ServersShow({
             ? [
                   {
                       label: 'Reboot…',
-                      detail: sites.length > 0 ? `${plural(sites.length, 'site')} down for about 40 s` : undefined,
+                      detail: sites.length > 0 ? `${plural(sites.length, 'site')} down for about 40\u00a0s` : undefined,
                       onSelect: () => setFix('reboot'),
                   },
               ]
@@ -355,7 +369,7 @@ export default function ServersShow({
 
     const meta = [
         server.ssh_port && server.ssh_port !== 22 ? `port ${server.ssh_port}` : null,
-        server.size_label,
+        formatServerSize(server.size_label),
         server.role !== 'app' && server.postgres_version ? `PostgreSQL ${server.postgres_version}` : null,
     ]
         .filter(Boolean)
@@ -419,7 +433,7 @@ export default function ServersShow({
                 <div className="flex flex-wrap items-center gap-3 rounded-lg border border-danger-line bg-danger-muted px-4 py-3 text-ui text-danger-fg">
                     <div className="min-w-0 flex-1 basis-64">
                         <strong>
-                            Unreachable since <Time at={server.unreachable_since} mode="date" focusable />
+                            <Time at={server.unreachable_since} mode="date" prefix="Unreachable since " focusable />
                         </strong>
                         <p className="[overflow-wrap:anywhere]">{server.metrics_error}</p>
                     </div>
@@ -469,15 +483,18 @@ export default function ServersShow({
                                             </Link>
                                         </p>
                                     </div>
-                                    <span className="shrink-0 tabular-nums text-fg-muted">
-                                        {server.unreachable_since
-                                            ? 'Size unavailable'
-                                            : database_sizes === undefined
-                                              ? 'Loading size…'
-                                              : database_sizes[db.name] === undefined
-                                                ? 'Size unavailable'
-                                                : formatBytes(database_sizes[db.name])}
-                                    </span>
+                                    {server.unreachable_since || (database_sizes && !(db.name in database_sizes)) ? (
+                                        <span className="shrink-0 text-fg-muted">Size unavailable</span>
+                                    ) : database_sizes ? (
+                                        <span
+                                            title={exactBytes(database_sizes[db.name])}
+                                            className="shrink-0 tabular-nums text-fg-muted"
+                                        >
+                                            {formatBytes(database_sizes[db.name])}
+                                        </span>
+                                    ) : (
+                                        <span className="shrink-0 text-fg-muted">Loading size…</span>
+                                    )}
                                 </li>
                             ))}
                         </ul>
@@ -871,7 +888,7 @@ export default function ServersShow({
                                     {databases.length > 0
                                         ? 'Move or remove the hosted databases first.'
                                         : sites.length > 0
-                                          ? `Move or remove its ${sites.length === 1 ? 'site' : `${sites.length} sites`} first.`
+                                          ? `Move or remove its ${sites.length === 1 ? 'site' : plural(sites.length, 'site')} first.`
                                           : 'Sokmo forgets the server, its setup record and metrics. The server itself keeps running until you delete it at its provider.'}
                                 </p>
                             </div>
@@ -1135,7 +1152,7 @@ function FixDialog({
                 ? 'Nothing is hosted here yet, so nothing goes down.'
                 : sites.length === 1
                   ? 'The site on it stops answering for about 40 seconds while the server restarts.'
-                  : `All ${sites.length} sites on it stop answering for about 40 seconds while the server restarts.`
+                  : `All ${plural(sites.length, 'site')} on it stop answering for about 40 seconds while the server restarts.`
             : kind === 'updates'
               ? `Installs every waiting package${security > 0 ? `, ${plural(security, 'security fix', 'security fixes')} among them` : ''}. Services that use an updated library may restart for a second, and a new kernel needs a reboot after.`
               : 'Restarts the services still running old copies of updated libraries. Requests they are handling can fail for a moment.';
@@ -1179,12 +1196,17 @@ function FixDialog({
     );
 }
 
-function pct(value: number | null | undefined): string {
-    return value === null || value === undefined ? '?' : `${Math.round(value)}%`;
-}
-
 /** Readings older than this are called stale. */
 const STALE_MS = 20 * 60 * 1000;
+/** "50.7 of 85.9 GB free": one unit, so it fits a tile on a phone. */
+function freeOf(free: number | null | undefined, total: number | null | undefined): string {
+    if (typeof free !== 'number' || typeof total !== 'number') {
+        return 'not measured';
+    }
+    const size = bytesColumn([total]);
+    return `${size.format(free)} of ${size.format(total)}\u00a0${size.unit} free`;
+}
+
 const serverRanges = ['1h', '24h'] as const;
 
 const kpiTone: Record<Tone, KpiTone> = {
@@ -1249,9 +1271,7 @@ function Health({
     const points = zoom ? recent : metrics.series;
     const disk = m.root_used_percent ?? m.disk_used_percent;
     const noSwap = m.swap_total_bytes === 0;
-    const security = m.security_updates_pending ?? 0;
-    const updates = m.updates_pending ?? 0;
-    const restarts = m.services_need_restart ?? 0;
+    const { security_updates_pending: security, updates_pending: updates, services_need_restart: restarts } = m;
     const packages = m.reboot_required_packages ?? [];
     const errors = m.errors ?? [];
     const capturedAt = new Date(m.captured_at).getTime();
@@ -1285,14 +1305,14 @@ function Health({
                     icon="memory"
                     value={m.mem_used_percent}
                     tone={memTone}
-                    foot={`${formatBytes(m.mem_used_bytes)} of ${formatBytes(m.mem_total_bytes)}`}
+                    foot={`${formatMemory(m.mem_used_bytes)} of ${formatMemory(m.mem_total_bytes)}`}
                 />
                 <MetricKpi
                     label="Disk /"
                     icon="disk"
                     value={disk}
                     tone={diskTone}
-                    foot={`${formatBytes(m.root_free_bytes)} free of ${formatBytes(m.root_total_bytes)}`}
+                    foot={freeOf(m.root_free_bytes, m.root_total_bytes)}
                 />
                 {typeof m.load_1m === 'number' ? (
                     <Kpi
@@ -1300,20 +1320,19 @@ function Health({
                         icon="bolt"
                         tone={loadHigh ? 'warn' : 'ok'}
                         value={m.load_1m}
-                        decimals={2}
-                        foot={`${load
-                            .slice(1)
-                            .map((v) => (typeof v === 'number' ? v.toFixed(2) : 'n/a'))
-                            .join(' · ')}${m.cpus ? ` · ${m.cpus} cores` : ''}`}
+                        format={formatLoad}
+                        foot={[...load.slice(1).map(formatLoad), m.cpus ? plural(m.cpus, 'core') : null]
+                            .filter(Boolean)
+                            .join(' · ')}
                     />
                 ) : (
-                    <Kpi label="Load 1m" icon="bolt" value="n/a" foot="not measured" />
+                    <Kpi label="Load 1m" icon="bolt" value={null} foot="not measured" />
                 )}
                 <Kpi
                     label="Uptime"
                     icon="history"
                     tone={m.reboot_required ? 'warn' : 'ok'}
-                    value={formatUptime(m.uptime_seconds)}
+                    value={typeof m.uptime_seconds === 'number' ? formatDuration(m.uptime_seconds * 1000) : null}
                     foot={m.reboot_required ? 'reboot needed' : (m.kernel_running ?? 'kernel unknown')}
                     className="max-sm:col-span-2"
                 />
@@ -1334,7 +1353,7 @@ function Health({
                     }
                     actions={
                         <div className="flex items-center gap-3">
-                            <span className="lbl tracking-[0.06em] max-sm:hidden">dashed 80 · 90 %</span>
+                            <span className="lbl tracking-[0.06em] max-sm:hidden">dashed 80% · 90%</span>
                             {canZoom && (
                                 <RangeControl
                                     label="Server history"
@@ -1357,7 +1376,7 @@ function Health({
                         note={
                             noSwap
                                 ? 'no swap'
-                                : `swap ${pct(m.swap_used_percent)} · ${formatBytes(m.swap_used_bytes)} of ${formatBytes(m.swap_total_bytes)}`
+                                : `swap ${formatPercent(m.swap_used_percent)} · ${formatMemory(m.swap_used_bytes)} of ${formatMemory(m.swap_total_bytes)}`
                         }
                     />
                     <Trend
@@ -1366,9 +1385,9 @@ function Health({
                         pick="disk_used_percent"
                         tone={diskTone}
                         now={disk}
-                        note={`inodes ${pct(m.root_inodes_used_percent)}${
+                        note={`inodes ${formatPercent(m.root_inodes_used_percent)}${
                             m.home_same_fs === false
-                                ? ` · /home ${pct(m.home_used_percent)}, ${formatBytes(m.home_free_bytes)} free`
+                                ? ` · /home ${formatPercent(m.home_used_percent)}, ${formatBytes(m.home_free_bytes)} free`
                                 : ''
                         }`}
                     />
@@ -1401,14 +1420,16 @@ function Health({
                                     {siteCount > 0 && (
                                         <span className="font-normal text-fg-muted">
                                             {' '}
-                                            ({plural(siteCount, 'site')} down ~40 s)
+                                            ({plural(siteCount, 'site')} down ~{formatDuration(40000)})
                                         </span>
                                     )}
                                 </FixButton>
                             ) : undefined
                         }
                     >
-                        {m.reboot_required ? (
+                        {typeof m.reboot_required !== 'boolean' ? (
+                            <Unknown label="Not measured" />
+                        ) : m.reboot_required ? (
                             <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                                 <Badge tone="warn">
                                     <StatusMark tone="warn" pulse={false} />
@@ -1428,47 +1449,49 @@ function Health({
                     <InfoRow
                         label="Updates"
                         action={
-                            updates > 0 && onFix ? (
+                            updates && onFix ? (
                                 <FixButton onClick={() => onFix('updates')}>
-                                    {security > 0
+                                    {security
                                         ? `Apply ${plural(security, 'security update')}`
                                         : `Apply ${plural(updates, 'update')}`}
                                 </FixButton>
                             ) : undefined
                         }
                     >
-                        {updates === 0 ? (
+                        {typeof updates !== 'number' ? (
+                            <Unknown label="Not measured" />
+                        ) : updates === 0 ? (
                             <span className="text-fg-muted">No updates waiting</span>
                         ) : (
                             <span className="flex flex-wrap items-center gap-x-4 gap-y-1">
-                                {security > 0 && (
+                                {Boolean(security) && (
                                     <Badge tone="bad">
                                         <StatusMark tone="bad" />
-                                        {plural(security, 'security update')} waiting
+                                        {plural(security ?? 0, 'security update')} waiting
                                     </Badge>
                                 )}
-                                {updates > security && (
+                                {updates > (security ?? 0) && (
                                     <span className="num text-[12px] text-fg-muted">
-                                        {plural(updates - security, 'other update')}
+                                        {plural(updates - (security ?? 0), security ? 'other update' : 'update')}
                                     </span>
                                 )}
                             </span>
                         )}
                     </InfoRow>
-                    {restarts > 0 && (
+                    {Boolean(restarts) && (
                         <InfoRow
                             label="Services"
                             action={
                                 onFix ? (
                                     <FixButton onClick={() => onFix('services')}>
-                                        Restart {plural(restarts, 'service')}
+                                        Restart {plural(restarts ?? 0, 'service')}
                                     </FixButton>
                                 ) : undefined
                             }
                         >
                             <Badge tone="warn">
                                 <StatusMark tone="warn" pulse={false} />
-                                {plural(restarts, 'service')} to restart
+                                {plural(restarts ?? 0, 'service')} to restart
                             </Badge>
                         </InfoRow>
                     )}
@@ -1503,14 +1526,16 @@ function MetricKpi({
     icon: IconName;
 }) {
     if (value === null || value === undefined) {
-        return <Kpi label={label} icon={icon} value="n/a" foot="not measured" />;
+        return <Kpi label={label} icon={icon} value={null} foot="not measured" />;
     }
     return (
         <Kpi
             label={label}
             icon={icon}
             tone={kpiTone[tone]}
-            value={Math.round(value)}
+            value={value}
+            format={percentDigits}
+            exact={formatPercent(value, 1)}
             unit="%"
             foot={tone === 'bad' ? `high · ${foot}` : foot}
             alarm={tone === 'bad'}
@@ -1532,14 +1557,6 @@ function peakOf(values: Array<number | null | undefined>, times: string[]) {
         if (typeof v === 'number' && (at === -1 || v > (values[at] as number))) at = i;
     });
     return at === -1 ? null : { value: values[at] as number, time: times[at] };
-}
-
-function clock(at: string | undefined): string {
-    if (!at) return '';
-    const date = new Date(at);
-    return Number.isNaN(date.getTime())
-        ? ''
-        : date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 }
 
 /** A chart cell: a tiny label and the figure now, the peak, the line, and the time axis. */
@@ -1594,12 +1611,12 @@ function Trend({
         t: point.captured_at,
         status: { ok: 'Normal', warn: 'High', bad: 'Critical', neutral: undefined }[meterTone(point[pick])],
     }));
-    const nowText = typeof now === 'number' ? `${Math.round(now)}%` : 'n/a';
+    const nowText = typeof now === 'number' ? formatPercent(now) : 'not known';
     return (
         <TrendCell
             label={label}
-            now={nowText}
-            peak={peak && finite >= 2 ? `peak ${Math.round(peak.value)}% ${clock(peak.time)}` : undefined}
+            now={typeof now === 'number' ? nowText : <Unknown label="Not measured" />}
+            peak={peak && finite >= 2 ? `peak ${formatPercent(peak.value)} ${formatTime(peak.time)}` : undefined}
             note={note}
         >
             {finite >= 2 ? (
@@ -1611,15 +1628,15 @@ function Trend({
                     />
                     <LineChart
                         points={line}
-                        label={`${label} from ${clock(times[0])} to ${clock(times.at(-1))}: now ${nowText}${peak ? `, peak ${Math.round(peak.value)}% at ${clock(peak.time)}` : ''}.`}
+                        label={`${label} from ${formatTime(times[0])} to ${formatTime(times.at(-1))}: now ${nowText}${peak ? `, peak ${formatPercent(peak.value)} at ${formatTime(peak.time)}` : ''}.`}
                         height={CHART_H}
                         padTop={CHART_PAD}
                         yMin={0}
                         yMax={100}
                         tone={lineTone[tone]}
                         threshold={{ value: 90, label: '90%', tone: 'bad' }}
-                        format={(v) => `${Math.round(v)}%`}
-                        axis={[clock(times[0]), clock(times.at(-1))]}
+                        format={formatPercent}
+                        axis={[formatTime(times[0]), formatTime(times.at(-1))]}
                     />
                 </div>
             ) : (
@@ -1647,12 +1664,12 @@ function LoadTrend({
     const times = points.map((point) => point.captured_at);
     const finite = values.filter((v) => typeof v === 'number').length;
     const peak = peakOf(values, times);
-    const nowText = typeof now === 'number' ? now.toFixed(2) : 'n/a';
+    const nowText = typeof now === 'number' ? formatLoad(now) : 'not known';
     return (
         <TrendCell
             label="Load 1m"
-            now={nowText}
-            peak={peak && finite >= 2 ? `peak ${peak.value.toFixed(2)} ${clock(peak.time)}` : undefined}
+            now={typeof now === 'number' ? nowText : <Unknown label="Not measured" />}
+            peak={peak && finite >= 2 ? `peak ${formatLoad(peak.value)} ${formatTime(peak.time)}` : undefined}
             note={cpus ? `dashed = ${plural(cpus, 'core')} busy` : undefined}
         >
             {finite >= 2 ? (
@@ -1667,14 +1684,14 @@ function LoadTrend({
                                     : 'Within core count'
                                 : undefined,
                     }))}
-                    label={`Load from ${clock(times[0])} to ${clock(times.at(-1))}: now ${nowText}${peak ? `, peak ${peak.value.toFixed(2)} at ${clock(peak.time)}` : ''}.`}
+                    label={`Load from ${formatTime(times[0])} to ${formatTime(times.at(-1))}: now ${nowText}${peak ? `, peak ${formatLoad(peak.value)} at ${formatTime(peak.time)}` : ''}.`}
                     height={CHART_H}
                     padTop={CHART_PAD}
                     yMin={0}
                     tone={high ? 'warn' : 'info'}
-                    threshold={cpus ? { value: cpus, label: `${cpus} cores`, tone: 'warn' } : undefined}
-                    format={(v) => v.toFixed(2)}
-                    axis={[clock(times[0]), clock(times.at(-1))]}
+                    threshold={cpus ? { value: cpus, label: plural(cpus, 'core'), tone: 'warn' } : undefined}
+                    format={formatLoad}
+                    axis={[formatTime(times[0]), formatTime(times.at(-1))]}
                 />
             ) : (
                 <p className="flex h-[72px] items-center text-[12px] text-fg-subtle">
@@ -1890,11 +1907,13 @@ function HostKeyCard({ server, mismatch }: { server: ServerDetail; mismatch: boo
                 description={fingerprint && !mismatch ? 'checked on every connection' : undefined}
                 actions={
                     fingerprint && !mismatch ? (
-                        <span className="font-mono text-[11px] text-fg-muted">
-                            {server.host_key_trusted_at
-                                ? `trusted ${formatDateTime(server.host_key_trusted_at)}`
-                                : 'trusted'}
-                        </span>
+                        <Time
+                            at={server.host_key_trusted_at}
+                            mode="date"
+                            prefix="trusted "
+                            fallback="trusted"
+                            className="font-mono text-[11px] text-fg-muted"
+                        />
                     ) : undefined
                 }
             />
@@ -2195,13 +2214,11 @@ function ConnectionStatus({
 }
 function Waiting({ server, reveal }: { server: ServerDetail; reveal: boolean }) {
     const [command, setCommand] = useState(() => commandFor(server.id));
-    const [now, setNow] = useState(() => Date.now());
+    const now = useNow(10000);
     const [error, setError] = useState('');
     const renew = useHttp<Record<string, never>, InstallCommand>({});
     useEffect(() => {
         handoff();
-        const timer = window.setInterval(() => setNow(Date.now()), 10000);
-        return () => window.clearInterval(timer);
     }, []);
     const state = server.connection;
     if (!state) return null;
@@ -2213,7 +2230,6 @@ function Waiting({ server, reveal }: { server: ServerDetail; reveal: boolean }) 
         try {
             const next = await renew.post(`/servers/${server.id}/connect`);
             setCommand(next);
-            setNow(Date.now());
             router.reload({ only: ['server'] });
         } catch {
             setError('Couldn’t get a new command. Reload the page and try again.');
@@ -2255,7 +2271,7 @@ function Waiting({ server, reveal }: { server: ServerDetail; reveal: boolean }) 
                                 />
                                 Waiting for your server…
                                 <span className="text-fg-muted">
-                                    Token expires in {minutes > 0 ? minutes : '<1'} min
+                                    Token expires in {minutes > 0 ? formatDuration(minutes * 60000) : '<1\u00a0min'}
                                 </span>
                             </p>
                         </>

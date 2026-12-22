@@ -55,6 +55,8 @@ export interface SiteUnit {
     release_sha?: string | null;
     response_ms?: number | null;
     note?: string | null;
+    /** When the deploy in `note` shipped. */
+    deployed_at?: string | null;
     /** The last 24 health checks, oldest first. */
     pulse?: RecentCheck[] | null;
 }

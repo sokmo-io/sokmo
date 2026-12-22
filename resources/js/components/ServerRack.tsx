@@ -5,7 +5,15 @@ import { useState } from 'react';
 import { useNow } from '@/hooks/useNow';
 import { usePermissions } from '@/hooks/usePermissions';
 import { cn } from '@/lib/cn';
-import { plural, shortSha } from '@/lib/format';
+import {
+    formatDuration,
+    formatLatency,
+    formatNumber,
+    formatServerSize,
+    plural,
+    shortAgo,
+    shortSha,
+} from '@/lib/format';
 import { handoff, type InstallCommand } from '@/lib/installCommand';
 import { RoleChip } from '@/components/ServerRole';
 import { lookFor, provisionLabels, runtimeLabel, siteStatus, tidyNote, type Tone } from '@/lib/status';
@@ -17,6 +25,7 @@ import { ProviderChip, providerName } from './icons/Chips';
 import { MiniMeter } from './Meters';
 import { SiteMark } from './SiteMark';
 import { Time } from './Time';
+import { Unknown } from './Unknown';
 
 /** A site answering slower than this is "slow" (amber). */
 export const SLOW_MS = 500;
@@ -77,11 +86,11 @@ export function siteCell(site: SiteUnit, place?: string): Cell {
     const state = siteCellState(site);
     const detail =
         site.status === 'down' || site.status === 'deploying'
-            ? unitNote(site)
+            ? [unitNote(site), site.note && site.deployed_at && shortAgo(site.deployed_at)].filter(Boolean).join(' · ')
             : site.status === 'waiting'
               ? 'waiting for a first deploy'
               : typeof site.response_ms === 'number'
-                ? `${site.response_ms} ms`
+                ? formatLatency(site.response_ms)
                 : '';
     return {
         id: site.id,
@@ -157,6 +166,12 @@ export function RackUnit({ site, server }: { site: SiteUnit; server?: string }) 
                     </span>
                     <span className="truncate font-mono text-[11px] text-fg-subtle">
                         {unitNote(site)}
+                        {site.note && (
+                            <>
+                                {' '}
+                                <Time at={site.deployed_at} />
+                            </>
+                        )}
                         {server && ` · ${server}`}
                     </span>
                 </span>
@@ -168,12 +183,9 @@ export function RackUnit({ site, server }: { site: SiteUnit; server?: string }) 
                     )}
                     <span className="num w-14 text-right text-[12px] text-fg-2">
                         {typeof site.response_ms === 'number' ? (
-                            <>
-                                {site.response_ms}
-                                <span className="text-fg-subtle"> ms</span>
-                            </>
+                            formatLatency(site.response_ms)
                         ) : (
-                            <span className="text-fg-subtle">—</span>
+                            <Unknown label="No response time yet" />
                         )}
                     </span>
                 </span>
@@ -336,14 +348,16 @@ export function ServerCard({
                 </Link>
                 <span className="num ml-auto shrink-0 text-[11px] text-fg-subtle">
                     {server.role === 'database' ? (
-                        <>Databases · {server.database_count ?? 0}</>
+                        <>Databases · {formatNumber(server.database_count)}</>
                     ) : (
                         plural(own.length, 'site')
                     )}
                 </span>
             </div>
             <p className="mt-[3px] flex min-w-0 flex-wrap items-center gap-1.5 font-mono text-[11px] text-fg-subtle">
-                <span className="truncate">{[server.size_label, server.ip_address].filter(Boolean).join(' · ')}</span>
+                <span className="truncate">
+                    {[formatServerSize(server.size_label), server.ip_address].filter(Boolean).join(' · ')}
+                </span>
                 <RoleChip role={server.role} />
                 {server.status === 'ready' && <span className="touch-only">{stateText}</span>}
                 {server.agent_version && (
@@ -368,7 +382,7 @@ export function ServerCard({
             {server.unreachable_since && (
                 <div className="mt-2.5 text-[12px] text-danger-fg">
                     <strong>
-                        Unreachable since <Time at={server.unreachable_since} mode="date" />
+                        <Time at={server.unreachable_since} mode="date" prefix="Unreachable since " />
                     </strong>
                     <p className="[overflow-wrap:anywhere]">{server.metrics_error}</p>
                 </div>
@@ -437,7 +451,7 @@ export function ServerCard({
                     <div className="mt-auto flex justify-between gap-2 pt-3 font-mono text-[10.5px] text-fg-subtle">
                         <span>
                             {measured && server.metrics_at ? (
-                                <Time at={server.metrics_at} mode="short" prefix="measured " />
+                                <Time at={server.metrics_at} prefix="measured " />
                             ) : failed || server.unreachable_since ? (
                                 'no metrics'
                             ) : (
@@ -453,14 +467,14 @@ export function ServerCard({
 }
 
 function DraftStatus({ id, expiresAt }: { id: string; expiresAt: string }) {
-    const now = useNow(1000);
+    const now = useNow(10000);
     const { manage } = usePermissions();
     const minutes = Math.ceil((Date.parse(expiresAt) - now) / 60000);
-    if (minutes > 0) return <>Waiting for the command · expires in {minutes} min</>;
+    if (minutes > 0) return <>Waiting for the command · expires in {formatDuration(minutes * 60000)}</>;
 
     return (
         <div className="flex flex-wrap items-center gap-2">
-            <span>Command expired · removed after 24 h</span>
+            <span>Command expired · removed after 24 hours</span>
             {manage && <RenewCommand id={id} />}
         </div>
     );

@@ -1,6 +1,7 @@
 import { useRef } from 'react';
 
 import { cn } from '@/lib/cn';
+import { formatNumber } from '@/lib/format';
 
 import { useSeen } from './hooks';
 
@@ -58,7 +59,7 @@ export function SegBar({
                 role="img"
                 aria-label={`${label}: ${segments
                     .filter((s) => s.value > 0)
-                    .map((s) => `${s.value} ${s.label.toLowerCase()}`)
+                    .map((s) => `${formatNumber(s.value)} ${s.label.toLowerCase()}`)
                     .join(', ')}`}
                 className={cn(
                     'flex w-full gap-px overflow-hidden rounded-full bg-line',
@@ -84,7 +85,7 @@ export function SegBar({
                             <span key={s.key} className="inline-flex items-center gap-1.5">
                                 <i className={cn('size-[9px] rounded-[2px]', bg[s.tone])} />
                                 {s.label}
-                                <b className="num font-medium text-fg">{s.value}</b>
+                                <b className="num font-medium text-fg">{formatNumber(s.value)}</b>
                             </span>
                         ))}
                 </div>

@@ -125,7 +125,7 @@ it('limits a new token to the chosen sites and shows what each token reaches', (
     expect(document.body.textContent).toContain('shop.example.com');
     expect(document.body.textContent).toContain('No sites left');
     expect(document.querySelector('[aria-label^="Calls per day by ci"]')?.getAttribute('aria-valuetext')).toContain(
-        '2026-12-21',
+        '21 Dec, 2',
     );
 
     click('New token');
@@ -305,7 +305,7 @@ it('labels uptime in UTC and keeps the recorded calendar date', () => {
     renderSite('local');
     const chart = document.querySelector('[aria-label^="Daily uptime"]');
     expect(chart?.getAttribute('aria-label')).toContain('UTC');
-    expect(chart?.getAttribute('aria-valuetext')).toContain('2026-12-21');
+    expect(chart?.getAttribute('aria-valuetext')).toContain('21 Dec');
 });
 
 it('polls while the environment badge is visible and clears it on completion', () => {
@@ -377,7 +377,7 @@ it('restores the selected deploy history on Overview', () => {
     );
     act(() => root.render(overview));
     expect(document.querySelector('[aria-label^="Deploys per day"]')?.getAttribute('aria-valuetext')).toContain(
-        '2026-12-23',
+        'Wed 23 Dec',
     );
     click('7d');
     expect(localStorage.getItem('sokmo:overview-range')).toBe('7d');
@@ -411,7 +411,7 @@ it('explains the response sort and how to return to problems first', () => {
     page.url = '/sites';
     act(() => root.render(<SitesIndex sites={[listedSite]} />));
     const button = document.querySelector<HTMLButtonElement>('button[aria-label="Response time"]')!;
-    expect(button.textContent).toBe('Resp.');
+    expect(button.textContent).toBe('Resp. ms');
     expect(button.hasAttribute('title')).toBe(false);
     act(() => button.focus());
     expect(document.querySelector('[role=tooltip]')?.textContent).toBe('Sort by response time, slowest first');
