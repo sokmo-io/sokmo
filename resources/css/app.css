@@ -1698,9 +1698,10 @@ html:has(.table-head) {
     }
     /* A search in a row of filters is as tall as they are. The label around it takes the rest of the tap. */
     .bar-field input[type='search'] {
-        min-height: 32px;
+        height: 32px;
+        min-height: 0;
         @media (any-pointer: coarse) {
-            min-height: 36px;
+            height: 36px;
         }
     }
     .bar-field {
@@ -1765,7 +1766,10 @@ html:has(.table-head) {
         flex: 0 1 auto;
         min-width: 0;
         height: auto;
-        min-height: 36px;
+        min-height: 32px;
+        @media (any-pointer: coarse) {
+            min-height: 36px;
+        }
         padding: 0.375rem 0.875rem;
         white-space: normal;
         text-align: center;
