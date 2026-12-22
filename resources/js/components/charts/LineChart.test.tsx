@@ -55,6 +55,26 @@ it('shows five missing hours as a hole of their real width, with their length', 
     expect(place.textContent).toContain('no data · 5\u00a0h');
 });
 
+it('keeps its width while it is hidden, so it is not empty when it comes back', () => {
+    let resize: (width: number) => void = () => {};
+    vi.stubGlobal(
+        'ResizeObserver',
+        class {
+            constructor(callback: (entries: unknown[]) => void) {
+                resize = (width) => act(() => callback([{ contentRect: { width } }]));
+            }
+            observe() {}
+            disconnect() {}
+        },
+    );
+    show(<LineChart label="CPU" points={day} yMin={0} yMax={100} />);
+    const before = lines();
+    resize(0);
+    expect(lines()).toEqual(before);
+    resize(246);
+    expect(lines()[0].at(-1)![0]).toBe(100);
+});
+
 it('goes straight from reading to reading and never below zero', () => {
     show(<LineChart label="CPU" points={day} height={72} yMin={0} yMax={100} />);
     for (const path of place.querySelectorAll('[data-line]')) expect(path.getAttribute('d')).not.toContain('C');

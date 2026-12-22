@@ -15,7 +15,7 @@ use tokio::sync::OnceCell;
 
 pub use crate::actions::sites::NewSite;
 use crate::actions::sites::{check_hostnames, check_name, check_port};
-use crate::actions::{projects, site_data, sites, status_pages};
+use crate::actions::{failed_builds, projects, site_data, sites, status_pages};
 use crate::http::answers::{AnswerTimes, Range};
 use crate::http::changes::Changes;
 use crate::http::checks::{self, PulseStrip};
@@ -498,6 +498,9 @@ pub async fn show(
             answers_week => inertia::optional(async move || AnswerTimes::load(site_id, Range::Week).await),
             answers_month => inertia::optional(async move || AnswerTimes::load(site_id, Range::Month).await),
             outage => inertia::lazy(async move || OutageRow::for_site(team_id, site_id).await),
+            failed_build => inertia::lazy(async move || {
+                Ok::<_, laravel::Error>(failed_builds::open(team_id, None, Some(site_id)).await?.into_iter().next())
+            }),
             releases_kept => inertia::lazy(page.callback(async |page| {
                 page.site.releases().filter(Release::kept_position.is_not_null()).count().await
             })),

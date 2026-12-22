@@ -464,6 +464,8 @@ export interface LogViewerProps {
     /** Hears when the reader leaves the live end and when they are back. */
     onHold?: (held: boolean) => void;
     startAtEnd?: boolean;
+    /** The number of the line that shows the error, when the page knows better than "the first one". */
+    errorLine?: number | null;
     /** The name a download is saved under, e.g. "shop.example.com-e19c3f4.log". */
     fileName: string;
     label?: string;
@@ -476,6 +478,7 @@ export function LogViewer({
     quiet = false,
     onHold,
     startAtEnd = live,
+    errorLine,
     fileName,
     label = 'Deploy log',
     className,
@@ -584,7 +587,10 @@ export function LogViewer({
     const virtual = rows.length > VIRTUAL_AFTER;
     const wrapped = wrap === 'on' && !virtual;
     const digits = String(Math.max(lineNumber(lines, lines.length - 1), 1)).length;
-    const firstError = useMemo(() => all.findIndex((line) => line.kind === 'err'), [all]);
+    const firstError = useMemo(() => {
+        const first = all.findIndex((line) => line.kind === 'err');
+        return errorLine ?? (first >= 0 ? lineNumber(all, first) : null);
+    }, [all, errorLine]);
 
     const matchesPerLine = useMemo(() => {
         const map = new Map<number, number>();
@@ -1091,17 +1097,15 @@ export function LogViewer({
                 </div>
 
                 <div className="ml-auto flex flex-wrap items-center justify-end gap-0.5">
-                    {firstError >= 0 && (
+                    {firstError !== null && (
                         <button
                             type="button"
                             {...tools.item('first-error')}
-                            onClick={() =>
-                                goToLines({ from: lineNumber(all, firstError), to: lineNumber(all, firstError) })
-                            }
+                            onClick={() => goToLines({ from: firstError, to: firstError })}
                             className="inline-flex h-7 items-center gap-1 rounded-md px-2 font-medium text-danger-fg transition-colors duration-100 hover:bg-code-line pointer-coarse:h-9"
                         >
-                            First error
-                            <span className="nums font-normal">· line {lineNumber(all, firstError)}</span>
+                            {errorLine ? 'The error' : 'First error'}
+                            <span className="nums font-normal">· line {firstError}</span>
                         </button>
                     )}
                     <button

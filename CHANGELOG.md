@@ -14,6 +14,17 @@ server's page shows the 7 days that Sokmo keeps, next to the last hour and 24 ho
 for an hour, 24 hours, 7 and 30 days: the typical time, a band up to the slowest 5%, and a mark for each deploy, red
 when it went back. Sokmo keeps these times from this update on, from the checks it already makes, for 30 days.
 
+A failed deploy now says first how your site is: up on which commit, down, or nothing live yet. Then the cause, then one
+next step as the main button, such as rolling back, adding the missing key, or the line of the log with the error. It only
+offers what can work now and what you may do; when there is no earlier healthy release to go back to, it says so. The page
+of a site has one such banner instead of two, and one line of it on the other tabs. A build that failed on GitHub no
+longer goes unnoticed: the site and Deploys show it, with the commit that is still live and a link to the build, until a
+good build comes after it. The page of a deploy shows its steps once, and on a phone they fold into one line, so the log
+is near the top. Search (`⌘K`) can restart the web server, the worker, or everything of a site.
+
+Every page below another one has a Back button above its title, and in the top bar on a phone. It names where it goes and
+returns to the page you came from, with its filters and scroll position; after a direct visit it goes one level up.
+
 Give a status page your own domain, such as status.example.com, under Details in its editor. The panel shows the one DNS
 record to add, ready to copy, says what it sees now (not found yet, points somewhere else, behind a proxy, ready) and
 looks again by itself or with Check now. HTTPS comes by itself, and the old address then sends visitors to the new one.
@@ -40,6 +51,15 @@ only for the sites that changed. Search on Sites looks at names and domains, not
 start with your words first. The menu next to a site's name lists the sites of the same server first and says how many
 more there are. With more than ten sites, the site filter on Deploys is a field you type in. Search in the Diary also
 finds a site by its name.
+
+The server page says truthfully which updates wait: PHP and PostgreSQL with their versions, Ubuntu security fixes and the
+kernel, and when the server last looked. "Up to date" now needs a good look at every package source in the last 48
+hours. If a source cannot be read, the page names it and the reason, and says "not known". It also names what still
+uses files from before an update. PHP sites get the new files by themselves without losing a request, for libraries
+such as OpenSSL too. Rust and Go sites and PostgreSQL are named and never restarted by surprise. "Restart" on the
+server page now does it from Sokmo, without SSH. The Servers list shows a short note only when there is something to
+say. This needs sokmo-agent 0.13.0, which servers install by themselves within a day; until then the page says what it
+does not know.
 
 The Sites page stays tidy with hundreds of sites. From 11 sites it has groups, by project or by server, and with more than
 50 they start closed: one line with the name, the number of sites and how many are down. Pick another grouping, or none;
@@ -394,7 +414,24 @@ is older than the version it needs and records each update in the Diary.
   and an app cannot make links that lead out of `public/`.
 - Visitors wait during a restart of a PHP site, and no request is lost. Stopping it also stops its socket.
 - `site apply` refuses a PHP version that is not installed. A version cannot be removed while a site is being applied.
+- `site release` runs one of five fixed tasks in a release of a PHP site: check the PHP version and its extensions,
+  migrate, `optimize`, `storage:link` or `schedule:interrupt`. Each runs as the site's user, in the sandbox of the
+  site's scheduler, one at a time. Only `storage:link` may make links.
+- `unit <id> reload web` gives a PHP site new processes without losing a request. `restart environment` does the same
+  for its web server.
 - Installing a PHP version also installs Ubuntu's `acl` package.
+- `updates status` says which updates wait, by origin, when each package source was last read without an error, and
+  what still runs files that an update replaced. It changes nothing.
+- `sokmo-updates.timer` looks every 3 hours, at a minute that stays the same on one server. A look waits for apt's own
+  daily work and installs nothing.
+- After every update, PHP sites that use any replaced file under `/usr`, such as OpenSSL, are reloaded, and their
+  workers restarted. Before, only PHP's own files and `libpcre2` counted. The hook moved from `54sokmo-php` to
+  `55sokmo-updates`; the older one works until PHP is installed again.
+- `updates restart` also restarts other services on old files. It never touches PostgreSQL, a Rust or Go site, or
+  services that must wait for a restart of the server.
+- `postgres restart` also works when PostgreSQL runs replaced files.
+- `php refresh` still works and is now `updates refresh`.
+- Purging the package also removes the timer and the hook.
 - The files of Rust and Go sites did not change.
 
 ### 0.12.0 — 2026-12-22

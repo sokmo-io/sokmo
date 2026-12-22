@@ -87,7 +87,7 @@ it.each([
     const from = { href: '/sites/shop?tab=environment', label: 'shop', scroll: 0 };
     expect(renderToStaticMarkup(<ReturnLink.Provider value={from}>{component}</ReturnLink.Provider>)).toMatch(
         new RegExp(
-            `href="/sites/shop\\?tab=environment" aria-label="Back to shop".*?>shop</a>.*?aria-current="page"[^>]*>${title}<`,
+            `>shop</a>.*?aria-current="page"[^>]*>${title}<.*?href="/sites/shop\\?tab=environment" aria-label="Back to shop"`,
             's',
         ),
     );

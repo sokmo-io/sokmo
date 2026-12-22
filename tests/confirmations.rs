@@ -288,6 +288,8 @@ async fn guessing_to_confirm_is_limited_per_person(app: Application) -> laravel:
 
 #[laravel::test]
 async fn password_checks_in_settings_are_limited_too(app: Application) -> laravel::Result<()> {
+    // A slow machine must not get an attempt back.
+    app.freeze_time();
     let (user, _) = support::owner().await?;
     for _ in 0..5 {
         app.delete("/settings/two-factor")

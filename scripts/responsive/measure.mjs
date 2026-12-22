@@ -48,6 +48,9 @@ export function measure({ touch, width }) {
         for (let at = el; at; at = at.parentElement) opacity *= Number(getComputedStyle(at).opacity);
         return opacity;
     }
+    function clear(color) {
+        return /, 0\)$|\/ 0\)$|^transparent$/.test(color);
+    }
     function report(kind, el, detail) {
         problems.push({ kind, el: typeof el === 'string' ? el : name(el), detail });
     }
@@ -60,9 +63,9 @@ export function measure({ touch, width }) {
         return null;
     }
     /** The part of a box that its scrolling or clipping ancestors leave visible. */
-    function visiblePart(el, box) {
+    function visiblePart(el, box, from = el.parentElement) {
         let { left, top, right, bottom } = box;
-        for (let at = el.parentElement; at && at !== root && at !== document.body; at = at.parentElement) {
+        for (let at = from; at && at !== root && at !== document.body; at = at.parentElement) {
             const style = getComputedStyle(at);
             if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
             const clip = at.getBoundingClientRect();
@@ -130,6 +133,71 @@ export function measure({ touch, width }) {
         }
     }
 
+    // 4. Text and marks outside their card, on top of other text, or squeezed into two lines.
+    const cards = new Map();
+    /** The nearest framed box around it. None when something in between clips, scrolls or is placed by hand. */
+    function card(el) {
+        if (cards.has(el)) return cards.get(el);
+        const style = getComputedStyle(el);
+        const line = (side) => parseFloat(style[`border${side}Width`]) > 0 && !clear(style[`border${side}Color`]);
+        const framed = (line('Left') && line('Right')) || !clear(style.backgroundColor);
+        const box = el.getBoundingClientRect();
+        let found = null;
+        if (style.overflowX !== 'visible' || /absolute|fixed/.test(style.position)) found = null;
+        else if (framed && box.width >= 120 && box.height >= 24) found = el;
+        else if (el.parentElement && el !== document.body && el !== scope) found = card(el.parentElement);
+        cards.set(el, found);
+        return found;
+    }
+    const outside = new Set();
+    function inCard(el, box) {
+        const around = el.parentElement && card(el.parentElement);
+        if (!around || outside.has(around) || /absolute|fixed/.test(getComputedStyle(el).position)) return;
+        const edges = around.getBoundingClientRect();
+        const wide = box.right > edges.right - 1 || box.left < edges.left + 1;
+        if (!wide && box.bottom <= edges.bottom + 2 && box.top >= edges.top - 2) return;
+        outside.add(around);
+        report('outside', el, `${wide ? 'at the side of' : 'above or below'} ${name(around)}`);
+    }
+    const lines = [];
+    const words = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+    for (let node = words.nextNode(); node; node = words.nextNode()) {
+        const el = node.parentElement;
+        const text = node.data.trim();
+        if (!text || el.closest('svg, script, style, pre, textarea') || !shown(el) || forEarsOnly(el)) continue;
+        if (!el.checkVisibility({ contentVisibilityAuto: true }) || seen(el) < 0.05) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const rects = [...range.getClientRects()].filter((box) => box.width > 1);
+        if (!rects.length) continue;
+        if (getComputedStyle(el).overflowX === 'visible') inCard(el, range.getBoundingClientRect());
+        const rows = new Set(rects.map((box) => Math.round(box.top / 4)));
+        // A few words in a box of their own, such as "3 down" at the end of a row. A long name may break at its dashes.
+        const few = /\s/.test(text) && el.innerText.trim().length <= 14 && getComputedStyle(el).display !== 'inline';
+        if (few && rows.size > 1) report('squeezed', el, `${rows.size} lines`);
+        const at = layer(el);
+        for (const box of rects) {
+            const part = visiblePart(el, box, el);
+            if (part.right - part.left > 2 && part.bottom - part.top > 2) lines.push({ el, node, at, ...part });
+        }
+    }
+    for (const el of everything)
+        if (!el.children.length && !el.innerText && getComputedStyle(el).overflowX === 'visible')
+            if (!el.closest('svg')) inCard(el, el.getBoundingClientRect());
+    lines.sort((a, b) => a.top - b.top);
+    const collided = new Set();
+    lines.forEach((a, i) => {
+        for (let j = i + 1; j < lines.length && lines[j].top < a.bottom; j++) {
+            const b = lines[j];
+            if (a.node === b.node || a.at !== b.at || collided.has(a.el)) continue;
+            const over = Math.min(a.bottom, b.bottom) - b.top;
+            if (Math.min(a.right, b.right) - Math.max(a.left, b.left) <= 3) continue;
+            if (over <= 0.35 * Math.min(a.bottom - a.top, b.bottom - b.top)) continue;
+            collided.add(a.el);
+            report('collide', a.el, `with ${name(b.el)}`);
+        }
+    });
+
     // Running text with more than about 90 characters on a line is hard to follow.
     for (const el of everything.filter(
         (el) => el.matches('p, dd, li, span') && !el.querySelector('p, div, a, button'),
@@ -145,15 +213,15 @@ export function measure({ touch, width }) {
             continue;
         const range = document.createRange();
         range.selectNodeContents(el);
-        const lines = new Map();
+        const perLine = new Map();
         for (const { top, width } of range.getClientRects())
-            lines.set(Math.round(top / 8), (lines.get(Math.round(top / 8)) ?? 0) + width);
-        const widths = [...lines.values()];
+            perLine.set(Math.round(top / 8), (perLine.get(Math.round(top / 8)) ?? 0) + width);
+        const widths = [...perLine.values()];
         const longest = Math.round((text.length * Math.max(...widths)) / widths.reduce((a, b) => a + b, 0));
         if (longest > 92) report('long-line', el, `about ${longest} characters on a line`);
     }
 
-    // 4. Controls on top of each other.
+    // 5. Controls on top of each other.
     const controls = everything.filter((el) => el.matches(interactive) && !el.matches(small) && seen(el) > 0.05);
     const placed = controls
         .map((el) => ({ el, layer: layer(el), boxes: [...el.getClientRects()].map((box) => visiblePart(el, box)) }))
@@ -175,11 +243,10 @@ export function measure({ touch, width }) {
         }
     });
 
-    // 5. Words and icons that do not sit in the middle of their button, and neighbours at different heights.
+    // 6. Words and icons that do not sit in the middle of their button, and neighbours at different heights.
     const middle = (box) => box.top + box.height / 2;
     const buttons = controls.filter((el) => {
         const { borderTopWidth, borderTopColor, backgroundColor } = getComputedStyle(el);
-        const clear = (color) => /, 0\)$|\/ 0\)$|^transparent$/.test(color);
         const framed = !clear(backgroundColor) || (parseFloat(borderTopWidth) > 0 && !clear(borderTopColor));
         return el.matches('a, button, [role=button]') && framed && el.getBoundingClientRect().height <= 60;
     });
@@ -188,8 +255,8 @@ export function measure({ touch, width }) {
         const parts = [...el.querySelectorAll('svg')]
             .filter((icon) => shown(icon) && !forEarsOnly(icon))
             .map((icon) => icon.getBoundingClientRect());
-        const words = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-        for (let node = words.nextNode(); node; node = words.nextNode()) {
+        const inside = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        for (let node = inside.nextNode(); node; node = inside.nextNode()) {
             if (!node.data.trim() || !shown(node.parentElement) || forEarsOnly(node.parentElement)) continue;
             const range = document.createRange();
             range.selectNodeContents(node);
@@ -213,7 +280,7 @@ export function measure({ touch, width }) {
             report('off-screen', scope, `${Math.round(box.top)} to ${Math.round(box.bottom)} of ${vh}`);
     }
 
-    // 6. How much of a short screen the bars that stay put leave for the page.
+    // 7. How much of a short screen the bars that stay put leave for the page.
     if (!layers.length && root.scrollHeight > vh + 200) {
         window.scrollTo({ top: (root.scrollHeight - vh) / 2, behavior: 'instant' });
         let covered = 0;
@@ -225,7 +292,7 @@ export function measure({ touch, width }) {
         if (covered > vh * 0.4) report('bars', 'bars', `cover ${Math.round((covered / vh) * 100)}% of ${vh} px`);
     }
 
-    // 7. Fingers: 44 px targets counted by what a tap really hits, visible controls, 16 px fields.
+    // 8. Fingers: 44 px targets counted by what a tap really hits, visible controls, 16 px fields.
     if (touch) {
         const done = new Set();
         for (const el of everything.filter((el) => el.matches(interactive))) {
