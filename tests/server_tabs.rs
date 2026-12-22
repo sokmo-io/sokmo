@@ -7,7 +7,10 @@ mod support;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use app::models::{Server, ServerMetric, ServerStatus, Site, Team, TeamRole, User};
+use app::models::{
+    Deployment, DeploymentStatus, HealthCheck, Server, ServerMetric, ServerStatus, Site, SiteStatus, Team, TeamRole,
+    User,
+};
 use laravel::db;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
@@ -83,13 +86,92 @@ async fn each_tab_has_an_address_and_only_its_own_props(app: Application) -> lar
             let value = page.prop(prop).cloned().unwrap_or(Value::Null);
             assert_eq!(!value.is_null(), sends.contains(&prop), "{prop} on {name}");
         }
-        page.has("server.id").has("sites.0.id").equals("disk.used_percent", 40);
+        page.has("server.id")
+            .has("sites.0.id")
+            .equals("disk.used_percent", 40)
+            .equals("reading.reboot_required", false)
+            .has("reading.at");
     }
 
     app.get(address(&server, "/logs"))
         .acting_as(&owner)
         .await
         .assert_not_found();
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_lists_get_what_decides_the_state_of_a_server(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let server = settled(&team).await?;
+    reading(&server, 1, 95 * GB).await?;
+    // Another server and another team, whose sites are not counted here.
+    support::site_with_releases(&team, 1).await?;
+    support::site_with_releases(&support::owner().await?.1, 1).await?;
+    // A site counts once, by its worst.
+    for (status, answer, deploy) in [
+        (SiteStatus::Down, 20, Some(DeploymentStatus::Failed)),
+        (SiteStatus::Up, 900, Some(DeploymentStatus::RolledBack)),
+        (SiteStatus::Up, 30, Some(DeploymentStatus::RolledBack)),
+        (SiteStatus::Waiting, 30, Some(DeploymentStatus::Failed)),
+        (SiteStatus::Up, 900, Some(DeploymentStatus::Queued)),
+        (SiteStatus::Up, 30, Some(DeploymentStatus::Succeeded)),
+        (SiteStatus::Up, 30, None),
+    ] {
+        let mut site = Site::factory()
+            .recycle(&team)
+            .for_(Site::server, &server)
+            .create()
+            .await?;
+        update!(site { status }).await?;
+        for (response_ms, minutes) in [(2000, 5), (answer, 1)] {
+            create!(HealthCheck {
+                site: &site,
+                status_code: 200,
+                response_ms,
+                checked_at: laravel::now().minus(minutes.minutes()),
+            })
+            .await?;
+        }
+        if let Some(status) = deploy {
+            let mut deployment = Deployment::factory()
+                .recycle(&team)
+                .for_(Deployment::site, &site)
+                .create()
+                .await?;
+            update!(deployment { status }).await?;
+        }
+    }
+
+    let page = app.get("/servers").acting_as(&owner).await;
+    let servers = page
+        .assert_ok()
+        .assert_inertia()
+        .prop("servers")
+        .cloned()
+        .unwrap_or_default();
+    let found: Value = app.get("/search").acting_as(&owner).await.json();
+    for list in [&servers, &found["servers"]] {
+        let marks = |id| {
+            &list
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == json!(id))
+                .unwrap()["marks"]
+        };
+        let these = marks(server.public_id);
+        assert_eq!(
+            [
+                &these["down"],
+                &these["slow"],
+                &these["failed"],
+                &these["disk_almost_full"]
+            ],
+            [&json!(1), &json!(1), &json!(2), &json!(true)]
+        );
+        assert!(these["measured_at"].is_string());
+    }
     Ok(())
 }
 

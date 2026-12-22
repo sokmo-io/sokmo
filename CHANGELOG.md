@@ -13,11 +13,19 @@ server, with a number only where something needs a look; the main menu folds to 
 other pages if you had it open. On a phone or tablet they are tabs.
 
 The overview starts with one sentence about the server and the one thing to do: which site is down, slow or failed its
-last deploy, or that all is well. Then load and memory side by side, and the disk on one line. When the disk fills steadily, the page says around which day it is full; without at least three days of
-steady growth it does not guess. The words beside the name, such as "Works, 1 site is slow", are the same on every page.
-SSH access and the host key are under Access; reboots and restarts under Updates; the provider, the project, the alert
+last deploy, that no reading came for a while, or that all is well. Then load and memory side by side, and the disk on
+one line. When the disk fills steadily, the page says around which day it is full; without at least three days of steady
+growth it does not guess. The words beside the name, such as "Works, 1 site is slow", are the same on every page, and the
+list of servers, the search and the switcher show the same state: a server with a site that is down is never green there.
+SSH access and the host key are under Access, which starts with the command to log in yourself; restarts under Updates; the provider, the project, the alert
 limits, the setup steps and Remove under Settings. While a server is being set up nothing changes. Old links still lead
 to the right place.
+
+Updates has one list of what needs a restart: the server, PostgreSQL, PHP sites, services, and Rust and Go sites. Its
+number counts only what a person must do. What Sokmo cannot do itself yet, such as a restart of the server, says so and
+gives the command first. A site whose last deploy failed has its own mark, a cross, in the squares and lists. The warning
+that servers may ban the panel's own address is now shown once, in Settings under About, to the owner of the panel.
+Memory is shown in GB, as servers are sold.
 
 The menu is shorter and has no headings, only a thin line between its groups. What Sokmo works with outside your servers
 has one page, **Connections**: GitHub, storage, AI clients and DigitalOcean, each with its state. What needs you comes

@@ -81,6 +81,26 @@ export interface DiskOutlook {
     full_at?: Timestamp;
 }
 
+/** What a list needs to say the same about a server as its page. See `serverTrouble`. */
+export interface ServerMarks {
+    /** Sites, each counted once, by its worst. */
+    down: number;
+    slow: number;
+    /** The last deploy failed or went back. */
+    failed: number;
+    disk_almost_full: boolean;
+    /** The last reading, however old. Missing until the first one. */
+    measured_at?: Timestamp;
+}
+
+/** Of the last reading, what every tab of a server says. */
+export interface ServerReading {
+    at: Timestamp;
+    reboot_required?: boolean | null;
+    services_need_restart?: number | null;
+    uptime_seconds?: number | null;
+}
+
 export interface ServerSummary {
     project_id?: PublicId;
     role: ServerRole;
@@ -95,6 +115,8 @@ export interface ServerSummary {
     unreachable_since?: Timestamp;
     metrics_error?: string;
     open_alerts?: string[];
+    /** On the servers page. */
+    marks?: ServerMarks;
     command_expires_at?: Timestamp;
     /** While the server's droplet is made at DigitalOcean. */
     droplet_state?: DropletState | null;

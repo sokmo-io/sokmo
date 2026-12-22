@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { cn } from '@/lib/cn';
 
 import { CommandBox } from '@/components/CommandBox';
 import { Banner } from '@/components/FormAlert';
@@ -40,11 +41,27 @@ export function PublicKey({ value }: { value: string }) {
 }
 
 /** A label and its value on one row of a panel, with the fix for it at the end of the row. */
-export function InfoRow({ label, children, action }: { label: string; children: ReactNode; action?: ReactNode }) {
+export function InfoRow({
+    label,
+    children,
+    action,
+    tall = false,
+}: {
+    label: string;
+    children: ReactNode;
+    action?: ReactNode;
+    /** The value has several lines: the label stands at its top, and above it on a phone. */
+    tall?: boolean;
+}) {
     return (
-        // One line on every width: label, value, and the fix button at the end (it wraps under when it must).
-        <div className="flex min-h-11 items-center gap-3 px-4 py-2 transition-colors duration-100 hover:bg-hover sm:min-h-12 sm:gap-4">
-            <dt className="lbl w-20 shrink-0 sm:w-28">{label}</dt>
+        // Else one line on every width: label, value, and the fix button at the end (it wraps under when it must).
+        <div
+            className={cn(
+                'flex min-h-11 px-4 py-2 transition-colors duration-100 hover:bg-hover sm:min-h-12 sm:gap-4',
+                tall ? 'flex-col gap-1 sm:flex-row' : 'items-center gap-3',
+            )}
+        >
+            <dt className={cn('lbl w-20 shrink-0 sm:w-28', tall && 'pt-1.5 sm:pt-2')}>{label}</dt>
             <dd className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-4 gap-y-2 text-[13px]">
                 <span className="min-w-0">{children}</span>
                 {action && <span className="ml-auto">{action}</span>}

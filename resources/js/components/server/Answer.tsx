@@ -4,19 +4,21 @@ import { Fragment, type ReactNode } from 'react';
 import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
+import { providerName } from '@/components/icons/Chips';
 import { Reaction, Who } from '@/components/notifications/Outages';
 import { waitingName } from '@/components/ServerUpdates';
 import { Time } from '@/components/Time';
 import { usePermissions } from '@/hooks/usePermissions';
 import { cn } from '@/lib/cn';
 import { formatBytes, formatLatency, formatList, formatNumber, formatPercent, plural, pluralWord } from '@/lib/format';
+import { tabHref } from '@/lib/serverParts';
+import { restartsNeeded } from '@/lib/serverRestarts';
 import type { ServerAnswer } from '@/lib/serverState';
 import { tidyNote } from '@/lib/status';
 import type { SiteUnit } from '@/types/models';
 import type { ServerShowPageProps } from '@/types/pages';
 
 import type { FixKind } from './FixDialog';
-import { tabHref } from '@/lib/serverParts';
 
 const NAMED = 3;
 const link = 'tap-compact text-accent-fg hover:underline [overflow-wrap:anywhere]';
@@ -73,7 +75,8 @@ export function Answer({
     const latest = metrics?.latest;
     const down = sites.filter((site) => site.status === 'down').length;
     const waiting = sites.filter((site) => site.status === 'waiting').length;
-    const needsRestart = latest?.reboot_required === true;
+    const restart = restartsNeeded(page);
+    const provider = server.provider !== 'custom' && providerName(server.provider);
     const openSites =
         about.length === 1 ? (
             <Button href={`/sites/${about[0].id}`} variant="primary">
@@ -85,6 +88,17 @@ export function Answer({
             </Button>
         );
 
+    const restartLine = (start: string) =>
+        restart.server && (
+            <>
+                {start}{' '}
+                <Link href={tabHref(server.id, 'updates')} className={link}>
+                    restart
+                </Link>{' '}
+                to use its last updates
+                {restart.byItself && ', and does it by itself at 03:30 server time'}.
+            </>
+        );
     let detail: ReactNode;
     let actions: ReactNode = null;
     switch (trouble) {
@@ -98,18 +112,13 @@ export function Answer({
                             ? `${formatNumber(down)} of its ${plural(sites.length, 'site')} ${pluralWord(down, 'is', 'are')} down. `
                             : `${sites.length === 1 ? 'Its site is' : 'None of its sites is'} ${sites.length === 1 ? 'not ' : ''}down. `)}
                     {outage && <Who outage={outage} />}
+                    <span className="mt-1 block text-fg-2">
+                        Check first that it runs{provider && ` at ${provider}`}, and that its firewall lets Sokmo in on
+                        port {server.ssh_port ?? 22}.
+                    </span>
                 </>
             );
-            actions = (manage || (outage && canReact)) && (
-                <>
-                    {manage && (
-                        <Button href={`${tabHref(server.id, 'settings')}#remove-server`} variant="default">
-                            Remove server…
-                        </Button>
-                    )}
-                    {outage && canReact && <Reaction outage={outage} />}
-                </>
-            );
+            actions = outage && canReact && <Reaction outage={outage} size="md" />;
             break;
         case 'disk': {
             const free = Math.min(
@@ -133,7 +142,7 @@ export function Answer({
             );
             actions = manage && (
                 <Button variant="primary" onClick={() => onFix('disk')} aria-haspopup="dialog">
-                    See what fills it…
+                    Get the disk usage command…
                 </Button>
             );
             break;
@@ -199,16 +208,19 @@ export function Answer({
                 );
             actions = openSites;
             break;
+        case 'stale':
+            detail = `Sokmo reads a server every 5 minutes. The numbers below are the last it got${server.metrics_error ? `, because of this: ${server.metrics_error.replace(/\.?$/, '.')}` : '.'}`;
+            break;
         default:
             detail = (
                 <>
                     {waiting > 0 &&
                         `${plural(waiting, 'site')} ${pluralWord(waiting, 'waits for its', 'wait for their')} first deploy. `}
-                    {needsRestart && 'It needs a restart to use its last updates.'}
+                    {restartLine('It needs a')}
                     <Waiting updates={updates} serverId={server.id} />
                 </>
             );
-            actions = needsRestart && (
+            actions = restart.server && !restart.byItself && (
                 <Button href={tabHref(server.id, 'updates')} variant="default">
                     See updates
                 </Button>
@@ -222,6 +234,7 @@ export function Answer({
             className={cn(
                 'flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-4 sm:px-5',
                 answer.look.tone === 'bad' && 'border-danger-line',
+                answer.look.tone === 'warn' && 'border-attention-line',
             )}
         >
             <div className="min-w-0 flex-[1_1_20rem]">
@@ -233,6 +246,9 @@ export function Answer({
                 </h2>
                 <p className="mt-1 max-w-[80ch] text-ui leading-relaxed text-pretty text-fg-muted empty:hidden [overflow-wrap:anywhere]">
                     {detail}
+                    {trouble && trouble !== 'silent' && restart.server && (
+                        <span className="mt-1 block">{restartLine('It also needs a')}</span>
+                    )}
                 </p>
             </div>
             {actions && <ActionBar className="sm:w-auto">{actions}</ActionBar>}

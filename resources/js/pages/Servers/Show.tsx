@@ -226,12 +226,7 @@ export default function ServersShow(page: ServerShowPageProps) {
 
     const canRetrust = owner && pinned;
     const switcher = useServerSwitcher(server, tab && tab !== 'overview' ? `/${tab}` : '');
-    const answer = serverAnswer(
-        server,
-        sites,
-        disk,
-        page.metrics?.latest.uptime_seconds ?? page.snapshot?.uptime_seconds,
-    );
+    const answer = serverAnswer(server, sites, disk, page.reading);
 
     if (creating) {
         return (
@@ -399,17 +394,21 @@ export default function ServersShow(page: ServerShowPageProps) {
             server.provision_error ?? '',
         );
     const menu: MenuItem[] = [
-        {
-            label: 'Copy SSH command',
-            detail: ssh,
-            onSelect: () => copyText(ssh, 'the SSH command'),
-        },
-        ...(ready && canManage
+        ...(ready && !available
+            ? []
+            : [
+                  {
+                      label: 'Copy SSH command',
+                      detail: ssh,
+                      onSelect: () => copyText(ssh, 'the SSH command'),
+                  },
+              ]),
+        ...(available && canManage
             ? [
                   {
-                      label: 'Reboot…',
+                      label: 'Get the restart command…',
                       detail: sites.length > 0 ? `${plural(sites.length, 'site')} down for about 40\u00a0s` : undefined,
-                      onSelect: () => setFix('reboot'),
+                      onSelect: () => setFix('restart'),
                   },
               ]
             : []),
@@ -439,9 +438,9 @@ export default function ServersShow(page: ServerShowPageProps) {
         .join(' · ');
     const provider = providerName(server.provider);
     const diskSize = page.metrics?.latest.root_total_bytes;
-    const canAdd = available && canManage && sites.length > 0;
-    // One solid button on a page: the answer or a form has it before the header.
-    const headerLeads = tab === null || (tab === 'overview' ? answer.trouble === null : tab !== 'settings');
+    const canAdd = available && canManage && sites.length > 0 && (tab === 'overview' || tab === 'sites');
+    // One solid button on a page: the answer has it before the header.
+    const headerLeads = tab === 'sites' || (tab === 'overview' && answer.trouble === null);
 
     return (
         <>
@@ -468,48 +467,48 @@ export default function ServersShow(page: ServerShowPageProps) {
                     </>
                 }
                 description={
-                    <span
-                        className={cn(
-                            'flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[12px] text-fg-muted',
-                            // Beside the menu of the server they stand on its overview only.
-                            tab && tab !== 'overview' && 'lg:hidden',
-                        )}
-                    >
-                        <Ident
-                            kind="ip"
-                            value={server.ip_address}
-                            ssh
-                            sshPort={server.ssh_port}
-                            showCopy
-                            className="text-[12px] text-fg-2"
-                        />
-                        {meta && <span className="[overflow-wrap:anywhere]">{meta}</span>}
-                        {tab && diskSize && <span className="max-lg:hidden">{formatBytes(diskSize)} disk</span>}
-                        <RoleChip role={server.role} />
-                        {provider && (
-                            <span className="inline-flex items-center gap-1.5 font-sans">
-                                <ProviderChip provider={server.provider} />
-                            </span>
-                        )}
-                        {server.created_at && (
-                            <Time at={server.created_at} mode="date" prefix="added " focusable className="font-sans" />
-                        )}
-                        {ready && inProject && (
-                            <Link
-                                href={`/projects/${inProject.id}`}
-                                className="tap-compact font-sans hover:text-fg hover:underline [overflow-wrap:anywhere]"
-                            >
-                                Project · {inProject.name}
-                            </Link>
-                        )}
-                    </span>
+                    (tab === null || tab === 'overview') && (
+                        <span className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[12px] text-fg-muted">
+                            <Ident
+                                kind="ip"
+                                value={server.ip_address}
+                                ssh
+                                sshPort={server.ssh_port}
+                                showCopy
+                                className="text-[12px] text-fg-2"
+                            />
+                            {meta && <span className="[overflow-wrap:anywhere]">{meta}</span>}
+                            {tab && diskSize && <span className="max-lg:hidden">{formatBytes(diskSize)} disk</span>}
+                            <RoleChip role={server.role} />
+                            {provider && (
+                                <span className="inline-flex items-center gap-1.5 font-sans">
+                                    <ProviderChip provider={server.provider} />
+                                </span>
+                            )}
+                            {server.created_at && (
+                                <Time
+                                    at={server.created_at}
+                                    mode="date"
+                                    prefix="added "
+                                    focusable
+                                    className="font-sans"
+                                />
+                            )}
+                            {ready && inProject && (
+                                <Link
+                                    href={`/projects/${inProject.id}`}
+                                    className="tap-compact font-sans hover:text-fg hover:underline [overflow-wrap:anywhere]"
+                                >
+                                    Project · {inProject.name}
+                                </Link>
+                            )}
+                        </span>
+                    )
                 }
+                menu={menu.length > 0 && <Menu size="md" label={`More actions for ${server.name}`} items={menu} />}
                 actions={
-                    <>
-                        {!ready && project}
-                        {canManage && waiting && <EditServer server={server} />}
-                        <Menu size="md" label={`More actions for ${server.name}`} items={menu} />
-                        {canAdd && (
+                    ready ? (
+                        canAdd && (
                             <Button
                                 href={`/sites/create?server=${server.id}`}
                                 icon="site"
@@ -517,16 +516,23 @@ export default function ServersShow(page: ServerShowPageProps) {
                             >
                                 Add a site
                             </Button>
-                        )}
-                    </>
+                        )
+                    ) : (
+                        <>
+                            {project}
+                            {canManage && waiting && <EditServer server={server} />}
+                        </>
+                    )
                 }
+                // There the button stands with the list, so the tabs come right after the name.
+                actionsClassName={tab === 'sites' ? 'max-lg:hidden' : 'max-sm:justify-end!'}
             />
 
             {tab && <ServerTabs tab={tab} parts={serverParts(page)} />}
 
             {pinned && server.status === 'provisioning' && <NextStep after="server" id={server.id} />}
 
-            {!pinned && <HostKeyCard server={server} mismatch={false} />}
+            {!pinned && !failed && <HostKeyCard server={server} mismatch={false} />}
 
             {waiting && (
                 <FormLayout
@@ -671,7 +677,7 @@ export default function ServersShow(page: ServerShowPageProps) {
                                     <ActionBar>
                                         <Button
                                             icon="rollback"
-                                            variant={hostKeyMismatch ? 'default' : 'primary'}
+                                            variant={hostKeyMismatch || !pinned ? 'default' : 'primary'}
                                             onClick={provision}
                                             disabled={!pinned}
                                             loading={starting}
@@ -685,6 +691,15 @@ export default function ServersShow(page: ServerShowPageProps) {
                                             </Button>
                                         )}
                                     </ActionBar>
+                                    {!pinned && (
+                                        <p className="self-end text-[12.5px] text-fg-muted">
+                                            To retry,{' '}
+                                            <a href="#host-key" className="tap-compact text-accent-fg hover:underline">
+                                                verify the host key
+                                            </a>{' '}
+                                            first.
+                                        </p>
+                                    )}
                                 </>
                             ) : (
                                 <ReadOnlyNote>Only owners and admins can retry provisioning.</ReadOnlyNote>
@@ -711,12 +726,14 @@ export default function ServersShow(page: ServerShowPageProps) {
             {!ready && (
                 <>
                     {sites.length > 0 && <ServerSites server={server} sites={sites} />}
-                    {pinned && <HostKeyCard server={server} mismatch={hostKeyMismatch} />}
+                    {(pinned || failed) && <HostKeyCard server={server} mismatch={hostKeyMismatch} />}
                     {canManage && <RemoveServer server={server} sites={sites} databases={databases.length} />}
                 </>
             )}
 
-            {ready && <FixDialog kind={fix} onClose={() => setFix(null)} ssh={ssh} sites={sites} />}
+            {ready && (
+                <FixDialog kind={fix} onClose={() => setFix(null)} server={server.name} ssh={ssh} sites={sites} />
+            )}
         </>
     );
 }

@@ -1,5 +1,7 @@
 //! How full a server's disk is, and how long it lasts when the readings that are kept can say so.
 
+use std::collections::HashMap;
+
 use laravel::db;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
@@ -36,6 +38,7 @@ pub struct DiskOutlook {
 
 #[derive(db::FromRow)]
 struct Readings {
+    server_id: i64,
     used_percent: i16,
     free: i64,
     first: i64,
@@ -48,23 +51,36 @@ struct Readings {
 }
 
 impl DiskOutlook {
+    pub fn almost_full(&self) -> bool {
+        self.almost_full
+    }
+
     pub async fn for_server(server_id: u64) -> laravel::Result<Option<Self>> {
-        let server_id = i64::try_from(server_id)?;
+        let id = i64::try_from(server_id)?;
+        Ok(Self::for_servers(&[id]).await?.remove(&id))
+    }
+
+    /// By the server's ID. One that was never measured is left out.
+    pub async fn for_servers(ids: &[i64]) -> laravel::Result<HashMap<i64, Self>> {
+        let ids = ids.iter().map(ToString::to_string).collect::<Vec<_>>().join(",");
+        let ids = format!("{{{ids}}}");
         let now = laravel::now().timestamp();
         let from = now.minus(METRICS_KEPT_DAYS.days());
-        let readings: Option<Readings> = db::query!(
+        let readings: Vec<Readings> = db::query!(
             "WITH latest AS (
-                SELECT COALESCE(home_used_percent > root_used_percent, false) AS home FROM server_metrics
-                WHERE server_id = {server_id} ORDER BY captured_at DESC, id DESC LIMIT 1
+                SELECT s.id AS server_id, m.home FROM servers s CROSS JOIN LATERAL (
+                    SELECT COALESCE(home_used_percent > root_used_percent, false) AS home FROM server_metrics
+                    WHERE server_id = s.id ORDER BY captured_at DESC, id DESC LIMIT 1
+                ) m WHERE s.id = ANY({ids}::bigint[])
             ), readings AS (
-                SELECT EXTRACT(EPOCH FROM captured_at)::float8 AS at,
+                SELECT server_id, EXTRACT(EPOCH FROM captured_at)::float8 AS at,
                     CASE WHEN home THEN home_used_percent ELSE root_used_percent END AS percent,
                     CASE WHEN home THEN home_used_bytes ELSE root_used_bytes END AS used,
                     CASE WHEN home THEN home_free_bytes ELSE root_free_bytes END AS free
-                FROM server_metrics CROSS JOIN latest
-                WHERE server_id = {server_id} AND captured_at >= {from}
+                FROM server_metrics JOIN latest USING (server_id)
+                WHERE captured_at >= {from}
             )
-            SELECT (array_agg(percent ORDER BY at DESC))[1] AS used_percent,
+            SELECT server_id, (array_agg(percent ORDER BY at DESC))[1] AS used_percent,
                 (array_agg(free ORDER BY at DESC))[1] AS free,
                 (array_agg(used ORDER BY at))[1] AS first,
                 (array_agg(used ORDER BY at DESC))[1] AS last,
@@ -74,11 +90,14 @@ impl DiskOutlook {
                 regr_r2(used::float8, at) AS steady
             FROM readings
             WHERE percent IS NOT NULL AND used IS NOT NULL AND free IS NOT NULL
-            HAVING count(*) > 0"
+            GROUP BY server_id"
         )
-        .select_one_as()
+        .select_as()
         .await?;
-        Ok(readings.map(|readings| Self::of(&readings, now)))
+        Ok(readings
+            .iter()
+            .map(|readings| (readings.server_id, Self::of(readings, now)))
+            .collect())
     }
 
     fn of(readings: &Readings, now: Timestamp) -> Self {

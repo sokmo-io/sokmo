@@ -442,7 +442,7 @@ export function AppSidebar({
                                                                               ? 'bg-raised text-fg-2'
                                                                               : 'bg-info-muted text-info-fg',
                                                                     )
-                                                                  : 'text-fg-subtle',
+                                                                  : 'text-fg-2',
                                                           )}
                                                       >
                                                           {hint ? hint.short : count}

@@ -14,7 +14,7 @@ use crate::http::resources::METRICS_FRESH_SECONDS;
 use crate::models::{Server, ServerMetric, ServerRole, ServerStatus, SiteStatus};
 
 /// A site that answers slower than this is slow. The pages have the same number in `ServerRack.tsx`.
-const SLOW_MS: i32 = 500;
+pub const SLOW_MS: i32 = 500;
 /// From this many failing sites on one server, the server is the line.
 const FOLD_FROM: usize = 3;
 /// More servers with the same problem than this are one line.

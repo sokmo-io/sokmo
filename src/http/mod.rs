@@ -8,4 +8,5 @@ pub mod handlers;
 pub mod middleware;
 pub mod outages;
 pub mod resources;
+pub mod server_marks;
 pub mod status_page;

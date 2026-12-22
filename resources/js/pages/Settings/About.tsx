@@ -2,8 +2,9 @@ import { router, useForm, usePage } from '@inertiajs/react';
 
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
-import { FormAlert } from '@/components/FormAlert';
+import { Banner, FormAlert } from '@/components/FormAlert';
 import { NewReleaseCard, PanelUpdateCard, usePanelUpdate } from '@/components/PanelUpdate';
+import { InlineCode } from '@/components/server/bits';
 import { StatusChip } from '@/components/SettingsNav';
 import { Switch } from '@/components/SiteSettingsFields';
 import { Time } from '@/components/Time';
@@ -14,7 +15,7 @@ import type { AboutPageProps, PanelUpdates } from '@/types/pages';
 
 const CHECKS = '/settings/about/checks';
 
-export default function About({ updates }: AboutPageProps) {
+export default function About({ updates, panel_ip_missing: noAddress }: AboutPageProps) {
     const { panel_version } = usePage().props;
     return (
         <SettingsLayout title="About">
@@ -37,6 +38,7 @@ export default function About({ updates }: AboutPageProps) {
                     </Context>
                 }
             >
+                {noAddress && <PanelAddress />}
                 {updates ? (
                     <Updates updates={updates} />
                 ) : (
@@ -47,6 +49,21 @@ export default function About({ updates }: AboutPageProps) {
                 )}
             </FormLayout>
         </SettingsLayout>
+    );
+}
+
+/** SOKMO_PANEL_IP is not set. One setting for the panel, so it stands here and not on every server. */
+function PanelAddress() {
+    return (
+        <section aria-labelledby="panel-ip-title">
+            <Banner tone="warning" title={<span id="panel-ip-title">Your servers may lock the panel out</span>}>
+                <p className="max-w-[68ch]">
+                    Each server bans an address after a few failed SSH logins, and none of them knows the address of
+                    this panel. Set <InlineCode>SOKMO_PANEL_IP</InlineCode> in the panel’s <InlineCode>.env</InlineCode>{' '}
+                    to its public address (several are fine, with commas between them), then restart the panel.
+                </p>
+            </Banner>
+        </section>
     );
 }
 

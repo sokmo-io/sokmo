@@ -460,7 +460,6 @@ async fn the_server_page_shows_the_latest_snapshot_and_a_day_of_history(app: App
         .assert_ok()
         .assert_inertia()
         .component("Servers/Show")
-        .equals("panel_ip_missing", true)
         .equals("metrics.latest.root_used_percent", 50)
         .equals("metrics.latest.disk_used_percent", 50)
         .equals("metrics.latest.mem_used_percent", 64)
@@ -531,29 +530,7 @@ async fn a_server_without_snapshots_has_no_metrics_prop(app: Application) -> lar
         .assert_inertia()
         .component("Servers/Show")
         .missing("metrics")
-        .equals("panel_ip_missing", true);
-
-    Ok(())
-}
-
-fn with_panel_ip() -> Application {
-    app::testing::configure()
-        .with_env("SOKMO_PANEL_IP", "198.51.100.7")
-        .create()
-}
-
-#[laravel::test(app = with_panel_ip)]
-async fn the_panel_ip_warning_goes_away_once_it_is_set(app: Application) -> laravel::Result<()> {
-    let (user, team) = support::owner().await?;
-    let server = Server::factory().recycle(&team).create().await?;
-
-    app.get(format!("/servers/{}", server.public_id))
-        .acting_as(&user)
-        .await
-        .assert_ok()
-        .assert_inertia()
-        .component("Servers/Show")
-        .equals("panel_ip_missing", false);
+        .missing("reading");
 
     Ok(())
 }
@@ -616,7 +593,9 @@ async fn server_cards_summarise_a_fresh_snapshot_only(app: Application) -> larav
         .missing("servers.0.disk_bytes")
         .missing("servers.0.mem_bytes")
         .missing("servers.0.reboot_required")
-        .missing("servers.0.metrics_at");
+        .missing("servers.0.metrics_at")
+        // Its page still says since when there are no readings.
+        .has("servers.0.marks.measured_at");
 
     Ok(())
 }

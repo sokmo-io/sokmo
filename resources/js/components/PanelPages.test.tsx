@@ -613,7 +613,6 @@ function renderServer(unreachable: boolean, sites: number) {
                     status: 'down' as const,
                 }))}
                 databases={[]}
-                panel_ip_missing={false}
                 can_manage
             />,
         ),

@@ -51,7 +51,13 @@ export function Overview({
             )}
             {metrics ? (
                 <>
-                    <LoadAndMemory {...history} metrics={metrics} range={range} setRange={setRange} />
+                    <LoadAndMemory
+                        {...history}
+                        metrics={metrics}
+                        range={range}
+                        setRange={setRange}
+                        said={answer.trouble === 'stale' || answer.trouble === 'silent'}
+                    />
                     <DiskCard
                         {...history}
                         serverId={server.id}
@@ -87,11 +93,7 @@ export function NoSites({ server, manage }: { server: ServerDetail; manage: bool
             art="sites"
             title="Ready for your first site"
             action={
-                manage && (
-                    <EmptyStateAction href={`/sites/create?server=${server.id}`}>
-                        Add a site on {server.name}
-                    </EmptyStateAction>
-                )
+                manage && <EmptyStateAction href={`/sites/create?server=${server.id}`}>Add a site</EmptyStateAction>
             }
         >
             {manage

@@ -20,7 +20,9 @@ import {
 import { handoff, type InstallCommand } from '@/lib/installCommand';
 import { Icon } from '@/components/Icon';
 import { RoleChip } from '@/components/ServerRole';
-import { SLOW_MS, lookFor, provisionLabels, runtimeLabel, siteStatus, tidyNote, type Tone } from '@/lib/status';
+import { countSites, listedLook, listedLooks, listedOf } from '@/lib/serverState';
+import { cellLabel, cellTone, siteCellState, siteRank } from '@/lib/siteState';
+import { lookFor, provisionLabels, runtimeLabel, siteStatus, tidyNote, type Tone } from '@/lib/status';
 import type { PublicId, ServerSummary, SiteUnit } from '@/types/models';
 import type { Project } from '@/types/shared';
 
@@ -45,47 +47,14 @@ export function useRack(servers: ServerSummary[], sites: SiteUnit[]): RackServer
             if (list) list.push(site);
             else own.set(site.server_id, [site]);
         }
-        return servers.map((server) => ({ ...server, sites: own.get(server.id) ?? [] }));
+        return servers.map((server) => {
+            const here = own.get(server.id) ?? [];
+            // The sites come more often than the servers, so they are counted here.
+            const marks = { disk_almost_full: false, ...server.marks, ...countSites(here) };
+            return { ...server, marks, sites: here };
+        });
     }, [servers, sites]);
 }
-
-const statusRank: Record<string, number> = { down: 0, deploying: 1, waiting: 2, up: 3 };
-
-/** Problems first: down, deploying, waiting, then up. */
-export function siteRank(site: SiteUnit): number {
-    return statusRank[site.status] ?? 2;
-}
-
-/** A site's cell colour: down red, deploying blue, waiting graphite, slow amber, else healthy. */
-export function siteCellState(site: Pick<SiteUnit, 'status' | 'response_ms'>): CellState {
-    switch (site.status) {
-        case 'down':
-            return 'bad';
-        case 'deploying':
-            return 'info';
-        case 'waiting':
-            return 'off';
-        default:
-            return typeof site.response_ms === 'number' && site.response_ms >= SLOW_MS ? 'warn' : 'ok';
-    }
-}
-
-export const cellLabel: Record<CellState, string> = {
-    ok: 'Healthy',
-    warn: 'Slow',
-    info: 'Deploying',
-    bad: 'Down',
-    off: 'No data',
-};
-
-/** The tone of each cell state, for dots and words beside a cell. */
-export const cellTone: Record<CellState, Tone> = {
-    ok: 'ok',
-    warn: 'warn',
-    info: 'info',
-    bad: 'bad',
-    off: 'neutral',
-};
 
 function unitNote(site: SiteUnit): string {
     if (site.note) {
@@ -158,8 +127,7 @@ export function StateWord({ tone, label, className }: { tone: Tone; label: strin
  */
 export function RackUnit({ site, server }: { site: SiteUnit; server?: string }) {
     const state = siteCellState(site);
-    const look = lookFor(siteStatus, site.status);
-    const label = state === 'warn' ? 'Slow' : look.label;
+    const label = state === 'warn' || state === 'failed' ? cellLabel[state] : lookFor(siteStatus, site.status).label;
     return (
         <li className="min-w-0 border-line-muted">
             <Link
@@ -187,16 +155,17 @@ export function RackUnit({ site, server }: { site: SiteUnit; server?: string }) 
                     </span>
                 </span>
                 <span className="flex shrink-0 items-center gap-4 max-lg:flex-col max-lg:items-end max-lg:gap-1">
-                    {site.status !== 'up' || state === 'warn' ? (
+                    {state !== 'ok' ? (
                         <StateWord tone={cellTone[state]} label={label} />
                     ) : (
                         <span className="sr-only">{label}</span>
                     )}
                     <span className="num w-14 text-right text-[12px] text-fg-2">
-                        {typeof site.response_ms === 'number' ? (
+                        {/* The time of an error says nothing about how fast the site is. */}
+                        {site.status !== 'down' && typeof site.response_ms === 'number' ? (
                             formatLatency(site.response_ms)
                         ) : (
-                            <Unknown label="No response time yet" />
+                            <Unknown label={site.status === 'down' ? 'No answer' : 'No response time yet'} />
                         )}
                     </span>
                 </span>
@@ -246,14 +215,7 @@ export function SetupBar({
 
 export const serverGrid = 'grid grid-cols-[repeat(auto-fit,minmax(min(100%,19rem),1fr))] gap-2.5 px-4 pt-1 pb-4';
 
-function serverRank(server: RackServer): number {
-    if (server.unreachable_since) return 0;
-    if (server.status === 'failed') return 1;
-    if (server.sites.some((site) => site.status === 'down')) return 2;
-    if (server.open_alerts?.length) return 3;
-    if (server.status === 'provisioning') return 4;
-    return server.status === 'waiting' ? 5 : 6;
-}
+const serverRank = (server: RackServer) => listedLooks.findIndex(({ value }) => value === listedOf(server));
 
 /** Servers with a problem first, then the rest by name. */
 export function byUrgency(servers: RackServer[]): RackServer[] {
@@ -299,7 +261,7 @@ function ServerSites({ server, cells }: { server: ServerSummary; cells: Cell[] }
         );
     }
     const count = (state: CellState) => cells.filter((cell) => cell.state === state).length;
-    const problems = cells.filter((cell) => cell.state === 'bad' || cell.state === 'warn');
+    const problems = cells.filter((cell) => ['bad', 'warn', 'failed'].includes(cell.state));
     return (
         <>
             <SegBar
@@ -308,6 +270,7 @@ function ServerSites({ server, cells }: { server: ServerSummary; cells: Cell[] }
                 segments={[
                     { key: 'bad', label: 'Down', value: count('bad'), tone: 'bad' },
                     { key: 'warn', label: 'Slow', value: count('warn'), tone: 'warn' },
+                    { key: 'failed', label: 'Deploy failed', value: count('failed'), tone: 'warn' },
                     { key: 'info', label: 'Deploying', value: count('info'), tone: 'info' },
                     { key: 'ok', label: 'Healthy', value: count('ok'), tone: 'ok' },
                     { key: 'off', label: 'No data', value: count('off'), tone: 'off' },
@@ -365,22 +328,8 @@ export function ServerCard({
     const allMeasured = readings.every((v) => typeof v === 'number');
     const cells = own.map((site) => siteCell(site));
     const users = new Set(server.hosted?.map((link) => link.site_id)).size;
-    const dot = waiting
-        ? 'bg-fg-subtle'
-        : failed || server.unreachable_since
-          ? 'bg-danger-fg'
-          : settingUp
-            ? 'bg-info-fg'
-            : 'bg-success-fg';
-    const stateText = server.unreachable_since
-        ? 'Unreachable'
-        : waiting
-          ? 'Waiting for setup'
-          : failed
-            ? 'Setup failed'
-            : settingUp
-              ? 'Setting up'
-              : 'Ready';
+    const state = listedLook(server);
+    const stateText = waiting ? 'Waiting for setup' : state.label;
     const provider = providerName(server.provider);
     const size = [formatServerSize(server.size_label), server.ip_address].filter(Boolean).join(' · ');
     const step = provisionLabels[Math.min(done, total - 1)];
@@ -414,7 +363,7 @@ export function ServerCard({
                         aria-label={`${server.name} status`}
                         className={cn(
                             'tap-compact relative z-10 size-[7px] shrink-0 rounded-full max-lg:pointer-events-none pointer-coarse:pointer-events-none',
-                            dot,
+                            toneDot[state.tone],
                         )}
                     />
                 </Tip>
@@ -559,7 +508,7 @@ export function ServerCard({
                                 'not measured yet'
                             )}
                         </span>
-                        {server.reboot_required && <span className="text-attention-fg">reboot needed</span>}
+                        {server.reboot_required && <span className="text-attention-fg">needs a restart</span>}
                         <ServerUpdatesNote note={server.updates} />
                         {server.agent_version && (
                             <span

@@ -4,37 +4,35 @@ import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { CellGrid } from '@/components/charts';
 import { ChevronRight } from '@/components/icons';
-import { RackUnit, siteCell, siteCellState, siteRank } from '@/components/ServerRack';
+import { RackUnit, siteCell } from '@/components/ServerRack';
 import { ShortList } from '@/components/ShortList';
 import { formatNumber, plural } from '@/lib/format';
+import { siteCellState, siteRank, type SiteCellState } from '@/lib/siteState';
 import type { ServerDetail, SiteUnit } from '@/types/models';
 
 import { FEW_SITES, tabHref } from '@/lib/serverParts';
 
 function byUrgency(sites: SiteUnit[]): SiteUnit[] {
     return [...sites].sort(
-        (a, b) =>
-            siteRank(a) - siteRank(b) ||
-            Number(siteCellState(b) === 'warn') - Number(siteCellState(a) === 'warn') ||
-            a.name.localeCompare(b.name) ||
-            a.domain.localeCompare(b.domain),
+        (a, b) => siteRank(a) - siteRank(b) || a.name.localeCompare(b.name) || a.domain.localeCompare(b.domain),
     );
 }
 
-/** What the colours of the cells say: "1 down, 3 slow, 36 up". */
+const words: Array<[SiteCellState, string]> = [
+    ['bad', 'down'],
+    ['warn', 'slow'],
+    ['failed', 'with a failed deploy'],
+    ['info', 'deploying'],
+    ['off', 'not deployed yet'],
+    ['ok', 'up'],
+];
+
+/** What the marks of the cells say: "1 down, 3 slow, 36 up". */
 function summary(sites: SiteUnit[]): string {
-    const count = (is: (site: SiteUnit) => boolean) => sites.filter(is).length;
-    const slow = count((site) => site.status === 'up' && siteCellState(site) === 'warn');
-    return (
-        [
-            [count((site) => site.status === 'down'), 'down'],
-            [slow, 'slow'],
-            [count((site) => site.status === 'deploying'), 'deploying'],
-            [count((site) => site.status === 'waiting'), 'not deployed yet'],
-            [count((site) => site.status === 'up') - slow, 'up'],
-        ] as const
-    )
-        .flatMap(([sites, state]) => (sites > 0 ? [`${formatNumber(sites)} ${state}`] : []))
+    const states = sites.map(siteCellState);
+    return words
+        .map(([state, word]) => [states.filter((each) => each === state).length, word] as const)
+        .flatMap(([count, word]) => (count > 0 ? [`${formatNumber(count)} ${word}`] : []))
         .join(', ');
 }
 
@@ -74,9 +72,18 @@ export function ServerSites({
                         </Link>
                     ) : (
                         manage && (
-                            <Button href={`/status-pages/create?server=${server.id}`} size="sm" variant="invisible">
-                                Create a status page
-                            </Button>
+                            <>
+                                <Button href={`/status-pages/create?server=${server.id}`} size="sm" variant="invisible">
+                                    Create a status page
+                                </Button>
+                                {!short && (
+                                    <span className="contents lg:hidden">
+                                        <Button href={`/sites/create?server=${server.id}`} size="sm" variant="primary">
+                                            Add a site
+                                        </Button>
+                                    </span>
+                                )}
+                            </>
                         )
                     )
                 }

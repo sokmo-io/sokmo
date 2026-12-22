@@ -4,86 +4,81 @@ import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { Dialog } from '@/components/Dialog';
 import { copyText } from '@/components/Ident';
-import { plural } from '@/lib/format';
+import { formatNumber, plural } from '@/lib/format';
 import type { SiteUnit } from '@/types/models';
 
-export type FixKind = 'reboot' | 'updates' | 'services' | 'disk';
+export type FixKind = 'restart' | 'updates' | 'services' | 'disk';
 
-function fixes(sites: number): Record<FixKind, { remote: string; title: string; consequence: string }> {
-    return {
-        reboot: {
-            remote: 'sudo reboot',
-            title: 'Reboot this server?',
-            consequence:
-                sites === 0
-                    ? 'Nothing is hosted here yet, so nothing goes down.'
-                    : sites === 1
-                      ? 'The site on it stops answering for about 40 seconds while the server restarts.'
-                      : `All ${plural(sites, 'site')} on it stop answering for about 40 seconds while the server restarts.`,
-        },
-        updates: {
-            remote: 'sudo apt-get update && sudo apt-get upgrade -y',
-            title: 'Install updates now?',
-            consequence:
-                'Installs every waiting package, also those the server leaves to you. Services that use an updated library may restart for a second, and a new kernel needs a reboot after.',
-        },
-        services: {
-            remote: 'sudo needrestart -r a',
-            title: 'Restart services on old files?',
-            consequence:
-                'Restarts services that still run old copies of updated libraries. Requests they are handling can fail for a moment. Sites and PostgreSQL stay as they are: deploy a site to renew it.',
-        },
-        disk: {
-            remote: 'sudo du -xh --max-depth=3 / /home 2>/dev/null | sort -rh | head -25',
-            title: 'What fills the disk?',
-            consequence: 'Lists the 25 largest folders, the largest first. It only reads, and can take a minute.',
-        },
-    };
+const NAMED = 5;
+
+/** "blog, shop, api, docs, wiki and 43 more". A server can have hundreds. */
+export function siteNames(sites: SiteUnit[]): string {
+    const names = sites.slice(0, NAMED).map((site) => site.name);
+    const rest = sites.length - names.length;
+    if (rest > 0) return `${names.join(', ')} and ${formatNumber(rest)} more`;
+    return [names.slice(0, -1).join(', '), names.at(-1)].filter(Boolean).join(' and ');
 }
 
-/**
- * What a fix does to the sites, and the command that does it. Sokmo has no
- * route for these yet, so the dialog hands over the command instead of
- * pretending to run it.
- */
+const fixes: Record<FixKind, { remote: string; title: (server: string) => string; effect: string }> = {
+    restart: {
+        remote: 'sudo reboot',
+        title: (server) => `Restart ${server}`,
+        effect: 'Nothing is hosted here yet, so nothing goes down.',
+    },
+    updates: {
+        remote: 'sudo apt-get update && sudo apt-get upgrade -y',
+        title: (server) => `Install the updates on ${server}`,
+        effect: 'It installs every waiting package, also those the server leaves to you. Services that use an updated library may restart for a second, and a new kernel needs a restart of the server after.',
+    },
+    services: {
+        remote: 'sudo needrestart -r a',
+        title: (server) => `Restart the services on ${server}`,
+        effect: 'It restarts services that still run old copies of updated libraries. Requests they are handling can fail for a moment. Sites and PostgreSQL stay as they are: deploy a site to renew it.',
+    },
+    disk: {
+        remote: 'sudo du -xh --max-depth=3 / /home 2>/dev/null | sort -rh | head -25',
+        title: (server) => `See what fills the disk of ${server}`,
+        effect: 'It lists the 25 largest folders, the largest first. It only reads, and can take a minute.',
+    },
+};
+
+/** Sokmo has no way to do these itself yet. It says so, and hands over the command and what the command does. */
 export function FixDialog({
     kind,
     onClose,
+    server,
     ssh,
     sites,
 }: {
     kind: FixKind | null;
     onClose: () => void;
+    server: string;
     ssh: string;
     sites: SiteUnit[];
 }) {
-    const { remote, title, consequence } = fixes(sites.length)[kind ?? 'reboot'];
+    const { remote, title, effect } = fixes[kind ?? 'restart'];
     const command = `${ssh} '${remote}'`;
 
     return (
-        <Dialog open={kind !== null} onClose={onClose} title={title} description={consequence}>
-            {kind === 'reboot' && sites.length > 0 && (
-                <ul aria-label="Sites that go down" className="flex flex-col gap-1 border-y border-line-muted py-2">
-                    {sites.map((site) => (
-                        <li key={site.id} className="min-w-0 text-ui text-fg">
-                            <span className="block truncate" title={site.name}>
-                                {site.name}
-                            </span>
-                            <span className="block truncate text-xs text-fg-muted" title={site.domain}>
-                                {site.domain}
-                            </span>
-                        </li>
-                    ))}
-                </ul>
-            )}
-            <div className="flex flex-col gap-1.5">
-                <p className="text-ui text-fg-muted">
-                    Sokmo can’t run this from the panel yet. Run it from a terminal that has your SSH key:
-                </p>
-                <code className="rounded-md bg-code px-3 py-2 font-mono text-mono-sm break-all text-code-fg">
-                    {command}
-                </code>
-            </div>
+        <Dialog
+            open={kind !== null}
+            onClose={onClose}
+            title={title(server)}
+            description="Sokmo can’t do this for you yet. Run this command in a terminal that has your SSH key:"
+        >
+            <code className="rounded-md bg-code px-3 py-2 font-mono text-mono-sm break-all text-code-fg select-all">
+                {command}
+            </code>
+            <p className="max-w-[68ch] text-[12.5px] leading-relaxed text-pretty text-fg-muted [overflow-wrap:anywhere]">
+                {kind === 'restart' && sites.length > 0 ? (
+                    <>
+                        {sites.length === 1 ? 'The site on it stops' : `All ${plural(sites.length, 'site')} on it stop`}{' '}
+                        answering for about 40 seconds: <span className="text-fg">{siteNames(sites)}</span>.
+                    </>
+                ) : (
+                    effect
+                )}
+            </p>
             <ActionBar cancel={onClose} focusCancel>
                 <Button
                     variant="primary"
@@ -99,7 +94,7 @@ export function FixDialog({
     );
 }
 
-/** The quiet button at the end of a problem row. */
+/** The quiet button at the end of a row. It opens a command, and says so. */
 export function FixButton({ onClick, children }: { onClick: () => void; children: ReactNode }) {
     return (
         <Button variant="default" size="sm" onClick={onClick} aria-haspopup="dialog">

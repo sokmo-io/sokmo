@@ -215,7 +215,7 @@ it('offers SSH recovery and the first site on the same server page', () => {
     expect(failure).toContain('Retry');
     const ready = view({ status: 'ready', provision_step: 8 });
     expect(ready).toContain('Ready for your first site');
-    expect(ready).toContain('Add a site on web');
+    expect(ready).toContain('href="/sites/create?server=one"');
     expect(ready).toContain('/sites/create?server=one');
 });
 
@@ -317,11 +317,11 @@ it('asks for the seven days of a server when they are chosen and says since when
 it('keeps the restarts after the readings and offers a configuration dialog', () => {
     const html = view({ status: 'ready', ssh_user: 'sokmo', postgres_restart_pending: true });
     expect(html).toMatch(
-        /Load, memory and disk.*?Updates and restarts.*?Automatic restarts.*?Automatic reboots.*?>Off<.*?aria-haspopup="dialog".*?>Turn on<.*?Restart PostgreSQL/s,
+        /Load, memory and disk.*?Updates and restarts.*?PostgreSQL.*?to use its new settings.*?Restart PostgreSQL.*?Automatic restarts.*?>Off<.*?aria-haspopup="dialog".*?>Turn on</s,
     );
 });
 
-it('turns automatic reboots off at once and offers Undo in the toast', async () => {
+it('turns automatic restarts off at once and offers Undo in the toast', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const post = vi.spyOn(router, 'post').mockImplementation(() => {});
     const root = createRoot(document.body.appendChild(document.createElement('div')));
@@ -341,8 +341,8 @@ it('turns automatic reboots off at once and offers Undo in the toast', async () 
         );
         const visit = post.mock.calls[0][2] as { onStart: () => void; onFinish: () => void };
         act(() => visit.onStart());
-        expect(getToasts()).toMatchObject([{ kind: 'loading', message: 'Turning automatic reboots off…' }]);
-        notifyFlash({ success: 'Automatic reboots disabled.' });
+        expect(getToasts()).toMatchObject([{ kind: 'loading', message: 'Turning automatic restarts off…' }]);
+        notifyFlash({ success: 'Automatic restarts are off.' });
         act(() => visit.onFinish());
         await vi.waitFor(() => expect(getToasts()[0].kind).toBe('success'));
         const { id, action } = getToasts()[0];
@@ -657,7 +657,8 @@ it('shows when SSH failed and links to removal on an unreachable server', () => 
     }
     expect(card).not.toContain('Ready');
     expect(page).not.toContain('Ready for your first site');
-    expect(page).toContain('href="/servers/one/settings#remove-server"');
+    // Removing it is no answer to a server that is quiet for a while: that stays in the settings.
+    expect(page).not.toContain('Remove server…');
     expect(page).toContain('id="remove-server"');
 });
 

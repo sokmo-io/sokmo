@@ -115,8 +115,10 @@ pub mod password {
 pub mod about {
     use super::*;
     use crate::actions::panel_updates::{self, Progress, REPOSITORY};
+    use crate::config::sokmo::Sokmo;
     use crate::models::PanelRelease;
     use crate::services::panel_updater::PanelUpdater;
+    use laravel::config::Section;
     use laravel::container::Inject;
     use serde::Serialize;
 
@@ -146,6 +148,7 @@ pub mod about {
     pub async fn show(
         Authenticated(user): Authenticated<User>,
         updater: Inject<PanelUpdater>,
+        config: Section<Sokmo>,
     ) -> laravel::Result<Page> {
         Team::current(&user).await?;
         let updates = if panel_updates::is_panel_owner(&user).await? {
@@ -167,7 +170,9 @@ pub mod about {
         } else {
             None
         };
+        // fail2ban on every server may then ban the panel.
+        let panel_ip_missing = updates.is_some() && config.panel_ip().is_none();
         head::merge(Head::new().title("About"));
-        Ok(inertia::render("Settings/About", props! { updates }))
+        Ok(inertia::render("Settings/About", props! { updates, panel_ip_missing }))
     }
 }

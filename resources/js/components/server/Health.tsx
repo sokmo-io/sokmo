@@ -28,9 +28,7 @@ import type { DiskOutlook, MetricsWeek, ServerMetrics } from '@/types/models';
 import type { ServerShowPageProps } from '@/types/pages';
 
 import { tabHref } from '@/lib/serverParts';
-
-/** Readings older than this are called stale. */
-const STALE_MS = 20 * 60 * 1000;
+import { isStale } from '@/lib/serverState';
 
 export const serverRanges = ['1h', '24h', '7d'] as const;
 
@@ -223,8 +221,6 @@ export function NotMeasured() {
     );
 }
 
-export const isStale = (capturedAt: string) => Date.now() - Date.parse(capturedAt) > STALE_MS;
-
 /** How busy the server is: load against its cores, and memory. */
 export function LoadAndMemory({
     metrics,
@@ -234,10 +230,13 @@ export function LoadAndMemory({
     setRange,
     weekFailed,
     retryWeek,
+    said,
 }: {
     metrics: ServerMetrics;
     week?: MetricsWeek;
     limits?: ServerShowPageProps['metric_limits'];
+    /** The sentence on top says that the readings are old. */
+    said: boolean;
     range: ServerRange;
     setRange: (next: ServerRange) => void;
     weekFailed: boolean;
@@ -275,8 +274,9 @@ export function LoadAndMemory({
                 description={
                     <Time
                         at={m.captured_at}
+                        mode={stale && said ? 'datetime' : undefined}
                         prefix={stale ? 'last measured ' : 'measured '}
-                        className={stale ? 'font-medium text-attention-fg' : undefined}
+                        className={stale && !said ? 'font-medium text-attention-fg' : undefined}
                     />
                 }
                 actions={
@@ -294,7 +294,7 @@ export function LoadAndMemory({
                     </>
                 }
             />
-            {stale && (
+            {stale && !said && (
                 <p className="border-t border-attention-line bg-attention-muted px-4 py-2 text-[12.5px] text-attention-fg">
                     Sokmo couldn’t measure this server for a while, so these numbers may be out of date.
                 </p>

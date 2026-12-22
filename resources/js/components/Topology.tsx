@@ -1,7 +1,7 @@
 import { Link } from '@inertiajs/react';
 
 import { Icon } from '@/components/Icon';
-import { cellLabel, cellTone, siteCellState } from '@/components/ServerRack';
+import { cellLabel, cellTone, siteCellState } from '@/lib/siteState';
 import { StatusMark } from '@/components/StatusLed';
 import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
@@ -68,7 +68,7 @@ export function Topology({
                     <span
                         className={cn('text-[12px]', database.unreachable_since ? 'text-danger-fg' : 'text-fg-muted')}
                     >
-                        {database.unreachable_since ? 'Unreachable' : plural(links.length, 'database')}
+                        {database.unreachable_since ? 'Does not answer' : plural(links.length, 'database')}
                     </span>
                 </span>
             </div>

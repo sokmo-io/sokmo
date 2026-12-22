@@ -461,11 +461,11 @@
     --s-success-emphasis: #2f9467;
     --s-success-muted: rgb(43 148 100 / 0.1);
     --s-success-line: rgb(43 148 100 / 0.32);
-    --s-attention-fg: #8f5d00;
+    --s-attention-fg: #835500;
     --s-attention-emphasis: #b07b12;
     --s-attention-muted: rgb(176 123 18 / 0.11);
     --s-attention-line: rgb(176 123 18 / 0.35);
-    --s-danger-fg: #c4323a;
+    --s-danger-fg: #b52b33;
     --s-danger-emphasis: #d4434a;
     --s-danger-muted: rgb(212 67 74 / 0.09);
     --s-danger-line: rgb(212 67 74 / 0.35);
@@ -1284,6 +1284,28 @@
     .ui-cell[data-state='warn']::after {
         width: 56%;
         height: max(2px, 14%);
+    }
+    /* Its last deploy failed: a cross. */
+    .ui-cell[data-state='failed'] {
+        background: var(--color-cell-warn);
+    }
+    .ui-cell[data-state='failed']::after {
+        width: 58%;
+        height: 58%;
+        clip-path: polygon(
+            15% 0,
+            50% 35%,
+            85% 0,
+            100% 15%,
+            65% 50%,
+            100% 85%,
+            85% 100%,
+            50% 65%,
+            15% 100%,
+            0 85%,
+            35% 50%,
+            0 15%
+        );
     }
     /* Deploying: a half disc. */
     .ui-cell[data-state='info'] {

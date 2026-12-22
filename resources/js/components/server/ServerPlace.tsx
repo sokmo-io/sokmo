@@ -14,13 +14,13 @@ export function ServerPlace({
     page: ServerShowPageProps;
     back: ComponentProps<typeof PlaceMenu>['back'] | null;
 }) {
-    const { server, sites, disk, tab } = page;
+    const { server, sites, disk, reading, tab } = page;
     const switcher = useServerSwitcher(server, tab && tab !== 'overview' ? `/${tab}` : '');
     return (
         <PlaceMenu
             kind="This server"
             name={server.name}
-            look={serverAnswer(server, sites, disk).look}
+            look={serverAnswer(server, sites, disk, reading).look}
             back={back ?? { href: '/servers', label: 'Servers' }}
             switcher={switcher}
             items={serverParts(page).map(({ tab: part, ...item }) => ({

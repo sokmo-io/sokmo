@@ -1,26 +1,26 @@
 import { Link, router, usePage } from '@inertiajs/react';
 import { useState } from 'react';
 
-import { ConfirmButton, RestartPostgresButton } from '@/components/Actions';
+import { ConfirmButton } from '@/components/Actions';
 import { Badge } from '@/components/Badge';
 import { Card, CardHeader } from '@/components/Card';
 import { Banner, FormAlert } from '@/components/FormAlert';
-import { RuntimeChip } from '@/components/icons/Chips';
-import { OldFilesSummary, RestartOldFiles, UpdatesSummary } from '@/components/ServerUpdates';
+import { UpdatesSummary } from '@/components/ServerUpdates';
 import { StatusChip } from '@/components/SettingsNav';
 import { StatusMark } from '@/components/StatusLed';
 import { Time } from '@/components/Time';
 import { visitToast } from '@/components/Toast';
 import { Unknown } from '@/components/Unknown';
 import { useLivePoll } from '@/hooks/useLivePoll';
-import { formatDuration, plural } from '@/lib/format';
+import { plural } from '@/lib/format';
+import { tabHref } from '@/lib/serverParts';
+import { isStale } from '@/lib/serverState';
 import type { ServerDetail, SiteUnit } from '@/types/models';
 import type { ServerShowPageProps } from '@/types/pages';
 
 import { InfoRow } from './bits';
-import { FixButton, type FixKind } from './FixDialog';
-import { isStale } from './Health';
-import { tabHref } from '@/lib/serverParts';
+import { FixButton, siteNames, type FixKind } from './FixDialog';
+import { RestartRow } from './RestartRow';
 
 /** What waits, what a restart is needed for, and what restarts by itself. */
 export function Updates({
@@ -33,13 +33,31 @@ export function Updates({
 }) {
     const { server, sites, updates: waiting, can_manage: manage } = page;
     const m = page.snapshot ?? page.metrics?.latest;
-    const siteCount = sites.length;
-    const packages = m?.reboot_required_packages ?? [];
+    const silent = Boolean(server.unreachable_since);
     // All on one page, the overview has said it.
     const errors = page.snapshot?.errors ?? [];
-    const { security_updates_pending: security, updates_pending: updates, services_need_restart: restarts } = m ?? {};
+    const { security_updates_pending: security, updates_pending: updates } = m ?? {};
     useLivePoll(page.tab === 'updates' && !server.switching_agent, 60_000, ['snapshot', 'updates'], 'pause');
     const stale = m ? isStale(m.captured_at) : false;
+    // A source that cannot be read says its own date below.
+    const looked = (!stale && waiting?.state !== 'unknown' && waiting?.looked_at) || m?.captured_at;
+    const errorBag = usePage().props.errors as Record<string, string | undefined> | undefined;
+    const [busy, setBusy] = useState(false);
+    /** The last change reports in its toast, so its error is not repeated here. */
+    const [toasted, setToasted] = useState(false);
+    const enrolled = !silent && server.ssh_user === 'sokmo' && !server.public_key && !server.switching_agent;
+    function apply(operation: 'enable_reboots' | 'restart_postgres') {
+        setToasted(false);
+        router.post(
+            `/servers/${server.id}/maintenance`,
+            { operation },
+            {
+                preserveScroll: true,
+                onStart: () => setBusy(true),
+                onFinish: () => setBusy(false),
+            },
+        );
+    }
     return (
         <>
             <Card as="section" aria-labelledby="system-title">
@@ -48,10 +66,9 @@ export function Updates({
                     title="Updates and restarts"
                     icon="system"
                     description={
-                        m &&
-                        (stale || !waiting) && (
+                        looked && (
                             <Time
-                                at={m.captured_at}
+                                at={looked}
                                 prefix={stale ? 'last looked ' : 'looked '}
                                 className={stale ? 'font-medium text-attention-fg' : undefined}
                             />
@@ -61,14 +78,35 @@ export function Updates({
                 <dl className="flex flex-col divide-y divide-line-muted border-t border-line">
                     <InfoRow
                         label="Updates"
+                        tall
                         action={
-                            onFix && (waiting && waiting.reason !== 'agent' ? waiting.waiting.length : updates) ? (
-                                <FixButton onClick={() => onFix('updates')}>Install now…</FixButton>
+                            onFix &&
+                            !silent &&
+                            (waiting && waiting.reason !== 'agent' ? waiting.waiting.length : updates) ? (
+                                <FixButton onClick={() => onFix('updates')}>Get the install command…</FixButton>
                             ) : undefined
                         }
                     >
                         {waiting ? (
-                            <UpdatesSummary updates={waiting} security={security} />
+                            <UpdatesSummary
+                                updates={waiting}
+                                security={security}
+                                agent={
+                                    server.ssh_user === 'sokmo' ? (
+                                        'Sokmo updates the agent on this server by itself, and then sees all of them.'
+                                    ) : (
+                                        <>
+                                            <Link
+                                                href={tabHref(server.id, 'access')}
+                                                className="tap-compact text-accent-fg hover:underline"
+                                            >
+                                                Switch to the Sokmo agent
+                                            </Link>{' '}
+                                            to see all of them.
+                                        </>
+                                    )
+                                }
+                            />
                         ) : typeof updates !== 'number' ? (
                             <Unknown label="Not measured" />
                         ) : updates === 0 ? (
@@ -89,81 +127,12 @@ export function Updates({
                             </span>
                         )}
                     </InfoRow>
-                    <InfoRow
-                        label="Reboot"
-                        action={
-                            m?.reboot_required && onFix ? (
-                                <FixButton onClick={() => onFix('reboot')}>
-                                    Reboot…
-                                    {siteCount > 0 && (
-                                        <span className="font-normal text-fg-muted">
-                                            {' '}
-                                            ({plural(siteCount, 'site')} down ~{formatDuration(40000)})
-                                        </span>
-                                    )}
-                                </FixButton>
-                            ) : undefined
-                        }
-                    >
-                        {typeof m?.reboot_required !== 'boolean' ? (
-                            <Unknown label="Not measured" />
-                        ) : m?.reboot_required ? (
-                            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                                <Badge tone="warn">
-                                    <StatusMark tone="warn" pulse={false} />
-                                    Reboot needed
-                                </Badge>
-                                {typeof m?.uptime_seconds === 'number' && (
-                                    <span className="text-[12px] text-fg-muted">
-                                        running for {formatDuration(m.uptime_seconds * 1000)}
-                                    </span>
-                                )}
-                                {packages.length > 0 && (
-                                    <span className="font-mono text-[11.5px] text-fg-muted [overflow-wrap:anywhere]">
-                                        for {packages.slice(0, 3).join(', ')}
-                                        {packages.length > 3 ? ` and ${packages.length - 3} more` : ''}
-                                    </span>
-                                )}
-                            </span>
-                        ) : (
-                            <span className="text-fg-muted">
-                                Not needed
-                                {typeof m?.uptime_seconds === 'number' &&
-                                    ` · running for ${formatDuration(m.uptime_seconds * 1000)}`}
-                            </span>
-                        )}
-                    </InfoRow>
-                    {waiting && waiting.old_files.length > 0 && (
-                        <InfoRow
-                            label="Old files"
-                            action={
-                                onFix ? (
-                                    <RestartOldFiles
-                                        serverId={server.id}
-                                        serverName={server.name}
-                                        rows={waiting.old_files}
-                                    />
-                                ) : undefined
-                            }
-                        >
-                            <OldFilesSummary rows={waiting.old_files} />
-                        </InfoRow>
-                    )}
-                    {Boolean(restarts) && (!waiting || waiting.reason === 'agent') && (
-                        <InfoRow
-                            label="Services"
-                            action={
-                                onFix ? (
-                                    <FixButton onClick={() => onFix('services')}>Restart services…</FixButton>
-                                ) : undefined
-                            }
-                        >
-                            <Badge tone="warn">
-                                <StatusMark tone="warn" pulse={false} />
-                                {plural(restarts ?? 0, 'service')} on old files
-                            </Badge>
-                        </InfoRow>
-                    )}
+                    <RestartRow
+                        page={page}
+                        snapshot={m}
+                        onFix={onFix}
+                        postgres={manage && enrolled ? { busy, restart: () => apply('restart_postgres') } : undefined}
+                    />
                     {m?.kernel_running && (
                         <InfoRow label="Kernel">
                             <span className="font-mono text-[12px] text-fg-2 [overflow-wrap:anywhere]">
@@ -184,23 +153,46 @@ export function Updates({
                 </Banner>
             )}
 
-            <Maintenance
-                server={server}
-                canManage={manage}
-                sites={sites}
-                postgresOld={waiting?.old_files.some((row) => row.kind === 'postgresql')}
-            />
+            <FormAlert title="Couldn’t apply the change" messages={[toasted ? null : errorBag?.operation]} />
+            <Card>
+                <CardHeader icon="settings" title="Automatic restarts" />
+                <div className="divide-y divide-line border-t border-line px-4 text-ui text-fg">
+                    {server.tuning_error && (
+                        <Banner tone="warning" title="Some server settings need attention">
+                            <span className="block font-mono whitespace-pre-wrap [overflow-wrap:anywhere]">
+                                {server.tuning_error}
+                            </span>
+                            Review the listed settings with your server administrator. Sokmo retries every hour.
+                        </Banner>
+                    )}
+                    <NightRestart
+                        server={server}
+                        sites={sites}
+                        canChange={manage && enrolled}
+                        enrolled={enrolled}
+                        busy={busy}
+                        turnOn={() => apply('enable_reboots')}
+                        turnOff={() => {
+                            setToasted(true);
+                            setReboots(server, false, setBusy);
+                        }}
+                    />
+                    {!manage && (
+                        <p className="py-3 text-[12.5px] text-fg-muted">Only owners and admins can change this.</p>
+                    )}
+                </div>
+            </Card>
         </>
     );
 }
 
-/** Turning reboots off is harmless and easy to reverse, so it happens at once and offers Undo. */
+/** Turning restarts off is harmless and easy to reverse, so it happens at once and offers Undo. */
 function setReboots(server: ServerDetail, on: boolean, onBusy: (busy: boolean) => void, toast?: number) {
     const word = on ? 'on' : 'off';
     const report = visitToast({
         id: toast,
-        loading: `Turning automatic reboots ${word}…`,
-        failed: `Couldn’t turn automatic reboots ${word}. Try again.`,
+        loading: `Turning automatic restarts ${word}…`,
+        failed: `Couldn’t turn automatic restarts ${word}. Try again.`,
         action: on ? undefined : { label: 'Undo', onSelect: (id) => setReboots(server, true, onBusy, id) },
     });
     router.post(
@@ -221,130 +213,74 @@ function setReboots(server: ServerDetail, on: boolean, onBusy: (busy: boolean) =
     );
 }
 
-function Maintenance({
+function NightRestart({
     server,
-    canManage,
     sites,
-    postgresOld = false,
+    canChange,
+    enrolled,
+    busy,
+    turnOn,
+    turnOff,
 }: {
     server: ServerDetail;
-    canManage: boolean;
     sites: SiteUnit[];
-    /** PostgreSQL still runs files that an update replaced. */
-    postgresOld?: boolean;
+    canChange: boolean;
+    enrolled: boolean;
+    busy: boolean;
+    turnOn: () => void;
+    turnOff: () => void;
 }) {
-    const [busy, setBusy] = useState(false);
-    /** The last change reports in its toast, so its error is not repeated here. */
-    const [toasted, setToasted] = useState(false);
-    const errors = usePage().props.errors as Record<string, string | undefined> | undefined;
-    const enrolled = server.ssh_user === 'sokmo' && !server.public_key && !server.switching_agent;
-    function apply(operation: 'enable_reboots' | 'restart_postgres') {
-        router.post(
-            `/servers/${server.id}/maintenance`,
-            { operation },
-            {
-                preserveScroll: true,
-                onStart: () => setBusy(true),
-                onFinish: () => setBusy(false),
-            },
-        );
-    }
+    const on = server.reboot_window;
     return (
-        <Card>
-            <CardHeader icon="settings" title="Automatic restarts" />
-            <div className="divide-y divide-line border-t border-line px-4 text-ui text-fg">
-                {server.tuning_error && (
-                    <Banner tone="warning" title="Some server settings need attention">
-                        <span className="block font-mono whitespace-pre-wrap [overflow-wrap:anywhere]">
-                            {server.tuning_error}
-                        </span>
-                        Review the listed settings with your server administrator. Sokmo retries every hour.
-                    </Banner>
-                )}
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-2 py-3">
-                    <div className="min-w-0 flex-[1_1_180px]">
-                        <p className="flex flex-wrap items-center gap-2 font-medium">
-                            Automatic reboots
-                            <StatusChip tone={server.reboot_window ? 'ok' : 'muted'}>
-                                {server.reboot_window ? 'On' : 'Off'}
-                            </StatusChip>
-                        </p>
-                        <p className="mt-1 text-xs text-fg-muted">
-                            {enrolled ? (
-                                server.reboot_window ? (
-                                    'At 03:30 server time when security updates require a restart.'
-                                ) : (
-                                    'Restart the server yourself after updates that need it, or let Ubuntu do it at 03:30 server time.'
-                                )
-                            ) : (
-                                <>
-                                    Available after{' '}
-                                    <Link
-                                        href={tabHref(server.id, 'access')}
-                                        className="tap-compact text-accent-fg hover:underline"
-                                    >
-                                        switching to the Sokmo agent
-                                    </Link>
-                                    .
-                                </>
-                            )}
-                        </p>
-                    </div>
-                    {canManage && enrolled && (
-                        <ConfirmButton
-                            immediate={server.reboot_window}
-                            question={`Turn on automatic reboots for ${server.name}?`}
-                            description={
-                                <>
-                                    Ubuntu may restart at 03:30 server time after a kernel or security update.
-                                    {sites.length > 0 && (
-                                        <p className="mt-2 [overflow-wrap:anywhere]">
-                                            Briefly offline ·{' '}
-                                            {sites.map((site) => `${site.name} (${site.domain})`).join(', ')}
-                                        </p>
-                                    )}
-                                </>
-                            }
-                            confirmLabel="Turn on"
-                            busy={busy}
-                            onConfirm={() => {
-                                setToasted(server.reboot_window);
-                                if (server.reboot_window) setReboots(server, false, setBusy);
-                                else apply('enable_reboots');
-                            }}
-                            srLabel="automatic reboots"
-                        >
-                            {server.reboot_window ? 'Turn off' : 'Turn on'}
-                        </ConfirmButton>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 py-3">
+            <div className="min-w-0 flex-[1_1_180px]">
+                <p className="flex flex-wrap items-center gap-2 font-medium">
+                    Restart the server at night
+                    <StatusChip tone={on ? 'ok' : 'muted'}>{on ? 'On' : 'Off'}</StatusChip>
+                </p>
+                <p className="mt-1 max-w-[68ch] text-xs text-pretty text-fg-muted">
+                    {server.unreachable_since ? (
+                        'You can change this once the server answers again.'
+                    ) : !enrolled ? (
+                        <>
+                            Available after{' '}
+                            <Link
+                                href={tabHref(server.id, 'access')}
+                                className="tap-compact text-accent-fg hover:underline"
+                            >
+                                switching to the Sokmo agent
+                            </Link>
+                            .
+                        </>
+                    ) : on ? (
+                        'At 03:30 server time, only when an update needs it.'
+                    ) : (
+                        'Off: restart the server yourself after updates that need it, or let Ubuntu do it at 03:30 server time.'
                     )}
-                </div>
-                {(server.postgres_restart_pending || postgresOld) && (
-                    <div className="flex flex-wrap items-center gap-3 py-3">
-                        <div className="flex-[1_1_180px]">
-                            <RuntimeChip runtime="postgresql" />
-                            <p className="mt-1 text-xs text-attention-fg">
-                                {server.postgres_restart_pending
-                                    ? 'Restart needed to apply database settings.'
-                                    : 'Restart needed to use the files of the last update.'}
-                            </p>
-                        </div>
-                        {enrolled && canManage && (
-                            <RestartPostgresButton
-                                serverName={server.name}
-                                busy={busy}
-                                onConfirm={() => {
-                                    setToasted(false);
-                                    apply('restart_postgres');
-                                }}
-                            />
-                        )}
-                    </div>
-                )}
-                {!canManage && (
-                    <p className="py-3 text-[12.5px] text-fg-muted">Only owners and admins can change these.</p>
-                )}
-                <FormAlert title="Couldn’t apply the change" messages={[toasted ? null : errors?.operation]} />
+                </p>
             </div>
-        </Card>
+            {canChange && (
+                <ConfirmButton
+                    immediate={on}
+                    question={`Turn on automatic restarts for ${server.name}?`}
+                    description={
+                        <>
+                            Ubuntu may restart the server at 03:30 server time after a kernel or security update.
+                            {sites.length > 0 && (
+                                <p className="mt-2 max-w-[68ch] [overflow-wrap:anywhere]">
+                                    Down for about 40 seconds: {siteNames(sites)}.
+                                </p>
+                            )}
+                        </>
+                    }
+                    confirmLabel="Turn on"
+                    busy={busy}
+                    onConfirm={on ? turnOff : turnOn}
+                    srLabel="automatic restarts"
+                >
+                    {on ? 'Turn off' : 'Turn on'}
+                </ConfirmButton>
+            )}
+        </div>
     );
 }

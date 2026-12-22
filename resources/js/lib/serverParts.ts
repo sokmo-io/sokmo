@@ -1,5 +1,6 @@
 import type { ServerShowPageProps, ServerTab } from '@/types/pages';
 
+import { updatesToDo } from './serverRestarts';
 import type { IconName } from './status';
 
 /** A number beside a part of a place. Only for what somebody has to look at. */
@@ -33,21 +34,21 @@ const names: Record<ServerTab, [label: string, icon: IconName]> = {
 
 export const partLabel = (tab: ServerTab) => names[tab][0];
 
-type Facts = Pick<ServerShowPageProps, 'server' | 'sites' | 'tab' | 'updates' | 'panel_ip_missing'>;
+type Facts = Pick<ServerShowPageProps, 'server' | 'sites' | 'tab' | 'updates' | 'reading'>;
 
 /** The parts of a server's page, settings last. Each has an address of its own. */
-export function serverParts({ server, sites, tab, updates, panel_ip_missing }: Facts): ServerPart[] {
+export function serverParts({ server, sites, tab, updates, reading }: Facts): ServerPart[] {
     const counts: Partial<Record<ServerTab, PartCount>> = {
         sites: { value: sites.filter((site) => site.status === 'down').length, tone: 'bad', words: 'down' },
         access: {
-            value: [server.agent_error, server.agent_update_error, panel_ip_missing].filter(Boolean).length,
+            value: [server.agent_error, server.agent_update_error].filter(Boolean).length,
             tone: 'warn',
             words: 'to look at',
         },
         updates: {
-            value: updates?.waiting.filter((update) => update.kind !== 'other').length ?? 0,
+            value: updatesToDo({ server, updates, reading }),
             tone: 'warn',
-            words: 'waiting',
+            words: 'to do',
         },
     };
     return (['overview', 'sites', 'access', 'updates', 'settings'] as const)

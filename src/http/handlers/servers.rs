@@ -21,7 +21,7 @@ use crate::http::disk::DiskOutlook;
 use crate::http::handlers::projects::ProjectFilter;
 use crate::http::outages::OutageRow;
 use crate::http::resources::{
-    MetricsSnapshot, MetricsWeek, ProjectRef, ServerCard, ServerMetrics, SiteCard, SiteState,
+    MetricsSnapshot, MetricsWeek, ProjectRef, ServerCard, ServerMetrics, ServerReading, SiteCard, SiteState,
 };
 use crate::models::{
     AuditLog, ConnectToken, Droplet, DropletProblem, DropletState, POSTGRES_DEFAULT, POSTGRES_VERSIONS,
@@ -227,7 +227,7 @@ pub async fn index(
     let project = Project::chosen(team.id, filter.project).await?;
     let project_id = project.as_ref().map(|project| project.id);
     let changes = Changes::asked_by(&request);
-    let mut servers = Box::pin(ServerCard::load(team.id, Server::in_project(team.id, project_id))).await?;
+    let mut servers = Box::pin(ServerCard::with_marks(team.id, Server::in_project(team.id, project_id))).await?;
     head::merge(Head::new().title("Servers"));
     if servers.len() > CARDS_TO {
         for server in &mut servers {
@@ -464,11 +464,9 @@ pub async fn show(
     } else {
         None
     };
-    let snapshot = if tab == Some(ServerTab::Updates) {
-        MetricsSnapshot::latest(id).await?
-    } else {
-        None
-    };
+    let latest = MetricsSnapshot::latest(id).await?;
+    let reading = latest.as_ref().map(ServerReading::from);
+    let snapshot = latest.filter(|_| tab == Some(ServerTab::Updates));
     let disk = if server.status == ServerStatus::Ready {
         DiskOutlook::for_server(id).await?
     } else {
@@ -479,7 +477,6 @@ pub async fn show(
     } else {
         None
     };
-    let panel_ip_missing = config.panel_ip().is_none();
     let can_manage = user.can(ServerPolicy::provision, &server).await?;
 
     let token = if server.status != ServerStatus::Ready {
@@ -634,7 +631,9 @@ pub async fn show(
             if let Some(updates) = &updates {
                 updates,
             }
-            panel_ip_missing,
+            if let Some(reading) = &reading {
+                reading,
+            }
             can_manage,
             outage,
         },

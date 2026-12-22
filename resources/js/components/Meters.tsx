@@ -84,7 +84,7 @@ interface MiniMeterProps {
     /** A 14 px icon before the label (cpu, memory, disk). */
     icon?: IconName;
     percent: number | null | undefined;
-    /** The amount behind the figure: "1.4 / 1.9 GiB", "2 vCPU". */
+    /** The amount behind the figure: "1.4 / 1.9 GB", "2 vCPU". */
     amount?: string;
     className?: string;
 }

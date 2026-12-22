@@ -32,6 +32,8 @@ interface PageHeaderProps {
     backLink?: { href: string; label: string; scroll?: number };
     description?: ReactNode;
     actions?: ReactNode;
+    /** The ⋯ menu. On smaller screens it stands at the end of the title's row, else before the actions. */
+    menu?: ReactNode;
     /**
      * The page inside a place whose menu stands beside it on wide screens (PlaceMenu). There this is the
      * title, and the name, state, switcher and Back are in that menu.
@@ -140,6 +142,7 @@ export function PageHeader({
     backLink: ownBackLink,
     description,
     actions,
+    menu,
     badge,
     part,
     actionsClassName,
@@ -158,12 +161,14 @@ export function PageHeader({
     const compact = typeof title === 'string' && !badge;
     const long = typeof title === 'string' && title.length > 32;
     const inPlace = part !== undefined;
+    // On a phone the state then has a line of its own, so the buttons stay beside every name.
+    const buttons = Boolean(menu) || inPlace;
     const hasCrumbs = crumbs !== undefined && crumbs.length > 0;
     return (
         <header
             className={cn(
                 'flex flex-col gap-2 pb-1',
-                compact && !description && !actions && 'max-lg:sr-only',
+                compact && !description && !actions && !menu && 'max-lg:sr-only',
                 className,
             )}
         >
@@ -188,6 +193,7 @@ export function PageHeader({
                     >
                         <h1
                             className={cn(
+                                buttons && 'max-sm:flex-1',
                                 'min-w-0 font-semibold tracking-[-0.02em] text-balance text-fg [overflow-wrap:anywhere]',
                                 long
                                     ? 'text-[17px] leading-6 sm:text-[19px]'
@@ -203,10 +209,22 @@ export function PageHeader({
                                 title
                             )}
                         </h1>
-                        {inPlace ? <span className="contents lg:hidden">{badge}</span> : badge}
-                        {switcher && (
-                            <span className="ml-auto shrink-0 lg:hidden">
-                                <CrumbSwitcher {...switcher} />
+                        {buttons && badge ? (
+                            <span
+                                className={cn(
+                                    'max-sm:order-last max-sm:flex max-sm:basis-full sm:contents',
+                                    inPlace && 'lg:hidden',
+                                )}
+                            >
+                                {badge}
+                            </span>
+                        ) : (
+                            badge
+                        )}
+                        {(switcher || menu) && (
+                            <span className="ml-auto flex shrink-0 items-center gap-2 lg:hidden">
+                                {switcher && <CrumbSwitcher {...switcher} />}
+                                {menu}
                             </span>
                         )}
                     </div>
@@ -216,10 +234,17 @@ export function PageHeader({
                         </div>
                     )}
                 </div>
-                {actions && (
+                {(actions || menu) && (
                     <ActionBar
-                        className={cn('page-actions sm:ml-auto sm:w-auto', inPlace && 'lg:shrink-0', actionsClassName)}
+                        className={cn(
+                            'sm:ml-auto sm:w-auto',
+                            !inPlace && 'page-actions',
+                            inPlace && 'lg:shrink-0',
+                            !actions && 'max-lg:hidden',
+                            actionsClassName,
+                        )}
                     >
+                        {menu && <span className="contents max-lg:hidden">{menu}</span>}
                         {actions}
                     </ActionBar>
                 )}

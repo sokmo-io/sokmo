@@ -81,10 +81,13 @@ function reasonText(updates: ServerUpdates): string | null {
 export function UpdatesSummary({
     updates,
     security,
+    agent,
 }: {
     updates: ServerUpdates;
     /** What Ubuntu itself counts. The only number a server with an older agent has. */
     security?: number | null;
+    /** What gets a server with an older agent the one that says more. */
+    agent?: ReactNode;
 }) {
     if (updates.reason === 'agent') {
         return (
@@ -96,7 +99,7 @@ export function UpdatesSummary({
                 </span>
                 <Quiet>
                     {typeof security === 'number' && 'PHP and PostgreSQL are not in this number. '}
-                    To see all of them, the server needs sokmo-agent {updates.agent_needed}.
+                    {agent}
                 </Quiet>
             </span>
         );
@@ -109,7 +112,7 @@ export function UpdatesSummary({
             {updates.state === 'unknown' && (
                 <Badge tone="warn" className="justify-self-start">
                     <StatusMark tone="warn" pulse={false} />
-                    Not known
+                    {updates.waiting.length > 0 ? 'May be incomplete' : 'Not known'}
                 </Badge>
             )}
             {fixes.length > 0 && (
@@ -125,22 +128,14 @@ export function UpdatesSummary({
                 </span>
             )}
             {updates.state !== 'unknown' && fixes.length === 0 && (
-                <span className="text-fg-muted">
-                    {others ? 'No security update waits' : 'Up to date'}
-                    {updates.looked_at && (
-                        <>
-                            {' · '}
-                            <Time at={updates.looked_at} prefix="looked " />
-                        </>
-                    )}
-                </span>
+                <span className="text-fg-muted">{others ? 'No security update waits' : 'Up to date'}</span>
             )}
             {reason && <Quiet>{reason}</Quiet>}
             {fixes.length > 0 && updates.state !== 'unknown' && (
                 <Quiet>
                     The server installs {fixes.length === 1 ? 'it' : 'them'} by itself, within about a day.{' '}
-                    {fixes.some((update) => update.kind === 'kernel') && 'A new kernel works after a reboot. '}
-                    {updates.looked_at && <Time at={updates.looked_at} prefix="Looked " />}
+                    {fixes.some((update) => update.kind === 'kernel') &&
+                        'A new kernel works after a restart of the server.'}
                 </Quiet>
             )}
             {updates.sources.map((source) => (
@@ -156,7 +151,8 @@ export function UpdatesSummary({
     );
 }
 
-function Names({ rows }: { rows: OldFiles[] }) {
+/** Some of them by name, and how many more. */
+export function OldNames({ rows }: { rows: OldFiles[] }) {
     const shown = rows.length > NAMED + 1 ? rows.slice(0, NAMED) : rows;
     const more = rows.length - shown.length;
     return (
@@ -178,64 +174,17 @@ function Names({ rows }: { rows: OldFiles[] }) {
     );
 }
 
-function Group({ rows, children }: { rows: OldFiles[]; children: ReactNode }) {
-    if (rows.length === 0) {
-        return null;
-    }
-    return (
-        <span className="block text-fg-muted [overflow-wrap:anywhere]">
-            <Names rows={rows} /> {children}
-        </span>
-    );
-}
-
-/** The value of the "Old files" row: what started before an update and still uses the files from then. */
-export function OldFilesSummary({ rows }: { rows: OldFiles[] }) {
-    const of = (kind: OldFiles['kind']) => rows.filter((row) => row.kind === kind);
-    const olderPhp = of('php_site').filter((row) => row.php);
-    const php = of('php_site').filter((row) => !row.php);
-    const site = of('site');
-    const service = of('service').map((row) => ({ ...row, name: row.name.replace(/\.service$/, '') }));
-    const later = of('server');
-    const unknown = rows.filter((row) => !['php_site', 'site', 'service', 'server', 'postgresql'].includes(row.kind));
-    return (
-        <span className="grid gap-1">
-            <Group rows={olderPhp}>
-                still {pluralWord(olderPhp.length, 'runs', 'run')} the older PHP. Restart to load the new one.
-            </Group>
-            <Group rows={php}>
-                still {pluralWord(php.length, 'uses', 'use')} older system files. Restart to load the new ones.
-            </Group>
-            <Group rows={site}>
-                still {pluralWord(site.length, 'uses', 'use')} older system files. A deploy or a restart of the site
-                loads the new ones.
-            </Group>
-            {of('postgresql').length > 0 && (
-                <span className="block text-fg-muted">
-                    <span className="text-fg">PostgreSQL</span> still uses older files. Restart it below, at a quiet
-                    time.
-                </span>
-            )}
-            <Group rows={service}>
-                still {pluralWord(service.length, 'uses', 'use')} older files. Restart to load the new ones.
-            </Group>
-            <Group rows={unknown}>still {pluralWord(unknown.length, 'uses', 'use')} older files.</Group>
-            {later.length > 0 && (
-                <Quiet>{plural(later.length, 'system service')} will load new files at the next reboot.</Quiet>
-            )}
-        </span>
-    );
-}
-
 /** Reloads PHP sites and restarts services. Rust and Go sites and PostgreSQL are never part of it. */
 export function RestartOldFiles({
     serverId,
     serverName,
     rows,
+    children = 'Restart…',
 }: {
     serverId: string;
     serverName: string;
     rows: OldFiles[];
+    children?: ReactNode;
 }) {
     const [busy, setBusy] = useState(false);
     const sites = rows.filter((row) => row.kind === 'php_site').length;
@@ -269,7 +218,7 @@ export function RestartOldFiles({
                 )
             }
         >
-            Restart…
+            {children}
         </ConfirmButton>
     );
 }

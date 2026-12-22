@@ -1,8 +1,8 @@
 import type { Switcher } from '@/components/CrumbSwitcher';
 import { SearchStatus } from '@/components/SearchStatus';
 import { loadSearchIndex, useSearchIndex } from '@/lib/searchIndex';
+import { listedLook } from '@/lib/serverState';
 import { searchRows } from '@/lib/siteSearch';
-import { lookFor, serverStatus } from '@/lib/status';
 import type { PublicId } from '@/types/models';
 
 import { useFleetCounts } from './useFleetCounts';
@@ -31,8 +31,9 @@ export function useServerSwitcher(
         return (query.trim() ? found : [...near, ...far]).map((other, at) => ({
             label: other.name,
             hint: other.ip_address,
-            href: `/servers/${other.id}${tab}`,
-            tone: other.unreachable ? ('bad' as const) : lookFor(serverStatus, other.status).tone,
+            // Only its overview lists what a database server has.
+            href: `/servers/${other.id}${tab === '/sites' && other.role === 'database' ? '' : tab}`,
+            tone: listedLook(other).tone,
             current: other.id === server.id,
             group: headed ? (at < near.length ? 'In this project' : 'Other projects') : undefined,
         }));

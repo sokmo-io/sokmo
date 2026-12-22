@@ -9,14 +9,16 @@ import Show from '@/pages/Servers/Show';
 import type { ServerDetail, SiteUnit } from '@/types/models';
 import type { ServerShowPageProps, ServerTab } from '@/types/pages';
 
+import { FixDialog } from './FixDialog';
 import { ServerPlace } from './ServerPlace';
 
+const at = new Date().toISOString();
 const { member } = vi.hoisted(() => ({ member: { id: 'team', role: 'owner' } }));
 
 vi.mock('@inertiajs/react', async (original) => ({
     ...(await original<typeof import('@inertiajs/react')>()),
-    Link: ({ href, children, ...rest }: { href: string; children: ReactNode }) => (
-        <a href={href} aria-current={(rest as { 'aria-current'?: 'page' })['aria-current']}>
+    Link: ({ href, className, children, ...rest }: { href: string; className?: string; children: ReactNode }) => (
+        <a href={href} className={className} aria-current={(rest as { 'aria-current'?: 'page' })['aria-current']}>
             {children}
         </a>
     ),
@@ -138,7 +140,7 @@ it('keeps what only managers do away from the others', () => {
     const full = { used_percent: 95, almost_full: true };
     const overview = page('overview', 0, { can_manage: false, disk: full });
     expect(overview.textContent).toContain('The disk is 95% full');
-    expect(overview.textContent).not.toContain('See what fills it');
+    expect(overview.textContent).not.toContain('Get the disk usage command');
 });
 
 it.each([
@@ -155,4 +157,68 @@ it.each([
     if (to) expect(visit).toHaveBeenCalledExactlyOnceWith(to, { replace: true });
     else expect(visit).not.toHaveBeenCalled();
     act(() => root.unmount());
+});
+
+it('says that it cannot restart the server, gives the command, then what goes down', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    const sites = Array.from({ length: 48 }, (_, i) => site(i));
+    act(() =>
+        root.render(
+            <FixDialog kind="restart" onClose={() => {}} server="web" ssh="ssh root@203.0.113.8" sites={sites} />,
+        ),
+    );
+    expect(document.querySelector('dialog')!.textContent).toMatch(
+        /Restart web.*Sokmo can’t do this for you yet.*ssh root@203\.0\.113\.8 'sudo reboot'.*All 48 sites on it stop.*site-0, site-1, site-2, site-3, site-4 and 43 more\..*Copy the command/s,
+    );
+    act(() => root.unmount());
+});
+
+it('asks for a restart in every state but a silent one, and counts it', () => {
+    const reading = { at, reboot_required: true };
+    const down = page('overview', 1, { reading });
+    expect(down.querySelector('section[aria-labelledby="answer-title"]')?.textContent).toContain(
+        'It also needs a restart to use its last updates.',
+    );
+    expect(tabs(down).map((tab) => tab.textContent)).toContain('Updates1 to do');
+    const silent = page('overview', 1, {
+        reading,
+        server: { ...server, provider: 'digitalocean', unreachable_since: at },
+    });
+    expect(silent.textContent).toContain(
+        'Check first that it runs at DigitalOcean, and that its firewall lets Sokmo in on port 22.',
+    );
+    expect(silent.textContent).not.toMatch(/needs a restart|Remove server|1 to do/);
+    const updates = page('updates', 1, { reading, server: { ...server, unreachable_since: at } });
+    expect(updates.textContent).toMatch(/Needs a restart\s*Not known/);
+    expect(updates.textContent).not.toContain('Get the restart command');
+});
+
+it('has at most one solid button in its header, and only where it leads', () => {
+    const add = (box: Element) => box.querySelector('header a[href="/sites/create?server=one"]');
+    const healthy = { sites: [{ ...site(1) }], reading: { at } };
+    expect(add(page('overview', 0, healthy))?.className).toContain('bg-accent');
+    expect(add(page('overview', 1))?.className).not.toContain('bg-accent');
+    for (const tab of ['access', 'updates', 'settings'] as const) expect(add(page(tab, 1))).toBeNull();
+    // The facts belong to the overview.
+    expect(page('overview', 1).querySelector('header')?.textContent).toContain('203.0.113.8');
+    expect(page('access', 1).querySelector('header')?.textContent).not.toContain('203.0.113.8');
+});
+
+it('starts a setup that failed with why, and a retry that waits says for what', () => {
+    const box = page('overview', 0, {
+        tab: undefined,
+        server: {
+            ...server,
+            status: 'failed',
+            provision_step: 3,
+            provision_error: 'apt failed',
+            host_key_fingerprint: null,
+        },
+    });
+    const text = box.textContent ?? '';
+    expect(text.indexOf('Setup stopped')).toBeLessThan(text.indexOf('SSH host key'));
+    const retry = [...box.querySelectorAll('button')].find((button) => button.textContent?.startsWith('Retry'));
+    expect(retry?.disabled).toBe(true);
+    expect(box.querySelector('a[href="#host-key"]')?.textContent).toBe('verify the host key');
 });

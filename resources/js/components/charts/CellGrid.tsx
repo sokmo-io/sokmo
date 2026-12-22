@@ -3,19 +3,20 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type 
 
 import { useChangedKeys } from '@/hooks/useChanges';
 import { cn } from '@/lib/cn';
+import type { SiteCellState } from '@/lib/siteState';
 
 import { usePointTip } from './usePointTip';
 
 /*
  * The site health grid: one square per site, coloured by its state
- * (healthy a quiet green, slow amber with a bar, deploying blue with a half
+ * (healthy a quiet green, slow amber with a bar, a failed deploy amber with a cross, deploying blue with a half
  * disc, down red with a diamond, no data hollow). On a page's first visit
  * the cells fade in row by row; a ring leaves a cell once when its state
  * changes. Hover or focus shows the site; the arrow keys move
  * (one tab stop for the whole grid), Enter opens the site.
  */
 
-export type CellState = 'ok' | 'warn' | 'bad' | 'info' | 'off';
+export type CellState = SiteCellState;
 
 export interface Cell {
     id: number | string;

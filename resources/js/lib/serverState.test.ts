@@ -1,8 +1,8 @@
 import { expect, it } from 'vite-plus/test';
 
-import type { DiskOutlook, SiteUnit } from '@/types/models';
+import type { DiskOutlook, ServerReading, SiteUnit } from '@/types/models';
 
-import { serverAnswer } from './serverState';
+import { countSites, listedOf, serverAnswer, STALE_MS } from './serverState';
 
 const site = (name: string, changes: Partial<SiteUnit> = {}): SiteUnit => ({
     id: name,
@@ -15,6 +15,8 @@ const site = (name: string, changes: Partial<SiteUnit> = {}): SiteUnit => ({
 });
 const web = { name: 'web', open_alerts: [] as string[] };
 const fine: DiskOutlook = { used_percent: 40, almost_full: false };
+const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+const reading = (changes: Partial<ServerReading> = {}): ServerReading => ({ at: ago(60_000), ...changes });
 const look = (...facts: Parameters<typeof serverAnswer>) => {
     const { trouble, look, sentence } = serverAnswer(...facts);
     return [trouble, look.tone, look.label, sentence];
@@ -56,13 +58,51 @@ it('counts a site once, whatever is wrong with it', () => {
 });
 
 it('is quiet while all is well', () => {
-    expect(look(web, [site('shop')], fine, 41 * 86_400)).toEqual([
+    expect(look(web, [site('shop')], fine, reading({ uptime_seconds: 41 * 86_400 }))).toEqual([
         null,
         'ok',
         'Works',
         'Works well, for 41 days without a restart',
     ]);
-    expect(look(web, [site('shop', { status: 'waiting', response_ms: undefined })], fine, 60)[3]).toBe('Works well');
+    expect(look(web, [site('shop', { status: 'waiting', response_ms: undefined })], fine, reading())[3]).toBe(
+        'Works well',
+    );
     // No reading yet.
     expect(look(web, [], null)[2]).toBe('Ready');
+});
+
+it('says that the readings are old only when nothing else is wrong', () => {
+    const old = reading({ at: ago(46 * 60_000) });
+    expect(look(web, [site('shop')], fine, old)).toEqual([
+        'stale',
+        'warn',
+        'No new readings',
+        'No readings for 46 minutes',
+    ]);
+    expect(look(web, [], fine, reading({ at: ago(3 * 3_600_000) }))[3]).toBe('No readings for 3 hours');
+    expect(look(web, [], fine, reading({ at: ago(STALE_MS - 5_000) }))[0]).toBeNull();
+    expect(look(web, [site('shop', { status: 'down' })], fine, old)[0]).toBe('down');
+});
+
+it('gives a list the state of the page', () => {
+    const sites = [site('shop', { status: 'down' }), site('blog', { response_ms: 2000 })];
+    const cases: Array<[string, SiteUnit[], boolean, string]> = [
+        ['disk', sites, true, ago(0)],
+        ['down', sites, false, ago(0)],
+        ['look', sites.slice(1), false, ago(0)],
+        ['look', [site('api', { deploy_failed: true })], false, ago(0)],
+        ['stale', [site('api')], false, ago(STALE_MS + 60_000)],
+        ['ready', [site('api')], false, ago(0)],
+    ];
+    for (const [state, own, almost_full, at] of cases) {
+        const marks = { ...countSites(own), disk_almost_full: almost_full, measured_at: at };
+        expect(listedOf({ status: 'ready', marks })).toBe(state);
+        const page = serverAnswer(web, own, { used_percent: 40, almost_full }, reading({ at }));
+        expect(page.trouble === null, state).toBe(state === 'ready');
+    }
+    expect(listedOf({ status: 'ready', unreachable: true })).toBe('unreachable');
+    expect(listedOf({ status: 'failed' })).toBe('failed');
+    expect(listedOf({ status: 'provisioning', marks: { ...countSites(sites), disk_almost_full: false } })).toBe(
+        'provisioning',
+    );
 });

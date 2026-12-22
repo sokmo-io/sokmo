@@ -131,7 +131,7 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
         { name: 'server-create', path: '/servers/create' },
         { name: 'server-long', path: `/servers/${longServer}` },
         { name: 'server-sites', path: `/servers/${longServer}/sites` },
-        { name: 'server-access', path: `/servers/${longServer}/access`, props: { panel_ip_missing: true } },
+        { name: 'server-access', path: `/servers/${longServer}/access` },
         { name: 'server-updates', path: `/servers/${longServer}/updates` },
         {
             name: 'server-settings',
@@ -143,6 +143,16 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
             name: 'server-silent',
             path: `/servers/${longServer}`,
             props: { server: { unreachable_since: before, metrics_error: longText } },
+        },
+        {
+            name: 'server-stale',
+            path: `/servers/${longServer}`,
+            props: { sites: [], reading: { at: before, reboot_required: true } },
+        },
+        {
+            name: 'server-updates-silent',
+            path: `/servers/${longServer}/updates`,
+            props: { server: { unreachable_since: before } },
         },
         {
             name: 'server-disk',

@@ -31,6 +31,7 @@ import type {
     PublicId,
     ServerDetail,
     Runtime,
+    ServerReading,
     ServerRole,
     ServerStatus,
     ServerMetrics,
@@ -350,8 +351,8 @@ export interface ServerShowPageProps {
     /** What waits and what uses old files. Missing until the server is set up. */
     updates?: ServerUpdates | null;
     metric_limits?: { cpu: number; memory: number; disk: number };
-    /** SOKMO_PANEL_IP is not set, so fail2ban on the server may ban the panel itself. */
-    panel_ip_missing?: boolean;
+    /** Missing until the server has been measured once. */
+    reading?: ServerReading | null;
     /** Owners and admins change settings; when false, owner/admin-only actions are hidden. */
     can_manage: boolean;
 }
@@ -863,4 +864,6 @@ export interface PanelUpdates {
 export interface AboutPageProps {
     /** Null for everyone but the panel's owner. */
     updates?: PanelUpdates | null;
+    /** SOKMO_PANEL_IP is not set, so fail2ban on the servers may ban the panel itself. Only its owner hears of it. */
+    panel_ip_missing?: boolean;
 }
