@@ -30,6 +30,7 @@ import { CommandBox } from '@/components/CommandBox';
 import { PageHeader } from '@/components/PageHeader';
 import { RoleChip, RoleChoices } from '@/components/ServerRole';
 import { RackUnit, SetupBar, siteCell, siteRank } from '@/components/ServerRack';
+import { OldFilesSummary, RestartOldFiles, UpdatesSummary } from '@/components/ServerUpdates';
 import { StatusMark } from '@/components/StatusLed';
 import { Topology } from '@/components/Topology';
 import { visitToast } from '@/components/Toast';
@@ -59,7 +60,15 @@ import {
 } from '@/lib/format';
 import { FINGERPRINT_COMMAND, isHostKeyMismatch } from '@/lib/hostKey';
 import { lookFor, provisionLabels, serverStatus, type IconName, type Tone } from '@/lib/status';
-import type { FoundRootKey, MetricsPoint, ProvisionStep, ServerDetail, ServerMetrics, SiteUnit } from '@/types/models';
+import type {
+    FoundRootKey,
+    MetricsPoint,
+    ProvisionStep,
+    ServerDetail,
+    ServerMetrics,
+    ServerUpdates,
+    SiteUnit,
+} from '@/types/models';
 import type { ServerShowPageProps } from '@/types/pages';
 
 function connectionChecks(server: ServerDetail): ChecklistItem[] {
@@ -102,6 +111,7 @@ export default function ServersShow({
     databases = [],
     database_sizes,
     metrics,
+    updates,
     metric_limits,
     panel_ip_missing,
     can_manage,
@@ -198,7 +208,7 @@ export default function ServersShow({
         ['server', 'steps', 'sites', 'databases', 'fleet'],
     );
     // A server is measured every 5 minutes; a page that stays open shows each measurement within one.
-    useLivePoll(server.status === 'ready' && !server.switching_agent, 60_000, ['metrics'], 'pause');
+    useLivePoll(server.status === 'ready' && !server.switching_agent, 60_000, ['metrics', 'updates'], 'pause');
 
     function provision() {
         router.post(
@@ -849,6 +859,8 @@ export default function ServersShow({
             {(available || (ready && metrics)) && (
                 <Health
                     metrics={metrics}
+                    server={server}
+                    waiting={updates}
                     limits={metric_limits}
                     onFix={canManage ? setFix : undefined}
                     siteCount={sites.length}
@@ -857,7 +869,14 @@ export default function ServersShow({
             {ready && canManage && metric_limits && (
                 <AlertLimits key={server.id} id={server.id} limits={metric_limits} />
             )}
-            {ready && <Maintenance server={server} canManage={canManage} sites={sites} />}
+            {ready && (
+                <Maintenance
+                    server={server}
+                    canManage={canManage}
+                    sites={sites}
+                    postgresOld={updates?.old_files.some((row) => row.kind === 'postgresql')}
+                />
+            )}
 
             {sites.length > 0 && (
                 <Card as="section" aria-labelledby="sites-title">
@@ -983,17 +1002,7 @@ export default function ServersShow({
                 </Card>
             )}
 
-            {ready && (
-                <FixDialog
-                    kind={fix}
-                    onClose={() => setFix(null)}
-                    ssh={ssh}
-                    sites={sites}
-                    restarts={metrics?.latest.services_need_restart ?? 0}
-                    security={metrics?.latest.security_updates_pending ?? 0}
-                    updates={metrics?.latest.updates_pending ?? 0}
-                />
-            )}
+            {ready && <FixDialog kind={fix} onClose={() => setFix(null)} ssh={ssh} sites={sites} />}
         </>
     );
 }
@@ -1206,17 +1215,11 @@ function FixDialog({
     onClose,
     ssh,
     sites,
-    restarts,
-    security,
-    updates,
 }: {
     kind: FixKind | null;
     onClose: () => void;
     ssh: string;
     sites: SiteUnit[];
-    restarts: number;
-    security: number;
-    updates: number;
 }) {
     const remote =
         kind === 'reboot'
@@ -1229,8 +1232,8 @@ function FixDialog({
         kind === 'reboot'
             ? 'Reboot this server?'
             : kind === 'updates'
-              ? `Apply ${plural(updates, 'update')}?`
-              : `Restart ${plural(restarts, 'service')}?`;
+              ? 'Install updates now?'
+              : 'Restart services on old files?';
     const consequence =
         kind === 'reboot'
             ? sites.length === 0
@@ -1239,8 +1242,8 @@ function FixDialog({
                   ? 'The site on it stops answering for about 40 seconds while the server restarts.'
                   : `All ${plural(sites.length, 'site')} on it stop answering for about 40 seconds while the server restarts.`
             : kind === 'updates'
-              ? `Installs every waiting package${security > 0 ? `, ${plural(security, 'security fix', 'security fixes')} among them` : ''}. Services that use an updated library may restart for a second, and a new kernel needs a reboot after.`
-              : 'Restarts the services still running old copies of updated libraries. Requests they are handling can fail for a moment.';
+              ? 'Installs every waiting package, also those the server leaves to you. Services that use an updated library may restart for a second, and a new kernel needs a reboot after.'
+              : 'Restarts services that still run old copies of updated libraries. Requests they are handling can fail for a moment. Sites and PostgreSQL stay as they are: deploy a site to renew it.';
 
     return (
         <Dialog open={kind !== null} onClose={onClose} title={title} description={consequence}>
@@ -1416,11 +1419,15 @@ function AlertLimits({ id, limits }: { id: string; limits: NonNullable<ServerSho
  */
 function Health({
     metrics,
+    server,
+    waiting,
     limits,
     onFix,
     siteCount,
 }: {
     metrics?: ServerMetrics | null;
+    server: ServerDetail;
+    waiting?: ServerUpdates | null;
     limits?: ServerShowPageProps['metric_limits'];
     /** Opens the command dialog for a fix; missing when the viewer can't act on the server. */
     onFix?: (kind: FixKind) => void;
@@ -1659,16 +1666,14 @@ function Health({
                     <InfoRow
                         label="Updates"
                         action={
-                            updates && onFix ? (
-                                <FixButton onClick={() => onFix('updates')}>
-                                    {security
-                                        ? `Apply ${plural(security, 'security update')}`
-                                        : `Apply ${plural(updates, 'update')}`}
-                                </FixButton>
+                            onFix && (waiting && waiting.reason !== 'agent' ? waiting.waiting.length : updates) ? (
+                                <FixButton onClick={() => onFix('updates')}>Install now…</FixButton>
                             ) : undefined
                         }
                     >
-                        {typeof updates !== 'number' ? (
+                        {waiting ? (
+                            <UpdatesSummary updates={waiting} security={security} />
+                        ) : typeof updates !== 'number' ? (
                             <Unknown label="Not measured" />
                         ) : updates === 0 ? (
                             <span className="text-fg-muted">No updates waiting</span>
@@ -1688,20 +1693,34 @@ function Health({
                             </span>
                         )}
                     </InfoRow>
-                    {Boolean(restarts) && (
+                    {waiting && waiting.old_files.length > 0 && (
+                        <InfoRow
+                            label="Old files"
+                            action={
+                                onFix ? (
+                                    <RestartOldFiles
+                                        serverId={server.id}
+                                        serverName={server.name}
+                                        rows={waiting.old_files}
+                                    />
+                                ) : undefined
+                            }
+                        >
+                            <OldFilesSummary rows={waiting.old_files} />
+                        </InfoRow>
+                    )}
+                    {Boolean(restarts) && (!waiting || waiting.reason === 'agent') && (
                         <InfoRow
                             label="Services"
                             action={
                                 onFix ? (
-                                    <FixButton onClick={() => onFix('services')}>
-                                        Restart {plural(restarts ?? 0, 'service')}
-                                    </FixButton>
+                                    <FixButton onClick={() => onFix('services')}>Restart services…</FixButton>
                                 ) : undefined
                             }
                         >
                             <Badge tone="warn">
                                 <StatusMark tone="warn" pulse={false} />
-                                {plural(restarts ?? 0, 'service')} to restart
+                                {plural(restarts ?? 0, 'service')} on old files
                             </Badge>
                         </InfoRow>
                     )}
@@ -1954,7 +1973,18 @@ function setReboots(server: ServerDetail, on: boolean, onBusy: (busy: boolean) =
     );
 }
 
-function Maintenance({ server, canManage, sites }: { server: ServerDetail; canManage: boolean; sites: SiteUnit[] }) {
+function Maintenance({
+    server,
+    canManage,
+    sites,
+    postgresOld = false,
+}: {
+    server: ServerDetail;
+    canManage: boolean;
+    sites: SiteUnit[];
+    /** PostgreSQL still runs files that an update replaced. */
+    postgresOld?: boolean;
+}) {
     const [busy, setBusy] = useState(false);
     /** The last change reports in its toast, so its error is not repeated here. */
     const [toasted, setToasted] = useState(false);
@@ -2027,11 +2057,15 @@ function Maintenance({ server, canManage, sites }: { server: ServerDetail; canMa
                         </ConfirmButton>
                     )}
                 </div>
-                {server.postgres_restart_pending && (
+                {(server.postgres_restart_pending || postgresOld) && (
                     <div className="flex flex-wrap items-center gap-3 py-3">
                         <div className="flex-[1_1_180px]">
                             <RuntimeChip runtime="postgresql" />
-                            <p className="mt-1 text-xs text-attention-fg">Restart needed to apply database settings.</p>
+                            <p className="mt-1 text-xs text-attention-fg">
+                                {server.postgres_restart_pending
+                                    ? 'Restart needed to apply database settings.'
+                                    : 'Restart needed to use the files of the last update.'}
+                            </p>
                         </div>
                         {enrolled && canManage && (
                             <RestartPostgresButton

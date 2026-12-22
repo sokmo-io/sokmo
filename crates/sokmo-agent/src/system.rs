@@ -123,7 +123,7 @@ fn root_dir(path: &str) -> Result<()> {
 
 /// Site operations take both locks. Configure takes only this one because the
 /// bootstrap holds the main lock across apt and its postinst.
-pub fn configure_lock() -> Result<fs::File> {
+pub fn configure_lock() -> Result<crate::host::Lock> {
     crate::host::lock("/run/sokmo-configure.lock")
 }
 
@@ -497,6 +497,7 @@ fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<re
         ),
     );
     report.step("PHP source", crate::php::configure(host));
+    report.step("updates", crate::updates::configure(host));
     if role.needs("caddy") {
         report.step("Caddy", tune_caddy(host));
         report.step(

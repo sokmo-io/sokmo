@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::RemoteCommand;
 use crate::agent::HELPER;
+use crate::known::Known;
 
 /// A PHP version Sokmo installs. It becomes part of package, unit and file names, so nothing else
 /// parses.
@@ -41,6 +42,41 @@ impl PhpVersion {
         }
     }
 
+    /// The one version to choose for a new site: the newest that Laravel and all of
+    /// [`PhpVersion::packages`] support, from 3 months after its release.
+    pub const SUGGESTED: Self = Self::V8_5;
+
+    /// Its dates, from <https://www.php.net/releases/states.php>.
+    pub fn support(self) -> PhpSupport {
+        let (released, active_until, security_until) = match self {
+            Self::V8_3 => ((2023, 11, 23), (2025, 12, 31), (2027, 12, 31)),
+            Self::V8_4 => ((2024, 11, 21), (2026, 12, 31), (2028, 12, 31)),
+            Self::V8_5 => ((2025, 11, 20), (2027, 12, 31), (2029, 12, 31)),
+            Self::V8_6 => ((2026, 11, 19), (2028, 12, 31), (2030, 12, 31)),
+        };
+        PhpSupport {
+            released,
+            active_until,
+            security_until,
+        }
+    }
+
+    /// What to tell a person about it on `today`, by the UTC calendar.
+    pub fn state(self, today: Day) -> PhpState {
+        let support = self.support();
+        if today > support.security_until {
+            PhpState::Ended
+        } else if today > support.active_until {
+            PhpState::SecurityOnly
+        } else if self == Self::SUGGESTED {
+            PhpState::Suggested
+        } else if self > Self::SUGGESTED {
+            PhpState::New
+        } else {
+            PhpState::Supported
+        }
+    }
+
     /// What a Laravel app needs: PHP-FPM, the command line and the usual extensions.
     pub fn packages(self) -> Vec<String> {
         let mut names = vec![
@@ -53,6 +89,36 @@ impl PhpVersion {
         }
         names.iter().map(|name| format!("php{self}-{name}")).collect()
     }
+}
+
+/// Year, month and day.
+pub type Day = (u16, u8, u8);
+
+/// How long php.net repairs a PHP version. Each "until" day is the last one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PhpSupport {
+    /// The day of its first stable release.
+    pub released: Day,
+    /// Until then it gets repairs of all kinds.
+    pub active_until: Day,
+    /// Until then it gets security fixes.
+    pub security_until: Day,
+}
+
+/// Where a PHP version is in its life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PhpState {
+    /// Newer than the suggested one. Some extensions may not support it yet.
+    New,
+    /// The one to choose for a new site.
+    Suggested,
+    /// Gets all repairs.
+    Supported,
+    /// Gets security fixes only.
+    SecurityOnly,
+    /// Gets nothing any more. Not for new sites.
+    Ended,
 }
 
 impl fmt::Display for PhpVersion {
@@ -81,7 +147,8 @@ impl FromStr for PhpVersion {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhpStatus {
     /// Every version with at least one installed package, oldest first.
-    pub versions: Vec<InstalledPhp>,
+    /// A version this Sokmo does not know is left out and counted.
+    pub versions: Known<InstalledPhp>,
 }
 
 /// A PHP version on a server.
@@ -150,6 +217,36 @@ mod tests {
     }
 
     #[test]
+    fn a_version_from_the_future_is_skipped_and_counted() {
+        let status = PhpStatus::parse(
+            r#"{"versions":[
+                {"version":"8.5","release":"8.5.31","ready":true,"sites":[7],"in_use":true,"mood":"good"},
+                {"version":"8.7","release":"8.7.0","ready":true,"sites":[8],"in_use":true}
+            ],"era":"later"}"#,
+        )
+        .unwrap();
+        assert_eq!(status.versions.len(), 1);
+        assert_eq!(status.versions[0].version, PhpVersion::V8_5);
+        assert_eq!(status.versions.skipped(), 1);
+    }
+
+    #[test]
+    fn a_version_has_one_state_on_every_day() {
+        let states = |today| PhpVersion::ALL.map(|version| version.state(today));
+        use PhpState::{Ended, New, SecurityOnly, Suggested, Supported};
+        assert_eq!(states((2026, 12, 22)), [SecurityOnly, Supported, Suggested, New]);
+        assert_eq!(states((2026, 12, 31))[1], Supported);
+        assert_eq!(states((2027, 1, 1))[1], SecurityOnly);
+        assert_eq!(states((2027, 12, 31))[0], SecurityOnly);
+        assert_eq!(states((2028, 1, 1)), [Ended, SecurityOnly, SecurityOnly, New]);
+        for version in PhpVersion::ALL {
+            let support = version.support();
+            assert!(support.released < support.active_until && support.active_until < support.security_until);
+        }
+        assert!(PhpVersion::ALL.is_sorted_by_key(|version| version.support().released));
+    }
+
+    #[test]
     fn a_status_survives_the_trip() {
         let status = PhpStatus {
             versions: vec![InstalledPhp {
@@ -158,7 +255,8 @@ mod tests {
                 ready: true,
                 sites: vec![7],
                 in_use: true,
-            }],
+            }]
+            .into(),
         };
         let text = serde_json::to_string(&status).unwrap();
         assert_eq!(PhpStatus::parse(&format!("{text}\n")), Some(status));

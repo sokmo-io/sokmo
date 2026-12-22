@@ -1,10 +1,8 @@
 //! PHP versions beside each other, from packages.sury.org.
 //!
 //! Only a job adds or removes packages (see [`crate::jobs`]). Updates come through
-//! unattended-upgrades. After each of them an apt hook calls `refresh`, because a running site
-//! keeps the old PHP until it is reloaded.
+//! unattended-upgrades, and [`crate::updates`] then gives them to the running sites.
 
-use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
@@ -39,14 +37,12 @@ Pin: origin packages.sury.org
 Pin-Priority: -1
 ";
 
-/// The hook starts a unit and does not wait for it, so no failure or delay reaches apt or dpkg.
 const APT_PATH: &str = "/etc/apt/apt.conf.d/54sokmo-php";
 const APT: &str = r#"// Managed by the sokmo-agent package.
 Unattended-Upgrade::Origins-Pattern { "origin=deb.sury.org,codename=${distro_codename}"; };
-DPkg::Post-Invoke { "if [ -x /usr/sbin/sokmo-agent ]; then /usr/bin/systemd-run --quiet --no-block --collect /usr/sbin/sokmo-agent php refresh </dev/null >/dev/null 2>&1 || true; fi"; };
 "#;
 
-const APT_GET: &str = "/usr/bin/apt-get";
+pub const APT_GET: &str = "/usr/bin/apt-get";
 const UNITS: &str = "/etc/systemd/system";
 
 /// Closes a PHP site's folders to Caddy. From Ubuntu; it is not always there.
@@ -64,11 +60,6 @@ pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
             };
             println!("{}", serde_json::to_string(&php.status(&records)?)?);
             Ok(())
-        }
-        ["refresh"] => {
-            let _lock = host::lock("/run/sokmo-php.lock")?;
-            wait_for_dpkg("/var/lib/dpkg/lock-frontend")?;
-            php.refresh()
         }
         _ => bail!("Unknown operation"),
     }
@@ -220,45 +211,12 @@ impl<'a, H: Host> Php<'a, H> {
                     .and_then(|package| Some(package.release.split(['-', '+', '~']).next()?.into())),
                 ready: self.has_all(version, &installed)?,
                 sites: sites(records, &units)?,
-                in_use: !units.is_empty() || processes.iter().any(|process| process.version == version),
+                in_use: !units.is_empty() || processes.contains(&version),
             });
         }
-        Ok(PhpStatus { versions })
-    }
-
-    /// Reloads sites and restarts workers that still run replaced files.
-    fn refresh(&self) -> Result<()> {
-        let mut units: BTreeMap<String, Vec<Process>> = BTreeMap::new();
-        for process in self.processes()?.into_iter().filter(|process| process.stale) {
-            if let Some(unit) = self.site_unit(process.pid) {
-                units.entry(unit).or_default().push(process);
-            }
-        }
-        let mut failed = Vec::new();
-        for (unit, processes) in units {
-            // A reload replaces the main process. Its old children finish their requests and end.
-            let main = self
-                .host
-                .exec(SYSTEMCTL, &["show", "--property=MainPID", "--value", &unit])?;
-            let Some(process) = processes.iter().find(|process| main.trim() == process.pid.to_string()) else {
-                continue;
-            };
-            let result = if unit.ends_with("-web.service") {
-                self.host.exec(SYSTEMCTL, &["reload", &unit])
-            } else if unit.contains("-worker@") {
-                // It first finishes its job, which can take minutes.
-                self.host.exec(SYSTEMCTL, &["--no-block", "restart", &unit])
-            } else {
-                // The scheduler's next run is a new process.
-                continue;
-            };
-            match result {
-                Ok(_) => println!("{unit}: PHP {} was updated", process.version),
-                Err(error) => failed.push(format!("{unit}: {error:#}")),
-            }
-        }
-        ensure!(failed.is_empty(), "Still on the old PHP: {}", failed.join("; "));
-        Ok(())
+        Ok(PhpStatus {
+            versions: versions.into(),
+        })
     }
 
     fn complete(&self, version: PhpVersion) -> Result<bool> {
@@ -281,7 +239,7 @@ impl<'a, H: Host> Php<'a, H> {
     }
 
     /// Lets a site use the version. No removal can start before the returned lock is dropped.
-    pub fn reserve(&self, version: PhpVersion) -> Result<File> {
+    pub fn reserve(&self, version: PhpVersion) -> Result<host::Lock> {
         // A removal takes minutes, and whoever applies the site waits for an answer.
         let lock = host::try_lock(self.host.php_lock())?
             .context("A PHP version is being removed from this server. Try again in a few minutes")?;
@@ -337,7 +295,7 @@ impl<'a, H: Host> Php<'a, H> {
     }
 
     fn in_use(&self, version: PhpVersion) -> Result<bool> {
-        Ok(!self.units(version)?.is_empty() || self.processes()?.iter().any(|process| process.version == version))
+        Ok(!self.units(version)?.is_empty() || self.processes()?.contains(&version))
     }
 
     /// Unit files that name the version, also of stopped services, and registered sites: the units of
@@ -354,31 +312,34 @@ impl<'a, H: Host> Php<'a, H> {
         Ok(found.lines().map(String::from).collect())
     }
 
-    fn processes(&self) -> Result<Vec<Process>> {
+    /// The versions that a running process uses.
+    fn processes(&self) -> Result<Vec<PhpVersion>> {
         let mut processes = Vec::new();
         for entry in fs::read_dir(&self.proc)? {
             let entry = entry?;
-            let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse().ok()) else {
+            if entry
+                .file_name()
+                .to_str()
+                .is_none_or(|name| name.parse::<u32>().is_err())
+            {
                 continue;
-            };
+            }
             // It can end at any moment, and a kernel thread has no files.
             if let Ok(maps) = fs::read(entry.path().join("maps"))
-                && let Some(process) = Process::read(pid, &String::from_utf8_lossy(&maps))
+                && let Some(version) = running(&String::from_utf8_lossy(&maps))
             {
-                processes.push(process);
+                processes.push(version);
             }
         }
         Ok(processes)
     }
 
-    /// The site service a process belongs to. Only root can place a process in this slice.
-    fn site_unit(&self, pid: u32) -> Option<String> {
-        let group = fs::read_to_string(self.proc.join(pid.to_string()).join("cgroup")).ok()?;
-        let (_, unit) = group.trim_end().rsplit_once("/sokmo-sites.slice/")?;
-        (unit.ends_with(".service") && !unit.contains('/')).then(|| unit.into())
+    fn apt_get(&self, args: &[&str]) -> Result<bool> {
+        Ok(self.apt_errors(args)?.0)
     }
 
-    fn apt_get(&self, args: &[&str]) -> Result<bool> {
+    /// Whether apt-get ended well, and its errors in English.
+    pub fn apt_errors(&self, args: &[&str]) -> Result<(bool, String)> {
         let mut all = vec![
             "-q",
             "-o",
@@ -394,13 +355,13 @@ impl<'a, H: Host> Php<'a, H> {
 
     /// Whether it ended well. Waits while another program, such as unattended-upgrades, holds a
     /// lock: apt itself waits only for one of its three.
-    fn apt(&self, program: &str, args: &[&str]) -> Result<bool> {
+    fn apt(&self, program: &str, args: &[&str]) -> Result<(bool, String)> {
         loop {
             ensure!(!STOPPED.load(Ordering::Relaxed), "Stopped");
             let (succeeded, errors) = self.host.packages(program, args)?;
             let busy = errors.contains("Could not get lock") || errors.contains(" lock was locked by ");
             if succeeded || !busy {
-                return Ok(succeeded);
+                return Ok((succeeded, errors));
             }
             ensure!(Instant::now() < self.give_up, JobProblem::PackagesBusy);
             std::thread::sleep(self.pause);
@@ -414,34 +375,17 @@ struct Package {
     release: String,
 }
 
-struct Process {
-    pid: u32,
-    version: PhpVersion,
-    /// It still uses a file that an update replaced.
-    stale: bool,
-}
-
-impl Process {
-    /// Reads `/proc/<pid>/maps`. The program alone is not enough: an update of an extension leaves
-    /// it as it is.
-    fn read(pid: u32, maps: &str) -> Option<Self> {
-        let files = || maps.lines().filter_map(|line| Some(&line[line.find('/')?..]));
-        let version = files().find_map(|file| {
+/// The PHP version whose code a process uses. Reads `/proc/<pid>/maps`.
+fn running(maps: &str) -> Option<PhpVersion> {
+    maps.lines()
+        .filter_map(|line| Some(&line[line.find('/')?..]))
+        .find_map(|file| {
             let name = file.trim_end_matches(" (deleted)").strip_prefix("/usr/")?;
             let name = name.rsplit('/').next()?.trim_end_matches(".so");
             PhpVersion::ALL
                 .into_iter()
                 .find(|version| name.strip_suffix(version.as_str()).is_some_and(|n| n.contains("php")))
-        })?;
-        // OPcache's shared memory is always "(deleted)", so only these count.
-        let stale = files().filter_map(|file| file.strip_suffix(" (deleted)")).any(|file| {
-            ["/usr/bin/php", "/usr/sbin/php-fpm", "/usr/lib/php/"]
-                .iter()
-                .any(|start| file.starts_with(start))
-                || (file.starts_with("/usr/lib/") && file.contains("/libpcre2-"))
-        });
-        Some(Self { pid, version, stale })
-    }
+        })
 }
 
 static STOPPED: AtomicBool = AtomicBool::new(false);
@@ -572,7 +516,7 @@ fn check_key(host: &impl Host) -> Result<()> {
 
 /// unattended-upgrades updates in small steps and the hook runs after each. PHP must not start
 /// again between two of them, when an extension can be missing.
-fn wait_for_dpkg(lock: &str) -> Result<()> {
+pub fn wait_for_dpkg(lock: &str) -> Result<()> {
     let Ok(file) = File::open(lock) else {
         return Ok(());
     };

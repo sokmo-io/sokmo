@@ -205,18 +205,30 @@ pub fn replace(path: impl AsRef<Path>, bytes: &[u8], mode: u32) -> Result<()> {
     Ok(())
 }
 
-/// Waits for the lock. It ends with the returned file, also when the process is killed.
-pub fn lock(path: impl AsRef<Path>) -> Result<File> {
+/// A lock on a file. It ends when this is dropped, also when the process is killed.
+#[must_use]
+pub struct Lock(File);
+
+impl Drop for Lock {
+    /// Closing the file is not enough: a program that starts at this moment holds a copy of it, and
+    /// the lock with it, until it runs.
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// Waits for the lock.
+pub fn lock(path: impl AsRef<Path>) -> Result<Lock> {
     let file = lock_file(path)?;
     file.lock()?;
-    Ok(file)
+    Ok(Lock(file))
 }
 
 /// `None` when another process holds the lock.
-pub fn try_lock(path: impl AsRef<Path>) -> Result<Option<File>> {
+pub fn try_lock(path: impl AsRef<Path>) -> Result<Option<Lock>> {
     let file = lock_file(path)?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
+        Ok(()) => Ok(Some(Lock(file))),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(error)) => Err(error.into()),
     }
@@ -362,4 +374,20 @@ pub fn grant_access(host: &impl Host, user: &str) -> Result<()> {
         "Unexpected group memberships for {user}"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lock_ends_although_a_program_still_holds_a_copy_of_its_file() {
+        let file = NamedTempFile::new().unwrap();
+        let held = lock(file.path()).unwrap();
+        assert!(try_lock(file.path()).unwrap().is_none());
+        let copy = held.0.try_clone().unwrap();
+        drop(held);
+        assert!(try_lock(file.path()).unwrap().is_some());
+        drop(copy);
+    }
 }
