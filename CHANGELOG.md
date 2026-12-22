@@ -7,6 +7,10 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Menus, lists and tooltips grow out of the button that opened them, open upwards when there is no room below, and leave as
+smoothly as they came. A dialog keeps its text until it is gone, and you can already click the page or open the next one
+while it closes. Search and anything opened with a key still appear at once.
+
 Tell your visitors whether your sites work with a public status page, under Activity > Status pages. Choose the sites,
 their public names and order, look at the live preview and publish. The page shows the state now, 90 days of uptime and
 the incidents, in light or dark, and there is a JSON address and a badge. Sokmo opens and closes incidents from its own

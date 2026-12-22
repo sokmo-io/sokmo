@@ -26,7 +26,9 @@ const uses = [
 ] as const;
 
 export default function Projects({ rows, can_manage }: { rows: Row[]; can_manage: boolean }) {
-    const [edit, setEdit] = useState<Project | 'new' | null>(null);
+    // Each opening gets a new id, so its form starts fresh while the last one may still be closing.
+    const [edit, setEdit] = useState<{ id: number; open: boolean; project?: Project }>({ id: 0, open: false });
+    const openEdit = (project?: Project) => setEdit(({ id }) => ({ id: id + 1, open: true, project }));
     const [remove, setRemove] = useState<Project | null>(null);
     const deletion = useForm({ project: '' });
     const close = () => {
@@ -41,7 +43,7 @@ export default function Projects({ rows, can_manage }: { rows: Row[]; can_manage
                 description="Keep each product’s servers together. Sites can only use database servers in their own project."
                 actions={
                     can_manage && (
-                        <Button variant="primary" onClick={() => setEdit('new')}>
+                        <Button variant="primary" onClick={() => openEdit()}>
                             New project
                         </Button>
                     )
@@ -60,7 +62,7 @@ export default function Projects({ rows, can_manage }: { rows: Row[]; can_manage
                             </div>
                             {can_manage && (
                                 <div className="flex shrink-0 gap-2">
-                                    <Button size="sm" variant="default" onClick={() => setEdit(project)}>
+                                    <Button size="sm" variant="default" onClick={() => openEdit(project)}>
                                         Rename
                                     </Button>
                                     {rows.length > 1 && !project.servers.length && (
@@ -116,7 +118,12 @@ export default function Projects({ rows, can_manage }: { rows: Row[]; can_manage
                     </Card>
                 )}
             </div>
-            {edit && <ProjectDialog project={edit === 'new' ? undefined : edit} close={() => setEdit(null)} />}
+            <ProjectDialog
+                key={edit.id}
+                open={edit.open}
+                project={edit.project}
+                close={() => setEdit((last) => ({ ...last, open: false }))}
+            />
             <Dialog
                 open={!!remove}
                 title={<span className="[overflow-wrap:anywhere]">Delete {remove?.name}?</span>}
@@ -138,10 +145,10 @@ export default function Projects({ rows, can_manage }: { rows: Row[]; can_manage
     );
 }
 
-function ProjectDialog({ project, close }: { project?: Project; close: () => void }) {
+function ProjectDialog({ open, project, close }: { open: boolean; project?: Project; close: () => void }) {
     const form = useForm({ name: project?.name ?? '' });
     return (
-        <Dialog open title={project ? 'Rename project' : 'New project'} onClose={close} locked={form.processing}>
+        <Dialog open={open} title={project ? 'Rename project' : 'New project'} onClose={close} locked={form.processing}>
             <form
                 className="grid gap-4"
                 onSubmit={(e) => {
