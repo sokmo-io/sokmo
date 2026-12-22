@@ -29,7 +29,7 @@ function Scope({ scope }: { scope: TokenScope }) {
         <Tip text={SCOPES.find((option) => option.value === scope)!.description}>
             <span
                 className={cn(
-                    'inline-flex h-[17px] items-center rounded-[3px] border px-[5px] font-mono text-[10px] leading-none',
+                    'inline-flex h-[17px] shrink-0 items-center whitespace-nowrap rounded-[3px] border px-[5px] font-mono text-[10px] leading-none',
                     scope === 'admin'
                         ? 'border-attention-line text-attention-fg'
                         : 'border-line-strong/70 text-fg-muted',
@@ -355,7 +355,9 @@ function AppRow({ grant, canManage }: { grant: ConnectedApp; canManage: boolean 
         <li className="flex flex-wrap items-center gap-3 py-2.5">
             <div className="flex min-w-0 flex-1 flex-col gap-1 text-[12px] text-fg-muted">
                 <div className="flex items-center gap-2">
-                    <bdi className="truncate text-[13px] font-medium text-fg">{grant.name}</bdi>
+                    <bdi title={grant.name} className="min-w-0 lg:truncate text-[13px] font-medium text-fg">
+                        {grant.name}
+                    </bdi>
                     <Scope scope={grant.scope} />
                 </div>
                 <span className="wrap-anywhere">
@@ -706,7 +708,7 @@ function ConnectClient({ url }: { url: string }) {
                                 tabIndex={selected ? 0 : -1}
                                 onClick={() => setActive(item.key)}
                                 className={cn(
-                                    '-mb-px h-9 border-b-2 text-[12.5px] font-medium transition-colors duration-[120ms] focus-inset pointer-coarse:h-10',
+                                    '-mb-px h-9 border-b-2 text-[12.5px] font-medium transition-colors duration-[120ms] focus-inset max-lg:h-11 max-lg:min-w-11! pointer-coarse:h-11 pointer-coarse:min-w-11!',
                                     selected
                                         ? 'border-accent-fg text-fg'
                                         : 'border-transparent text-fg-muted hover:border-line-strong hover:text-fg',

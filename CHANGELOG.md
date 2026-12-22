@@ -7,6 +7,10 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Every page fits a 320 px phone and a page zoomed to 400% without scrolling sideways. Buttons and links are easy to hit
+with a finger, also on a tablet or a laptop with a touch screen, long names wrap on a phone instead of being cut off, and
+a phone on its side keeps more room for the page.
+
 The keyboard never loses its place. A new page starts at its title, a closed dialog goes back to the button that opened
 it, and after a delete focus moves to the next row. Tabs, filters and log tools are one Tab stop: use the arrow keys, Home
 and End inside them. Charts show a focus ring. Single-key shortcuts can be turned off in the shortcut list (`?`). A busy

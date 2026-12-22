@@ -896,7 +896,7 @@ export function CommandPalette() {
                             spellCheck={false}
                             className="h-12 min-w-0 flex-auto bg-transparent text-base outline-none placeholder:text-fg-subtle sm:text-[13.5px]"
                         />
-                        <kbd className={cn(cap, 'hidden lg:inline-grid')}>esc</kbd>
+                        <kbd className={cn(cap, 'shrink-0 max-lg:hidden pointer-coarse:hidden')}>esc</kbd>
                         <Tip text="Close search">
                             <button
                                 type="button"

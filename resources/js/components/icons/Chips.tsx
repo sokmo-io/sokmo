@@ -79,7 +79,7 @@ export function providerName(provider: string | null | undefined) {
 
 export function ProviderChip({ provider, className }: { provider: string; className?: string }) {
     return (
-        <span className={cn('inline-flex items-center gap-1.5', className)}>
+        <span className={cn('inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap', className)}>
             <ProviderMark provider={provider} size={16} />
             {providerName(provider)}
         </span>

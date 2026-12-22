@@ -66,6 +66,8 @@ export function MiniMeter({ href, label, icon, percent, amount, className }: Min
             className={cn(
                 'grid items-center gap-2.5 font-mono text-[10.5px] text-fg-muted',
                 icon ? 'grid-cols-[52px_minmax(0,1fr)_auto_30px]' : 'grid-cols-[34px_minmax(0,1fr)_auto_30px]',
+                // In a narrow card the bar gets a line of its own.
+                '@max-[17rem]:grid-cols-[minmax(0,1fr)_auto_30px] @max-[17rem]:gap-y-1',
                 className,
             )}
         >
@@ -80,7 +82,7 @@ export function MiniMeter({ href, label, icon, percent, amount, className }: Min
                 aria-valuemin={has ? 0 : undefined}
                 aria-valuemax={has ? 100 : undefined}
                 className={cn(
-                    'h-1 overflow-hidden rounded-[2px]',
+                    'h-1 overflow-hidden rounded-[2px] @max-[17rem]:order-last @max-[17rem]:col-span-full',
                     has
                         ? 'bg-line'
                         : 'bg-[repeating-linear-gradient(-45deg,var(--color-line)_0_2px,transparent_2px_5px)]',
@@ -105,7 +107,11 @@ export function MiniMeter({ href, label, icon, percent, amount, className }: Min
     return (
         <Tip text={usage(label, percent)}>
             {href ? (
-                <Link href={href} className="tap-compact relative z-10">
+                <Link
+                    href={href}
+                    // Too low for a finger: a tap goes to the card, which opens the same page.
+                    className="relative z-10 max-lg:pointer-events-none max-lg:min-h-0! pointer-coarse:pointer-events-none pointer-coarse:min-h-0!"
+                >
                     {row}
                 </Link>
             ) : (
