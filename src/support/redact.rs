@@ -93,6 +93,10 @@ impl Redactor {
                     values.push(decoded);
                 }
             }
+            // A log prints a value of several lines one line at a time.
+            if (!readable || key == "DATABASE_URL") && value.contains('\n') {
+                secrets.extend(value.lines().map(|line| line.trim().to_owned()));
+            }
             // `base64:...` keys appear without their prefix too.
             if let Some(key) = value.strip_prefix("base64:") {
                 secrets.push(key.to_owned());

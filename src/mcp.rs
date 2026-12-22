@@ -657,6 +657,7 @@ impl PanelApi for Panel {
                     }),
                     remove: false,
                     restart: input.restart,
+                    written: None,
                 };
                 change.validate().await.map_err(|_| {
                     PanelError::InvalidInput(

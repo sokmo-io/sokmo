@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::actions::deployments::{self, Actor, SiteBusy};
 use crate::http::handlers;
-use crate::models::{Deployment, DeploymentStatus, Release, Site, SitePolicy, Trigger, User};
+use crate::models::{Deployment, DeploymentStatus, Release, SetupStatus, Site, SitePolicy, Trigger, User};
 use crate::services::github::GitHub;
 
 #[laravel::query]
@@ -23,6 +23,19 @@ pub async fn show(
     Query(input): Query<Preview>,
 ) -> laravel::Result<Json<Value>> {
     user.authorize(SitePolicy::deploy, &site).await?;
+    // A live site keeps its releases while new settings are set up.
+    let waiting = match site.setup_status {
+        SetupStatus::Failed if site.current_release_id.is_none() => {
+            Some("The setup of this site failed. Fix it on the site page, then deploy.")
+        }
+        SetupStatus::Pending | SetupStatus::Running if site.current_release_id.is_none() => {
+            Some("This site is still being set up. Deploy when that is done.")
+        }
+        _ => None,
+    };
+    if let Some(error) = waiting {
+        return Ok(Json(json!({ "error": error })));
+    }
     site.load((Site::server, Site::current_release)).await?;
     let release = if let Some(sha) = input.sha {
         let mut query = site.releases().filter(Release::sha.eq(sha));
@@ -166,6 +179,9 @@ pub async fn store(
         }
         result => result?,
     };
-    inertia::flash("success", format!("Deploying {}.", release.short_sha()))?;
+    inertia::flash(
+        "started",
+        format!("Deploying {}. This page shows each step.", release.short_sha()),
+    )?;
     Ok(redirect!(handlers::deployments::show, &deployment))
 }

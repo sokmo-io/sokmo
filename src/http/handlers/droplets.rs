@@ -72,6 +72,7 @@ pub async fn create(
             again,
             postgres_versions => POSTGRES_VERSIONS,
             postgres_default => POSTGRES_DEFAULT,
+            missing_address => crate::actions::connect::missing_address(),
             if let Some(account) = account {
                 offer => inertia::defer(async move || {
                     Ok::<_, laravel::Error>(match droplets::catalog(&account).await? {

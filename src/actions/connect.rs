@@ -28,6 +28,30 @@ pub fn origin() -> laravel::Result<String> {
     validated_origin(&laravel::config().app.url)
 }
 
+/// Why this panel can't connect a server yet: servers call it back, and only over HTTPS.
+#[derive(Serialize)]
+pub struct MissingAddress {
+    pub current: String,
+    /// The settings file, on the machine that runs the panel.
+    pub file: &'static str,
+    pub local: bool,
+}
+
+pub fn missing_address() -> Option<MissingAddress> {
+    let app = &laravel::config().app;
+    let local = !app.env.is_production();
+    origin().is_err().then(|| MissingAddress {
+        current: app.url.clone(),
+        // Where `ops/install.sh` puts it.
+        file: if local {
+            ".env"
+        } else {
+            "/home/sokmo-panel/panel/shared/.env"
+        },
+        local,
+    })
+}
+
 pub(crate) fn validated_origin(raw: &str) -> laravel::Result<String> {
     let url = url::Url::parse(raw)
         .ok()

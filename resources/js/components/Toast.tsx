@@ -25,7 +25,7 @@ import {
 
 import { Button } from './Button';
 import { Icon } from './Icon';
-import { Alert, Check, Info, X } from './icons';
+import { Alert, Check, Info, Play, X } from './icons';
 import { Spinner } from './Spinner';
 import { Tip } from './Tip';
 
@@ -38,6 +38,14 @@ const looks: Record<ToastKind, { title: string; icon?: typeof Check; border: str
         border: 'border-line-strong',
         mark: 'bg-success-muted text-success-fg',
         text: 'text-success-fg',
+    },
+    // Queued work: the message says where to see it end.
+    started: {
+        title: 'Started',
+        icon: Play,
+        border: 'border-line-strong',
+        mark: 'bg-info-muted text-info-fg',
+        text: 'text-info-fg',
     },
     info: {
         title: 'Note',

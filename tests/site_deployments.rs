@@ -502,7 +502,11 @@ async fn preview_recovers_the_commit_message_for_a_workflow_title(app: Applicati
 #[laravel::test]
 async fn github_fallback_does_not_suggest_a_failed_sha_again(app: Application) -> laravel::Result<()> {
     let (user, team) = support::owner().await?;
-    let (site, _) = support::site_with_releases(&team, 0).await?;
+    let (mut site, _) = support::site_with_releases(&team, 0).await?;
+    laravel::model::update!(site {
+        setup_status: app::models::SetupStatus::Ok
+    })
+    .await?;
     support::github_app(&team).await?;
     let failed = laravel::model::create!(Release {
         site: &site,
@@ -601,5 +605,33 @@ async fn same_commit_previews_pin_both_the_chosen_and_live_build(app: Applicatio
     queue.assert_nothing_pushed();
     post(rebuilt.id).await.assert_redirect();
     queue.assert_pushed_where::<RunDeployment>(|job| job.deployment.release_id == first.id);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_site_that_is_not_set_up_offers_no_deploy_and_says_why(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let mut site = app::models::Site::factory().recycle(&team).create().await?;
+    for (status, words) in [
+        (app::models::SetupStatus::Pending, "still being set up"),
+        (app::models::SetupStatus::Running, "still being set up"),
+        (app::models::SetupStatus::Failed, "setup of this site failed"),
+    ] {
+        laravel::model::update!(site { setup_status: status }).await?;
+        let plan = app
+            .get(format!("/sites/{}/deploy", site.public_id))
+            .acting_as(&owner)
+            .await;
+        plan.assert_ok();
+        assert!(plan.json()["error"].as_str().unwrap().contains(words));
+        app.get(format!("/sites/{}", site.public_id))
+            .acting_as(&owner)
+            .await
+            .assert_inertia()
+            .equals("site.setup_status", json!(status))
+            .has("site.server_status");
+    }
+    queue.assert_nothing_pushed();
     Ok(())
 }

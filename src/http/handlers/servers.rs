@@ -223,7 +223,11 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
 
     Ok(inertia::render(
         "Servers/Create",
-        props! { postgres_versions => POSTGRES_VERSIONS, postgres_default => POSTGRES_DEFAULT },
+        props! {
+            postgres_versions => POSTGRES_VERSIONS,
+            postgres_default => POSTGRES_DEFAULT,
+            missing_address => crate::actions::connect::missing_address(),
+        },
     ))
 }
 

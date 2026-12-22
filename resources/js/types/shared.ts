@@ -24,6 +24,8 @@ export interface TeamOption extends Team {
 
 export interface FlashMessages {
     success?: string | null;
+    /** Work that was only queued, and where to follow it. */
+    started?: string | null;
     error?: string | null;
     /** A new access token's plain text, shown once after it is created. */
     token?: string | null;

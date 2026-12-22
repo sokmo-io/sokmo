@@ -14,14 +14,18 @@ import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Field, Select, TextInput, ValidationMessage } from '@/components/Field';
 import { PageHeader } from '@/components/PageHeader';
+import { FormAlert } from '@/components/FormAlert';
+import { MissingAddress } from '@/components/MissingAddress';
+import type { PanelAddress } from '@/types/pages';
 import { handoff, type InstallCommand } from '@/lib/installCommand';
 
 interface ServersCreateProps {
+    missing_address: PanelAddress | null;
     postgres_versions: number[];
     postgres_default: number;
 }
 
-export default function ServersCreate({ postgres_versions, postgres_default }: ServersCreateProps) {
+export default function ServersCreate({ postgres_versions, postgres_default, missing_address }: ServersCreateProps) {
     const { projects = [] } = usePage().props;
     const wanted = useQueryParam('project');
     const form = useHttp<
@@ -98,6 +102,7 @@ export default function ServersCreate({ postgres_versions, postgres_default }: S
                     </Context>
                 }
             >
+                {missing_address && <MissingAddress address={missing_address} />}
                 <ServerSource current="existing" />
                 <Card>
                     <CardHeader title="Server details" icon="server" description="Connect an existing machine" />
@@ -152,7 +157,7 @@ export default function ServersCreate({ postgres_versions, postgres_default }: S
                                 {providerChoices.map((choice) => (
                                     <label
                                         key={choice}
-                                        className="ui-lift flex h-[72px] cursor-pointer flex-col items-center justify-center gap-1.5 rounded-lg border border-line bg-subtle px-1 text-center text-[11.5px] leading-tight text-fg-2 transition-[border-color,background-color,color] duration-150 hover:border-line-strong has-checked:border-accent-line has-checked:bg-accent-muted has-checked:text-fg has-focus-visible:outline-2 has-focus-visible:outline-accent-fg"
+                                        className="ui-lift flex h-[72px] cursor-pointer flex-col items-center justify-center gap-1.5 rounded-lg border border-line bg-subtle px-0.5 text-center text-[11.5px] leading-tight max-[359px]:text-[11px] text-fg-2 transition-[border-color,background-color,color] duration-150 hover:border-line-strong has-checked:border-accent-line has-checked:bg-accent-muted has-checked:text-fg has-focus-visible:outline-2 has-focus-visible:outline-accent-fg"
                                     >
                                         <input
                                             className="sr-only"
@@ -206,13 +211,14 @@ export default function ServersCreate({ postgres_versions, postgres_default }: S
                                 </Field>
                             </details>
                         )}
+                        <FormAlert messages={[(form.errors as Record<string, string | undefined>).panel]} />
                         {error && !form.hasErrors && (
                             <p role="alert" className="text-ui text-danger-fg">
                                 {error}
                             </p>
                         )}
                         <ActionBar cancel="/servers" busy={form.processing}>
-                            <Button type="submit" loading={form.processing}>
+                            <Button type="submit" loading={form.processing} disabled={missing_address !== null}>
                                 Get the install command
                             </Button>
                         </ActionBar>

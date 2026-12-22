@@ -291,6 +291,7 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
                 .equals("server_name", "sg-prod-1")
                 .equals("server_ip", "203.0.113.10")
                 .equals("server_unreachable", false)
+                .equals("server_status", "ready")
                 .equals("removing", false)
                 .equals("setup_status", "ok")
                 .equals("release_unknown", false)

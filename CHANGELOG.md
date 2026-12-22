@@ -7,6 +7,18 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+The first day is easier. Until the first deploy, a site's page shows a short list of what is left (setup, environment, domain,
+first deploy) instead of empty tiles, and there is no deploy button before the setup is done. The setup card says what it
+really waits for: the queue, the server, or you. A message says "Started" for work that only began, and where to follow it;
+"Done" now means done. Create a site begins with the web address, with the temporary address and the DNS record right below.
+When the panel has no HTTPS address yet, Add a server says so as soon as it opens, with the setting, the file and the
+commands. In empty lists the next step is a normal button.
+
+Paste a whole `.env` on a site's Environment tab. It reads comments, quotes, `export`, values of several lines and repeated
+keys, then shows which keys are new, changed or the same before anything is saved, never the values you have. One save, one
+restart. Keys that a live site should rather keep, such as `APP_KEY`, are not ticked, with the reason. Sixteen plain settings
+such as `APP_ENV` and `LOG_LEVEL` show their value; those already marked Secret stay hidden until you choose Show them.
+
 Give a status page your own domain, such as status.example.com, under Details in its editor. The panel shows the one DNS
 record to add, ready to copy, says what it sees now (not found yet, points somewhere else, behind a proxy, ready) and
 looks again by itself or with Check now. HTTPS comes by itself, and the old address then sends visitors to the new one.
