@@ -164,7 +164,7 @@ impl EventType {
             Self::MemoryRecovered => "Memory use is back to normal.",
             Self::DiskLow => "Disk space stays low for about 5 minutes.",
             Self::DiskRecovered => "The server has enough disk space again.",
-            Self::AgentDeploy => "An AI agent deployed or rolled back a site through MCP.",
+            Self::AgentDeploy => "An AI client deployed or rolled back a site through MCP.",
             Self::BackupFailed => "A scheduled backup failed twice in a row, or works again.",
             Self::BackupMissing => "A site with a schedule has no good backup for 2 days, or has one again.",
             Self::Test => "A test message from the Notifications page.",

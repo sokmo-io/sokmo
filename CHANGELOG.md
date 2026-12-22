@@ -7,6 +7,10 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+The menu is shorter to read. Sites, servers, projects, deploys and backups stand at the top without a heading, and what you
+set up once is under **Set up**: storage, GitHub, AI clients, notifications and status pages. "Agents" is now called **AI
+clients**, so nobody takes it for the Sokmo agent on a server. All addresses and shortcuts stay the same.
+
 While Sokmo sets up a server, the running step shows what the server prints, at the newest line, and counts its time.
 Scroll up to read and it holds still; one press goes back to the newest line. A finished step folds its output away, and
 a failed one stays open. The output has the colours of the deploy log, and among what apt prints the packages stand out.

@@ -196,11 +196,11 @@ export default function AgentsIndex({ grants, tokens, sites, mcp_url, tools, can
     return (
         <>
             <PageHeader
-                title="Agents"
+                title="AI clients"
                 description={
                     <>
-                        Connect an MCP client and choose its access to this workspace. Each tool call appears in the
-                        Diary.
+                        Connect an AI app over MCP and choose its access to this workspace. Each tool call appears in
+                        the Diary.
                     </>
                 }
             />
@@ -651,7 +651,7 @@ function RevokeButton({
                 open={open}
                 onClose={() => setOpen(false)}
                 title={`Revoke “${token.name}”?`}
-                description="Any agent using it loses access at once, mid-task or not. You can make a new token any time."
+                description="Any AI client using it loses access at once, mid-task or not. You can make a new token any time."
                 locked={busy}
             >
                 <ActionBar cancel={() => setOpen(false)} busy={busy} focusCancel>
@@ -848,7 +848,7 @@ function ToolMatrix({ tools }: { tools: McpTool[] }) {
         <Card as="section" aria-labelledby="tools-title">
             <CardHeader
                 id="tools-title"
-                title="What agents can call"
+                title="What AI clients can call"
                 icon="agent"
                 description="MCP tools, with the lowest token scope that may call each one."
             />

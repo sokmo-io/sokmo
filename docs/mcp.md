@@ -18,15 +18,15 @@ For Claude or ChatGPT, add a custom connector with the same URL.
 
 After you press **Allow**, Sokmo shows what you allowed: the app, the workspace and the access. It then takes you back to the app by itself, or at once with **Continue**. If you deny, you go straight back.
 
-"Access allowed" is not "Connected" yet: the app still has to collect its key. The Agents page shows you the difference:
+"Access allowed" is not "Connected" yet: the app still has to collect its key. The AI clients page shows you the difference:
 
 - **Waiting for** the app: you allowed it, and it has not collected its key. Only you see this.
 - **Connected**: it has its key. Until its first tool call, the page suggests a few questions to ask it.
 - **Did not collect its key in time**: it has no access and cannot get it any more. Start again from the app. The row goes away after an hour, when you remove it, or when you allow the same app again.
 
-This is OAuth 2.1 as the MCP authorization spec describes it: protected resource and authorization server metadata, client ID metadata documents and dynamic registration for public clients, PKCE S256, single-use codes that last 60 seconds, one-hour access tokens and refresh tokens that rotate on every use (reusing an old one disconnects the app). Connected apps are listed on the Agents page, where you can disconnect them. The code is made only when the browser leaves the “Access allowed” page, at most five minutes after Allow. It is never part of a Sokmo page.
+This is OAuth 2.1 as the MCP authorization spec describes it: protected resource and authorization server metadata, client ID metadata documents and dynamic registration for public clients, PKCE S256, single-use codes that last 60 seconds, one-hour access tokens and refresh tokens that rotate on every use (reusing an old one disconnects the app). Connected apps are listed on the AI clients page, where you can disconnect them. The code is made only when the browser leaves the “Access allowed” page, at most five minutes after Allow. It is never part of a Sokmo page.
 
-For CI and scripts that cannot open a browser, make an access token on the Agents page and send it as `Authorization: Bearer <token>`.
+For CI and scripts that cannot open a browser, make an access token on the AI clients page and send it as `Authorization: Bearer <token>`.
 
 ## Tools
 

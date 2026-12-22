@@ -2,7 +2,7 @@
 
 A status page tells your visitors whether your sites work. It is public, needs no sign-in, and uses the checks Sokmo already makes: every site is asked for its health path once a minute.
 
-A team can have any number of pages. Each page has a name, an address, a list of sites in your order, and its own public name for each site. You find them in the panel under **Activity > Status pages**.
+A team can have any number of pages. Each page has a name, an address, a list of sites in your order, and its own public name for each site. You find them in the panel under **Set up > Status pages**.
 
 ## One page for a product, or one for each site
 
@@ -13,7 +13,7 @@ A page is a list of sites that you choose, so both work, and a site can be on se
 | One page for a product with several sites, such as a website, an API and a console | **Create a status page** on the project | All sites of the project, or none when it has more than 50 |
 | A page for the sites of one server, such as one server for each customer | **Create a status page** on the server | All sites of the server, or none when it has more than 50 |
 | A page for one site | **Create a status page** on the site | That site |
-| Something else, such as sites of two projects | **Activity > Status pages** | Nothing |
+| Something else, such as sites of two projects | **Set up > Status pages** | Nothing |
 
 With many sites, the list shows your projects first, or your servers when everything is in one project. Tick one to choose all of its sites, open it to choose some, or search for a site, domain, project or server. A page can show 50 sites. Names of projects and servers are only for you: visitors see the public names and groups you give.
 

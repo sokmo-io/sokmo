@@ -117,7 +117,7 @@ function Over() {
             </div>
             <ActionBar>
                 <Button href="/agents" variant="default">
-                    Open Agents
+                    Open AI clients
                 </Button>
             </ActionBar>
         </div>

@@ -217,7 +217,7 @@ function useGlobalHotkeys() {
     useHotkey('g p', () => router.visit('/deployments'), { description: 'Deploys', group: 'Go to' });
     useHotkey('g b', () => router.visit('/storage'), { description: 'Storage', group: 'Go to' });
     useHotkey('g h', () => router.visit('/github'), { description: 'GitHub', group: 'Go to', enabled: manage });
-    useHotkey('g a', () => router.visit('/agents'), { description: 'Agents', group: 'Go to' });
+    useHotkey('g a', () => router.visit('/agents'), { description: 'AI clients', group: 'Go to' });
     useHotkey('g d', () => router.visit('/audit'), { description: 'Diary', group: 'Go to' });
     useHotkey('g ,', () => router.visit(settingsPages[0].href), {
         description: 'Settings',
@@ -238,7 +238,7 @@ const pageTitles: Record<string, string> = {
     'Backups/Index': 'Backups',
     'Storage/Index': 'Storage',
     'GitHub/Show': 'GitHub',
-    'Agents/Index': 'Agents',
+    'Agents/Index': 'AI clients',
     'Audit/Index': 'Diary',
     'Notifications/Index': 'Notifications',
     'StatusPages/Index': 'Status pages',

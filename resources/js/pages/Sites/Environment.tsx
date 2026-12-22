@@ -498,9 +498,9 @@ export function EnvironmentPanel({
                                     <>
                                         <span className="font-mono [overflow-wrap:anywhere]">{hidden.join(', ')}</span>
                                         <span className="mt-2 block">
-                                            They become Config: owners and admins see the values here, and so can the
-                                            agents they connect. Nothing changes on the server. Every other Secret stays
-                                            hidden.
+                                            They become Config: owners and admins see the values here, and so can the AI
+                                            clients they connect. Nothing changes on the server. Every other Secret
+                                            stays hidden.
                                         </span>
                                     </>
                                 }

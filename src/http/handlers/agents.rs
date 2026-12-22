@@ -350,7 +350,7 @@ pub async fn index(Authenticated(user): Authenticated<User>, request: Request) -
     let now = daily::local_now(&request);
     let can_manage = user.can(AccessTokenPolicy::create, ()).await?;
 
-    head::merge(Head::new().title("Agents"));
+    head::merge(Head::new().title("AI clients"));
 
     Ok(inertia::render(
         "Agents/Index",
